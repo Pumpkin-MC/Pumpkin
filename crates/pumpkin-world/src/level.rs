@@ -361,6 +361,14 @@ impl Level {
     }
 
     pub fn spawn_entity_generation(self: &Arc<Self>, pos: Vector2<i32>) {
+        self.spawn_empty_entity_chunk(pos, false);
+    }
+
+    fn spawn_empty_entity_chunk(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+        read_failed: bool,
+    ) -> SyncEntityChunk {
         let arc_chunk = self
             .loaded_entity_chunks
             .entry(pos)
@@ -371,6 +379,7 @@ impl Level {
                     data: std::sync::Mutex::new(Vec::new()),
                     live: AtomicBool::new(false),
                     dirty: AtomicBool::new(false),
+                    read_failed: AtomicBool::new(read_failed),
                 })
             })
             .clone();
@@ -380,6 +389,7 @@ impl Level {
                 let _ = tx.send(arc_chunk.clone());
             }
         }
+        arc_chunk
     }
 
     /// Spawns a task associated with this world. All tasks spawned with this method are awaited
@@ -873,7 +883,7 @@ impl Level {
                                 let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
-                            LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
+                            LoadedData::Missing(pos) => {
                                 let (tx, rx) = oneshot::channel();
                                 match level.pending_entity_generations.entry(pos) {
                                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
@@ -891,6 +901,13 @@ impl Level {
                                             sender_clone.send((Arc::downgrade(&chunk), true)).await;
                                     }
                                 });
+                            }
+                            LoadedData::Error((pos, err)) => {
+                                error!(
+                                    "Failed to load entity chunk {pos:?} from disk; leaving the stored chunk untouched: {err}"
+                                );
+                                let chunk = level.spawn_empty_entity_chunk(pos, true);
+                                let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
                         }
                     }
@@ -913,10 +930,7 @@ impl Level {
 
         match self.load_single_entity_chunk(pos).await {
             Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
-            Err(err) => {
-                if !matches!(err, ChunkReadingError::ChunkNotExist) {
-                    warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
-                }
+            Err(ChunkReadingError::ChunkNotExist) => {
                 let (tx, rx) = oneshot::channel();
                 match self.pending_entity_generations.entry(pos) {
                     dashmap::mapref::entry::Entry::Occupied(mut entry) => {
@@ -936,9 +950,16 @@ impl Level {
                             data: std::sync::Mutex::new(Vec::new()),
                             live: AtomicBool::new(false),
                             dirty: AtomicBool::new(false),
+                            read_failed: AtomicBool::new(false),
                         }),
                     )
                 })
+            }
+            Err(err) => {
+                error!(
+                    "Failed to load entity chunk {pos:?} from disk; leaving the stored chunk untouched: {err}"
+                );
+                self.spawn_empty_entity_chunk(pos, true)
             }
         }
     }
