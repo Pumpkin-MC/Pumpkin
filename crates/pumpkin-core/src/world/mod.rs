@@ -1077,6 +1077,10 @@ impl World {
             warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
             return false;
         }
+        let immediate_respawn = match (&value, rule) {
+            (GameRuleValue::Bool(enabled), GameRule::ImmediateRespawn) => Some(*enabled),
+            _ => None,
+        };
         let mut new_info = (**current_info).clone();
         match (new_info.game_rules.get_mut(rule), value) {
             (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
@@ -1095,6 +1099,11 @@ impl World {
             _ => return false,
         }
         self.level_info.store(Arc::new(new_info));
+        if let Some(enabled) = immediate_respawn
+            && let Some(server) = self.server.upgrade()
+        {
+            server.on_game_rule_changed(rule, &GameRuleValue::Bool(enabled));
+        }
         if *rule == GameRule::AdvanceTime {
             let level_time = self
                 .level_time
@@ -3942,6 +3951,10 @@ impl World {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
+        let enabled_respawn_screen = !matches!(
+            self.get_game_rule(&GameRule::ImmediateRespawn),
+            GameRuleValue::Bool(true)
+        );
         // Send the login packet for our new player
         client
             .send_packet(&CLogin::new(
@@ -3970,7 +3983,7 @@ impl World {
                     .get()
                     .into(), // TODO: sim view dinstance
                 false,
-                true,
+                enabled_respawn_screen,
                 false,
                 PlayerSpawnData::new(
                     self.dimension.clone(),
