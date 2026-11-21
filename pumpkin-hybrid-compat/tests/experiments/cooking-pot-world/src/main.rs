@@ -838,7 +838,7 @@ async fn run() -> Result<()> {
     advancements::install(advancement_jars)?;
     Block::freeze_dynamic_registry();
     if !filament.states.is_empty() {
-        pumpkin_data::client_states::install(filament.states)?;
+        pumpkin_data::client_states::install(filament.states, filament.taken)?;
     }
     let _world_lock = serve::prepare_world(
         &config.basic,

@@ -8,6 +8,7 @@ use pumpkin_data::block_registry::{
     BlockDrops, BlockRegistration, PlacementRule, PlacementSource, PropertyDefinition,
     PropertyKind, ShapeDefinition,
 };
+use pumpkin_data::block_state::BlockStateId;
 use pumpkin_data::client_items::ClientItem;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_registry::ItemRegistration;
@@ -19,25 +20,112 @@ use pumpkin_hybrid_compat::{
 /// `HORIZONTAL_FACING` values in vanilla order.
 const FACINGS: [&str; 4] = ["north", "south", "west", "east"];
 
-/// The generated states Polymer hands out for a model type, in Polymer's order.
+/// Value of `key` in a generated state.
+fn property(state: u16, key: &str) -> Option<&'static str> {
+    use pumpkin_data::block_properties::BlockProperties as _;
+    let id = BlockStateId::from_raw(state)?;
+    Block::from_state_id(id)
+        .properties(id)?
+        .to_props()
+        .into_iter()
+        .find(|prop| prop.key_str() == key)
+        .map(|prop| prop.value_str())
+}
+
+/// `base` with the listed property values.
+fn with_values(block: &'static Block, base: BlockStateId, values: &[(&str, &str)]) -> Result<u16> {
+    let props = values
+        .iter()
+        .map(|(key, value)| {
+            block
+                .parse_property(key, value)
+                .map_err(|_| format!("{}[{key}={value}] no existe", block.name))
+        })
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(block.apply_properties(base, &props).as_u16())
+}
+
+/// Every state of `blocks` in id order, which is vanilla's possible-state order.
+fn states_of<'a>(blocks: &'a [&'static Block]) -> impl Iterator<Item = (&'static Block, u16)> + 'a {
+    blocks.iter().flat_map(|&block| {
+        block
+            .states
+            .iter()
+            .map(move |state| (block, state.id.as_u16()))
+    })
+}
+
+/// The generated states Polymer hands out for a model type, in `DefaultModelData`'s order.
 fn usable_states(model_type: &str) -> Result<Vec<u16>> {
-    // `DefaultModelData`: every note block and target state except the default ones. The
-    // remaining sources of full blocks are only needed beyond these 1364 states.
+    let not_default =
+        |(block, state): &(&'static Block, u16)| *state != block.default_state.id.as_u16();
     match model_type {
-        "full_block" => Ok([&Block::NOTE_BLOCK, &Block::TARGET]
-            .into_iter()
-            .flat_map(|block| {
-                let default = block.default_state.id;
-                block
-                    .states
-                    .iter()
-                    .map(|s| s.id)
-                    .filter(move |&id| id != default)
-            })
-            .map(|id| id.as_u16())
+        // Every note block and target state except the default ones. The remaining sources of
+        // full blocks are only needed beyond these 1364 states.
+        "full_block" => Ok(states_of(&[&Block::NOTE_BLOCK, &Block::TARGET])
+            .filter(not_default)
+            .map(|(_, state)| state)
             .collect()),
+        "vines" => {
+            let mut states: Vec<u16> = states_of(&[&Block::TWISTING_VINES, &Block::WEEPING_VINES])
+                .filter(not_default)
+                .map(|(_, state)| state)
+                .collect();
+            let cave = &Block::CAVE_VINES;
+            let berries = with_values(cave, cave.default_state.id, &[("berries", "true")])?;
+            states.extend(
+                states_of(&[cave])
+                    .map(|(_, state)| state)
+                    .filter(|&state| state != cave.default_state.id.as_u16() && state != berries),
+            );
+            Ok(states)
+        }
+        "leaves" => {
+            let mut states = Vec::new();
+            for block in [
+                &Block::AZALEA_LEAVES,
+                &Block::FLOWERING_AZALEA_LEAVES,
+                &Block::BIRCH_LEAVES,
+                &Block::SPRUCE_LEAVES,
+                &Block::PALE_OAK_LEAVES,
+                &Block::YELLOW_POPLAR_LEAVES,
+                &Block::ORANGE_POPLAR_LEAVES,
+                &Block::RED_POPLAR_LEAVES,
+            ] {
+                let persistent =
+                    with_values(block, block.default_state.id, &[("persistent", "true")])?;
+                states.extend(
+                    states_of(&[block])
+                        .map(|(_, state)| state)
+                        .filter(|&state| property(state, "waterlogged") != Some("true"))
+                        .filter(|&state| state != persistent),
+                );
+            }
+            Ok(states)
+        }
         other => Err(format!("tipo de modelo de Filament {other} fuera del contrato").into()),
     }
+}
+
+/// What a real generated block shows once Polymer handed its state to a registered one:
+/// `BlockResourceCreator::requestBlockImpl` and `DefaultModelData.SPECIAL_REMAPS`.
+fn shown_instead(state: u16) -> Result<u16> {
+    let id = BlockStateId::from_raw(state).ok_or("estado inexistente")?;
+    let block = Block::from_state_id(id);
+    let base = block.default_state.id;
+    let waterlogged = property(state, "waterlogged");
+    if block.id == Block::CAVE_VINES.id {
+        let berries = property(state, "berries").ok_or("cave_vines sin berries")?;
+        return with_values(block, base, &[("berries", berries)]);
+    }
+    let mut values = Vec::new();
+    if property(state, "persistent").is_some() {
+        values.push(("persistent", "true"));
+    }
+    if let Some(waterlogged) = waterlogged {
+        values.push(("waterlogged", waterlogged));
+    }
+    with_values(block, base, &values)
 }
 
 /// The state Filament shows for block states without a model: `test_block[mode=fail]`.
@@ -59,10 +147,11 @@ struct Allocator {
 }
 
 impl Allocator {
-    fn request(&mut self, model_type: &str, model: &BlockModel) -> Result<u16> {
+    /// The state for `model`, and whether this request took it from the free states.
+    fn request(&mut self, model_type: &str, model: &BlockModel) -> Result<(u16, bool)> {
         let key = (model_type.to_owned(), model.clone());
         if let Some(&state) = self.models.get(&key) {
-            return Ok(state);
+            return Ok((state, false));
         }
         if !self.free.contains_key(model_type) {
             self.free
@@ -74,7 +163,7 @@ impl Allocator {
             .and_then(std::collections::VecDeque::pop_front)
             .ok_or_else(|| format!("tipo de modelo {model_type} agotado"))?;
         self.models.insert(key, state);
-        Ok(state)
+        Ok((state, true))
     }
 }
 
@@ -158,6 +247,8 @@ pub(super) struct ClientView {
     pub states: Vec<(u16, u16)>,
     /// Registered item and how clients see it.
     pub items: Vec<(u16, ClientItem)>,
+    /// Generated states handed to registered blocks and what real blocks show instead.
+    pub taken: Vec<(u16, u16)>,
 }
 
 /// Vanilla `Util::makeDescriptionId` for an item.
@@ -190,6 +281,15 @@ pub(super) fn register(
     for (path, (jar, definition)) in &definitions {
         let fail =
             |error: Box<dyn std::error::Error>| format!("{}: {path}: {error}", jar.display());
+        if definition.properties.r#virtual {
+            // Polymer gives virtual blocks a shared empty state and Filament draws them with display
+            // entities, which the host does not reproduce yet.
+            return Err(fail(
+                "bloque virtual de Filament fuera del contrato: requiere entidades de visualización"
+                    .into(),
+            )
+            .into());
+        }
         let block = Block::register_dynamic(registration(definition).map_err(fail)?)
             .map_err(|e| fail(e.to_string().into()))?;
         if let Some(flammable) = definition.flammable {
@@ -228,7 +328,11 @@ pub(super) fn register(
         for (key, model) in definition.request_order() {
             let state = state_of(block, definition, key).map_err(fail)?;
             if let Some(model_type) = definition.model_type(key) {
-                let client = allocator.request(&model_type, model).map_err(fail)?;
+                let (client, fresh) = allocator.request(&model_type, model).map_err(fail)?;
+                if fresh {
+                    view.taken
+                        .push((client, shown_instead(client).map_err(fail)?));
+                }
                 shown.insert(state, client);
             }
         }

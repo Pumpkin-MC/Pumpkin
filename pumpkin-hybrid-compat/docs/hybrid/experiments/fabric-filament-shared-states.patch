@@ -1,0 +1,58 @@
+diff --git a/crates/pumpkin-data/src/client_states.rs b/crates/pumpkin-data/src/client_states.rs
+--- a/crates/pumpkin-data/src/client_states.rs
++++ b/crates/pumpkin-data/src/client_states.rs
+@@ -11,12 +11,18 @@
+
+ /// Client state by registered state, indexed from the first registered state.
+ static PROJECTION: OnceLock<Box<[u16]>> = OnceLock::new();
++/// Client state by generated state, for generated states that registered blocks took over.
++static VANILLA: OnceLock<Box<[u16]>> = OnceLock::new();
+ /// Whether every registered state has a mapping, so clients only need the generated ones.
+ static COMPLETE: OnceLock<bool> = OnceLock::new();
+
+-/// Maps registered states (`server`) to generated states (`client`). Call it once, after
+-/// [`crate::Block::freeze_dynamic_registry`].
+-pub fn install(pairs: impl IntoIterator<Item = (u16, u16)>) -> Result<(), String> {
++/// Maps registered states (`server`) to generated states (`client`), and generated states that
++/// clients now see as registered blocks to the generated state they show instead. Call it once,
++/// after [`crate::Block::freeze_dynamic_registry`].
++pub fn install(
++    pairs: impl IntoIterator<Item = (u16, u16)>,
++    taken: impl IntoIterator<Item = (u16, u16)>,
++) -> Result<(), String> {
+     let vanilla = BlockStateId::STATE_COUNT;
+     let total = BlockStateId::total_count();
+     let registered = usize::try_from(total - u32::from(vanilla)).map_err(|e| e.to_string())?;
+@@ -36,9 +42,19 @@
+         mapped[index] = true;
+         table[index] = client;
+     }
++    let mut vanilla_table: Vec<u16> = (0..vanilla).collect();
++    for (state, shown) in taken {
++        if state >= vanilla || shown >= vanilla {
++            return Err(format!(
++                "{state} -> {shown} is not a pair of generated states"
++            ));
++        }
++        vanilla_table[usize::from(state)] = shown;
++    }
+     PROJECTION
+         .set(table.into_boxed_slice())
+         .map_err(|_| "client states already installed".to_owned())?;
++    let _ = VANILLA.set(vanilla_table.into_boxed_slice());
+     let _ = COMPLETE.set(mapped.iter().all(|&m| m));
+     Ok(())
+ }
+@@ -48,7 +64,11 @@
+ #[must_use]
+ pub fn client_state(state: u16) -> u16 {
+     let Some(offset) = state.checked_sub(BlockStateId::STATE_COUNT) else {
+-        return state;
++        return VANILLA
++            .get()
++            .and_then(|table| table.get(usize::from(state)))
++            .copied()
++            .unwrap_or(state);
+     };
+     PROJECTION
+         .get()

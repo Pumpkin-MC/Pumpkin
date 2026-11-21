@@ -33,6 +33,7 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 ### Avances parciales de Aria Backrooms
 
 - El host de `feature/compat-runtime` registra los 47 bloques completos de Filament. Fabric y Pumpkin coincidieron en los seis estados de bloque del cliente, los predicados entre JAR y la función original del coste de reparación en el mismo ensayo, también tras reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM. [Prueba combinada](AOT.md#filament-predicados-y-modificadores-en-la-misma-instancia)
+- Los bloques no virtuales de tipo `vines` y `leaves` de Filament se registran sin JVM, y los bloques vanilla reales cuyos estados cede Polymer se muestran con su estado predeterminado. Fabric y Pumpkin coincidieron en nueve estados de cliente y tras reiniciar. Los 33 bloques virtuales requieren entidades de visualización. [Pruebas](AOT.md#enredaderas-hojas-y-bloques-vanilla-compartidos-con-filament)
 - Los ítems de los 47 bloques completos de Filament se registran sin JVM. El cliente recibió el mismo `minecraft:paper` con `item_model`, nombre y `$polymer:stack` que con Fabric y Polymer, también tras reiniciar. [Pruebas](AOT.md#ítems-de-bloque-de-filament-en-el-cliente)
 - El lector admite 76 de los 78 predicados originales de Aria Backrooms. Quedan dos filtros `looking_at`. El inventario del JAR íntegro llega a `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`.
 
