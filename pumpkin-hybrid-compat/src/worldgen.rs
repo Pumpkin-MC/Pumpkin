@@ -29,7 +29,7 @@ mod structure_sets;
 mod tags;
 pub use advancements::{
     AdvancementProgressPredicate, CombatLocation, Criterion as AdvancementCriterion,
-    CustomDataPredicate, FabricAdvancement, Frame as AdvancementFrame,
+    CustomDataPredicate, FabricAdvancement, Frame as AdvancementFrame, Icon as AdvancementIcon,
     InventoryItem as AdvancementItemPredicate, PlayerCondition as AdvancementPlayerCondition,
 };
 pub use biomes::{FabricBiome, TemperatureModifier};

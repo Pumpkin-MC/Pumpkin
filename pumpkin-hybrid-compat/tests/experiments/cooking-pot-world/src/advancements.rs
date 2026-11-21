@@ -50,6 +50,31 @@ pub(super) fn install(jars: Vec<(PathBuf, BTreeMap<String, FabricAdvancement>)>)
     Ok(())
 }
 
+/// The icon stack, decoded with the same codec as vanilla `ItemStackTemplate`.
+fn icon_stack(icon: &pumpkin_hybrid_compat::worldgen::AdvancementIcon) -> Result<ItemStack> {
+    if Item::from_registry_key(&icon.id).is_none() {
+        return Err(format!("display.icon.id desconocido {}", icon.id).into());
+    }
+    if icon.count == 1 && icon.components.is_none() {
+        return Ok(ItemStack::new(
+            1,
+            Item::from_registry_key(&icon.id).expect("checked"),
+        ));
+    }
+    let mut template = serde_json::json!({"id": icon.id, "count": icon.count});
+    if let Some(components) = &icon.components {
+        template["components"] = serde_json::Value::Object(components.clone());
+    }
+    let tag = pumpkin_core::data::datapack::dynamic_registry_loader::json_to_nbt_tag(&template);
+    ItemStack::read_item_stack_template(&tag)
+        .filter(|stack| {
+            icon.components
+                .as_ref()
+                .is_none_or(|c| c.len() == stack.patch.len())
+        })
+        .ok_or_else(|| format!("display.icon {}: componentes fuera del contrato", icon.id).into())
+}
+
 fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
     let parent = definition
         .parent
@@ -59,13 +84,12 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
     let display = definition
         .display
         .map(|display| -> Result<&'static AdvancementDisplay> {
-            let item = Item::from_registry_key(&display.icon.id)
-                .ok_or_else(|| format!("display.icon.id desconocido {}", display.icon.id))?;
+            let icon = icon_stack(&display.icon)?;
             Ok(Box::leak(Box::new(
                 AdvancementDisplay::new(
                     "",
                     "",
-                    ItemStack::new(1, item),
+                    icon,
                     match display.frame {
                         AdvancementFrame::Task => FrameType::Task,
                         AdvancementFrame::Goal => FrameType::Goal,
@@ -463,4 +487,36 @@ fn json_number_nbt(number: &Number) -> Option<NbtTag> {
     } else {
         NbtTag::Double(decimal)
     })
+}
+
+#[cfg(test)]
+mod icon_tests {
+    use super::*;
+    use pumpkin_data::data_component::DataComponent;
+
+    #[test]
+    fn icons_keep_their_components_and_reject_unknown_ones() {
+        let icon: pumpkin_hybrid_compat::worldgen::AdvancementIcon = serde_json::from_str(
+            r#"{"id":"minecraft:player_head","components":{"minecraft:profile":
+                {"properties":[{"name":"textures","value":"e30="}]}}}"#,
+        )
+        .unwrap();
+        let stack = icon_stack(&icon).unwrap();
+        assert_eq!(stack.item, &Item::PLAYER_HEAD);
+        assert!(
+            stack
+                .patch
+                .iter()
+                .any(|(id, data)| *id == DataComponent::Profile && data.is_some())
+        );
+
+        let plain: pumpkin_hybrid_compat::worldgen::AdvancementIcon =
+            serde_json::from_str(r#"{"id":"minecraft:campfire"}"#).unwrap();
+        assert!(icon_stack(&plain).unwrap().patch.is_empty());
+
+        let unknown: pumpkin_hybrid_compat::worldgen::AdvancementIcon =
+            serde_json::from_str(r#"{"id":"minecraft:stone","components":{"example:glow":{}}}"#)
+                .unwrap();
+        assert!(icon_stack(&unknown).is_err());
+    }
 }

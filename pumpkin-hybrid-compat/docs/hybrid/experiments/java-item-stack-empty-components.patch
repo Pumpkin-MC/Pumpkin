@@ -1,0 +1,13 @@
+diff --git a/crates/pumpkin-data/src/item_stack/mod.rs b/crates/pumpkin-data/src/item_stack/mod.rs
+--- a/crates/pumpkin-data/src/item_stack/mod.rs
++++ b/crates/pumpkin-data/src/item_stack/mod.rs
+@@ -966,5 +966,8 @@
+             }
+         }
+-        compound.put_compound("components", tag);
++        // Vanilla `ItemStack.CODEC` leaves out an empty component patch.
++        if !tag.child_tags.is_empty() {
++            compound.put_compound("components", tag);
++        }
+         Some(compound)
+     }

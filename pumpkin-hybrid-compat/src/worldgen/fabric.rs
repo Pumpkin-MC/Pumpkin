@@ -42,6 +42,20 @@ const FEATURE_LIMIT: u64 = 64 * 1024;
 const NOISE_SETTINGS_LIMIT: u64 = 64 * 1024;
 const MATERIAL_RULE_LIMIT: u64 = 64 * 1024;
 const ADVANCEMENT_LIMIT: u64 = 128 * 1024;
+/// JSON directories that Minecraft 1.21 renamed to the singular form.
+const LEGACY_DIRECTORIES: [&str; 11] = [
+    "advancements/",
+    "recipes/",
+    "loot_tables/",
+    "predicates/",
+    "item_modifiers/",
+    "tags/functions/",
+    "tags/items/",
+    "tags/blocks/",
+    "tags/entity_types/",
+    "tags/fluids/",
+    "tags/game_events/",
+];
 
 fn read_feature_json(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
@@ -104,6 +118,35 @@ mod tests {
             generator["settings"]["structure_overrides"] = value;
             assert!(validate_flat_generator(&generator).is_err());
         }
+    }
+
+    #[test]
+    fn ignores_directories_renamed_in_minecraft_1_21() {
+        let scratch = tempfile::tempdir().unwrap();
+        let path = scratch.path().join("renamed.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (entry, body) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"legacy","version":"1"}"#,
+            ),
+            ("data/legacy/advancements/old.json", "not json"),
+            ("data/legacy/loot_tables/blocks/old.json", "not json"),
+            ("data/legacy/tags/blocks/old.json", "not json"),
+            ("data/legacy/structures/old.nbt", "not nbt"),
+            (
+                "data/legacy/recipe/new.json",
+                r#"{"type":"minecraft:crafting_shapeless"}"#,
+            ),
+        ] {
+            jar.start_file(entry, options).unwrap();
+            jar.write_all(body.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let content = fabric_worldgen(&path).unwrap().unwrap();
+        assert!(content.advancements.is_empty() && content.loot_tables.is_empty());
+        assert_eq!(content.recipes.len(), 1);
     }
 
     #[test]
@@ -1146,9 +1189,13 @@ pub(crate) fn read_fabric_worldgen(
     let mut types = BTreeMap::new();
     let mut definitions = Vec::new();
     'entries: for (name, (_, physical)) in entries {
-        // Minecraft 26.3 discovers functions only in the singular directories.
+        // Minecraft 1.21 renamed these directories to the singular form, and 26.3 no longer reads
+        // the plural ones. Packs keep them for older versions, next to the singular copies.
         if resource_name(&name, "functions/", ".mcfunction").is_some()
-            || worldgen_resource_name(&name, "tags/functions/").is_some()
+            || resource_name(&name, "structures/", ".nbt").is_some()
+            || LEGACY_DIRECTORIES
+                .iter()
+                .any(|prefix| worldgen_resource_name(&name, prefix).is_some())
         {
             continue;
         }

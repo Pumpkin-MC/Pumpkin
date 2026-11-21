@@ -30,6 +30,11 @@ Los porcentajes cuentan hitos verificados con el mismo peso y se redondean al en
 
 El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorrido específico de Aria Backrooms. Los avances parciales que siguen mantienen los porcentajes en 54 % y 25 %.
 
+### Cobertura de mods de datos
+
+- Nether Gold Ore Drops Raw Gold 1.4 funciona completo desde su JAR publicado. El lector omite los directorios plurales anteriores a 1.21, como Minecraft 26.3, y acepta iconos de avances con componentes. [Pruebas](AOT.md#directorios-anteriores-a-121-e-iconos-con-componentes)
+- En el corpus de mods de datos siguen pendientes, por ejemplo, las etiquetas de estructuras de Trek, las tablas de arqueología de Dungeons and Taverns, los `spawn_overrides` de estructuras que el generador de criaturas de Pumpkin aún no aplica, los troncos y follajes restantes de Better Trees y los mundos de 4.064 bloques de Higher Heights.
+
 ### Avances parciales de Aria Backrooms
 
 - El host de `feature/compat-runtime` registra los 47 bloques completos de Filament. Fabric y Pumpkin coincidieron en los seis estados de bloque del cliente, los predicados entre JAR y la función original del coste de reparación en el mismo ensayo, también tras reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM. [Prueba combinada](AOT.md#filament-predicados-y-modificadores-en-la-misma-instancia)

@@ -43,10 +43,20 @@ fn enabled() -> bool {
     true
 }
 
+/// `display.icon`, vanilla `ItemStackTemplate.CODEC`.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Icon {
     pub id: String,
+    #[serde(default = "one_item")]
+    pub count: u8,
+    /// Data components of the icon, checked by the host against Pumpkin's component codecs.
+    #[serde(default)]
+    pub components: Option<serde_json::Map<String, serde_json::Value>>,
+}
+
+const fn one_item() -> u8 {
+    1
 }
 
 #[derive(Deserialize, Default)]
