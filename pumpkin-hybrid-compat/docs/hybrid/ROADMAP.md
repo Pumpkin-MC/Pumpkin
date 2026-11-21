@@ -35,19 +35,19 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - El host de `feature/compat-runtime` registra los 47 bloques completos de Filament. Fabric y Pumpkin coincidieron en los seis estados de bloque del cliente, los predicados entre JAR y la función original del coste de reparación en el mismo ensayo, también tras reiniciar. Pumpkin ejecutó SimpleJoinMessages sin JVM. [Prueba combinada](AOT.md#filament-predicados-y-modificadores-en-la-misma-instancia)
 - Los bloques no virtuales de tipo `vines` y `leaves` de Filament se registran sin JVM, y los bloques vanilla reales cuyos estados cede Polymer se muestran con su estado predeterminado. Fabric y Pumpkin coincidieron en nueve estados de cliente y tras reiniciar. Los 33 bloques virtuales requieren entidades de visualización. [Pruebas](AOT.md#enredaderas-hojas-y-bloques-vanilla-compartidos-con-filament)
 - Los ítems de los 47 bloques completos de Filament se registran sin JVM. El cliente recibió el mismo `minecraft:paper` con `item_model`, nombre y `$polymer:stack` que con Fabric y Polymer, también tras reiniciar. [Pruebas](AOT.md#ítems-de-bloque-de-filament-en-el-cliente)
-- El lector admite los 78 predicados originales de Aria Backrooms. Fabric y Pumpkin coincidieron en dos predicados `looking_at` con entidades vanilla, también tras reiniciar. El inventario del JAR íntegro sigue en `data/backrooms/filament/block/bars.json`, donde requiere `filament:area_execute`. [Prueba de mirada](AOT.md#predicados-sobre-la-entidad-que-mira-el-jugador)
-- Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La referencia Fabric con la definición original también concedió el avance de proximidad antes y después de reiniciar. [Pruebas de los barrotes](AOT.md#barrotes-de-filament-en-el-cliente)
+- El lector admite los 78 predicados originales de Aria Backrooms. Fabric y Pumpkin coincidieron en dos predicados `looking_at` con entidades vanilla, también tras reiniciar. [Prueba de mirada](AOT.md#predicados-sobre-la-entidad-que-mira-el-jugador)
+- Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La definición original concede el avance de proximidad en Fabric y Pumpkin, incluidos los barrotes recuperados del guardado. El inventario del JAR íntegro pasa los barrotes y llega a `data/backrooms/filament/decoration/dying_window.json`. [Prueba de proximidad](AOT.md#comandos-de-proximidad-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
 1. Incorporar los demás contratos de recursos que señale el inventario al comprobar el JAR íntegro. Los avances, daños, diálogos, modificadores de ítem y predicados ya se han comprobado por separado.
-2. Registrar los tipos de bloque restantes de Filament, con sus ítems y decoraciones. Completar los estados de Polymer, `filament:area_execute` y el paquete de recursos. Comparar los identificadores, lo que recibe el cliente y el guardado.
+2. Registrar los tipos de bloque restantes de Filament, con sus ítems y decoraciones. Completar los estados de Polymer y el paquete de recursos. Extender los comandos de proximidad a las decoraciones y comparar los identificadores, lo que recibe el cliente y el guardado.
 3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Ejecutar `filament:area_execute` para comprobar el avance original de `data/backrooms/filament/block/bars.json`. El host debe localizar los bloques activos, incluir los que llegan al cargar chunks del guardado y ejecutar sus comandos en el tick de Pumpkin. Siguen las proyecciones de enredaderas, hojas y los demás tipos de modelo utilizados por el JAR.
+**Siguiente contrato de implementación.** Completar las proyecciones de los 88 bloques originales con la referencia de Fabric, empezando por las enredaderas y las hojas. Después, cargar las decoraciones de Filament, empezando por la ventana que ejecuta una función en su zona de proximidad.
 
 ## 0. Evidencia y diseño
 

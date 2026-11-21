@@ -1,0 +1,89 @@
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -21,6 +21,7 @@
+ use tracing::{debug, error, info, warn};
+
+ mod active_chunks;
++pub mod block_tick_extension;
+ pub mod brightness;
+ pub mod chunker;
+ mod entity_index;
+@@ -802,6 +803,11 @@
+                 self.level.chunks_with_scheduled_ticks.insert(pos);
+             }
+             self.migrate_pending_block_entities(pos);
++            if let Some(extension) = block_tick_extension::get()
++                && let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|entry| entry.clone())
++            {
++                extension.chunk_activated(self, &chunk);
++            }
+         }
+
+         self.spawn_state.store(Arc::new(SpawnState::new(
+@@ -1929,6 +1935,9 @@
+
+         let t_chunks = std::time::Instant::now();
+         self.tick_chunks();
++        if let Some(extension) = block_tick_extension::get() {
++            extension.tick(self, server);
++        }
+         let chunk_elapsed = t_chunks.elapsed();
+
+         let players = self.players.load();
+@@ -6217,6 +6226,9 @@
+         let old_block = Block::from_state_id(replaced_block_state_id);
+         let new_block = Block::from_state_id(block_state_id);
+         let is_new_block = old_block != new_block;
++        if is_new_block && let Some(extension) = block_tick_extension::get() {
++            extension.block_changed(self, *position, old_block.id, new_block.id);
++        }
+         let block_moved = flags.contains(BlockFlags::MOVED);
+
+         if is_new_block
+diff --git a/crates/pumpkin-core/src/server/mod.rs b/crates/pumpkin-core/src/server/mod.rs
+--- a/crates/pumpkin-core/src/server/mod.rs
++++ b/crates/pumpkin-core/src/server/mod.rs
+@@ -991,7 +991,7 @@
+     }
+
+     /// Starts a command in the caller's phase and resumes it on the server tick if it waits.
+-    pub(crate) fn run_command(&self, source: CommandSource, command: String) {
++    pub fn run_command(&self, source: CommandSource, command: String) {
+         let dispatcher = self.command_dispatcher.load_full();
+         self.run_command_task(async move {
+             dispatcher.handle_resumable_command(&source, &command).await;
+diff --git a/crates/pumpkin-core/src/world/block_tick_extension.rs b/crates/pumpkin-core/src/world/block_tick_extension.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-core/src/world/block_tick_extension.rs
+@@ -0,0 +1,29 @@
++use std::sync::{Arc, OnceLock};
++
++use pumpkin_data::BlockId;
++use pumpkin_util::math::position::BlockPos;
++use pumpkin_world::chunk::ChunkData;
++
++use crate::server::Server;
++
++use super::World;
++
++/// Receives block changes from the world and can run work in the world's tick.
++pub trait BlockTickExtension: Send + Sync {
++    fn chunk_activated(&self, world: &World, chunk: &ChunkData);
++    fn block_changed(&self, world: &World, position: BlockPos, old: BlockId, new: BlockId);
++    fn tick(&self, world: &Arc<World>, server: &Arc<Server>);
++}
++
++static EXTENSION: OnceLock<Box<dyn BlockTickExtension>> = OnceLock::new();
++
++/// Installs the block lifecycle extension before starting the server.
++pub fn install(extension: Box<dyn BlockTickExtension>) -> Result<(), &'static str> {
++    EXTENSION
++        .set(extension)
++        .map_err(|_| "block tick extension already installed")
++}
++
++pub(super) fn get() -> Option<&'static dyn BlockTickExtension> {
++    EXTENSION.get().map(Box::as_ref)
++}

@@ -1419,7 +1419,17 @@ Quedan los tipos de modelo de enredaderas, hojas, cadenas, faroles, trampillas y
 
 El adaptador deriva los 32 tipos de modelo de barrotes de las cuatro conexiones y la propiedad `waterlogged`. Usa los estados de las cuatro variantes de cobre encerado en el orden de Polymer 0.18.7. Una prueba comprueba que cada estado se asigna a un único tipo.
 
-Un JAR de ensayo conservó el modelo y las cuatro orientaciones de los barrotes originales de Aria Backrooms y omitió su comportamiento de proximidad. Fabric y Pumpkin enviaron el estado 9871 hacia el norte y el sur y el 9866 hacia el este y el oeste, con el mismo ID del bloque guardado al reabrir el mundo. El JAR íntegro todavía requiere `filament:area_execute`. Fabric ya confirmó que su definición original concede el avance al acercarse, lo mantiene revocado fuera del radio y vuelve a concederlo después de reiniciar.
+Un primer JAR de ensayo conservó el modelo y las cuatro orientaciones de los barrotes originales de Aria Backrooms. Fabric y Pumpkin enviaron el estado 9871 hacia el norte y el sur y el 9866 hacia el este y el oeste, con el mismo ID del bloque guardado al reabrir el mundo.
+
+#### Comandos de proximidad de Filament
+
+El lector admite `filament:area_execute` con radio, activación e intervalo escalares. El host mantiene un índice de bloques con este comportamiento por mundo y chunk activo. Al activarse un chunk, consulta sus paletas y recorre únicamente las secciones que contienen algún bloque relevante. Actualiza el índice al colocar o sustituir un bloque. En el tick consulta los jugadores dentro del volumen y despacha los comandos con el jugador como `@s`. Los comandos pasan por el ejecutor de Pumpkin y pueden reanudarse en su tick. [Parche del host aislado](experiments/fabric-block-tick-extension.patch)
+
+El JAR de ensayo conservó byte por byte los barrotes y el avance original de Aria Backrooms 1.1.0. Fabric 26.3 y Pumpkin comprobaron que el avance se mantiene revocado fuera de la altura del volumen y que se concede al acercarse. Tras reabrir el mundo, ambos conservaron los estados de bloque y el avance, y volvieron a concederlo al revocarlo en la zona de proximidad. Pumpkin reutilizó SimpleJoinMessages con `PATH` vacío y sin bibliotecas JVM.
+
+Otro JAR comprobó la entrada, la repetición y la salida con contadores y un bloque distinto. La lista de entrada prevaleció sobre el comando individual. El comando repetido comprobó el bloque en las coordenadas relativas de `at_block`, y el contador dejó de subir tras salir. Fabric y Pumpkin coincidieron también después de reiniciar.
+
+La lectura del JAR íntegro avanza hasta `data/backrooms/filament/decoration/dying_window.json`. Quedan las decoraciones, los parámetros dependientes de propiedades del bloque y el filtro de permisos de Filament. [JAR y hash](../../worldgen-artifacts.lock)
 
 #### Enredaderas, hojas y bloques vanilla compartidos con Filament
 
@@ -1489,7 +1499,7 @@ Un cliente apuntó a un soporte para armaduras y a una vaca con predicados que c
 
 Cuatro JAR de ensayo combinaron las definiciones originales de 47 bloques completos, un predicado de coordenadas de Aria Backrooms, una referencia a ese predicado desde otro JAR y el avance, la función y el modificador originales del coste de reparación. Fabric 26.3 y Pumpkin coincidieron en los seis estados de bloque que leyó el cliente. Ambos comprobaron la condición falsa fuera de la cota y resolvieron la referencia en la dimensión de ensayo. El pico pasó de coste 9 a 0 dentro de la dimensión y conservó su dato personalizado. El pico y los bloques se recuperaron al reabrir el mundo.
 
-Pumpkin ejecutó SimpleJoinMessages con un módulo nativo compilado en el primer arranque y reutilizado con `PATH` vacío en el segundo. El ensayo comprobó que el proceso no cargó `libjvm` ni `libjli`. La serie de 89 parches se aplicó en un checkout limpio de Pumpkin `f38758a86`. El análisis del JAR íntegro sigue pendiente de `filament:area_execute` en `data/backrooms/filament/block/bars.json`.
+Pumpkin ejecutó SimpleJoinMessages con un módulo nativo compilado en el primer arranque y reutilizado con `PATH` vacío en el segundo. El ensayo comprobó que el proceso no cargó `libjvm` ni `libjli`. La serie de 89 parches se aplicó en un checkout limpio de Pumpkin `f38758a86`.
 
 ### Avances al dormir y consumir un objeto
 

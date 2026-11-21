@@ -15,6 +15,7 @@ mod dimensions;
 mod energy;
 mod fabric_command;
 mod filament_blocks;
+mod filament_areas;
 mod generator;
 mod jigsaw;
 mod jigsaw_structures;

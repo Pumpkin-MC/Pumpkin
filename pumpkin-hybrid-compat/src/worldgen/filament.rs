@@ -200,6 +200,42 @@ const fn burn() -> u8 {
     5
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AreaExecute {
+    pub radius: u32,
+    pub enabled: bool,
+    pub interval: i32,
+    pub enter_command: Option<String>,
+    pub enter_commands: Option<Vec<String>>,
+    pub repeat_command: Option<String>,
+    pub repeat_commands: Option<Vec<String>>,
+    pub exit_command: Option<String>,
+    pub exit_commands: Option<Vec<String>>,
+    pub at_block: bool,
+    pub ignore_height: bool,
+    pub console: bool,
+}
+
+impl Default for AreaExecute {
+    fn default() -> Self {
+        Self {
+            radius: 16,
+            enabled: true,
+            interval: 40,
+            enter_command: None,
+            enter_commands: None,
+            repeat_command: None,
+            repeat_commands: None,
+            exit_command: None,
+            exit_commands: None,
+            at_block: false,
+            ignore_height: false,
+            console: false,
+        }
+    }
+}
+
 #[derive(Debug)]
 pub struct FilamentBlock {
     pub id: String,
@@ -211,6 +247,7 @@ pub struct FilamentBlock {
     pub properties: FilamentBlockProperties,
     pub horizontal_facing: bool,
     pub flammable: Option<Flammable>,
+    pub area_execute: Option<AreaExecute>,
 }
 
 impl FilamentBlock {
@@ -239,6 +276,7 @@ impl FilamentBlock {
         }
         let mut horizontal_facing = false;
         let mut flammable = None;
+        let mut area_execute = None;
         for (name, config) in raw.behaviour {
             match name.strip_prefix("filament:").unwrap_or(&name) {
                 "horizontal_facing"
@@ -249,6 +287,11 @@ impl FilamentBlock {
                 "flammable" => {
                     flammable = Some(
                         serde_json::from_value(config).map_err(|e| format!("flammable: {e}"))?,
+                    );
+                }
+                "area_execute" => {
+                    area_execute = Some(
+                        serde_json::from_value(config).map_err(|e| format!("area_execute: {e}"))?,
                     );
                 }
                 other => return Err(format!("comportamiento {other} fuera del contrato").into()),
@@ -263,6 +306,7 @@ impl FilamentBlock {
             properties: raw.properties,
             horizontal_facing,
             flammable,
+            area_execute,
         })
     }
 
@@ -410,7 +454,7 @@ mod tests {
         assert!(FilamentBlock::parse(format!("{base}}}").as_bytes()).is_ok());
         for (extra, expected) in [
             (
-                r#","behaviour":{"filament:area_execute":{}}"#,
+                r#","behaviour":{"filament:area_execute":{"radius":{"facing=north":5}}}"#,
                 "area_execute",
             ),
             (r#","sound":"x""#, "sound"),

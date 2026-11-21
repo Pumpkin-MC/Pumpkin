@@ -3,7 +3,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 
-use pumpkin_data::Block;
 use pumpkin_data::block_registry::{
     BlockDrops, BlockRegistration, PlacementRule, PlacementSource, PropertyDefinition,
     PropertyKind, ShapeDefinition,
@@ -12,9 +11,10 @@ use pumpkin_data::block_state::BlockStateId;
 use pumpkin_data::client_items::ClientItem;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_registry::ItemRegistration;
+use pumpkin_data::{Block, BlockId};
 use pumpkin_hybrid_compat::{
     Result,
-    worldgen::filament::{BlockModel, FilamentBlock},
+    worldgen::filament::{AreaExecute, BlockModel, FilamentBlock},
 };
 
 /// `HORIZONTAL_FACING` values in vanilla order.
@@ -337,7 +337,9 @@ pub(super) fn register(
     let error = error_state()?;
     let mut allocator = Allocator::default();
     let mut view = ClientView::default();
-    for (path, (jar, definition)) in &definitions {
+    let total = definitions.len();
+    let mut areas: HashMap<BlockId, AreaExecute> = HashMap::new();
+    for (path, (jar, definition)) in definitions {
         let fail =
             |error: Box<dyn std::error::Error>| format!("{}: {path}: {error}", jar.display());
         if definition.properties.r#virtual {
@@ -349,7 +351,7 @@ pub(super) fn register(
             )
             .into());
         }
-        let block = Block::register_dynamic(registration(definition).map_err(fail)?)
+        let block = Block::register_dynamic(registration(&definition).map_err(fail)?)
             .map_err(|e| fail(e.to_string().into()))?;
         if let Some(flammable) = definition.flammable {
             Block::set_dynamic_flammable(&definition.id, flammable.spread, flammable.burn)
@@ -385,7 +387,7 @@ pub(super) fn register(
         ));
         let mut shown = HashMap::new();
         for (key, model) in definition.request_order() {
-            let state = state_of(block, definition, key).map_err(fail)?;
+            let state = state_of(block, &definition, key).map_err(fail)?;
             if let Some(model_type) = definition.model_type(key) {
                 let (client, fresh) = allocator.request(&model_type, model).map_err(fail)?;
                 if fresh {
@@ -400,10 +402,17 @@ pub(super) fn register(
             view.states
                 .push((state, shown.get(&state).copied().unwrap_or(error)));
         }
+        if let Some(area) = definition.area_execute
+            && area.enabled
+            && area.interval > 0
+        {
+            areas.insert(block.id, area);
+        }
     }
-    if !definitions.is_empty() {
-        println!("Bloques Filament: {}", definitions.len());
+    if total != 0 {
+        println!("Bloques Filament: {total}");
     }
+    super::filament_areas::install(areas)?;
     Ok(view)
 }
 
