@@ -20,6 +20,26 @@ use pumpkin_hybrid_compat::{
 /// `HORIZONTAL_FACING` values in vanilla order.
 const FACINGS: [&str; 4] = ["north", "south", "west", "east"];
 
+// The four connection bits in Polymer's BARS_* enum order.
+const BAR_CONNECTIONS: [&str; 16] = [
+    "center",
+    "north",
+    "south",
+    "north_south",
+    "west",
+    "north_west",
+    "south_west",
+    "north_south_west",
+    "east",
+    "north_east",
+    "east_south",
+    "north_east_south",
+    "east_west",
+    "north_east_west",
+    "east_south_west",
+    "north_east_south_west",
+];
+
 /// Value of `key` in a generated state.
 fn property(state: u16, key: &str) -> Option<&'static str> {
     use pumpkin_data::block_properties::BlockProperties as _;
@@ -57,6 +77,9 @@ fn states_of<'a>(blocks: &'a [&'static Block]) -> impl Iterator<Item = (&'static
 
 /// The generated states Polymer hands out for a model type, in `DefaultModelData`'s order.
 fn usable_states(model_type: &str) -> Result<Vec<u16>> {
+    if let Some(bars) = model_type.strip_prefix("bars_") {
+        return bar_states(bars);
+    }
     let not_default =
         |(block, state): &(&'static Block, u16)| *state != block.default_state.id.as_u16();
     match model_type {
@@ -126,6 +149,42 @@ fn shown_instead(state: u16) -> Result<u16> {
         values.push(("waterlogged", waterlogged));
     }
     with_values(block, base, &values)
+}
+
+fn bar_states(model: &str) -> Result<Vec<u16>> {
+    let dry = model.strip_suffix("_waterlogged");
+    let connections = BAR_CONNECTIONS
+        .iter()
+        .position(|name| *name == dry.unwrap_or(model))
+        .ok_or_else(|| format!("tipo de modelo de Filament bars_{model} fuera del contrato"))?;
+    let properties = [
+        ("north", connections & 1 != 0),
+        ("south", connections & 2 != 0),
+        ("west", connections & 4 != 0),
+        ("east", connections & 8 != 0),
+        ("waterlogged", dry.is_some()),
+    ];
+    [
+        &Block::WAXED_COPPER_BARS,
+        &Block::WAXED_EXPOSED_COPPER_BARS,
+        &Block::WAXED_WEATHERED_COPPER_BARS,
+        &Block::WAXED_OXIDIZED_COPPER_BARS,
+    ]
+    .into_iter()
+    .map(|block| {
+        let values = properties
+            .into_iter()
+            .map(|(key, set)| {
+                block
+                    .parse_property(key, if set { "true" } else { "false" })
+                    .map_err(|error| format!("{}: {key}: {error:?}", block.name))
+            })
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(block
+            .apply_properties(block.default_state.id, &values)
+            .as_u16())
+    })
+    .collect()
 }
 
 /// The state Filament shows for block states without a model: `test_block[mode=fail]`.
@@ -346,4 +405,33 @@ pub(super) fn register(
         println!("Bloques Filament: {}", definitions.len());
     }
     Ok(view)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn polymer_bar_slots_match_minecraft_states() {
+        let north_south = usable_states("bars_north_south").unwrap();
+        let east_west = usable_states("bars_east_west").unwrap();
+        let flooded_east_west = usable_states("bars_east_west_waterlogged").unwrap();
+        assert_eq!(north_south.len(), 4);
+        assert_eq!(east_west.len(), 4);
+        assert_eq!(flooded_east_west.len(), 4);
+        assert_eq!(north_south[0], 9871);
+        assert_eq!(east_west[0], 9866);
+        assert_ne!(east_west[0], flooded_east_west[0]);
+        assert!(usable_states("bars_north_north").is_err());
+        let mut states = std::collections::HashSet::new();
+        for shape in BAR_CONNECTIONS {
+            for suffix in ["", "_waterlogged"] {
+                let pool = usable_states(&format!("bars_{shape}{suffix}")).unwrap();
+                assert_eq!(pool.len(), 4);
+                for state in pool {
+                    assert!(states.insert(state));
+                }
+            }
+        }
+    }
 }

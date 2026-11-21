@@ -1,0 +1,100 @@
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -12,6 +12,7 @@
+ };
+ use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+ use pumpkin_util::loot_table::LootNumberProvider;
++use pumpkin_util::math::boundingbox::BoundingBox;
+ use pumpkin_util::math::position::BlockPos;
+ use pumpkin_util::random::RandomImpl;
+ use serde_json::Value;
+@@ -147,9 +148,6 @@
+                     }
+                 })
+             }),
+-            "type_specific/player" => entity
+-                .get_player()
+-                .is_some_and(|player| matches_player_advancements(player, expected)),
+             "location" => {
+                 let pos = entity.get_entity().pos.load();
+                 let world_arc = entity.get_entity().world.load();
+@@ -291,11 +289,14 @@
+             let lvl_ok = obj.get("level").is_none_or(|lvl| {
+                 integer_matches(player.experience_level.load(Ordering::Relaxed), lvl)
+             });
+-            let look_ok = obj.get("looking_at").is_none_or(|look_pred| {
+-                let target = player.get_target_entity(&player.world(), 64.0);
+-                target.is_some_and(|t| entity_matches(t.as_ref(), look_pred, params))
+-            });
+-            gm_ok && lvl_ok && look_ok
++            gm_ok
++                && lvl_ok
++                && obj
++                    .get("advancements")
++                    .is_none_or(|checks| matches_player_advancements(player, checks))
++                && obj
++                    .get("looking_at")
++                    .is_none_or(|look| matches_look_target(player, look, params))
+         }
+         "lightning" => obj
+             .get("blocks_set_on_fire")
+@@ -304,11 +305,53 @@
+     }
+ }
+
+-fn matches_player_advancements(player: &crate::entity::player::Player, predicate: &Value) -> bool {
+-    let Some(fields) = predicate.as_object().filter(|fields| fields.len() == 1) else {
+-        return false;
+-    };
+-    let Some(checks) = fields.get("advancements").and_then(Value::as_object) else {
++fn matches_look_target(
++    player: &crate::entity::player::Player,
++    predicate: &Value,
++    params: &LootContextParameters<'_>,
++) -> bool {
++    let observer = player.get_entity();
++    let start = observer.get_eye_pos();
++    let end = start + player.get_looking_vector() * 100.0;
++    let search_box = BoundingBox::new_array(
++        [start.x.min(end.x), start.y.min(end.y), start.z.min(end.z)],
++        [start.x.max(end.x), start.y.max(end.y), start.z.max(end.z)],
++    )
++    .expand_all(1.0);
++    let world = player.world();
++    // Vanilla checks the nearest non-spectator before evaluating the predicate and sight.
++    let target = world
++        .get_all_at_box(&search_box)
++        .into_iter()
++        .filter(|candidate| {
++            candidate.get_entity().entity_id != observer.entity_id && !candidate.is_spectator()
++        })
++        .filter_map(|candidate| {
++            let hit = candidate
++                .get_entity()
++                .bounding_box
++                .load()
++                .clip(start, end)?;
++            Some((hit.squared_distance_to_vec(&start), candidate))
++        })
++        .min_by(|(left, _), (right, _)| left.total_cmp(right))
++        .map(|(_, candidate)| candidate);
++    target.is_some_and(|target| {
++        entity_matches(
++            target.as_ref(),
++            predicate,
++            &LootContextParameters {
++                position: Some(observer.pos.load()),
++                world: Some(&world),
++                is_on_fire: None,
++                ..params.clone()
++            },
++        ) && observer.has_line_of_sight(target.get_entity())
++    })
++}
++
++fn matches_player_advancements(player: &crate::entity::player::Player, checks: &Value) -> bool {
++    let Some(checks) = checks.as_object() else {
+         return false;
+     };
+     let Ok(player) = player.advancements.try_lock() else {

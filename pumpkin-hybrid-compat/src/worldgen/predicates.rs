@@ -47,7 +47,9 @@ fn condition(value: &Value, depth: usize) -> Result<()> {
         "entity_properties" => {
             fields.len() == 3
                 && value.get("entity").and_then(Value::as_str) == Some("this")
-                && value.get("predicate").is_some_and(valid_entity)
+                && value
+                    .get("predicate")
+                    .is_some_and(|entity| valid_entity(entity, depth + 1))
         }
         _ => false,
     };
@@ -104,7 +106,10 @@ fn valid_location(predicate: &Value) -> bool {
     })
 }
 
-fn valid_entity(predicate: &Value) -> bool {
+fn valid_entity(predicate: &Value, depth: usize) -> bool {
+    if depth >= 64 {
+        return false;
+    }
     members(predicate, |key, val| match bare(key) {
         "location" => valid_location(val),
         "entity_type" => selectors(val),
@@ -136,18 +141,17 @@ fn valid_entity(predicate: &Value) -> bool {
             ) && item.as_object().is_some_and(|fields| fields.len() == 1)
                 && item.get("items").is_some_and(selectors)
         }),
-        "type_specific/player" => {
-            val.as_object().is_some_and(|fields| fields.len() == 1)
-                && val.get("advancements").is_some_and(|advancements| {
-                    members(advancements, |id, progress| {
-                        valid_resource_id(id)
-                            && (progress.is_boolean()
-                                || progress.as_object().is_some_and(|criteria| {
-                                    criteria.values().all(Value::is_boolean)
-                                }))
-                    })
-                })
-        }
+        "type_specific/player" => members(val, |key, field| match key {
+            "advancements" => members(field, |id, progress| {
+                valid_resource_id(id)
+                    && (progress.is_boolean()
+                        || progress
+                            .as_object()
+                            .is_some_and(|criteria| criteria.values().all(Value::is_boolean)))
+            }),
+            "looking_at" => valid_entity(field, depth + 1),
+            _ => false,
+        }),
         _ => false,
     })
 }
@@ -172,5 +176,29 @@ pub fn visit_predicate_references(value: &Value, visit: &mut impl FnMut(&str)) {
     }
     if let Some(term) = fields.get("term") {
         visit_predicate_references(term, visit);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate;
+    use serde_json::json;
+
+    #[test]
+    fn validates_looking_at_with_advancement_requirements() {
+        let mut value = json!({
+            "type": "minecraft:entity_properties",
+            "entity": "this",
+            "predicate": {
+                "minecraft:type_specific/player": {
+                    "looking_at": { "minecraft:entity_type": "example:creature" },
+                    "advancements": { "example:surveyor": true }
+                }
+            }
+        });
+        assert!(validate(&value).is_ok());
+        let looking_at = &mut value["predicate"]["minecraft:type_specific/player"]["looking_at"];
+        *looking_at = json!({ "minecraft:entity_type": "bad name" });
+        assert!(validate(&value).is_err());
     }
 }

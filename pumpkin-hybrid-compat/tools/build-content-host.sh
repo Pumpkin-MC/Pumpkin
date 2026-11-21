@@ -112,6 +112,7 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-damage-types.pa
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-dialogs.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-item-modifiers.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-named-predicates.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-predicate-looking-at.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-filament-blocks.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-filament-items.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-filament-shared-states.patch"

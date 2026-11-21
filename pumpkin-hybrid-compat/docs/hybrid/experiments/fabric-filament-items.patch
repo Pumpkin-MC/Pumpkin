@@ -50,29 +50,7 @@ diff --git a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs b/crates/
      let component_count = stack
          .patch
          .iter()
-@@ -297,13 +312,14 @@
-             .try_into()
-             .map_err(|_| ReadingError::Message("Invalid item id!".into()))?;
-
--        Ok(ItemStackSerializer(Cow::Owned(
--            ItemStack::new_with_component(
--                item_count.0 as u8,
--                Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
--                patch,
--            ),
--        )))
-+        let stack = ItemStack::new_with_component(
-+            item_count.0 as u8,
-+            Item::from_id(item_id_u16).unwrap_or(&Item::AIR),
-+            patch,
-+        );
-+        // A projected stack sent back, as in creative mode, means the registered item.
-+        let stack = pumpkin_data::client_items::restore(&stack).unwrap_or(stack);
-+        Ok(ItemStackSerializer(Cow::Owned(stack)))
-     }
-
-     pub fn read_with_version(
-@@ -741,6 +757,8 @@
+@@ -741,6 +756,8 @@
 
      #[must_use]
      pub fn hash_equals(&self, other: &ItemStack) -> bool {
@@ -81,6 +59,17 @@ diff --git a/crates/pumpkin-protocol/src/codec/item_stack_seralizer.rs b/crates/
          if let Some(hash) = &self.0 {
              if hash.item_id != other.item.id.into() || hash.count != other.item_count.into() {
                  return false;
+diff --git a/crates/pumpkin-core/src/net/java/play/set_creative_slot.rs b/crates/pumpkin-core/src/net/java/play/set_creative_slot.rs
+--- a/crates/pumpkin-core/src/net/java/play/set_creative_slot.rs
++++ b/crates/pumpkin-core/src/net/java/play/set_creative_slot.rs
+@@ -15,6 +15,7 @@
+         let item_stack = packet
+             .clicked_item
+             .to_stack_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION);
++        let item_stack = pumpkin_data::client_items::restore(&item_stack).unwrap_or(item_stack);
+         let mut creative_event =
+             crate::plugin::api::events::inventory::inventory_creative::InventoryCreativeEvent::new(
+                 player.clone(),
 diff --git a/crates/pumpkin-data/src/client_items.rs b/crates/pumpkin-data/src/client_items.rs
 new file mode 100644
 --- /dev/null

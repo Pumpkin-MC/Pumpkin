@@ -1413,7 +1413,13 @@ El JAR de ensayo contiene los 47 bloques originales de Aria Backrooms 1.1.0 de t
 
 Los dos primeros coinciden con la observación anterior del JAR íntegro. Las comprobaciones de servidor por ID y propiedad pasaron antes de guardar y al reabrir el mismo mundo en los dos servidores. Pumpkin ejecutó SimpleJoinMessages con la caché nativa compilada y después reutilizada, con `PATH` vacío y sin `libjvm` ni `libjli`.
 
-Quedan los otros tipos de modelo de Polymer (enredaderas, hojas, barrotes, cadenas, faroles, trampillas y sensores), los ítems de bloque, `filament:area_execute`, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa. El inventario del JAR íntegro supera los bloques completos y se detiene en `data/backrooms/filament/block/bars.json` por `filament:area_execute`.
+Quedan los tipos de modelo de enredaderas, hojas, cadenas, faroles, trampillas y sensores, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa.
+
+#### Barrotes de Filament en el cliente
+
+El adaptador deriva los 32 tipos de modelo de barrotes de las cuatro conexiones y la propiedad `waterlogged`. Usa los estados de las cuatro variantes de cobre encerado en el orden de Polymer 0.18.7. Una prueba comprueba que cada estado se asigna a un único tipo.
+
+Un JAR de ensayo conservó el modelo y las cuatro orientaciones de los barrotes originales de Aria Backrooms y omitió su comportamiento de proximidad. Fabric y Pumpkin enviaron el estado 9871 hacia el norte y el sur y el 9866 hacia el este y el oeste, con el mismo ID del bloque guardado al reabrir el mundo. El JAR íntegro todavía requiere `filament:area_execute`. Fabric ya confirmó que su definición original concede el avance al acercarse, lo mantiene revocado fuera del radio y vuelve a concederlo después de reiniciar.
 
 #### Enredaderas, hojas y bloques vanilla compartidos con Filament
 
@@ -1429,7 +1435,9 @@ El host registra el ítem de cada bloque de Filament como ítem dinámico vincul
 
 Con el mismo JAR de 47 bloques originales se dieron `void_stone`, `level_0_light` y `level_5_window` en cantidades de 3, 1 y 64. Fabric 26.3 con Filament 1.8.12 y Polymer 0.18.7 y Pumpkin coincidieron en el ítem, la cantidad, el nombre y el parche de componentes de cada pila que listó el cliente, en el arranque inicial y al reabrir el mismo mundo. El recuento por ID en el servidor encontró las tres pilas antes y después de reiniciar. En los dos servidores el cliente de ensayo no listó la primera ranura de la barra rápida en algunas ejecuciones, aunque el servidor contaba sus tres unidades. Pumpkin ejecutó SimpleJoinMessages desde caché con `PATH` vacío y sin JVM.
 
-Quedan las pilas con componentes propios, la descripción adicional que Polymer copia en `lore` y los componentes que Polymer copia del ítem original, como el tamaño de pila distinto de 64. También queda comprobar la colocación con el ítem desde un cliente y la devolución en modo creativo de extremo a extremo.
+Un cliente 26.3 devolvió una pila proyectada de `backrooms:level_0_light` al inventario creativo. Fabric y Pumpkin conservaron el ID original en la nueva ranura y al volver a cargar el mundo. Pumpkin restaura la pila en el manejador de inventario creativo después de verificar el modo de juego, también para el formato con longitud que usa 26.3.
+
+Quedan la colocación desde el cliente, el texto adicional de `lore` y la presentación de componentes propios del ítem, como un tamaño de pila distinto de 64.
 
 ### Avances al pisar un bloque
 
@@ -1469,7 +1477,13 @@ El lector descubre `data/<namespace>/predicate/<ruta>.json`. Los predicados de J
 
 En un JAR de ensayo, Fabric 26.3 y Pumpkin evaluaron los archivos originales `below_y_100`, `outside_260` y `advancement/photoshop`. La posición de la entidad se comprobó por separado del origen del comando. Un segundo JAR referenció el primero y distinguió el progreso parcial del avance completo. El resultado se conservó al reabrir el mismo mundo y Pumpkin ejecutó SimpleJoinMessages sin JVM.
 
-El inventario aceptó 76 de los 78 archivos originales de predicados de Aria Backrooms en un JAR de ensayo. Los que consultan a qué entidad mira el jugador quedan pendientes. Este recuento mide la lectura de los archivos. [JAR y hash](../../worldgen-artifacts.lock)
+El inventario admite los 78 archivos originales de predicados de Aria Backrooms en un JAR de ensayo, incluidos los dos que consultan a qué entidad mira el jugador. Este recuento mide la lectura de los archivos. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Predicados sobre la entidad que mira el jugador
+
+`type_specific/player.looking_at` evalúa la entidad más cercana que intersecta la mirada hasta 100 bloques. Sigue el orden de Minecraft 26.3. Excluye espectadores, comprueba el predicado sobre esa entidad y verifica la línea de visión del jugador. El filtro se puede combinar con requisitos de avances. [Parche del host aislado](experiments/fabric-predicate-looking-at.patch)
+
+Un cliente apuntó a un soporte para armaduras y a una vaca con predicados que conservaron la estructura de los archivos originales. Fabric y Pumpkin coincidieron al mirar en dirección contraria, interponer piedra y colocar la vaca delante. Aceptaron el soporte a 80 bloques y lo rechazaron a 101. El resultado dentro del alcance se conservó después de reiniciar con SimpleJoinMessages, con la caché nativa reutilizada y sin JVM en Pumpkin. La prueba de juego con las entidades de Filament `backrooms:hound` y `backrooms:smiler` queda pendiente de registrarlas.
 
 ### Filament, predicados y modificadores en la misma instancia
 
