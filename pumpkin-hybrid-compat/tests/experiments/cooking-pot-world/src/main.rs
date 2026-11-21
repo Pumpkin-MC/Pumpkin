@@ -18,6 +18,8 @@ mod filament_areas;
 mod filament_blocks;
 mod filament_containers;
 mod filament_decorations;
+mod filament_entities;
+mod filament_footprint;
 mod generator;
 mod jigsaw;
 mod jigsaw_structures;
@@ -603,6 +605,8 @@ async fn run() -> Result<()> {
     let mut damage_resources = damage_types::DamageResources::default();
     let mut dialog_jars = Vec::new();
     let mut filament_jars = Vec::new();
+    let mut filament_entity_jars = Vec::new();
+    let mut filament_models = std::collections::BTreeSet::new();
     let mut structure_templates = HashMap::new();
     let mut processor_jars = Vec::new();
     let mut pool_jars = Vec::new();
@@ -625,6 +629,10 @@ async fn run() -> Result<()> {
         if !worldgen.filament_blocks.is_empty() {
             filament_jars.push((jar.clone(), worldgen.filament_blocks));
         }
+        if !worldgen.filament_entities.is_empty() {
+            filament_entity_jars.push((jar.clone(), worldgen.filament_entities));
+        }
+        filament_models.extend(worldgen.filament_models.into_keys());
         if !worldgen.commands.is_empty() {
             fabric_commands.push(jar.clone());
         }
@@ -786,6 +794,7 @@ async fn run() -> Result<()> {
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let filament = filament_blocks::register(filament_jars, &mut entities)?;
+    filament_entities::install(filament_entity_jars, &filament_models)?;
     if !filament.items.is_empty() {
         pumpkin_data::client_items::install(filament.items)?;
     }

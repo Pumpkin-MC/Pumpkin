@@ -1,0 +1,121 @@
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -977,6 +977,15 @@
+         false
+     }
+
++    fn interact_at(
++        &self,
++        player: &Arc<Player>,
++        item_stack: &mut ItemStack,
++        _hit: Vector3<f64>,
++    ) -> bool {
++        self.interact(player, item_stack)
++    }
++
+     fn interact_with_hand(
+         &self,
+         player: &Arc<Player>,
+--- a/crates/pumpkin-core/src/entity/interaction.rs
++++ b/crates/pumpkin-core/src/entity/interaction.rs
+@@ -46,7 +46,7 @@
+     interaction_handler: Option<InteractionHandler>,
+ }
+
+-type InteractionHandler = Box<dyn Fn(&Arc<Player>) -> bool + Send + Sync>;
++type InteractionHandler = Box<dyn Fn(&Arc<Player>, Option<Vector3<f64>>) -> bool + Send + Sync>;
+
+ impl InteractionEntity {
+     pub fn new(entity: Entity) -> Arc<Self> {
+@@ -304,7 +304,7 @@
+
+     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
+         if let Some(handler) = &self.interaction_handler {
+-            return handler(player);
++            return handler(player, None);
+         }
+         let timestamp = self.entity.world.load().get_world_age();
+         *self
+@@ -316,4 +316,16 @@
+         });
+         true
+     }
++
++    fn interact_at(
++        &self,
++        player: &Arc<Player>,
++        item_stack: &mut ItemStack,
++        hit: Vector3<f64>,
++    ) -> bool {
++        self.interaction_handler.as_ref().map_or_else(
++            || self.interact(player, item_stack),
++            |handler| handler(player, Some(hit)),
++        )
++    }
+ }
+--- a/crates/pumpkin-core/src/entity/player.rs
++++ b/crates/pumpkin-core/src/entity/player.rs
+@@ -343,6 +343,13 @@
+ const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
+ const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
+
++fn persistent_vehicle_uuid(vehicle: &Entity) -> Option<Uuid> {
++    vehicle
++        .save_to_chunk
++        .load(Ordering::Relaxed)
++        .then_some(vehicle.entity_uuid)
++}
++
+ fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
+     let value = uuid.as_u128();
+     let mut root_vehicle = NbtCompound::new();
+@@ -1465,11 +1472,10 @@
+
+         let vehicle = self.living_entity.entity.get_vehicle();
+         if let Some(vehicle) = vehicle {
++            let vehicle = vehicle.get_entity();
+             self.root_vehicle_uuid
+-                .store(Some(vehicle.get_entity().entity_uuid));
+-            vehicle
+-                .get_entity()
+-                .remove_passenger_on_disconnect(self.entity_id());
++                .store(persistent_vehicle_uuid(vehicle));
++            vehicle.remove_passenger_on_disconnect(self.entity_id());
+         }
+
+         self.stats
+@@ -8526,12 +8532,10 @@
+             write_last_death_location(nbt, dimension, pos);
+         }
+
+-        let vehicle_uuid = self
+-            .living_entity
+-            .entity
+-            .get_vehicle()
+-            .map(|vehicle| vehicle.get_entity().entity_uuid)
+-            .or_else(|| self.root_vehicle_uuid.load());
++        let vehicle_uuid = match self.living_entity.entity.get_vehicle() {
++            Some(vehicle) => persistent_vehicle_uuid(vehicle.get_entity()),
++            None => self.root_vehicle_uuid.load(),
++        };
+         if let Some(vehicle_uuid) = vehicle_uuid {
+             write_root_vehicle(nbt, vehicle_uuid);
+         }
+--- a/crates/pumpkin-core/src/net/java/play/interact.rs
++++ b/crates/pumpkin-core/src/net/java/play/interact.rs
+@@ -109,8 +109,13 @@
+                             let before = stack.clone();
+                             let native_interaction =
+                                 event.target.interact_with_hand(player, &mut stack, hand);
+-                            let interacted = native_interaction
+-                                .unwrap_or_else(|| event.target.interact(player, &mut stack));
++                            let interacted = native_interaction.unwrap_or_else(|| {
++                                if let Some(hit) = interact.target_position {
++                                    event.target.interact_at(player, &mut stack, hit)
++                                } else {
++                                    event.target.interact(player, &mut stack)
++                                }
++                            });
+                             let item_id = before.item.id;
+                             if !interacted {
+                                 server

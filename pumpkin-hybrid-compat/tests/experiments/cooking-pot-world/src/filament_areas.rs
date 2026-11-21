@@ -5,7 +5,10 @@ use pumpkin_core::command::CommandSender;
 use pumpkin_core::entity::player::Player;
 use pumpkin_core::net::ClientPlatform;
 use pumpkin_core::server::Server;
-use pumpkin_core::world::{World, block_tick_extension};
+use pumpkin_core::world::{
+    World,
+    block_tick_extension::{self, BlockChanges, BlockTickExtension},
+};
 use pumpkin_data::{Block, BlockId, BlockStateId, item::Item};
 use pumpkin_hybrid_compat::{
     Result,
@@ -19,9 +22,10 @@ use pumpkin_util::BlockDirection;
 use pumpkin_util::math::{
     boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
-use pumpkin_world::chunk::ChunkData;
+use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
 use super::filament_decorations::Visuals;
+use super::filament_footprint::{Part, replacement_after_break};
 
 type Chunks = HashMap<Vector2<i32>, HashMap<BlockPos, AreaBlock>>;
 
@@ -71,11 +75,96 @@ impl Areas {
             return None;
         }
         let id = Block::from_state_id(state).id;
-        self.tracks(id).then_some(id)
+        (self.tracks(id) && self.allows_block_entity(state)).then_some(id)
     }
 }
 
-impl block_tick_extension::BlockTickExtension for Areas {
+fn inventory_root(
+    decoration: &Decoration,
+    world: &World,
+    position: BlockPos,
+    state: BlockStateId,
+) -> Option<BlockPos> {
+    let Some(footprint) = &decoration.footprint else {
+        return Some(position);
+    };
+    let part = Part::new(footprint, position, state)?;
+    let root = world.get_block_state_id_if_loaded(&part.root)?;
+    part.matches(0, root).then_some(part.root)
+}
+
+impl BlockTickExtension for Areas {
+    fn placement_group(
+        &self,
+        world: &World,
+        position: BlockPos,
+        state: BlockStateId,
+    ) -> Option<BlockChanges> {
+        let (decoration, _) = self.decorations.get(&state.to_block_id())?;
+        let footprint = decoration.footprint.as_ref()?;
+        Some(
+            Part::new(footprint, position, state)
+                .filter(|part| part.index == 0)
+                .and_then(|part| part.placement(world))
+                .unwrap_or_default(),
+        )
+    }
+
+    fn allows_block_entity(&self, state: BlockStateId) -> bool {
+        let Some((decoration, _)) = self.decorations.get(&state.to_block_id()) else {
+            return true;
+        };
+        decoration.footprint.as_ref().is_none_or(|footprint| {
+            Part::new(footprint, BlockPos::new(0, 0, 0), state).is_some_and(|part| part.index == 0)
+        })
+    }
+
+    fn removal_group(
+        &self,
+        world: &World,
+        position: BlockPos,
+        state: BlockStateId,
+    ) -> Option<BlockChanges> {
+        let (decoration, _) = self.decorations.get(&state.to_block_id())?;
+        let footprint = decoration.footprint.as_ref()?;
+        Some(
+            Part::new(footprint, position, state)
+                .and_then(|part| part.removal(world, position, state))
+                .unwrap_or_default(),
+        )
+    }
+
+    fn use_block(&self, player: &Player, position: BlockPos, state: BlockStateId) -> Option<bool> {
+        let (decoration, _) = self.decorations.get(&state.to_block_id())?;
+        decoration.container.as_ref()?;
+        let world = player.world();
+        Some(
+            inventory_root(decoration, &world, position, state).is_some_and(|root| {
+                super::filament_containers::use_at(
+                    player,
+                    position,
+                    root,
+                    state.to_block(),
+                    decoration.allow_adventure_mode,
+                )
+            }),
+        )
+    }
+
+    fn automation_inventory(
+        &self,
+        world: &World,
+        position: BlockPos,
+        state: BlockStateId,
+    ) -> Option<Arc<dyn pumpkin_inventory::Inventory>> {
+        let (decoration, _) = self.decorations.get(&state.to_block_id())?;
+        if !decoration.container.as_ref()?.hopper_dropper_support {
+            return None;
+        }
+        let root = inventory_root(decoration, world, position, state)?;
+        world.get_block_entity(&root)?.get_container()
+    }
+
     fn allows_placement(&self, id: BlockId, face: BlockDirection) -> bool {
         self.decorations
             .get(&id)
@@ -135,9 +224,33 @@ impl block_tick_extension::BlockTickExtension for Areas {
         }
     }
 
-    fn block_changed(&self, world: &World, position: BlockPos, old: BlockId, new: BlockId) {
-        if !self.tracks(old) && !self.tracks(new) {
+    fn block_changed(
+        &self,
+        world: &Arc<World>,
+        position: BlockPos,
+        old: BlockStateId,
+        new: BlockStateId,
+    ) {
+        let old_block = old.to_block_id();
+        let new_block = new.to_block_id();
+        if !self.tracks(old_block) && !self.tracks(new_block) {
             return;
+        }
+        if let Some((decoration, _)) = self.decorations.get(&old_block)
+            && let Some(footprint) = &decoration.footprint
+            && let Some(part) = Part::new(footprint, position, old)
+        {
+            let changes: BlockChanges = part
+                .members()
+                .filter_map(|(index, member)| {
+                    let state = world.get_block_state_id_if_loaded(&member)?;
+                    (member != position && part.matches(index, state))
+                        .then(|| (member, state, replacement_after_break(state)))
+                })
+                .collect();
+            if !changes.is_empty() {
+                let _ = world.replace_blocks_atomically(&changes, BlockFlags::NOTIFY_ALL);
+            }
         }
         let mut worlds = self
             .worlds
@@ -207,7 +320,11 @@ impl block_tick_extension::BlockTickExtension for Areas {
                         && Block::from_state_id(state).id == block.id
                     {
                         if block.visuals.as_ref().is_none_or(|current| {
-                            current.state != state || current.hitbox.entity.is_removed()
+                            current.state != state
+                                || current
+                                    .hitbox
+                                    .as_ref()
+                                    .is_some_and(|hitbox| hitbox.entity.is_removed())
                         }) {
                             if let Some(visuals) = block.visuals.take() {
                                 visuals.remove(world);
@@ -215,9 +332,11 @@ impl block_tick_extension::BlockTickExtension for Areas {
                             block.visuals =
                                 Some(Visuals::spawn(world, position, state, decoration, item));
                         }
-                        if let Some(visuals) = &block.visuals
-                            && let Some(attack) = visuals
-                                .hitbox
+                        if let Some(hitbox) = block
+                            .visuals
+                            .as_ref()
+                            .and_then(|visuals| visuals.hitbox.as_ref())
+                            && let Some(attack) = hitbox
                                 .attack
                                 .lock()
                                 .unwrap_or_else(std::sync::PoisonError::into_inner)

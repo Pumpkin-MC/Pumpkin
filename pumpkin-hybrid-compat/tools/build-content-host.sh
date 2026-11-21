@@ -120,13 +120,19 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-block-tick-exte
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-item-stack-empty-components.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-visuals.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-containers.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-seats.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-atomic-block-replacement.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-parts.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-decoration-container-options.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/dynamic-entity-types.patch"
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/filament-entity-factory.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-structure-tags.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/java-container-loot.patch"
 # Regenerate item components before the other generators bootstrap the vanilla datapack.
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
     -p pumpkin-codegen -- item >&2
 cargo +1.100.0 run --locked --manifest-path "$checkout/Cargo.toml" --target-dir "$target" \
-    -p pumpkin-codegen -- structures dimension recipes loot_table >&2
+    -p pumpkin-codegen -- structures dimension recipes loot_table entity_type >&2
 cp -- "$compat/Cargo.lock" "$fixture/Cargo.lock"
 cargo +1.100.0 build "${build_options[@]}" --manifest-path "$fixture/Cargo.toml" --target-dir "$target" >&2
 if [[ $# == 1 ]]; then

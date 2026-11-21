@@ -634,6 +634,18 @@ impl ContentProfile {
                         )
                         .chain(
                             worldgen
+                                .filament_entities
+                                .into_keys()
+                                .map(|id| ("entity_type", id)),
+                        )
+                        .chain(
+                            worldgen
+                                .filament_models
+                                .into_keys()
+                                .map(|id| ("filament_model", id)),
+                        )
+                        .chain(
+                            worldgen
                                 .structure_sets
                                 .into_iter()
                                 .map(|set| ("structure_set", set.name)),

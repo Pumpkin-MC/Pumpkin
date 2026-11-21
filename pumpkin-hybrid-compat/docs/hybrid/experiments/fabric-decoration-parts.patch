@@ -1,0 +1,311 @@
+--- a/crates/pumpkin-core/src/world/block_tick_extension.rs
++++ b/crates/pumpkin-core/src/world/block_tick_extension.rs
+@@ -1,18 +1,41 @@
+ use std::sync::{Arc, OnceLock};
+
+-use pumpkin_data::BlockId;
++use pumpkin_data::{BlockId, BlockStateId};
+ use pumpkin_util::{BlockDirection, math::position::BlockPos};
+ use pumpkin_world::chunk::ChunkData;
+
+-use crate::server::Server;
++use crate::{entity::player::Player, server::Server};
+
+ use super::World;
+
++pub type BlockChanges = Vec<(BlockPos, BlockStateId, BlockStateId)>;
++
+ /// Receives block changes from the world and can run work in the world's tick.
+ pub trait BlockTickExtension: Send + Sync {
+     fn chunk_activated(&self, world: &World, chunk: &ChunkData);
+-    fn block_changed(&self, world: &World, position: BlockPos, old: BlockId, new: BlockId);
++    fn block_changed(
++        &self,
++        world: &Arc<World>,
++        position: BlockPos,
++        old: BlockStateId,
++        new: BlockStateId,
++    );
+     fn allows_placement(&self, block: BlockId, face: BlockDirection) -> bool;
++    /// None leaves ordinary placement in charge. An empty group rejects placement.
++    fn placement_group(
++        &self,
++        world: &World,
++        position: BlockPos,
++        state: BlockStateId,
++    ) -> Option<BlockChanges>;
++    fn removal_group(
++        &self,
++        world: &World,
++        position: BlockPos,
++        state: BlockStateId,
++    ) -> Option<BlockChanges>;
++    fn allows_block_entity(&self, state: BlockStateId) -> bool;
++    fn use_block(&self, player: &Player, position: BlockPos, state: BlockStateId) -> Option<bool>;
+     fn tick(&self, world: &Arc<World>, server: &Arc<Server>);
+ }
+
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -6285,7 +6285,7 @@
+         let new_block = Block::from_state_id(block_state_id);
+         let is_new_block = old_block != new_block;
+         if is_new_block && let Some(extension) = block_tick_extension::get() {
+-            extension.block_changed(self, *position, old_block.id, new_block.id);
++            extension.block_changed(self, *position, replaced_block_state_id, block_state_id);
+         }
+         let block_moved = flags.contains(BlockFlags::MOVED);
+
+@@ -6411,6 +6411,25 @@
+         );
+     }
+
++    fn remove_block_group(
++        self: &Arc<Self>,
++        position: &BlockPos,
++        state: BlockStateId,
++        player: Option<&Player>,
++        flags: BlockFlags,
++    ) -> Option<bool> {
++        let group = block_tick_extension::get()?.removal_group(self, *position, state)?;
++        Some(
++            !group.is_empty()
++                && !player.is_some_and(|player| {
++                    group
++                        .iter()
++                        .any(|(pos, _, _)| self.is_in_spawn_protection(player, pos))
++                })
++                && self.replace_blocks_atomically(&group, flags),
++        )
++    }
++
+     pub fn break_block(
+         self: &Arc<Self>,
+         position: &BlockPos,
+@@ -6473,6 +6492,20 @@
+             );
+
+         let tool = cause.map(|player| player.inventory().held_item());
++        let new_state_id = if *self.get_fluid(position) == Fluid::WATER {
++            Block::WATER.default_state.id
++        } else {
++            Block::AIR.default_state.id
++        };
++        let group = self.remove_block_group(
++            position,
++            broken_block_state.id,
++            cause.map(Arc::as_ref),
++            flags,
++        );
++        if group == Some(false) {
++            return None;
++        }
+         if !flags.contains(BlockFlags::SKIP_DROPS) {
+             let params = crate::world::loot::LootContextParameters {
+                 world: Some(self),
+@@ -6485,12 +6518,6 @@
+             crate::block::drop_loot(self, broken_block, position, true, &params);
+         }
+
+-        let new_state_id = if *self.get_fluid(position) == Fluid::WATER {
+-            Block::WATER.default_state.id
+-        } else {
+-            Block::AIR.default_state.id
+-        };
+-
+         let block_entity = cause
+             .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
+             .filter(|_| broken_block_state.block_entity_type != u16::MAX)
+@@ -6498,7 +6525,11 @@
+                 self.get_block_entity(position)
+                     .map(|entity| (player, entity))
+             });
+-        let broken_state_id = self.set_block_state(position, new_state_id, flags);
++        let broken_state_id = if group == Some(true) {
++            broken_block_state.id
++        } else {
++            self.set_block_state(position, new_state_id, flags)
++        };
+         if let Some((player, entity)) = block_entity
+             && let Some(tool) = tool
+         {
+@@ -6606,6 +6637,20 @@
+             return false;
+         }
+
++        let new_state_id = if *self.get_fluid(position) == Fluid::WATER {
++            Block::WATER.default_state.id
++        } else {
++            Block::AIR.default_state.id
++        };
++        let group = self.remove_block_group(
++            position,
++            broken_block_state.id,
++            None,
++            flags | BlockFlags::SKIP_DROPS,
++        );
++        if group == Some(false) {
++            return false;
++        }
+         let can_harvest = !broken_block_state.tool_required()
+             || tool
+                 .as_ref()
+@@ -6623,13 +6668,11 @@
+         }
+
+         flags.insert(BlockFlags::SKIP_DROPS);
+-        let new_state_id = if *self.get_fluid(position) == Fluid::WATER {
+-            Block::WATER.default_state.id
++        let broken_state_id = if group == Some(true) {
++            broken_block_state.id
+         } else {
+-            Block::AIR.default_state.id
++            self.set_block_state(position, new_state_id, flags)
+         };
+-
+-        let broken_state_id = self.set_block_state(position, new_state_id, flags);
+         let broken_block = Block::from_state_id(broken_state_id);
+         if trigger_effect
+             && !broken_block.is_air()
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -897,8 +897,25 @@
+             return Ok(None);
+         }
+
+-        let _replaced_id =
++        if let Some(group) = crate::world::block_tick_extension::get()
++            .and_then(|extension| extension.placement_group(&world, final_block_pos, new_state))
++        {
++            if group.is_empty()
++                || group.iter().any(|(position, _, state)| {
++                    world.is_in_spawn_protection(player, position)
++                        || BlockState::from_id(*state)
++                            .get_block_collision_shapes_at(position)
++                            .any(|shape| {
++                                Self::has_blocking_entity_in_box(&world, &shape.at_pos(*position))
++                            })
++                })
++                || !world.replace_blocks_atomically(&group, BlockFlags::NOTIFY_ALL)
++            {
++                return Ok(None);
++            }
++        } else {
+             world.set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL);
++        }
+
+         world.play_bedrock_level_sound(
+             "place",
+@@ -1083,11 +1100,19 @@
+         server: &Server,
+         world: &Arc<World>,
+     ) -> BlockActionResult {
+-        if block.is_dynamic()
+-            && let Some(entity) = world.get_block_entity(position)
+-            && entity.on_use(player)
+-        {
+-            return BlockActionResult::Consume;
++        if block.is_dynamic() {
++            let handled = crate::world::block_tick_extension::get()
++                .and_then(|extension| {
++                    extension.use_block(player, *position, world.get_block_state_id(position))
++                })
++                .unwrap_or_else(|| {
++                    world
++                        .get_block_entity(position)
++                        .is_some_and(|entity| entity.on_use(player))
++                });
++            if handled {
++                return BlockActionResult::Consume;
++            }
+         }
+         let pumpkin_block = DYNAMIC_USES
+             .get()
+@@ -1305,18 +1330,13 @@
+         notify: bool,
+     ) {
+         let state = world.get_block_state(position);
+-        let dynamic = crate::block::entities::dynamic_block_entity_for(block);
+-        if (state.has_block_entity() || dynamic.is_some())
++        if (state.has_block_entity()
++            || crate::block::entities::dynamic_block_entity_for(block).is_some())
+             && world.get_block_entity(position).is_none()
+-        {
+-            let entity = if let Some(registration) = dynamic {
+-                Some(registration.create_empty(*position))
+-            } else {
++            && let Some(entity) =
+                 crate::block::entities::create_block_entity_for_state(state.id, *position)
+-            };
+-            if let Some(entity) = entity {
+-                world.add_block_entity(entity);
+-            }
++        {
++            world.add_block_entity(entity);
+         }
+
+         let pumpkin_block = self.get_pumpkin_block(block.id);
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -613,6 +613,11 @@
+
+     let block = Block::from_state_id(state_id);
+     if let Some(dynamic) = dynamic_block_entity_for(block) {
++        if crate::world::block_tick_extension::get()
++            .is_some_and(|extension| !extension.allows_block_entity(state_id))
++        {
++            return None;
++        }
+         return Some(dynamic.create_empty(position));
+     }
+     let state = BlockState::from_id(state_id);
+--- a/crates/pumpkin-data/src/blocks.rs
++++ b/crates/pumpkin-data/src/blocks.rs
+@@ -204,6 +204,12 @@
+     /// property then `None` is returned.
+     #[must_use]
+     pub fn set_waterlogged(&self, id: BlockStateId, value: bool) -> Option<BlockStateId> {
++        if let Some(info) = self.dynamic_info() {
++            let before = info.state_index(id)?;
++            let after =
++                info.with_value(before, "waterlogged", if value { "true" } else { "false" })?;
++            return (before != after).then(|| self.states[usize::from(after)].id);
++        }
+         self.properties(id).and_then(|props| {
+             let mut props = props.to_props();
+             let waterlogged = props.iter_mut().find_map(|p| match p {
+--- a/crates/pumpkin-data/src/block_state.rs
++++ b/crates/pumpkin-data/src/block_state.rs
+@@ -451,7 +451,7 @@
+ pub(crate) const CAN_OCCLUDE: u16 = 1 << 11;
+ pub(crate) const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
+ // codegen flag
+-const IS_WATERLOGGED: u16 = 1 << 13;
++pub(crate) const IS_WATERLOGGED: u16 = 1 << 13;
+
+ // side_flags
+ pub(crate) const DOWN_SIDE_SOLID: u8 = 1 << 0;
+--- a/crates/pumpkin-data/src/block_registry.rs
++++ b/crates/pumpkin-data/src/block_registry.rs
+@@ -1293,7 +1293,11 @@
+         let states: Vec<BlockState> = (0..info.state_count)
+             .map(|index| BlockState {
+                 id: BlockStateId::from_dynamic_raw(info.base_state_id + index),
+-                state_flags,
++                state_flags: if info.value(index, "waterlogged") == Some("true") {
++                    state_flags | flags::IS_WATERLOGGED
++                } else {
++                    state_flags
++                },
+                 side_flags,
+                 instrument: NoteblockInstrument::Harp,
+                 sound_type: crate::block_properties::SOUND_TYPES
+@@ -2466,6 +2470,8 @@
+         let state = info.state_for_placement(default, &placement(BlockDirection::North));
+         assert_eq!(info.value(state, "facing"), Some("west"));
+         assert_eq!(info.value(state, "waterlogged"), Some("true"));
++        assert!(block.states[usize::from(state)].is_waterlogged());
++        assert!(!block.states[usize::from(default)].is_waterlogged());
+         assert_eq!(info.value(state, "half"), Some("top"));
+         assert_eq!(info.value(state, "axis"), Some("z"));
+         assert_eq!(info.value(state, "look"), Some("down"));

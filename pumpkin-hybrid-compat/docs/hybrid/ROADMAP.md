@@ -45,7 +45,14 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La definición original concede el avance de proximidad en Fabric y Pumpkin, incluidos los barrotes recuperados del guardado. [Prueba de proximidad](AOT.md#comandos-de-proximidad-de-filament)
 - Los 88 archivos de bloque originales de Aria Backrooms se registran en un JAR de ensayo. El cliente ve los mismos 101 estados que con Fabric y Polymer y los bloques se conservan al reiniciar sin JVM. [Comparación de los 88 bloques](AOT.md#estados-de-los-88-bloques-de-aria-backrooms)
 - Fabric y Pumpkin coincidieron en la colocación y la rotura de `dying_window`, las entidades que ve el cliente y la ejecución de una función de proximidad de ensayo tras reiniciar. [Prueba de la ventana](AOT.md#ventana-de-filament-colocada-desde-el-cliente)
-- El cliente colocó `item_returner`, abrió «Inventory Return» y recuperó 11 diamantes de la última de sus 54 ranuras al reabrir el mundo. El inventario del JAR íntegro llega a `data/backrooms/filament/decoration/manilla_room_chair.json`. [Prueba del contenedor](AOT.md#contenedores-en-decoraciones-de-filament)
+- El cliente colocó `item_returner`, abrió «Inventory Return» y recuperó 11 diamantes de la última de sus 54 ranuras al reabrir el mundo. [Prueba del contenedor](AOT.md#contenedores-en-decoraciones-de-filament)
+- Fabric y Pumpkin coincidieron en el montaje, el desmontaje y la reutilización de la silla original de Filament. [Prueba del asiento](AOT.md#asientos-de-filament-desde-el-jar)
+- La variante `on_shelf` mostró el mismo modelo y transformación en Fabric y Pumpkin, también tras reiniciar. [Prueba del modo sobre estante](AOT.md#modo-de-presentación-sobre-estante)
+- El lector de Filament interpreta las cajas de `vending_machine.json` y calcula una huella para cada orientación. [Pruebas de geometría](AOT.md#huella-de-las-decoraciones-de-varios-bloques)
+- El adaptador de Filament usa la escritura conjunta. Con la huella original y el contenedor básico, la máquina funciona en Pumpkin con un inventario persistente desde ambos bloques, rotura conjunta y recuperación de agua. [Prueba de la decoración](AOT.md#decoraciones-de-varios-bloques-en-pumpkin)
+- La definición original de la máquina activa la ira de piglins y recibe objetos de una tolva en Fabric y Pumpkin. [Prueba con el contenedor original](AOT.md#configuración-original-del-contenedor-de-filament)
+- El lector descubre las 37 entidades y los 29 modelos de Aria Backrooms. La referencia de Fabric conserva los atributos y la proyección de `basic_dunk` tras reiniciar. El análisis del JAR completo llega a `blue_almond_water.json`. [Pruebas del inventario](AOT.md#entidades-y-recursos-de-animación-de-filament)
+- El adaptador crea automáticamente el Dunk desde su definición de Filament. Pumpkin recupera el UUID, el estado y los atributos al reiniciar con SimpleJoinMessages sin JVM. El cliente comparó el `block_display` principal con Fabric. Quedan el modelo, la animación y la comparación de la IA. [Prueba de entidad](AOT.md#entidades-y-recursos-de-animación-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
@@ -56,7 +63,9 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Cargar las decoraciones que declaran `block_resource` y `filament:seat`. Comprobar que el cliente puede sentarse en `manilla_room_chair`, levantarse y volver a usarla al reabrir el mundo.
+**Siguiente contrato de implementación.** Compilar los grupos y el modelo visible a partir del blueprint de Filament y comparar lo que recibe el cliente Java con Fabric. El Dunk sirve de prueba con siete `item_display`, dos entidades auxiliares y las animaciones `idle` y `walk`. Contrastar también sus metas con la IA activada y verificar la limpieza de la proyección cuando se descarga la entidad. El inventario señala los ítems de Filament como contrato pendiente.
+
+La referencia Fabric 26.3 rechazó colocar la máquina con su posición superior ocupada. Una vez colocada, el cliente vio dos barreras y una sola entidad de presentación. Abrió «Vending Machine» desde ambos bloques y recuperó los mismos 11 diamantes de la ranura 53 después de reiniciar. Romper el bloque superior retiró la decoración completa.
 
 ## 0. Evidencia y diseño
 

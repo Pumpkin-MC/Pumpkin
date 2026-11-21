@@ -2,8 +2,11 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use pumpkin_core::{
-    block::entities::{BlockEntity, DynamicBlockEntityRegistration},
-    entity::{EntityBase, player::Player},
+    block::entities::{
+        BlockEntity, ContainerMetadata, DynamicBlockEntityRegistration,
+        apply_container_items_to_slice,
+    },
+    entity::{EntityBase, mob::piglin_ai::PiglinAi, player::Player},
     world::World,
 };
 use pumpkin_data::{Block, screen::WindowType};
@@ -47,6 +50,7 @@ pub(super) fn register(
 pub(super) fn use_at(
     player: &Player,
     position: BlockPos,
+    inventory_position: BlockPos,
     expected: &'static Block,
     allow_adventure_mode: bool,
 ) -> bool {
@@ -60,7 +64,7 @@ pub(super) fn use_at(
         return false;
     }
     world
-        .get_block_entity(&position)
+        .get_block_entity(&inventory_position)
         .is_some_and(|entity| entity.on_use(player))
 }
 
@@ -69,6 +73,7 @@ struct FilamentContainer {
     definition: &'static DecorationContainer,
     position: BlockPos,
     inventory: Arc<SimpleInventory>,
+    metadata: ContainerMetadata,
 }
 
 impl BlockEntity for FilamentContainer {
@@ -99,10 +104,12 @@ impl BlockEntity for FilamentContainer {
             definition,
             position,
             inventory: Arc::new(inventory),
+            metadata: ContainerMetadata::from_nbt(nbt),
         }
     }
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
+        self.metadata.write_nbt(nbt);
         let mut data = NbtCompound::new();
         let items = self
             .inventory
@@ -126,9 +133,23 @@ impl BlockEntity for FilamentContainer {
     }
 
     fn on_use(self: Arc<Self>, player: &Player) -> bool {
-        player
+        let opened = player
             .open_handled_screen(self.as_ref(), Some(self.position))
-            .is_some()
+            .is_some();
+        if self.definition.anger_piglins {
+            PiglinAi::anger_nearby_piglins(player);
+        }
+        opened && self.definition.consume_interaction
+    }
+
+    fn apply_item_components(&self, stack: &pumpkin_data::item_stack::ItemStack) {
+        self.metadata.apply_item_components(stack);
+        let mut items = self
+            .inventory
+            .stacks
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        apply_container_items_to_slice(stack, items.as_mut_slice());
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
@@ -175,6 +196,16 @@ impl ScreenHandlerFactory for FilamentContainer {
     }
 
     fn get_display_name(&self) -> TextComponent {
-        TextComponent::text(self.definition.name.clone())
+        let name = if self.definition.show_custom_name {
+            self.metadata.get_custom_name()
+        } else {
+            None
+        }
+        .unwrap_or_else(|| TextComponent::text(self.definition.name.clone()));
+        if self.definition.title_prefix.is_empty() {
+            name
+        } else {
+            TextComponent::text(self.definition.title_prefix.clone()).add_child(name)
+        }
     }
 }

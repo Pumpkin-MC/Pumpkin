@@ -1,0 +1,409 @@
+diff --git a/crates/pumpkin-command/src/argument_types/resource.rs b/crates/pumpkin-command/src/argument_types/resource.rs
+index 5172be1..34c2796 100644
+--- a/crates/pumpkin-command/src/argument_types/resource.rs
++++ b/crates/pumpkin-command/src/argument_types/resource.rs
+@@ -90,7 +90,7 @@ static ERROR_NOT_SUMMONABLE_ENTITY: CommandErrorType<1> = CommandErrorType::new(
+ 
+ pub static ENTITY_TYPE_ARGUMENT: ResourceArgument =
+     ResourceArgument(ENTITY_TYPE_REGISTRY, &|id: Identifier| {
+-        EntityType::from_name(id.path()).map(|value| value as &'static (dyn Any + Send + Sync))
++        EntityType::from_name(&id.to_string()).map(|value| value as &'static (dyn Any + Send + Sync))
+     });
+ 
+ pub static ENCHANTMENT_ARGUMENT: ResourceArgument =
+@@ -172,8 +172,10 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
+         if self.0 == ENTITY_TYPE_REGISTRY {
+             let entity_types = EntityType::ALL
+                 .iter()
++                .copied()
++                .chain(EntityType::dynamic_types())
+                 .filter(|entity_type| entity_type.summonable)
+-                .map(|entity_type| format!("minecraft:{}", entity_type.resource_name));
++                .map(|entity_type| entity_type.persistent_name().into_owned());
+             suggestions_builder
+                 .filter_and_suggest_iter(entity_types)
+                 .build()
+@@ -253,7 +255,13 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
+     }
+ 
+     fn override_suggestion_providers(&self) -> Option<SuggestionProviders> {
+-        (self.0 == ENTITY_TYPE_REGISTRY).then_some(SuggestionProviders::SummonableEntities)
++        (self.0 == ENTITY_TYPE_REGISTRY).then(|| {
++            if EntityType::dynamic_types().is_empty() {
++                SuggestionProviders::SummonableEntities
++            } else {
++                SuggestionProviders::AskServer
++            }
++        })
+     }
+ }
+ 
+diff --git a/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs b/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
+index 9b869a5..db89620 100644
+--- a/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
++++ b/crates/pumpkin-core/src/command/argument_types/entity_selector/option.rs
+@@ -10,7 +10,7 @@ use crate::command::suggestion::suggestions::SuggestionsBuilder;
+ use pumpkin_data::entity::EntityType;
+ use pumpkin_data::translation;
+ use pumpkin_util::GameMode;
+-use pumpkin_util::identifier::{Identifier, VANILLA_NAMESPACE};
++use pumpkin_util::identifier::Identifier;
+ use pumpkin_util::math::bounds::{DoubleBounds, FloatDegreeBounds, IntBounds};
+ use pumpkin_util::text::TextComponent;
+ use std::str::FromStr;
+@@ -302,8 +302,7 @@ impl EntitySelectorOption {
+ 
+                 let entity_type = Identifier::parse(&string)
+                     .ok()
+-                    .filter(|identifier| identifier.namespace() == VANILLA_NAMESPACE)
+-                    .and_then(|identifier| EntityType::from_name(identifier.path()));
++                    .and_then(|identifier| EntityType::from_name(&identifier.to_string()));
+ 
+                 if let Some(entity_type) = entity_type {
+                     if entity_type.id == EntityType::PLAYER.id && !invert {
+diff --git a/crates/pumpkin-core/src/command/commands/summon.rs b/crates/pumpkin-core/src/command/commands/summon.rs
+index bd1a5a2..e93c5f9 100644
+--- a/crates/pumpkin-core/src/command/commands/summon.rs
++++ b/crates/pumpkin-core/src/command/commands/summon.rs
+@@ -148,6 +148,71 @@ mod tests {
+     use crate::command::context::command_source::CommandSource;
+     use std::sync::Arc;
+ 
++    #[tokio::test]
++    async fn summon_and_reload_a_namespaced_entity() -> Result<(), Box<dyn std::error::Error>> {
++        use crate::entity::ai::test_support::world;
++        use crate::entity::r#type::load_entity_from_nbt;
++        use pumpkin_data::entity::{EntityType, install_dynamic_entity_types};
++        use pumpkin_nbt::compound::NbtCompound;
++        use pumpkin_util::math::vector3::Vector3;
++
++        let mut custom = EntityType::PIG.clone();
++        custom.resource_name = "fixture:pig";
++        install_dynamic_entity_types(vec![(custom, &EntityType::PIG)])?;
++
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        let registry = PermissionRegistry::default();
++        let mut dispatcher = CommandDispatcher::new();
++        register(&mut dispatcher, &registry);
++        crate::command::commands::execute::register(&mut dispatcher, &registry);
++        let source = CommandSource::dummy()
++            .with_world(world.clone())
++            .with_silent();
++        assert_eq!(
++            dispatcher
++                .execute_input("summon fixture:pig 0.5 70 0.5 {}", &source)
++                .unwrap(),
++            1
++        );
++        assert_eq!(
++            dispatcher
++                .execute_input("execute if entity @e[x=0,type=fixture:pig]", &source)
++                .unwrap(),
++            1
++        );
++        assert!(
++            dispatcher
++                .execute_input("summon unrelated:pig", &source)
++                .is_err()
++        );
++        assert!(
++            dispatcher
++                .execute_input("execute if entity @e[x=0,type=minecraft:pig]", &source)
++                .is_err()
++        );
++
++        let entity = world.entities.load()[0].clone();
++        assert_eq!(
++            entity.get_entity().create_spawn_packet().r#type.0,
++            i32::from(EntityType::PIG.id)
++        );
++        let mut saved = NbtCompound::new();
++        entity.write_nbt(&mut saved);
++        assert_eq!(saved.get_string("id"), Some("fixture:pig"));
++        let restored = load_entity_from_nbt(&saved, Vector3::new(0.5, 70.0, 0.5), &world).unwrap();
++        assert_eq!(
++            restored.get_entity().entity_uuid,
++            entity.get_entity().entity_uuid
++        );
++        assert_eq!(
++            restored.get_entity().entity_type,
++            entity.get_entity().entity_type
++        );
++        world.level.shutdown().await;
++        Ok(())
++    }
++
+     #[test]
+     fn parse_summon_cat() {
+         let mut dispatcher = CommandDispatcher::new();
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+index a625b7b..59d14b6 100644
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -1291,8 +1291,8 @@ pub trait EntityBase: Send + Sync + std::any::Any {
+             .as_ref()
+             .clone()
+             .unwrap_or(TextComponent::translate_cross(
+-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
+-                format!("entity.minecraft.{}", entity.entity_type.resource_name),
++                entity.entity_type.translation_key(),
++                entity.entity_type.translation_key(),
+                 [],
+             ))
+     }
+@@ -1307,14 +1307,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
+                 .as_ref()
+                 .clone()
+                 .unwrap_or(TextComponent::translate_cross(
+-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
+-                    format!("entity.minecraft.{}", entity.entity_type.resource_name),
++                    entity.entity_type.translation_key(),
++                    entity.entity_type.translation_key(),
+                     [],
+                 ));
+         let name_clone = name.clone();
+         name = name.hover_event(HoverEvent::show_entity(
+             entity.entity_uuid.to_string(),
+-            entity.entity_type.resource_name.into(),
++            entity.entity_type.java_type().persistent_name().into_owned(),
+             Some(name_clone),
+         ));
+         name = name.insertion(entity.entity_uuid.to_string());
+@@ -4073,7 +4073,7 @@ impl Entity {
+         CSpawnEntity::new_packed(
+             VarInt(self.entity_id),
+             self.entity_uuid,
+-            VarInt(i32::from(self.entity_type.id)),
++            VarInt(i32::from(self.entity_type.java_type().id)),
+             spawn.pos,
+             spawn.pitch,
+             spawn.yaw,
+@@ -6252,10 +6252,7 @@ impl Entity {
+ impl Entity {
+     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
+         let position = self.pos.load();
+-        nbt.put_string(
+-            "id",
+-            format!("minecraft:{}", self.entity_type.resource_name),
+-        );
++        nbt.put_string("id", self.entity_type.persistent_name().into_owned());
+         nbt.put_uuid("UUID", self.entity_uuid);
+         let (x, z) = self
+             .get_vehicle()
+diff --git a/crates/pumpkin-core/src/entity/type.rs b/crates/pumpkin-core/src/entity/type.rs
+index 47605e5..f8f8cba 100644
+--- a/crates/pumpkin-core/src/entity/type.rs
++++ b/crates/pumpkin-core/src/entity/type.rs
+@@ -386,7 +386,7 @@ fn entity_type_from_nbt(nbt: &NbtCompound) -> Option<&'static EntityType> {
+         debug!("Entity has no ID");
+         return None;
+     };
+-    let entity_type = EntityType::from_name(id.strip_prefix("minecraft:").unwrap_or(id));
++    let entity_type = EntityType::from_name(id);
+     if entity_type.is_none() {
+         warn!("Entity has no valid Entity Type {id}");
+     }
+diff --git a/crates/pumpkin-data/src/entity_type_registry.rs b/crates/pumpkin-data/src/entity_type_registry.rs
+new file mode 100644
+index 0000000..0b68fcc
+--- /dev/null
++++ b/crates/pumpkin-data/src/entity_type_registry.rs
+@@ -0,0 +1,101 @@
++//! Server entity types installed before worlds are loaded.
++
++use std::collections::BTreeMap;
++use std::sync::OnceLock;
++
++use pumpkin_util::identifier::{Identifier, VANILLA_NAMESPACE};
++
++use crate::entity_type::EntityType;
++
++struct Registry {
++    by_name: BTreeMap<&'static str, usize>,
++    types: Vec<EntityType>,
++    java_types: Vec<&'static EntityType>,
++    first_id: u16,
++}
++
++static REGISTRY: OnceLock<Registry> = OnceLock::new();
++
++/// Installs namespaced types and the vanilla types Java clients will see in their place.
++/// The host must use metadata compatible with the corresponding vanilla type.
++pub fn install_dynamic_entity_types(
++    registrations: Vec<(EntityType, &'static EntityType)>,
++) -> Result<(), String> {
++    let first_id = EntityType::ALL
++        .iter()
++        .map(|entity| entity.id)
++        .max()
++        .and_then(|id| id.checked_add(1))
++        .ok_or_else(|| "entity type registry is full".to_owned())?;
++    let mut by_name = BTreeMap::new();
++    let mut types = Vec::with_capacity(registrations.len());
++    let mut java_types = Vec::with_capacity(registrations.len());
++    for (index, (mut entity, java_type)) in registrations.into_iter().enumerate() {
++        let name = entity.resource_name;
++        let key = Identifier::parse(name).map_err(|err| err.to_string())?;
++        if key.namespace() == VANILLA_NAMESPACE || key.path().is_empty() {
++            return Err(format!("'{name}' must be a non-vanilla entity identifier"));
++        }
++        if by_name.insert(name, index).is_some() {
++            return Err(format!("duplicate entity type '{name}'"));
++        }
++        let vanilla_type = EntityType::from_raw(java_type.id)
++            .filter(|vanilla| vanilla.resource_name == java_type.resource_name)
++            .ok_or_else(|| format!("'{name}' must have a vanilla Java entity type"))?;
++        entity.id = u16::try_from(usize::from(first_id) + index)
++            .map_err(|_| "entity type registry is full".to_owned())?;
++        types.push(entity);
++        java_types.push(vanilla_type);
++    }
++    REGISTRY
++        .set(Registry {
++            by_name,
++            types,
++            java_types,
++            first_id,
++        })
++        .map_err(|_| "dynamic entity types already installed".to_owned())
++}
++
++pub(crate) fn by_name(name: &str) -> Option<&'static EntityType> {
++    let registry = REGISTRY.get()?;
++    let index = registry.by_name.get(name)?;
++    registry.types.get(*index)
++}
++
++impl EntityType {
++    #[must_use]
++    pub fn java_type(&self) -> &Self {
++        REGISTRY
++            .get()
++            .and_then(|registry| {
++                self.id
++                    .checked_sub(registry.first_id)
++                    .and_then(|index| registry.java_types.get(usize::from(index)).copied())
++            })
++            .unwrap_or(self)
++    }
++
++    #[must_use]
++    pub fn dynamic_types() -> &'static [Self] {
++        REGISTRY.get().map_or(&[], |registry| &registry.types)
++    }
++
++    #[must_use]
++    pub fn persistent_name(&self) -> std::borrow::Cow<'static, str> {
++        if self.resource_name.contains(':') {
++            self.resource_name.into()
++        } else {
++            format!("minecraft:{}", self.resource_name).into()
++        }
++    }
++
++    #[must_use]
++    pub fn translation_key(&self) -> String {
++        let (namespace, path) = self
++            .resource_name
++            .split_once(':')
++            .unwrap_or((VANILLA_NAMESPACE, self.resource_name));
++        format!("entity.{namespace}.{}", path.replace('/', "."))
++    }
++}
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+index e65973b..403a599 100644
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -178,6 +178,9 @@ pub mod entity_status;
+ #[path = "generated/entity_type.rs"]
+ mod entity_type;
+ 
++#[cfg(feature = "entity_type")]
++mod entity_type_registry;
++
+ #[cfg(feature = "spawn_egg")]
+ #[rustfmt::skip]
+ #[path = "generated/spawn_egg.rs"]
+@@ -212,6 +215,8 @@ pub mod entity {
+     pub use super::entity_status::*;
+     #[cfg(feature = "entity_type")]
+     pub use super::entity_type::*;
++    #[cfg(feature = "entity_type")]
++    pub use super::entity_type_registry::install_dynamic_entity_types;
+     #[cfg(feature = "spawn_egg")]
+     pub use super::spawn_egg::*;
+ }
+diff --git a/crates/pumpkin-data/tests/dynamic_entity_types.rs b/crates/pumpkin-data/tests/dynamic_entity_types.rs
+new file mode 100644
+index 0000000..61bd495
+--- /dev/null
++++ b/crates/pumpkin-data/tests/dynamic_entity_types.rs
+@@ -0,0 +1,41 @@
++use pumpkin_data::data_component_impl::IDSetContent;
++use pumpkin_data::entity::{EntityType, install_dynamic_entity_types};
++
++#[test]
++fn dynamic_entity_types_keep_namespaces_and_vanilla_wire_ids() {
++    let mut custom = EntityType::PIG.clone();
++    custom.resource_name = "test:pig";
++    let mut other = EntityType::PIG.clone();
++    other.resource_name = "other:animals/pig";
++
++    let invalid = install_dynamic_entity_types(vec![
++        (custom.clone(), &EntityType::PIG),
++        (custom.clone(), &EntityType::PIG),
++    ]);
++    assert_eq!(invalid.unwrap_err(), "duplicate entity type 'test:pig'");
++    assert!(EntityType::from_name("test:pig").is_none());
++
++    install_dynamic_entity_types(vec![(custom, &EntityType::PIG), (other, &EntityType::PIG)])
++        .unwrap();
++    let registered = EntityType::from_name("test:pig").unwrap();
++    let other = EntityType::from_name("other:animals/pig").unwrap();
++    assert_eq!(registered.persistent_name(), "test:pig");
++    assert_eq!(other.translation_key(), "entity.other.animals.pig");
++    assert_ne!(registered.id, other.id);
++    assert_ne!(registered.id, EntityType::PIG.id);
++    assert_eq!(EntityType::from_raw(registered.id), None);
++    assert_eq!(registered.java_type(), &EntityType::PIG);
++    assert_eq!(EntityType::CAT.java_type(), &EntityType::CAT);
++    assert_eq!(EntityType::from_id(registered.id), None);
++    assert_eq!(registered.registry_id(), EntityType::PIG.id);
++    assert_eq!(
++        EntityType::from_name("minecraft:pig"),
++        Some(&EntityType::PIG)
++    );
++    assert_eq!(EntityType::from_name("pig"), Some(&EntityType::PIG));
++    assert_eq!(EntityType::PIG.persistent_name(), "minecraft:pig");
++    assert_eq!(EntityType::from_name("other:pig"), None);
++    assert!(!EntityType::ALL.contains(&registered));
++    assert_eq!(EntityType::dynamic_types().len(), 2);
++    assert!(install_dynamic_entity_types(Vec::new()).is_err());
++}
+diff --git a/tools/pumpkin-codegen/src/entity_type.rs b/tools/pumpkin-codegen/src/entity_type.rs
+index ceed1f4..6369c29 100644
+--- a/tools/pumpkin-codegen/src/entity_type.rs
++++ b/tools/pumpkin-codegen/src/entity_type.rs
+@@ -723,10 +723,9 @@ pub fn build() -> TokenStream {
+             }
+ 
+             pub fn from_name(name: &str) -> Option<&'static Self> {
+-                let name = name.strip_prefix("minecraft:").unwrap_or(name);
+-                match name {
++                match name.strip_prefix("minecraft:").unwrap_or(name) {
+                     #type_from_name
+-                    _ => None
++                    _ => crate::entity_type_registry::by_name(name)
+                 }
+             }
+ 
+@@ -764,7 +763,7 @@ pub fn build() -> TokenStream {
+ 
+         impl IDSetContent for EntityType {
+             fn registry_id(&self) -> u16 {
+-                Taggable::registry_id(self)
++                self.java_type().id
+             }
+ 
+             fn to_string(&self) -> String {

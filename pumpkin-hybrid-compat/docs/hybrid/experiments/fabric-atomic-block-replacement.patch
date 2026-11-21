@@ -1,0 +1,516 @@
+--- a/crates/pumpkin-world/src/chunk/mod.rs
++++ b/crates/pumpkin-world/src/chunk/mod.rs
+@@ -87,6 +87,13 @@
+     pub custom_data: std::sync::Mutex<NbtCompound>,
+ }
+
++pub struct ChunkBlockReplacement {
++    /// X and Z within the chunk and Y relative to its minimum height.
++    pub relative: [usize; 3],
++    pub expected: BlockStateId,
++    pub replacement: BlockStateId,
++}
++
+ pub struct ChunkEntityData {
+     /// Chunk X
+     pub x: i32,
+@@ -523,54 +530,66 @@
+                 return Some(replaced_block_state_id);
+             }
+
+-            if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
+-                && random_tick_sections_guard.is_none()
+-            {
+-                let new_cache =
+-                    vec![RandomTickSectionCache::default(); self.count].into_boxed_slice();
+-                *random_tick_sections_guard = Some(new_cache);
+-            }
++            self.update_random_tick_cache(
++                &mut random_tick_sections_guard,
++                section_index,
++                replaced_block_state_id,
++                block_state_id,
++            );
+
+-            if let Some(random_tick_sections) = random_tick_sections_guard.as_mut() {
+-                let random_tick_cache = &mut random_tick_sections[section_index];
+-                if has_random_ticks(replaced_block_state_id) {
+-                    random_tick_cache.random_ticking_block_count = random_tick_cache
+-                        .random_ticking_block_count
+-                        .saturating_sub(1);
+-                }
+-                if has_random_ticking_fluid(replaced_block_state_id) {
+-                    random_tick_cache.random_ticking_fluid_count = random_tick_cache
+-                        .random_ticking_fluid_count
+-                        .saturating_sub(1);
+-                }
++            return Some(replaced_block_state_id);
++        }
++        None
++    }
+
+-                if has_random_ticks(block_state_id) {
+-                    random_tick_cache.random_ticking_block_count = random_tick_cache
+-                        .random_ticking_block_count
+-                        .saturating_add(1);
+-                }
+-                if has_random_ticking_fluid(block_state_id) {
+-                    random_tick_cache.random_ticking_fluid_count = random_tick_cache
+-                        .random_ticking_fluid_count
+-                        .saturating_add(1);
+-                }
++    fn update_random_tick_cache(
++        &self,
++        cache: &mut Option<Box<[RandomTickSectionCache]>>,
++        section_index: usize,
++        old_state: BlockStateId,
++        new_state: BlockStateId,
++    ) {
++        if (has_random_ticks(new_state) || has_random_ticking_fluid(new_state)) && cache.is_none() {
++            let new_cache = vec![RandomTickSectionCache::default(); self.count].into_boxed_slice();
++            *cache = Some(new_cache);
++        }
+
+-                // Update the bitmask
+-                let mut mask = self
+-                    .randomly_ticking_mask
+-                    .load(std::sync::atomic::Ordering::Relaxed);
+-                if random_tick_cache.is_randomly_ticking() {
+-                    mask |= 1 << section_index;
+-                } else {
+-                    mask &= !(1 << section_index);
+-                }
+-                self.randomly_ticking_mask
+-                    .store(mask, std::sync::atomic::Ordering::Relaxed);
++        if let Some(random_tick_sections) = cache.as_mut() {
++            let random_tick_cache = &mut random_tick_sections[section_index];
++            if has_random_ticks(old_state) {
++                random_tick_cache.random_ticking_block_count = random_tick_cache
++                    .random_ticking_block_count
++                    .saturating_sub(1);
++            }
++            if has_random_ticking_fluid(old_state) {
++                random_tick_cache.random_ticking_fluid_count = random_tick_cache
++                    .random_ticking_fluid_count
++                    .saturating_sub(1);
+             }
+
+-            return Some(replaced_block_state_id);
++            if has_random_ticks(new_state) {
++                random_tick_cache.random_ticking_block_count = random_tick_cache
++                    .random_ticking_block_count
++                    .saturating_add(1);
++            }
++            if has_random_ticking_fluid(new_state) {
++                random_tick_cache.random_ticking_fluid_count = random_tick_cache
++                    .random_ticking_fluid_count
++                    .saturating_add(1);
++            }
++
++            // Update the bitmask
++            let mut mask = self
++                .randomly_ticking_mask
++                .load(std::sync::atomic::Ordering::Relaxed);
++            if random_tick_cache.is_randomly_ticking() {
++                mask |= 1 << section_index;
++            } else {
++                mask &= !(1 << section_index);
++            }
++            self.randomly_ticking_mask
++                .store(mask, std::sync::atomic::Ordering::Relaxed);
+         }
+-        None
+     }
+
+     pub fn set_relative_biome(
+@@ -741,50 +760,12 @@
+                 if replaced_id != new_state_id {
+                     modified = true;
+                     changed_columns.insert((rel_x, rel_z));
+-                    if (has_random_ticks(new_state_id) || has_random_ticking_fluid(new_state_id))
+-                        && random_tick_sections_guard.is_none()
+-                    {
+-                        let new_cache = vec![RandomTickSectionCache::default(); self.section.count]
+-                            .into_boxed_slice();
+-                        *random_tick_sections_guard = Some(new_cache);
+-                    }
+-
+-                    if let Some(random_tick_sections) = random_tick_sections_guard.as_mut() {
+-                        let random_tick_cache = &mut random_tick_sections[section_index];
+-                        if has_random_ticks(replaced_id) {
+-                            random_tick_cache.random_ticking_block_count = random_tick_cache
+-                                .random_ticking_block_count
+-                                .saturating_sub(1);
+-                        }
+-                        if has_random_ticking_fluid(replaced_id) {
+-                            random_tick_cache.random_ticking_fluid_count = random_tick_cache
+-                                .random_ticking_fluid_count
+-                                .saturating_sub(1);
+-                        }
+-                        if has_random_ticks(new_state_id) {
+-                            random_tick_cache.random_ticking_block_count = random_tick_cache
+-                                .random_ticking_block_count
+-                                .saturating_add(1);
+-                        }
+-                        if has_random_ticking_fluid(new_state_id) {
+-                            random_tick_cache.random_ticking_fluid_count = random_tick_cache
+-                                .random_ticking_fluid_count
+-                                .saturating_add(1);
+-                        }
+-
+-                        let mut mask = self
+-                            .section
+-                            .randomly_ticking_mask
+-                            .load(std::sync::atomic::Ordering::Relaxed);
+-                        if random_tick_cache.is_randomly_ticking() {
+-                            mask |= 1 << section_index;
+-                        } else {
+-                            mask &= !(1 << section_index);
+-                        }
+-                        self.section
+-                            .randomly_ticking_mask
+-                            .store(mask, std::sync::atomic::Ordering::Relaxed);
+-                    }
++                    self.section.update_random_tick_cache(
++                        &mut random_tick_sections_guard,
++                        section_index,
++                        replaced_id,
++                        new_state_id,
++                    );
+                 }
+                 results.push((rel_x, y, rel_z, replaced_id));
+             }
+@@ -797,18 +778,96 @@
+         drop(sections);
+         drop(random_tick_sections_guard);
+
+-        if !changed_columns.is_empty() {
++        self.refresh_heightmap_columns(changed_columns);
++        results
++    }
++
++    /// Changes the supplied positions only if every position still contains its expected state.
++    /// Chunks must be distinct and sorted by `(x, z)` to give concurrent edits a shared lock order.
++    #[must_use]
++    pub fn replace_blocks_atomically(chunks: &[(&Self, &[ChunkBlockReplacement])]) -> bool {
++        if chunks.windows(2).any(|pair| {
++            let (first, second) = (pair[0].0, pair[1].0);
++            (first.x, first.z) >= (second.x, second.z)
++        }) {
++            return false;
++        }
++
++        let mut palettes: Vec<_> = chunks
++            .iter()
++            .map(|(chunk, _)| {
++                chunk
++                    .section
++                    .block_sections
++                    .write()
++                    .unwrap_or_else(std::sync::PoisonError::into_inner)
++            })
++            .collect();
++        for ((_, changes), sections) in chunks.iter().zip(&palettes) {
++            let mut seen = FxHashSet::default();
++            for change in *changes {
++                let [x, y, z] = change.relative;
++                if x >= CHUNK_WIDTH
++                    || z >= CHUNK_WIDTH
++                    || !seen.insert(change.relative)
++                    || sections
++                        .get(y / CHUNK_WIDTH)
++                        .is_none_or(|section| section.get(x, y % CHUNK_WIDTH, z) != change.expected)
++                {
++                    return false;
++                }
++            }
++        }
++
++        let mut changed_columns: Vec<_> = Vec::with_capacity(chunks.len());
++        for ((chunk, changes), sections) in chunks.iter().zip(&mut palettes) {
++            let mut cache = chunk
++                .section
++                .random_tick_sections
++                .write()
++                .unwrap_or_else(std::sync::PoisonError::into_inner);
++            let mut columns = FxHashSet::default();
++            for change in changes
++                .iter()
++                .filter(|change| change.expected != change.replacement)
++            {
++                let [x, y, z] = change.relative;
++                let index = y / CHUNK_WIDTH;
++                sections[index].set(x, y % CHUNK_WIDTH, z, change.replacement);
++                chunk.section.update_random_tick_cache(
++                    &mut cache,
++                    index,
++                    change.expected,
++                    change.replacement,
++                );
++                columns.insert((x, z));
++            }
++            if !columns.is_empty() {
++                chunk
++                    .dirty
++                    .store(true, std::sync::atomic::Ordering::Relaxed);
++            }
++            changed_columns.push(columns);
++        }
++        drop(palettes);
++
++        for ((chunk, _), columns) in chunks.iter().zip(changed_columns) {
++            chunk.refresh_heightmap_columns(columns);
++        }
++        true
++    }
++
++    fn refresh_heightmap_columns(&self, columns: FxHashSet<(usize, usize)>) {
++        if !columns.is_empty() {
+             let mut heightmap = self
+                 .heightmap
+                 .lock()
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
+-            for (x, z) in changed_columns {
++            for (x, z) in columns {
+                 self.populate_heightmaps(&mut heightmap, highest_non_empty_subchunk, x, z);
+             }
+         }
+-
+-        results
+     }
+
+     fn update_heightmap(
+@@ -1050,6 +1109,112 @@
+     }
+
+     #[test]
++    fn block_replacements_validate_both_chunks_before_committing() {
++        use super::{ChunkBlockReplacement, ChunkData, ChunkHeightmapType};
++        use crate::chunk::io::Dirtiable;
++        use pumpkin_data::BlockStateId;
++
++        let west = ChunkData::empty(-1, 0);
++        let east = ChunkData::empty(0, 0);
++        let min_y = west.section.min_y;
++        let y = min_y + 17;
++        let air = BlockStateId::AIR;
++        let stone = Block::STONE.default_state.id;
++        let lava = Block::LAVA.default_state.id;
++        let untouched = || west.section.get_block_absolute_y(14, y, 4);
++        west.set_block_absolute_y(14, y, 4, stone);
++        east.set_block_absolute_y(0, y, 4, stone);
++        west.mark_dirty(false);
++        east.mark_dirty(false);
++
++        let west_change = || ChunkBlockReplacement {
++            relative: [15, 17, 4],
++            expected: air,
++            replacement: lava,
++        };
++        let west_part = [west_change()];
++        let mut east_part = [ChunkBlockReplacement {
++            relative: [0, 17, 4],
++            expected: air,
++            replacement: stone,
++        }];
++        assert!(!ChunkData::replace_blocks_atomically(&[
++            (&west, &west_part),
++            (&east, &east_part),
++        ]));
++        assert!(!ChunkData::replace_blocks_atomically(&[(
++            &west,
++            &[west_change(), west_change()],
++        )]));
++        assert_eq!(west.section.get_block_absolute_y(15, y, 4), Some(air));
++        assert_eq!(east.section.get_block_absolute_y(0, y, 4), Some(stone));
++        assert_eq!(untouched(), Some(stone));
++        assert!(!west.is_dirty() && !east.is_dirty());
++        let tick_mask = || {
++            west.section
++                .randomly_ticking_mask
++                .load(std::sync::atomic::Ordering::Relaxed)
++        };
++        assert_eq!(tick_mask(), 0);
++
++        east_part[0].expected = stone;
++        east_part[0].replacement = air;
++        assert!(ChunkData::replace_blocks_atomically(&[
++            (&west, &west_part),
++            (&east, &east_part),
++        ]));
++        assert_eq!(west.section.get_block_absolute_y(15, y, 4), Some(lava));
++        assert_eq!(east.section.get_block_absolute_y(0, y, 4), Some(air));
++        assert_eq!(untouched(), Some(stone));
++        assert!(west.is_dirty() && east.is_dirty());
++        assert_ne!(tick_mask(), 0);
++
++        let surface = ChunkHeightmapType::WorldSurface;
++        assert_eq!(west.heightmap.lock().unwrap().get(surface, 15, 4, min_y), y);
++        assert_eq!(
++            east.heightmap.lock().unwrap().get(surface, 0, 4, min_y),
++            min_y - 1
++        );
++    }
++
++    #[test]
++    fn overlapping_block_replacements_commit_in_only_one_thread() {
++        use super::{ChunkBlockReplacement, ChunkData};
++        use pumpkin_data::BlockStateId;
++        use std::sync::Barrier;
++
++        let west = ChunkData::empty(-1, 0);
++        let east = ChunkData::empty(0, 0);
++        let start = Barrier::new(2);
++        let stone = Block::STONE.default_state.id;
++        let lava = Block::LAVA.default_state.id;
++        let replace = |replacement| {
++            let west_part = [ChunkBlockReplacement {
++                relative: [15, 17, 4],
++                expected: BlockStateId::AIR,
++                replacement,
++            }];
++            let east_part = [ChunkBlockReplacement {
++                relative: [0, 17, 4],
++                expected: BlockStateId::AIR,
++                replacement,
++            }];
++            start.wait();
++            ChunkData::replace_blocks_atomically(&[(&west, &west_part), (&east, &east_part)])
++        };
++        let (first, second) = std::thread::scope(|scope| {
++            let first = scope.spawn(|| replace(stone));
++            let second = replace(lava);
++            (first.join().unwrap(), second)
++        });
++        assert_ne!(first, second);
++        let y = west.section.min_y + 17;
++        let expected = Some(if first { stone } else { lava });
++        assert_eq!(west.section.get_block_absolute_y(15, y, 4), expected);
++        assert_eq!(east.section.get_block_absolute_y(0, y, 4), expected);
++    }
++
++    #[test]
+     fn placed_blocks_update_only_their_heightmap_column() {
+         use super::{ChunkData, ChunkHeightmapType};
+
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -17,7 +17,10 @@
+ use rayon::prelude::*;
+ use std::sync::atomic::Ordering::Relaxed;
+ use std::sync::{Arc, RwLock, Weak};
+-use std::{collections::HashMap, sync::atomic::Ordering};
++use std::{
++    collections::{BTreeMap, HashMap, btree_map::Entry},
++    sync::atomic::Ordering,
++};
+ use tracing::{debug, error, info, warn};
+
+ mod active_chunks;
+@@ -168,7 +171,7 @@
+     chunk::{io::Dirtiable, palette::bedrock_water_state},
+ };
+ use pumpkin_world::{
+-    chunk::ChunkData,
++    chunk::{ChunkBlockReplacement, ChunkData},
+     chunk_system::{ChunkLoading, ChunkPos},
+     world::BlockAccessor,
+ };
+@@ -6164,6 +6167,58 @@
+         Some(self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags))
+     }
+
++    /// Replaces a group of loaded blocks only when all expected states match.
++    /// World callbacks run after the section locks and loaded-chunk guards have been released.
++    #[must_use]
++    pub fn replace_blocks_atomically(
++        self: &Arc<Self>,
++        changes: &[(BlockPos, BlockStateId, BlockStateId)],
++        flags: BlockFlags,
++    ) -> bool {
++        let mut chunks = BTreeMap::new();
++        for &(position, expected, replacement) in changes {
++            if !self.is_in_build_limit(position) {
++                return false;
++            }
++            let (coordinate, relative) = position.chunk_and_chunk_relative_position();
++            let (chunk, edits) = match chunks.entry((coordinate.x, coordinate.y)) {
++                Entry::Occupied(entry) => entry.into_mut(),
++                Entry::Vacant(entry) => {
++                    // Pin each chunk in the map during the edit. Multiple coordinates can
++                    // share a shard, so acquiring another guard must never wait on a writer.
++                    let Some(chunk) = self.level.loaded_chunks.try_get(&coordinate).try_unwrap()
++                    else {
++                        return false;
++                    };
++                    entry.insert((chunk, Vec::new()))
++                }
++            };
++            let Ok(y) = usize::try_from(relative.y - chunk.section.min_y) else {
++                return false;
++            };
++            edits.push(ChunkBlockReplacement {
++                relative: [relative.x as usize, y, relative.z as usize],
++                expected,
++                replacement,
++            });
++        }
++        let groups: Vec<_> = chunks
++            .values()
++            .map(|(chunk, edits)| (chunk.value().as_ref(), edits.as_slice()))
++            .collect();
++        if !ChunkData::replace_blocks_atomically(&groups) {
++            return false;
++        }
++        drop(chunks);
++
++        for &(position, expected, replacement) in changes {
++            if self.get_block_state_id_if_loaded(&position) == Some(replacement) {
++                self.on_block_state_set(&position, expected, replacement, flags);
++            }
++        }
++        true
++    }
++
+     /// Writes the state into the loaded chunk
+     fn write_block_state_if(
+         &self,
+@@ -9086,6 +9141,37 @@
+     }
+
+     #[tokio::test]
++    async fn block_group_replacement_requires_every_chunk_to_be_loaded()
++    -> Result<(), Box<dyn std::error::Error>> {
++        use crate::entity::ai::test_support::world;
++        use pumpkin_data::BlockStateId;
++        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
++
++        let folder = tempfile::tempdir()?;
++        let world = world(&folder);
++        world
++            .level
++            .loaded_chunks
++            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
++        let north = BlockPos::new(0, 64, 15);
++        let south = BlockPos::new(0, 64, 16);
++        let air = BlockStateId::AIR;
++        let stone = Block::STONE.default_state.id;
++        let changes = [(south, air, stone), (north, air, stone)];
++        assert!(!world.replace_blocks_atomically(&changes, BlockFlags::NOTIFY_ALL));
++        assert_eq!(world.get_block_state_id_if_loaded(&north), Some(air));
++
++        world
++            .level
++            .loaded_chunks
++            .insert(Vector2::new(0, 1), ChunkData::empty_sync(0, 1));
++        assert!(world.replace_blocks_atomically(&changes, BlockFlags::NOTIFY_ALL));
++        assert_eq!(world.get_block_state_id_if_loaded(&north), Some(stone));
++        assert_eq!(world.get_block_state_id_if_loaded(&south), Some(stone));
++        Ok(())
++    }
++
++    #[tokio::test]
+     async fn forced_chunk_ready_only_with_terrain_and_active_entities()
+     -> Result<(), Box<dyn std::error::Error>> {
+         use crate::entity::ai::test_support::world;

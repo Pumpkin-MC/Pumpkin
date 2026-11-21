@@ -460,6 +460,25 @@ fn registration(block: &FilamentBlock) -> Result<BlockRegistration> {
         });
     }
     if let Some(deco) = &block.decoration {
+        if let Some(footprint) = &deco.footprint {
+            use pumpkin_hybrid_compat::worldgen::filament::DecorationFacing;
+            if !deco.seats.is_empty() || deco.break_execute.is_some() {
+                return Err(
+                    "seat y break_execute en decoraciones de varios bloques están pendientes"
+                        .into(),
+                );
+            }
+            let count = footprint.offsets(DecorationFacing::South).len();
+            state_properties.push(PropertyDefinition {
+                name: super::filament_footprint::PART.into(),
+                kind: PropertyKind::Int {
+                    min: 0,
+                    max: u8::try_from(count - 1).map_err(
+                        |_| "el registro de bloques admite hasta 256 partes de una decoración",
+                    )?,
+                },
+            });
+        }
         state_properties.push(PropertyDefinition {
             name: "attachment".into(),
             kind: PropertyKind::Enum(
@@ -651,7 +670,11 @@ pub(super) fn register(
                             prop.key_str() == "waterlogged" && prop.value_str() == "true"
                         })
                     });
-                if wet {
+                if deco.footprint.is_some() {
+                    Block::BARRIER
+                        .set_waterlogged(Block::BARRIER.default_state.id, wet)
+                        .unwrap_or(Block::BARRIER.default_state.id)
+                } else if wet {
                     Block::WATER.default_state.id
                 } else {
                     Block::AIR.default_state.id

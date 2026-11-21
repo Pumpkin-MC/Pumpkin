@@ -1,0 +1,87 @@
+diff --git a/crates/pumpkin-core/src/entity/attributes.rs b/crates/pumpkin-core/src/entity/attributes.rs
+index e434100..f674913 100644
+--- a/crates/pumpkin-core/src/entity/attributes.rs
++++ b/crates/pumpkin-core/src/entity/attributes.rs
+@@ -249,6 +249,8 @@ pub fn send_attribute_updates_for_living(
+     use pumpkin_protocol::java::client::play::CUpdateAttributes as JePacket;
+     use pumpkin_protocol::java::client::play::Property as JeProperty;
+ 
++    let send_java_attributes =
++        living.entity.entity_type.java_type() != &pumpkin_data::entity::EntityType::BLOCK_DISPLAY;
+     let mut je_properties: Vec<JeProperty> = Vec::with_capacity(attributes.len());
+     let mut be_attributes: Vec<BeAttribute> = Vec::with_capacity(attributes.len());
+ 
+@@ -256,7 +258,7 @@ pub fn send_attribute_updates_for_living(
+         let base_value = living.get_attribute_base(&attribute);
+         let effective_value = living.get_attribute_value(&attribute);
+ 
+-        if attribute.client_syncable {
++        if send_java_attributes && attribute.client_syncable {
+             // Pull modifiers for this attribute
+             let mut modifiers = Vec::new();
+             if let Some(inst) = living
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+index 59d14b6..79b96bf 100644
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -4427,6 +4427,13 @@ impl Entity {
+         tracked: pumpkin_data::tracked_data::TrackedData,
+         value: T,
+     ) -> bool {
++        // A mob projected as a block display shares only the base entity metadata.
++        if self.entity_type.mob
++            && self.entity_type.java_type() == &EntityType::BLOCK_DISPLAY
++            && tracked.id.0 > pumpkin_data::tracked_data::entity::DATA_TICKS_FROZEN.id.0
++        {
++            return false;
++        }
+         // Sent by the tracker at end of tick, vanilla `sendDirtyEntityData`.
+         self.synched_data.set(tracked, value)
+     }
+diff --git a/crates/pumpkin-core/src/entity/type.rs b/crates/pumpkin-core/src/entity/type.rs
+index f8f8cba..41f1740 100644
+--- a/crates/pumpkin-core/src/entity/type.rs
++++ b/crates/pumpkin-core/src/entity/type.rs
+@@ -1,6 +1,7 @@
+ use crate::entity::mob::spawn::EntitySpawnReason;
+ use crate::entity::projectile::owner::ProjectileOwner;
+-use std::sync::Arc;
++use std::collections::HashMap;
++use std::sync::{Arc, OnceLock};
+ 
+ use pumpkin_data::entity::EntityType;
+ use pumpkin_data::tag::Taggable;
+@@ -139,6 +140,20 @@ use pumpkin_data::Block;
+ use pumpkin_nbt::compound::NbtCompound;
+ use tracing::{debug, warn};
+ 
++pub type DynamicEntityFactory = Box<dyn Fn(Entity) -> Arc<dyn EntityBase> + Send + Sync>;
++
++static DYNAMIC_ENTITY_FACTORIES: OnceLock<HashMap<&'static str, DynamicEntityFactory>> =
++    OnceLock::new();
++
++/// Installs factories for the dynamic types before the worlds are loaded.
++pub fn install_dynamic_entity_factories(
++    factories: HashMap<&'static str, DynamicEntityFactory>,
++) -> Result<(), &'static str> {
++    DYNAMIC_ENTITY_FACTORIES
++        .set(factories)
++        .map_err(|_| "dynamic entity factories already installed")
++}
++
+ #[expect(clippy::too_many_lines)]
+ pub fn from_type(
+     entity_type: &'static EntityType,
+@@ -147,6 +162,12 @@ pub fn from_type(
+     uuid: Uuid,
+ ) -> Arc<dyn EntityBase> {
+     let entity = Entity::from_uuid(uuid, world.clone(), position, entity_type);
++    if let Some(factory) = DYNAMIC_ENTITY_FACTORIES
++        .get()
++        .and_then(|factories| factories.get(entity_type.resource_name))
++    {
++        return factory(entity);
++    }
+ 
+     let mob: Arc<dyn EntityBase> = match entity_type.id {
+         // Zombie

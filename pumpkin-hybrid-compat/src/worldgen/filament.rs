@@ -8,6 +8,7 @@ use crate::Result;
 use serde::Deserialize;
 use serde::de::{MapAccess, Visitor};
 use serde_json::Value;
+use std::collections::BTreeSet;
 use std::fmt;
 
 /// A Polymer block model: the model and its rotation, compared as a whole by Polymer.
@@ -190,6 +191,8 @@ struct RawDecoration {
     #[serde(default)]
     block_tags: Vec<String>,
     size: Option<[f32; 2]>,
+    blocks: Option<Vec<DecorationBox>>,
+    block_resource: Option<Resource>,
     item_resource: Resource,
     properties: serde_json::Map<String, Value>,
     #[serde(default)]
@@ -217,7 +220,9 @@ pub struct DecorationPlacement {
 #[derive(Debug)]
 pub struct Decoration {
     pub size: Option<[f32; 2]>,
+    pub footprint: Option<DecorationFootprint>,
     pub scale: [f32; 3],
+    pub display: DecorationDisplay,
     pub glow: bool,
     pub waterlogged: bool,
     pub placement: DecorationPlacement,
@@ -225,13 +230,142 @@ pub struct Decoration {
     pub drops: bool,
     pub allow_adventure_mode: bool,
     pub container: Option<DecorationContainer>,
+    pub seats: Vec<DecorationSeat>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DecorationBox {
+    origin: [f64; 3],
+    size: [f64; 3],
+}
+
+#[derive(Clone, Copy, Debug)]
+pub enum DecorationFacing {
+    South,
+    West,
+    North,
+    East,
+}
+
+#[derive(Debug)]
+pub struct DecorationFootprint {
+    offsets: [Vec<[i32; 3]>; 4],
+}
+
+impl DecorationFootprint {
+    /// Part 0 is always the root. Rotation preserves the index of every part.
+    #[must_use]
+    pub fn offsets(&self, facing: DecorationFacing) -> &[[i32; 3]] {
+        &self.offsets[facing as usize]
+    }
+
+    fn from_boxes(boxes: Vec<DecorationBox>, states_per_part: usize) -> Result<Self> {
+        const MAX_OFFSET: f64 = 30_000_000.0;
+        let max_parts = u16::MAX as usize / states_per_part;
+
+        let mut offsets = Vec::new();
+        let mut seen = BTreeSet::new();
+        for DecorationBox { origin, size } in boxes {
+            if origin
+                .iter()
+                .any(|v| v.fract() != 0.0 || v.abs() >= MAX_OFFSET)
+                || size.iter().any(|v| v.fract() != 0.0 || *v < 1.0)
+            {
+                return Err(
+                    "se requieren cajas de decoración de coordenadas enteras y tamaño positivo"
+                        .into(),
+                );
+            }
+            let [width, height, depth] = size.map(|value| value as usize);
+            let volume = width
+                .checked_mul(height)
+                .and_then(|area| area.checked_mul(depth));
+            if volume.is_none_or(|volume| volume > max_parts - offsets.len()) {
+                return Err("demasiados bloques para el registro de estados de decoración".into());
+            }
+            let [ox, oy, oz] = origin.map(|value| value as i32);
+            for x in 0..width as i32 {
+                for y in 0..height as i32 {
+                    for z in 0..depth as i32 {
+                        let offset = [ox + x, oy + y, oz + z];
+                        if !seen.insert(offset) {
+                            return Err("las cajas de decoración se solapan".into());
+                        }
+                        offsets.push(offset);
+                    }
+                }
+            }
+        }
+        let root = offsets
+            .iter()
+            .position(|&offset| offset == [0, 0, 0])
+            .ok_or("la huella de decoración debe ocupar su bloque de origen")?;
+        offsets[..=root].rotate_right(1);
+        // Filament rotates by the visual yaw plus 180 degrees and negates X after rotation.
+        Ok(Self {
+            offsets: [
+                offsets.iter().map(|&[x, y, z]| [-x, y, z]).collect(),
+                offsets.iter().map(|&[x, y, z]| [-z, y, -x]).collect(),
+                offsets.iter().map(|&[x, y, z]| [x, y, -z]).collect(),
+                offsets.iter().map(|&[x, y, z]| [z, y, x]).collect(),
+            ],
+        })
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DecorationDisplay {
+    #[default]
+    Fixed,
+    OnShelf,
+}
+
+#[derive(Clone, Copy, Debug, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct DecorationSeat {
+    pub offset: [f32; 3],
+    pub direction: f32,
+}
+
+impl Default for DecorationSeat {
+    fn default() -> Self {
+        Self {
+            offset: [0.0; 3],
+            direction: 180.0,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(default, deny_unknown_fields)]
 pub struct DecorationContainer {
     pub name: String,
     pub size: u8,
+    pub title_prefix: String,
+    pub purge: bool,
+    pub can_pickup: bool,
+    pub hopper_dropper_support: bool,
+    pub show_custom_name: bool,
+    pub anger_piglins: bool,
+    pub consume_interaction: bool,
+}
+
+impl Default for DecorationContainer {
+    fn default() -> Self {
+        Self {
+            name: "Container".into(),
+            size: 9,
+            title_prefix: String::new(),
+            purge: false,
+            can_pickup: false,
+            hopper_dropper_support: true,
+            show_custom_name: true,
+            anger_piglins: true,
+            consume_interaction: true,
+        }
+    }
 }
 
 /// Fire chances of `filament:flammable`.
@@ -314,11 +448,13 @@ impl FilamentBlock {
                 .remove("placement")
                 .ok_or("placement requerido")?,
         )?;
-        match raw.properties.remove("display") {
-            None => {}
-            Some(Value::String(display)) if display == "fixed" => {}
-            _ => return Err("display de decoración fuera del contrato: se requiere fixed".into()),
-        }
+        let display = raw
+            .properties
+            .remove("display")
+            .map(serde_json::from_value)
+            .transpose()
+            .map_err(|error| format!("display de decoración: {error}"))?
+            .unwrap_or_default();
         let scale: [f32; 3] = raw
             .properties
             .remove("scale")
@@ -346,6 +482,13 @@ impl FilamentBlock {
         if !matches!(raw.item_resource.models.0.as_slice(), [(key, _)] if key == "default") {
             return Err("modelos de ítem de decoración fuera del contrato".into());
         }
+        if raw
+            .block_resource
+            .as_ref()
+            .is_some_and(|resource| resource.models.0 != raw.item_resource.models.0)
+        {
+            return Err("modelos de bloque de decoración fuera del contrato".into());
+        }
         let waterlogged = remove_behaviour(&mut raw.behaviour, "waterloggable");
         if waterlogged
             .as_ref()
@@ -363,14 +506,34 @@ impl FilamentBlock {
         let break_execute = remove_behaviour(&mut raw.behaviour, "break_execute")
             .map(serde_json::from_value)
             .transpose()?;
+        let seats: Vec<DecorationSeat> = remove_behaviour(&mut raw.behaviour, "seat")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or_default();
+        if seats.iter().any(|seat| {
+            !seat.direction.is_finite() || seat.offset.iter().any(|value| !value.is_finite())
+        }) {
+            return Err("coordenadas de asiento de decoración inválidas".into());
+        }
         let container: Option<DecorationContainer> =
             remove_behaviour(&mut raw.behaviour, "container")
                 .map(serde_json::from_value)
                 .transpose()?;
+        if !seats.is_empty() && container.is_some() {
+            return Err(
+                "orden de seat y container en la misma decoración fuera del contrato".into(),
+            );
+        }
         if let Some(container) = &container
             && !matches!(container.size, 5 | 9 | 18 | 27 | 36 | 45 | 54)
         {
             return Err("tamaño de contenedor de decoración fuera del contrato".into());
+        }
+        if container
+            .as_ref()
+            .is_some_and(|container| container.purge || container.can_pickup)
+        {
+            return Err("purge y can_pickup de contenedores fuera del contrato".into());
         }
         let mut block = Self::from_raw(Raw {
             id: raw.id,
@@ -384,9 +547,17 @@ impl FilamentBlock {
             behaviour: raw.behaviour,
         })?;
         block.horizontal_facing |= rotating.is_some();
+        let facings = if block.horizontal_facing { 4 } else { 1 };
+        let fluids = if waterlogged.is_some() { 2 } else { 1 };
+        let footprint = raw
+            .blocks
+            .map(|boxes| DecorationFootprint::from_boxes(boxes, 6 * facings * fluids))
+            .transpose()?;
         block.decoration = Some(Decoration {
             size: raw.size,
+            footprint,
             scale,
+            display,
             glow,
             waterlogged: waterlogged.is_some(),
             placement,
@@ -394,6 +565,7 @@ impl FilamentBlock {
             drops,
             allow_adventure_mode,
             container,
+            seats,
         });
         Ok(block)
     }
@@ -607,6 +779,117 @@ mod tests {
                 "facing=west"
             ]
         );
+    }
+
+    #[test]
+    fn reads_filament_container_options_with_reference_defaults() {
+        let options: DecorationContainer = serde_json::from_str(
+            r#"{"name":"Machine","size":54,"title_prefix":"Station ",
+                "hopper_dropper_support":false,"show_custom_name":false,
+                "anger_piglins":false,"consume_interaction":false}"#,
+        )
+        .unwrap();
+        assert_eq!(options.name, "Machine");
+        assert_eq!(options.size, 54);
+        assert_eq!(options.title_prefix, "Station ");
+        assert!(!options.hopper_dropper_support);
+        assert!(!options.show_custom_name);
+        assert!(!options.anger_piglins);
+        assert!(!options.consume_interaction);
+
+        let defaults: DecorationContainer = serde_json::from_str("{}").unwrap();
+        assert_eq!(defaults.name, "Container");
+        assert_eq!(defaults.size, 9);
+        assert!(defaults.title_prefix.is_empty());
+        assert!(defaults.hopper_dropper_support);
+        assert!(defaults.show_custom_name);
+        assert!(defaults.anger_piglins);
+        assert!(defaults.consume_interaction);
+        assert!(!defaults.purge);
+        assert!(!defaults.can_pickup);
+    }
+
+    #[test]
+    fn compiles_decoration_footprints_in_all_four_orientations() {
+        let block = FilamentBlock::parse_decoration(
+            br#"{"id":"example:machine",
+                "blocks":[{"origin":[0,0,0],"size":[1,2,1]},
+                          {"origin":[1,1,0],"size":[2,1,1]}],
+                "item_resource":{"models":{"default":"example:block/machine"}},
+                "properties":{"placement":{"floor":true,"wall":false,"ceiling":false}},
+                "behaviour":{"filament:horizontal_facing":{}}}"#,
+        )
+        .unwrap();
+        let decoration = block.decoration.unwrap();
+        let footprint = decoration.footprint.unwrap();
+        assert_eq!(
+            footprint.offsets(DecorationFacing::South),
+            &[[0, 0, 0], [0, 1, 0], [-1, 1, 0], [-2, 1, 0]]
+        );
+        assert_eq!(
+            footprint.offsets(DecorationFacing::West),
+            &[[0, 0, 0], [0, 1, 0], [0, 1, -1], [0, 1, -2]]
+        );
+        assert_eq!(
+            footprint.offsets(DecorationFacing::North),
+            &[[0, 0, 0], [0, 1, 0], [1, 1, 0], [2, 1, 0]]
+        );
+        assert_eq!(
+            footprint.offsets(DecorationFacing::East),
+            &[[0, 0, 0], [0, 1, 0], [0, 1, 1], [0, 1, 2]]
+        );
+    }
+
+    #[test]
+    fn rejects_ambiguous_or_oversized_decoration_footprints() {
+        let cube = |origin, size| DecorationBox { origin, size };
+        let compile = |boxes| DecorationFootprint::from_boxes(boxes, 48);
+        assert_eq!(
+            compile(vec![cube([1.0, 0.0, 0.0], [1.0; 3])])
+                .unwrap_err()
+                .to_string(),
+            "la huella de decoración debe ocupar su bloque de origen"
+        );
+        assert_eq!(
+            compile(vec![cube([0.0; 3], [1.0; 3]), cube([0.0; 3], [1.0; 3])])
+                .unwrap_err()
+                .to_string(),
+            "las cajas de decoración se solapan"
+        );
+        assert_eq!(
+            compile(vec![cube([0.0; 3], [12.0; 3])])
+                .unwrap_err()
+                .to_string(),
+            "demasiados bloques para el registro de estados de decoración"
+        );
+        for invalid_size in [[0.0, 1.0, 1.0], [1.0, 1.5, 1.0]] {
+            assert_eq!(
+                compile(vec![cube([0.0; 3], invalid_size)])
+                    .unwrap_err()
+                    .to_string(),
+                "se requieren cajas de decoración de coordenadas enteras y tamaño positivo"
+            );
+        }
+    }
+
+    #[test]
+    fn reads_seat_config_from_a_decoration_with_a_block_model() {
+        let block = FilamentBlock::parse_decoration(
+            br#"{"id":"example:chair",
+                "block_resource":{"models":{"default":"example:block/chair"}},
+                "item_resource":{"models":{"default":"example:block/chair"}},
+                "properties":{"placement":{"floor":true,"wall":true,"ceiling":true}},
+                "behaviour":{"filament:horizontal_facing":{},"filament:seat":[
+                    {"offset":[0,0.25,0],"direction":90},{}
+                ]}}"#,
+        )
+        .unwrap();
+        assert!(block.horizontal_facing);
+        let decoration = block.decoration.unwrap();
+        assert_eq!(decoration.seats[0].offset, [0.0, 0.25, 0.0]);
+        assert_eq!(decoration.seats[0].direction, 90.0);
+        assert_eq!(decoration.seats[1].offset, [0.0; 3]);
+        assert_eq!(decoration.seats[1].direction, 180.0);
     }
 
     #[test]

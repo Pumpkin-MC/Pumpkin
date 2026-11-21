@@ -8,6 +8,7 @@ use super::features::{
     deserialize_int_provider,
 };
 use super::filament::FilamentBlock;
+use super::filament_entity::{FilamentEntity, FilamentModel, ModelFormat};
 use super::functions::{FunctionPack, parse_function};
 use super::jigsaw_resources::{FabricProcessorList, FabricTemplatePool};
 use super::jigsaw_structure::FabricStructure;
@@ -69,6 +70,51 @@ fn read_feature_json(
 mod tests {
     use super::*;
     use std::{fs::File, io::Write};
+
+    #[test]
+    fn discovers_filament_entities_and_models_from_the_jar() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("entities.jar");
+        let mut jar = zip::ZipWriter::new(File::create(&path).unwrap());
+        let options = zip::write::SimpleFileOptions::default();
+        for (entry, body) in [
+            (
+                "fabric.mod.json",
+                r#"{"schemaVersion":1,"id":"entity_example","version":"1.0"}"#,
+            ),
+            (
+                "data/example/filament/entity/nested/creature.json",
+                r#"{
+                "id":"example:walker","entity_type":"block_display",
+                "animation":{"model":"example:walker","idle_animation":"idle"},
+                "properties":{"category":"monster","size":[1,0.5]},
+                "attributes":{"minecraft:max_health":10},
+                "goals":[{"type":"look_at_mob_goal","priority":8,"target":"player"}]
+            }"#,
+            ),
+            (
+                "data/example/filament/model/nested/walker.ajblueprint",
+                "{}",
+            ),
+        ] {
+            jar.start_file(entry, options).unwrap();
+            jar.write_all(body.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let inventory = fabric_worldgen(&path).unwrap().unwrap();
+        let entity = &inventory.filament_entities["example:walker"];
+        assert_eq!(entity.entity_type, "minecraft:block_display");
+        assert_eq!(entity.properties.size, [1.0, 0.5]);
+        assert_eq!(entity.attributes["minecraft:max_health"], 10.0);
+        assert_eq!(entity.goals[0].priority, 8);
+        assert_eq!(entity.goals[0].parameters["target"], "player");
+        let model = &inventory.filament_models[&entity.animation.as_ref().unwrap().model];
+        assert_eq!(model.format, ModelFormat::AnimatedJavaBlueprint);
+        assert_eq!(
+            model.entry,
+            "data/example/filament/model/nested/walker.ajblueprint"
+        );
+    }
 
     #[test]
     fn discovers_dotted_and_nested_dimension_resources() {
@@ -784,6 +830,8 @@ pub struct FabricWorldgen {
     pub dialogs: BTreeMap<String, FabricDialog>,
     /// Filament block definitions by resource path, the order Filament registers them in.
     pub filament_blocks: BTreeMap<String, FilamentBlock>,
+    pub filament_entities: BTreeMap<String, FilamentEntity>,
+    pub filament_models: BTreeMap<String, FilamentModel>,
     pub functions: FunctionPack,
     pub structure_sets: Vec<FabricStructureSet>,
     pub structures: BTreeMap<String, FabricStructure>,
@@ -1081,6 +1129,8 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "dialog/").is_some()
         || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "filament/decoration/").is_some()
+        || worldgen_resource_name(name, "filament/entity/").is_some()
+        || filament_model_entry(name).is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -1088,6 +1138,21 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "worldgen/noise/").is_some()
         || worldgen_resource_name(name, "worldgen/material_rule/").is_some()
         || worldgen_resource_name(name, "worldgen/material_condition/").is_some()
+}
+
+fn filament_model_entry(name: &str) -> Option<(&str, &str, ModelFormat)> {
+    [
+        (".ajblueprint", ModelFormat::AnimatedJavaBlueprint),
+        (".ajmodel", ModelFormat::AnimatedJavaModel),
+        (".bbmodel", ModelFormat::Blockbench),
+    ]
+    .into_iter()
+    .find_map(|(suffix, format)| {
+        let (namespace, path) = resource_name(name, "filament/model/", suffix)?;
+        // Filament's model registry keys models by their file name within the namespace.
+        let name = path.rsplit('/').next()?;
+        Some((namespace, name, format))
+    })
 }
 
 /// Reads the supported data-only Fabric generation and loot contracts.
@@ -1321,6 +1386,36 @@ pub(crate) fn read_fabric_worldgen(
             result
                 .filament_blocks
                 .insert(format!("{namespace}:filament/decoration/{key}"), decoration);
+            continue;
+        }
+        if worldgen_resource_name(&name, "filament/entity/").is_some() {
+            let entity = FilamentEntity::parse(&read_resource(archive, &physical)?)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            let id = entity.id.clone();
+            if result
+                .filament_entities
+                .insert(id.clone(), entity)
+                .is_some()
+            {
+                return Err(format!("{physical}: entidad de Filament duplicada {id}").into());
+            }
+            continue;
+        }
+        if let Some((namespace, key, format)) = filament_model_entry(&name) {
+            let id = format!("{namespace}:{key}");
+            if result
+                .filament_models
+                .insert(
+                    id.clone(),
+                    FilamentModel {
+                        format,
+                        entry: physical.clone(),
+                    },
+                )
+                .is_some()
+            {
+                return Err(format!("{physical}: modelo de Filament duplicado {id}").into());
+            }
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "dialog/") {

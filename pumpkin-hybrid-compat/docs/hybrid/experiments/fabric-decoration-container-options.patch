@@ -1,0 +1,255 @@
+--- a/crates/pumpkin-core/src/world/block_tick_extension.rs
++++ b/crates/pumpkin-core/src/world/block_tick_extension.rs
+@@ -35,6 +35,12 @@
+         state: BlockStateId,
+     ) -> Option<BlockChanges>;
+     fn allows_block_entity(&self, state: BlockStateId) -> bool;
++    fn automation_inventory(
++        &self,
++        world: &World,
++        position: BlockPos,
++        state: BlockStateId,
++    ) -> Option<Arc<dyn pumpkin_inventory::Inventory>>;
+     fn use_block(&self, player: &Player, position: BlockPos, state: BlockStateId) -> Option<bool>;
+     fn tick(&self, world: &Arc<World>, server: &Arc<Server>);
+ }
+--- a/crates/pumpkin-core/src/block/entities/hopper.rs
++++ b/crates/pumpkin-core/src/block/entities/hopper.rs
+@@ -262,6 +262,10 @@
+     /// Vanilla `HopperBlockEntity.getBlockContainer`.
+     fn get_block_container(world: &Arc<World>, pos: &BlockPos) -> Option<Arc<dyn Inventory>> {
+         let (block, state) = world.get_block_and_state(pos);
++        if block.is_dynamic() {
++            return crate::world::block_tick_extension::get()
++                .and_then(|extension| extension.automation_inventory(world, *pos, state.id));
++        }
+         // `WorldlyContainerHolder`: the composter has no block entity.
+         if block == &Block::COMPOSTER {
+             return Some(ComposterBlock::get_container(state.id, world, pos));
+--- a/crates/pumpkin-core/src/entity/mob/piglin.rs
++++ b/crates/pumpkin-core/src/entity/mob/piglin.rs
+@@ -19,8 +19,10 @@
+ use pumpkin_nbt::compound::NbtCompound;
+ use pumpkin_nbt::tag::NbtTag;
+ use pumpkin_util::math::position::BlockPos;
++use uuid::Uuid;
+
+ use crate::entity::ai::target_match::TargetMatch;
++use crate::entity::ai::target_predicate::TargetPredicate;
+ use crate::entity::item::ItemEntity;
+ use crate::entity::living::LivingEntity;
+ use crate::entity::mob::{MobMetadata, equipment as mob_equipment};
+@@ -28,17 +30,18 @@
+ use crate::entity::{
+     Entity, EntityBase,
+     ai::goal::{
+-        active_target::ActiveTargetGoal, go_to_wanted_item::GoToWantedItemGoal,
++        Controls, Goal, active_target::ActiveTargetGoal, go_to_wanted_item::GoToWantedItemGoal,
+         look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal,
+         melee_attack::MeleeAttackGoal, open_door::OpenDoorGoal,
+         ranged_crossbow_attack::RangedCrossbowAttackGoal, revenge::RevengeGoal, swim::SwimGoal,
+-        wander_around::WanderAroundGoal,
++        track_target::TrackTargetGoal, wander_around::WanderAroundGoal,
+     },
+     mob::{
+         Mob, MobEntity, crossbow_attack_mob::CrossbowAttackMob, equipment::RegionalDifficulty,
+         piglin_ai::PiglinAi,
+     },
+ };
++use crate::plugin::api::events::entity::entity_target::TargetReason;
+ use crate::world::World;
+
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -70,6 +73,69 @@
+     pub nearest_visible_player: Mutex<Option<Weak<Player>>>,
+     pub near_repellent: AtomicBool,
+     pub activity: AtomicCell<PiglinActivity>,
++    angry_at: AtomicCell<Option<(Uuid, i64)>>,
++}
++
++struct ContainerAngerGoal {
++    tracking: TrackTargetGoal,
++    memory: Option<(Uuid, i64)>,
++    target: Option<Arc<dyn EntityBase>>,
++}
++
++impl Goal for ContainerAngerGoal {
++    fn can_start(&mut self, mob: &dyn Mob) -> bool {
++        let Some(piglin) = mob.cast_any().downcast_ref::<PiglinEntity>() else {
++            return false;
++        };
++        let world = piglin.get_entity().world.load();
++        let Some((target, expires)) = piglin.angry_at.load() else {
++            return false;
++        };
++        if expires <= world.get_world_age() {
++            return false;
++        }
++        let candidate = world
++            .get_player_by_uuid(target)
++            .map(|player| player as Arc<dyn EntityBase>);
++        let predicate = TargetPredicate::create_attackable()
++            .ignore_visibility()
++            .set_base_max_distance(self.tracking.follow_range(&piglin.mob_entity));
++        if !self
++            .tracking
++            .can_track(mob, candidate.as_deref(), &predicate)
++        {
++            return false;
++        }
++        self.memory = Some((target, expires));
++        self.target = candidate;
++        true
++    }
++
++    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
++        self.memory
++            .is_some_and(|(_, expires)| expires > mob.get_entity().world.load().get_world_age())
++            && self.tracking.should_continue(mob)
++    }
++
++    fn start(&mut self, mob: &dyn Mob) {
++        self.tracking
++            .start_targeting(mob, self.target.take(), TargetReason::Angry);
++        self.tracking.start(mob);
++        if self.tracking.was_cancelled()
++            && let Some(piglin) = mob.cast_any().downcast_ref::<PiglinEntity>()
++        {
++            let _ = piglin.angry_at.compare_exchange(self.memory, None);
++        }
++    }
++
++    fn stop(&mut self, mob: &dyn Mob) {
++        self.memory = None;
++        self.tracking.stop(mob);
++    }
++
++    fn controls(&self) -> Controls {
++        self.tracking.controls()
++    }
+ }
+
+ impl PiglinEntity {
+@@ -101,6 +167,7 @@
+             nearest_visible_player: Mutex::new(None),
+             near_repellent: AtomicBool::new(false),
+             activity: AtomicCell::new(PiglinActivity::Idle),
++            angry_at: AtomicCell::new(None),
+         };
+         let mob_arc = Arc::new(piglin);
+         mob_arc.mob_entity.set_can_pick_up_loot(true);
+@@ -129,6 +196,14 @@
+
+             let target_selector = &mob_arc.mob_entity.target_selector;
+
++            target_selector.add_goal(
++                0,
++                Box::new(ContainerAngerGoal {
++                    tracking: TrackTargetGoal::with_default(false),
++                    memory: None,
++                    target: None,
++                }),
++            );
+             target_selector.add_goal(1, Box::new(RevengeGoal::new(true)));
+
+             target_selector.add_goal(
+@@ -267,6 +342,15 @@
+
+     fn write_brain_memories(&self, nbt: &mut NbtCompound) {
+         let mut memories = NbtCompound::new();
++        let age = self.get_entity().world.load().get_world_age();
++        if let Some((target, expires)) = self.angry_at.load()
++            && expires > age
++        {
++            let mut memory = NbtCompound::new();
++            memory.put_uuid("value", target);
++            memory.put_long("ttl", expires - age);
++            memories.put_compound("minecraft:angry_at", memory);
++        }
+         for (key, timer) in self.expiring_memories() {
+             let ttl = timer.load(Ordering::Relaxed);
+             if ttl > 0 {
+@@ -288,8 +372,18 @@
+             .get_compound("Brain")
+             .and_then(|brain| brain.get_compound("memories"))
+         else {
++            self.angry_at.store(None);
+             return;
+         };
++        let age = self.get_entity().world.load().get_world_age();
++        self.angry_at.store(
++            memories
++                .get_compound("minecraft:angry_at")
++                .and_then(|memory| {
++                    let ttl = memory.get_long("ttl")?;
++                    (ttl > 0).then_some((memory.get_uuid("value")?, age.saturating_add(ttl)))
++                }),
++        );
+         for (key, timer) in self.expiring_memories() {
+             if let Some(ttl) = memories
+                 .get_compound(key)
+@@ -300,6 +394,25 @@
+         }
+     }
+
++    pub(super) fn remember_anger(&self, player: &Player) {
++        let entity = self.get_entity();
++        let world = entity.world.load();
++        let range = self
++            .mob_entity
++            .living_entity
++            .get_attribute_value(&Attributes::FOLLOW_RANGE);
++        if TargetPredicate::create_attackable()
++            .set_base_max_distance(range)
++            .ignore_visibility()
++            .test(&world, Some(self), player)
++        {
++            let expires = world
++                .get_world_age()
++                .saturating_add(i64::from(PiglinAi::ANGER_DURATION));
++            self.angry_at.store(Some((player.gameprofile.id, expires)));
++        }
++    }
++
+     #[must_use]
+     pub fn is_walk_to_admire_disabled(&self) -> bool {
+         self.disable_walk_to_admire_timer.load(Ordering::Relaxed) > 0
+--- a/crates/pumpkin-core/src/entity/mob/piglin_ai.rs
++++ b/crates/pumpkin-core/src/entity/mob/piglin_ai.rs
+@@ -26,6 +26,36 @@
+     pub const BARTERING_ITEM: &'static Item = &Item::GOLD_INGOT;
+     pub const PLAYER_ANGER_RANGE: f64 = 16.0;
+     pub const ANGER_DURATION: i32 = 600;
++
++    /// Alerts idle piglins that can see a player interacting with a guarded container.
++    pub fn anger_nearby_piglins(player: &Player) {
++        let world = player.world();
++        let bounds = player
++            .get_entity()
++            .bounding_box
++            .load()
++            .expand_all(Self::PLAYER_ANGER_RANGE);
++        let universal = world.level_info.load().game_rules.universal_anger;
++        for entity in world.get_entities_of_type_at_box(&bounds, |kind| kind == &EntityType::PIGLIN)
++        {
++            let Some(piglin) = entity.cast_any().downcast_ref::<PiglinEntity>() else {
++                continue;
++            };
++            if !piglin.get_entity().is_alive()
++                || piglin.has_attack_target()
++                || piglin.activity.load() != PiglinActivity::Idle
++                || !Self::is_entity_targetable(piglin, player)
++            {
++                continue;
++            }
++            let nearest = if universal {
++                piglin.nearest_visible_player()
++            } else {
++                None
++            };
++            piglin.remember_anger(nearest.as_deref().unwrap_or(player));
++        }
++    }
+     pub const ADMIRE_DURATION: i32 = 119;
+     pub const ADMIRING_DISABLED_DURATION: i32 = 400;
+     pub const EAT_COOLDOWN: i32 = 200;
