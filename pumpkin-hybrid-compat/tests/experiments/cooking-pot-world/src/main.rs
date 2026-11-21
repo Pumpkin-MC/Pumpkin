@@ -15,7 +15,9 @@ mod dimensions;
 mod energy;
 mod fabric_command;
 mod filament_blocks;
+mod filament_containers;
 mod filament_areas;
+mod filament_decorations;
 mod generator;
 mod jigsaw;
 mod jigsaw_structures;
@@ -776,7 +778,7 @@ async fn run() -> Result<()> {
         mining_portals::register(jar)?;
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
-    let filament = filament_blocks::register(filament_jars)?;
+    let filament = filament_blocks::register(filament_jars, &mut entities)?;
     if !filament.items.is_empty() {
         pumpkin_data::client_items::install(filament.items)?;
     }

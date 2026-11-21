@@ -183,6 +183,57 @@ struct Raw {
     behaviour: serde_json::Map<String, Value>,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDecoration {
+    id: String,
+    #[serde(default)]
+    block_tags: Vec<String>,
+    size: Option<[f32; 2]>,
+    item_resource: Resource,
+    properties: serde_json::Map<String, Value>,
+    #[serde(default)]
+    behaviour: serde_json::Map<String, Value>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BreakExecute {
+    pub command: String,
+    #[serde(default)]
+    pub at_block: bool,
+    #[serde(default)]
+    pub console: bool,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecorationPlacement {
+    pub floor: bool,
+    pub wall: bool,
+    pub ceiling: bool,
+}
+
+#[derive(Debug)]
+pub struct Decoration {
+    pub size: Option<[f32; 2]>,
+    pub scale: [f32; 3],
+    pub glow: bool,
+    pub waterlogged: bool,
+    pub placement: DecorationPlacement,
+    pub break_execute: Option<BreakExecute>,
+    pub drops: bool,
+    pub allow_adventure_mode: bool,
+    pub container: Option<DecorationContainer>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DecorationContainer {
+    pub name: String,
+    pub size: u8,
+}
+
 /// Fire chances of `filament:flammable`.
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -248,11 +299,106 @@ pub struct FilamentBlock {
     pub horizontal_facing: bool,
     pub flammable: Option<Flammable>,
     pub area_execute: Option<AreaExecute>,
+    pub decoration: Option<Decoration>,
 }
 
 impl FilamentBlock {
     pub(super) fn parse(bytes: &[u8]) -> Result<Self> {
-        let raw: Raw = serde_json::from_slice(bytes)?;
+        Self::from_raw(serde_json::from_slice(bytes)?)
+    }
+
+    pub(super) fn parse_decoration(bytes: &[u8]) -> Result<Self> {
+        let mut raw: RawDecoration = serde_json::from_slice(bytes)?;
+        let placement = serde_json::from_value(
+            raw.properties
+                .remove("placement")
+                .ok_or("placement requerido")?,
+        )?;
+        match raw.properties.remove("display") {
+            None => {}
+            Some(Value::String(display)) if display == "fixed" => {}
+            _ => return Err("display de decoración fuera del contrato: se requiere fixed".into()),
+        }
+        let scale: [f32; 3] = raw
+            .properties
+            .remove("scale")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or([1.0; 3]);
+        let glow = decoration_flag(&mut raw.properties, "glow")?;
+        let drops = raw
+            .properties
+            .remove("drops")
+            .map(serde_json::from_value)
+            .transpose()?
+            .unwrap_or(true);
+        let allow_adventure_mode = decoration_flag(&mut raw.properties, "allow_adventure_mode")?;
+        decoration_flag(&mut raw.properties, "use_item_particles")?;
+        if raw
+            .size
+            .iter()
+            .flatten()
+            .chain(&scale)
+            .any(|value| !value.is_finite() || *value <= 0.0)
+        {
+            return Err("dimensiones de decoración inválidas".into());
+        }
+        if !matches!(raw.item_resource.models.0.as_slice(), [(key, _)] if key == "default") {
+            return Err("modelos de ítem de decoración fuera del contrato".into());
+        }
+        let waterlogged = remove_behaviour(&mut raw.behaviour, "waterloggable");
+        if waterlogged
+            .as_ref()
+            .is_some_and(|data| !data.as_object().is_some_and(serde_json::Map::is_empty))
+        {
+            return Err("waterloggable de decoración fuera del contrato".into());
+        }
+        let rotating = remove_behaviour(&mut raw.behaviour, "rotating");
+        if rotating
+            .as_ref()
+            .is_some_and(|value| value != &serde_json::json!({"smooth": false}))
+        {
+            return Err("rotación de decoración fuera del contrato".into());
+        }
+        let break_execute = remove_behaviour(&mut raw.behaviour, "break_execute")
+            .map(serde_json::from_value)
+            .transpose()?;
+        let container: Option<DecorationContainer> =
+            remove_behaviour(&mut raw.behaviour, "container")
+                .map(serde_json::from_value)
+                .transpose()?;
+        if let Some(container) = &container
+            && !matches!(container.size, 5 | 9 | 18 | 27 | 36 | 45 | 54)
+        {
+            return Err("tamaño de contenedor de decoración fuera del contrato".into());
+        }
+        let mut block = Self::from_raw(Raw {
+            id: raw.id,
+            block_tags: raw.block_tags,
+            item_resource: None,
+            block_resource: Resource {
+                models: OrderedModels(Vec::new()),
+            },
+            block_model_type: None,
+            properties: serde_json::from_value(Value::Object(raw.properties))?,
+            behaviour: raw.behaviour,
+        })?;
+        block.horizontal_facing |= rotating.is_some();
+        block.decoration = Some(Decoration {
+            size: raw.size,
+            scale,
+            glow,
+            waterlogged: waterlogged.is_some(),
+            placement,
+            break_execute,
+            drops,
+            allow_adventure_mode,
+            container,
+        });
+        Ok(block)
+    }
+
+    fn from_raw(raw: Raw) -> Result<Self> {
         if !valid_resource_id(&raw.id) || !raw.id.contains(':') || raw.id.starts_with("minecraft:")
         {
             return Err(format!(
@@ -307,6 +453,7 @@ impl FilamentBlock {
             horizontal_facing,
             flammable,
             area_execute,
+            decoration: None,
         })
     }
 
@@ -334,6 +481,21 @@ impl FilamentBlock {
         };
         Some(model_type_name(raw))
     }
+}
+
+fn decoration_flag(properties: &mut serde_json::Map<String, Value>, name: &str) -> Result<bool> {
+    properties
+        .remove(name)
+        .map(serde_json::from_value)
+        .transpose()
+        .map(|value| value.unwrap_or(false))
+        .map_err(Into::into)
+}
+
+fn remove_behaviour(behaviours: &mut serde_json::Map<String, Value>, name: &str) -> Option<Value> {
+    behaviours
+        .remove(name)
+        .or_else(|| behaviours.remove(&format!("filament:{name}")))
 }
 
 /// `String.hashCode` over the UTF-16 code units.

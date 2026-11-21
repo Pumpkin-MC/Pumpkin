@@ -1,0 +1,79 @@
+diff --git a/crates/pumpkin-core/src/entity/mod.rs b/crates/pumpkin-core/src/entity/mod.rs
+--- a/crates/pumpkin-core/src/entity/mod.rs
++++ b/crates/pumpkin-core/src/entity/mod.rs
+@@ -1711,6 +1711,8 @@
+     pub push_impulse: AtomicCell<Vector3<f64>>,
+     /// Set when an Entity is to be removed but could still be referenced
+     pub removed: AtomicBool,
++    /// Whether the entity is written to the chunk's save data.
++    pub save_to_chunk: AtomicBool,
+     /// The last sent yaw value (encoded as u8) for change detection
+     pub last_sent_yaw: AtomicU8,
+     /// The last sent pitch value (encoded as u8) for change detection
+@@ -1979,6 +1981,7 @@
+             sync_velocity: AtomicBool::new(false),
+             push_impulse: AtomicCell::new(Vector3::default()),
+             removed: AtomicBool::new(false),
++            save_to_chunk: AtomicBool::new(true),
+             last_sent_yaw: AtomicU8::new(0),
+             last_sent_pitch: AtomicU8::new(0),
+             last_sent_head_yaw: AtomicU8::new(0),
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -950,7 +950,10 @@
+         self.with_entity_snapshot(|| {
+             for entity in entities {
+                 let base_entity = entity.get_entity();
+-                if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
++                if base_entity.is_removed()
++                    || !base_entity.save_to_chunk.load(Relaxed)
++                    || is_saved_as_passenger(entity.as_ref())
++                {
+                     continue;
+                 }
+                 let mut nbt = NbtCompound::new();
+diff --git a/crates/pumpkin-core/src/world/block_tick_extension.rs b/crates/pumpkin-core/src/world/block_tick_extension.rs
+--- a/crates/pumpkin-core/src/world/block_tick_extension.rs
++++ b/crates/pumpkin-core/src/world/block_tick_extension.rs
+@@ -1,7 +1,7 @@
+ use std::sync::{Arc, OnceLock};
+
+ use pumpkin_data::BlockId;
+-use pumpkin_util::math::position::BlockPos;
++use pumpkin_util::{BlockDirection, math::position::BlockPos};
+ use pumpkin_world::chunk::ChunkData;
+
+ use crate::server::Server;
+@@ -12,6 +12,7 @@
+ pub trait BlockTickExtension: Send + Sync {
+     fn chunk_activated(&self, world: &World, chunk: &ChunkData);
+     fn block_changed(&self, world: &World, position: BlockPos, old: BlockId, new: BlockId);
++    fn allows_placement(&self, block: BlockId, face: BlockDirection) -> bool;
+     fn tick(&self, world: &Arc<World>, server: &Arc<Server>);
+ }
+
+@@ -24,6 +25,6 @@
+         .map_err(|_| "block tick extension already installed")
+ }
+
+-pub(super) fn get() -> Option<&'static dyn BlockTickExtension> {
++pub(crate) fn get() -> Option<&'static dyn BlockTickExtension> {
+     EXTENSION.get().map(Box::as_ref)
+ }
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -788,6 +788,12 @@
+             return Ok(None);
+         };
+
++        if crate::world::block_tick_extension::get()
++            .is_some_and(|extension| !extension.allows_placement(placed_block.id, face.into()))
++        {
++            return Ok(None);
++        }
++
+         if world.is_in_spawn_protection(player, &final_block_pos) {
+             player.send_system_message(&pumpkin_util::text::TextComponent::translate_cross(
+                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,

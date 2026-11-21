@@ -1413,7 +1413,7 @@ El JAR de ensayo contiene los 47 bloques originales de Aria Backrooms 1.1.0 de t
 
 Los dos primeros coinciden con la observación anterior del JAR íntegro. Las comprobaciones de servidor por ID y propiedad pasaron antes de guardar y al reabrir el mismo mundo en los dos servidores. Pumpkin ejecutó SimpleJoinMessages con la caché nativa compilada y después reutilizada, con `PATH` vacío y sin `libjvm` ni `libjli`.
 
-Quedan los tipos de modelo de enredaderas, hojas, cadenas, faroles, trampillas y sensores, y las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa.
+Quedan las propiedades `allows_spawning`, `push_reaction`, `is_suffocating`, `redstone_conductor`, `solid` y `show_break_particles`, que el registro dinámico de Pumpkin todavía no expresa.
 
 #### Barrotes de Filament en el cliente
 
@@ -1429,7 +1429,29 @@ El JAR de ensayo conservó byte por byte los barrotes y el avance original de Ar
 
 Otro JAR comprobó la entrada, la repetición y la salida con contadores y un bloque distinto. La lista de entrada prevaleció sobre el comando individual. El comando repetido comprobó el bloque en las coordenadas relativas de `at_block`, y el contador dejó de subir tras salir. Fabric y Pumpkin coincidieron también después de reiniciar.
 
-La lectura del JAR íntegro avanza hasta `data/backrooms/filament/decoration/dying_window.json`. Quedan las decoraciones, los parámetros dependientes de propiedades del bloque y el filtro de permisos de Filament. [JAR y hash](../../worldgen-artifacts.lock)
+Quedan los parámetros dependientes de propiedades del bloque y el filtro de permisos de Filament. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Ventana de Filament colocada desde el cliente
+
+El host registra desde el JAR decoraciones de un solo bloque con tamaño explícito y presentación `fixed`. Guarda la orientación y la cara de montaje en el estado del bloque. En un chunk activo, el protocolo muestra aire o agua, y Pumpkin crea un `item_display` y una entidad de interacción. El guardado conserva el bloque, y los elementos de presentación se reconstruyen al activar el chunk. Los ataques al área de interacción pasan por el manejador de rotura de Java y ejecutan el comando de `break_execute` al romper el bloque. [Parche del host aislado](experiments/fabric-decoration-visuals.patch)
+
+Una prueba usó la definición de `dying_window` y el avance de rotura originales de Aria Backrooms. La función de proximidad se sustituyó por un contador para comprobar su ejecución. Un cliente 26.3 colocó la ventana sobre piedra y, tras reiniciar, Fabric y Pumpkin mostraron un solo `item_display` de papel con el modelo `backrooms:dying_window` y una zona interactiva de 1 × 2. El contador volvió a aumentar. Al atacar la zona, ambos concedieron el avance y retiraron la ventana y las dos entidades de presentación. Pumpkin ejecutó SimpleJoinMessages sin JVM.
+
+El ensayo cubre la colocación sobre el suelo y el guardado de cada servidor. Quedan las pruebas de pared, techo y agua, las interacciones propias de la ventana, los asientos y el paquete de recursos. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Contenedores en decoraciones de Filament
+
+El adaptador lee el nombre y el tamaño de `container` desde el JAR. Cuando faltan el tamaño visual y el modo de presentación, aplica la zona de interacción y el modo `fixed` por defecto de Filament. Un clic Java sobre la zona abre el menú de inventario de Pumpkin. El servidor conserva las ranuras en el bloque, bajo `Container.Items`, y reconstruye el inventario al cargarlo. El envío del chunk omite la entidad interna cuando el protocolo muestra el bloque como aire o agua. Admite la cuadrícula de una a seis filas y el menú de cinco ranuras. [Parche del host aislado](experiments/fabric-decoration-containers.patch)
+
+Un JAR de ensayo conservó el archivo original de `backrooms:item_returner`. El cliente 26.3 colocó la decoración, abrió «Inventory Return» y movió 11 diamantes a la última de sus 54 ranuras. En Fabric y Pumpkin, al reabrir el mismo mundo, el menú conservó el nombre, las seis filas y los 11 diamantes en esa ranura. Pumpkin ejecutó SimpleJoinMessages sin JVM.
+
+Quedan las opciones avanzadas de Filament, como la paginación, la transferencia de contenido al recoger el bloque y las animaciones. La lectura del JAR íntegro avanza a `data/backrooms/filament/decoration/manilla_room_chair.json`. [JAR y hash](../../worldgen-artifacts.lock)
+
+#### Estados de los 88 bloques de Aria Backrooms
+
+El registro usa los tipos de modelo de Polymer para enredaderas, hojas, cadenas, faroles, trampillas y sensores. Obtiene sus IDs del registro de Minecraft 26.3. Cuando una definición es virtual, comparte el estado vacío del tipo. Las enredaderas virtuales usan el último estado disponible de `twisting_vines` y los modelos visibles se asignan desde el principio de la lista.
+
+Un JAR de ensayo conservó los 88 archivos de bloque originales, incluidos los barrotes con sus comandos de proximidad. Un cliente 26.3 sin Filament ni Polymer verificó 101 estados, con dos orientaciones en 13 de los bloques. Fabric y Pumpkin enviaron los mismos 101 IDs y propiedades al cliente, y el servidor conservó los IDs de los bloques al reabrir el mundo. Pumpkin reutilizó SimpleJoinMessages sin JVM. Quedan la distribución del paquete de recursos y el tratamiento de los estados vanilla reservados por ese paquete.
 
 #### Enredaderas, hojas y bloques vanilla compartidos con Filament
 

@@ -41,18 +41,21 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 - Los bloques no virtuales de tipo `vines` y `leaves` de Filament se registran sin JVM, y los bloques vanilla reales cuyos estados cede Polymer se muestran con su estado predeterminado. Fabric y Pumpkin coincidieron en nueve estados de cliente y tras reiniciar. Los 33 bloques virtuales requieren entidades de visualización. [Pruebas](AOT.md#enredaderas-hojas-y-bloques-vanilla-compartidos-con-filament)
 - Los ítems de los 47 bloques completos de Filament se registran sin JVM. El cliente recibió el mismo `minecraft:paper` con `item_model`, nombre y `$polymer:stack` que con Fabric y Polymer, también tras reiniciar. [Pruebas](AOT.md#ítems-de-bloque-de-filament-en-el-cliente)
 - El lector admite los 78 predicados originales de Aria Backrooms. Fabric y Pumpkin coincidieron en dos predicados `looking_at` con entidades vanilla, también tras reiniciar. [Prueba de mirada](AOT.md#predicados-sobre-la-entidad-que-mira-el-jugador)
-- Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La definición original concede el avance de proximidad en Fabric y Pumpkin, incluidos los barrotes recuperados del guardado. El inventario del JAR íntegro pasa los barrotes y llega a `data/backrooms/filament/decoration/dying_window.json`. [Prueba de proximidad](AOT.md#comandos-de-proximidad-de-filament)
+- Los barrotes de ensayo reproducen las cuatro orientaciones que Polymer envía al cliente. La definición original concede el avance de proximidad en Fabric y Pumpkin, incluidos los barrotes recuperados del guardado. [Prueba de proximidad](AOT.md#comandos-de-proximidad-de-filament)
+- Los 88 archivos de bloque originales de Aria Backrooms se registran en un JAR de ensayo. El cliente ve los mismos 101 estados que con Fabric y Polymer y los bloques se conservan al reiniciar sin JVM. [Comparación de los 88 bloques](AOT.md#estados-de-los-88-bloques-de-aria-backrooms)
+- Fabric y Pumpkin coincidieron en la colocación y la rotura de `dying_window`, las entidades que ve el cliente y la ejecución de una función de proximidad de ensayo tras reiniciar. [Prueba de la ventana](AOT.md#ventana-de-filament-colocada-desde-el-cliente)
+- El cliente colocó `item_returner`, abrió «Inventory Return» y recuperó 11 diamantes de la última de sus 54 ranuras al reabrir el mundo. El inventario del JAR íntegro llega a `data/backrooms/filament/decoration/manilla_room_chair.json`. [Prueba del contenedor](AOT.md#contenedores-en-decoraciones-de-filament)
 
 ### Hitos de Aria Backrooms pendientes
 
 1. Incorporar los demás contratos de recursos que señale el inventario al comprobar el JAR íntegro. Los avances, daños, diálogos, modificadores de ítem y predicados ya se han comprobado por separado.
-2. Registrar los tipos de bloque restantes de Filament, con sus ítems y decoraciones. Completar los estados de Polymer y el paquete de recursos. Extender los comandos de proximidad a las decoraciones y comparar los identificadores, lo que recibe el cliente y el guardado.
+2. Registrar las decoraciones de Filament y sus ítems. Completar las propiedades físicas de los bloques y el paquete de recursos. Extender los comandos de proximidad a las decoraciones y comparar los identificadores, lo que recibe el cliente y el guardado.
 3. Registrar las entidades de Filament y comprobar sus comportamientos y persistencia.
 4. Arrancar el JAR íntegro en Pumpkin sin JVM con sus dependencias resueltas.
 5. Recorrer sus dimensiones y comparar con Fabric el avance de `void_stone`, los consumibles, el coste de reparación, el combate y los viajes.
 6. Reabrir el mismo mundo con un plugin Bukkit y caché caliente, y medir memoria, CPU y tiempo de tick en una partida equivalente.
 
-**Siguiente contrato de implementación.** Completar las proyecciones de los 88 bloques originales con la referencia de Fabric, empezando por las enredaderas y las hojas. Después, cargar las decoraciones de Filament, empezando por la ventana que ejecuta una función en su zona de proximidad.
+**Siguiente contrato de implementación.** Cargar las decoraciones que declaran `block_resource` y `filament:seat`. Comprobar que el cliente puede sentarse en `manilla_room_chair`, levantarse y volver a usarla al reabrir el mundo.
 
 ## 0. Evidencia y diseño
 

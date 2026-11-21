@@ -3,20 +3,32 @@ use std::sync::{Arc, Mutex, Weak};
 
 use pumpkin_core::command::CommandSender;
 use pumpkin_core::entity::player::Player;
+use pumpkin_core::net::ClientPlatform;
 use pumpkin_core::server::Server;
 use pumpkin_core::world::{World, block_tick_extension};
-use pumpkin_data::{Block, BlockId, BlockStateId};
-use pumpkin_hybrid_compat::{Result, worldgen::filament::AreaExecute};
+use pumpkin_data::{Block, BlockId, BlockStateId, item::Item};
+use pumpkin_hybrid_compat::{
+    Result,
+    worldgen::filament::{AreaExecute, Decoration},
+};
+use pumpkin_protocol::{
+    VarInt,
+    java::server::play::{SPlayerAction, Status},
+};
+use pumpkin_util::BlockDirection;
 use pumpkin_util::math::{
     boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
 use pumpkin_world::chunk::ChunkData;
+
+use super::filament_decorations::Visuals;
 
 type Chunks = HashMap<Vector2<i32>, HashMap<BlockPos, AreaBlock>>;
 
 struct AreaBlock {
     id: BlockId,
     visitors: HashMap<i32, Weak<Player>>,
+    visuals: Option<Visuals>,
 }
 
 impl AreaBlock {
@@ -24,19 +36,25 @@ impl AreaBlock {
         Self {
             id,
             visitors: HashMap::new(),
+            visuals: None,
         }
     }
 }
 
 struct Areas {
     definitions: HashMap<BlockId, AreaExecute>,
+    decorations: HashMap<BlockId, (Decoration, &'static Item)>,
     worlds: Mutex<HashMap<u128, Chunks>>,
 }
 
-pub(super) fn install(definitions: HashMap<BlockId, AreaExecute>) -> Result<()> {
-    if !definitions.is_empty() {
+pub(super) fn install(
+    definitions: HashMap<BlockId, AreaExecute>,
+    decorations: HashMap<BlockId, (Decoration, &'static Item)>,
+) -> Result<()> {
+    if !definitions.is_empty() || !decorations.is_empty() {
         block_tick_extension::install(Box::new(Areas {
             definitions,
+            decorations,
             worlds: Mutex::default(),
         }))?;
     }
@@ -44,16 +62,30 @@ pub(super) fn install(definitions: HashMap<BlockId, AreaExecute>) -> Result<()> 
 }
 
 impl Areas {
+    fn tracks(&self, id: BlockId) -> bool {
+        self.definitions.contains_key(&id) || self.decorations.contains_key(&id)
+    }
+
     fn area_block(&self, state: BlockStateId) -> Option<BlockId> {
         if state.as_u16() < Block::vanilla_state_count() {
             return None;
         }
         let id = Block::from_state_id(state).id;
-        self.definitions.contains_key(&id).then_some(id)
+        self.tracks(id).then_some(id)
     }
 }
 
 impl block_tick_extension::BlockTickExtension for Areas {
+    fn allows_placement(&self, id: BlockId, face: BlockDirection) -> bool {
+        self.decorations
+            .get(&id)
+            .is_none_or(|(decoration, _)| match face {
+                BlockDirection::Up => decoration.placement.floor,
+                BlockDirection::Down => decoration.placement.ceiling,
+                _ => decoration.placement.wall,
+            })
+    }
+
     fn chunk_activated(&self, world: &World, chunk: &ChunkData) {
         let mut worlds = self
             .worlds
@@ -82,15 +114,21 @@ impl block_tick_extension::BlockTickExtension for Areas {
                                 min_y + y as i32,
                                 chunk.z * 16 + z as i32,
                             );
-                            let entry = previous
-                                .remove(&position)
-                                .filter(|entry| entry.id == id)
-                                .unwrap_or_else(|| AreaBlock::new(id));
+                            let entry = match previous.remove(&position) {
+                                Some(entry) if entry.id == id => entry,
+                                entry => {
+                                    remove_visuals(world, entry);
+                                    AreaBlock::new(id)
+                                }
+                            };
                             blocks.insert(position, entry);
                         }
                     }
                 }
             }
+        }
+        for block in previous.into_values() {
+            remove_visuals(world, Some(block));
         }
         if !blocks.is_empty() {
             chunks.insert(coordinate, blocks);
@@ -98,7 +136,7 @@ impl block_tick_extension::BlockTickExtension for Areas {
     }
 
     fn block_changed(&self, world: &World, position: BlockPos, old: BlockId, new: BlockId) {
-        if !self.definitions.contains_key(&old) && !self.definitions.contains_key(&new) {
+        if !self.tracks(old) && !self.tracks(new) {
             return;
         }
         let mut worlds = self
@@ -115,11 +153,14 @@ impl block_tick_extension::BlockTickExtension for Areas {
             Some(id) => {
                 let block = blocks.entry(position).or_insert_with(|| AreaBlock::new(id));
                 if block.id != id {
+                    if let Some(visuals) = block.visuals.take() {
+                        visuals.remove(world);
+                    }
                     *block = AreaBlock::new(id);
                 }
             }
             None => {
-                blocks.remove(&position);
+                remove_visuals(world, blocks.remove(&position));
             }
         }
         if blocks.is_empty() {
@@ -139,6 +180,7 @@ impl block_tick_extension::BlockTickExtension for Areas {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         let mut jobs = Vec::new();
+        let mut breaks = Vec::new();
         {
             let mut worlds = self
                 .worlds
@@ -148,11 +190,51 @@ impl block_tick_extension::BlockTickExtension for Areas {
                 return;
             };
             chunks.retain(|chunk, blocks| {
-                !blocks.is_empty() && active.contains(chunk) && world.level.is_chunk_loaded(chunk)
+                let live = active.contains(chunk) && world.level.is_chunk_loaded(chunk);
+                if !live {
+                    for block in blocks.values_mut() {
+                        if let Some(visuals) = block.visuals.take() {
+                            visuals.remove(world);
+                        }
+                    }
+                }
+                !blocks.is_empty() && live
             });
             for blocks in chunks.values_mut() {
                 for (&position, block) in blocks {
-                    let area = &self.definitions[&block.id];
+                    if let Some((decoration, item)) = self.decorations.get(&block.id)
+                        && let Some(state) = world.get_block_state_id_if_loaded(&position)
+                        && Block::from_state_id(state).id == block.id
+                    {
+                        if block.visuals.as_ref().is_none_or(|current| {
+                            current.state != state || current.hitbox.entity.is_removed()
+                        }) {
+                            if let Some(visuals) = block.visuals.take() {
+                                visuals.remove(world);
+                            }
+                            block.visuals =
+                                Some(Visuals::spawn(world, position, state, decoration, item));
+                        }
+                        if let Some(visuals) = &block.visuals
+                            && let Some(attack) = visuals
+                                .hitbox
+                                .attack
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .take()
+                            && let Some(player) = world.get_player_by_uuid(attack.player)
+                        {
+                            breaks.push((
+                                position,
+                                block.id,
+                                player,
+                                decoration.break_execute.as_ref(),
+                            ));
+                        }
+                    }
+                    let Some(area) = self.definitions.get(&block.id) else {
+                        continue;
+                    };
                     if age % i64::from(area.interval) != 0 {
                         continue;
                     }
@@ -211,32 +293,86 @@ impl block_tick_extension::BlockTickExtension for Areas {
                 }
             }
         }
+        for (position, id, player, behaviour) in breaks {
+            let ClientPlatform::Java(client) = player.client.as_ref() else {
+                continue;
+            };
+            if world.get_block(&position).id != id {
+                continue;
+            }
+            client.handle_player_action(
+                &player,
+                &SPlayerAction {
+                    status: VarInt(Status::StartedDigging as i32),
+                    position,
+                    face: BlockDirection::Up as u8,
+                    sequence: VarInt(0),
+                },
+                server,
+            );
+            if world.get_block(&position).id != id
+                && let Some(behaviour) = behaviour
+            {
+                dispatch(
+                    server,
+                    &player,
+                    position,
+                    behaviour.at_block,
+                    behaviour.console,
+                    &behaviour.command,
+                );
+            }
+        }
         for (area, position, player, commands) in jobs {
             for command in commands {
-                let mut source = CommandSender::Console.into_source(server);
-                if area.console {
-                    source = source.with_rotation(player.rotation().into());
-                }
-                let origin = if area.at_block {
-                    position.to_centered_f64()
-                } else {
-                    player.position()
-                };
-                let command = if area.console {
-                    command.clone()
-                } else {
-                    command
-                        .replace("${player}", &player.gameprofile.name)
-                        .replace("%player%", &player.gameprofile.name)
-                };
-                server.run_command(
-                    source
-                        .with_entity(player.clone())
-                        .with_position(origin)
-                        .with_silent(),
+                dispatch(
+                    server,
+                    &player,
+                    position,
+                    area.at_block,
+                    area.console,
                     command,
                 );
             }
         }
     }
+}
+
+fn remove_visuals(world: &World, block: Option<AreaBlock>) {
+    if let Some(visuals) = block.and_then(|block| block.visuals) {
+        visuals.remove(world);
+    }
+}
+
+fn dispatch(
+    server: &Arc<Server>,
+    player: &Arc<Player>,
+    position: BlockPos,
+    at_block: bool,
+    console: bool,
+    command: &str,
+) {
+    let mut source = CommandSender::Console.into_source(server);
+    if console {
+        source = source.with_rotation(player.rotation().into());
+    }
+    let origin = if at_block {
+        position.to_centered_f64()
+    } else {
+        player.position()
+    };
+    let command = if console {
+        command.to_owned()
+    } else {
+        command
+            .replace("${player}", &player.gameprofile.name)
+            .replace("%player%", &player.gameprofile.name)
+    };
+    server.run_command(
+        source
+            .with_entity(player.clone())
+            .with_position(origin)
+            .with_silent(),
+        command,
+    );
 }

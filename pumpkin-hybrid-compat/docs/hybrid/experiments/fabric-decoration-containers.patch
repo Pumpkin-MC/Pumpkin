@@ -1,0 +1,151 @@
+diff --git a/crates/pumpkin-core/src/block/registry.rs b/crates/pumpkin-core/src/block/registry.rs
+--- a/crates/pumpkin-core/src/block/registry.rs
++++ b/crates/pumpkin-core/src/block/registry.rs
+@@ -1310,10 +1310,7 @@
+             && world.get_block_entity(position).is_none()
+         {
+             let entity = if let Some(registration) = dynamic {
+-                Some((registration.create)(
+-                    &pumpkin_nbt::compound::NbtCompound::new(),
+-                    *position,
+-                ))
++                Some(registration.create_empty(*position))
+             } else {
+                 crate::block::entities::create_block_entity_for_state(state.id, *position)
+             };
+diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -363,6 +363,14 @@
+     pub create: fn(&NbtCompound, BlockPos) -> Arc<dyn BlockEntity>,
+ }
+
++impl DynamicBlockEntityRegistration {
++    pub(crate) fn create_empty(&self, position: BlockPos) -> Arc<dyn BlockEntity> {
++        let mut nbt = NbtCompound::new();
++        nbt.put_string("id", self.id.to_owned());
++        (self.create)(&nbt, position)
++    }
++}
++
+ static DYNAMIC_BLOCK_ENTITIES: OnceLock<Vec<DynamicBlockEntityRegistration>> = OnceLock::new();
+
+ pub fn dynamic_block_entity_ids() -> impl Iterator<Item = (&'static str, u16)> {
+@@ -387,6 +395,15 @@
+     dynamic_block_entity_ids()
+         .find(|(id, _)| *id == key)
+         .map(|(_, id)| id)
++}
++
++pub(crate) fn hidden_by_block_projection(key: &str) -> bool {
++    DYNAMIC_BLOCK_ENTITIES.get().is_some_and(|entries| {
++        entries.iter().find(|entry| entry.id == key).is_some_and(|entry| {
++            let state = entry.block.default_state.id.as_u16();
++            pumpkin_data::client_states::client_state(state) != state
++        })
++    })
+ }
+
+ /// Installs the factories before loading worlds.
+@@ -594,11 +611,14 @@
+     use pumpkin_data::BlockState;
+     use pumpkin_data::block_properties::StructureblockMode;
+
++    let block = Block::from_state_id(state_id);
++    if let Some(dynamic) = dynamic_block_entity_for(block) {
++        return Some(dynamic.create_empty(position));
++    }
+     let state = BlockState::from_id(state_id);
+     if state.block_entity_type == u16::MAX {
+         return None;
+     }
+-    let block = Block::from_state_id(state_id);
+     let name = BLOCK_ENTITY_TYPES.get(state.block_entity_type as usize)?;
+     match *name {
+         "structure_block" => {
+diff --git a/crates/pumpkin-core/src/entity/interaction.rs b/crates/pumpkin-core/src/entity/interaction.rs
+--- a/crates/pumpkin-core/src/entity/interaction.rs
++++ b/crates/pumpkin-core/src/entity/interaction.rs
+@@ -43,10 +43,20 @@
+     pub response: AtomicBool,
+     pub attack: Mutex<Option<PlayerAction>>,
+     pub interaction: Mutex<Option<PlayerAction>>,
+-}
++    interaction_handler: Option<InteractionHandler>,
++}
++
++type InteractionHandler = Box<dyn Fn(&Arc<Player>) -> bool + Send + Sync>;
+
+ impl InteractionEntity {
+     pub fn new(entity: Entity) -> Arc<Self> {
++        Self::with_interaction_handler(entity, None)
++    }
++
++    pub fn with_interaction_handler(
++        entity: Entity,
++        interaction_handler: Option<InteractionHandler>,
++    ) -> Arc<Self> {
+         entity.no_physics.store(true, Ordering::Relaxed);
+         let width = 1.0;
+         let height = 1.0;
+@@ -60,6 +70,7 @@
+             response: AtomicBool::new(false),
+             attack: Mutex::new(None),
+             interaction: Mutex::new(None),
++            interaction_handler,
+         })
+     }
+
+@@ -292,6 +303,9 @@
+     }
+
+     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
++        if let Some(handler) = &self.interaction_handler {
++            return handler(player);
++        }
+         let timestamp = self.entity.world.load().get_world_age();
+         *self
+             .interaction
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -6268,7 +6268,8 @@
+             );
+         } else if flags.contains(BlockFlags::SKIP_BLOCK_ADDED_CALLBACK)
+             && is_new_block
+-            && new_block.default_state.block_entity_type != u16::MAX
++            && (new_block.default_state.block_entity_type != u16::MAX
++                || crate::block::entities::dynamic_block_entity_for(new_block).is_some())
+             && self.get_block_entity(position).is_none()
+             && let Some(entity) =
+                 crate::block::entities::create_block_entity_for_state(block_state_id, *position)
+diff --git a/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs b/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
+--- a/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
++++ b/crates/pumpkin-core/src/net/java/chunk_data/v1_18.rs
+@@ -184,8 +184,12 @@
+         .pending_block_entities
+         .lock()
+         .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
+-    write.write_var_int(&VarInt(block_entities.len() as i32))?;
+-    for (pos, nbt) in block_entities.iter() {
++    let visible = block_entities.iter().filter(|(_, nbt)| {
++        !nbt.get_string("id")
++            .is_some_and(crate::block::entities::hidden_by_block_projection)
++    });
++    write.write_var_int(&VarInt(visible.clone().count() as i32))?;
++    for (pos, nbt) in visible {
+         let local_xz = ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
+
+         write.write_u8(local_xz as u8)?;
+diff --git a/crates/pumpkin-inventory/src/generic_container_screen_handler.rs b/crates/pumpkin-inventory/src/generic_container_screen_handler.rs
+--- a/crates/pumpkin-inventory/src/generic_container_screen_handler.rs
++++ b/crates/pumpkin-inventory/src/generic_container_screen_handler.rs
+@@ -128,7 +128,7 @@
+     /// - `rows` - Number of rows in the container
+     /// - `columns` - Number of columns in the container
+     /// - `is_spectator` - Whether the opener is a spectator
+-    fn new(
++    pub fn new(
+         screen_type: WindowType,
+         sync_id: u8,
+         player_inventory: &Arc<PlayerInventory>,

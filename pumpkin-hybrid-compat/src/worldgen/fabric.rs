@@ -1078,6 +1078,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "tags/damage_type/").is_some()
         || worldgen_resource_name(name, "dialog/").is_some()
         || worldgen_resource_name(name, "filament/block/").is_some()
+        || worldgen_resource_name(name, "filament/decoration/").is_some()
         || worldgen_resource_name(name, "worldgen/biome/").is_some()
         || worldgen_resource_name(name, "worldgen/carver/").is_some()
         || worldgen_resource_name(name, "worldgen/noise_settings/").is_some()
@@ -1310,6 +1311,14 @@ pub(crate) fn read_fabric_worldgen(
             result
                 .filament_blocks
                 .insert(format!("{namespace}:filament/block/{key}"), block);
+            continue;
+        }
+        if let Some((namespace, key)) = worldgen_resource_name(&name, "filament/decoration/") {
+            let decoration = FilamentBlock::parse_decoration(&read_resource(archive, &physical)?)
+                .map_err(|error| format!("{physical}: {error}"))?;
+            result
+                .filament_blocks
+                .insert(format!("{namespace}:filament/decoration/{key}"), decoration);
             continue;
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "dialog/") {
