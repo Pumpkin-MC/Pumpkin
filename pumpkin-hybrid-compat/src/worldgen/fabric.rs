@@ -780,6 +780,7 @@ pub struct FabricWorldgen {
     pub timeline_tags: Vec<TagDefinition>,
     pub damage_types: BTreeMap<String, FabricDamageType>,
     pub damage_type_tags: Vec<TagDefinition>,
+    pub structure_tags: Vec<TagDefinition>,
     pub dialogs: BTreeMap<String, FabricDialog>,
     /// Filament block definitions by resource path, the order Filament registers them in.
     pub filament_blocks: BTreeMap<String, FilamentBlock>,
@@ -1076,6 +1077,7 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "tags/timeline/").is_some()
         || worldgen_resource_name(name, "damage_type/").is_some()
         || worldgen_resource_name(name, "tags/damage_type/").is_some()
+        || worldgen_resource_name(name, "tags/worldgen/structure/").is_some()
         || worldgen_resource_name(name, "dialog/").is_some()
         || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "filament/decoration/").is_some()
@@ -1483,6 +1485,11 @@ pub(crate) fn read_fabric_worldgen(
                 worldgen_resource_name(&name, "tags/damage_type/"),
                 "tipos de daño",
                 &mut result.damage_type_tags,
+            ),
+            (
+                worldgen_resource_name(&name, "tags/worldgen/structure/"),
+                "estructuras",
+                &mut result.structure_tags,
             ),
         ] {
             if let Some((namespace, name)) = tag_name {

@@ -1,0 +1,106 @@
+diff --git a/crates/pumpkin-data/src/lib.rs b/crates/pumpkin-data/src/lib.rs
+--- a/crates/pumpkin-data/src/lib.rs
++++ b/crates/pumpkin-data/src/lib.rs
+@@ -295,6 +295,9 @@
+ #[cfg(feature = "tag")]
+ pub mod biome_tags;
+
++#[cfg(feature = "tag")]
++pub mod structure_tags;
++
+ #[cfg(all(feature = "tag", feature = "damage"))]
+ pub mod damage_type_tags;
+
+@@ -308,6 +311,11 @@
+             && let Some(tag) = super::biome_tags::get(tag)
+         {
+             return Some(&tag.names);
++        }
++        if key == RegistryKey::WorldgenStructure
++            && let Some(names) = super::structure_tags::get(tag)
++        {
++            return Some(names);
+         }
+         super::generated_tag::get_tag_values(key, tag)
+     }
+diff --git a/crates/pumpkin-data/src/structure_tags.rs b/crates/pumpkin-data/src/structure_tags.rs
+new file mode 100644
+--- /dev/null
++++ b/crates/pumpkin-data/src/structure_tags.rs
+@@ -0,0 +1,76 @@
++//! Structure tags extended by the embedding host before generation starts.
++//!
++//! The `worldgen/structure` registry is not synced with clients, so the tags only serve the
++//! server: `/locate`, location predicates and the other lookups that read structure tags.
++
++use std::collections::BTreeMap;
++use std::sync::OnceLock;
++
++use crate::tag::{RegistryKey, get_latest_map};
++
++static TAGS: OnceLock<BTreeMap<String, Box<[&'static str]>>> = OnceLock::new();
++
++/// Members of a published tag, `None` when nothing was installed or the tag is unknown.
++/// `tag` may be `#`-prefixed and without the `minecraft:` namespace.
++#[must_use]
++pub fn get(tag: &str) -> Option<&'static [&'static str]> {
++    let tags = TAGS.get()?;
++    let tag = tag.strip_prefix('#').unwrap_or(tag);
++    if tag.contains(':') {
++        tags.get(tag).map(|names| &**names)
++    } else {
++        tags.get(format!("minecraft:{tag}").as_str())
++            .map(|names| &**names)
++    }
++}
++
++/// Publishes the generated tags extended with `additions` (tag name and structure names).
++pub fn install(additions: BTreeMap<String, Vec<String>>) -> Result<(), &'static str> {
++    let mut tags: BTreeMap<String, Vec<&'static str>> =
++        get_latest_map(RegistryKey::WorldgenStructure)
++            .entries()
++            .map(|(&name, tag)| (name.to_owned(), tag.0.to_vec()))
++            .collect();
++    for (name, members) in additions {
++        let names = tags.entry(name).or_default();
++        for member in members {
++            let bare = member.strip_prefix("minecraft:").unwrap_or(&member);
++            if !names.contains(&bare) && !names.contains(&member.as_str()) {
++                names.push(if bare.len() < member.len() {
++                    Box::leak(bare.to_owned().into_boxed_str())
++                } else {
++                    Box::leak(member.into_boxed_str())
++                });
++            }
++        }
++    }
++    TAGS.set(
++        tags.into_iter()
++            .map(|(name, names)| (name, names.into_boxed_slice()))
++            .collect(),
++    )
++    .map_err(|_| "structure tags already installed")
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn additions_join_generated_tags() {
++        install(BTreeMap::from([
++            (
++                "minecraft:village".to_owned(),
++                vec!["example:hut".to_owned(), "minecraft:igloo".to_owned()],
++            ),
++            ("example:huts".to_owned(), vec!["example:hut".to_owned()]),
++        ]))
++        .unwrap();
++        let village = get("#village").unwrap();
++        assert!(village.contains(&"village_plains"));
++        assert!(village.contains(&"example:hut"));
++        assert!(village.contains(&"igloo"));
++        assert_eq!(get("example:huts").unwrap(), &["example:hut"]);
++        assert!(get("example:missing").is_none());
++    }
++}

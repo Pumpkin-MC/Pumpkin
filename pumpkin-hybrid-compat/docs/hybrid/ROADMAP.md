@@ -33,7 +33,8 @@ El piloto está cerrado. Quedan seis hitos de la hoja de ruta y seis del recorri
 ### Cobertura de mods de datos
 
 - Nether Gold Ore Drops Raw Gold 1.4 funciona completo desde su JAR publicado. El lector omite los directorios plurales anteriores a 1.21, como Minecraft 26.3, y acepta iconos de avances con componentes. [Pruebas](AOT.md#directorios-anteriores-a-121-e-iconos-con-componentes)
-- En el corpus de mods de datos siguen pendientes, por ejemplo, las etiquetas de estructuras de Trek, las tablas de arqueología de Dungeons and Taverns, los `spawn_overrides` de estructuras que el generador de criaturas de Pumpkin aún no aplica, los troncos y follajes restantes de Better Trees y los mundos de 4.064 bloques de Higher Heights.
+- Las etiquetas de estructuras de los JAR se publican para `/locate` y los predicados. El botín de los cofres con semilla coincide con vanilla, incluido `set_instrument`, y romper un cofre sin abrir suelta su botín. Fabric y Pumpkin coincidieron con Thuns Structures 1.3.4. Queda una diferencia previa de `/locate` en algunas estructuras. [Pruebas](AOT.md#etiquetas-de-estructuras-y-botín-de-contenedores)
+- En el corpus de mods de datos siguen pendientes, por ejemplo, las estructuras vanilla que sustituye Trek, las tablas de arqueología de Dungeons and Taverns, los `spawn_overrides` de estructuras que el generador de criaturas de Pumpkin aún no aplica, los troncos y follajes restantes de Better Trees y los mundos de 4.064 bloques de Higher Heights.
 
 ### Avances parciales de Aria Backrooms
 

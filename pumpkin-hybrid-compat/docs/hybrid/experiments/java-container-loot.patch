@@ -1,0 +1,644 @@
+diff --git a/crates/pumpkin-core/src/block/blocks/chests.rs b/crates/pumpkin-core/src/block/blocks/chests.rs
+--- a/crates/pumpkin-core/src/block/blocks/chests.rs
++++ b/crates/pumpkin-core/src/block/blocks/chests.rs
+@@ -6,7 +6,6 @@
+ use pumpkin_data::BlockStateId;
+ use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
+ use pumpkin_data::entity::EntityPose;
+-use pumpkin_data::item_stack::ItemStack;
+ use pumpkin_data::sound::Sound;
+ use pumpkin_data::{Block, BlockDirection, translation};
+ use pumpkin_inventory::Inventory;
+@@ -36,7 +35,7 @@
+ use crate::entity::player::Player;
+ use crate::plugin::api::events::world::loot_generate::LootGenerateEvent;
+ use crate::world::World;
+-use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
++use crate::world::loot::LootContextParameters;
+ use pumpkin_data::BlockState;
+
+ // TODO vanilla `BaseContainerBlockEntity.canOpen`: the `lock` component, with `container.isLocked` and the
+@@ -201,7 +200,11 @@
+ }
+
+ /// Vanilla `RandomizableContainer.unpackLootTable`: fills the chest from its pending loot table once.
+-fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
++pub(crate) fn unpack_loot_table(
++    world: &World,
++    entity: &Arc<dyn BlockEntity>,
++    player: Option<&Player>,
++) {
+     // Fired before the loot lock -> a handler reading this chest would unpack it again.
+     // A cancel still clears the key, the chest just stays empty.
+     // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
+@@ -220,7 +223,7 @@
+     entity.unpack_loot_table_with(&mut |loot_key, seed| {
+         // The cancel only covers the key the event saw.
+         let items = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
+-            Vec::new()
++            Vec::new().into()
+         } else {
+             generate_chest_loot(world, entity, player, &loot_key, seed)
+         };
+@@ -244,10 +247,10 @@
+     player: Option<&Player>,
+     loot_key: &str,
+     seed: i64,
+-) -> Vec<ItemStack> {
++) -> crate::world::loot::LootRoll {
+     // Vanilla resolves an unknown key to `LootTable.EMPTY`: the key is cleared, nothing is placed.
+     let Some(table) = world.get_loot_table(loot_key) else {
+-        return Vec::new();
++        return Vec::new().into();
+     };
+     let params = LootContextParameters {
+         world: Some(world),
+@@ -261,7 +264,7 @@
+         }),
+         ..Default::default()
+     };
+-    generate_loot_from_handle(&table, seed, &params)
++    crate::world::loot::generate_container_loot(&table, seed, &params)
+ }
+
+ /// Vanilla `ChestBlock.getContainer` with `ignoreBeingBlocked = true`: a double chest is one container.
+diff --git a/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs b/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs
+--- a/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs
++++ b/crates/pumpkin-core/src/block/entities/chest_like_block_entity.rs
+@@ -142,7 +142,7 @@
+
+             fn unpack_loot_table_with(
+                 &self,
+-                generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>,
++                generate: &mut dyn FnMut(String, i64) -> $crate::world::loot::LootRoll,
+             ) {
+                 if $crate::world::loot::unpack_loot_into_slots(
+                     &self.loot_table,
+@@ -533,6 +533,7 @@
+                 ItemStack::new(1, &Item::STONE),
+                 ItemStack::new(1, &Item::DIRT),
+             ]
++            .into()
+         });
+         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
+         let placed: Vec<_> = (1..ChestBlockEntity::INVENTORY_SIZE)
+@@ -552,7 +553,9 @@
+                 .is_none()
+         );
+
+-        chest.unpack_loot_table_with(&mut |_key, _seed| vec![ItemStack::new(1, &Item::GOLD_INGOT)]);
++        chest.unpack_loot_table_with(&mut |_key, _seed| {
++            vec![ItemStack::new(1, &Item::GOLD_INGOT)].into()
++        });
+         assert_eq!(chest.get_stack(0).item.id, Item::DIAMOND.id);
+         assert!(
+             (0..ChestBlockEntity::INVENTORY_SIZE)
+diff --git a/crates/pumpkin-core/src/block/entities/decorated_pot.rs b/crates/pumpkin-core/src/block/entities/decorated_pot.rs
+--- a/crates/pumpkin-core/src/block/entities/decorated_pot.rs
++++ b/crates/pumpkin-core/src/block/entities/decorated_pot.rs
+@@ -1,6 +1,6 @@
+ use super::BlockEntity;
+ use crate::world::World;
+-use crate::world::loot::{LootContextParameters, generate_loot_from_handle, place_items_in_slots};
++use crate::world::loot::LootContextParameters;
+ use pumpkin_data::data_component_impl::{
+     ContainerImpl, ContainerLootImpl, DataComponentImpl, PotDecorationsImpl,
+ };
+@@ -243,7 +243,7 @@
+             // Generate without the item lock, then check the slot and place under one lock so a
+             // concurrently inserted item is kept. Like vanilla `LootTable.fill` with no empty
+             // slot, the loot is dropped with a warning.
+-            let generated = generate_loot_from_handle(
++            let generated = crate::world::loot::generate_container_loot(
+                 &handle,
+                 seed,
+                 &LootContextParameters {
+@@ -258,7 +258,7 @@
+                 .lock()
+                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+             let mut slots = [item.take().unwrap_or_else(|| ItemStack::EMPTY.clone())];
+-            place_items_in_slots(&mut slots, generated, seed);
++            crate::world::loot::place_roll_in_slots(&mut slots, generated, seed);
+             let [slot] = slots;
+             *item = (!slot.is_empty()).then_some(slot);
+             drop(item);
+diff --git a/crates/pumpkin-core/src/block/entities/mod.rs b/crates/pumpkin-core/src/block/entities/mod.rs
+--- a/crates/pumpkin-core/src/block/entities/mod.rs
++++ b/crates/pumpkin-core/src/block/entities/mod.rs
+@@ -91,7 +91,11 @@
+     /// before generation, then place into still-empty slots.
+     // TODO vanilla `RandomizableContainerBlockEntity`: barrels, shulker boxes, dispensers, droppers, hoppers,
+     // crafters and decorated pots hold loot tables too. Only chests implement this.
+-    fn unpack_loot_table_with(&self, _generate: &mut dyn FnMut(String, i64) -> Vec<ItemStack>) {}
++    fn unpack_loot_table_with(
++        &self,
++        _generate: &mut dyn FnMut(String, i64) -> crate::world::loot::LootRoll,
++    ) {
++    }
+
+     /// Returns `true` if this block entity has a pending deferred loot table that has
+     /// not yet been unpacked. Does not consume the loot table.
+@@ -399,10 +403,13 @@
+
+ pub(crate) fn hidden_by_block_projection(key: &str) -> bool {
+     DYNAMIC_BLOCK_ENTITIES.get().is_some_and(|entries| {
+-        entries.iter().find(|entry| entry.id == key).is_some_and(|entry| {
+-            let state = entry.block.default_state.id.as_u16();
+-            pumpkin_data::client_states::client_state(state) != state
+-        })
++        entries
++            .iter()
++            .find(|entry| entry.id == key)
++            .is_some_and(|entry| {
++                let state = entry.block.default_state.id.as_u16();
++                pumpkin_data::client_states::client_state(state) != state
++            })
+     })
+ }
+
+diff --git a/crates/pumpkin-core/src/world/loot/generation.rs b/crates/pumpkin-core/src/world/loot/generation.rs
+--- a/crates/pumpkin-core/src/world/loot/generation.rs
++++ b/crates/pumpkin-core/src/world/loot/generation.rs
+@@ -13,6 +13,7 @@
+ use pumpkin_data::effect::StatusEffect;
+ use pumpkin_data::tag::{RegistryKey, get_tag_ids};
+ use pumpkin_util::loot_table::LootEnchantmentOptions;
++use pumpkin_util::random::RandomGenerator;
+
+ #[derive(Clone, Copy)]
+ pub(super) enum Table<'a> {
+@@ -219,6 +220,20 @@
+     seed: i64,
+     params: &LootContextParameters<'_>,
+ ) -> Vec<ItemStack> {
++    generate_with(
++        table,
++        RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed as u64)),
++        params,
++    )
++    .0
++}
++
++/// Rolls `table` with `rng` and returns the items and the random source after the rolls.
++pub(super) fn generate_with(
++    table: Table<'_>,
++    rng: RandomGenerator,
++    params: &LootContextParameters<'_>,
++) -> (Vec<ItemStack>, RandomGenerator) {
+     let has_silk_touch = params
+         .tool
+         .as_ref()
+@@ -229,7 +244,7 @@
+         .is_some_and(|tool| tool.item == &Item::SHEARS);
+     let mut generator = Generator {
+         params,
+-        rng: Xoroshiro::from_seed(seed as u64),
++        rng,
+         visited: HashSet::new(),
+         has_silk_touch,
+         has_shears,
+@@ -254,12 +269,12 @@
+             count -= split;
+         }
+     }
+-    result
++    (result, generator.rng)
+ }
+
+ struct Generator<'a, 'b> {
+     params: &'a LootContextParameters<'b>,
+-    rng: Xoroshiro,
++    rng: RandomGenerator,
+     visited: HashSet<*const ()>,
+     has_silk_touch: bool,
+     has_shears: bool,
+@@ -546,6 +561,41 @@
+             Kind::Empty | Kind::Alternatives(_) | Kind::Group(_) | Kind::Sequence(_) => {}
+         }
+     }
++    /// `SetInstrumentFunction::run`: `HolderSet::getRandomElement` draws one index.
++    fn set_instrument(&mut self, stack: &mut Stack, options: &[std::borrow::Cow<'static, str>]) {
++        let mut instruments: Vec<String> = Vec::new();
++        for entry in options {
++            if let Some(tag) = entry.strip_prefix('#') {
++                for name in pumpkin_data::tag::get_tag_values(RegistryKey::Instrument, tag)
++                    .into_iter()
++                    .flatten()
++                {
++                    instruments.push(if name.contains(':') {
++                        (*name).to_owned()
++                    } else {
++                        format!("minecraft:{name}")
++                    });
++                }
++            } else {
++                instruments.push(entry.to_string());
++            }
++        }
++        let Ok(count) = i32::try_from(instruments.len()) else {
++            return;
++        };
++        if count == 0 {
++            return;
++        }
++        let instrument = instruments.swap_remove(self.rng.next_bounded_i32(count) as usize);
++        // `ItemStack.set` drops the patch entry when the value is the prototype's.
++        let mut template = ItemStack::new(1, stack.item);
++        template.patch = std::mem::take(&mut stack.patch);
++        template.set_data_component(pumpkin_data::data_component_impl::InstrumentImpl {
++            instrument: instrument.into(),
++        });
++        stack.patch = template.patch;
++    }
++
+     fn enchant_randomly(
+         &mut self,
+         stack: &mut Stack,
+@@ -627,6 +677,9 @@
+                     } => {
+                         self.enchant_randomly(&mut stack, options.as_ref(), *only_compatible);
+                     }
++                    LootFunctionKind::SetInstrument { options } => {
++                        self.set_instrument(&mut stack, options);
++                    }
+                     LootFunctionKind::SetCount { count, add } => {
+                         let count = self.number_int(*count);
+                         stack.count = if *add {
+@@ -718,7 +771,7 @@
+ }
+
+ fn choose_enchantment(
+-    rng: &mut Xoroshiro,
++    rng: &mut RandomGenerator,
+     mut candidates: impl Iterator<Item = &'static Enchantment> + Clone,
+ ) -> Option<&'static Enchantment> {
+     let count = i32::try_from(candidates.clone().count()).ok()?;
+diff --git a/crates/pumpkin-core/src/world/loot/predicates.rs b/crates/pumpkin-core/src/world/loot/predicates.rs
+--- a/crates/pumpkin-core/src/world/loot/predicates.rs
++++ b/crates/pumpkin-core/src/world/loot/predicates.rs
+@@ -17,7 +17,8 @@
+ use pumpkin_util::random::RandomImpl;
+ use serde_json::Value;
+
+-use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World, Xoroshiro};
++use super::{EntityBase, LootContextParameters, LootEntityTarget, Taggable, World};
++use pumpkin_util::random::RandomGenerator;
+
+ pub(super) fn matches_entity(
+     target: LootEntityTarget,
+@@ -1033,7 +1034,7 @@
+     value: LootNumberProvider,
+     range: &Value,
+     _params: &LootContextParameters<'_>,
+-    rng: &mut Xoroshiro,
++    rng: &mut RandomGenerator,
+ ) -> bool {
+     let num = match value {
+         LootNumberProvider::Constant(c) => c as f32,
+diff --git a/crates/pumpkin-core/src/world/loot/tests.rs b/crates/pumpkin-core/src/world/loot/tests.rs
+--- a/crates/pumpkin-core/src/world/loot/tests.rs
++++ b/crates/pumpkin-core/src/world/loot/tests.rs
+@@ -715,7 +715,7 @@
+ #[test]
+ fn negative_uniform_bonus_multiplier_keeps_the_base_count() {
+     for seed in 0..32 {
+-        let mut rng = Xoroshiro::from_seed(seed);
++        let mut rng = pumpkin_util::random::RandomGenerator::Xoroshiro(Xoroshiro::from_seed(seed));
+         assert_eq!(
+             apply_bonus_formula(2, LootBonusFormula::UniformBonusCount(-3), 3, &mut rng),
+             2
+@@ -1010,7 +1010,7 @@
+     ]);
+     let key = unpack_loot_into_slots(&loot_table, 1, &items, |key, _seed| {
+         assert_eq!(key, "minecraft:chests/simple_dungeon");
+-        vec![ItemStack::new(1, &Item::STONE)]
++        vec![ItemStack::new(1, &Item::STONE)].into()
+     });
+     assert_eq!(key.as_deref(), Some("minecraft:chests/simple_dungeon"));
+     assert!(loot_table.lock().unwrap().is_none());
+@@ -1025,7 +1025,7 @@
+     );
+     assert!(
+         unpack_loot_into_slots(&loot_table, 1, &items, |_, _| {
+-            vec![ItemStack::new(1, &Item::GOLD_INGOT)]
++            vec![ItemStack::new(1, &Item::GOLD_INGOT)].into()
+         })
+         .is_none()
+     );
+diff --git a/crates/pumpkin-core/src/world/loot.rs b/crates/pumpkin-core/src/world/loot.rs
+--- a/crates/pumpkin-core/src/world/loot.rs
++++ b/crates/pumpkin-core/src/world/loot.rs
+@@ -12,7 +12,9 @@
+     LootEntry, LootEntryKind, LootFunction, LootFunctionKind, LootNumberProvider, LootPool,
+     LootTable,
+ };
+-use pumpkin_util::random::{RandomImpl, xoroshiro128::Xoroshiro};
++use pumpkin_util::random::{
++    RandomGenerator, RandomImpl, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro,
++};
+
+ mod generation;
+ mod item_modifier;
+@@ -134,7 +136,7 @@
+     has_silk_touch: bool,
+     has_shears: bool,
+     params: &LootContextParameters,
+-    rng: &mut Xoroshiro,
++    rng: &mut RandomGenerator,
+ ) -> bool {
+     match cond {
+         DynamicLootCondition::None => true,
+@@ -231,7 +233,7 @@
+     has_silk_touch: bool,
+     has_shears: bool,
+     params: &LootContextParameters,
+-    rng: &mut Xoroshiro,
++    rng: &mut RandomGenerator,
+ ) -> bool {
+     match cond {
+         LootCondition::None => true,
+@@ -327,7 +329,7 @@
+     base_count: i32,
+     bonus: LootBonusFormula,
+     fortune_level: i32,
+-    rng: &mut Xoroshiro,
++    rng: &mut RandomGenerator,
+ ) -> i32 {
+     match bonus {
+         LootBonusFormula::OreDrops => {
+@@ -506,7 +508,7 @@
+         .tool
+         .as_ref()
+         .is_some_and(|tool| tool.item == &Item::SHEARS);
+-    let mut rng = Xoroshiro::from_seed(rand::random());
++    let mut rng = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(rand::random()));
+     check_dynamic_condition(condition, has_silk_touch, has_shears, params, &mut rng)
+ }
+
+@@ -534,15 +536,62 @@
+     }
+ }
+
++/// Loot rolled for a container, with the random source `LootTable.fill` keeps using for the
++/// slot shuffle. Items rolled elsewhere carry no source and fall back to one from the seed.
++pub struct LootRoll {
++    pub items: Vec<ItemStack>,
++    rng: Option<RandomGenerator>,
++}
++
++impl From<Vec<ItemStack>> for LootRoll {
++    fn from(items: Vec<ItemStack>) -> Self {
++        Self { items, rng: None }
++    }
++}
++
++/// Vanilla `LootContext.Builder.withOptionalRandomSeed`: a nonzero seed is `RandomSource.create`,
++/// the legacy Java generator.
++fn container_rng(seed: i64) -> RandomGenerator {
++    if seed == 0 {
++        RandomGenerator::Xoroshiro(Xoroshiro::from_seed(0))
++    } else {
++        RandomGenerator::Legacy(LegacyRand::from_seed(seed as u64))
++    }
++}
++
++/// Vanilla `LootTable.fill` rolls: the items and the random source the slot shuffle continues.
++#[must_use]
++pub fn generate_container_loot(
++    handle: &LootTableHandle,
++    seed: i64,
++    params: &LootContextParameters,
++) -> LootRoll {
++    let table = match handle {
++        LootTableHandle::Static(table) => generation::Table::Static(table),
++        LootTableHandle::Dynamic(table) => generation::Table::Dynamic(table),
++    };
++    let (items, rng) = generation::generate_with(table, container_rng(seed), params);
++    LootRoll {
++        items,
++        rng: Some(rng),
++    }
++}
++
+ /// Places loot into empty slots of `slots`. Occupied slots stay.
+ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemStack>, seed: i64) {
++    place_roll_in_slots(slots, items_to_place.into(), seed);
++}
++
++/// Places a container roll into empty slots of `slots`, continuing its random source.
++pub fn place_roll_in_slots(slots: &mut [ItemStack], roll: LootRoll, seed: i64) {
+     let empty_slots = slots
+         .iter()
+         .enumerate()
+         .filter(|(_, stack)| stack.is_empty())
+         .map(|(slot, _)| slot)
+         .collect();
+-    place_items(empty_slots, items_to_place, seed, |slot, item| {
++    let mut rng = roll.rng.unwrap_or_else(|| container_rng(seed));
++    place_items(empty_slots, roll.items, &mut rng, |slot, item| {
+         slots[slot] = item;
+     });
+ }
+@@ -551,13 +600,11 @@
+ ///
+ /// Takes the pending loot-table key so another unpack cannot run, runs `generate` with neither
+ /// chest lock held, then places into still-empty slots so concurrent inserts stay.
+-// TODO vanilla `LootTable.fill` shuffles empty slots with the loot-context RNG after `getRandomItems`,
+-// not a fresh generator from the same seed.
+ pub fn unpack_loot_into_slots<const N: usize>(
+     loot_table: &std::sync::Mutex<Option<String>>,
+     seed: i64,
+     items: &std::sync::RwLock<[ItemStack; N]>,
+-    generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
++    generate: impl FnOnce(String, i64) -> LootRoll,
+ ) -> Option<String> {
+     let key = {
+         let mut loot = loot_table
+@@ -569,19 +616,20 @@
+     let mut slots = items
+         .write()
+         .unwrap_or_else(std::sync::PoisonError::into_inner);
+-    place_items_in_slots(&mut *slots, generated, seed);
++    place_roll_in_slots(&mut *slots, generated, seed);
+     Some(key)
+ }
+
+ fn place_items_in_chest(
+     inventory: &std::sync::Arc<dyn pumpkin_inventory::Inventory>,
+-    items_to_place: Vec<ItemStack>,
++    roll: LootRoll,
+     seed: i64,
+ ) {
+     let empty_slots = (0..inventory.size())
+         .filter(|&slot| inventory.get_stack(slot).is_empty())
+         .collect();
+-    place_items(empty_slots, items_to_place, seed, |slot, item| {
++    let mut rng = roll.rng.unwrap_or_else(|| container_rng(seed));
++    place_items(empty_slots, roll.items, &mut rng, |slot, item| {
+         inventory.set_stack(slot, item);
+     });
+ }
+@@ -590,21 +638,20 @@
+ fn place_items(
+     mut empty_slots: Vec<usize>,
+     mut items_to_place: Vec<ItemStack>,
+-    seed: i64,
++    rng: &mut RandomGenerator,
+     mut set: impl FnMut(usize, ItemStack),
+ ) {
+     if items_to_place.is_empty() {
+         return;
+     }
+
+-    let mut rng = Xoroshiro::from_seed(seed as u64);
+-
++    // `LootTable.getAvailableSlots`: `Util.shuffle` of the empty slots.
+     for i in (1..empty_slots.len()).rev() {
+         let j = rng.next_bounded_i32((i + 1) as i32) as usize;
+         empty_slots.swap(i, j);
+     }
+
+-    shuffle_and_split_items(&mut items_to_place, empty_slots.len(), &mut rng);
++    shuffle_and_split_items(&mut items_to_place, empty_slots.len(), rng);
+
+     for item in items_to_place {
+         let Some(slot) = empty_slots.pop() else {
+@@ -621,8 +668,8 @@
+     seed: i64,
+     params: &LootContextParameters<'_>,
+ ) {
+-    let items_to_place = generate_loot_from_handle(handle, seed, params);
+-    place_items_in_chest(inventory, items_to_place, seed);
++    let roll = generate_container_loot(handle, seed, params);
++    place_items_in_chest(inventory, roll, seed);
+ }
+
+ pub fn fill_chest_inventory(
+@@ -630,14 +677,25 @@
+     table: &LootTable,
+     seed: i64,
+ ) {
+-    let items_to_place = generate_loot(table, seed);
+-    place_items_in_chest(inventory, items_to_place, seed);
++    let (items, rng) = generation::generate_with(
++        generation::Table::Static(table),
++        container_rng(seed),
++        &LootContextParameters::default(),
++    );
++    place_items_in_chest(
++        inventory,
++        LootRoll {
++            items,
++            rng: Some(rng),
++        },
++        seed,
++    );
+ }
+
+ fn shuffle_and_split_items(
+     result: &mut Vec<ItemStack>,
+     available_slots: usize,
+-    rng: &mut Xoroshiro,
++    rng: &mut RandomGenerator,
+ ) {
+     let mut splittable: Vec<ItemStack> = Vec::new();
+     let mut i = 0;
+diff --git a/crates/pumpkin-core/src/world/mod.rs b/crates/pumpkin-core/src/world/mod.rs
+--- a/crates/pumpkin-core/src/world/mod.rs
++++ b/crates/pumpkin-core/src/world/mod.rs
+@@ -804,7 +804,11 @@
+             }
+             self.migrate_pending_block_entities(pos);
+             if let Some(extension) = block_tick_extension::get()
+-                && let Some(chunk) = self.level.loaded_chunks.get(&pos).map(|entry| entry.clone())
++                && let Some(chunk) = self
++                    .level
++                    .loaded_chunks
++                    .get(&pos)
++                    .map(|entry| entry.clone())
+             {
+                 extension.chunk_activated(self, &chunk);
+             }
+@@ -2429,8 +2433,12 @@
+                                 .await
+                                 {
+                                     Ok(Ok(())) => {}
+-                                    Ok(Err(error)) => error!("Failed to autosave scoreboard.dat: {error}"),
+-                                    Err(error) => error!("Scoreboard autosave task failed: {error}"),
++                                    Ok(Err(error)) => {
++                                        error!("Failed to autosave scoreboard.dat: {error}")
++                                    }
++                                    Err(error) => {
++                                        error!("Scoreboard autosave task failed: {error}")
++                                    }
+                                 }
+                                 if let Some(server) = world.server.upgrade()
+                                     && let Err(error) = server.save_command_storage().await
+@@ -6242,6 +6250,11 @@
+             && let Some(entity) = self.get_block_entity(position)
+         {
+             if !flags.contains(BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK) {
++                // Vanilla `Containers.dropContents` reads every slot through `getItem`, which
++                // unpacks pending loot first: a broken unopened chest drops its loot.
++                if entity.has_loot_table() {
++                    crate::block::blocks::chests::unpack_loot_table(self, &entity, None);
++                }
+                 entity.on_block_replaced(self, position);
+             }
+             self.remove_block_entity(position);
+diff --git a/crates/pumpkin-util/src/loot_table/parser.rs b/crates/pumpkin-util/src/loot_table/parser.rs
+--- a/crates/pumpkin-util/src/loot_table/parser.rs
++++ b/crates/pumpkin-util/src/loot_table/parser.rs
+@@ -609,6 +609,23 @@
+                         only_compatible,
+                     }
+                 }
++                "set_instrument" => {
++                    let options = match function.get("options")? {
++                        Value::String(entry) => vec![std::borrow::Cow::Owned(entry.clone())],
++                        Value::Array(entries) => entries
++                            .iter()
++                            .map(|entry| {
++                                entry
++                                    .as_str()
++                                    .map(|entry| std::borrow::Cow::Owned(entry.to_owned()))
++                            })
++                            .collect::<Option<Vec<_>>>()?,
++                        _ => return None,
++                    };
++                    LootFunctionKind::SetInstrument {
++                        options: options.into(),
++                    }
++                }
+                 "set_stew_effect" => {
+                     LootFunctionKind::SetStewEffect(stew_effects(function)?.into())
+                 }
+diff --git a/crates/pumpkin-util/src/loot_table.rs b/crates/pumpkin-util/src/loot_table.rs
+--- a/crates/pumpkin-util/src/loot_table.rs
++++ b/crates/pumpkin-util/src/loot_table.rs
+@@ -122,6 +122,11 @@
+     EnchantRandomly {
+         options: Option<LootEnchantmentOptions>,
+         only_compatible: bool,
++    },
++    /// Vanilla `SetInstrumentFunction`: one instrument picked from `options`, each entry an
++    /// instrument id or a `#` tag of instruments, in the order the holder set lists them.
++    SetInstrument {
++        options: Cow<'static, [Cow<'static, str>]>,
+     },
+ }
+
+diff --git a/tools/pumpkin-codegen/src/loot_table.rs b/tools/pumpkin-codegen/src/loot_table.rs
+--- a/tools/pumpkin-codegen/src/loot_table.rs
++++ b/tools/pumpkin-codegen/src/loot_table.rs
+@@ -258,6 +258,10 @@
+                         };
+                         quote! { LootFunctionKind::EnchantRandomly { options: #options, only_compatible: #only_compatible } }
+                     },
++                    LootFunctionKind::SetInstrument { ref options } => {
++                        let options = options.iter().map(|option| option.as_ref());
++                        quote! { LootFunctionKind::SetInstrument { options: std::borrow::Cow::Borrowed(&[#(std::borrow::Cow::Borrowed(#options)),*]) } }
++                    }
+                     LootFunctionKind::SetStewEffect(ref effects) => {
+                         let effects = effects.iter().map(|effect| {
+                             let name = effect.effect.as_ref();

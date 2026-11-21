@@ -14,9 +14,9 @@ mod dialogs;
 mod dimensions;
 mod energy;
 mod fabric_command;
+mod filament_areas;
 mod filament_blocks;
 mod filament_containers;
-mod filament_areas;
 mod filament_decorations;
 mod generator;
 mod jigsaw;
@@ -33,6 +33,7 @@ mod reborn_payload;
 mod registry_tags;
 mod serve;
 mod structure_sets;
+mod structure_tags;
 #[path = "../../../../host/src/server/teleport_commands/mod.rs"]
 mod teleport_commands;
 mod timelines;
@@ -585,6 +586,8 @@ async fn run() -> Result<()> {
     let mut feature_overrides = Vec::new();
     let mut structure_set_jars = Vec::new();
     let mut structure_jars = Vec::new();
+    let mut structure_tag_jars = Vec::new();
+    let mut structure_ids = std::collections::BTreeSet::new();
     let mut structure_assets = std::collections::BTreeSet::new();
     let mut advancement_jars = Vec::new();
     let mut biome_tag_jars = Vec::new();
@@ -716,6 +719,10 @@ async fn run() -> Result<()> {
         processor_jars.push((jar.clone(), worldgen.processor_lists));
         pool_jars.push((jar.clone(), worldgen.template_pools));
         structure_set_jars.push((jar.clone(), worldgen.structure_sets));
+        structure_ids.extend(worldgen.structures.keys().cloned());
+        if !worldgen.structure_tags.is_empty() {
+            structure_tag_jars.push((jar.clone(), worldgen.structure_tags));
+        }
         structure_jars.push((jar.clone(), worldgen.structures));
         advancement_jars.push((jar.clone(), worldgen.advancements));
         feature_overrides.push((jar, worldgen.placed_features, worldgen.configured_features));
@@ -809,6 +816,7 @@ async fn run() -> Result<()> {
     let saved_biomes = biomes::install(biome_jars, carver_jars, &placed_features)?;
     registry_tags::install_biomes(biome_tag_jars)?;
     jigsaw_structures::install(structure_jars, |id| template_pools.contains_key(id))?;
+    structure_tags::install(structure_tag_jars, &structure_ids)?;
     let assets: String = structure_assets.into_iter().collect();
     let saved_structure_sets = structure_sets::install(structure_set_jars, &assets)?;
     let saved_noise = density::install(noise)?;

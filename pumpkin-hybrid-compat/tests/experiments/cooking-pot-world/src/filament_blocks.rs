@@ -397,7 +397,6 @@ impl Allocator {
 
 /// Value of `key` in a generated state.
 fn property(state: u16, key: &str) -> Option<&'static str> {
-    use pumpkin_data::block_properties::BlockProperties as _;
     let id = BlockStateId::from_raw(state)?;
     Block::from_state_id(id)
         .properties(id)?
