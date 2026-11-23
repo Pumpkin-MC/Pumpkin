@@ -56,9 +56,10 @@ pub trait ChunkSaveHook: Send + Sync {
     fn before_chunk_save(&self, chunk: &ChunkData, unloading: bool);
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone)]
 pub enum LoadedChunkChange {
-    Loaded(Vector2<i32>),
+    // Retain the chunk even if it unloads before the world tick consumes this change.
+    Loaded(SyncChunk),
     Unloaded(Vector2<i32>),
 }
 
@@ -858,10 +859,6 @@ impl Level {
             return Some(res);
         }
         let chunk = self.fetch_chunk(pos).await?;
-        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
-            self.loaded_chunk_changes
-                .push(LoadedChunkChange::Loaded(pos));
-        }
         Some(f(&chunk))
     }
 
