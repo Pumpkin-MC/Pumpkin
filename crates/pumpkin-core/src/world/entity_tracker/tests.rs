@@ -202,6 +202,31 @@ async fn watchers_follow_a_player_from_the_tracker() -> TestResult {
 }
 
 #[tokio::test]
+async fn head_turns_wait_for_the_update_interval() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let turner = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    let mut watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
+    world.entity_tracker.update_all(&world);
+    watcher.received().await?;
+
+    let ticks = 4u8;
+    let mut turns = 0;
+    for tick in 1..=ticks {
+        turner
+            .player
+            .get_entity()
+            .head_yaw
+            .store(10.0 * f32::from(tick));
+        world.entity_tracker.update_all(&world);
+        turns += count::<CHeadRot>(&watcher.received().await?);
+    }
+    // Vanilla sends the head inside the same `updateInterval` block as the body.
+    assert_eq!(turns, usize::from(ticks) / PLAYER_INTERVAL);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_respawned_or_removed_player_is_redrawn_or_gone() -> TestResult {
     let (_folder, server, world) = world().await?;
     let walker = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));

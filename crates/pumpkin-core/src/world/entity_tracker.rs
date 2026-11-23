@@ -301,7 +301,6 @@ impl TrackedEntity {
             self.tick_count.store(tick + 1, Relaxed);
         }
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
-        // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(interval) || needs_sync || entity.synched_data.is_dirty() {
             let path = self.stepped.as_ref().map_or_else(Vec::new, |stepped| {
                 stepped
@@ -345,6 +344,16 @@ impl TrackedEntity {
                 entity.send_dirty_entity_data();
                 self.was_riding.store(false, Relaxed);
             }
+
+            // Bedrock watchers get head yaw from `send_bedrock_move` (`MoveActorDelta`, or
+            // `MovePlayer` for a player), not from this packet.
+            let head_yaw = pack_degrees(entity.head_yaw.load());
+            if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
+                let head_rot = CHeadRot::new(VarInt(self.entity_id), head_yaw);
+                send_to_watchers_then(self, &head_rot, || {
+                    entity.last_sent_head_yaw.store(head_yaw, Relaxed);
+                });
+            }
         }
 
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
@@ -353,16 +362,6 @@ impl TrackedEntity {
         if self.entity.get_player().is_none() && entity.sync_velocity.swap(false, Ordering::SeqCst)
         {
             self.send_motion(entity, world);
-        }
-
-        // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
-        // `send_bedrock_move` (`MoveActorDelta` HAS_HEAD_YAW), not from this packet.
-        let head_yaw = pack_degrees(entity.head_yaw.load());
-        if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
-            let head_rot = CHeadRot::new(VarInt(self.entity_id), head_yaw);
-            send_to_watchers_then(self, &head_rot, || {
-                entity.last_sent_head_yaw.store(head_yaw, Relaxed);
-            });
         }
     }
 
