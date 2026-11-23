@@ -2,7 +2,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU32,
     Ordering::{self, Relaxed},
 };
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 
 use bytes::BufMut;
 use crossbeam::atomic::AtomicCell;
@@ -23,7 +23,7 @@ use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
     CEntityPositionSync, CEntityVelocity, CHeadRot, CRemoveEntities, CSetEntityMetadata,
     CSetEquipment, CSetPassengers, CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot,
-    Metadata,
+    Metadata, Stepped,
 };
 use pumpkin_protocol::{BClientPacket, ClientPacket};
 use pumpkin_util::GameMode;
@@ -65,23 +65,83 @@ const FORCED_POS_UPDATE_PERIOD: u32 = 60;
 /// full position.
 const FORCED_TELEPORT_PERIOD: u32 = 400;
 
-/// Vanilla `ServerEntity.sendChanges` packet choice.
-#[derive(Clone, Copy)]
+/// Vanilla `ServerEntity.sendChanges` packet choice. The steps are vanilla's
+/// `VecDelta.Stepped` and `PositionPath.Stepped`, none for a linear move.
 enum MoveSync {
-    Pos(Vector3<i16>),
+    Pos(Vector3<i16>, Vec<(VarInt, Vector3<i16>)>),
     Rot,
-    PosRot(Vector3<i16>),
+    PosRot(Vector3<i16>, Vec<(VarInt, Vector3<i16>)>),
     /// The position sent, which is also the next delta base.
-    Absolute(Vector3<f64>),
+    Absolute(Vector3<f64>, Vec<(VarInt, Vector3<f64>)>),
 }
 
 impl MoveSync {
-    const fn sends_position(self) -> bool {
+    const fn sends_position(&self) -> bool {
         !matches!(self, Self::Rot)
     }
 
-    const fn sends_rotation(self) -> bool {
-        !matches!(self, Self::Pos(_))
+    const fn sends_rotation(&self) -> bool {
+        !matches!(self, Self::Pos(..))
+    }
+}
+
+/// Vanilla `VecDeltaCodec.tryEncode`: the move from `from` to `to` in 1/`TRUNCATION_STEPS`
+/// of a block, `None` when it does not fit a short.
+fn encode_delta(from: Vector3<f64>, to: Vector3<f64>) -> Option<Vector3<i16>> {
+    match (
+        i16::try_from(encode_pos(to.x) - encode_pos(from.x)),
+        i16::try_from(encode_pos(to.y) - encode_pos(from.y)),
+        i16::try_from(encode_pos(to.z) - encode_pos(from.z)),
+    ) {
+        (Ok(x), Ok(y), Ok(z)) => Some(Vector3::new(x, y, z)),
+        _ => None,
+    }
+}
+
+/// Vanilla `SteppedInterpolationTracker`: the steps a living entity moves in between updates.
+struct SteppedInterpolationTracker {
+    /// -1 before the first pass.
+    ticks_since_last_step: i32,
+    tracked_steps: Vec<(Vector3<f64>, i32)>,
+    /// What a piston moved the entity since the last pass. Clients move it as well.
+    predicted_delta: Vector3<f64>,
+}
+
+impl SteppedInterpolationTracker {
+    /// Vanilla `applyPredictedMovement`.
+    fn apply_predicted_movement(&mut self, delta: Vector3<f64>) {
+        self.predicted_delta += delta;
+    }
+
+    fn add_step(&mut self, pos: Vector3<f64>) {
+        if self.ticks_since_last_step > 0 {
+            self.tracked_steps.push((pos, self.ticks_since_last_step));
+            self.ticks_since_last_step = 0;
+        }
+    }
+
+    /// Vanilla `updateTracking`: a bounce gets a step of its own.
+    fn update_tracking(&mut self, pos: Vector3<f64>, sync_position: bool) {
+        // Clients moved the entity with the piston themselves, so the steps taken before
+        // move along. Vanilla compares with the float `1.0E-5F`.
+        if self.predicted_delta.length_squared() > f64::from(1.0e-5f32) {
+            for (step, _) in &mut self.tracked_steps {
+                *step += self.predicted_delta;
+            }
+        }
+        self.predicted_delta = Vector3::default();
+        self.ticks_since_last_step += 1;
+        if sync_position {
+            self.add_step(pos);
+        }
+    }
+
+    /// Vanilla `getPositionPath` and `clear`: the steps of the move to `pos`, none for a
+    /// linear one.
+    fn take_path(&mut self, pos: Vector3<f64>) -> Vec<(Vector3<f64>, i32)> {
+        self.add_step(pos);
+        self.ticks_since_last_step = 0;
+        std::mem::take(&mut self.tracked_steps)
     }
 }
 
@@ -120,6 +180,8 @@ pub struct TrackedEntity {
     pub last_section_pos: AtomicCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
     tick_count: AtomicU32,
+    /// Only a living entity other than a shulker moves in steps.
+    stepped: Option<Mutex<SteppedInterpolationTracker>>,
     teleport_delay: AtomicU32,
     was_on_ground: AtomicBool,
     was_riding: AtomicBool,
@@ -157,6 +219,9 @@ impl TrackedEntity {
         let bedrock_player_rot =
             [base.pitch.load(), base.yaw.load(), base.head_yaw.load()].map(f32::to_bits);
         let last_section_pos = chunk_section_from_pos(&base.block_pos.load());
+        // Vanilla `LivingEntity.createInterpolationHandler`, which `Shulker` overrides.
+        let stepped =
+            entity.get_living_entity().is_some() && base.entity_type != &EntityType::SHULKER;
         Self {
             entity,
             entity_id,
@@ -168,6 +233,13 @@ impl TrackedEntity {
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
             tick_count: AtomicU32::new(0),
+            stepped: stepped.then(|| {
+                Mutex::new(SteppedInterpolationTracker {
+                    ticks_since_last_step: -1,
+                    tracked_steps: Vec::new(),
+                    predicted_delta: Vector3::default(),
+                })
+            }),
             teleport_delay: AtomicU32::new(0),
             was_on_ground: AtomicBool::new(on_ground),
             was_riding: AtomicBool::new(false),
@@ -199,17 +271,44 @@ impl TrackedEntity {
             .contains_key(uuid)
     }
 
+    /// Vanilla `Entity.recordMovement` for a move clients simulate as well, like a piston push.
+    pub(crate) fn record_predicted_movement(&self, delta: Vector3<f64>) {
+        if let Some(stepped) = &self.stepped {
+            stepped
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .apply_predicted_movement(delta);
+        }
+    }
+
     /// Vanilla `ServerEntity.sendChanges`.
     fn send_changes(&self, world: &World) {
         let entity = self.entity.get_entity();
         self.send_bedrock_move(entity, world);
-        let tick = self.tick_count.fetch_add(1, Relaxed);
+        let pos = entity.pos.load();
+        let sync_position = entity.sync_position.swap(false, Ordering::SeqCst);
+        let interval = self.update_interval.max(1);
+        let mut tick = self.tick_count.fetch_add(1, Relaxed);
+        if let Some(stepped) = &self.stepped {
+            stepped
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .update_tracking(pos, sync_position);
+        } else if sync_position {
+            // Vanilla `UpdateInterval.nextInterval`: the bounce goes out now, the next update
+            // an interval later.
+            tick = tick / interval * interval + interval;
+            self.tick_count.store(tick + 1, Relaxed);
+        }
         let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
-        if tick.is_multiple_of(self.update_interval.max(1))
-            || needs_sync
-            || entity.synched_data.is_dirty()
-        {
+        if tick.is_multiple_of(interval) || needs_sync || entity.synched_data.is_dirty() {
+            let path = self.stepped.as_ref().map_or_else(Vec::new, |stepped| {
+                stepped
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take_path(pos)
+            });
             let yaw = pack_degrees(entity.yaw.load());
             let pitch = pack_degrees(entity.pitch.load());
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
@@ -226,17 +325,18 @@ impl TrackedEntity {
                 entity.send_dirty_entity_data();
                 self.was_riding.store(true, Relaxed);
             } else {
-                let pos = entity.pos.load();
-                let sync = self.pick_move(entity, pos, tick, rot_changed);
+                let sync = self.pick_move(entity, pos, &path, tick, rot_changed);
                 if needs_sync || self.track_deltas || entity.is_fall_flying() {
                     self.send_motion(entity, world);
                 }
                 if let Some(sync) = sync {
+                    let (sends_position, sends_rotation) =
+                        (sync.sends_position(), sync.sends_rotation());
                     self.send_move(entity, sync, yaw, pitch, || {
-                        if sync.sends_position() {
+                        if sends_position {
                             entity.last_sent_pos.store(pos);
                         }
-                        if sync.sends_rotation() {
+                        if sends_rotation {
                             entity.last_sent_yaw.store(yaw, Relaxed);
                             entity.last_sent_pitch.store(pitch, Relaxed);
                         }
@@ -270,6 +370,7 @@ impl TrackedEntity {
         &self,
         entity: &Entity,
         pos: Vector3<f64>,
+        path: &[(Vector3<f64>, i32)],
         tick: u32,
         rot_changed: bool,
     ) -> Option<MoveSync> {
@@ -277,14 +378,19 @@ impl TrackedEntity {
         let base = entity.last_sent_pos.load();
         let send_pos = (pos - base).length_squared() >= TOLERANCE_LEVEL_POSITION
             || tick.is_multiple_of(FORCED_POS_UPDATE_PERIOD);
-        let delta = match (
-            i16::try_from(encode_pos(pos.x) - encode_pos(base.x)),
-            i16::try_from(encode_pos(pos.y) - encode_pos(base.y)),
-            i16::try_from(encode_pos(pos.z) - encode_pos(base.z)),
-        ) {
-            (Ok(x), Ok(y), Ok(z)) => Some(Vector3::new(x, y, z)),
-            _ => None,
-        };
+        // Vanilla `VecDelta.Stepped.tryEncode`: each step is a delta from the one before, the
+        // first from the base. Older versions get the whole move as one delta, so it has to
+        // fit as well.
+        let mut from = base;
+        let steps: Option<Vec<_>> = path
+            .iter()
+            .map(|&(step, ticks)| {
+                let delta = encode_delta(from, step);
+                from = step;
+                delta.map(|delta| (VarInt(ticks), delta))
+            })
+            .collect();
+        let delta = encode_delta(base, pos);
         let on_ground = entity.on_ground.load(Relaxed);
         let is_arrow = [
             &EntityType::ARROW,
@@ -293,17 +399,17 @@ impl TrackedEntity {
         ]
         .contains(&entity.entity_type);
 
-        match delta {
-            Some(delta)
+        match (delta, steps) {
+            (Some(delta), Some(steps))
                 if !entity.requires_precise_position.load(Relaxed)
                     && teleport_delay <= FORCED_TELEPORT_PERIOD
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground =>
             {
                 if (send_pos && rot_changed) || is_arrow {
-                    Some(MoveSync::PosRot(delta))
+                    Some(MoveSync::PosRot(delta, steps))
                 } else if send_pos {
-                    Some(MoveSync::Pos(delta))
+                    Some(MoveSync::Pos(delta, steps))
                 } else if rot_changed {
                     Some(MoveSync::Rot)
                 } else {
@@ -313,7 +419,8 @@ impl TrackedEntity {
             _ => {
                 self.was_on_ground.store(on_ground, Relaxed);
                 self.teleport_delay.store(0, Relaxed);
-                Some(MoveSync::Absolute(pos))
+                let steps = path.iter().map(|&(step, ticks)| (VarInt(ticks), step));
+                Some(MoveSync::Absolute(pos, steps.collect()))
             }
         }
     }
@@ -360,8 +467,9 @@ impl TrackedEntity {
         let on_ground = entity.on_ground.load(Relaxed);
         let id = VarInt(self.entity_id);
         match sync {
-            MoveSync::Pos(delta) => {
-                send_to_watchers_then(self, &CUpdateEntityPos::new(id, delta, on_ground), sent);
+            MoveSync::Pos(delta, steps) => {
+                let packet = CUpdateEntityPos::new(id, delta, on_ground);
+                send_to_watchers_then(self, &Stepped { packet, steps }, sent);
             }
             MoveSync::Rot => {
                 send_to_watchers_then(
@@ -370,23 +478,21 @@ impl TrackedEntity {
                     sent,
                 );
             }
-            MoveSync::PosRot(delta) => send_to_watchers_then(
-                self,
-                &CUpdateEntityPosRot::new(id, delta, yaw, pitch, on_ground),
-                sent,
-            ),
-            MoveSync::Absolute(pos) => send_to_watchers_then(
-                self,
-                &CEntityPositionSync::new(
+            MoveSync::PosRot(delta, steps) => {
+                let packet = CUpdateEntityPosRot::new(id, delta, yaw, pitch, on_ground);
+                send_to_watchers_then(self, &Stepped { packet, steps }, sent);
+            }
+            MoveSync::Absolute(pos, steps) => {
+                let packet = CEntityPositionSync::new(
                     id,
                     pos,
                     entity.velocity.load(),
                     entity.yaw.load(),
                     entity.pitch.load(),
                     on_ground,
-                ),
-                sent,
-            ),
+                );
+                send_to_watchers_then(self, &Stepped { packet, steps }, sent);
+            }
         }
     }
 
@@ -1405,6 +1511,21 @@ impl EntityTracker {
         let player_id = player.get_entity().entity_id;
         if let Some(tracked) = self.entity_map.get(&player_id) {
             tracked.pos_dirty.store(true, Relaxed);
+        }
+    }
+
+    /// Makes the next position the entity sends start with no step from before.
+    pub(crate) fn resync_position(&self, entity_id: i32) {
+        // The watchers have the new position already: a step taken before it, like a
+        // bounce, would draw the entity back to where it was.
+        if let Some(tracked) = self.entity_map.get(&entity_id)
+            && let Some(stepped) = &tracked.stepped
+        {
+            stepped
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tracked_steps
+                .clear();
         }
     }
 

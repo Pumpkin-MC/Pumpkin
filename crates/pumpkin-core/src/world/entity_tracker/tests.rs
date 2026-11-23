@@ -5,6 +5,7 @@ use pumpkin_protocol::{RawPacket, ServerPacket};
 use super::*;
 use crate::entity::passive::cow::CowEntity;
 use crate::entity::player::client_move::{ClientMove, ClientMoveOutcome};
+use crate::entity::r#type::from_type;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
 use crate::server::Server;
@@ -14,6 +15,8 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
 /// Ticks between two updates of a player, vanilla `updateInterval`.
 const PLAYER_INTERVAL: usize = EntityType::PLAYER.update_interval as usize;
+/// The same for a cow.
+const COW_INTERVAL: usize = EntityType::COW.update_interval as usize;
 
 /// Where a client that got `packets` draws entity `entity_id`, starting from `pos`.
 fn drawn_at(
@@ -53,16 +56,61 @@ fn drawn_at(
             && payload.get_var_int()?.0 == entity_id
             && pos.is_some()
         {
-            // A linear path: just the end position.
-            payload.get_var_int()?;
-            pos = Some(Vector3::new(
-                payload.get_f64_be()?,
-                payload.get_f64_be()?,
-                payload.get_f64_be()?,
-            ));
+            // A linear path is its end position, a stepped one ends at its last step.
+            let stepped = payload.get_var_int()?.0 == 1;
+            let positions = if stepped { payload.get_var_int()?.0 } else { 1 };
+            for _ in 0..positions {
+                pos = Some(Vector3::new(
+                    payload.get_f64_be()?,
+                    payload.get_f64_be()?,
+                    payload.get_f64_be()?,
+                ));
+                if stepped {
+                    payload.get_var_int()?;
+                }
+            }
         }
     }
     Ok(pos)
+}
+
+/// The ticks of the steps of every move of entity `entity_id` in `packets`, read as a 26.3
+/// client reads them. A linear move has none.
+fn steps_of(
+    packets: &[RawPacket],
+    entity_id: i32,
+) -> Result<Vec<Vec<i32>>, Box<dyn std::error::Error>> {
+    let mut moves = Vec::new();
+    for packet in packets {
+        let mut payload = &packet.payload[..];
+        let relative =
+            packet.id == id::<CUpdateEntityPos>() || packet.id == id::<CUpdateEntityPosRot>();
+        if (!relative && packet.id != id::<CEntityPositionSync>())
+            || payload.get_var_int()?.0 != entity_id
+        {
+            continue;
+        }
+        let mut steps = Vec::new();
+        if relative {
+            // The on ground flag and the step count, then each step: its ticks and a delta.
+            for _ in 0..payload.get_var_int()?.0 >> 1 {
+                steps.push(payload.get_var_int()?.0);
+                for _ in 0..3 {
+                    payload.get_i16_be()?;
+                }
+            }
+        } else if payload.get_var_int()?.0 == 1 {
+            // A stepped path: each step is a position and its ticks.
+            for _ in 0..payload.get_var_int()?.0 {
+                for _ in 0..3 {
+                    payload.get_f64_be()?;
+                }
+                steps.push(payload.get_var_int()?.0);
+            }
+        }
+        moves.push(steps);
+    }
+    Ok(moves)
 }
 
 /// Whether a packet with this id and payload spawns entity `entity_id`.
@@ -235,30 +283,130 @@ fn end_tick(world: &World) {
 }
 
 #[tokio::test]
-async fn a_pushed_player_reaches_its_watchers_between_two_updates() -> TestResult {
+async fn a_push_between_two_updates_shortens_the_steps_around_it() -> TestResult {
     let (_folder, server, world) = world().await?;
     let walker = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
     let mut watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
     let entity = walker.player.get_entity();
     end_tick(&world);
+    let drawn = drawn_at(None, walker.entity_id(), &watcher.received().await?)?;
+
+    let mut packets = Vec::new();
+    for tick_number in 1..=6 {
+        let pos = entity.pos.load();
+        entity.set_pos(Vector3::new(pos.x + 0.1, pos.y, pos.z));
+        if tick_number == 3 {
+            entity.push_by(Vector3::new(0.05, 0.0, 0.0));
+        }
+        end_tick(&world);
+        packets.extend(watcher.received().await?);
+    }
+    // Updates on the interval, at the push (`needsSync`), on the interval right after it and
+    // on the next one, each a step of the ticks since the last.
+    let steps = steps_of(&packets, walker.entity_id())?;
+    assert_eq!(steps, vec![vec![2], vec![1], vec![1], vec![2]]);
+    assert_close(
+        drawn_at(drawn, walker.entity_id(), &packets)?,
+        entity.pos.load(),
+    );
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_living_entity_moves_in_steps_of_the_ticks_since_its_last_update() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let walker = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    let mut watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
+    let tracked = |entity_type: &'static EntityType, z: f64| {
+        let pos = Vector3::new(0.5, 100.0, z);
+        let entity = from_type(entity_type, pos, &world, Uuid::new_v4());
+        world.entity_tracker.add_entity(&entity, &world);
+        entity
+    };
+    let cow = tracked(&EntityType::COW, 3.5);
+    let shulker = tracked(&EntityType::SHULKER, 6.5);
+    let boat = tracked(&EntityType::OAK_BOAT, 9.5);
+    world.entity_tracker.update_all(&world);
+    // Vanilla `SteppedInterpolationTracker` has no step before its first update.
+    let packets = watcher.received().await?;
+    assert_eq!(
+        steps_of(&packets, walker.entity_id())?,
+        vec![Vec::<i32>::new()]
+    );
+
+    let player: Arc<dyn EntityBase> = walker.player.clone();
+    let movers = [player, cow.clone(), shulker.clone(), boat.clone()];
+    let mut packets = Vec::new();
+    // A tick count both intervals divide.
+    let ticks = PLAYER_INTERVAL * COW_INTERVAL;
+    for _ in 0..ticks {
+        for mover in &movers {
+            let entity = mover.get_entity();
+            let pos = entity.pos.load();
+            entity.set_pos(Vector3::new(pos.x + 0.1, pos.y, pos.z));
+        }
+        world.entity_tracker.update_all(&world);
+        packets.extend(watcher.received().await?);
+    }
+    // Each moves every `updateInterval` ticks, in one step of that many ticks.
+    let stepped = |interval: usize| vec![vec![interval as i32]; ticks / interval];
+    assert_eq!(
+        steps_of(&packets, walker.entity_id())?,
+        stepped(PLAYER_INTERVAL)
+    );
+    assert_eq!(
+        steps_of(&packets, cow.get_entity().entity_id)?,
+        stepped(COW_INTERVAL)
+    );
+    // Linear for a shulker (vanilla `Shulker.createInterpolationHandler`) and what is not living.
+    for linear in [&shulker, &boat] {
+        let moves = steps_of(&packets, linear.get_entity().entity_id)?;
+        let interval = linear.get_entity().entity_type.update_interval as usize;
+        assert_eq!(moves, vec![Vec::<i32>::new(); ticks / interval]);
+    }
+    let drawn = drawn_at(
+        Some(Vector3::new(0.5, 100.0, 0.5)),
+        walker.entity_id(),
+        &packets,
+    )?;
+    assert_close(drawn, walker.player.get_entity().pos.load());
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_full_position_keeps_the_step_of_the_move() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let walker = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    let mut watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
+    let entity = walker.player.get_entity();
+    world.entity_tracker.update_all(&world);
     let mut drawn = drawn_at(None, walker.entity_id(), &watcher.received().await?)?;
 
-    // Vanilla `needsSync`: the pass after a push sends the player, between two updates too.
-    entity.set_pos(Vector3::new(0.7, 100.0, 0.5));
-    entity.push_by(Vector3::new(0.05, 0.0, 0.0));
-    end_tick(&world);
-    let packets = watcher.received().await?;
-    assert_eq!(count::<CUpdateEntityPos>(&packets), 1);
-    drawn = drawn_at(drawn, walker.entity_id(), &packets)?;
-    assert_close(drawn, entity.pos.load());
-
-    // Without a push it waits for its updates again: the second step is not sent yet.
-    for x in [0.9, 1.1] {
-        entity.set_pos(Vector3::new(x, 100.0, 0.5));
-        end_tick(&world);
-        drawn = drawn_at(drawn, walker.entity_id(), &watcher.received().await?)?;
+    // 8 blocks do not fit a delta, vanilla `VecDeltaCodec.isDeltaTooBig`; landing changes
+    // the on ground flag. Both send the full position, with the step the delta would have.
+    for land in [false, true] {
+        let pos = entity.pos.load();
+        entity.set_pos(Vector3::new(
+            pos.x + if land { 0.2 } else { 8.0 },
+            pos.y,
+            pos.z,
+        ));
+        entity.on_ground.store(land, Relaxed);
+        for _ in 0..PLAYER_INTERVAL {
+            world.entity_tracker.update_all(&world);
+        }
+        let packets = watcher.received().await?;
+        assert_eq!(count::<CEntityPositionSync>(&packets), 1);
+        let interval = PLAYER_INTERVAL as i32;
+        assert_eq!(
+            steps_of(&packets, walker.entity_id())?,
+            vec![vec![interval]]
+        );
+        drawn = drawn_at(drawn, walker.entity_id(), &packets)?;
+        assert_close(drawn, entity.pos.load());
     }
-    assert_close(drawn, Vector3::new(0.9, 100.0, 0.5));
     shutdown(&server).await;
     Ok(())
 }
@@ -288,6 +436,7 @@ async fn a_player_jumping_between_two_updates_takes_off_at_once() -> TestResult 
     // Vanilla `jumpFromGround` sets `needsSync`: a full position, the on ground flag changed,
     // one tick after the last update.
     assert_eq!(count::<CEntityPositionSync>(&packets), 1);
+    assert_eq!(steps_of(&packets, jumper.entity_id())?, vec![vec![1]]);
     shutdown(&server).await;
     Ok(())
 }
@@ -324,6 +473,126 @@ async fn a_player_hit_between_the_velocity_changes_and_the_pass_still_gets_its_k
         })
         .count();
     assert_eq!(own, 1);
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// Moves `entity` to `y` for a tick, bounced off a slime block on the way when `bounce`.
+fn fall_tick(entity: &Arc<dyn EntityBase>, y: f64, bounce: bool) {
+    let base = entity.get_entity();
+    let pos = base.pos.load();
+    base.set_pos(Vector3::new(pos.x, y, pos.z));
+    if bounce {
+        base.velocity.store(Vector3::new(0.0, -0.5, 0.0));
+        crate::block::bounce_entity_after_fall(entity.as_ref(), 1.0);
+    }
+}
+
+#[tokio::test]
+async fn a_bounce_between_two_updates_is_a_step_of_its_own() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut watcher = Client::join(&server, 1, Vector3::new(3.5, 100.0, 0.5));
+    let cow = cow_at(&world, 0.5);
+    world.entity_tracker.update_all(&world);
+    let mut drawn = drawn_at(None, cow.get_entity().entity_id, &watcher.received().await?)?;
+
+    let mut packets = Vec::new();
+    for (y, bounce) in [(99.4, false), (98.6, true), (99.0, false), (99.3, false)] {
+        fall_tick(&cow, y, bounce);
+        world.entity_tracker.update_all(&world);
+        packets.extend(watcher.received().await?);
+    }
+    // Vanilla `syncPosition`: the update after the bounce goes down to it and back up in a
+    // step each, not past it in one.
+    let steps = steps_of(&packets, cow.get_entity().entity_id)?;
+    assert_eq!(steps, vec![vec![2, 1]]);
+    drawn = drawn_at(drawn, cow.get_entity().entity_id, &packets)?;
+    assert_close(drawn, Vector3::new(0.5, 99.0, 0.5));
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn only_a_landing_faster_than_gravity_is_a_bounce() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let cow = cow_at(&world, 0.5);
+    let base = cow.get_entity();
+    // A cow standing on a slime block lands at 0.0784 a tick, under its gravity of 0.08.
+    for (fall, bounced) in [(-0.0784, false), (-0.5, true)] {
+        base.velocity.store(Vector3::new(0.0, fall, 0.0));
+        crate::block::bounce_entity_after_fall(cow.as_ref(), 1.0);
+        assert_eq!(base.sync_position.swap(false, Relaxed), bounced);
+    }
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_bounce_of_what_is_not_living_goes_out_at_once() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut watcher = Client::join(&server, 1, Vector3::new(3.5, 100.0, 0.5));
+    let pos = Vector3::new(0.5, 100.0, 0.5);
+    let boat = from_type(&EntityType::OAK_BOAT, pos, &world, Uuid::new_v4());
+    world.entity_tracker.add_entity(&boat, &world);
+    world.entity_tracker.update_all(&world);
+    watcher.received().await?;
+
+    let mut moved_at = Vec::new();
+    for tick in 1..=6 {
+        fall_tick(&boat, 100.0 - 0.1 * f64::from(tick), tick == 2);
+        world.entity_tracker.update_all(&world);
+        let moves = steps_of(&watcher.received().await?, boat.get_entity().entity_id)?;
+        moved_at.extend(moves.iter().map(|_| tick));
+    }
+    // Vanilla `UpdateInterval.nextInterval`: the bounce goes out at once, the next update an
+    // `updateInterval` after it.
+    let interval = EntityType::OAK_BOAT.update_interval as i32;
+    assert_eq!(moved_at, vec![2, 2 + interval]);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[test]
+fn a_piston_push_after_a_bounce_moves_the_bounce_step_along() {
+    // Vanilla `SteppedInterpolationTracker.updateTracking`: clients push the entity with the
+    // piston themselves, so a step taken before the push moves with it.
+    let mut tracker = SteppedInterpolationTracker {
+        ticks_since_last_step: 0,
+        tracked_steps: Vec::new(),
+        predicted_delta: Vector3::default(),
+    };
+    let bounce = Vector3::new(0.5, 98.6, 0.5);
+    tracker.update_tracking(bounce, true);
+    let push = Vector3::new(0.0, 0.0, 0.5);
+    tracker.apply_predicted_movement(push);
+    let end = bounce + push;
+    tracker.update_tracking(end, false);
+    assert_eq!(tracker.take_path(end), vec![(bounce + push, 1), (end, 1)]);
+}
+
+#[tokio::test]
+async fn a_mob_teleported_after_a_bounce_is_not_drawn_back_to_the_bounce() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut watcher = Client::join(&server, 1, Vector3::new(3.5, 100.0, 0.5));
+    let cow = cow_at(&world, 0.5);
+    let cow_id = cow.get_entity().entity_id;
+    world.entity_tracker.update_all(&world);
+    watcher.received().await?;
+
+    fall_tick(&cow, 98.6, true);
+    world.entity_tracker.update_all(&world);
+    let target = Vector3::new(0.5, 100.0, 3.5);
+    cow.teleport(target, None, None, world.clone());
+    cow.get_entity()
+        .set_pos(Vector3::new(target.x, target.y, target.z + 0.1));
+    for _ in 1..COW_INTERVAL {
+        world.entity_tracker.update_all(&world);
+    }
+    // The teleport went out at once, so the update after it is one step to where the cow
+    // walked on, not back through the bounce.
+    let packets = watcher.received().await?;
+    let to_cow = COW_INTERVAL as i32 - 1;
+    assert_eq!(steps_of(&packets, cow_id)?, vec![vec![], vec![to_cow]]);
     shutdown(&server).await;
     Ok(())
 }

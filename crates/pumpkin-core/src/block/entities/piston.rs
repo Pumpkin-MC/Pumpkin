@@ -96,7 +96,7 @@ impl PistonBlockEntity {
                 continue;
             }
             let push_amount = intersection.min(delta) + 0.01;
-            Self::move_entity(e, motion_dir, push_amount);
+            Self::move_entity(world, e, motion_dir, push_amount);
 
             // For a retracting head, vanilla also shoves the entity OUT of the
             // piston body cube. Without this, entities get pulled into the
@@ -104,7 +104,7 @@ impl PistonBlockEntity {
             // For a retract-head BE, `self.position` already IS the piston
             // block position (it replaces the piston during animation).
             if !self.extending && self.source {
-                Self::push_out_of_piston_body(e, &self.position, motion_dir, delta);
+                Self::push_out_of_piston_body(world, e, &self.position, motion_dir, delta);
             }
         }
     }
@@ -126,15 +126,25 @@ impl PistonBlockEntity {
         }
     }
 
-    fn move_entity(entity: &crate::entity::Entity, dir: BlockDirection, distance: f64) {
-        let new_pos = entity.pos.load() + Self::dir_vec(dir, distance);
-        entity.set_pos(new_pos);
+    fn move_entity(
+        world: &World,
+        entity: &crate::entity::Entity,
+        dir: BlockDirection,
+        distance: f64,
+    ) {
+        let delta = Self::dir_vec(dir, distance);
+        entity.set_pos(entity.pos.load() + delta);
+        // Vanilla `Entity.move(PISTON)` records it: clients push the entity themselves.
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(entity.entity_id) {
+            tracked.record_predicted_movement(delta);
+        }
     }
 
     /// Vanilla `push`: when a piston head retracts, shove entities that ended up
     /// inside the piston-body cube back out the opposite direction (slightly past
     /// the move they just got, so the net motion is essentially zero).
     fn push_out_of_piston_body(
+        world: &World,
         entity: &crate::entity::Entity,
         piston_pos: &BlockPos,
         motion_dir: BlockDirection,
@@ -154,7 +164,7 @@ impl PistonBlockEntity {
         ) + 0.01;
         if (e - f).abs() < 0.01 {
             let distance = e.min(amount) + 0.01;
-            Self::move_entity(entity, back, distance);
+            Self::move_entity(world, entity, back, distance);
         }
     }
 

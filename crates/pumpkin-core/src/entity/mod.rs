@@ -1777,6 +1777,9 @@ pub struct Entity {
     pub velocity_dirty: AtomicBool,
     /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
     pub requires_precise_position: AtomicBool,
+    /// Vanilla `syncPosition`: the entity bounced. Its tracker gives the bounce a step of its
+    /// own, or sends it at once.
+    pub sync_position: AtomicBool,
     /// velocity goes to the own client
     pub sync_velocity: AtomicBool,
     /// Unsent entity pushes on a player. Bedrock clients don't predict them, so they stay
@@ -2051,6 +2054,7 @@ impl Entity {
             movement_multiplier: AtomicCell::new(Vector3::default()),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
+            sync_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
             push_impulse: AtomicCell::new(Vector3::default()),
             removed: AtomicBool::new(false),
@@ -4989,6 +4993,7 @@ impl Entity {
                 self.on_ground.load(Ordering::SeqCst),
             ),
         );
+        world.entity_tracker.resync_position(self.entity_id);
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {
