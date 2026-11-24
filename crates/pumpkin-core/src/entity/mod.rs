@@ -4993,6 +4993,9 @@ impl Entity {
                 self.on_ground.load(Ordering::SeqCst),
             ),
         );
+        // A tracker pass on another thread may have queued a relative move from before the
+        // teleport that reaches a watcher after the packet above. The next move is absolute,
+        // so the watcher does not stay off by that step.
         world.entity_tracker.resync_position(self.entity_id);
     }
 

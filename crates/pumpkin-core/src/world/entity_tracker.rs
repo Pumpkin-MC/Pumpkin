@@ -38,7 +38,7 @@ use uuid::Uuid;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
-use crate::net::java::JavaClient;
+use crate::net::java::{JavaClient, PacketSink};
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
 
@@ -1513,18 +1513,21 @@ impl EntityTracker {
         }
     }
 
-    /// Makes the next position the entity sends start with no step from before.
+    /// Makes the next position the entity sends an absolute one, with no step from before.
     pub(crate) fn resync_position(&self, entity_id: i32) {
-        // The watchers have the new position already: a step taken before it, like a
-        // bounce, would draw the entity back to where it was.
-        if let Some(tracked) = self.entity_map.get(&entity_id)
-            && let Some(stepped) = &tracked.stepped
-        {
-            stepped
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .tracked_steps
-                .clear();
+        if let Some(tracked) = self.entity_map.get(&entity_id) {
+            tracked
+                .teleport_delay
+                .store(FORCED_TELEPORT_PERIOD, Relaxed);
+            // The watchers have the new position already: a step taken before it, like a
+            // bounce, would draw the entity back to where it was.
+            if let Some(stepped) = &tracked.stepped {
+                stepped
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .tracked_steps
+                    .clear();
+            }
         }
     }
 
@@ -1598,9 +1601,9 @@ impl EntityTracker {
                 });
         }
 
-        tracked_entities
-            .par_iter()
-            .for_each(|tracked| tracked.send_changes(world));
+        PacketSink::for_each(&players, &world.spare_runs, &tracked_entities, |tracked| {
+            tracked.send_changes(world);
+        });
     }
 }
 

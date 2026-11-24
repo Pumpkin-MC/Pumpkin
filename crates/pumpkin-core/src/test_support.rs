@@ -5,6 +5,7 @@ use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
+use bytes::Bytes;
 use pumpkin_config::telemetry::TelemetryConfig;
 use pumpkin_config::{AdvancedConfiguration, BasicConfiguration};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
@@ -150,6 +151,11 @@ impl Client {
         self.player.get_entity().entity_id
     }
 
+    /// The next packet for this client, waiting for it.
+    pub async fn next_packet(&mut self) -> Result<RawPacket, Box<dyn std::error::Error>> {
+        Ok(self.packets.get_raw_packet().await?)
+    }
+
     /// Every packet queued for this client up to now.
     pub async fn received(&mut self) -> Result<Vec<RawPacket>, Box<dyn std::error::Error>> {
         if let Some(java) = self.player.client.java() {
@@ -172,6 +178,13 @@ pub fn id<P: MultiVersionJavaPacket>() -> i32 {
 
 pub fn count<P: MultiVersionJavaPacket>(packets: &[RawPacket]) -> usize {
     packets.iter().filter(|p| p.id == id::<P>()).count()
+}
+
+/// A packet with id `id` and `payload` as its only field.
+pub fn numbered(id: u8, payload: u32) -> Bytes {
+    let mut data = vec![id];
+    data.extend_from_slice(&payload.to_be_bytes());
+    data.into()
 }
 
 /// Stands in for a plugin that watches packets, and counts the ones it is shown.

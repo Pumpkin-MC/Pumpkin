@@ -59,12 +59,17 @@ use crate::{
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
-    net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
+    net::{
+        ClientPlatform,
+        bedrock::BedrockClient,
+        java::{JavaClient, PacketSink, SpareRuns},
+    },
     plugin::{
         block::block_break::BlockBreakEvent,
         player::{
             player_change_world::PlayerChangeWorldEvent, player_join::PlayerJoinEvent,
             player_leave::PlayerLeaveEvent, player_respawn::PlayerRespawnEvent,
+            player_velocity::PlayerVelocityEvent,
         },
     },
     server::Server,
@@ -303,6 +308,8 @@ pub struct World {
     pub(crate) encoded_chunk_cache: DashMap<Vector2<i32>, crate::net::chunk_sender::EncodedChunk>,
     /// Entity tracker responsible for tracking entity visibility and sending delta/status packets to watchers.
     pub entity_tracker: entity_tracker::EntityTracker,
+    /// The run lists the packet sinks of this world's tick use again.
+    pub(crate) spare_runs: SpareRuns,
 }
 
 #[derive(Clone, Copy)]
@@ -496,6 +503,7 @@ impl World {
             custom_block_entity_data: DashMap::new(),
             encoded_chunk_cache: DashMap::new(),
             entity_tracker: entity_tracker::EntityTracker::new(),
+            spare_runs: SpareRuns::default(),
         }
     }
 
@@ -1765,6 +1773,22 @@ impl World {
         self.play_sound_expect(player, sound, category, &new_vec);
     }
 
+    /// [`Player::send_velocity_changes`] for every player.
+    pub(crate) fn send_velocity_changes(&self, players: &[Arc<Player>], server: &Server) {
+        if server.plugin_manager.has_handlers::<PlayerVelocityEvent>() {
+            // A plugin gets the event for one player after another.
+            let sink = PacketSink::new(players, &self.spare_runs);
+            let _runs = sink.collect();
+            for player in players {
+                player.send_velocity_changes();
+            }
+        } else {
+            PacketSink::for_each(players, &self.spare_runs, players, |player| {
+                player.send_velocity_changes();
+            });
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
         let start = std::time::Instant::now();
@@ -1957,9 +1981,7 @@ impl World {
         let entity_elapsed = t_entities.elapsed();
 
         // Like vanilla `sendChanges`: before the next tick's packets
-        for player in players.iter() {
-            player.send_velocity_changes();
-        }
+        self.send_velocity_changes(&players, server);
         self.entity_tracker.update_all(self);
 
         let mut block_entities: Vec<Arc<dyn BlockEntity>> = Vec::new();

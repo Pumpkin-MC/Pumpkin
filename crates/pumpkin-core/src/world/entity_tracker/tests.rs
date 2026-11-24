@@ -6,8 +6,9 @@ use super::*;
 use crate::entity::passive::cow::CowEntity;
 use crate::entity::player::client_move::{ClientMove, ClientMoveOutcome};
 use crate::entity::r#type::from_type;
+use crate::plugin::player::player_velocity::PlayerVelocityEvent;
 use crate::plugin::server::packet::PacketSentEvent;
-use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
+use crate::plugin::{BoxFuture, EventPriority, EventRoHandler, EventRwHandler};
 use crate::server::Server;
 use crate::test_support::{Client, TestResult, count, id, shutdown, world};
 use pumpkin_util::version::JavaMinecraftVersion;
@@ -1155,6 +1156,110 @@ async fn watchers_follow_a_player_while_the_game_is_frozen() -> TestResult {
     assert!(!server.tick_rate_manager.runs_normally());
     let drawn = drawn_at(drawn, walker.entity_id(), &watcher.received().await?)?;
     assert_close(drawn, entity.pos.load());
+    shutdown(&server).await;
+    Ok(())
+}
+
+struct SeesVelocity;
+impl EventRoHandler<PlayerVelocityEvent> for SeesVelocity {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a PlayerVelocityEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn watchers_get_the_velocity_of_every_pushed_player_once() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    // Uneven gaps, so no player's pushes cancel out.
+    let pushed: Vec<Client> = [0.0, 0.2, 0.5, 0.9, 1.0, 1.35]
+        .into_iter()
+        .zip(1..)
+        .map(|(x, id)| Client::join(&server, id, Vector3::new(0.5 + x, 100.0, 0.5)))
+        .collect();
+    let mut watcher = Client::join(&server, 7, Vector3::new(8.5, 100.0, 0.5));
+    let players = world.players.load_full();
+    world.entity_tracker.update_all(&world);
+    watcher.received().await?;
+    let mut pushed: Vec<i32> = pushed.iter().map(Client::entity_id).collect();
+    pushed.sort_unstable();
+
+    // On all threads, then for a plugin that wants `PlayerVelocityEvent` in list order.
+    for with_plugin in [false, true] {
+        if with_plugin {
+            server.plugin_manager.register_nonblocking(
+                Arc::new(SeesVelocity),
+                EventPriority::Normal,
+                None,
+            );
+        }
+        for player in players.iter() {
+            player.push_entities();
+        }
+        world.send_velocity_changes(&players, &server);
+        // Whose velocity each packet carries.
+        let mut told: Vec<i32> = watcher
+            .received()
+            .await?
+            .iter()
+            .filter(|packet| packet.id == id::<CEntityVelocity>())
+            .filter_map(|packet| (&packet.payload[..]).get_var_int().ok())
+            .map(|entity_id| entity_id.0)
+            .collect();
+        told.sort_unstable();
+        assert_eq!(told, pushed);
+    }
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// Stands in for a command or a plugin that teleports `entity` from a thread that is not
+/// ticking, while the thread of a pass holds the entity's last step for its watchers.
+fn teleported_mid_pass(world: &Arc<World>, entity: &Arc<dyn EntityBase>, target: Vector3<f64>) {
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(entity.get_entity().entity_id)
+        .expect("a tracked entity");
+    let players = world.players.load();
+    let sink = PacketSink::new(&players, &world.spare_runs);
+    let runs = sink.collect();
+    // As many passes as its update interval, so the step goes out in one of them.
+    for _ in 0..tracked.update_interval.max(1) {
+        tracked.send_changes(world);
+    }
+    std::thread::scope(|scope| {
+        scope.spawn(|| entity.teleport(target, None, None, world.clone()));
+    });
+    drop(runs);
+}
+
+#[tokio::test]
+async fn an_entity_teleported_while_a_pass_holds_its_step_is_drawn_where_it_is() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let walker = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    let mut watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
+    let cow = cow_at(&world, 0.5);
+    let player: Arc<dyn EntityBase> = walker.player.clone();
+    world.entity_tracker.update_all(&world);
+    let spawned = watcher.received().await?;
+
+    for entity in [cow, player] {
+        let base = entity.get_entity();
+        let drawn = drawn_at(None, base.entity_id, &spawned)?;
+        assert_close(drawn, base.pos.load());
+        base.set_pos(Vector3::new(0.75, 100.0, 0.5));
+        let target = Vector3::new(0.5, 100.0, 3.5);
+        teleported_mid_pass(&world, &entity, target);
+        // Enough passes for an update of either.
+        for _ in 0..PLAYER_INTERVAL * COW_INTERVAL {
+            world.entity_tracker.update_all(&world);
+        }
+        let drawn = drawn_at(drawn, base.entity_id, &watcher.received().await?)?;
+        assert_close(drawn, target);
+    }
     shutdown(&server).await;
     Ok(())
 }
