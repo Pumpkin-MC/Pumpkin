@@ -156,6 +156,8 @@ pub struct JavaClient {
     pub last_vehicle_id: AtomicCell<Option<i32>>,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
+    /// `PluginManager::packet_sent_observed` of the server the client's player is on.
+    packet_sent_observed: std::sync::OnceLock<Arc<AtomicBool>>,
 }
 
 impl JavaClient {
@@ -196,6 +198,7 @@ impl JavaClient {
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
+            packet_sent_observed: std::sync::OnceLock::new(),
         }
     }
 
@@ -232,6 +235,11 @@ impl JavaClient {
     }
 
     pub fn set_player(&self, player: Arc<Player>) {
+        if let Some(server) = player.world().server.upgrade() {
+            let _ = self
+                .packet_sent_observed
+                .set(server.plugin_manager.packet_sent_observed.clone());
+        }
         self.player.store(Arc::new(Some(player)));
     }
 
@@ -501,6 +509,17 @@ impl JavaClient {
         }
     }
 
+    /// Whether a packet skips `PacketSentEvent`: nothing translates or observes it.
+    fn goes_out_unchanged(&self, observe: bool) -> bool {
+        self.version.load() == CURRENT_MC_VERSION
+            && (!observe
+                || !matches!(self.connection_state.load(), ConnectionState::Play)
+                || !self
+                    .packet_sent_observed
+                    .get()
+                    .is_some_and(|observed| observed.load(Ordering::Relaxed)))
+    }
+
     /// `PacketSentEvent` for clients the multiversion plugin admitted below
     /// `CURRENT_MC_VERSION`: it gets the 26.3 id + payload and rewrites both.
     /// The packet is `None` when cancelled; the extra packets are sent either way.
@@ -510,10 +529,7 @@ impl JavaClient {
     /// plugins (anti-cheats, protocol libraries) see every outbound packet. `observe` is
     /// `false` for packets a plugin injected itself, to avoid echoing them back.
     fn translate_outgoing(&self, packet_data: Bytes, observe: bool) -> (Option<Bytes>, Vec<Bytes>) {
-        let current_version = self.version.load() == CURRENT_MC_VERSION;
-        if current_version
-            && (!observe || !matches!(self.connection_state.load(), ConnectionState::Play))
-        {
+        if self.goes_out_unchanged(observe) {
             return (Some(packet_data), Vec::new());
         }
         let player = self.player.load_full();
@@ -543,7 +559,7 @@ impl JavaClient {
         if event.cancelled {
             return (None, extras);
         }
-        if current_version {
+        if self.version.load() == CURRENT_MC_VERSION {
             return (Some(packet_data), extras);
         }
         (frame_packet(event.packet_id, &event.payload), extras)

@@ -1052,7 +1052,7 @@ async fn on_load_wait_cycles_across_managers_fail() {
     ));
 }
 
-use crate::plugin::events::server::ServerTickStartEvent;
+use crate::plugin::events::server::{ServerTickStartEvent, packet::PacketSentEvent};
 
 #[tokio::test]
 async fn queued_event_survives_caller_cancellation() {
@@ -1230,4 +1230,26 @@ async fn topological_sort_skips_only_the_broken_plugin() {
             "Plugin Broken depends on missing plugin: NotInstalled".to_string()
         )]
     );
+}
+
+#[test]
+fn the_packet_sent_flag_follows_a_plugin_that_comes_and_goes() {
+    let manager = PluginManager::default();
+    let observed = || {
+        manager
+            .packet_sent_observed
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert!(!observed());
+    // Unloading a plugin removes its handlers by the name they were registered under.
+    manager.register_nonblocking::<PacketSentEvent, _>(
+        Arc::new(crate::test_support::CountsPackets(
+            std::sync::atomic::AtomicU32::new(0),
+        )),
+        EventPriority::Normal,
+        Some("watcher".to_string()),
+    );
+    assert!(observed());
+    manager.unregister_handlers("watcher");
+    assert!(!observed());
 }

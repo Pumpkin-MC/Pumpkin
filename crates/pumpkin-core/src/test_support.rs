@@ -2,6 +2,7 @@
 //! that need real players.
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Arc, Weak};
 
 use pumpkin_config::telemetry::TelemetryConfig;
@@ -22,6 +23,8 @@ use crate::entity::player::Player;
 use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
+use crate::plugin::server::packet::PacketSentEvent;
+use crate::plugin::{BoxFuture, EventRoHandler};
 use crate::server::Server;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
@@ -169,4 +172,17 @@ pub fn id<P: MultiVersionJavaPacket>() -> i32 {
 
 pub fn count<P: MultiVersionJavaPacket>(packets: &[RawPacket]) -> usize {
     packets.iter().filter(|p| p.id == id::<P>()).count()
+}
+
+/// Stands in for a plugin that watches packets, and counts the ones it is shown.
+pub struct CountsPackets(pub AtomicU32);
+impl EventRoHandler<PacketSentEvent> for CountsPackets {
+    fn handle<'a>(
+        &'a self,
+        _server: &'a Arc<Server>,
+        _event: &'a PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        self.0.fetch_add(1, Ordering::Relaxed);
+        Box::pin(async {})
+    }
 }
