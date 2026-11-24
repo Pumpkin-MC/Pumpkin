@@ -653,6 +653,20 @@ impl TrackedEntity {
         );
     }
 
+    /// Whether a player is horizontally close enough to be sent the entity.
+    fn is_in_range(
+        player_pos: Vector3<f64>,
+        player_vd: i32,
+        entity_pos: Vector3<f64>,
+        effective_range: u32,
+    ) -> bool {
+        let dx = player_pos.x - entity_pos.x;
+        let dz = player_pos.z - entity_pos.z;
+        let dist_sq = dx.mul_add(dx, dz * dz);
+        let visible_range_blocks = f64::from((effective_range as i32).min(player_vd) * 16);
+        dist_sq <= visible_range_blocks * visible_range_blocks
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn update_player_in_view(
         &self,
@@ -664,14 +678,9 @@ impl TrackedEntity {
         effective_range: u32,
         chunk_changed: bool,
     ) {
-        let dx = player_pos.x - entity_pos.x;
-        let dz = player_pos.z - entity_pos.z;
-        let dist_sq = dx.mul_add(dx, dz * dz);
-
-        let visible_range_blocks = f64::from((effective_range as i32).min(player_vd) * 16);
-        let range_sq = visible_range_blocks * visible_range_blocks;
-
-        if dist_sq <= range_sq && self.broadcast_to_player(player) {
+        let in_range = Self::is_in_range(player_pos, player_vd, entity_pos, effective_range)
+            && self.broadcast_to_player(player);
+        if in_range {
             if !chunk_changed
                 && self
                     .seen_by
@@ -804,10 +813,48 @@ impl TrackedEntity {
         }
         let entity_chunk = self.entity.get_entity().chunk_pos.load();
         let mut lazy_state: Option<(Vector3<f64>, u32)> = None;
-        for snap in snapshots {
-            if snap.entity_id == self.entity_id {
-                continue;
+        let range_state = || {
+            (
+                self.entity.get_entity().pos.load(),
+                self.get_effective_range(),
+            )
+        };
+
+        // In a crowd nearly every pair stays as it is. Those are told apart with each list
+        // locked once; the others are updated below, once the locks are released.
+        let mut changing: Vec<&PlayerViewSnapshot<'_>> = Vec::new();
+        {
+            let seen_by = self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for snap in snapshots {
+                if snap.entity_id == self.entity_id {
+                    continue;
+                }
+                let in_range = if snap
+                    .watched
+                    .is_within_distance(entity_chunk.x, entity_chunk.y)
+                {
+                    let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(range_state);
+                    Self::is_in_range(snap.pos, snap.view_distance, entity_pos, effective_range)
+                        && self.broadcast_to_player(snap.player)
+                } else {
+                    false
+                };
+                let seen = seen_by.contains_key(&snap.player.gameprofile.id);
+                let settled = if in_range {
+                    !chunk_changed && seen
+                } else {
+                    !seen
+                };
+                if !settled {
+                    changing.push(snap);
+                }
             }
+        }
+
+        for snap in changing {
             if !snap
                 .watched
                 .is_within_distance(entity_chunk.x, entity_chunk.y)
@@ -815,12 +862,7 @@ impl TrackedEntity {
                 self.remove_player(snap.player);
                 continue;
             }
-            let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
-                (
-                    self.entity.get_entity().pos.load(),
-                    self.get_effective_range(),
-                )
-            });
+            let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(range_state);
             self.update_player_in_view(
                 snap.player,
                 snap.pos,
