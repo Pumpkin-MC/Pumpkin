@@ -175,7 +175,7 @@ pub struct TrackedEntity {
     pub update_interval: u32,
     pub track_deltas: bool,
     seen_by: RwLock<FxHashMap<Uuid, Arc<Player>>>,
-    /// Bedrock players in `seen_by`.
+    /// Bedrock players in `seen_by`. Changes only while `seen_by` is locked for writing.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
     pos_dirty: AtomicBool,
@@ -724,11 +724,11 @@ impl TrackedEntity {
                     if seen_by.insert(uuid, player.clone()).is_some() {
                         return;
                     }
+                    if bedrock {
+                        self.bedrock_watchers.fetch_add(1, Relaxed);
+                    }
                     baselines()
                 };
-                if bedrock {
-                    self.bedrock_watchers.fetch_add(1, Relaxed);
-                }
                 // `seen_by` is not locked while the spawn packet is queued: a plugin watching
                 // packets may ask the tracker about this entity.
                 player.client.try_enqueue_spawn_packet(&self.entity);
@@ -1184,13 +1184,13 @@ impl TrackedEntity {
     }
 
     pub fn broadcast_removed(&self, _world: &World) {
-        let had_bedrock = self.bedrock_watchers.swap(0, Relaxed) > 0;
-        let seen_by = {
+        let (seen_by, had_bedrock) = {
             let mut guard = self
                 .seen_by
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
+            let had_bedrock = self.bedrock_watchers.swap(0, Relaxed) > 0;
+            (std::mem::take(&mut *guard), had_bedrock)
         };
         if seen_by.is_empty() {
             return;
@@ -1220,16 +1220,7 @@ impl TrackedEntity {
         {
             return;
         }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
-        if removed {
-            if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                self.bedrock_watchers.fetch_sub(1, Relaxed);
-            }
+        if self.remove_watcher(player) {
             self.remove_pairing(player);
         }
     }
@@ -1244,15 +1235,20 @@ impl TrackedEntity {
         {
             return;
         }
-        let removed = self
+        self.remove_watcher(player);
+    }
+
+    /// Takes the player out of `seen_by`. `false` when it was not in it.
+    fn remove_watcher(&self, player: &Player) -> bool {
+        let mut seen_by = self
             .seen_by
             .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let removed = seen_by.remove(&player.gameprofile.id).is_some();
         if removed && matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
             self.bedrock_watchers.fetch_sub(1, Relaxed);
         }
+        removed
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
