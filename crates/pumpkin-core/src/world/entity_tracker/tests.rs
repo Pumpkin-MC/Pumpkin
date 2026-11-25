@@ -356,6 +356,30 @@ async fn a_respawned_or_removed_player_is_redrawn_or_gone() -> TestResult {
 }
 
 #[tokio::test]
+async fn a_player_teleported_out_of_range_inside_its_section_is_removed() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut watcher = Client::join(&server, 1, Vector3::new(5.0, 100.0, 0.5));
+    // Two blocks inside the watcher's range, in a section that goes on four blocks past it.
+    let range = f64::from(get_view_distance(&watcher.player).get()) * 16.0;
+    let pos = Vector3::new(5.0 + range - 2.0, 100.0, 0.5);
+    let traveller = Client::join(&server, 2, pos);
+    send_chunk_of(traveller.player.get_entity(), &watcher);
+    world
+        .entity_tracker
+        .update_player_position(&watcher.player, &world);
+    world.entity_tracker.update_all(&world);
+    assert_eq!(spawns(&watcher.received().await?, traveller.entity_id()), 1);
+
+    let target = Vector3::new(pos.x + 4.0, pos.y, pos.z);
+    traveller.player.teleport(target, None, None, world.clone());
+    world.entity_tracker.update_all(&world);
+    let packets = watcher.received().await?;
+    assert_eq!(removals(&packets, traveller.entity_id()), 1);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
 async fn a_spectator_is_hidden_and_its_moves_stay_private() -> TestResult {
     let (_folder, server, world) = world().await?;
     let mut ghost = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));

@@ -1548,7 +1548,7 @@ impl EntityTracker {
         }
     }
 
-    pub fn update_player_position(&self, player: &Arc<Player>, _world: &World) {
+    pub fn update_player_position(&self, player: &Player, _world: &World) {
         let player_id = player.get_entity().entity_id;
         if let Some(tracked) = self.entity_map.get(&player_id) {
             tracked.pos_dirty.store(true, Relaxed);

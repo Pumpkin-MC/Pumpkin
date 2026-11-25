@@ -5197,6 +5197,9 @@ impl Player {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = i + 1;
         self.living_entity.entity.set_pos(position);
+        // A teleport inside a section changes who is in range as well.
+        let world = self.world();
+        world.entity_tracker.update_player_position(self, &world);
         let entity = &self.living_entity.entity;
         entity.set_rotation(yaw, pitch);
         // Moves are ignored until the client confirms (teleport confirmation was added in 1.9).
