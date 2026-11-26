@@ -3865,8 +3865,8 @@ impl World {
                 .send_packet(&existing_player.bedrock_player_list())
                 .await;
         }
-        // Actors come from the tracker, in range only.
-        self.pair_new_player_with_tracked_entities(&player);
+        // Actors come from the tracker, in range only: its next pass pairs the player.
+        self.entity_tracker.update_player_position(&player, self);
         for existing_player in players.iter().filter(|existing| {
             matches!(existing.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
                 && !existing.tab_list_listed.load(Ordering::Relaxed)
@@ -4200,10 +4200,8 @@ impl World {
         debug!("Sending player teleport to {}", player.gameprofile.name);
         player.request_teleport(position, yaw, pitch);
 
-        // Vanilla pairs after the teleport; range, watched section and chunk readiness need the spawn position.
-        self.pair_new_player_with_tracked_entities(player);
-
-        // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
+        // Vanilla `level.addNewPlayer`, after the teleport: in-range viewers get the spawn
+        // from the tracker, and its next pass pairs the player with what is around it.
         self.entity_tracker
             .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
 
@@ -4225,7 +4223,7 @@ impl World {
             },
         );
 
-        // Spawn players for our client.
+        // Player list entries for our client. The tracker spawns the players.
         let id = player.gameprofile.id;
         for existing_player in self
             .players
@@ -4236,70 +4234,6 @@ impl World {
             Self::with_player_list_entry(existing_player, |java, bedrock| {
                 player.client.try_enqueue_packet_editioned(java, bedrock);
             });
-
-            let config = existing_player.config.load();
-            let mut buf = Vec::new();
-            {
-                let meta = Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMISATION,
-                    config.skin_parts,
-                );
-                let _ = meta.write(&mut buf, &CURRENT_MC_VERSION);
-            };
-            {
-                let meta = Metadata::new(
-                    pumpkin_data::tracked_data::player::PLAYER_MODE_CUSTOMIZATION_ID,
-                    config.skin_parts,
-                );
-                let _ = meta.write(&mut buf, &CURRENT_MC_VERSION);
-            };
-            drop(config);
-            // END
-            buf.put_u8(255);
-            client
-                .enqueue_client_packet(&CSetEntityMetadata::new(
-                    existing_player.get_entity().entity_id.into(),
-                    buf.into(),
-                ))
-                .await;
-
-            {
-                let held_item = existing_player.inventory.held_item();
-                let equipment_list = {
-                    let mut equipment_list =
-                        vec![(EquipmentSlot::MAIN_HAND.discriminant(), held_item.clone())];
-
-                    let equipment_guard = existing_player
-                        .inventory
-                        .entity_equipment
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    for (slot, item_stack) in &equipment_guard.equipment {
-                        equipment_list.push((slot.discriminant(), item_stack.clone()));
-                    }
-                    equipment_list
-                };
-
-                let equipment: Vec<(i8, ItemStackSerializer)> = equipment_list
-                    .iter()
-                    .map(|(slot, stack)| (*slot, ItemStackSerializer::from(stack.clone())))
-                    .collect();
-
-                let je_packet = CSetEquipment::new(existing_player.entity_id().into(), equipment);
-
-                let be_mob_equipment = pumpkin_protocol::bedrock::client::CMobEquipment {
-                    target_runtime_id: (existing_player.entity_id() as u64).into(),
-                    item: (&held_item).into(),
-                    slot: 0,
-                    selected_slot: 0,
-                    container_id: 0,
-                };
-
-                player
-                    .client
-                    .enqueue_packet_editioned(&je_packet, &be_mob_equipment)
-                    .await;
-            }
         }
         player.send_client_information();
 
@@ -5013,11 +4947,9 @@ impl World {
                         player.try_restore_vehicle(&entity);
                     }
                 } else {
-                    // Already live for other watchers: pair this player now so
-                    // spawn packets and vehicle restore do not wait on a tracker tick.
-                    world
-                        .entity_tracker
-                        .update_player_chunks(&player, &world, &[position]);
+                    // Already live for other watchers: the next tracker pass pairs this
+                    // player with them.
+                    world.entity_tracker.update_player_position(&player, &world);
                 }
             }
 
@@ -5536,12 +5468,6 @@ impl World {
                 sender.mark_sent_out_of_band(center_chunk);
             }
         }
-    }
-
-    /// Must only be called after the player's own `CLogin` packet has been sent.
-    pub fn pair_new_player_with_tracked_entities(&self, player: &Arc<Player>) {
-        self.entity_tracker
-            .pair_new_player_with_tracked_entities(player, self);
     }
 
     /// Removes a player from the world and broadcasts a disconnect message if enabled.

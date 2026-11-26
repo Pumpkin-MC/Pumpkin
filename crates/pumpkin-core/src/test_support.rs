@@ -108,6 +108,7 @@ pub struct Client {
 
 impl Client {
     /// A player standing at `pos` in the first world, the chunks around it already sent.
+    /// The next tracker pass pairs it with what is tracked around it.
     pub fn join(server: &Arc<Server>, id: u64, pos: Vector3<f64>) -> Self {
         let (client, packets) = java_client(id);
         let profile = client.gameprofile.clone();
@@ -141,9 +142,6 @@ impl Client {
         let _ = world.add_player(&player);
         let tracked: Arc<dyn EntityBase> = player.clone();
         world.entity_tracker.add_entity(&tracked, &world);
-        world
-            .entity_tracker
-            .pair_new_player_with_tracked_entities(&player, &world);
         Self { player, packets }
     }
 

@@ -1355,22 +1355,6 @@ impl Player {
         }
     }
 
-    /// Pairs tracked entities in chunks that were just queued for a player.
-    fn pair_entities_in_chunks(
-        &self,
-        world: &crate::world::World,
-        chunks: &[pumpkin_util::math::vector2::Vector2<i32>],
-    ) {
-        if chunks.is_empty() {
-            return;
-        }
-        if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
-            world
-                .entity_tracker
-                .update_player_chunks(&player, world, chunks);
-        }
-    }
-
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
     #[must_use]
     pub fn bedrock_player_list(&self) -> CPlayerList {
@@ -3504,7 +3488,10 @@ impl Player {
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
-                    self.pair_entities_in_chunks(&world, &sent);
+                    if !sent.is_empty() {
+                        // The tracker pass of this tick pairs the entities in them.
+                        world.entity_tracker.update_player_position(self, &world);
+                    }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
@@ -3538,7 +3525,9 @@ impl Player {
                                 let mut ready = sender.fail_delivery(&dropped);
                                 ready.extend(sender.mark_delivered(&deliveries));
                                 drop(sender);
-                                player.pair_entities_in_chunks(&world, &ready);
+                                if !ready.is_empty() {
+                                    world.entity_tracker.update_player_position(&player, &world);
+                                }
                                 player.try_bedrock_spawn();
                             }
                         });

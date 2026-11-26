@@ -826,78 +826,6 @@ fn send_chunk_of(entity: &Entity, viewer: &Client) {
         .mark_sent_out_of_band(chunk);
 }
 
-/// Stands in for a join that reaches the tracker while it sends a movement.
-struct PairsMidPass {
-    walker: i32,
-    viewer: Arc<Player>,
-    near: Vector3<f64>,
-    paired: AtomicBool,
-}
-impl EventRwHandler<PacketSentEvent> for PairsMidPass {
-    fn handle<'a>(
-        &'a self,
-        server: &'a Arc<Server>,
-        event: &'a mut PacketSentEvent,
-    ) -> BoxFuture<'a, ()> {
-        // The walker's own copy of its metadata is queued right after its movement.
-        if event.packet_id == id::<CSetEntityMetadata>()
-            && event.player.entity_id() == self.walker
-            && !self.paired.swap(true, Relaxed)
-        {
-            let world = server.worlds.load()[0].clone();
-            self.viewer.get_entity().set_pos(self.near);
-            world
-                .entity_tracker
-                .pair_new_player_with_tracked_entities(&self.viewer, &world);
-        }
-        Box::pin(async {})
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_watcher_paired_right_after_a_move_draws_the_player_where_it_is() -> TestResult {
-    let (_folder, server, world) = world().await?;
-    let walker = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
-    let _watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
-    // Out of range, with the walker's chunk already sent.
-    let mut viewer = Client::join(&server, 3, Vector3::new(1000.5, 100.0, 0.5));
-    let entity = walker.player.get_entity();
-    send_chunk_of(entity, &viewer);
-    world.entity_tracker.update_all(&world);
-    viewer.received().await?;
-    server.plugin_manager.register_blocking(
-        Arc::new(PairsMidPass {
-            walker: walker.entity_id(),
-            viewer: viewer.player.clone(),
-            near: Vector3::new(5.5, 100.0, 0.5),
-            paired: AtomicBool::new(false),
-        }),
-        EventPriority::Normal,
-        None,
-    );
-
-    entity.set_pos(Vector3::new(1.5, 100.0, 0.5));
-    entity.set_sneaking(true);
-    world.entity_tracker.update_all(&world);
-    let mut drawn = drawn_at(None, walker.entity_id(), &viewer.received().await?)?;
-    assert_close(drawn, entity.pos.load());
-
-    for step in 1..=4 {
-        entity.set_pos(Vector3::new(
-            0.2f64.mul_add(f64::from(step), 1.5),
-            100.0,
-            0.5,
-        ));
-        world.entity_tracker.update_all(&world);
-    }
-    // The last step goes out on the next even tick.
-    world.entity_tracker.update_all(&world);
-    drawn = drawn_at(drawn, walker.entity_id(), &viewer.received().await?)?;
-    assert_close(drawn, entity.pos.load());
-    shutdown(&server).await;
-    Ok(())
-}
-
 /// Stands in for a plugin that runs `act` once, when the spawn packet of `entity_id` goes out.
 struct OnSpawnPacket<F> {
     entity_id: i32,
@@ -952,27 +880,12 @@ async fn a_plugin_sees_a_spawn_packet_with_the_watchers_unlocked() -> TestResult
         .entity_tracker
         .get_tracked_entity(walker.entity_id())
         .ok_or("the walker is tracked")?;
-    // A plugin asks the tracker about the walker when its spawn packet goes out, at the
-    // moment the walker's next movement is sent.
     let locked = Arc::new(AtomicBool::new(false));
     let asked = locked.clone();
-    let plugin = on_spawn_packet(&server, walker.entity_id(), move |server| {
+    let plugin = on_spawn_packet(&server, walker.entity_id(), move |_| {
         // For writing: a plugin may also remove a watcher, and whoever only reads the
-        // watchers keeps that waiting too. The probe is let go before the movement.
-        let unlocked = tracked.seen_by.try_write().is_ok();
-        if unlocked {
-            let world = server.worlds.load()[0].clone();
-            tracked
-                .entity
-                .get_entity()
-                .set_pos(Vector3::new(1.5, 100.0, 0.5));
-            // A player is sent once every `updateInterval` passes.
-            for _ in 0..PLAYER_INTERVAL {
-                tracked.send_changes(&world);
-            }
-        } else {
-            asked.store(true, Relaxed);
-        }
+        // watchers keeps that waiting too.
+        asked.store(tracked.seen_by.try_write().is_err(), Relaxed);
     });
 
     viewer
@@ -981,15 +894,14 @@ async fn a_plugin_sees_a_spawn_packet_with_the_watchers_unlocked() -> TestResult
         .set_pos(Vector3::new(5.5, 100.0, 0.5));
     world
         .entity_tracker
-        .pair_new_player_with_tracked_entities(&viewer.player, &world);
+        .update_player_position(&viewer.player, &world);
+    world.entity_tracker.update_all(&world);
     assert!(plugin.seen.load(Relaxed));
     assert!(
         !locked.load(Relaxed),
         "the watchers are locked while a plugin sees the spawn packet"
     );
 
-    // The move went out while the spawn packet did, so the next pass pairs the two anew.
-    world.entity_tracker.update_all(&world);
     let mut drawn = drawn_at(None, walker.entity_id(), &viewer.received().await?)?;
     assert_close(drawn, entity.pos.load());
     for step in 1..=4 {
@@ -1035,11 +947,156 @@ async fn a_player_respawning_while_its_spawn_packet_goes_out_stays_drawn() -> Te
     world.entity_tracker.update_all(&world);
     assert!(plugin.seen.load(Relaxed));
 
-    // The removal took the respawned player from the watcher too, so the next pass pairs
-    // the two anew.
+    // The watcher was told that the old entity is gone after its spawn packet, and the
+    // next pass spawns the new one.
     world.entity_tracker.update_all(&world);
     let drawn = drawn_at(None, walker.entity_id(), &viewer.received().await?)?;
     assert_close(drawn, entity.pos.load());
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_entity_removed_while_its_spawn_packet_goes_out_is_not_left_drawn() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let cow = cow_at(&world, 0.5);
+    let mut viewer = Client::join(&server, 1, Vector3::new(5.5, 100.0, 0.5));
+    // A plugin removes the cow when it sees its spawn packet.
+    let removed = cow.clone();
+    let plugin = on_spawn_packet(&server, cow.get_entity().entity_id, move |server| {
+        let world = server.worlds.load()[0].clone();
+        world.entity_tracker.remove_entity(removed.as_ref(), &world);
+    });
+
+    world.entity_tracker.update_all(&world);
+    assert!(plugin.seen.load(Relaxed));
+    // The removal went out ahead of the spawn packet, so the player is told once more.
+    let packets = viewer.received().await?;
+    assert!(drawn_at(None, cow.get_entity().entity_id, &packets)?.is_none());
+
+    // A pass that began before an entity was removed still holds it. It pairs nobody.
+    let late = cow_at(&world, 2.5);
+    let late_id = late.get_entity().entity_id;
+    let held = world
+        .entity_tracker
+        .get_tracked_entity(late_id)
+        .ok_or("the cow is tracked")?;
+    world.entity_tracker.remove_entity(late.as_ref(), &world);
+    viewer.received().await?;
+    held.update_players(std::slice::from_ref(&viewer.player), &world);
+    assert_eq!(spawns(&viewer.received().await?, late_id), 0);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_new_entity_is_spawned_ahead_of_the_movement_a_pass_sends_for_it() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut viewer = Client::join(&server, 1, Vector3::new(5.5, 100.0, 0.5));
+    world.entity_tracker.update_all(&world);
+    viewer.received().await?;
+    let cow: Arc<dyn EntityBase> = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 100.0, 0.5),
+        &EntityType::COW,
+    ));
+    // A pass reaches the cow while its first watchers are told of it.
+    let moved = cow.clone();
+    let plugin = on_spawn_packet(&server, cow.get_entity().entity_id, move |server| {
+        let world = server.worlds.load()[0].clone();
+        let cow = moved.get_entity();
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(cow.entity_id) {
+            cow.set_pos(Vector3::new(0.5, 100.0, 1.5));
+            tracked.send_changes(&world);
+        }
+    });
+
+    world.entity_tracker.add_entity(&cow, &world);
+    assert!(plugin.seen.load(Relaxed));
+    // The pass sent nothing for the cow while it was being spawned, so the step follows.
+    world.entity_tracker.update_all(&world);
+    let packets = viewer.received().await?;
+    let cow = cow.get_entity();
+    assert_close(drawn_at(None, cow.entity_id, &packets)?, cow.pos.load());
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// Stands in for a player that joins on another thread while a pass sends for the walker.
+struct JoinsMidPass {
+    walker: i32,
+    runtime: tokio::runtime::Handle,
+    joining: AtomicBool,
+    /// The player, and how many entities it was sent before the pass was over.
+    joined: std::sync::Mutex<Option<(Client, usize)>>,
+}
+impl EventRwHandler<PacketSentEvent> for JoinsMidPass {
+    fn handle<'a>(
+        &'a self,
+        server: &'a Arc<Server>,
+        event: &'a mut PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        // The walker's own copy of its metadata is queued right after its movement.
+        if event.packet_id == id::<CSetEntityMetadata>()
+            && event.player.entity_id() == self.walker
+            && !self.joining.swap(true, Relaxed)
+        {
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _runtime = self.runtime.enter();
+                    let mut client = Client::join(server, 3, Vector3::new(2.5, 100.0, 0.5));
+                    let spawned = self
+                        .runtime
+                        .block_on(client.received())
+                        .map_or(0, |packets| count::<CSpawnEntity>(&packets));
+                    *self
+                        .joined
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                        Some((client, spawned));
+                });
+            });
+        }
+        Box::pin(async {})
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_player_who_joins_during_a_pass_is_spawned_after_it() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let walker = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    let watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
+    let entity = walker.player.get_entity();
+    world.entity_tracker.update_all(&world);
+    let plugin = Arc::new(JoinsMidPass {
+        walker: walker.entity_id(),
+        runtime: tokio::runtime::Handle::current(),
+        joining: AtomicBool::new(false),
+        joined: std::sync::Mutex::new(None),
+    });
+    server
+        .plugin_manager
+        .register_blocking(plugin.clone(), EventPriority::Normal, None);
+
+    entity.set_pos(Vector3::new(1.5, 100.0, 0.5));
+    entity.set_sneaking(true);
+    world.entity_tracker.update_all(&world);
+    let (mut joined, spawned_mid_pass) = plugin
+        .joined
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .take()
+        .ok_or("the walker's metadata went out")?;
+    // The pass was still sending: what it had collected for the others would have
+    // followed the spawn packets of a player paired on the spot.
+    assert_eq!(spawned_mid_pass, 0);
+
+    world.entity_tracker.update_all(&world);
+    let packets = joined.received().await?;
+    for seen in [&walker, &watcher] {
+        let drawn = drawn_at(None, seen.entity_id(), &packets)?;
+        assert_close(drawn, seen.player.get_entity().pos.load());
+    }
     shutdown(&server).await;
     Ok(())
 }
@@ -1066,112 +1123,6 @@ fn cow_at(world: &Arc<World>, z: f64) -> Arc<dyn EntityBase> {
     ));
     world.entity_tracker.add_entity(&cow, world);
     cow
-}
-
-/// Stands in for a plugin that changes what is tracked while a player is paired with it. It
-/// respawns the cow whose spawn packet it sees first and removes the two others. One of
-/// those it tracks again when it sees the player lose it.
-struct RetracksWhilePaired {
-    cows: [Arc<dyn EntityBase>; 3],
-    /// Which of the cows it respawned.
-    respawned: std::sync::OnceLock<usize>,
-    /// Whether the cow it brings back is tracked again.
-    back: AtomicBool,
-}
-impl RetracksWhilePaired {
-    /// The cow that stays removed and the one that comes back.
-    const fn removed(respawned: usize) -> [usize; 2] {
-        [(respawned + 1) % 3, (respawned + 2) % 3]
-    }
-}
-impl EventRwHandler<PacketSentEvent> for RetracksWhilePaired {
-    fn handle<'a>(
-        &'a self,
-        server: &'a Arc<Server>,
-        event: &'a mut PacketSentEvent,
-    ) -> BoxFuture<'a, ()> {
-        let world = server.worlds.load()[0].clone();
-        let tracker = &world.entity_tracker;
-        let spawned = self.cows.iter().position(|cow| {
-            spawns_entity(event.packet_id, &event.payload, cow.get_entity().entity_id)
-        });
-        if let Some(spawned) = spawned
-            && self.respawned.set(spawned).is_ok()
-        {
-            tracker.respawn_entity(&self.cows[spawned], &world);
-            for cow in Self::removed(spawned) {
-                tracker.remove_entity(self.cows[cow].as_ref(), &world);
-            }
-        } else if let Some(&respawned) = self.respawned.get() {
-            let returns = &self.cows[Self::removed(respawned)[1]];
-            let packet = RawPacket {
-                id: event.packet_id,
-                payload: event.payload.clone(),
-            };
-            if removals(&[packet], returns.get_entity().entity_id) == 1
-                && !self.back.swap(true, Relaxed)
-            {
-                tracker.add_entity(returns, &world);
-            }
-        }
-        Box::pin(async {})
-    }
-}
-
-#[tokio::test(flavor = "multi_thread")]
-async fn a_player_is_paired_with_what_is_tracked_once_its_packets_are_out() -> TestResult {
-    // A join, a respawn in another world and a chunk that was just sent.
-    let ways: [fn(&World, &Arc<Player>); 3] = [
-        |world, player| {
-            let tracker = &world.entity_tracker;
-            tracker.pair_new_player_with_tracked_entities(player, world);
-        },
-        |world, player| world.entity_tracker.repair_respawned_player(player, world),
-        |world, player| {
-            let chunks = [player.get_entity().chunk_pos.load()];
-            let tracker = &world.entity_tracker;
-            tracker.update_player_chunks(player, world, &chunks);
-        },
-    ];
-    for pair in ways {
-        let (_folder, server, world) = world().await?;
-        let cows = [0.5, 2.5, 4.5].map(|z| cow_at(&world, z));
-        // Out of range, with the chunk of the cows already sent.
-        let mut viewer = Client::join(&server, 1, Vector3::new(1000.5, 100.0, 0.5));
-        send_chunk_of(cows[0].get_entity(), &viewer);
-        viewer.received().await?;
-        let plugin = Arc::new(RetracksWhilePaired {
-            cows: cows.clone(),
-            respawned: std::sync::OnceLock::new(),
-            back: AtomicBool::new(false),
-        });
-        server
-            .plugin_manager
-            .register_blocking(plugin.clone(), EventPriority::Normal, None);
-
-        viewer
-            .player
-            .get_entity()
-            .set_pos(Vector3::new(5.5, 100.0, 0.5));
-        let (player, paired) = (viewer.player.clone(), world.clone());
-        in_time(move || pair(&paired, &player))?;
-        let respawned = *plugin.respawned.get().ok_or("a cow was spawned")?;
-        let [gone, returned] = RetracksWhilePaired::removed(respawned);
-
-        // The two removed cows were still on the list the player was paired from, and are
-        // taken from the player again. That also took the cow that was tracked again in
-        // between, so it starts over in the next pass like the respawned one.
-        world.entity_tracker.update_all(&world);
-        let packets = viewer.received().await?;
-        for cow in [respawned, returned] {
-            let cow = cows[cow].get_entity();
-            assert_close(drawn_at(None, cow.entity_id, &packets)?, cow.pos.load());
-        }
-        let gone = cows[gone].get_entity();
-        assert!(drawn_at(None, gone.entity_id, &packets)?.is_none());
-        shutdown(&server).await;
-    }
-    Ok(())
 }
 
 /// Stands in for a plugin that respawns an entity when it sees it being removed for a player.
@@ -1204,6 +1155,7 @@ async fn a_leaving_player_is_taken_off_what_is_tracked_with_the_entity_map_free(
     let (_folder, server, world) = world().await?;
     let cow = cow_at(&world, 0.5);
     let leaver = Client::join(&server, 1, Vector3::new(5.5, 100.0, 0.5));
+    world.entity_tracker.update_all(&world);
     let plugin = Arc::new(RespawnsWhenRemoved {
         cow: cow.clone(),
         removed: AtomicBool::new(false),
@@ -1330,6 +1282,41 @@ async fn watchers_get_the_velocity_of_every_pushed_player_once() -> TestResult {
         told.sort_unstable();
         assert_eq!(told, pushed);
     }
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_new_watcher_is_shown_what_a_player_holds() -> TestResult {
+    use pumpkin_data::item::Item;
+    use pumpkin_data::item_stack::ItemStack;
+
+    let (_folder, server, world) = world().await?;
+    let holder = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    holder
+        .player
+        .inventory
+        .set_held_item(ItemStack::new(1, &Item::DIAMOND_SWORD));
+    let mut watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
+    world.entity_tracker.update_all(&world);
+
+    let packets = watcher.received().await?;
+    let spawned = packets
+        .iter()
+        .position(|packet| spawns_entity(packet.id, &packet.payload, holder.entity_id()))
+        .ok_or("the holder is spawned for the watcher")?;
+    // The client drops equipment of an entity it was not sent yet.
+    let shown = packets[spawned..].iter().any(|packet| {
+        let mut payload = &packet.payload[..];
+        packet.id == id::<CSetEquipment>()
+            && CSetEquipment::read(&mut payload, &CURRENT_MC_VERSION).is_ok_and(|packet| {
+                packet.entity_id.0 == holder.entity_id()
+                    && packet.equipment.iter().any(|(slot, item)| {
+                        *slot == EquipmentSlot::MAIN_HAND.discriminant() && !item.0.is_empty()
+                    })
+            })
+    });
+    assert!(shown, "the watcher was not sent the holder's main hand");
     shutdown(&server).await;
     Ok(())
 }
