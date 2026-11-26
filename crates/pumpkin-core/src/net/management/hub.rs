@@ -14,6 +14,13 @@ use pumpkin_config::{
     AdvancedConfiguration, BasicConfiguration, networking::management::ManagementServerConfig,
 };
 
+/// The default of vanilla `entity-broadcast-range-percentage`.
+pub const DEFAULT_ENTITY_BROADCAST_RANGE: u32 = 100;
+/// The lowest percentage vanilla clamps it to.
+pub const MIN_ENTITY_BROADCAST_RANGE: u32 = 10;
+/// The highest percentage vanilla clamps it to.
+pub const MAX_ENTITY_BROADCAST_RANGE: u32 = 1000;
+
 pub struct ManagementSettings {
     pub autosave: AtomicBool,
     pub difficulty: ArcSwap<String>,
@@ -66,7 +73,7 @@ impl ManagementSettings {
             operator_user_permission_level: AtomicU8::new(basic.op_permission_level as u8),
             hide_online_players: AtomicBool::new(false),
             status_replies: AtomicBool::new(true),
-            entity_broadcast_range: AtomicU32::new(100),
+            entity_broadcast_range: AtomicU32::new(DEFAULT_ENTITY_BROADCAST_RANGE),
         }
     }
 }

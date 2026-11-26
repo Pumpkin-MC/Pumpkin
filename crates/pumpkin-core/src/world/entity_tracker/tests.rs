@@ -6,6 +6,8 @@ use super::*;
 use crate::entity::passive::cow::CowEntity;
 use crate::entity::player::client_move::{ClientMove, ClientMoveOutcome};
 use crate::entity::r#type::from_type;
+use crate::net::management::handlers::dispatch;
+use crate::net::management::rpc::RpcRequest;
 use crate::plugin::player::player_velocity::PlayerVelocityEvent;
 use crate::plugin::server::packet::PacketSentEvent;
 use crate::plugin::{BoxFuture, EventPriority, EventRoHandler, EventRwHandler};
@@ -317,6 +319,69 @@ async fn head_turns_wait_for_the_update_interval() -> TestResult {
     }
     // Vanilla sends the head inside the same `updateInterval` block as the body.
     assert_eq!(turns, usize::from(ticks) / PLAYER_INTERVAL);
+    shutdown(&server).await;
+    Ok(())
+}
+
+/// The answer to a management client that sets the entity broadcast range.
+async fn set_entity_broadcast_range(server: &Arc<Server>, percentage: i32) -> Option<u64> {
+    let request = RpcRequest {
+        jsonrpc: None,
+        id: Some(0.into()),
+        method: Some("minecraft:serversettings/entity_broadcast_range/set".to_string()),
+        params: Some(vec![percentage].into()),
+    };
+    dispatch(request, server).await?.result?.as_u64()
+}
+
+#[tokio::test]
+async fn the_entity_broadcast_range_scales_tracking_ranges() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut watcher = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+
+    // A cow is tracked from 160 blocks. 30% of that, 48 blocks, does not reach one 52 blocks away.
+    assert_eq!(set_entity_broadcast_range(&server, 30).await, Some(30));
+    let cow = cow_at(&world, 52.5).get_entity().entity_id;
+    assert_eq!(spawns(&watcher.received().await?, cow), 0);
+
+    // 35% is 56 blocks, not the 3 chunks it would round down to.
+    assert_eq!(set_entity_broadcast_range(&server, 35).await, Some(35));
+    world.entity_tracker.update_all(&world);
+    assert_eq!(spawns(&watcher.received().await?, cow), 1);
+
+    // Nobody moved: the pass that sees a new percentage checks every pair.
+    assert_eq!(set_entity_broadcast_range(&server, 30).await, Some(30));
+    world.entity_tracker.update_all(&world);
+    assert_eq!(removals(&watcher.received().await?, cow), 1);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn an_entity_added_between_two_range_changes_is_checked_again() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut watcher = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    world.entity_tracker.update_all(&world);
+
+    // The cow is paired at 30%, then the range is back at the 100% of the last pass.
+    assert_eq!(set_entity_broadcast_range(&server, 30).await, Some(30));
+    let cow = cow_at(&world, 52.5).get_entity().entity_id;
+    assert_eq!(spawns(&watcher.received().await?, cow), 0);
+    assert_eq!(set_entity_broadcast_range(&server, 100).await, Some(100));
+
+    // Nobody moved.
+    world.entity_tracker.update_all(&world);
+    assert_eq!(spawns(&watcher.received().await?, cow), 1);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn the_entity_broadcast_range_is_clamped_like_vanilla() -> TestResult {
+    let (_folder, server, _world) = world().await?;
+    // Vanilla clamps `entity-broadcast-range-percentage`, a negative one too.
+    assert_eq!(set_entity_broadcast_range(&server, -5).await, Some(10));
+    assert_eq!(set_entity_broadcast_range(&server, 5000).await, Some(1000));
     shutdown(&server).await;
     Ok(())
 }
@@ -983,7 +1048,10 @@ async fn an_entity_removed_while_its_spawn_packet_goes_out_is_not_left_drawn() -
         .ok_or("the cow is tracked")?;
     world.entity_tracker.remove_entity(late.as_ref(), &world);
     viewer.received().await?;
-    held.update_players(std::slice::from_ref(&viewer.player), &world);
+    held.update_players(
+        std::slice::from_ref(&viewer.player),
+        entity_broadcast_range(&world),
+    );
     assert_eq!(spawns(&viewer.received().await?, late_id), 0);
     shutdown(&server).await;
     Ok(())

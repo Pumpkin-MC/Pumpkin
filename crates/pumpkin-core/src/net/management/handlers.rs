@@ -31,6 +31,7 @@ use super::{
         IncomingIpBanDto, IpBanDto, KickPlayerDto, OperatorDto, PlayerDto, ServerState,
         SystemMessageDto, TypedGameRule, UntypedGameRule, UserBanDto, VersionDto,
     },
+    hub::{MAX_ENTITY_BROADCAST_RANGE, MIN_ENTITY_BROADCAST_RANGE},
     rpc::{RpcError, RpcRequest, RpcResponse, is_valid_request_id},
 };
 
@@ -1240,7 +1241,11 @@ async fn execute_method(
             ))
         }
         "minecraft:serversettings/entity_broadcast_range/set" => {
-            let pts: u32 = parse_param(params, "percentage_points")?;
+            let pts: i32 = parse_param(params, "percentage_points")?;
+            // Vanilla clamps a negative percentage too.
+            let pts = u32::try_from(pts)
+                .unwrap_or_default()
+                .clamp(MIN_ENTITY_BROADCAST_RANGE, MAX_ENTITY_BROADCAST_RANGE);
             server
                 .management_hub
                 .settings

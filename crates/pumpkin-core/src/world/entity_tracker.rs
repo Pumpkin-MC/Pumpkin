@@ -40,6 +40,7 @@ use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::net::ClientPlatform;
 use crate::net::java::{JavaClient, PacketSink};
+use crate::net::management::hub::DEFAULT_ENTITY_BROADCAST_RANGE;
 use crate::world::World;
 use crate::world::chunker::get_view_distance;
 
@@ -153,6 +154,15 @@ struct PlayerViewSnapshot<'a> {
     pos: Vector3<f64>,
     watched: Cylindrical,
     view_distance: i32,
+}
+
+/// The percentage of the management settings that scales every tracking range.
+fn entity_broadcast_range(world: &World) -> u32 {
+    let Some(server) = world.server.upgrade() else {
+        return DEFAULT_ENTITY_BROADCAST_RANGE;
+    };
+    let settings = &server.management_hub.settings;
+    settings.entity_broadcast_range.load(Relaxed)
 }
 
 /// Sends `packet` to the Java watchers, then runs `sent`, which moves the baselines of the
@@ -600,8 +610,8 @@ impl TrackedEntity {
         }
     }
 
-    #[must_use]
-    pub fn get_effective_range(&self) -> u32 {
+    /// Vanilla `TrackedEntity.getEffectiveRange`, in blocks.
+    fn get_effective_range(&self, percent: u32) -> u32 {
         let mut effective_range = self.tracking_range;
         let mut passengers = Vec::new();
         Self::collect_indirect_passengers(&self.entity, &mut passengers);
@@ -611,7 +621,8 @@ impl TrackedEntity {
                 effective_range = passenger_range;
             }
         }
-        effective_range
+        // Vanilla `DedicatedServer.getScaledTrackingDistance`.
+        percent * (effective_range * 16) / 100
     }
 
     fn broadcast_to_player(&self, player: &Player) -> bool {
@@ -631,7 +642,7 @@ impl TrackedEntity {
         let dx = player_pos.x - entity_pos.x;
         let dz = player_pos.z - entity_pos.z;
         let dist_sq = dx.mul_add(dx, dz * dz);
-        let visible_range_blocks = f64::from((effective_range as i32).min(player_vd) * 16);
+        let visible_range_blocks = f64::from((effective_range as i32).min(player_vd * 16));
         dist_sq <= visible_range_blocks * visible_range_blocks
     }
 
@@ -706,7 +717,7 @@ impl TrackedEntity {
         self.remove_player(player);
     }
 
-    pub fn update_players(&self, players: &[Arc<Player>], _world: &World) {
+    pub fn update_players(&self, players: &[Arc<Player>], percent: u32) {
         if players.is_empty() {
             return;
         }
@@ -728,7 +739,7 @@ impl TrackedEntity {
             let (entity_pos, effective_range) = *lazy_state.get_or_insert_with(|| {
                 (
                     self.entity.get_entity().pos.load(),
-                    self.get_effective_range(),
+                    self.get_effective_range(percent),
                 )
             });
             let player_pos = player_entity.pos.load();
@@ -749,6 +760,7 @@ impl TrackedEntity {
         &self,
         snapshots: &[PlayerViewSnapshot<'_>],
         chunk_changed: bool,
+        percent: u32,
     ) {
         if snapshots.is_empty() {
             return;
@@ -758,7 +770,7 @@ impl TrackedEntity {
         let range_state = || {
             (
                 self.entity.get_entity().pos.load(),
-                self.get_effective_range(),
+                self.get_effective_range(percent),
             )
         };
 
@@ -1342,6 +1354,8 @@ impl TrackedEntity {
 
 pub struct EntityTracker {
     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    /// The entity broadcast range the last pass paired with.
+    paired_broadcast_range: AtomicU32,
 }
 
 impl Default for EntityTracker {
@@ -1355,6 +1369,7 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::new(),
+            paired_broadcast_range: AtomicU32::new(DEFAULT_ENTITY_BROADCAST_RANGE),
         }
     }
 
@@ -1422,8 +1437,14 @@ impl EntityTracker {
 
     pub fn add_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
         if let Some(tracked) = self.track(entity) {
+            let percent = entity_broadcast_range(world);
             // Its watchers get the spawn packet here. The passes send nothing for it yet.
-            tracked.update_players(world.players.load().as_ref(), world);
+            tracked.update_players(world.players.load().as_ref(), percent);
+            // Paired at a percentage the last pass did not use: if it changes back before the
+            // next pass, that pass checks no pairs, so this entity's pairs are checked anyway.
+            if percent != self.paired_broadcast_range.load(Relaxed) {
+                tracked.pos_dirty.store(true, Relaxed);
+            }
             tracked.fresh.store(false, Relaxed);
         }
     }
@@ -1493,6 +1514,10 @@ impl EntityTracker {
 
     pub fn update_all(&self, world: &World) {
         let players = world.players.load();
+        let percent = entity_broadcast_range(world);
+        // Vanilla checks a player's pairs with every move packet, `ChunkMap.move`. Here only a
+        // change of position does that, so the pass that sees a new percentage checks every pair.
+        let range_changed = self.paired_broadcast_range.swap(percent, Relaxed) != percent;
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
             .map(|player| {
@@ -1522,12 +1547,12 @@ impl EntityTracker {
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
                 let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
+                if !section_changed && !sub_section_moved && !range_changed {
                     None
                 } else {
                     *moved_slot = true;
                     let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed, percent);
                     if section_changed {
                         tracked.last_section_pos.store(new_pos);
                     }
@@ -1547,7 +1572,7 @@ impl EntityTracker {
                 .zip(entity_moved.par_iter())
                 .for_each(|(tracked, &moved)| {
                     if !moved {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
+                        tracked.update_players_from_snapshots(&moved_snapshots, false, percent);
                     }
                 });
         }
