@@ -2256,6 +2256,15 @@ impl PluginManager {
             .is_some_and(|handlers| !handlers.is_empty())
     }
 
+    /// Whether firing any event can run a handler.
+    #[must_use]
+    pub(crate) fn has_any_handlers(&self) -> bool {
+        self.handlers
+            .load()
+            .values()
+            .any(|handlers| !handlers.is_empty())
+    }
+
     #[expect(
         clippy::expect_used,
         reason = "Only the typed dispatch wrapper takes the payload, after handlers finish."

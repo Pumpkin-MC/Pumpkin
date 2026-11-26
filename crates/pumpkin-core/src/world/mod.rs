@@ -188,6 +188,7 @@ pub mod end_podium;
 pub mod entity_tracker;
 pub mod environment;
 pub mod natural_spawner;
+mod player_push;
 mod player_touch;
 #[cfg(test)]
 mod tnt_bench;
@@ -1850,9 +1851,7 @@ impl World {
         self.encoded_chunk_cache.clear();
         // Vanilla `ServerPlayer.pushEntities`: one player after another, not while frozen
         if server.tick_rate_manager.runs_normally() {
-            for player in players.iter() {
-                player.push_entities();
-            }
+            player_push::push_entities(self, &players, server);
         }
         // One player after another, before entities move, like vanilla `doTick` after the
         // level tick

@@ -9,7 +9,7 @@ use std::sync::atomic::Ordering::Relaxed;
 
 const SHOULDER_AMBIENT_INTERVAL: i32 = 200;
 const SHOULDER_RELEASE_Y_OFFSET: f32 = 0.7;
-const SHOULDER_RELEASE_DELAY: i64 = 20;
+pub const SHOULDER_RELEASE_DELAY: i64 = 20;
 
 #[derive(Default)]
 pub(super) struct Shoulders {
