@@ -16,6 +16,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::scoreboard::Scoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -129,6 +130,12 @@ pub struct Server {
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
     /// The server's custom bossbars
     pub bossbars: std::sync::Mutex<CustomBossbars>,
+    /// The scoreboard of the whole server. Every world holds this one.
+    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    /// The admitted players, whichever world holds them. A player that changes worlds is in
+    /// neither world's list for a moment, and scoreboard packets must still reach it, as
+    /// vanilla sends them to every player of its `PlayerList`.
+    pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
     /// Manages all maps on the server
     pub map_manager: MapManager,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -370,6 +377,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+            scoreboard: Arc::default(),
+            players: ArcSwap::default(),
             map_manager: MapManager::new(),
             defaultgamemode,
             player_data_storage,
@@ -1030,15 +1039,42 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
+        self.forget_player(player);
     }
 
-    /// Adds player to `world` unless shutdown already closed admission.
-    fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+    /// Adds player to the server's players and to `world` unless shutdown already closed
+    /// admission.
+    pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
         let closed = self
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        if *closed {
+            return false;
+        }
+        // The server's players first, as in vanilla's `PlayerList.placeNewPlayer`, which adds
+        // the player there before the level does.
+        self.players.rcu(|players| {
+            let mut players = (**players).clone();
+            players.push(player.clone());
+            players
+        });
+        let admitted = world.add_player(player).is_ok();
+        if !admitted {
+            self.forget_player(player);
+        }
+        admitted
+    }
+
+    /// Takes `player` out of the server's players.
+    fn forget_player(&self, player: &Player) {
+        self.players.rcu(|players| {
+            players
+                .iter()
+                .filter(|other| !std::ptr::eq(other.as_ref(), player))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
     }
 
     /// Refuses all later joins. Returns once every join in progress is in a world

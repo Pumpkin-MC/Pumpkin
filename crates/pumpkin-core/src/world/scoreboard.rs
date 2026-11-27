@@ -21,6 +21,9 @@ use tracing::warn;
 use super::World;
 use crate::{entity::player::Player, net::bedrock::BedrockClient};
 
+#[cfg(test)]
+mod server_tests;
+
 pub trait ScoreboardTarget: Send + Sync {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,
@@ -30,17 +33,22 @@ pub trait ScoreboardTarget: Send + Sync {
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J);
 }
 
+/// A world's scoreboard is the server's, so its changes go to the players of every world.
 impl ScoreboardTarget for World {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,
         je_packet: &J,
         be_packet: &B,
     ) {
-        self.broadcast_editioned(je_packet, be_packet);
+        if let Some(server) = self.server.upgrade() {
+            server.send_editioned(je_packet, be_packet);
+        }
     }
 
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
-        self.broadcast_packet_all(je_packet);
+        if let Some(server) = self.server.upgrade() {
+            server.send_je(je_packet);
+        }
     }
 }
 
@@ -64,11 +72,11 @@ impl ScoreboardTarget for std::sync::Arc<World> {
         je_packet: &J,
         be_packet: &B,
     ) {
-        self.broadcast_editioned(je_packet, be_packet);
+        (**self).send_editioned(je_packet, be_packet);
     }
 
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
-        self.broadcast_packet_all(je_packet);
+        (**self).send_je(je_packet);
     }
 }
 
@@ -111,6 +119,27 @@ impl ScoreboardTarget for NoTarget {
     }
 
     fn send_je<J: ClientPacket + Sync>(&self, _je_packet: &J) {}
+}
+
+/// Every player of the server, as vanilla's `ServerScoreboard` sends with
+/// `PlayerList.broadcastAll`.
+impl ScoreboardTarget for crate::server::Server {
+    fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
+        &self,
+        je_packet: &J,
+        be_packet: &B,
+    ) {
+        let players = self.players.load();
+        World::broadcast_java_players(je_packet, players.iter());
+        World::broadcast_bedrock_grouped(
+            be_packet,
+            players.iter().filter_map(|player| player.client.bedrock()),
+        );
+    }
+
+    fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
+        World::broadcast_java_players(je_packet, self.players.load().iter());
+    }
 }
 
 #[derive(Clone, Debug, Default)]
