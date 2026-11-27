@@ -3807,6 +3807,7 @@ impl World {
             ),
             &bedrock_player_list,
         );
+        server.send_no_collision_team(&player);
 
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
         self.entity_tracker
@@ -4301,6 +4302,7 @@ impl World {
 
         // Sends initial scoreboard state
         player.send_scoreboard();
+        server.send_no_collision_team(player);
 
         let (spawn_block_pos, yaw, pitch) = {
             let level_info_lock = self.level_info.load();
@@ -5407,6 +5409,9 @@ impl World {
             self.entity_tracker
                 .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
             self.broadcast_simulated_player_tab_list_visibility(player);
+            if let Some(server) = self.server.upgrade() {
+                server.send_no_collision_team(player);
+            }
         }
         Ok(())
     }

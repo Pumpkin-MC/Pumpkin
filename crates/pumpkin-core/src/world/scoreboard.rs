@@ -19,7 +19,11 @@ use pumpkin_util::text::{TextComponent, color::NamedColor};
 use tracing::warn;
 
 use super::World;
-use crate::{entity::player::Player, net::bedrock::BedrockClient};
+use crate::{
+    entity::player::{CustomScoreboard, Player},
+    net::{ClientPlatform, bedrock::BedrockClient},
+    server::Server,
+};
 
 #[cfg(test)]
 mod server_tests;
@@ -31,6 +35,127 @@ pub trait ScoreboardTarget: Send + Sync {
         be_packet: &B,
     );
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J);
+    /// Called once `players` have left a team of the scoreboard this target shows. It runs
+    /// after the packet that takes them out, which a client has to get first.
+    fn left_team(&self, _players: &[String]) {}
+}
+
+/// On Java clients, the team of the players that have no team while
+/// `collisions.player_collisions` is off.
+///
+/// Its rule `pushOwnTeam` stops pushes between its members only: mobs and members of other
+/// teams still push them. No [`Scoreboard`] holds it, so `/team list` does not show it and it
+/// is never saved, and `/team` cannot name it because of the `:`.
+pub const NO_COLLISION_TEAM: &str = "pumpkin:no_push";
+
+/// Whether a scoreboard of the player's own has `name` in a team. On that player's client
+/// `name` stays there.
+fn in_own_team(custom: Option<&CustomScoreboard>, name: &str) -> bool {
+    matches!(custom, Some(CustomScoreboard::Java(own)) if own.get_entity_team(name).is_some())
+}
+
+impl Server {
+    /// With `collisions.player_collisions` off, sends a joining player's Java client
+    /// [`NO_COLLISION_TEAM`] with the other players that have no team, and adds the player to
+    /// it on every Java client if it has none.
+    pub(crate) fn send_no_collision_team(&self, player: &Player) {
+        if self.advanced_config.collisions.player_collisions {
+            return;
+        }
+        let name = &player.gameprofile.name;
+        if let ClientPlatform::Java(client) = player.client.as_ref() {
+            // Named after itself, with no color, prefix or suffix. Friendly fire stays on and
+            // seeFriendlyInvisibles off, so an invisible member stays invisible to the others,
+            // as without a team.
+            let display_name = TextComponent::text(NO_COLLISION_TEAM);
+            let empty = TextComponent::empty();
+            // Held until the packet is queued. A team of the player's own scoreboard keeps
+            // its members on that client.
+            let (custom, scoreboard) = self.lock_scoreboards(player);
+            let members: Vec<String> = self
+                .players
+                .load()
+                .iter()
+                .map(|other| &other.gameprofile.name)
+                .filter(|other| *other != name && scoreboard.get_entity_team(other).is_none())
+                .filter(|other| !in_own_team(custom.as_ref(), other))
+                .cloned()
+                .collect();
+            client.try_send_packet(&CSetPlayerTeam {
+                team_name: NO_COLLISION_TEAM.to_string(),
+                method: TeamMethod::Create,
+                parameters: Some(TeamParameters {
+                    display_name: &display_name,
+                    options: Team::ALLOW_FRIENDLY_FIRE,
+                    nametag_visibility: NameTagVisibility::Always.to_str(),
+                    collision_rule: CollisionRule::PushOwnTeam.to_str(),
+                    color: TeamParameters::RESET_COLOR,
+                    player_prefix: &empty,
+                    player_suffix: &empty,
+                }),
+                players: members.into(),
+            });
+        }
+        self.add_to_no_collision_team(std::slice::from_ref(name));
+    }
+
+    /// Tells the Java clients that those of `names` who are players of the server and have
+    /// no team are in [`NO_COLLISION_TEAM`].
+    fn add_to_no_collision_team(&self, names: &[String]) {
+        let players = self.players.load();
+        // Mobs are in teams under their UUID. They stay out and keep colliding with players.
+        let names: Vec<&String> = names
+            .iter()
+            .filter(|name| players.iter().any(|p| p.gameprofile.name == **name))
+            .collect();
+        if names.is_empty() {
+            return;
+        }
+        for viewer in players.iter() {
+            let ClientPlatform::Java(client) = viewer.client.as_ref() else {
+                continue;
+            };
+            // Held until the packet is queued: a change to either scoreboard is then seen
+            // here or sent after this packet. A team of the viewer's own scoreboard keeps its
+            // members on that client.
+            let (custom, scoreboard) = self.lock_scoreboards(viewer);
+            let members: Vec<String> = names
+                .iter()
+                .copied()
+                .filter(|name| scoreboard.get_entity_team(name).is_none())
+                .filter(|name| !in_own_team(custom.as_ref(), name))
+                .cloned()
+                .collect();
+            if !members.is_empty() {
+                client.try_send_packet(&CSetPlayerTeam {
+                    team_name: NO_COLLISION_TEAM.to_string(),
+                    method: TeamMethod::AddPlayers,
+                    parameters: None,
+                    players: members.into(),
+                });
+            }
+        }
+    }
+
+    /// Locks a player's own scoreboard, then the server's. Whoever holds both takes them in
+    /// this order.
+    fn lock_scoreboards<'a>(
+        &'a self,
+        player: &'a Player,
+    ) -> (
+        std::sync::MutexGuard<'a, Option<CustomScoreboard>>,
+        std::sync::MutexGuard<'a, Scoreboard>,
+    ) {
+        let custom = player
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let scoreboard = self
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (custom, scoreboard)
+    }
 }
 
 /// A world's scoreboard is the server's, so its changes go to the players of every world.
@@ -50,6 +175,20 @@ impl ScoreboardTarget for World {
             server.send_je(je_packet);
         }
     }
+
+    fn left_team(&self, players: &[String]) {
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        if server.advanced_config.collisions.player_collisions {
+            return;
+        }
+        // The caller holds the server's scoreboard, which is locked after a player's own, so
+        // the players join the team from a task once it is free.
+        let players = players.to_vec();
+        let task_server = server.clone();
+        server.spawn_task(async move { task_server.add_to_no_collision_team(&players) });
+    }
 }
 
 impl<T: ScoreboardTarget + ?Sized> ScoreboardTarget for &T {
@@ -64,6 +203,10 @@ impl<T: ScoreboardTarget + ?Sized> ScoreboardTarget for &T {
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
         (*self).send_je(je_packet);
     }
+
+    fn left_team(&self, players: &[String]) {
+        (*self).left_team(players);
+    }
 }
 
 impl ScoreboardTarget for std::sync::Arc<World> {
@@ -77,6 +220,10 @@ impl ScoreboardTarget for std::sync::Arc<World> {
 
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
         (**self).send_je(je_packet);
+    }
+
+    fn left_team(&self, players: &[String]) {
+        (**self).left_team(players);
     }
 }
 
@@ -123,7 +270,7 @@ impl ScoreboardTarget for NoTarget {
 
 /// Every player of the server, as vanilla's `ServerScoreboard` sends with
 /// `PlayerList.broadcastAll`.
-impl ScoreboardTarget for crate::server::Server {
+impl ScoreboardTarget for Server {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
         &self,
         je_packet: &J,
@@ -139,6 +286,13 @@ impl ScoreboardTarget for crate::server::Server {
 
     fn send_je<J: ClientPacket + Sync>(&self, je_packet: &J) {
         World::broadcast_java_players(je_packet, self.players.load().iter());
+    }
+
+    fn left_team(&self, players: &[String]) {
+        // The task needs an `Arc` of the server, which each world can upgrade to.
+        if let Some(world) = self.worlds.load().first() {
+            world.left_team(players);
+        }
     }
 }
 
@@ -560,7 +714,9 @@ impl Scoreboard {
             players: Box::new([]),
         });
 
-        self.teams.remove(name);
+        if let Some(team) = self.teams.remove(name) {
+            target.left_team(&team.players);
+        }
     }
 
     pub fn add_player_to_team(
@@ -617,6 +773,7 @@ impl Scoreboard {
         });
 
         team.players.retain(|p| p != player);
+        target.left_team(&[player.to_string()]);
     }
 
     pub fn clear_team_players(&mut self, target: &impl ScoreboardTarget, team_name: &str) {
@@ -637,10 +794,11 @@ impl Scoreboard {
             team_name: team_name.to_string(),
             method: TeamMethod::RemovePlayers,
             parameters: None,
-            players: players_to_remove.into(),
+            players: players_to_remove.clone().into(),
         });
 
         team.players.clear();
+        target.left_team(&players_to_remove);
     }
 
     pub fn send_to_player(&self, player: &Player) {

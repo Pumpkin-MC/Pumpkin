@@ -2168,6 +2168,13 @@ impl LivingEntity {
         let world = self.entity.world.load();
         let entity_bb = self.entity.bounding_box.load();
         let mut own_team: Option<Option<crate::world::scoreboard::Team>> = None;
+        // Not vanilla: with `collisions.player_collisions` off two players without a team do
+        // not push each other, as their clients are told with `NO_COLLISION_TEAM`.
+        let skips_teamless_players = dyn_self.get_player().is_some()
+            && world
+                .server
+                .upgrade()
+                .is_some_and(|server| !server.advanced_config.collisions.player_collisions);
 
         let pushable: Vec<Arc<dyn EntityBase>> = world
             .get_all_at_box(&entity_bb)
@@ -2181,7 +2188,15 @@ impl LivingEntity {
                     return false;
                 }
                 let own = own_team.get_or_insert_with(|| dyn_self.get_team());
-                is_allowed_by_team_rules(own.as_ref(), entity.get_team().as_ref())
+                let their = entity.get_team();
+                if skips_teamless_players
+                    && own.is_none()
+                    && their.is_none()
+                    && entity.get_player().is_some()
+                {
+                    return false;
+                }
+                is_allowed_by_team_rules(own.as_ref(), their.as_ref())
             })
             .collect();
 
