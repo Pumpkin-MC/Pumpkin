@@ -11,6 +11,8 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -84,6 +86,16 @@ impl ItemBehaviour for FireworkRocketItem {
             }
 
             let world = player.world();
+            if player.get_entity().drop_all_leash_connections() {
+                world.play_sound_fine(
+                    Sound::ItemLeadBreak,
+                    SoundCategory::Neutral,
+                    &player.position(),
+                    1.0,
+                    1.0,
+                );
+            }
+
             let entity = Entity::new(
                 world.clone(),
                 player.get_entity().pos.load(),
@@ -96,6 +108,7 @@ impl ItemBehaviour for FireworkRocketItem {
             );
             world.spawn_entity(Arc::new(entity));
 
+            let item_id = held.item.id;
             held.decrement_unless_creative(player.gamemode.load(), 1);
             match hand {
                 pumpkin_util::Hand::Right => player.inventory().set_held_item(held),
@@ -103,6 +116,7 @@ impl ItemBehaviour for FireworkRocketItem {
                     .inventory()
                     .set_stack_in_hand(pumpkin_util::Hand::Left, held),
             }
+            player.increment_stat(StatisticCategory::Used, i32::from(item_id), 1);
         }
     }
 

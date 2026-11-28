@@ -70,7 +70,7 @@ impl BlockBehaviour for LeavesBlock {
             args.world.schedule_fluid_tick(
                 &pumpkin_data::fluid::Fluid::WATER,
                 *args.position,
-                pumpkin_data::fluid::Fluid::WATER.flow_speed as u8,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }
@@ -108,7 +108,7 @@ impl BlockBehaviour for LeavesBlock {
                         *args.position,
                         args.world.clone(),
                     );
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
                     return;
                 }
@@ -132,8 +132,10 @@ impl BlockBehaviour for LeavesBlock {
     }
 
     fn is_valid_bonemeal_target(&self, args: BonemealArgs<'_>) -> bool {
+        let below = args.position.down();
         args.block == &Block::MANGROVE_LEAVES
-            && args.world.get_block_state(&args.position.down()).is_air()
+            && args.world.is_in_build_limit(below)
+            && args.world.get_block_state(&below).is_air()
     }
 
     fn is_bonemeal_success(&self, args: BonemealArgs<'_>) -> bool {

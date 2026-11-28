@@ -3,16 +3,18 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 
+use pumpkin_data::BlockState;
 use pumpkin_data::{
     effect::StatusEffect,
     entity::{EntityPose, EntityType},
     potion::Effect,
     sound::{Sound, SoundCategory},
 };
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::{GameMode, math::vector3::Vector3};
 
 use crate::entity::{
-    Entity,
+    Entity, EntityBase,
     ai::goal::{
         Controls, Goal, active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
         look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, swim::SwimGoal,
@@ -142,12 +144,23 @@ impl WardenEntity {
                 blend: true,
             };
             player.send_effect(&darkness);
-            player.living_entity.add_effect(darkness);
+            player.add_effect(darkness);
         }
     }
 }
 
 impl Mob for WardenEntity {
+    fn mob_is_pushable(&self) -> bool {
+        let pose = self.mob_entity.living_entity.entity.pose.load();
+        pose != EntityPose::Digging
+            && pose != EntityPose::Emerging
+            && self.mob_entity.living_entity.is_pushable()
+    }
+
+    fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
+        self.play_entity_sound(Sound::EntityWardenStep, 10.0, 1.0);
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }
@@ -156,7 +169,7 @@ impl Mob for WardenEntity {
         let entity = &self.mob_entity.living_entity.entity;
         let bounding_box = entity.bounding_box.load();
         !world.contains_any_liquid(bounding_box)
-            && world.get_entities_at_box(&bounding_box).is_empty()
+            && world.is_unobstructed(entity)
             && world.is_space_empty(bounding_box)
     }
 }

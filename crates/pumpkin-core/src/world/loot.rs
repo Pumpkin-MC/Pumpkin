@@ -37,19 +37,38 @@ pub struct LootContextParameters<'a> {
     /// Computed from `Entity.fire_ticks > 0`.
     pub is_on_fire: Option<bool>,
     pub direct_attacker_weapon: Option<ItemStack>,
+    pub enchantment_level: Option<i32>,
+}
+
+fn enchantment_level_chance(
+    base: f32,
+    per_level_above_first: f32,
+    params: &LootContextParameters<'_>,
+) -> f32 {
+    let level = params.enchantment_level.unwrap_or(0);
+    per_level_above_first.mul_add((level - 1) as f32, base)
 }
 
 fn attacker_enchantment_level(params: &LootContextParameters<'_>, name: &str) -> i32 {
-    pumpkin_data::Enchantment::from_name(name)
-        .and_then(|enchantment| {
-            params.killer_entity.map(|entity| {
-                crate::enchantment::helper::EnchantmentHelper::get_enchantment_level(
-                    enchantment,
-                    entity,
-                )
-            })
-        })
-        .unwrap_or(0)
+    let enchantment = pumpkin_data::Enchantment::from_name(name);
+    let Some(enchantment) = enchantment else {
+        return 0;
+    };
+    let entity_level = params
+        .killer_entity
+        .or(params.direct_killer_entity)
+        .map_or(0, |entity| {
+            crate::enchantment::helper::EnchantmentHelper::get_enchantment_level(
+                enchantment,
+                entity,
+            )
+        });
+    let weapon_level = params
+        .direct_attacker_weapon
+        .as_ref()
+        .filter(|weapon| !weapon.is_empty())
+        .map_or(0, |weapon| weapon.get_enchantment_level(enchantment));
+    entity_level.max(weapon_level)
 }
 
 fn tool_enchantment_level(params: &LootContextParameters<'_>, name: &str) -> i32 {
@@ -111,7 +130,7 @@ fn weather_matches(
     }) && thundering.is_none_or(|value| {
         params
             .is_thundering
-            .or_else(|| params.world.map(World::is_thundering))
+            .or_else(|| params.world.map(World::is_thunderstorm))
             .unwrap_or(false)
             == value
     })
@@ -150,8 +169,12 @@ fn check_dynamic_condition(
         DynamicLootCondition::KilledByPlayer => params.killed_by_player.unwrap_or(false),
         DynamicLootCondition::SurvivesExplosion => params
             .explosion_radius
-            .is_none_or(|radius| rng.next_f32() <= 1.0 / radius),
+            .is_none_or(|radius| radius <= 1.0 || rng.next_f32() <= 1.0 / radius),
         DynamicLootCondition::RandomChance { chance } => rng.next_f32() < *chance,
+        DynamicLootCondition::RandomChanceWithEnchantmentLevel {
+            base,
+            per_level_above_first,
+        } => rng.next_f32() < enchantment_level_chance(*base, *per_level_above_first, params),
         DynamicLootCondition::RandomChanceWithEnchantedBonus {
             enchantment,
             unenchanted_chance,
@@ -164,6 +187,14 @@ fn check_dynamic_condition(
             } else {
                 *unenchanted_chance
             };
+            rng.next_f32() < chance
+        }
+        DynamicLootCondition::RandomChanceWithLooting {
+            chance,
+            looting_multiplier,
+        } => {
+            let level = attacker_enchantment_level(params, "minecraft:looting");
+            let chance = *chance + (level as f32) * (*looting_multiplier);
             rng.next_f32() < chance
         }
         DynamicLootCondition::TableBonus {
@@ -193,6 +224,16 @@ fn check_dynamic_condition(
         DynamicLootCondition::DirectAttackerWeaponEnchantment(tag) => {
             direct_attacker_weapon_has_enchantment(params, tag)
         }
+        DynamicLootCondition::DamageSourceProperties(predicate) => {
+            predicates::matches_damage_source(predicate, params)
+        }
+        DynamicLootCondition::TimeCheck { value, period } => {
+            predicates::matches_time(value, *period, params)
+        }
+        DynamicLootCondition::ValueCheck { value, range } => {
+            predicates::matches_value(*value, range, params, rng)
+        }
+        DynamicLootCondition::Reference(name) => evaluate_predicate(name, params),
     }
 }
 
@@ -232,8 +273,12 @@ fn check_condition(
         LootCondition::KilledByPlayer => params.killed_by_player.unwrap_or(false),
         LootCondition::SurvivesExplosion => params
             .explosion_radius
-            .is_none_or(|radius| rng.next_f32() <= 1.0 / radius),
+            .is_none_or(|radius| radius <= 1.0 || rng.next_f32() <= 1.0 / radius),
         LootCondition::RandomChance { chance } => rng.next_f32() < chance,
+        LootCondition::RandomChanceWithEnchantmentLevel {
+            base,
+            per_level_above_first,
+        } => rng.next_f32() < enchantment_level_chance(base, per_level_above_first, params),
         LootCondition::RandomChanceWithEnchantedBonus {
             enchantment,
             unenchanted_chance,
@@ -246,6 +291,14 @@ fn check_condition(
             } else {
                 unenchanted_chance
             };
+            rng.next_f32() < chance
+        }
+        LootCondition::RandomChanceWithLooting {
+            chance,
+            looting_multiplier,
+        } => {
+            let level = attacker_enchantment_level(params, "minecraft:looting");
+            let chance = chance + (level as f32) * looting_multiplier;
             rng.next_f32() < chance
         }
         LootCondition::TableBonus {
@@ -272,7 +325,33 @@ fn check_condition(
         LootCondition::DirectAttackerWeaponEnchantment(tag) => {
             direct_attacker_weapon_has_enchantment(params, tag)
         }
+        LootCondition::DamageSourceProperties(predicate) => {
+            predicates::matches_damage_source(predicate, params)
+        }
+        LootCondition::TimeCheck { value, period } => {
+            predicates::matches_time(value, period, params)
+        }
+        LootCondition::ValueCheck { value, range } => {
+            predicates::matches_value(value, range, params, rng)
+        }
+        LootCondition::Reference(name) => evaluate_predicate(name, params),
     }
+}
+
+pub(crate) fn test_loot_condition(
+    condition: LootCondition,
+    params: &LootContextParameters<'_>,
+) -> bool {
+    let has_silk_touch = params
+        .tool
+        .as_ref()
+        .is_some_and(|tool| tool.get_enchantment_level(&pumpkin_data::Enchantment::SILK_TOUCH) > 0);
+    let has_shears = params
+        .tool
+        .as_ref()
+        .is_some_and(|tool| tool.item.id == pumpkin_data::item::Item::SHEARS.id);
+    let mut rng = Xoroshiro::from_seed(rand::random());
+    check_condition(condition, has_silk_touch, has_shears, params, &mut rng)
 }
 
 fn apply_bonus_formula(
@@ -374,6 +453,79 @@ impl LootTableHandle {
     }
 }
 
+thread_local! {
+    static ACTIVE_PREDICATES: std::cell::RefCell<std::collections::HashSet<String>> =
+        std::cell::RefCell::new(std::collections::HashSet::new());
+}
+
+struct PredicateGuard(String);
+
+impl Drop for PredicateGuard {
+    fn drop(&mut self) {
+        ACTIVE_PREDICATES.with(|set| {
+            set.borrow_mut().remove(&self.0);
+        });
+    }
+}
+
+#[must_use]
+pub fn evaluate_predicate(predicate_name: &str, params: &LootContextParameters<'_>) -> bool {
+    let full_key = if predicate_name.contains(':') {
+        predicate_name.to_string()
+    } else {
+        format!("minecraft:{predicate_name}")
+    };
+    let inserted = ACTIVE_PREDICATES.with(|set| set.borrow_mut().insert(full_key.clone()));
+    if !inserted {
+        tracing::warn!("Recursive loot predicate evaluation detected for '{full_key}'");
+        return false;
+    }
+    let _guard = PredicateGuard(full_key.clone());
+
+    if let Some(world) = params.world
+        && let Some(server) = world.server.upgrade()
+        && let Some(val) = server
+            .datapack_manager
+            .get_predicate(&full_key)
+            .or_else(|| server.datapack_manager.get_predicate(predicate_name))
+    {
+        return evaluate_predicate_value(&val, params);
+    }
+    pumpkin_data::loot_table::get_loot_predicate(&full_key)
+        .or_else(|| pumpkin_data::loot_table::get_loot_predicate(predicate_name))
+        .is_some_and(|val| evaluate_predicate_value(val, params))
+}
+
+#[must_use]
+pub fn evaluate_predicate_value(
+    value: &serde_json::Value,
+    params: &LootContextParameters<'_>,
+) -> bool {
+    pumpkin_util::loot_table::parser::parse_condition_with_predicates(value, &|name| {
+        pumpkin_data::loot_table::get_loot_predicate(name).cloned()
+    })
+    .map_or_else(
+        || {
+            if value.is_object() && params.this_entity.is_some() {
+                predicates::matches_entity(LootEntityTarget::This, value, params)
+            } else {
+                false
+            }
+        },
+        |cond| {
+            let has_silk_touch = params.tool.as_ref().is_some_and(|tool| {
+                tool.get_enchantment_level(&pumpkin_data::Enchantment::SILK_TOUCH) > 0
+            });
+            let has_shears = params
+                .tool
+                .as_ref()
+                .is_some_and(|tool| tool.item.id == pumpkin_data::item::Item::SHEARS.id);
+            let mut rng = Xoroshiro::from_seed(rand::random());
+            check_dynamic_condition(&cond, has_silk_touch, has_shears, params, &mut rng)
+        },
+    )
+}
+
 #[must_use]
 pub fn get_loot_table(key: &str) -> Option<LootTableHandle> {
     let full_key = if key.contains(':') {
@@ -398,35 +550,84 @@ pub fn generate_loot_from_handle(
     }
 }
 
+/// Places loot into empty slots of `slots`. Occupied slots stay.
+pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemStack>, seed: i64) {
+    let empty_slots = slots
+        .iter()
+        .enumerate()
+        .filter(|(_, stack)| stack.is_empty())
+        .map(|(slot, _)| slot)
+        .collect();
+    place_items(empty_slots, items_to_place, seed, |slot, item| {
+        slots[slot] = item;
+    });
+}
+
+/// Vanilla `RandomizableContainer.unpackLootTable` lock protocol for concurrent containers.
+///
+/// Takes the pending loot-table key so another unpack cannot run, runs `generate` with neither
+/// chest lock held, then places into still-empty slots so concurrent inserts stay.
+// TODO vanilla `LootTable.fill` shuffles empty slots with the loot-context RNG after `getRandomItems`,
+// not a fresh generator from the same seed.
+pub fn unpack_loot_into_slots<const N: usize>(
+    loot_table: &std::sync::Mutex<Option<String>>,
+    seed: i64,
+    items: &std::sync::RwLock<[ItemStack; N]>,
+    generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
+) -> Option<String> {
+    let key = {
+        let mut loot = loot_table
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loot.take()?
+    };
+    let generated = generate(key.clone(), seed);
+    let mut slots = items
+        .write()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    place_items_in_slots(&mut *slots, generated, seed);
+    Some(key)
+}
+
 fn place_items_in_chest(
     inventory: &std::sync::Arc<dyn pumpkin_inventory::Inventory>,
+    items_to_place: Vec<ItemStack>,
+    seed: i64,
+) {
+    let empty_slots = (0..inventory.size())
+        .filter(|&slot| inventory.get_stack(slot).is_empty())
+        .collect();
+    place_items(empty_slots, items_to_place, seed, |slot, item| {
+        inventory.set_stack(slot, item);
+    });
+}
+
+/// Vanilla `LootTable.fill` placement: shuffled empty slots, split stacks, last slot first.
+fn place_items(
+    mut empty_slots: Vec<usize>,
     mut items_to_place: Vec<ItemStack>,
     seed: i64,
+    mut set: impl FnMut(usize, ItemStack),
 ) {
     if items_to_place.is_empty() {
         return;
     }
 
-    let inv_size = inventory.size();
     let mut rng = Xoroshiro::from_seed(seed as u64);
 
-    let mut available_slots: Vec<usize> = (0..inv_size)
-        .filter(|&slot| inventory.get_stack(slot).is_empty())
-        .collect();
-
-    for i in (1..available_slots.len()).rev() {
+    for i in (1..empty_slots.len()).rev() {
         let j = rng.next_bounded_i32((i + 1) as i32) as usize;
-        available_slots.swap(i, j);
+        empty_slots.swap(i, j);
     }
 
-    shuffle_and_split_items(&mut items_to_place, available_slots.len(), &mut rng);
+    shuffle_and_split_items(&mut items_to_place, empty_slots.len(), &mut rng);
 
     for item in items_to_place {
-        let Some(slot) = available_slots.pop() else {
+        let Some(slot) = empty_slots.pop() else {
             tracing::warn!("Tried to over-fill a container");
             return;
         };
-        inventory.set_stack(slot, item);
+        set(slot, item);
     }
 }
 
@@ -494,6 +695,25 @@ fn shuffle_and_split_items(
     for i in (1..n).rev() {
         let j = rng.next_bounded_i32((i + 1) as i32) as usize;
         result.swap(i, j);
+    }
+}
+
+pub(crate) fn add_stew_effect(
+    stack: &mut ItemStack,
+    effect: &pumpkin_data::effect::StatusEffect,
+    duration: i32,
+) {
+    use pumpkin_data::data_component_impl::{SuspiciousStewEffect, SuspiciousStewEffectsImpl};
+    let duration = if effect.instantaneous {
+        duration
+    } else {
+        duration * 20
+    };
+    if let Some(effects) = stack.get_data_component_mut::<SuspiciousStewEffectsImpl>() {
+        effects.effects.to_mut().push(SuspiciousStewEffect {
+            effect: effect.minecraft_name.into(),
+            duration,
+        });
     }
 }
 

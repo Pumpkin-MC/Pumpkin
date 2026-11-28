@@ -3,19 +3,20 @@ use std::any::Any;
 use crate::block::registry::BlockActionResult;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
+use crate::item::items::bucket::create_filled_result;
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
-use pumpkin_data::block_properties::WaterCauldronLikeProperties;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::PotionContentsImpl;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::potion::Potion;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::statistic::StatisticCategory;
 use pumpkin_data::{Block, BlockDirection, BlockId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_world::world::BlockFlags;
 
 /// A potion holding water; the contents component is what names it and makes it
 /// brewable.
@@ -51,6 +52,7 @@ impl GlassBottleItem {
         mut held: ItemStack,
         mut stack_to_give: ItemStack,
     ) {
+        player.increment_stat(StatisticCategory::Used, i32::from(Item::GLASS_BOTTLE.id), 1);
         let world = player.world();
         if held.item_count == 1 && player.gamemode.load() != pumpkin_util::GameMode::Creative {
             match hand {
@@ -85,8 +87,8 @@ impl ItemBehaviour for GlassBottleItem {
         &self,
         _item: &Item,
         player: &Player,
-        _yaw: f32,
-        _pitch: f32,
+        yaw: f32,
+        pitch: f32,
         hand: pumpkin_util::Hand,
     ) {
         let held = match hand {
@@ -108,6 +110,13 @@ impl ItemBehaviour for GlassBottleItem {
                 .cast_any()
                 .downcast_ref::<crate::entity::area_effect_cloud::AreaEffectCloudEntity>(
             ) && cloud.entity.is_alive()
+                && cloud
+                    .item_stack
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .item
+                    .id
+                    == Item::DRAGON_BREATH.id
             {
                 let mut radius = cloud
                     .radius
@@ -130,6 +139,7 @@ impl ItemBehaviour for GlassBottleItem {
                     SoundCategory::Neutral,
                     &player.position(),
                 );
+                world.emit_game_event(GameEvent::FluidPickup.name(), player.position());
                 Self::turn_bottle_into_item(
                     player,
                     hand,
@@ -140,7 +150,7 @@ impl ItemBehaviour for GlassBottleItem {
             }
         }
 
-        let (start_pos, end_pos) = self.get_start_and_end_pos(player);
+        let (start_pos, end_pos) = self.get_start_and_end_pos_with_rotation(player, yaw, pitch);
         let hit = world.clip(&pumpkin_world::clip::ClipContext::new(
             start_pos,
             end_pos,
@@ -157,6 +167,7 @@ impl ItemBehaviour for GlassBottleItem {
                     SoundCategory::Neutral,
                     &hit_pos.to_f64(),
                 );
+                world.emit_game_event(GameEvent::FluidPickup.name(), hit_pos.to_f64());
                 Self::turn_bottle_into_item(player, hand, held, water_bottle());
             }
         }
@@ -167,64 +178,26 @@ impl ItemBehaviour for GlassBottleItem {
         item: &mut ItemStack,
         player: &Player,
         location: BlockPos,
-        face: BlockDirection,
+        _face: BlockDirection,
         _cursor_pos: Vector3<f32>,
-        block: &Block,
+        _block: &Block,
         _server: &Server,
     ) -> BlockActionResult {
         let world = player.world();
-        let state_id = world.get_block_state_id(&location);
+        let (block, state_id) = world.get_block_and_state_id(&location);
 
-        let is_water_target = block.id == Block::WATER.id
-            || block.id == Block::WATER_CAULDRON.id
-            || block.is_waterlogged(state_id);
-
-        let check_pos = if is_water_target {
-            location
-        } else {
-            location.offset(face.to_offset())
-        };
-
-        let (check_block, check_state_id) = world.get_block_and_state_id(&check_pos);
-
-        if !matches!(check_block.id, BlockId::WATER | BlockId::WATER_CAULDRON)
-            && !check_block.is_waterlogged(check_state_id)
-        {
+        if block.id != BlockId::WATER && !block.is_waterlogged(state_id) {
             return BlockActionResult::Pass;
-        }
-
-        if check_block.id == BlockId::WATER_CAULDRON {
-            let mut props = WaterCauldronLikeProperties::from_state_id(check_state_id);
-            let new_cauldron = if props.level > 1 {
-                props.level -= 1;
-                props.to_state_id(check_block)
-            } else {
-                Block::CAULDRON.default_state.id
-            };
-            world.set_block_state(&check_pos, new_cauldron, BlockFlags::NOTIFY_ALL);
-            player.increment_stat(
-                pumpkin_data::statistic::StatisticCategory::Custom,
-                pumpkin_data::statistic::CustomStatistic::UseCauldron as i32,
-                1,
-            );
         }
 
         world.play_sound(
             Sound::ItemBottleFill,
             SoundCategory::Neutral,
-            &check_pos.to_f64(),
+            &location.to_f64(),
         );
-
-        let mut water_bottle = water_bottle();
-        if item.item_count == 1 && player.gamemode.load() != pumpkin_util::GameMode::Creative {
-            *item = water_bottle;
-        } else {
-            item.decrement_unless_creative(player.gamemode.load(), 1);
-            let was_added = player.inventory().insert_stack_anywhere(&mut water_bottle);
-            if !was_added && !water_bottle.is_empty() {
-                world.drop_stack(&player.position().to_block_pos(), water_bottle);
-            }
-        }
+        world.emit_game_event(GameEvent::FluidPickup.name(), location.to_f64());
+        player.increment_stat(StatisticCategory::Used, i32::from(Item::GLASS_BOTTLE.id), 1);
+        create_filled_result(item, player, water_bottle(), true);
         BlockActionResult::Success
     }
 
