@@ -137,6 +137,7 @@ pub struct StriderEntity {
     pub ageable_data: AgeableData,
     pub steering: ItemBasedSteering,
     pub suffocating: AtomicBool,
+    last_shiver_target: AtomicBool,
 }
 
 impl StriderEntity {
@@ -147,6 +148,7 @@ impl StriderEntity {
             ageable_data: AgeableData::default(),
             steering: ItemBasedSteering::new(pumpkin_data::tracked_data::strider::DATA_BOOST_TIME),
             suffocating: AtomicBool::new(false),
+            last_shiver_target: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(strider);
         let mob_weak: Weak<dyn Mob> = {
@@ -202,6 +204,8 @@ impl StriderEntity {
 
     pub fn set_suffocating(&self, suffocating: bool) {
         self.suffocating.store(suffocating, Ordering::Relaxed);
+        self.last_shiver_target
+            .store(suffocating, Ordering::Relaxed);
         let entity = self.get_entity();
         entity.set_synced_data(
             pumpkin_data::tracked_data::strider::DATA_SUFFOCATING,
@@ -220,6 +224,10 @@ impl StriderEntity {
                     inst.remove_modifier(SUFFOCATING_MODIFIER_ID);
                 }
             });
+        crate::entity::attributes::send_attribute_updates_for_living(
+            &self.mob_entity.living_entity,
+            vec![Attributes::MOVEMENT_SPEED],
+        );
     }
 
     fn update_suffocating(&self) {
@@ -238,8 +246,11 @@ impl StriderEntity {
                 .is_some_and(|s| !s.is_suffocating())
         });
         let should_shiver = !in_warm_blocks && !on_warm_strider;
-        if should_shiver != self.is_suffocating() {
-            let is_shivering = if let Some(server) = entity.world.load().server.upgrade() {
+        let prev_target = self
+            .last_shiver_target
+            .swap(should_shiver, Ordering::Relaxed);
+        if should_shiver != self.is_suffocating() && should_shiver != prev_target {
+            let is_shivering = if let Some(server) = world.server.upgrade() {
                 let event = server.plugin_manager.fire_blocking(
                     &server,
                     StriderTemperatureChangeEvent::new(entity.entity_id, should_shiver),
@@ -372,10 +383,8 @@ impl Mob for StriderEntity {
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         let mut rng = self.get_random();
-        if self.is_being_tempted() {
-            if rng.random_range(0..140) == 0 {
-                self.make_sound(Sound::EntityStriderHappy);
-            }
+        if self.is_being_tempted() && rng.random_range(0..140) == 0 {
+            self.make_sound(Sound::EntityStriderHappy);
         } else if self.is_panicking() && rng.random_range(0..60) == 0 {
             self.make_sound(Sound::EntityStriderRetreat);
         }
