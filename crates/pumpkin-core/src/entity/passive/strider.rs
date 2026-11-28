@@ -24,6 +24,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::world::World;
 
 pub struct StriderEntity {
     pub mob_entity: MobEntity,
@@ -38,7 +39,7 @@ impl StriderEntity {
         let strider = Self {
             mob_entity,
             ageable_data: AgeableData::default(),
-            steering: ItemBasedSteering::default(),
+            steering: ItemBasedSteering::new(pumpkin_data::tracked_data::strider::DATA_BOOST_TIME),
             suffocating: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(strider);
@@ -107,6 +108,10 @@ impl Animal for StriderEntity {
 }
 
 impl Mob for StriderEntity {
+    fn check_spawn_obstruction(&self, world: &World) -> bool {
+        world.is_unobstructed(self.get_entity())
+    }
+
     fn can_dispenser_equip_into_slot(&self, slot: &EquipmentSlot) -> bool {
         *slot == EquipmentSlot::SADDLE || self.mob_entity.can_pick_up_loot()
     }
@@ -122,6 +127,15 @@ impl Mob for StriderEntity {
             Sound::EntityStriderStep
         };
         self.play_entity_sound(sound, 1.0, 1.0);
+    }
+
+    fn mob_ai_step(&self) {
+        if self
+            .mob_controlling_passenger()
+            .is_some_and(|rider| rider.get_player().is_some())
+        {
+            self.steering.tick_boost();
+        }
     }
 
     fn as_ageable(&self) -> Option<&dyn AgeableMob> {
@@ -197,7 +211,8 @@ impl Mob for StriderEntity {
 
 impl ItemSteerable for StriderEntity {
     fn boost(&self) -> bool {
-        self.steering.boost()
+        let mut rng = self.get_random();
+        self.steering.boost(self.get_entity(), &mut rng)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
