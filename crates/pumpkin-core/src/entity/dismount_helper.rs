@@ -61,11 +61,13 @@ pub fn find_safe_dismount_location(
     Some(position)
 }
 
-pub(crate) fn is_block_floor_valid(block_floor_height: f64) -> bool {
+#[must_use]
+pub fn is_block_floor_valid(block_floor_height: f64) -> bool {
     block_floor_height.is_finite() && block_floor_height < 1.0
 }
 
-fn can_dismount_to(world: &World, bounding_box: &BoundingBox) -> bool {
+#[must_use]
+pub fn can_dismount_to(world: &World, bounding_box: &BoundingBox) -> bool {
     if !world.is_space_empty(*bounding_box) {
         return false;
     }
@@ -79,7 +81,8 @@ fn can_dismount_to(world: &World, bounding_box: &BoundingBox) -> bool {
 }
 
 /// Vanilla `getBlockFloorHeight` over `DismountHelper.nonClimbableShape`.
-pub(crate) fn block_floor_height(world: &World, pos: &BlockPos) -> f64 {
+#[must_use]
+pub fn block_floor_height(world: &World, pos: &BlockPos) -> f64 {
     if let Some(shape_max) = non_climbable_shape_max_y(world, pos) {
         return shape_max;
     }

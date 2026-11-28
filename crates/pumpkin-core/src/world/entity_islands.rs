@@ -25,6 +25,7 @@ use crate::plugin::api::events::entity::{
     entity_breed::EntityBreedEvent, entity_mount::EntityMountEvent,
     entity_target::EntityTargetEvent, entity_toggle_sit::EntityToggleSitEvent,
     pig_zombie_anger::PigZombieAngerEvent,
+    strider_temperature_change::StriderTemperatureChangeEvent,
 };
 use crate::plugin::api::events::vehicle::{
     vehicle_enter::VehicleEnterEvent, vehicle_update::VehicleUpdateEvent,
@@ -143,6 +144,7 @@ pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
