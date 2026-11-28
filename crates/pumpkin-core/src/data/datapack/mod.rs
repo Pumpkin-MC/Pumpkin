@@ -22,7 +22,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use pumpkin_world::world_info::{DEFAULT_ENABLED_DATA_PACK, LevelData, feature_flags};
+use pumpkin_world::world_info::{
+    DEFAULT_ENABLED_DATA_PACK, Dimensions, GeneratorSettings, LevelData, WorldInfoError,
+    data_files::nbt_tag_to_json, feature_flags,
+};
 use std::sync::{Arc, RwLock};
 use tracing::{info, warn};
 
@@ -801,6 +804,54 @@ impl DatapackManager {
             list.sort_by(|a, b| a.entry_id.cmp(&b.entry_id));
             list
         })
+    }
+
+    /// Applies datapack generator overrides to the dimensions opened at startup.
+    pub(crate) fn resolve_dimensions(
+        &self,
+        mut dimensions: Dimensions,
+        enabled: &[pumpkin_data::dimension::Dimension],
+    ) -> Result<Dimensions, WorldInfoError> {
+        for dimension in enabled {
+            let id = dimension.minecraft_name;
+            let Some(bytes) = self
+                .get_custom_registry_entry("minecraft:dimension", id)
+                .and_then(|entry| entry.data)
+            else {
+                continue;
+            };
+            let invalid = |message| {
+                WorldInfoError::DeserializationError(format!(
+                    "Datapack dimension '{id}': {message}"
+                ))
+            };
+            let mut cursor = std::io::Cursor::new(bytes.as_ref());
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+                .map_err(|error| invalid(error.to_string()))?;
+            let resolved: pumpkin_world::world_info::Dimension =
+                serde_json::from_value(nbt_tag_to_json(&NbtTag::Compound(nbt.root_tag)))
+                    .map_err(|error| invalid(error.to_string()))?;
+
+            if resolved.dimension_type != id {
+                return Err(invalid(format!(
+                    "expected dimension type '{id}', found '{}'",
+                    resolved.dimension_type
+                )));
+            }
+            if resolved.generator.generator_type != "minecraft:flat"
+                || resolved
+                    .generator
+                    .settings
+                    .as_ref()
+                    .and_then(GeneratorSettings::as_flat_settings)
+                    .is_none()
+            {
+                return Err(invalid("expected valid minecraft:flat settings".to_owned()));
+            }
+            dimensions.insert(id.to_owned(), resolved);
+        }
+        Ok(dimensions)
     }
 
     #[must_use]
@@ -2919,6 +2970,68 @@ mod tests {
         )
         .await
         .expect("the test server must start")
+    }
+
+    #[tokio::test]
+    async fn overworld_uses_the_datapack_generator_until_the_pack_is_removed() {
+        use pumpkin_data::{Block, chunk::Biome, dimension::Dimension};
+        use pumpkin_util::math::vector2::Vector2;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pack = dir.path().join("datapacks/pumpkin-void");
+        let dimension = pack.join("data/minecraft/dimension");
+        std::fs::create_dir_all(&dimension).expect("create pack");
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/tests/worldgen-datapacks/pumpkin-void/pack.mcmeta"
+            )),
+        )
+        .expect("write pack metadata");
+        std::fs::write(
+            dimension.join("overworld.json"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/tests/worldgen-datapacks/pumpkin-void/data/minecraft/dimension/overworld.json"
+            )),
+        )
+        .expect("write Overworld definition");
+
+        let server = test_server(dir.path()).await;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert!(overworld.is_flat());
+        overworld
+            .level
+            .get_or_fetch_chunk(Vector2::new(0, 0), |chunk| {
+                assert!(
+                    chunk
+                        .section
+                        .block_sections
+                        .read()
+                        .expect("read chunk blocks")
+                        .iter()
+                        .flat_map(|section| section.iter())
+                        .all(|block| block == Block::AIR.default_state.id)
+                );
+                assert_eq!(
+                    chunk
+                        .section
+                        .get_rough_biome_absolute_y(0, Dimension::OVERWORLD.min_y, 0),
+                    Some(Biome::THE_VOID.id)
+                );
+            })
+            .await;
+        server.shutdown().await;
+
+        std::fs::remove_dir_all(pack).expect("remove void pack");
+        let restarted = test_server(dir.path()).await;
+        assert!(
+            !restarted
+                .get_world_from_dimension(&Dimension::OVERWORLD)
+                .is_flat()
+        );
+        restarted.shutdown().await;
     }
 
     #[tokio::test]
