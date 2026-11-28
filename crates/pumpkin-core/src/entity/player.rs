@@ -3231,10 +3231,11 @@ impl Player {
     pub fn process_inbound_packets(&self) {
         const MAX_PACKETS_PER_TICK: usize = 64;
 
-        // Player::tick runs after the world's block-update flush. Acknowledge the previous tick's
-        // predictions here so Java clients receive the authoritative block states before resolving
-        // those predictions. Sending the ACK from the packet loop would make doors and other
-        // predicted blocks briefly revert because their updates are not flushed until the next tick.
+        // Both callers run this after the world's block-update flush. Acknowledge the previous
+        // tick's predictions here so Java clients receive the authoritative block states before
+        // resolving those predictions. Sending the ACK from the packet loop would make doors and
+        // other predicted blocks briefly revert because their updates are not flushed until the
+        // next tick.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
             let seq = client.packet_sequence.swap(-1, Ordering::Relaxed);
             if seq != -1 {
@@ -6676,13 +6677,13 @@ impl Player {
         self.set_experience(new_level, progress, points);
     }
 
-    pub fn add_effect(&self, effect: Effect) {
-        self.living_entity.add_effect(effect);
+    pub fn add_effect(&self, effect: Effect) -> bool {
+        self.living_entity.add_effect(effect)
     }
 
-    pub fn add_effect_with_source(&self, effect: Effect, source: &dyn EntityBase) {
+    pub fn add_effect_with_source(&self, effect: Effect, source: &dyn EntityBase) -> bool {
         self.living_entity
-            .add_effect_with_source(effect, Some(source));
+            .add_effect_with_source(effect, Some(source))
     }
 
     pub fn has_effect(&self, effect_type: &'static StatusEffect) -> bool {

@@ -63,7 +63,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 9;
+pub const PLUGIN_API_VERSION: u32 = 10;
 
 const PLUGIN_DIR: &str = "./plugins";
 
@@ -769,8 +769,13 @@ impl PluginManager {
             .collect()
     }
 
-    /// Helper for topological sort of plugins based on dependencies
-    fn topological_sort(plugins: &[(String, Vec<String>)]) -> Result<Vec<String>, String> {
+    /// Order plugins so that dependencies load before their dependents.
+    ///
+    /// Returns the load order together with the plugins that cannot be
+    /// loaded, each with the reason. A plugin whose dependencies can never
+    /// be satisfied (one is not installed, or they form a cycle) is left out
+    /// on its own, so it cannot stop the healthy plugins from loading.
+    fn topological_sort(plugins: &[(String, Vec<String>)]) -> (Vec<String>, Vec<(String, String)>) {
         fn visit(
             name: &str,
             deps_map: &HashMap<String, &Vec<String>>,
@@ -801,24 +806,30 @@ impl PluginManager {
             Ok(())
         }
         let mut sorted = Vec::new();
+        let mut skipped = Vec::new();
         let mut visited = HashSet::new();
-        let mut current_path = HashSet::new();
         let plugin_names: HashSet<String> = plugins.iter().map(|(n, _)| n.clone()).collect();
         let deps_map: HashMap<String, &Vec<String>> =
             plugins.iter().map(|(n, d)| (n.clone(), d)).collect();
 
         for (name, _) in plugins {
-            visit(
+            // One path per root: a failed traversal must not leave entries
+            // that would look like a cycle to the next root. Dependencies
+            // the failed run already loaded stay loaded.
+            let mut current_path = HashSet::new();
+            if let Err(reason) = visit(
                 name,
                 &deps_map,
                 &plugin_names,
                 &mut visited,
                 &mut current_path,
                 &mut sorted,
-            )?;
+            ) {
+                skipped.push((name.clone(), reason));
+            }
         }
 
-        Ok(sorted)
+        (sorted, skipped)
     }
 
     /// Ask the server owner if they allow the permissions requested by a plugin
@@ -827,8 +838,9 @@ impl PluginManager {
     /// `rustyline` console handle is neither `Send` nor `Sync`. Calling it from a
     /// different thread (e.g. the hot-reload watcher task) will panic.
     ///
-    /// Returns `(allowed, wait_time, cacheable)`. Non-main-thread denials are not
-    /// cacheable so the user gets prompted again on the next cold load.
+    /// Returns `(allowed, wait_time, cacheable)`. Denials without a prompt (non-main
+    /// thread, no interactive console) are not cacheable so the user gets prompted
+    /// again on the next load with a console.
     #[expect(clippy::print_stdout)]
     fn ask_permission_confirmation(
         &self,
@@ -873,7 +885,7 @@ impl PluginManager {
             "Do you want to allow these permissions and load the plugin?".bold()
         );
 
-        let mut rl_taken = if let Some(logger_option) = crate::LOGGER_IMPL.get()
+        let rl_taken = if let Some(logger_option) = crate::LOGGER_IMPL.get()
             && let Some((wrapper, _, _)) = logger_option
             && let Some(rl) = wrapper.take_readline()
         {
@@ -882,24 +894,22 @@ impl PluginManager {
             None
         };
 
-        let result = if let Some((_, ref mut rl)) = rl_taken {
-            rl.readline(&prompt).is_ok_and(|line| {
-                let input = line.trim().to_lowercase();
-                input == "y" || input == "yes"
-            })
-        } else {
+        let Some((wrapper, mut rl)) = rl_taken else {
             warn!(
-                "Console readline is not available; cannot prompt for plugin \"{}\" permissions",
-                metadata.name
+                "No interactive console to confirm permissions for plugin \"{}\"; pre-approve them with `allowed_permissions` in `[plugins.overrides.\"{}\"]`",
+                metadata.name, metadata.name
             );
-            false
+            return (false, start_time.elapsed(), false);
         };
 
-        if let Some((wrapper, rl)) = rl_taken {
-            wrapper.return_readline(rl);
-        }
+        // Only an answer is a decision; EOF or an interrupt leaves nothing to remember
+        let (result, cacheable) = rl.readline(&prompt).map_or((false, false), |line| {
+            let input = line.trim().to_lowercase();
+            (input == "y" || input == "yes", true)
+        });
+        wrapper.return_readline(rl);
 
-        (result, start_time.elapsed(), true)
+        (result, start_time.elapsed(), cacheable)
     }
 
     /// Spawn initialization for a single plugin
@@ -1413,19 +1423,20 @@ impl PluginManager {
             deps.retain(|dep| known.contains(dep));
         }
 
-        let sorted_names = match Self::topological_sort(&metadata_list) {
-            Ok(sorted) => sorted,
-            Err(e) => {
-                self.discard_prepared(prepared_plugins, &e).await;
-                return Err(ManagerError::DependencyError(e));
-            }
-        };
+        let (sorted_names, skipped) = Self::topological_sort(&metadata_list);
 
         // Map names back to prepared plugins
         let mut plugins_map: HashMap<String, Prepared> = prepared_plugins
             .into_iter()
             .map(|(i, m, l, p)| (m.name.clone(), (i, m, l, p)))
             .collect();
+        // Missing dependencies were dropped above, a cycle is what is left to skip one here
+        for (name, reason) in skipped {
+            error!("Skipping plugin {name}: {reason}");
+            if let Some(prepared) = plugins_map.remove(&name) {
+                self.discard_prepared(vec![prepared], &reason).await;
+            }
+        }
 
         let mut total_wait_time = std::time::Duration::ZERO;
 
