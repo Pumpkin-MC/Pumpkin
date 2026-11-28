@@ -593,6 +593,25 @@ impl LivingEntity {
         }
     }
 
+    pub fn remove_all_effects(&self) -> bool {
+        let effects: Vec<_> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+
+        let mut succeeded = false;
+        for effect in effects {
+            if self.remove_effect(effect) {
+                succeeded = true;
+            }
+        }
+
+        succeeded
+    }
+
     pub fn get_last_hurt_by_player(&self) -> Option<Arc<crate::entity::player::Player>> {
         let uuid = self.last_hurt_by_player.load()?;
         self.entity.world.load().get_player_by_uuid(uuid)
@@ -1230,7 +1249,7 @@ impl LivingEntity {
                 additional_health,
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }
@@ -1543,14 +1562,14 @@ impl LivingEntity {
         }
     }
 
-    pub fn add_effect(&self, effect: Effect) {
-        self.add_effect_with_source(effect, None);
+    pub fn add_effect(&self, effect: Effect) -> bool {
+        self.add_effect_with_source(effect, None)
     }
 
     #[expect(clippy::too_many_lines)]
-    pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) {
+    pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
         if !self.can_be_affected(&effect) {
-            return;
+            return false;
         }
 
         let mut effect_event =
@@ -1561,17 +1580,15 @@ impl LivingEntity {
                 effect.amplifier,
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut effect_event);
+            effect_event = server.plugin_manager.fire_blocking(&server, effect_event);
         }
         if effect_event.cancelled {
-            return;
+            return false;
         }
 
         // Like vanilla, instant effects are never sent or stored as active effects.
         if self.apply_instant_effect(effect.effect_type, effect.amplifier, None, None) {
-            return;
+            return true;
         }
 
         // Apply non-instant effects
@@ -1686,6 +1703,8 @@ impl LivingEntity {
             self.trigger_effects_changed(source);
         }
         self.sync_effect_particles();
+
+        true
     }
 
     fn trigger_effects_changed(&self, source: Option<&dyn EntityBase>) {
@@ -3047,7 +3066,7 @@ impl LivingEntity {
                             final_death_message.clone(),
                             0,
                         );
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     if event.cancelled {
                         return;
                     }
@@ -3246,9 +3265,9 @@ impl LivingEntity {
                     self.entity.entity_id,
                 );
             if let Some(server) = self.entity.world.load().server.upgrade() {
-                server
+                resurrect_event = server
                     .plugin_manager
-                    .fire_blocking(&server, &mut resurrect_event);
+                    .fire_blocking(&server, resurrect_event);
             }
             if resurrect_event.cancelled {
                 return false;
@@ -4086,9 +4105,7 @@ impl LivingEntity {
                 amount,
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut damage_event);
+            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
         }
         if damage_event.cancelled {
             return false;
@@ -4105,9 +4122,9 @@ impl LivingEntity {
                     cancelled: false,
                 };
             if let Some(server) = self.entity.world.load().server.upgrade() {
-                server
+                by_entity_event = server
                     .plugin_manager
-                    .fire_blocking(&server, &mut by_entity_event);
+                    .fire_blocking(&server, by_entity_event);
             }
             if by_entity_event.cancelled {
                 return false;
@@ -4139,9 +4156,7 @@ impl LivingEntity {
                     cancelled: false,
                 };
             if let Some(server) = self.entity.world.load().server.upgrade() {
-                server
-                    .plugin_manager
-                    .fire_blocking(&server, &mut by_block_event);
+                by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
             }
             if by_block_event.cancelled {
                 return false;
@@ -4332,15 +4347,13 @@ impl LivingEntity {
             } else {
                 self.set_health(0.0);
             }
-            let mut death_event =
+            let death_event =
                 crate::plugin::api::events::entity::entity_death::EntityDeathEvent::new(
                     self.entity.entity_id,
                     0,
                 );
             if let Some(server) = world.server.upgrade() {
-                server
-                    .plugin_manager
-                    .fire_blocking(&server, &mut death_event);
+                server.plugin_manager.fire_blocking(&server, death_event);
             }
             self.on_death(damage_type, source, cause);
         }
@@ -5174,7 +5187,7 @@ impl LivingEntity {
                     entity.pos.load(),
                     new_pos,
                 );
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return false;
             }
