@@ -994,6 +994,7 @@ impl PluginManager {
                     .iter()
                     .any(|p| p.token == owner && !p.context.is_closed()),
             };
+            // TODO: recheck the dependencies here, one can be unloaded since they were checked
             if owner_gone {
                 Err((library, true))
             } else if plugins.iter().any(|p| p.metadata.name == metadata.name) {
@@ -1613,6 +1614,7 @@ impl PluginManager {
                 // A loader took it, so it is no longer waiting for one
                 self.unloaded_files.write().await.remove(path);
 
+                // TODO: refuse a path that still has a record, like the directory scan does
                 let (instance, metadata, loader_data) = match loader.load(path).await {
                     Ok(loaded) => loaded,
                     Err(err) => {
@@ -1792,6 +1794,7 @@ impl PluginManager {
     /// Records that the calling `on_load` waits on `plugin_name`, unless that closes a cycle.
     ///
     /// `None` outside an `on_load`, nothing waits on such a caller.
+    // TODO: key edges by load token, a finished load of the name can still read as a cycle
     fn enter_init_wait(&self, plugin_name: &str) -> Result<Option<InitWait>, ManagerError> {
         let Ok(caller) = INITIALIZING_PLUGIN.try_with(Clone::clone) else {
             return Ok(None);

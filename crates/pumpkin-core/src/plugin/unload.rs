@@ -243,6 +243,7 @@ impl PluginManager {
     /// The active plugins a reload-all must leave running: those whose loader can't unload, and
     /// the owners of their loaders, however deep. Unloading an owner unloads its children, and
     /// a rescan skips a child that cannot be unloaded.
+    // TODO: also count children still initializing, they are not active yet
     pub(super) fn resident_among(
         plugins: &[LoadedPlugin],
         owned: &[(String, Arc<dyn PluginLoader>)],

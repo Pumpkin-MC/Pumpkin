@@ -274,11 +274,24 @@ impl CommandExecutor for UnloadExecutor {
         let plugin_name_clone = plugin_name;
         let server_clone = server_arc.clone();
         server_arc.spawn_task(async move {
-            let result = server_clone
+            let result = match server_clone
                 .plugin_manager
                 .unload_plugin(&plugin_name_clone)
                 .await
-                .map_err(|e| format!("Failed to unload plugin {plugin_name_clone}: {e}"));
+            {
+                // Unloaded all the same, only its library is kept
+                Err(e) if e.is_library_in_use() => {
+                    source_clone.send_feedback(
+                        TextComponent::text(format!("Plugin {plugin_name_clone} unloaded. {e}"))
+                            .color_named(NamedColor::Yellow),
+                        true,
+                    );
+                    return;
+                }
+                result => {
+                    result.map_err(|e| format!("Failed to unload plugin {plugin_name_clone}: {e}"))
+                }
+            };
 
             send_result(
                 &source_clone,

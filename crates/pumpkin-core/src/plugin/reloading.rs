@@ -295,6 +295,7 @@ impl PluginManager {
     }
 
     /// Stop watching the plugins directory for changes
+    // TODO: wait for running hot reloads, shutdown's unload can miss a plugin one loads after it
     pub async fn stop_watcher(&self) {
         let mut task_lock = self.hot_reload_task.write().await;
         if let Some(handle) = task_lock.take() {
