@@ -1057,17 +1057,29 @@ impl World {
         }
     }
 
-    pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) {
+    /// Vanilla `GameRules.set`. Returns whether `value` was applied.
+    pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
         let current_info = self.level_info.load();
+        if !current_info.is_game_rule_enabled(rule) {
+            warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
+            return false;
+        }
         let mut new_info = (**current_info).clone();
         match (new_info.game_rules.get_mut(rule), value) {
             (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
+                if rule
+                    .int_bounds()
+                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
+                {
+                    warn!("Game rule {rule} value {val} is out of range");
+                    return false;
+                }
                 *target = val;
             }
             (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
                 *target = val;
             }
-            _ => {}
+            _ => return false,
         }
         self.level_info.store(Arc::new(new_info));
         if *rule == GameRule::AdvanceTime {
@@ -1078,6 +1090,7 @@ impl World {
                 .clone();
             level_time.send_time(self);
         }
+        true
     }
 
     pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
@@ -6209,6 +6222,30 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
+        self.break_block_inner(position, cause, flags, None)
+    }
+
+    /// Breaks a block on behalf of a non-player only if it still matches the
+    /// expected state after the break event. Loot requires a successful write.
+    pub(crate) fn break_block_if_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        flags: BlockFlags,
+    ) -> Option<BlockStateId> {
+        if !self.is_in_build_limit(*position) {
+            return None;
+        }
+        self.break_block_inner(position, None, flags, Some(expected))
+    }
+
+    fn break_block_inner(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        cause: Option<&Arc<Player>>,
+        flags: BlockFlags,
+        expected: Option<BlockStateId>,
+    ) -> Option<BlockStateId> {
         use crate::block::blocks::creaking_heart::CreakingHeartBlock;
 
         if let Some(player) = cause
@@ -6223,39 +6260,22 @@ impl World {
         }
 
         let (broken_block, broken_block_state) = self.get_block_and_state(position);
-        if broken_block_state.is_air() {
+        if broken_block_state.is_air() || expected.is_some_and(|id| id != broken_block_state.id) {
             return None;
         }
 
-        let mut flags = flags;
-        if flags.contains(BlockFlags::SKIP_DROPS)
-            && cause.is_some_and(|p| p.gamemode.load() == pumpkin_util::GameMode::Creative)
-            && self
-                .get_block_entity(position)
-                .is_some_and(|entity| entity.drops_for_creative_player())
-        {
-            flags.remove(BlockFlags::SKIP_DROPS);
-        }
-
-        let experience = cause
-            .filter(|_| broken_block == &Block::CREAKING_HEART)
-            .map_or(0, |player| {
-                CreakingHeartBlock::break_experience(self, broken_block_state.id, player)
-            });
-        let mut event = BlockBreakEvent::new(
-            cause.cloned(),
+        let event = self.dispatch_block_break_event(
+            position,
+            cause,
             broken_block,
-            *position,
-            experience,
-            !flags.contains(BlockFlags::SKIP_DROPS),
+            broken_block_state.id,
+            flags,
         );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
         if event.cancelled {
             return None;
         }
 
+        let mut flags = flags;
         if event.drop {
             flags.remove(BlockFlags::SKIP_DROPS);
         } else {
@@ -6277,6 +6297,15 @@ impl World {
                 cause,
             );
 
+        let committed = if let Some(expected) = expected {
+            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
+            let previous =
+                self.write_block_state_if(position, replacement, flags, |id| id == expected)?;
+            Some((previous, replacement))
+        } else {
+            None
+        };
+
         let tool = cause.map(|player| player.inventory().held_item());
         if !flags.contains(BlockFlags::SKIP_DROPS) {
             let params = crate::world::loot::LootContextParameters {
@@ -6290,11 +6319,6 @@ impl World {
             crate::block::drop_loot(self, broken_block, position, true, &params);
         }
 
-        // Level.destroyBlock: the fluid's legacy block, air when empty
-        let new_state_id = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-
         let block_entity = cause
             .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
             .filter(|_| broken_block_state.block_entity_type != u16::MAX)
@@ -6302,7 +6326,21 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
-        let broken_state_id = self.set_block_state(position, new_state_id, flags);
+        let (broken_state_id, new_state_id) = if let Some((previous, replacement)) = committed {
+            (
+                self.on_block_state_set(position, previous, replacement, flags),
+                replacement,
+            )
+        } else {
+            // Level.destroyBlock: the fluid's legacy block, air when empty.
+            let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
+                .1
+                .block_state_id;
+            (
+                self.set_block_state(position, replacement, flags),
+                replacement,
+            )
+        };
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {
@@ -6311,6 +6349,35 @@ impl World {
         self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
 
         Some(broken_state_id)
+    }
+
+    fn dispatch_block_break_event(
+        &self,
+        position: &BlockPos,
+        cause: Option<&Arc<Player>>,
+        block: &'static Block,
+        state: BlockStateId,
+        flags: BlockFlags,
+    ) -> BlockBreakEvent {
+        use crate::block::blocks::creaking_heart::CreakingHeartBlock;
+
+        let drops = !flags.contains(BlockFlags::SKIP_DROPS)
+            || (cause
+                .is_some_and(|player| player.gamemode.load() == pumpkin_util::GameMode::Creative)
+                && self
+                    .get_block_entity(position)
+                    .is_some_and(|entity| entity.drops_for_creative_player()));
+        let experience = cause
+            .filter(|_| block == &Block::CREAKING_HEART)
+            .map_or(0, |player| {
+                CreakingHeartBlock::break_experience(self, state, player)
+            });
+        let event = BlockBreakEvent::new(cause.cloned(), block, *position, experience, drops);
+        if let Some(server) = self.server.upgrade() {
+            server.plugin_manager.fire_blocking(&server, event)
+        } else {
+            event
+        }
     }
 
     fn broadcast_destroy_block_particles(
