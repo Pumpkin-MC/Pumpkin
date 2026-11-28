@@ -1163,8 +1163,9 @@ async fn topological_sort() {
         ("B".to_string(), vec!["C".to_string()]),
         ("C".to_string(), vec![]),
     ];
-    let sorted = PluginManager::topological_sort(&plugins).unwrap();
+    let (sorted, skipped) = PluginManager::topological_sort(&plugins);
     assert_eq!(sorted, vec!["C", "B", "A"]);
+    assert!(skipped.is_empty());
 
     let plugins_complex = vec![
         ("A".to_string(), vec!["B".to_string(), "C".to_string()]),
@@ -1172,19 +1173,61 @@ async fn topological_sort() {
         ("C".to_string(), vec!["D".to_string()]),
         ("D".to_string(), vec![]),
     ];
-    let sorted = PluginManager::topological_sort(&plugins_complex).unwrap();
+    let (sorted, skipped) = PluginManager::topological_sort(&plugins_complex);
     // Multiple valid sorts possible, but D must be before B and C, and B, C must be before A.
     assert_eq!(sorted[0], "D");
     assert!(sorted[1] == "B" || sorted[1] == "C");
     assert!(sorted[2] == "B" || sorted[2] == "C");
     assert_eq!(sorted[3], "A");
+    assert!(skipped.is_empty());
 
     let plugins_circular = vec![
         ("A".to_string(), vec!["B".to_string()]),
         ("B".to_string(), vec!["A".to_string()]),
     ];
-    assert!(PluginManager::topological_sort(&plugins_circular).is_err());
+    let (sorted, skipped) = PluginManager::topological_sort(&plugins_circular);
+    assert!(sorted.is_empty());
+    assert_eq!(
+        skipped,
+        vec![
+            (
+                "A".to_string(),
+                "Circular dependency detected involving plugin: A".to_string()
+            ),
+            (
+                "B".to_string(),
+                "Circular dependency detected involving plugin: B".to_string()
+            ),
+        ]
+    );
 
     let plugins_missing = vec![("A".to_string(), vec!["B".to_string()])];
-    assert!(PluginManager::topological_sort(&plugins_missing).is_err());
+    let (sorted, skipped) = PluginManager::topological_sort(&plugins_missing);
+    assert!(sorted.is_empty());
+    assert_eq!(
+        skipped,
+        vec![(
+            "A".to_string(),
+            "Plugin A depends on missing plugin: B".to_string()
+        )]
+    );
+}
+
+/// One plugin that can never load must not stop the rest.
+#[tokio::test]
+async fn topological_sort_skips_only_the_broken_plugin() {
+    let plugins = vec![
+        ("Healthy".to_string(), vec![]),
+        ("Broken".to_string(), vec!["NotInstalled".to_string()]),
+        ("NeedsHealthy".to_string(), vec!["Healthy".to_string()]),
+    ];
+    let (sorted, skipped) = PluginManager::topological_sort(&plugins);
+    assert_eq!(sorted, vec!["Healthy", "NeedsHealthy"]);
+    assert_eq!(
+        skipped,
+        vec![(
+            "Broken".to_string(),
+            "Plugin Broken depends on missing plugin: NotInstalled".to_string()
+        )]
+    );
 }

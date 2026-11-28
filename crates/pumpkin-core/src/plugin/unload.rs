@@ -175,22 +175,20 @@ impl PluginManager {
             .iter()
             .map(|(name, _, path)| (name.clone(), path.clone()))
             .collect();
-        match Self::topological_sort(&relations) {
-            Ok(mut order) => {
-                order.reverse();
-                order
-                    .into_iter()
-                    .filter_map(|name| paths.remove(&name).map(|path| (name, path)))
-                    .collect()
-            }
-            Err(e) => {
-                warn!("Unloading plugins in listed order: {e}");
-                selected
-                    .into_iter()
-                    .map(|(name, _, path)| (name, path))
-                    .collect()
-            }
+        let (mut order, skipped) = Self::topological_sort(&relations);
+        // Only a cycle can skip one, the relations name no plugin outside the selection
+        if let Some((_, reason)) = skipped.first() {
+            warn!("Unloading plugins in listed order: {reason}");
+            return selected
+                .into_iter()
+                .map(|(name, _, path)| (name, path))
+                .collect();
         }
+        order.reverse();
+        order
+            .into_iter()
+            .filter_map(|name| paths.remove(&name).map(|path| (name, path)))
+            .collect()
     }
 
     /// Unload the active plugins matching `filter`, reporting the first failure and the
