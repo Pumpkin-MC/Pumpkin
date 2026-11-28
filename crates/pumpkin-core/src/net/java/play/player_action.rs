@@ -40,9 +40,9 @@ impl JavaClient {
                             block,
                             Some(position),
                         );
-                        server_arc
+                        interact_event = server_arc
                             .plugin_manager
-                            .fire_blocking(&server_arc, &mut interact_event);
+                            .fire_blocking(&server_arc, interact_event);
                         if interact_event.cancelled {
                             player.try_send_client_packet(&CBlockUpdate::new(
                                 position,
@@ -59,9 +59,7 @@ impl JavaClient {
                                 position,
                                 false,
                             );
-                        server_arc
-                            .plugin_manager
-                            .fire_blocking(&server_arc, &mut event);
+                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
                         if event.cancelled {
                             self.update_sequence(player_action.sequence.0);
                             return;
@@ -140,6 +138,9 @@ impl JavaClient {
                             self.sync_block_state_to_client(&world, position);
                         } else {
                             player.mining.store(true, Ordering::Relaxed);
+                            player
+                                .mining_face
+                                .store(player_action.face, Ordering::Relaxed);
                             *player
                                 .mining_pos
                                 .lock()
@@ -175,7 +176,7 @@ impl JavaClient {
                     let entity = &player.get_entity();
                     let world = entity.world.load_full();
                     if let Some(server_arc) = world.server.upgrade() {
-                        let mut abort_event = crate::plugin::api::events::block::block_damage_abort::BlockDamageAbortEvent::new(
+                        let abort_event = crate::plugin::api::events::block::block_damage_abort::BlockDamageAbortEvent::new(
                             player.clone(),
                             player_action.position,
                             world.clone(),
@@ -183,7 +184,7 @@ impl JavaClient {
                         );
                         server_arc
                             .plugin_manager
-                            .fire_blocking(&server_arc, &mut abort_event);
+                            .fire_blocking(&server_arc, abort_event);
                     }
 
                     player.mining.store(false, Ordering::Relaxed);
@@ -291,8 +292,12 @@ impl JavaClient {
                     let stack = player.inventory().held_item();
                     server.item_registry.on_spear_jab(&stack, player);
                 }
-                // The block being mined does not change, so there is nothing to update
-                Status::ChangeDestroyDirection => {}
+                // Only the face changes; it is the data of the mining world events.
+                Status::ChangeDestroyDirection => {
+                    player
+                        .mining_face
+                        .store(player_action.face, Ordering::Relaxed);
+                }
             },
             Err(_) => self.try_kick(&TextComponent::text("Invalid status")),
         }
