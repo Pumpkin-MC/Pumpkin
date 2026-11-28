@@ -141,7 +141,7 @@ impl PistonBlock {
                     format!("{dir:?}"),
                 );
             if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
             }
             if event.cancelled {
                 return false;
@@ -179,7 +179,7 @@ impl PistonBlock {
                 format!("{dir:?}"),
             );
         if let Some(server) = world.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
             return false;
@@ -483,6 +483,7 @@ fn move_piston(
                 &broken_block_pos,
                 block_state.id, // ?
                 false,
+                BlockFlags::NOTIFY_ALL,
             );
             world.block_registry.prepare(
                 world,
