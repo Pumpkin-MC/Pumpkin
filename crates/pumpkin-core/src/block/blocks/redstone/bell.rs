@@ -20,7 +20,7 @@ use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 
-fn ring_bell(
+pub(crate) fn ring_bell(
     position: BlockPos,
     world: &Arc<World>,
     hit_direction: Option<HorizontalFacing>,
@@ -34,7 +34,7 @@ fn ring_bell(
         cancelled: false,
     };
     if let Some(server) = world.server.upgrade() {
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
     }
     if event.cancelled {
         return false;
@@ -287,8 +287,8 @@ impl BlockBehaviour for BellBlock {
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let player = args
             .projectile
-            .get_owner_id()
-            .and_then(|id| args.world.get_player_by_id(id));
+            .get_projectile_owner()
+            .and_then(|owner| owner.get_player(args.world));
         if ring_bell(
             *args.position,
             args.world,

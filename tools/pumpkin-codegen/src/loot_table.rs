@@ -29,8 +29,8 @@ where
 }
 
 #[derive(Default)]
-struct Generator {
-    predicates: TokenStream,
+pub(crate) struct Generator {
+    pub(crate) predicates: TokenStream,
     predicate_count: usize,
 }
 
@@ -106,7 +106,7 @@ impl Generator {
         quote! { &#name }
     }
 
-    fn condition(&mut self, condition: &DynamicLootCondition) -> TokenStream {
+    pub(crate) fn condition(&mut self, condition: &DynamicLootCondition) -> TokenStream {
         match condition {
             DynamicLootCondition::None => quote! { LootCondition::None },
             DynamicLootCondition::Never => quote! { LootCondition::Never },
@@ -122,6 +122,12 @@ impl Generator {
             DynamicLootCondition::RandomChance { chance } => {
                 quote! { LootCondition::RandomChance { chance: #chance } }
             }
+            DynamicLootCondition::RandomChanceWithEnchantmentLevel {
+                base,
+                per_level_above_first,
+            } => {
+                quote! { LootCondition::RandomChanceWithEnchantmentLevel { base: #base, per_level_above_first: #per_level_above_first } }
+            }
             DynamicLootCondition::RandomChanceWithEnchantedBonus {
                 enchantment,
                 unenchanted_chance,
@@ -129,6 +135,12 @@ impl Generator {
                 enchanted_chance_per_level_above_first,
             } => {
                 quote! { LootCondition::RandomChanceWithEnchantedBonus { enchantment: #enchantment, unenchanted_chance: #unenchanted_chance, enchanted_chance_base: #enchanted_chance_base, enchanted_chance_per_level_above_first: #enchanted_chance_per_level_above_first } }
+            }
+            DynamicLootCondition::RandomChanceWithLooting {
+                chance,
+                looting_multiplier,
+            } => {
+                quote! { LootCondition::RandomChanceWithLooting { chance: #chance, looting_multiplier: #looting_multiplier } }
             }
             DynamicLootCondition::TableBonus {
                 enchantment,
@@ -193,6 +205,23 @@ impl Generator {
             DynamicLootCondition::DamageSourceTag { tag, expected } => {
                 quote! { LootCondition::DamageSourceTag { tag: #tag, expected: #expected } }
             }
+            DynamicLootCondition::DamageSourceProperties(predicate) => {
+                let predicate = self.predicate(predicate);
+                quote! { LootCondition::DamageSourceProperties(#predicate) }
+            }
+            DynamicLootCondition::TimeCheck { value, period } => {
+                let v = self.predicate(value);
+                let period = period.map_or_else(|| quote! {None}, |p| quote! {Some(#p)});
+                quote! { LootCondition::TimeCheck { value: #v, period: #period } }
+            }
+            DynamicLootCondition::ValueCheck { value, range } => {
+                let val = number_tokens(*value);
+                let r = self.predicate(range);
+                quote! { LootCondition::ValueCheck { value: #val, range: #r } }
+            }
+            DynamicLootCondition::Reference(name) => {
+                quote! { LootCondition::Reference(#name) }
+            }
         }
     }
 
@@ -219,6 +248,14 @@ impl Generator {
                         quote! { LootFunctionKind::ApplyBonus(#formula) }
                     }
                     LootFunctionKind::FurnaceSmelt => quote! { LootFunctionKind::FurnaceSmelt },
+                    LootFunctionKind::SetStewEffect(ref effects) => {
+                        let effects = effects.iter().map(|effect| {
+                            let name = effect.effect.as_ref();
+                            let duration = number_tokens(effect.duration);
+                            quote! { LootStewEffect { effect: std::borrow::Cow::Borrowed(#name), duration: #duration } }
+                        });
+                        quote! { LootFunctionKind::SetStewEffect(std::borrow::Cow::Borrowed(&[#(#effects),*])) }
+                    }
                 };
                 let condition = self.condition(&function.condition);
                 let enchantment = function.enchantment.as_ref().map_or_else(|| quote! {None}, |name| quote! {Some(#name)});
