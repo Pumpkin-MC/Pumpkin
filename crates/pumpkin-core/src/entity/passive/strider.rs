@@ -24,8 +24,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
-
-const TEMPT_ITEMS: &[&Item] = &[&Item::WARPED_FUNGUS, &Item::WARPED_FUNGUS_ON_A_STICK];
+use crate::world::World;
 
 pub struct StriderEntity {
     pub mob_entity: MobEntity,
@@ -40,7 +39,7 @@ impl StriderEntity {
         let strider = Self {
             mob_entity,
             ageable_data: AgeableData::default(),
-            steering: ItemBasedSteering::default(),
+            steering: ItemBasedSteering::new(pumpkin_data::tracked_data::strider::DATA_BOOST_TIME),
             suffocating: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(strider);
@@ -55,7 +54,14 @@ impl StriderEntity {
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
             goal_selector.add_goal(1, EscapeDangerGoal::new(1.65));
             goal_selector.add_goal(2, BreedGoal::new(1.0));
-            goal_selector.add_goal(3, Box::new(TemptGoal::new(1.4, TEMPT_ITEMS, false)));
+            goal_selector.add_goal(
+                3,
+                Box::new(TemptGoal::with_tag(
+                    1.4,
+                    &tag::Item::MINECRAFT_STRIDER_TEMPT_ITEMS,
+                    false,
+                )),
+            );
             goal_selector.add_goal(4, Box::new(FollowParentGoal::new(1.1)));
             goal_selector.add_goal(5, Box::new(WanderAroundGoal::new(1.0)));
             goal_selector.add_goal(
@@ -98,11 +104,14 @@ impl AgeableMob for StriderEntity {
 impl Animal for StriderEntity {
     fn is_food(&self, item_stack: &ItemStack) -> bool {
         item_stack.item.has_tag(&tag::Item::MINECRAFT_STRIDER_FOOD)
-            || item_stack.item == &Item::WARPED_FUNGUS
     }
 }
 
 impl Mob for StriderEntity {
+    fn check_spawn_obstruction(&self, world: &World) -> bool {
+        world.is_unobstructed(self.get_entity())
+    }
+
     fn can_dispenser_equip_into_slot(&self, slot: &EquipmentSlot) -> bool {
         *slot == EquipmentSlot::SADDLE || self.mob_entity.can_pick_up_loot()
     }
@@ -118,6 +127,15 @@ impl Mob for StriderEntity {
             Sound::EntityStriderStep
         };
         self.play_entity_sound(sound, 1.0, 1.0);
+    }
+
+    fn mob_ai_step(&self) {
+        if self
+            .mob_controlling_passenger()
+            .is_some_and(|rider| rider.get_player().is_some())
+        {
+            self.steering.tick_boost();
+        }
     }
 
     fn as_ageable(&self) -> Option<&dyn AgeableMob> {
@@ -193,7 +211,8 @@ impl Mob for StriderEntity {
 
 impl ItemSteerable for StriderEntity {
     fn boost(&self) -> bool {
-        self.steering.boost()
+        let mut rng = self.get_random();
+        self.steering.boost(self.get_entity(), &mut rng)
     }
 
     fn as_any(&self) -> &dyn std::any::Any {

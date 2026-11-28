@@ -62,9 +62,7 @@ impl Player {
             return;
         };
         let mut input_event = PlayerInputEvent::new(player.clone(), format!("{input:b}"));
-        server
-            .plugin_manager
-            .fire_blocking(server, &mut input_event);
+        input_event = server.plugin_manager.fire_blocking(server, input_event);
         if input_event.cancelled {
             return;
         }
@@ -152,11 +150,17 @@ impl Player {
         let entity = self.get_entity();
         let position = entity.pos.load();
         let teleport_id = self.teleport_id_count.fetch_add(1, Ordering::Relaxed) + 1;
-        *self
-            .awaiting_teleport
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((teleport_id.into(), position));
+        if !matches!(
+            self.client.as_ref(),
+            ClientPlatform::Java(c)
+                if c.version.load() < pumpkin_util::version::JavaMinecraftVersion::V_1_9
+        ) {
+            *self
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((teleport_id.into(), position));
+        }
         match self.client.as_ref() {
             ClientPlatform::Java(_) => {
                 self.try_send_client_packet(&CPlayerPosition::new(
@@ -170,6 +174,12 @@ impl Player {
             }
             ClientPlatform::Bedrock(client) => {
                 self.send_bedrock_teleport(client);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {
+                *self
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
     }
@@ -243,6 +253,7 @@ impl Player {
 
         if let Some(pos) = target
             && pos != last_pos
+            && server.plugin_manager.has_handlers::<PlayerMoveEvent>()
         {
             let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
                 return ClientMoveOutcome::Ignored;
@@ -306,6 +317,18 @@ impl Player {
         }
 
         self.do_check_fall_damage(delta, requested.on_ground, requested.horizontal_collision);
+        if delta.y > 0.0 {
+            self.living_entity.fall_distance.store(0.0);
+        }
+        if requested.on_ground
+            || self.living_entity.has_landed_in_liquid()
+            || self.on_climbable()
+            || self.is_spectator()
+            || entity.is_fall_flying()
+            || self.living_entity.is_auto_spin_attack()
+        {
+            self.living_entity.try_reset_current_impulse_context();
+        }
 
         if pos_changed && let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
             chunker::update_position(&player);
@@ -334,7 +357,7 @@ impl Player {
     }
 
     /// Look without position: teleport pending, movement locked or riding.
-    fn apply_and_broadcast_look(&self, requested: ClientMove) {
+    pub(super) fn apply_and_broadcast_look(&self, requested: ClientMove) {
         let rot_changed = self.look_changed(requested);
         self.apply_look(requested);
         if rot_changed {

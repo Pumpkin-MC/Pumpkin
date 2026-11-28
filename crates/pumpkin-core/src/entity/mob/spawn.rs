@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::effect::StatusEffect;
-use pumpkin_data::entity_variant::{HorseVariant, RabbitVariant};
+use pumpkin_data::entity_variant::{AxolotlVariant, HorseVariant, RabbitVariant};
 use rand::RngExt;
 
 use crate::entity::EntityBase;
@@ -13,7 +13,7 @@ use crate::entity::mob::MobEntity;
 use crate::entity::passive::fox::FoxVariant;
 use crate::world::World;
 
-const RANDOM_SPAWN_BONUS_ID: &str = "minecraft:random_spawn_bonus";
+pub(crate) const RANDOM_SPAWN_BONUS_ID: &str = "minecraft:random_spawn_bonus";
 
 /// State shared by every mob of one spawn group (vanilla `SpawnGroupData`).
 pub enum SpawnGroupData {
@@ -46,6 +46,14 @@ pub enum SpawnGroupData {
     },
     Rabbit {
         variant: RabbitVariant,
+        group_size: u32,
+    },
+    Zombie {
+        is_baby: bool,
+        can_spawn_jockey: bool,
+    },
+    Axolotl {
+        types: [AxolotlVariant; 2],
         group_size: u32,
     },
 }

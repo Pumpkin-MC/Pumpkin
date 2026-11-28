@@ -5,7 +5,6 @@ use std::sync::{
 
 use pumpkin_data::BlockState;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
@@ -23,7 +22,8 @@ use crate::entity::{
     player::Player,
 };
 
-pub const HAPPY_GHAST_FOOD: &[&Item] = &[&Item::SNOWBALL];
+const LEASH_SNAP_DISTANCE: f64 = 16.0;
+const LEASH_ELASTIC_DISTANCE: f64 = 10.0;
 
 /// Represents a Happy Ghast, a passive flying mob.
 ///
@@ -60,9 +60,9 @@ impl HappyGhastEntity {
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
             goal_selector.add_goal(
                 1,
-                Box::new(TemptGoal::with_stop_distance(
+                Box::new(TemptGoal::with_tag_and_stop_distance(
                     1.0,
-                    HAPPY_GHAST_FOOD,
+                    &tag::Item::MINECRAFT_HAPPY_GHAST_TEMPT_ITEMS,
                     false,
                     7.0,
                 )),
@@ -121,13 +121,20 @@ impl Animal for HappyGhastEntity {
         item_stack
             .item
             .has_tag(&tag::Item::MINECRAFT_HAPPY_GHAST_FOOD)
-            || HAPPY_GHAST_FOOD.iter().any(|i| i.id == item_stack.item.id)
     }
 }
 
 impl Mob for HappyGhastEntity {
     fn mob_support_quad_leash_as_holder(&self) -> bool {
         true
+    }
+
+    fn mob_leash_snap_distance(&self) -> f64 {
+        LEASH_SNAP_DISTANCE
+    }
+
+    fn mob_leash_elastic_distance(&self) -> f64 {
+        LEASH_ELASTIC_DISTANCE
     }
 
     fn can_dispenser_equip_into_slot(

@@ -217,9 +217,15 @@ impl<'a> EnvironmentAttributes<'a> {
     }
 
     /// Evaluates a boolean environment attribute at a position.
+    // TODO: biome attribute layer (EnvironmentAttributeSystem), positional values use the dimension only
     #[must_use]
-    pub fn get_value_bool(&self, attribute: EnvironmentAttribute, _pos: &BlockPos) -> bool {
-        self.get_dimension_value_bool(attribute)
+    pub fn get_value_bool(&self, attribute: EnvironmentAttribute, pos: &BlockPos) -> bool {
+        self.world
+            .get_biome(pos)
+            .boolean_attributes
+            .iter()
+            .find_map(|(key, value)| (*key == attribute).then_some(*value))
+            .unwrap_or_else(|| self.get_dimension_value_bool(attribute))
     }
 
     /// Evaluates a float environment attribute at a position.

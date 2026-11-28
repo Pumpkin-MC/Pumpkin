@@ -198,8 +198,7 @@ impl crate::world::WorldPortalExt for TestBlockRegistry {
             let is_water = here_id.is_waterlogged()
                 || matches!(
                     pumpkin_data::fluid::Fluid::from_state_id(here_id),
-                    Some(f) if *f == pumpkin_data::fluid::Fluid::WATER
-                        || *f == pumpkin_data::fluid::Fluid::FLOWING_WATER
+                    Some(f) if f.matches_type(&pumpkin_data::fluid::Fluid::WATER)
                 );
             return above_state.is_center_solid(pumpkin_data::BlockDirection::Down) && !is_water;
         }
@@ -395,28 +394,13 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
     fn get_fluid_and_fluid_state(
         &self,
         pos: &pumpkin_util::math::vector3::Vector3<i32>,
-    ) -> (pumpkin_data::fluid::Fluid, pumpkin_data::fluid::FluidState) {
-        use pumpkin_data::fluid::Fluid;
-        let id = crate::generation::proto_chunk::GenerationCache::get_block_state(self, pos);
-        let Some(fluid) = Fluid::from_state_id(id) else {
-            let fluid = if id.is_waterlogged()
-                || matches!(
-                    id.to_block_id(),
-                    pumpkin_data::BlockId::KELP
-                        | pumpkin_data::BlockId::KELP_PLANT
-                        | pumpkin_data::BlockId::SEAGRASS
-                        | pumpkin_data::BlockId::TALL_SEAGRASS
-                        | pumpkin_data::BlockId::BUBBLE_COLUMN
-                ) {
-                Fluid::WATER
-            } else {
-                Fluid::EMPTY
-            };
-            let state = fluid.states[0].clone();
-            return (fluid, state);
-        };
-        let state = fluid.states[0].clone();
-        (fluid.clone(), state)
+    ) -> (
+        &'static pumpkin_data::fluid::Fluid,
+        pumpkin_data::fluid::FluidState,
+    ) {
+        pumpkin_data::fluid::Fluid::fluid_state_of(
+            crate::generation::proto_chunk::GenerationCache::get_block_state(self, pos),
+        )
     }
     fn set_block_state(
         &mut self,
@@ -653,7 +637,7 @@ fn verify_stage_parity(seed: u64, stage_dumps: &[ChunkStageDump]) {
             _ => Dimension::OVERWORLD,
         };
         let seed = Seed(seed);
-        let world_gen = get_world_gen(seed, dim.clone(), false, Vec::new(), String::new());
+        let world_gen = get_world_gen(seed, dim, false, Vec::new(), String::new());
         let WorldGenerator::Noise(generator) = &*world_gen else {
             unreachable!()
         };
@@ -733,20 +717,20 @@ fn verify_stage_parity(seed: u64, stage_dumps: &[ChunkStageDump]) {
 #[test]
 fn stage_parity_hashes() {
     let stages: Vec<ChunkStageDump> =
-        pumpkin_util::read_data_from_file!("../../../../../assets/tests/stage_hashes.json");
+        include_json!("../../../../../assets/tests/stage_hashes.json");
     verify_stage_parity(0, &stages);
 }
 
 #[test]
 fn nether_stage_parity_hashes() {
     let stages: Vec<ChunkStageDump> =
-        pumpkin_util::read_data_from_file!("../../../../../assets/tests/nether_stage_hashes.json");
+        include_json!("../../../../../assets/tests/nether_stage_hashes.json");
     verify_stage_parity(0, &stages);
 }
 
 #[test]
 fn end_stage_parity_hashes() {
     let stages: Vec<ChunkStageDump> =
-        pumpkin_util::read_data_from_file!("../../../../../assets/tests/end_stage_hashes.json");
+        include_json!("../../../../../assets/tests/end_stage_hashes.json");
     verify_stage_parity(0, &stages);
 }
