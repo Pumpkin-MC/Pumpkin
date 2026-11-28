@@ -1634,7 +1634,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        false
+        let entity = self.get_entity();
+        entity.has_vehicle() || entity.is_leashed()
     }
 
     /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
@@ -1972,9 +1973,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn check_spawn_obstruction(&self, world: &World) -> bool {
-        let bounding_box = self.get_entity().bounding_box.load();
-        !world.contains_any_liquid(bounding_box)
-            && world.get_entities_at_box(&bounding_box).is_empty()
+        let entity = self.get_entity();
+        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
     }
 
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
@@ -2331,7 +2331,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn spawn_as_baby(&self) -> bool {
         self.as_ageable().is_some_and(|ageable| {
             ageable.set_baby(true);
-            true
+            ageable.is_baby()
         })
     }
 
