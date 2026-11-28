@@ -538,6 +538,26 @@ async fn release_library(
     }
 }
 
+/// Plugin files a watcher event wrote, spelled as the directory scan spells them. The watcher
+/// reports absolute paths, and a record from the startup scan would not match one.
+fn changed_plugin_files(event: &notify::Event) -> Vec<PathBuf> {
+    // Windows reports a write as `ModifyKind::Any`
+    if !matches!(
+        event.kind,
+        EventKind::Modify(ModifyKind::Data(_) | ModifyKind::Any) | EventKind::Create(_)
+    ) {
+        return Vec::new();
+    }
+    event
+        .paths
+        .iter()
+        .filter(|path| path.extension().is_some_and(|ext| ext == "wasm"))
+        // The watch is not recursive, so every file is directly in the plugin directory
+        .filter_map(|path| path.file_name())
+        .map(|name| Path::new(PLUGIN_DIR).join(name))
+        .collect()
+}
+
 /// Keeps a plugin's library loaded for good. Its leftover work may run the loader's code too,
 /// so the loader stays held and its owner's unload keeps that library.
 fn keep_library(loader: &Arc<dyn PluginLoader>, loader_data: Box<dyn Any + Send + Sync>) {
@@ -1047,26 +1067,31 @@ impl PluginManager {
                     continue;
                 }
 
-                match event.kind {
-                    EventKind::Modify(ModifyKind::Data(_)) | EventKind::Create(_) => {
-                        for path in event.paths {
-                            if path.extension().is_some_and(|ext| ext == "wasm") {
-                                debug!("Detected change in plugin: {:?}", path);
-                                // Give it a small delay to ensure file is completely written
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-
-                                // Its own task: stopping the watcher must not cut an unload or
-                                // load off halfway
-                                let manager = Arc::clone(&manager);
-                                let server = Arc::clone(&server_clone);
-                                let reload = server_clone.spawn_task(async move {
-                                    manager.hot_reload(&server, &path).await;
-                                });
-                                reload.await.ok();
-                            }
+                let mut changed = changed_plugin_files(&event);
+                if changed.is_empty() {
+                    continue;
+                }
+                // Give it a small delay to ensure file is completely written. One write comes
+                // as several events, the ones queued meanwhile reload the file only once
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                while let Ok(event) = rx.try_recv() {
+                    for path in changed_plugin_files(&event) {
+                        if !changed.contains(&path) {
+                            changed.push(path);
                         }
                     }
-                    _ => {}
+                }
+
+                for path in changed {
+                    debug!("Detected change in plugin: {:?}", path);
+                    // Its own task: stopping the watcher must not cut an unload or
+                    // load off halfway
+                    let manager = Arc::clone(&manager);
+                    let server = Arc::clone(&server_clone);
+                    let reload = server_clone.spawn_task(async move {
+                        manager.hot_reload(&server, &path).await;
+                    });
+                    reload.await.ok();
                 }
             }
         });
@@ -1085,7 +1110,7 @@ impl PluginManager {
                 .plugins
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            // TODO: compare with `same_file`, the watcher may spell the path differently
+            // The watcher spells the path as the directory scan does
             plugins
                 .iter()
                 .find(|p| p.path == path)
