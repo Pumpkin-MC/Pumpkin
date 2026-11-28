@@ -82,7 +82,8 @@ impl BrainTick<'_> {
         );
     }
 
-    /// Applies the memory update after the action and before the next Brain callback.
+    /// Applies the update after the action and before the next Brain callback.
+    /// Effects queued by the update also run before that callback.
     pub(crate) fn defer_with_update<T: Send + 'static>(
         &mut self,
         action: impl FnOnce(&dyn Mob) -> T + Send + 'static,
@@ -500,6 +501,9 @@ impl Brain {
             });
         }
         Self::apply_pending_memory_clear(&mut self.state, mob);
+        if !self.state.effects.is_empty() {
+            return Some(self.take_effects_at(cursor));
+        }
         let effects = match cursor {
             BrainCursor::Sensor(first) => self.tick_sensors(world, mob, time, first),
             BrainCursor::Start(first) => self.start_behaviors(world, mob, time, first),
