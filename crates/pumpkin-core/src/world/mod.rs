@@ -2614,7 +2614,8 @@ impl World {
 
         let min = BlockPos::floored_v(bounding_box.min.add_raw(0.0, -0.50001, 0.0));
         let max = bounding_box.max_block_pos();
-        for (pos, inside) in collision_scan(&bounding_box, min, max) {
+        let moving_pistons = self.moving_pistons_around(&bounding_box, min, max);
+        for pos in BlockPos::iterate(min, max).chain(moving_pistons) {
             let state = self.get_block_state(&pos);
 
             if state.is_air() {
@@ -2622,9 +2623,6 @@ impl World {
             }
 
             let block = Block::from_state_id(state.id);
-            if block != &Block::MOVING_PISTON && !inside {
-                continue;
-            }
             let mut collided = false;
 
             if block == &Block::MOVING_PISTON {
@@ -2716,11 +2714,50 @@ impl World {
             .unwrap_or_default()
     }
 
+    /// Outside `min..=max`, the `moving_piston`s whose moved shape can still reach
+    /// `bounding_box`: it is drawn up to a block away from its position (vanilla's
+    /// `BlockCollisions` looks a block further out for them). They are found among the
+    /// block entities of the chunks around, so no other block outside the range is read.
+    fn moving_pistons_around(
+        &self,
+        bounding_box: &BoundingBox,
+        min: BlockPos,
+        max: BlockPos,
+    ) -> Vec<BlockPos> {
+        let reach = MovingPistonReach::new(bounding_box);
+        let (from, to) = (reach.min(), reach.max());
+        let mut found = Vec::new();
+        for chunk_x in (from.0.x >> 4)..=(to.0.x >> 4) {
+            for chunk_z in (from.0.z >> 4)..=(to.0.z >> 4) {
+                let Some(entities) = self.block_entities.get(&Vector2::new(chunk_x, chunk_z))
+                else {
+                    continue;
+                };
+                found.extend(
+                    entities
+                        .iter()
+                        .filter(|(pos, entity)| {
+                            !((min.0.x..=max.0.x).contains(&pos.0.x)
+                                && (min.0.y..=max.0.y).contains(&pos.0.y)
+                                && (min.0.z..=max.0.z).contains(&pos.0.z))
+                                && reach.contains(pos)
+                                && entity
+                                    .as_any()
+                                    .is::<crate::block::entities::piston::PistonBlockEntity>()
+                        })
+                        .map(|(pos, _)| *pos),
+                );
+            }
+        }
+        found
+    }
+
     pub fn is_space_empty(&self, bounding_box: BoundingBox) -> bool {
         let min = bounding_box.min_block_pos();
         let max = bounding_box.max_block_pos();
 
-        for (pos, inside) in collision_scan(&bounding_box, min, max) {
+        let moving_pistons = self.moving_pistons_around(&bounding_box, min, max);
+        for pos in BlockPos::iterate(min, max).chain(moving_pistons) {
             let state = self.get_block_state(&pos);
             if Block::from_state_id(state.id) == &Block::MOVING_PISTON {
                 if self
@@ -2730,9 +2767,6 @@ impl World {
                 {
                     return false;
                 }
-                continue;
-            }
-            if !inside {
                 continue;
             }
             let collided = Self::check_collision(&bounding_box, pos, state, false, |_| ());
@@ -2751,19 +2785,21 @@ impl World {
             .min_block_pos()
             .offset(Vector3::new(-1, -1, -1));
         let max = bounding_box.max_block_pos().offset(Vector3::new(1, 1, 1));
-        collision_scan(&bounding_box, min, max).all(|(position, inside)| {
-            let state = self.get_block_state(&position);
-            if Block::from_state_id(state.id) == &Block::MOVING_PISTON {
-                return self
-                    .moving_piston_collisions(&position)
-                    .iter()
-                    .all(|shape| !shape.intersects(&bounding_box));
-            }
-            !inside
-                || state
+        let moving_pistons = self.moving_pistons_around(&bounding_box, min, max);
+        BlockPos::iterate(min, max)
+            .chain(moving_pistons)
+            .all(|position| {
+                let state = self.get_block_state(&position);
+                if Block::from_state_id(state.id) == &Block::MOVING_PISTON {
+                    return self
+                        .moving_piston_collisions(&position)
+                        .iter()
+                        .all(|shape| !shape.intersects(&bounding_box));
+                }
+                state
                     .get_block_collision_shapes_at(&position)
                     .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
-        })
+            })
     }
 
     /// No other entity that blocks building overlaps `entity`, ignoring its own vehicle group.
@@ -8714,58 +8750,63 @@ fn overlapping_blocks(
     )
 }
 
-/// The blocks a collision query for `bounding_box` reads, with whether each lies in
-/// `min..=max`. Every block of that range is visited, and outside it the positions where a
-/// `moving_piston` could still touch the box: its moved shape is drawn up to a block away,
-/// along one axis (vanilla's `BlockCollisions` looks a block further out for them).
-fn collision_scan(
-    bounding_box: &BoundingBox,
-    min: BlockPos,
-    max: BlockPos,
-) -> impl Iterator<Item = (BlockPos, bool)> {
-    let extent = *COLLISION_SHAPE_EXTENT;
-    let axis = |low: f64, high: f64, shape_min: f64, shape_max: f64| {
-        (
-            overlapping_blocks(low, high, shape_min, shape_max, 0.0),
-            overlapping_blocks(low, high, shape_min, shape_max, 1.0),
-        )
-    };
-    let x = axis(
-        bounding_box.min.x,
-        bounding_box.max.x,
-        extent.min.x,
-        extent.max.x,
-    );
-    let y = axis(
-        bounding_box.min.y,
-        bounding_box.max.y,
-        extent.min.y,
-        extent.max.y,
-    );
-    let z = axis(
-        bounding_box.min.z,
-        bounding_box.max.z,
-        extent.min.z,
-        extent.max.z,
-    );
-    let within = |(low, high): (i32, i32), value: i32| (low..=high).contains(&value);
-    let from = BlockPos::new(min.0.x.min(x.1.0), min.0.y.min(y.1.0), min.0.z.min(z.1.0));
-    let to = BlockPos::new(max.0.x.max(x.1.1), max.0.y.max(y.1.1), max.0.z.max(z.1.1));
-    BlockPos::iterate(from, to).filter_map(move |pos| {
-        let inside = (min.0.x..=max.0.x).contains(&pos.0.x)
-            && (min.0.y..=max.0.y).contains(&pos.0.y)
-            && (min.0.z..=max.0.z).contains(&pos.0.z);
-        if inside {
-            return Some((pos, true));
+/// Where a `moving_piston` must be for its moved shape to reach a box: the shape can reach
+/// past its block as far as `COLLISION_SHAPE_EXTENT`, and is shifted up to a block along one
+/// axis, so it already overlaps the box unshifted on the other two.
+struct MovingPistonReach {
+    /// Per axis, the blocks whose unshifted shape overlaps the box.
+    unshifted: [(i32, i32); 3],
+    /// Per axis, the blocks whose shape overlaps the box once shifted by a block.
+    shifted: [(i32, i32); 3],
+}
+
+impl MovingPistonReach {
+    fn new(bounding_box: &BoundingBox) -> Self {
+        let extent = *COLLISION_SHAPE_EXTENT;
+        let axes = [
+            (
+                bounding_box.min.x,
+                bounding_box.max.x,
+                extent.min.x,
+                extent.max.x,
+            ),
+            (
+                bounding_box.min.y,
+                bounding_box.max.y,
+                extent.min.y,
+                extent.max.y,
+            ),
+            (
+                bounding_box.min.z,
+                bounding_box.max.z,
+                extent.min.z,
+                extent.max.z,
+            ),
+        ];
+        Self {
+            unshifted: axes
+                .map(|(low, high, min, max)| overlapping_blocks(low, high, min, max, 0.0)),
+            shifted: axes.map(|(low, high, min, max)| overlapping_blocks(low, high, min, max, 1.0)),
         }
-        // A moved shape is shifted along one axis only, so it must already reach the box
-        // unshifted on the other two.
-        let reaches = within(x.1, pos.0.x) && within(y.1, pos.0.y) && within(z.1, pos.0.z);
-        let unshifted = u8::from(within(x.0, pos.0.x))
-            + u8::from(within(y.0, pos.0.y))
-            + u8::from(within(z.0, pos.0.z));
-        (reaches && unshifted >= 2).then_some((pos, false))
-    })
+    }
+
+    const fn min(&self) -> BlockPos {
+        BlockPos::new(self.shifted[0].0, self.shifted[1].0, self.shifted[2].0)
+    }
+
+    const fn max(&self) -> BlockPos {
+        BlockPos::new(self.shifted[0].1, self.shifted[1].1, self.shifted[2].1)
+    }
+
+    fn contains(&self, pos: &BlockPos) -> bool {
+        let coords = [pos.0.x, pos.0.y, pos.0.z];
+        let within = |(low, high): (i32, i32), value: i32| (low..=high).contains(&value);
+        let shifted = (0..3).all(|axis| within(self.shifted[axis], coords[axis]));
+        let unshifted = (0..3)
+            .filter(|&axis| within(self.unshifted[axis], coords[axis]))
+            .count();
+        shifted && unshifted >= 2
+    }
 }
 
 fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
