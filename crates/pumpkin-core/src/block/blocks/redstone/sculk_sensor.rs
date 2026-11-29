@@ -181,47 +181,38 @@ impl BlockBehaviour for SculkSensorBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
+        if Block::from_state_id(args.old_state_id) == args.block {
+            return;
+        }
         if args.block.id == BlockId::CALIBRATED_SCULK_SENSOR {
-            if args.world.get_block_entity(args.position).is_none() {
-                let entity = CalibratedSculkSensorBlockEntity::new(*args.position);
-                args.world.add_block_entity(Arc::new(entity));
-            }
-            if Block::from_state_id(args.old_state_id) != args.block {
-                let mut props = CalibratedSculkSensorLikeProperties::from_state_id(args.state_id);
-                if (props.power > 0 || props.sculk_sensor_phase != SculkSensorPhase::Inactive)
-                    && !args
-                        .world
-                        .is_block_tick_scheduled(args.position, args.block)
-                {
-                    props.power = 0;
-                    props.sculk_sensor_phase = SculkSensorPhase::Inactive;
-                    args.world.set_block_state(
-                        args.position,
-                        props.to_state_id(args.block),
-                        BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
-                    );
-                }
+            let mut props = CalibratedSculkSensorLikeProperties::from_state_id(args.state_id);
+            if (props.power > 0 || props.sculk_sensor_phase != SculkSensorPhase::Inactive)
+                && !args
+                    .world
+                    .is_block_tick_scheduled(args.position, args.block)
+            {
+                props.power = 0;
+                props.sculk_sensor_phase = SculkSensorPhase::Inactive;
+                args.world.set_block_state(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+                );
             }
         } else if args.block.id == BlockId::SCULK_SENSOR {
-            if args.world.get_block_entity(args.position).is_none() {
-                let entity = SculkSensorBlockEntity::new(*args.position);
-                args.world.add_block_entity(Arc::new(entity));
-            }
-            if Block::from_state_id(args.old_state_id) != args.block {
-                let mut props = SculkSensorLikeProperties::from_state_id(args.state_id);
-                if (props.power > 0 || props.sculk_sensor_phase != SculkSensorPhase::Inactive)
-                    && !args
-                        .world
-                        .is_block_tick_scheduled(args.position, args.block)
-                {
-                    props.power = 0;
-                    props.sculk_sensor_phase = SculkSensorPhase::Inactive;
-                    args.world.set_block_state(
-                        args.position,
-                        props.to_state_id(args.block),
-                        BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
-                    );
-                }
+            let mut props = SculkSensorLikeProperties::from_state_id(args.state_id);
+            if (props.power > 0 || props.sculk_sensor_phase != SculkSensorPhase::Inactive)
+                && !args
+                    .world
+                    .is_block_tick_scheduled(args.position, args.block)
+            {
+                props.power = 0;
+                props.sculk_sensor_phase = SculkSensorPhase::Inactive;
+                args.world.set_block_state(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS | BlockFlags::FORCE_STATE,
+                );
             }
         }
     }

@@ -148,8 +148,9 @@ impl FallingEntity {
                 merged.child_tags.insert(key.clone(), value.clone());
             }
         }
+        drop(block_data);
         if let Some(reloaded) = block_entity_from_nbt(&merged) {
-            world.add_block_entity(reloaded);
+            world.replace_block_entity(&block_entity, reloaded);
         }
     }
 

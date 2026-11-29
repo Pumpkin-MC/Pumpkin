@@ -3250,7 +3250,7 @@ impl Player {
         }
         let world = self.world();
         for pos in resync {
-            if let Some(block_entity) = world.get_block_entity(&pos)
+            if let Some(block_entity) = world.get_existing_block_entity(&pos)
                 && let Some(nbt) = block_entity.chunk_data_nbt()
             {
                 let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();

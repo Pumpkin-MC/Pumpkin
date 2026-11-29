@@ -360,9 +360,6 @@ impl BlockBehaviour for CrafterBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         let state = args.world.get_block_state(args.position);
         let props = CrafterLikeProperties::from_state_id(state.id);
-        let crafter_block_entity = CrafterBlockEntity::new(*args.position);
-        crafter_block_entity.set_triggered(props.triggered);
-        args.world.add_block_entity(Arc::new(crafter_block_entity));
 
         if props.triggered {
             args.world.schedule_block_tick(

@@ -904,13 +904,6 @@ impl BlockBehaviour for CopperGolemStatueBlock {
         props.to_state_id(args.block)
     }
 
-    fn placed(&self, args: PlacedArgs<'_>) {
-        if args.world.get_block_entity(args.position).is_none() {
-            args.world
-                .add_block_entity(Arc::new(CopperGolemStatueBlockEntity::new(*args.position)));
-        }
-    }
-
     fn get_state_for_neighbor_update(
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,

@@ -19,7 +19,7 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
     OnPlaceArgs, OnProjectileHitArgs, OnStateReplacedArgs, OnSyncedBlockEventArgs,
-    PathComputationType, PlacedArgs, UseWithItemArgs,
+    PathComputationType, UseWithItemArgs,
 };
 use crate::entity::player::Player;
 use crate::entity::projectile::{may_break, may_interact};
@@ -87,11 +87,6 @@ impl BlockBehaviour for DecoratedPotBlock {
             );
         }
         args.state_id
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = DecoratedPotBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {

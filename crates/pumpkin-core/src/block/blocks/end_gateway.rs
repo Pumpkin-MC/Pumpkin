@@ -1,9 +1,7 @@
-use std::sync::Arc;
-
 use pumpkin_macros::pumpkin_block;
 
 use crate::block::entities::end_gateway::EndGatewayBlockEntity;
-use crate::block::{BlockBehaviour, OnEntityCollisionArgs, OnSyncedBlockEventArgs, PlacedArgs};
+use crate::block::{BlockBehaviour, OnEntityCollisionArgs, OnSyncedBlockEventArgs};
 
 #[pumpkin_block("minecraft:end_gateway")]
 pub struct EndGatewayBlock;
@@ -53,10 +51,5 @@ impl BlockBehaviour for EndGatewayBlock {
         } else {
             args.r#type == EndGatewayBlockEntity::EVENT_COOLDOWN
         }
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = EndGatewayBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
     }
 }

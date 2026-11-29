@@ -1052,7 +1052,11 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             // Open screens hold the old block entity's inventory, and clicks
             // there would no longer reach the block.
             world_ref.close_container_screens_at(&internal_pos);
-            world_ref.add_block_entity(block_entity);
+            if !world_ref.replace_block_entity(&current, block_entity) {
+                return Ok(Err(
+                    "The block entity changed while closing its screens".to_string()
+                ));
+            }
             // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
             world_ref.update_neighbour_for_output_signal(
                 &internal_pos,
