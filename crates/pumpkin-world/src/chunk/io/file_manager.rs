@@ -351,25 +351,29 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
         }
     }
 
-    async fn flush_entries(&self, sync: bool, only_due: bool) {
-        let entries = self.entries();
+    async fn flush_entries(&self, sync: bool, only_due: bool) -> Vec<Arc<RegionEntry<R, D>>> {
+        let mut entries = self.entries();
         join_all(entries.iter().map(|entry| async {
             if let Err(err) = entry.save_pending(self.config.clone()).await {
                 error!("Failed saving pending chunks: {err}");
             }
         }))
         .await;
-        let result = run_blocking(move || {
-            for entry in entries {
-                if let Err(err) = entry.flush(sync, only_due) {
+        run_blocking(move || {
+            entries.retain(|entry| match entry.flush(sync, only_due) {
+                Ok(()) => sync,
+                Err(err) => {
                     error!("Failed writing region file: {err}");
+                    false
                 }
-            }
+            });
+            entries
         })
-        .await;
-        if result.is_err() {
+        .await
+        .unwrap_or_else(|_| {
             error!("Region flush task failed");
-        }
+            Vec::new()
+        })
     }
 }
 
@@ -512,8 +516,17 @@ where
     }
 
     async fn flush_all(&self) {
-        self.flush_entries(true, false).await;
-        self.evict();
+        let flushed = self.flush_entries(true, false).await;
+        let mut regions = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entry in flushed {
+            // The cache and this flush must be the only owners.
+            if Arc::strong_count(&entry) == 2 && !entry.has_staged() {
+                regions.remove(&entry.region);
+            }
+        }
     }
 
     async fn is_chunk_generated(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
