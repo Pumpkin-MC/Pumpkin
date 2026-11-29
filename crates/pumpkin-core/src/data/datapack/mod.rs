@@ -22,7 +22,10 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
-use pumpkin_world::world_info::{DEFAULT_ENABLED_DATA_PACK, LevelData, feature_flags};
+use pumpkin_world::world_info::{
+    DEFAULT_ENABLED_DATA_PACK, Dimensions, GeneratorSettings, LevelData, WorldInfoError,
+    feature_flags,
+};
 use std::sync::{Arc, RwLock};
 use tracing::{info, warn};
 
@@ -242,12 +245,22 @@ impl DatapackManager {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn load_all(
         &self,
         world_path: &Path,
         enabled_packs: &[String],
         recipe_manager: &RecipeManager,
+    ) {
+        self.load_all_with_dimensions(world_path, enabled_packs, recipe_manager, None);
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub(crate) fn load_all_with_dimensions(
+        &self,
+        world_path: &Path,
+        enabled_packs: &[String],
+        recipe_manager: &RecipeManager,
+        dimension_definitions: Option<&mut HashMap<String, serde_json::Value>>,
     ) {
         let datapacks_dir = world_path.join("datapacks");
         structure_loader::clear_dynamic_worldgen_data();
@@ -312,6 +325,7 @@ impl DatapackManager {
             context_float_providers: &mut all_context_float_providers,
             loot_tables: &mut all_loot_tables,
             dynamic_registries: &mut all_dynamic_registries,
+            dimension_definitions,
             trade_registry: &mut all_trade_registry,
             advancements: &mut all_advancements,
             predicates: &mut all_predicates,
@@ -801,6 +815,52 @@ impl DatapackManager {
             list.sort_by(|a, b| a.entry_id.cmp(&b.entry_id));
             list
         })
+    }
+
+    /// Applies datapack generator overrides to the dimensions opened at startup.
+    pub(crate) fn resolve_dimensions(
+        mut dimensions: Dimensions,
+        mut dimension_definitions: HashMap<String, serde_json::Value>,
+        enabled: &[pumpkin_data::dimension::Dimension],
+    ) -> Result<Dimensions, WorldInfoError> {
+        for dimension in enabled {
+            let id = dimension.minecraft_name;
+            let Some(definition) = dimension_definitions.remove(id) else {
+                continue;
+            };
+            if definition
+                .pointer("/generator/type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|generator_type| generator_type != "minecraft:flat")
+            {
+                continue;
+            }
+            let invalid = |message| {
+                WorldInfoError::DeserializationError(format!(
+                    "Datapack dimension '{id}': {message}"
+                ))
+            };
+            let resolved: pumpkin_world::world_info::Dimension =
+                serde_json::from_value(definition).map_err(|error| invalid(error.to_string()))?;
+
+            if resolved.dimension_type != id {
+                return Err(invalid(format!(
+                    "expected dimension type '{id}', found '{}'",
+                    resolved.dimension_type
+                )));
+            }
+            if resolved
+                .generator
+                .settings
+                .as_ref()
+                .and_then(GeneratorSettings::as_flat_settings)
+                .is_none()
+            {
+                return Err(invalid("expected valid minecraft:flat settings".to_owned()));
+            }
+            dimensions.insert(id.to_owned(), resolved);
+        }
+        Ok(dimensions)
     }
 
     #[must_use]
@@ -1829,6 +1889,7 @@ struct PackContentAccumulators<'a> {
     context_float_providers: &'a mut ContextProviderRegistry,
     loot_tables: &'a mut HashMap<String, Arc<DynamicLootTable>>,
     dynamic_registries: &'a mut HashMap<String, HashMap<String, RegistryEntryData>>,
+    dimension_definitions: Option<&'a mut HashMap<String, serde_json::Value>>,
     trade_registry: &'a mut TradeRegistry,
     advancements: &'a mut HashMap<String, advancement_loader::DynamicAdvancementDefinition>,
     predicates: &'a mut HashMap<String, serde_json::Value>,
@@ -2171,6 +2232,7 @@ fn load_pack_contents(
                 &namespace,
                 &ns_path,
                 acc.dynamic_registries,
+                acc.dimension_definitions.as_deref_mut(),
             );
 
             // Load trade sets
@@ -2921,6 +2983,92 @@ mod tests {
         .expect("the test server must start")
     }
 
+    #[test]
+    fn noise_datapack_override_preserves_saved_overworld_generator() {
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::world_info::WorldGenSettings;
+        use std::collections::HashMap;
+
+        let saved = WorldGenSettings::new(Seed(0)).dimensions;
+        let overworld = Dimension::OVERWORLD;
+        let id = overworld.minecraft_name;
+        let amplified = WorldGenSettings::from_preset_name("minecraft:amplified", Seed(0))
+            .expect("amplified preset");
+        let override_definition =
+            serde_json::to_value(&amplified.dimensions[id]).expect("serialize noise definition");
+        let resolved = DatapackManager::resolve_dimensions(
+            saved.clone(),
+            HashMap::from([(id.to_owned(), override_definition)]),
+            &[overworld],
+        )
+        .expect("ignore unsupported noise override");
+
+        assert_eq!(resolved, saved);
+    }
+
+    #[tokio::test]
+    async fn overworld_uses_the_datapack_generator_until_the_pack_is_removed() {
+        use pumpkin_data::{Block, chunk::Biome, dimension::Dimension};
+        use pumpkin_util::math::vector2::Vector2;
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let pack = dir.path().join("datapacks/pumpkin-void");
+        let dimension = pack.join("data/minecraft/dimension");
+        std::fs::create_dir_all(&dimension).expect("create pack");
+        std::fs::write(
+            pack.join("pack.mcmeta"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/tests/worldgen-datapacks/pumpkin-void/pack.mcmeta"
+            )),
+        )
+        .expect("write pack metadata");
+        std::fs::write(
+            dimension.join("overworld.json"),
+            include_bytes!(concat!(
+                env!("CARGO_MANIFEST_DIR"),
+                "/../../assets/tests/worldgen-datapacks/pumpkin-void/data/minecraft/dimension/overworld.json"
+            )),
+        )
+        .expect("write Overworld definition");
+
+        let server = test_server(dir.path()).await;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        assert!(overworld.is_flat());
+        overworld
+            .level
+            .get_or_fetch_chunk(Vector2::new(0, 0), |chunk| {
+                assert!(
+                    chunk
+                        .section
+                        .block_sections
+                        .read()
+                        .expect("read chunk blocks")
+                        .iter()
+                        .flat_map(|section| section.iter())
+                        .all(|block| block == Block::AIR.default_state.id)
+                );
+                assert_eq!(
+                    chunk
+                        .section
+                        .get_rough_biome_absolute_y(0, Dimension::OVERWORLD.min_y, 0),
+                    Some(Biome::THE_VOID.id)
+                );
+            })
+            .await;
+        server.shutdown().await;
+
+        std::fs::remove_dir_all(pack).expect("remove void pack");
+        let restarted = test_server(dir.path()).await;
+        assert!(
+            !restarted
+                .get_world_from_dimension(&Dimension::OVERWORLD)
+                .is_flat()
+        );
+        restarted.shutdown().await;
+    }
+
     #[tokio::test]
     async fn fans_out_through_dispatcher_and_hits_the_command_chain_limit() {
         let world_dir = tempfile::tempdir().expect("tempdir");
@@ -3179,10 +3327,27 @@ mod tests {
         for name in ["a", "b"] {
             let dir = datapacks.join(name);
             std::fs::create_dir_all(dir.join("data/test/function")).unwrap();
+            std::fs::create_dir_all(dir.join("data/minecraft/dimension")).unwrap();
             std::fs::write(dir.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
             std::fs::write(
                 dir.join("data/test/function/f.mcfunction"),
                 format!("say {name}"),
+            )
+            .unwrap();
+            let definition = serde_json::json!({
+                "type": "minecraft:overworld",
+                "generator": {
+                    "type": "minecraft:flat",
+                    "settings": {
+                        "biome": "minecraft:the_void",
+                        "features": name == "a",
+                        "layers": []
+                    }
+                }
+            });
+            std::fs::write(
+                dir.join("data/minecraft/dimension/overworld.json"),
+                definition.to_string(),
             )
             .unwrap();
         }
@@ -3196,6 +3361,7 @@ mod tests {
         let mut context_float_providers = std::collections::HashMap::new();
         let mut loot_tables = std::collections::HashMap::new();
         let mut dynamic_registries = std::collections::HashMap::new();
+        let mut dimensions = std::collections::HashMap::new();
         let mut trade_registry = super::TradeRegistry::new();
         let mut advancements = std::collections::HashMap::new();
         let mut predicates = std::collections::HashMap::new();
@@ -3212,6 +3378,7 @@ mod tests {
             context_float_providers: &mut context_float_providers,
             loot_tables: &mut loot_tables,
             dynamic_registries: &mut dynamic_registries,
+            dimension_definitions: Some(&mut dimensions),
             trade_registry: &mut trade_registry,
             advancements: &mut advancements,
             predicates: &mut predicates,
@@ -3226,6 +3393,10 @@ mod tests {
         let ids: Vec<&str> = loaded.iter().map(|pack| pack.id.as_str()).collect();
         assert_eq!(ids, ["file/b", "file/a"]);
         assert_eq!(functions["test:f"], ["say a"]);
+        assert_eq!(
+            dimensions["minecraft:overworld"]["generator"]["settings"]["features"].as_bool(),
+            Some(true)
+        );
     }
 
     #[test]
@@ -3269,6 +3440,7 @@ mod tests {
             context_float_providers: &mut context_float_providers,
             loot_tables: &mut loot_tables,
             dynamic_registries: &mut dynamic_registries,
+            dimension_definitions: None,
             trade_registry: &mut trade_registry,
             advancements: &mut advancements,
             predicates: &mut predicates,
@@ -3353,6 +3525,7 @@ mod tests {
                 context_float_providers: &mut context_float_providers,
                 loot_tables: &mut loot_tables,
                 dynamic_registries: &mut dynamic_registries,
+                dimension_definitions: None,
                 trade_registry: &mut trade_registry,
                 advancements: &mut advancements,
                 predicates: &mut predicates,

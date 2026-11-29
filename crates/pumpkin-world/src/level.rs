@@ -1,6 +1,7 @@
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
+use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
         ChunkData, ChunkEntityData, ChunkReadingError,
@@ -140,12 +141,29 @@ pub struct LevelFolder {
 
 impl Level {
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
+    ) -> Arc<Self> {
+        let settings = read_world_gen_settings(&root_folder);
+        let generator = settings
+            .as_ref()
+            .and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
+            .map(|settings| &settings.generator);
+        Self::from_root_folder_with_generator(level_config, root_folder, seed, dimension, generator)
+    }
+
+    /// Opens a level with the generator selected by the caller.
+    #[must_use]
+    #[expect(clippy::too_many_lines)]
+    pub fn from_root_folder_with_generator(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        seed: i64,
+        dimension: Dimension,
+        generator: Option<&Generator>,
     ) -> Arc<Self> {
         let (namespace, name) = match dimension.minecraft_name.split_once(':') {
             Some((ns, n)) => (ns, n),
@@ -190,8 +208,6 @@ impl Level {
             poi_folder,
         });
 
-        let main_folder = &level_folder.root_folder;
-
         let mut is_flat = false;
         let mut flat_layers = Vec::new();
         let mut flat_biome = "minecraft:plains".to_string();
@@ -199,15 +215,12 @@ impl Level {
         let mut biome_source: Option<crate::world_info::BiomeSource> = None;
         let mut structure_overrides: Option<Vec<String>> = None;
 
-        if let Some(wgs) = crate::world_info::data_files::read_world_gen_settings(main_folder)
-            && let Some(dim_settings) = wgs.dimensions.get(dimension.minecraft_name)
-        {
-            biome_source.clone_from(&dim_settings.generator.biome_source);
+        if let Some(generator) = generator {
+            biome_source.clone_from(&generator.biome_source);
 
-            if dim_settings.generator.generator_type == "minecraft:flat" {
+            if generator.generator_type == "minecraft:flat" {
                 is_flat = true;
-                let flat_settings = dim_settings
-                    .generator
+                let flat_settings = generator
                     .settings
                     .as_ref()
                     .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
@@ -221,7 +234,7 @@ impl Level {
                     flat_biome = flat_settings.biome;
                 }
             } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
-                &dim_settings.generator.settings
+                &generator.settings
             {
                 generator_settings_name = Some(s.clone());
             }
