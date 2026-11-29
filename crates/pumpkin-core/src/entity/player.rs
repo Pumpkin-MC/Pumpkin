@@ -288,8 +288,8 @@ use pumpkin_protocol::java::client::play::{
     CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
     CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound,
     CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk,
-    CUpdateMobEffect, CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags,
-    PlayerSpawnData, PreviousMessage, Statistic,
+    CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData,
+    PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -6750,26 +6750,12 @@ impl Player {
      * It won't be tracked on the server.
      */
     pub fn send_effect(&self, effect: &Effect) {
-        let flag = crate::entity::effect::update_packet_flags(effect, effect.blend);
-
-        let effect_id = VarInt(i32::from(effect.effect_type.id));
-        let je_packet = CUpdateMobEffect::new(
-            self.entity_id().into(),
-            effect_id,
-            effect.amplifier.into(),
-            effect.duration.into(),
-            flag,
+        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+            self.entity_id(),
+            effect,
+            effect.blend,
+            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
         );
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(self.entity_id() as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
-            show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
-            ambient: effect.ambient,
-        };
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 

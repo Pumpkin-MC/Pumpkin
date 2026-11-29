@@ -18,6 +18,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use rand::{Rng, RngExt, seq::IndexedRandom};
 
+use crate::entity::living::ends_within;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob, BABY_START_AGE},
@@ -151,7 +152,8 @@ fn plays_dead_when_hurt<R: Rng + ?Sized>(rng: &mut R, hit: &HurtCheck) -> bool {
 }
 
 fn supporting_regeneration_duration(left: Option<i32>) -> Option<i32> {
-    let renewed = left.is_none_or(|left| (0..REGEN_BUFF_MAX_DURATION).contains(&left));
+    // Vanilla `regenEffect.endsWithin(2399)`.
+    let renewed = left.is_none_or(|left| ends_within(left, REGEN_BUFF_MAX_DURATION - 1));
     renewed.then_some((REGEN_BUFF_BASE_DURATION + left.unwrap_or(0)).min(REGEN_BUFF_MAX_DURATION))
 }
 

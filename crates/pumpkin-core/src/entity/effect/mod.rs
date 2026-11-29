@@ -16,6 +16,9 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_protocol::bedrock::client::CMobEffect;
+use pumpkin_protocol::codec::{var_int::VarInt, var_ulong::VarULong};
+use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::Arc;
@@ -129,8 +132,7 @@ pub fn add_effect_to_players_around(
                     < radius * radius
                 && player.get_effect(effect.effect_type).is_none_or(|current| {
                     current.amplifier < effect.amplifier
-                        || (current.duration != crate::entity::living::INFINITE_DURATION
-                            && current.duration < display_limit)
+                        || crate::entity::living::ends_within(current.duration, display_limit - 1)
                 })
         })
         .collect();
@@ -143,7 +145,7 @@ pub fn add_effect_to_players_around(
 }
 
 #[must_use]
-pub const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
+const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
     let mut flags = 0;
     if effect.ambient {
         flags |= 1;
@@ -158,6 +160,35 @@ pub const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
         flags |= 8;
     }
     flags
+}
+
+/// The Java and Bedrock packets that add or update `effect` on `entity_id`. `blend` sets the
+/// Java blend flag, `bedrock_event` is `CMobEffect::EVENT_ADD` or `CMobEffect::EVENT_MODIFY`.
+#[must_use]
+pub fn effect_update_packets(
+    entity_id: i32,
+    effect: &Effect,
+    blend: bool,
+    bedrock_event: u8,
+) -> (CUpdateMobEffect, CMobEffect) {
+    let je_packet = CUpdateMobEffect::new(
+        VarInt(entity_id),
+        VarInt(i32::from(effect.effect_type.id)),
+        VarInt(i32::from(effect.amplifier)),
+        VarInt(effect.duration),
+        update_packet_flags(effect, blend),
+    );
+    let be_packet = CMobEffect {
+        target_runtime_id: VarULong(entity_id as u64),
+        event_id: bedrock_event,
+        effect_id: VarInt(effect.effect_type.to_bedrock_id()),
+        effect_amplifier: VarInt(i32::from(effect.amplifier)),
+        show_particles: effect.show_particles,
+        effect_duration_ticks: VarInt(effect.duration),
+        tick: VarULong(0),
+        ambient: effect.ambient,
+    };
+    (je_packet, be_packet)
 }
 
 const MAX_HIDDEN_EFFECTS: usize = 255;

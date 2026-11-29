@@ -72,11 +72,7 @@ impl CommandExecutor for StartExecutor {
             }
         };
         if triggered {
-            player.increment_stat(
-                pumpkin_data::statistic::StatisticCategory::Custom,
-                pumpkin_data::statistic::CustomStatistic::RaidTrigger as i32,
-                1,
-            );
+            player.increment_custom_stat(pumpkin_data::statistic::CustomStatistic::RaidTrigger, 1);
         }
         if is_already_started {
             context
