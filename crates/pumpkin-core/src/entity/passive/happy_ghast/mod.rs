@@ -668,10 +668,7 @@ impl Mob for HappyGhastEntity {
             return true;
         }
 
-        if item_stack.item == &pumpkin_data::item::Item::NAME_TAG
-            && item_stack
-                .has_data_component(pumpkin_data::data_component::DataComponent::CustomName)
-        {
+        if pumpkin_data::entity::entity_from_egg(item_stack.item.id).is_some() {
             return false;
         }
 

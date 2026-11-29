@@ -40,23 +40,8 @@ impl JavaClient {
             .get_controlling_passenger()
             .map(|p| p.get_entity().entity_id)
             != Some(entity.entity_id)
+            || self.last_vehicle_id.load() != Some(vehicle.get_entity().entity_id)
         {
-            let vehicle_entity = vehicle.get_entity();
-            let pos = Vector3::new(packet.x, packet.y, packet.z);
-            let vehicle_pos = vehicle_entity.pos.load();
-            if vehicle_pos.squared_distance_to_vec(&pos) > 1.0 {
-                self.try_send_client_packet(&pumpkin_protocol::java::client::CMoveVehicle::new(
-                    vehicle_pos.x,
-                    vehicle_pos.y,
-                    vehicle_pos.z,
-                    vehicle_entity.yaw.load(),
-                    vehicle_entity.pitch.load(),
-                ));
-            }
-            return;
-        }
-
-        if self.last_vehicle_id.load() != Some(vehicle.get_entity().entity_id) {
             return;
         }
 

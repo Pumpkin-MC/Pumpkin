@@ -1703,10 +1703,6 @@ pub trait Mob: EntityBase + Send + Sync {
         1.0
     }
 
-    fn mob_can_add_passenger(&self, _passenger: &dyn EntityBase) -> bool {
-        !self.get_entity().has_passengers()
-    }
-
     fn mob_dismount_location_for_passenger(
         &self,
         _passenger: &dyn EntityBase,
@@ -3016,10 +3012,6 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
-    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
-        self.mob_can_add_passenger(passenger)
-    }
-
     fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Option<Vector3<f64>> {
         self.mob_dismount_location_for_passenger(passenger)
     }
