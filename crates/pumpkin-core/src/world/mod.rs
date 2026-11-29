@@ -934,6 +934,7 @@ impl World {
         self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
     }
 
+    // TODO: unused; use `effect::effect_update_packets` or remove it.
     pub fn send_add_mob_effect(&self, entity: &Entity, effect: &pumpkin_data::potion::Effect) {
         let mut flags: i8 = 0;
         if effect.ambient {
