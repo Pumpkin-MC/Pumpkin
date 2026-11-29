@@ -1,7 +1,13 @@
-use pumpkin_data::{Block, BlockStateId};
-use pumpkin_nbt::NbtCompound;
+use pumpkin_data::{
+    Block, BlockStateId,
+    block_rotation::{Mirror, Rotation},
+};
+use pumpkin_nbt::{NbtCompound, tag::NbtTag};
+use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+use pumpkin_world::{CURRENT_MC_DATA_VERSION, CURRENT_MC_VERSION};
 
 use crate::error::{GameTestError, GameTestResult};
+use crate::model::GameTestRotation;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TestBlockMode {
@@ -43,9 +49,73 @@ pub struct GameTestStructureBlock {
 }
 
 #[derive(Clone, Debug)]
+pub struct GameTestStructureEntity {
+    pub position: Vector3<f64>,
+    pub block_position: [i32; 3],
+    pub nbt: NbtCompound,
+}
+
+impl GameTestStructureEntity {
+    /// Returns entity NBT positioned and oriented for a structure placement.
+    #[must_use]
+    pub fn placement_nbt(
+        &self,
+        position: Vector3<f64>,
+        block_position: BlockPos,
+        rotation: GameTestRotation,
+        mirror: Mirror,
+    ) -> NbtCompound {
+        let mut nbt = self.nbt.clone();
+        nbt.put(
+            "Pos",
+            NbtTag::List(vec![
+                position.x.into(),
+                position.y.into(),
+                position.z.into(),
+            ]),
+        );
+        nbt.child_tags.remove("UUID");
+        if nbt.get("block_pos").is_some() {
+            nbt.put(
+                "block_pos",
+                NbtTag::IntArray(vec![
+                    block_position.0.x,
+                    block_position.0.y,
+                    block_position.0.z,
+                ]),
+            );
+        }
+        let angles = nbt.get_list("Rotation").unwrap_or_default();
+        let yaw = angles
+            .first()
+            .and_then(NbtTag::extract_float)
+            .unwrap_or(0.0);
+        let pitch = angles.get(1).and_then(NbtTag::extract_float).unwrap_or(0.0);
+        let angle = pumpkin_util::math::wrap_degrees(yaw);
+        let mirrored = match mirror {
+            Mirror::None => angle,
+            Mirror::LeftRight => 180.0 - angle,
+            Mirror::FrontBack => -angle,
+        };
+        let offset = match rotation.as_block_rotation() {
+            Rotation::None => 0.0,
+            Rotation::Clockwise90 => 90.0,
+            Rotation::Rotate180 => 180.0,
+            Rotation::CounterClockwise90 => 270.0,
+        };
+        nbt.put(
+            "Rotation",
+            NbtTag::List(vec![(mirrored + offset).into(), pitch.into()]),
+        );
+        nbt
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct GameTestStructureTemplate {
     size: [i32; 3],
     blocks: Vec<GameTestStructureBlock>,
+    entities: Vec<GameTestStructureEntity>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -77,7 +147,11 @@ impl GameTestStructureTemplate {
             }
         }
 
-        Ok(Self { size, blocks })
+        Ok(Self {
+            size,
+            blocks,
+            entities: Vec::new(),
+        })
     }
 
     pub fn empty(size: [i32; 3]) -> GameTestResult<Self> {
@@ -106,6 +180,15 @@ impl GameTestStructureTemplate {
     }
 
     pub fn from_nbt(structure: &NbtCompound) -> GameTestResult<Self> {
+        let data_version = structure
+            .get_int("DataVersion")
+            .ok_or_else(|| invalid_structure("Structure is missing integer 'DataVersion'"))?;
+        if data_version != CURRENT_MC_DATA_VERSION {
+            return Err(invalid_structure(format!(
+                "Unsupported structure DataVersion {data_version}; expected {CURRENT_MC_DATA_VERSION} for Minecraft {CURRENT_MC_VERSION}"
+            )));
+        }
+
         let size = read_vec3(structure, "size")?;
         if size.iter().any(|axis| *axis <= 0) {
             return Err(invalid_structure(format!(
@@ -163,6 +246,7 @@ impl GameTestStructureTemplate {
         Ok(Self {
             size,
             blocks: parsed_blocks,
+            entities: read_entities(structure),
         })
     }
 
@@ -177,9 +261,60 @@ impl GameTestStructureTemplate {
     }
 
     #[must_use]
+    pub fn entities(&self) -> &[GameTestStructureEntity] {
+        &self.entities
+    }
+
+    #[must_use]
     pub const fn block_count(&self) -> usize {
         self.blocks.len()
     }
+}
+
+fn read_entities(structure: &NbtCompound) -> Vec<GameTestStructureEntity> {
+    let mut entities = Vec::new();
+    for entry in structure.get_list("entities").unwrap_or_default() {
+        let Some(entry) = entry.extract_compound() else {
+            continue;
+        };
+        let Some(nbt) = entry.get_compound("nbt") else {
+            continue;
+        };
+        let position = entry.get_list("pos").unwrap_or_default();
+        let block_position = entry.get_list("blockPos").unwrap_or_default();
+        entities.push(GameTestStructureEntity {
+            position: Vector3::new(
+                position
+                    .first()
+                    .and_then(NbtTag::extract_double)
+                    .unwrap_or(0.0),
+                position
+                    .get(1)
+                    .and_then(NbtTag::extract_double)
+                    .unwrap_or(0.0),
+                position
+                    .get(2)
+                    .and_then(NbtTag::extract_double)
+                    .unwrap_or(0.0),
+            ),
+            block_position: [
+                block_position
+                    .first()
+                    .and_then(NbtTag::extract_int)
+                    .unwrap_or(0),
+                block_position
+                    .get(1)
+                    .and_then(NbtTag::extract_int)
+                    .unwrap_or(0),
+                block_position
+                    .get(2)
+                    .and_then(NbtTag::extract_int)
+                    .unwrap_or(0),
+            ],
+            nbt: nbt.clone(),
+        });
+    }
+    entities
 }
 
 fn read_vec3(compound: &NbtCompound, name: &str) -> GameTestResult<[i32; 3]> {
@@ -218,17 +353,13 @@ fn resolve_palette(structure: &NbtCompound) -> GameTestResult<Vec<PaletteEntry>>
         // 26.3 renamed palette keys from "Name"/"Properties" to "id"/"properties".
         let name = entry
             .get_string("id")
-            .or_else(|| entry.get_string("Name"))
-            .ok_or_else(|| invalid_structure(format!("Palette entry {index} is missing 'Name'")))?;
+            .ok_or_else(|| invalid_structure(format!("Palette entry {index} is missing 'id'")))?;
         let block = Block::from_name(name).ok_or_else(|| {
             invalid_structure(format!("Unknown block '{name}' in structure palette"))
         })?;
 
         let mut test_mode = None;
-        let state = if let Some(properties) = entry
-            .get_compound("properties")
-            .or_else(|| entry.get_compound("Properties"))
-        {
+        let state = if let Some(properties) = entry.get_compound("properties") {
             let mut parsed_properties = Vec::with_capacity(properties.child_tags.len());
             for (property_name, property_value) in &properties.child_tags {
                 let property_value = property_value.extract_string().ok_or_else(|| {
@@ -260,6 +391,7 @@ fn resolve_palette(structure: &NbtCompound) -> GameTestResult<Vec<PaletteEntry>>
                 parsed_properties.push(prop);
             }
 
+            // TODO: `NbtUtils.readBlockState` starts from the default state, so omitted properties keep their default.
             block
                 .state_from_properties(&parsed_properties)
                 .ok_or_else(|| {
@@ -287,4 +419,55 @@ fn resolve_palette(structure: &NbtCompound) -> GameTestResult<Vec<PaletteEntry>>
 
 fn invalid_structure(message: impl Into<String>) -> GameTestError {
     GameTestError::InvalidStructure(message.into())
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used)]
+mod tests {
+    use std::io::Cursor;
+
+    use pumpkin_nbt::nbt_compress::read_gzip_compound_tag;
+    use pumpkin_world::generation::structure::template::get_template;
+
+    use super::*;
+
+    #[test]
+    fn validates_structure_data_version() {
+        let bytes = include_bytes!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/structure/summon_cat.nbt"
+        );
+        let mut structure = read_gzip_compound_tag(Cursor::new(bytes))
+            .expect("test structure should contain valid NBT");
+        assert!(GameTestStructureTemplate::from_nbt(&structure).is_ok());
+
+        let creeper_bytes = include_bytes!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/structure/creeper_should_run_from_cat.nbt"
+        );
+        let creeper_structure = read_gzip_compound_tag(Cursor::new(creeper_bytes))
+            .expect("creeper structure should contain valid NBT");
+        assert!(GameTestStructureTemplate::from_nbt(&creeper_structure).is_ok());
+
+        structure.put_int("DataVersion", CURRENT_MC_DATA_VERSION - 1);
+        assert!(matches!(
+            GameTestStructureTemplate::from_nbt(&structure),
+            Err(GameTestError::InvalidStructure(message)) if message.contains("Unsupported structure DataVersion")
+        ));
+
+        structure.child_tags.remove("DataVersion");
+        assert!(matches!(
+            GameTestStructureTemplate::from_nbt(&structure),
+            Err(GameTestError::InvalidStructure(message)) if message.contains("DataVersion")
+        ));
+    }
+
+    #[test]
+    fn embedded_structure_uses_current_data_version() {
+        let template = get_template("pumpkin:summon_cat").expect("embedded structure should exist");
+        let structure = template.save();
+        assert_eq!(
+            structure.get_int("DataVersion"),
+            Some(CURRENT_MC_DATA_VERSION)
+        );
+        assert!(GameTestStructureTemplate::from_nbt(&structure).is_ok());
+    }
 }

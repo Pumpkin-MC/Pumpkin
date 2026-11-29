@@ -64,7 +64,8 @@ impl BowAttackGoal {
             )
     }
 
-    fn is_holding_bow(mob: &dyn Mob) -> bool {
+    #[must_use]
+    pub fn is_holding_bow(mob: &dyn Mob) -> bool {
         Self::main_hand_item(mob).item.id == Item::BOW.id
     }
 
@@ -143,7 +144,7 @@ impl BowAttackGoal {
                     "minecraft:bow".to_string(),
                     1.0,
                 );
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }

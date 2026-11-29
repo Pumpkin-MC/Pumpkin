@@ -262,8 +262,7 @@ fn clip_fluid(
         }
         ClipFluid::Water => {
             state.is_waterlogged()
-                || Fluid::from_state_id(state.id)
-                    .is_some_and(|f| f.id == Fluid::WATER.id || f.id == Fluid::FLOWING_WATER.id)
+                || Fluid::from_state_id(state.id).is_some_and(|f| f.matches_type(&Fluid::WATER))
         }
     };
 
@@ -358,7 +357,12 @@ pub fn traverse_blocks<T>(
     to: Vector3<f64>,
     mut visit: impl FnMut(&BlockPos) -> Option<T>,
 ) -> Option<T> {
-    if from == to {
+    // A non-finite end never advances the traversal and would loop forever.
+    if from == to
+        || ![from.x, from.y, from.z, to.x, to.y, to.z]
+            .iter()
+            .all(|value| value.is_finite())
+    {
         return None;
     }
 
