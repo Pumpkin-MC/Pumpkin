@@ -5,6 +5,7 @@ use uuid::Uuid;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::Sound;
 use pumpkin_util::difficulty::Difficulty;
@@ -14,6 +15,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
+use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
@@ -123,7 +125,7 @@ impl Raid {
             active: true,
             started: false,
             ticks_active: 0,
-            raid_omen_level: 1,
+            raid_omen_level: 0,
             groups_spawned: 0,
             num_groups,
             raid_cooldown_ticks: 300,
@@ -259,9 +261,15 @@ impl Raid {
         self.players_in_raid.clear();
     }
 
-    pub fn absorb_raid_omen(&mut self) -> bool {
-        self.raid_omen_level = (self.raid_omen_level + 1).clamp(1, Self::MAX_RAID_OMEN_LEVEL);
-        true
+    /// `omen_amplifier` is the amplifier of the player's Raid Omen, if they have one.
+    /// Returns whether the omen counts as triggering the raid.
+    pub fn absorb_raid_omen(&mut self, omen_amplifier: Option<u8>) -> bool {
+        let Some(amplifier) = omen_amplifier else {
+            return false;
+        };
+        self.raid_omen_level =
+            (self.raid_omen_level + i32::from(amplifier) + 1).clamp(0, Self::MAX_RAID_OMEN_LEVEL);
+        self.groups_spawned == 0
     }
 
     pub fn add_hero_of_the_village(&mut self, killer_uuid: Uuid) {
@@ -704,11 +712,23 @@ impl Raids {
         closest
     }
 
+    /// Returns the raid id and whether the omen triggered it, or `None` when no
+    /// raid may start (vanilla `Raids.createOrExtendRaid`).
     pub fn create_or_extend_raid(
         &mut self,
+        player: &Player,
         raid_position: BlockPos,
         world: &Arc<World>,
-    ) -> Option<i32> {
+        omen_amplifier: Option<u8>,
+    ) -> Option<(i32, bool)> {
+        if player.is_spectator()
+            || !world.level_info.load().game_rules.raids
+            || !world
+                .environment_attributes()
+                .get_value_bool(EnvironmentAttribute::GameplayCanStartRaid, &raid_position)
+        {
+            return None;
+        }
         let raid_center_pos = raid_position;
 
         let existing_id = self.raid_map.iter().find_map(|(&id, r)| {
@@ -719,29 +739,36 @@ impl Raids {
             (r.is_active() && dist <= Raid::VALID_RAID_RADIUS_SQR).then_some(id)
         });
 
-        if let Some(id) = existing_id {
-            if let Some(raid) = self.raid_map.get_mut(&id) {
-                raid.absorb_raid_omen();
-            }
-            Some(id)
-        } else {
+        // TODO: fire the cancellable `RaidTriggerEvent` before the callers take the raids lock.
+        let id = existing_id.unwrap_or_else(|| {
             self.next_id += 1;
             let id = self.next_id;
-            let mut raid = Raid::new(id, raid_center_pos, world.level_info.load().difficulty);
-            raid.absorb_raid_omen();
-            self.raid_map.insert(id, raid);
-            Some(id)
-        }
+            self.raid_map.insert(
+                id,
+                Raid::new(id, raid_center_pos, world.level_info.load().difficulty),
+            );
+            id
+        });
+        let raid = self.raid_map.get_mut(&id)?;
+        let triggered = (!raid.is_started() || raid.raid_omen_level < Raid::MAX_RAID_OMEN_LEVEL)
+            && raid.absorb_raid_omen(omen_amplifier);
+        Some((id, triggered))
     }
 
     pub fn tick(&mut self, world: &Arc<World>) {
         self.tick_counter += 1;
 
+        let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {
-            raid.tick(world);
+            if !raids_enabled {
+                raid.stop(world);
+            }
+            // Like vanilla, a raid that stops during its tick is removed on the next one.
             if raid.is_stopped() {
                 stopped_ids.push(id);
+            } else {
+                raid.tick(world);
             }
         }
 
