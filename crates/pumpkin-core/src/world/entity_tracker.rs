@@ -253,7 +253,8 @@ impl TrackedEntity {
 
         match delta {
             Some(delta)
-                if teleport_delay <= 400
+                if !entity.requires_precise_position.load(Relaxed)
+                    && teleport_delay <= 400
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground =>
             {
@@ -669,6 +670,7 @@ impl TrackedEntity {
                         client.try_enqueue_packet(data);
                     }
                 }
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
 
@@ -784,6 +786,7 @@ impl TrackedEntity {
                                 }
                             }
                         }
+                        ClientPlatform::SimulatedPlayer(_) => {}
                     }
                 }
             }
@@ -828,6 +831,7 @@ impl TrackedEntity {
                                 client.try_enqueue_packet(data);
                             }
                         }
+                        ClientPlatform::SimulatedPlayer(_) => {}
                     }
                 }
             }
@@ -864,6 +868,7 @@ impl TrackedEntity {
                         }
                     }
                 }
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
 
@@ -903,6 +908,7 @@ impl TrackedEntity {
                         }
                     }
                 }
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
     }
@@ -922,6 +928,7 @@ impl TrackedEntity {
                     client.try_enqueue_packet(data);
                 }
             }
+            ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 
@@ -946,7 +953,7 @@ impl TrackedEntity {
                 &be_packet,
                 seen_by.values().filter_map(|p| match p.client.as_ref() {
                     ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) => None,
+                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 }),
             );
         }
@@ -1048,7 +1055,7 @@ impl TrackedEntity {
                 be_packet,
                 seen_by.values().filter_map(|p| match p.client.as_ref() {
                     ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) => None,
+                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 }),
             );
         }
@@ -1124,6 +1131,7 @@ impl TrackedEntity {
             match p.client.as_ref() {
                 ClientPlatform::Java(java_client) => java_recipients.push(java_client),
                 ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
         World::broadcast_java_clients(je_packet, java_recipients.into_iter());

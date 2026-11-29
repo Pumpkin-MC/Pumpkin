@@ -147,8 +147,13 @@ pub struct JavaClient {
     pub pending_keep_alives: std::sync::Mutex<Vec<(i64, Instant)>>,
 
     pub packet_sequence: AtomicI32,
+    /// Block entities whose data must be re-sent right after the next block-change ACK.
+    /// Sending it earlier is dropped by the client while the position is still predicted.
+    pub pending_block_entity_resync: std::sync::Mutex<Vec<pumpkin_util::math::position::BlockPos>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
+    /// ID of the last vehicle ridden by this player.
+    pub last_vehicle_id: AtomicCell<Option<i32>>,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
 }
@@ -187,7 +192,9 @@ impl JavaClient {
             last_packet_time: AtomicCell::new(Instant::now()),
             pending_keep_alives: std::sync::Mutex::new(Vec::new()),
             packet_sequence: AtomicI32::new(-1),
+            pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
+            last_vehicle_id: AtomicCell::new(None),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -526,7 +533,7 @@ impl JavaClient {
         };
         let payload = packet_data.slice(packet_data.len() - reader.len()..);
         let mut event = PacketSentEvent::new_raw(player.clone(), packet_id.0, payload);
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
 
         let extras = event
             .extra_packets
@@ -860,7 +867,7 @@ impl JavaClient {
                 packet.id,
                 packet.payload.clone(),
             );
-            server.plugin_manager.fire_blocking(server, &mut event);
+            event = server.plugin_manager.fire_blocking(server, event);
             if event.cancelled {
                 return Ok(());
             }
@@ -1192,12 +1199,12 @@ impl JavaClient {
             id if id == SCustomPayload::to_id(version) => {
                 let payload = SCustomPayload::read(&mut payload, &version)?;
                 let channel_str = payload.channel.to_string();
-                let mut event = PlayerCustomPayloadEvent::new(
+                let event = PlayerCustomPayloadEvent::new(
                     player.clone(),
                     channel_str.clone(),
                     Bytes::copy_from_slice(payload.data),
                 );
-                server.plugin_manager.fire_blocking(server, &mut event);
+                server.plugin_manager.fire_blocking(server, event);
 
                 if channel_str == "minecraft:register" {
                     if let Ok(channels_data) = std::str::from_utf8(payload.data) {
@@ -1207,13 +1214,13 @@ impl JavaClient {
                                     player.clone(),
                                     ch.to_string(),
                                 );
-                                server.plugin_manager.fire_blocking(server, &mut reg_event);
-                                let mut ch_event = crate::plugin::api::events::player::player_channel::PlayerChannelEvent {
+                                reg_event = server.plugin_manager.fire_blocking(server, reg_event);
+                                let ch_event = crate::plugin::api::events::player::player_channel::PlayerChannelEvent {
                                     player: player.clone(),
                                     channel: ch.to_string(),
                                     cancelled: false,
                                 };
-                                server.plugin_manager.fire_blocking(server, &mut ch_event);
+                                server.plugin_manager.fire_blocking(server, ch_event);
                             }
                         }
                     }
@@ -1226,9 +1233,7 @@ impl JavaClient {
                                 player.clone(),
                                 ch.to_string(),
                             );
-                            server
-                                .plugin_manager
-                                .fire_blocking(server, &mut unreg_event);
+                            unreg_event = server.plugin_manager.fire_blocking(server, unreg_event);
                         }
                     }
                 } else if channel_str == "minecraft:brand" {
@@ -1267,12 +1272,12 @@ impl JavaClient {
                     &mut payload,
                     &version,
                 )?;
-                let mut event = crate::plugin::api::events::dialog::dialog_click_action::DialogClickActionEvent::new(
+                let event = crate::plugin::api::events::dialog::dialog_click_action::DialogClickActionEvent::new(
                     player.clone(),
                     packet.action_id.to_string(),
                     packet.payload.map(Bytes::copy_from_slice),
                 );
-                server.plugin_manager.fire_blocking(server, &mut event);
+                server.plugin_manager.fire_blocking(server, event);
             }
             id if id == SSelectTrade::to_id(version) => {
                 self.handle_select_trade(player, &SSelectTrade::read(&mut payload, &version)?);

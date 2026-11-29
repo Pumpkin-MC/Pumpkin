@@ -43,6 +43,19 @@ impl FollowTemptation {
             look_in_the_eyes: false,
         }
     }
+
+    #[must_use]
+    pub const fn new_with_eyes(
+        speed_modifier: fn(&dyn Mob) -> f32,
+        close_enough_distance: fn(&dyn Mob) -> f64,
+        look_in_the_eyes: bool,
+    ) -> Self {
+        Self {
+            speed_modifier,
+            close_enough_distance,
+            look_in_the_eyes,
+        }
+    }
 }
 
 impl Behavior for FollowTemptation {
@@ -95,7 +108,7 @@ impl Behavior for FollowTemptation {
         }
     }
 
-    fn stop(&mut self, tick: &mut BrainTick<'_>) {
+    fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
         tick.state
             .set(types::TEMPTATION_COOLDOWN_TICKS, TEMPTATION_COOLDOWN);
         tick.state.erase(types::WALK_TARGET.id());

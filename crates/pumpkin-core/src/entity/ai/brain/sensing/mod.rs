@@ -7,6 +7,7 @@ use super::memory::{MemoryModuleId, types};
 use super::{BrainTick, VisibilityContext};
 
 pub mod adult;
+pub mod armadillo_scare_detected;
 pub mod axolotl_attackables;
 pub mod dummy;
 pub mod frog_attackables;
@@ -46,12 +47,14 @@ pub enum SensorType {
     FrogAttackables,
     IsInWater,
     NearestAdult,
+    NearestAdultAnyType,
     NearestBed,
     VillagerBabies,
     VillagerHostiles,
     SecondaryPois,
     GolemDetected,
     AxolotlAttackables,
+    ArmadilloScareDetected,
 }
 
 impl SensorType {
@@ -68,12 +71,14 @@ impl SensorType {
             Self::FrogAttackables => "minecraft:frog_attackables",
             Self::IsInWater => "minecraft:is_in_water",
             Self::NearestAdult => "minecraft:nearest_adult",
+            Self::NearestAdultAnyType => "minecraft:nearest_adult_any_type",
             Self::NearestBed => "minecraft:nearest_bed",
             Self::VillagerBabies => "minecraft:villager_babies",
             Self::VillagerHostiles => "minecraft:villager_hostiles",
             Self::SecondaryPois => "minecraft:secondary_pois",
             Self::GolemDetected => "minecraft:golem_detected",
             Self::AxolotlAttackables => "minecraft:axolotl_attackables",
+            Self::ArmadilloScareDetected => "minecraft:armadillo_scare_detected",
         }
     }
 
@@ -90,10 +95,12 @@ impl SensorType {
             | Self::FrogAttackables
             | Self::IsInWater
             | Self::NearestAdult
+            | Self::NearestAdultAnyType
             | Self::NearestBed
             | Self::VillagerBabies
             | Self::VillagerHostiles
             | Self::AxolotlAttackables => DEFAULT_SCAN_RATE,
+            Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
             Self::GolemDetected => 200,
         }
@@ -111,12 +118,16 @@ impl SensorType {
             Self::FrogAttackables => Box::new(frog_attackables::FrogAttackablesSensor),
             Self::IsInWater => Box::new(is_in_water::IsInWaterSensor),
             Self::NearestAdult => Box::new(adult::AdultSensor),
+            Self::NearestAdultAnyType => Box::new(adult::AdultSensorAnyType),
             Self::NearestBed => Box::<nearest_bed::NearestBedSensor>::default(),
             Self::VillagerBabies => Box::new(villager_babies::VillagerBabiesSensor),
             Self::VillagerHostiles => Box::new(villager_hostiles::VillagerHostilesSensor),
             Self::SecondaryPois => Box::new(secondary_pois::SecondaryPoiSensor),
             Self::GolemDetected => Box::new(golem::GolemSensor),
             Self::AxolotlAttackables => Box::new(axolotl_attackables::AxolotlAttackablesSensor),
+            Self::ArmadilloScareDetected => {
+                Box::new(armadillo_scare_detected::ArmadilloScareDetectedSensor)
+            }
         }
     }
 

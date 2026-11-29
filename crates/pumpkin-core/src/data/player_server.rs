@@ -6,9 +6,9 @@ use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
-use std::sync::{Arc, atomic::Ordering};
 use std::{
     path::PathBuf,
+    sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
 use tracing::{debug, error};
@@ -55,9 +55,6 @@ impl ServerPlayerData {
         self.extract_data_and_save_player(player)
     }
 
-    /// Builds the NBT snapshot saved for a player.
-    ///
-    /// A player who has not been placed yet keeps no `Pos`, so the next join retries world spawn.
     fn snapshot(player: &Player) -> NbtCompound {
         let has_position = player.has_played_before.load(Ordering::Acquire);
         let mut nbt = NbtCompound::new();
@@ -86,6 +83,9 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
+                    if !player.client.should_persist_player_data() {
+                        continue;
+                    }
                     snapshots.push((player.gameprofile.id, Self::snapshot(player)));
                 }
             }
@@ -117,7 +117,12 @@ impl ServerPlayerData {
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
-            for player in world.players.load().iter() {
+            for player in world
+                .players
+                .load()
+                .iter()
+                .filter(|player| player.client.should_persist_player_data())
+            {
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
             }
@@ -176,7 +181,7 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
             return Ok(());
         }
 

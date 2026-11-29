@@ -217,6 +217,16 @@ impl MobEntity {
             .store(Vector3::new(input.x, input.y, f64::from(speed)));
     }
 
+    /// Vanilla `Mob.stopInPlace`.
+    pub fn stop_in_place(&self) {
+        self.steered().navigator().stop();
+        // Sideways and upward input; `set_speed` clears the forward input.
+        self.living_entity.movement_input.store(Vector3::default());
+        self.set_speed(0.0);
+        self.living_entity.entity.velocity.store(Vector3::default());
+        self.living_entity.entity.reset_angular_leash_momentum();
+    }
+
     const CONTROL_FLAGS_UPDATE_INTERVAL: i32 = 5;
     const AI_DISABLED_FLAG: u8 = 1;
     const LEFT_HANDED_FLAG: u8 = 2;
@@ -335,12 +345,12 @@ impl MobEntity {
             LeashTick::NotLeashed => {}
             LeashTick::Snapped => self.goals_selector.disable_control(Controls::MOVE),
             LeashTick::Elastic(holder) => {
-                self.when_leashed_to(&*holder);
+                self.when_leashed_to(mob, &*holder);
                 entity.check_fall_distance_accumulation(&self.living_entity);
                 mob.on_elastic_leash_pull();
             }
             LeashTick::CloseRange(holder) => {
-                self.when_leashed_to(&*holder);
+                self.when_leashed_to(mob, &*holder);
                 self.close_range_leash_behaviour(mob, &*holder);
             }
         }
@@ -349,11 +359,11 @@ impl MobEntity {
         }
     }
 
-    fn when_leashed_to(&self, holder: &dyn EntityBase) {
+    fn when_leashed_to(&self, mob: &dyn Mob, holder: &dyn EntityBase) {
         self.was_leashed.store(true, Relaxed);
         self.set_home_to(
             holder.get_entity().block_pos.load(),
-            Entity::LEASH_ELASTIC_DISTANCE as i32 - 1,
+            mob.mob_leash_elastic_distance() as i32 - 1,
         );
     }
 
@@ -390,8 +400,13 @@ impl MobEntity {
         if position_target_range == -1 {
             true
         } else {
-            self.position_target.load().squared_distance(block_pos)
-                < position_target_range * position_target_range
+            let target = self.position_target.load();
+            let dx = i64::from(target.0.x) - i64::from(block_pos.0.x);
+            let dy = i64::from(target.0.y) - i64::from(block_pos.0.y);
+            let dz = i64::from(target.0.z) - i64::from(block_pos.0.z);
+            let dist_sq = dx * dx + dy * dy + dz * dz;
+            let range = i64::from(position_target_range);
+            dist_sq < range * range
         }
     }
 
@@ -512,6 +527,10 @@ impl MobEntity {
             );
         }
 
+        // Vanilla `Animal.customServerAiStep`: love mode only lasts while adult and off cooldown.
+        if mob.as_animal().is_some() && mob.as_ageable().is_some_and(|a| a.get_age() != 0) {
+            self.reset_love_ticks();
+        }
         mob.custom_server_ai_step(caller);
 
         {
@@ -595,6 +614,23 @@ impl MobEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(slot.clone(), Self::GUARANTEED_DROP_CHANCE);
+    }
+
+    pub fn drop_preserved_equipment(&self) {
+        let preserved_slots: Vec<EquipmentSlot> = self
+            .living_entity
+            .equipment_drop_chances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|(_, chance)| **chance > 1.0)
+            .map(|(slot, _)| slot.clone())
+            .collect();
+
+        for slot in preserved_slots {
+            let item = self.set_item_slot(&slot, ItemStack::EMPTY.clone());
+            self.living_entity.entity.spawn_at_location(item);
+        }
     }
 
     /// Equips `stack` and tells tracking clients, returning what was in the slot.
@@ -1007,7 +1043,7 @@ impl MobEntity {
     }
 
     pub fn is_bright_enough_to_spawn(world: &World, pos: &BlockPos) -> bool {
-        world.get_max_local_raw_brightness(pos) > 8
+        world.get_raw_brightness(pos, 0) > 8
     }
 
     pub fn check_surface_water_animal_spawn_rules(world: &World, pos: &BlockPos) -> bool {
@@ -1110,14 +1146,39 @@ impl MobEntity {
             >= DAYLIGHT_BRIGHTNESS
     }
 
-    pub fn mob_interact(
-        &self,
-        player: &Arc<Player>,
-        item_stack: &mut ItemStack,
-        can_be_leashed: bool,
-    ) -> bool {
-        self.interact_leash(player, item_stack, can_be_leashed)
-            .unwrap_or(false)
+    fn transfer_player_leashes(&self, player: &Arc<Player>, can_be_leashed: bool) -> bool {
+        let entity = &self.living_entity.entity;
+        let player_entity = player.get_entity();
+        if !player_entity.is_sneaking() || !can_be_leashed || self.living_entity.is_baby() {
+            return false;
+        }
+        let world = entity.world.load();
+        let Some(this) = world.get_entity_by_id(entity.entity_id) else {
+            return false;
+        };
+        let mut any_leashed = false;
+        for mob in crate::entity::leashable_in_area(
+            &world,
+            entity.bounding_box.load().get_center(),
+            player_entity.entity_id,
+        ) {
+            if crate::entity::can_have_a_leash_attached_to(mob.as_ref(), this.as_ref())
+                && mob
+                    .get_entity()
+                    .leash_to_if_held_by(player_entity.entity_id, &this)
+            {
+                any_leashed = true;
+            }
+        }
+        if any_leashed {
+            world.emit_game_event(GameEvent::EntityAction.name(), entity.pos.load());
+            world.play_sound(
+                Sound::ItemLeadTied,
+                SoundCategory::Neutral,
+                &entity.pos.load(),
+            );
+        }
+        any_leashed
     }
 
     fn interact_leash(
@@ -1148,29 +1209,27 @@ impl MobEntity {
             return Some(true);
         }
 
-        if item_stack.item == &Item::LEAD
+        if item_stack.get_item() == &Item::LEAD
             && can_be_leashed
             && holder
                 .as_ref()
                 .is_none_or(|holder| holder.get_player().is_none())
         {
-            let diff = entity.pos.load() - player.get_entity().pos.load();
-            if diff.length_squared() <= Entity::LEASH_SNAP_DISTANCE * Entity::LEASH_SNAP_DISTANCE {
+            let world = entity.world.load();
+            if world
+                .get_entity_by_id(entity.entity_id)
+                .is_some_and(|this| {
+                    crate::entity::can_have_a_leash_attached_to(this.as_ref(), player.as_ref())
+                })
+            {
                 let new_holder: Arc<dyn EntityBase> = player.clone();
                 if !entity.fire_leash_event(&new_holder) {
                     return Some(false);
                 }
-                if holder.is_some() {
-                    if !entity.unleash() {
-                        return Some(false);
-                    }
-                    entity.spawn_at_location(ItemStack::new(1, &Item::LEAD));
+                if entity.has_leash_data() && !entity.drop_leash() {
+                    return Some(false);
                 }
-                entity.attach_leash(&new_holder);
-                if entity
-                    .get_leash_holder()
-                    .is_none_or(|holder| holder.get_entity().entity_id != player.entity_id())
-                {
+                if !entity.attach_leash_if_free(&new_holder) {
                     return Some(false);
                 }
                 if player.gamemode.load() != pumpkin_util::GameMode::Creative {
@@ -1333,9 +1392,7 @@ pub(crate) fn drop_from_gift_loot_table(
                 stack.item_count,
             );
         if let Some(server) = world.server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut drop_event);
+            drop_event = server.plugin_manager.fire_blocking(&server, drop_event);
         }
         if drop_event.cancelled {
             continue;
@@ -1586,7 +1643,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        false
+        let entity = self.get_entity();
+        entity.has_vehicle() || entity.is_leashed()
     }
 
     /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
@@ -1602,7 +1660,7 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn can_be_leashed(&self) -> bool {
-        true
+        !crate::entity::ai::target_match::TargetMatch::Enemy.matches(self.get_entity().entity_type)
     }
 
     fn should_stay_close_to_leash_holder(&self) -> bool {
@@ -1617,10 +1675,43 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    fn mob_can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        let passengers = self
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        passengers.len() < self.mob_max_passengers()
+            && !passengers
+                .iter()
+                .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
+    }
+
+    fn mob_on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
+
+    fn mob_on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
+
+    fn mob_notify_leash_holder(&self, _leashed: &dyn EntityBase) {}
+
+    fn mob_leash_snap_distance(&self) -> f64 {
+        Entity::LEASH_SNAP_DISTANCE
+    }
+
+    fn mob_leash_elastic_distance(&self) -> f64 {
+        Entity::LEASH_ELASTIC_DISTANCE
+    }
+
     fn on_elastic_leash_pull(&self) {}
 
     fn follow_leash_speed(&self) -> f64 {
         1.0
+    }
+
+    fn mob_dismount_location_for_passenger(
+        &self,
+        _passenger: &dyn EntityBase,
+    ) -> Option<Vector3<f64>> {
+        None
     }
 
     fn mob_is_stepping_carefully(&self) -> bool {
@@ -1874,7 +1965,7 @@ pub trait Mob: EntityBase + Send + Sync {
                 hand: hand.packet_id(),
                 cancelled: false,
             };
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return Some(false);
             }
@@ -1903,9 +1994,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn check_spawn_obstruction(&self, world: &World) -> bool {
-        let bounding_box = self.get_entity().bounding_box.load();
-        !world.contains_any_liquid(bounding_box)
-            && world.get_entities_at_box(&bounding_box).is_empty()
+        let entity = self.get_entity();
+        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
     }
 
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
@@ -1941,6 +2031,14 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_is_pushed_by_fluids(&self) -> bool {
         true
+    }
+
+    fn can_stand_on_fluid(&self, _fluid: &pumpkin_data::fluid::Fluid) -> bool {
+        false
+    }
+
+    fn liquid_collision_shape(&self) -> Option<BoundingBox> {
+        None
     }
 
     fn pushes_entities(&self) -> bool {
@@ -2166,6 +2264,29 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
+    /// Vanilla `LivingEntity.actuallyHurt`: armor, absorption and health. A mob that overrides it
+    /// calls `LivingEntity::actually_hurt` first, like `super.actuallyHurt` in vanilla. Animals lose
+    /// their love mode first, as in vanilla `Animal.actuallyHurt`.
+    fn actually_hurt(
+        &self,
+        caller: &dyn EntityBase,
+        damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        damage: f32,
+    ) {
+        if self.as_animal().is_some() {
+            self.get_mob_entity().reset_love_ticks();
+        }
+        self.get_mob_entity().living_entity.actually_hurt(
+            caller,
+            damage_type,
+            source,
+            cause,
+            damage,
+        );
+    }
+
     /// Called after the base damage attempt, whether or not it applied damage.
     fn post_damage_with_context(
         &self,
@@ -2239,7 +2360,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn spawn_as_baby(&self) -> bool {
         self.as_ageable().is_some_and(|ageable| {
             ageable.set_baby(true);
-            true
+            ageable.is_baby()
         })
     }
 
@@ -2355,6 +2476,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn as_zombie(&self) -> Option<&zombie::ZombieEntityBase> {
+        None
+    }
+
+    fn as_strider(&self) -> Option<&crate::entity::passive::strider::StriderEntity> {
         None
     }
 
@@ -2583,7 +2708,7 @@ pub trait Mob: EntityBase + Send + Sync {
         if let Some(server) = world.server.upgrade() {
             let mut event =
                 EntityTargetEvent::new(mob.living_entity.entity.entity_id, target_id, reason);
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return false;
             }
@@ -2603,9 +2728,8 @@ pub trait Mob: EntityBase + Send + Sync {
         self.get_mob_entity().set_target(target);
     }
 
-    fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
-        self.get_mob_entity()
-            .mob_interact(player, item_stack, self.can_be_leashed())
+    fn mob_interact(&self, _player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
+        false
     }
 
     fn mob_interact_with_hand(
@@ -2627,7 +2751,7 @@ pub trait Mob: EntityBase + Send + Sync {
             mob.living_entity.entity.entity_id,
             player.clone(),
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         !event.cancelled
     }
 
@@ -2647,7 +2771,7 @@ pub trait Mob: EntityBase + Send + Sync {
             child_id,
             experience,
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         (!event.cancelled).then_some(event.experience)
     }
 
@@ -2657,13 +2781,13 @@ pub trait Mob: EntityBase + Send + Sync {
         player: Option<&Arc<Player>>,
     ) {
         let mob = self.get_mob_entity();
-        let mut event = crate::plugin::api::events::entity::entity_dye::EntityDyeEvent::new(
+        let event = crate::plugin::api::events::entity::entity_dye::EntityDyeEvent::new(
             mob.living_entity.entity.entity_id,
             color,
             player.cloned(),
         );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
@@ -2678,68 +2802,66 @@ pub trait Mob: EntityBase + Send + Sync {
             human_entity_id,
             ticks_in_love,
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         (!event.cancelled).then_some(event.ticks_in_love)
     }
 
     fn transform(&self, new_entity_id: i32, transform_reason: String) {
         let mob = self.get_mob_entity();
-        let mut event =
-            crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
-                mob.living_entity.entity.entity_id,
-                new_entity_id,
-                transform_reason,
-            );
+        let event = crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
+            mob.living_entity.entity.entity_id,
+            new_entity_id,
+            transform_reason,
+        );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn break_door(&self, block_pos: BlockPos) {
         let mob = self.get_mob_entity();
-        let mut event =
+        let event =
             crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent::new(
                 mob.living_entity.entity.entity_id,
                 block_pos,
             );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn enter_block(&self, block_pos: BlockPos) {
         let mob = self.get_mob_entity();
-        let mut event =
+        let event =
             crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent::new(
                 mob.living_entity.entity.entity_id,
                 block_pos,
             );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn interact(&self, block_pos: BlockPos) {
         let mob = self.get_mob_entity();
-        let mut event =
-            crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
-                mob.living_entity.entity.entity_id,
-                block_pos,
-            );
+        let event = crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
+            mob.living_entity.entity.entity_id,
+            block_pos,
+        );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn place_block(&self, block_pos: BlockPos, block_name: String) {
         let mob = self.get_mob_entity();
-        let mut event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
+        let event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
             mob.living_entity.entity.entity_id,
             block_pos,
             block_name,
         );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
@@ -2867,6 +2989,14 @@ pub trait Mob: EntityBase + Send + Sync {
             .can_be_pushed(Mob::on_climbable(self))
     }
 
+    fn mob_is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
+        false
+    }
+
+    fn mob_max_passengers(&self) -> usize {
+        1
+    }
+
     fn can_push_entity(&self, _other: &dyn EntityBase) -> bool {
         true
     }
@@ -2886,6 +3016,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Option<Vector3<f64>> {
+        self.mob_dismount_location_for_passenger(passenger)
+    }
+
     fn is_stepping_carefully(&self) -> bool {
         self.mob_is_stepping_carefully()
     }
@@ -2934,6 +3068,14 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.mob_is_pushable()
     }
 
+    fn is_collidable(&self, entity: Option<&dyn EntityBase>) -> bool {
+        self.mob_is_collidable(entity)
+    }
+
+    fn max_passengers(&self) -> usize {
+        self.mob_max_passengers()
+    }
+
     fn on_climbable(&self) -> bool {
         Mob::on_climbable(self)
     }
@@ -2944,6 +3086,30 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn support_quad_leash_as_holder(&self) -> bool {
         self.mob_support_quad_leash_as_holder()
+    }
+
+    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        self.mob_can_add_passenger(passenger)
+    }
+
+    fn on_passenger_added(&self, passenger: &dyn EntityBase, is_first_passenger: bool) {
+        self.mob_on_passenger_added(passenger, is_first_passenger);
+    }
+
+    fn on_passenger_removed(&self, passenger: &dyn EntityBase, is_last_passenger: bool) {
+        self.mob_on_passenger_removed(passenger, is_last_passenger);
+    }
+
+    fn notify_leash_holder(&self, leashed: &dyn EntityBase) {
+        self.mob_notify_leash_holder(leashed);
+    }
+
+    fn leash_snap_distance(&self) -> f64 {
+        self.mob_leash_snap_distance()
+    }
+
+    fn leash_elastic_distance(&self) -> f64 {
+        self.mob_leash_elastic_distance()
     }
 
     fn on_lightning_strike(
@@ -2996,6 +3162,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
         if mob_entity.breeding_cooldown.load(Relaxed) > 0 {
             mob_entity.breeding_cooldown.fetch_sub(1, Relaxed);
+        }
+
+        if self.as_animal().is_some() && self.as_ageable().is_some_and(|a| a.get_age() != 0) {
+            mob_entity.reset_love_ticks();
         }
 
         if mob_entity.love_ticks.load(Relaxed) > 0 {
@@ -3120,6 +3290,12 @@ impl<T: Mob + Send + 'static> EntityBase for T {
                 .get_pumpkin_item(item_stack.item.id)?
                 .use_on_entity(item_stack, player, target);
             emit_entity_interact(entity, player);
+            return Some(true);
+        }
+        if self
+            .get_mob_entity()
+            .transfer_player_leashes(player, self.can_be_leashed())
+        {
             return Some(true);
         }
         if let Some(handled) = super::interact_with_shears(self, player, item_stack, hand) {
@@ -3901,6 +4077,46 @@ mod lifecycle_tests {
         assert!(cow_navigating);
         assert!(!rider_navigating);
         assert!(steers_itself);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn animal_server_ai_step_clears_love_when_age_is_nonzero()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ageable::AgeableMob;
+        use crate::entity::passive::armadillo::ArmadilloEntity;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let armadillo = ArmadilloEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ARMADILLO,
+        ));
+
+        armadillo.mob_entity.set_love_ticks(600, None);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let adult_in_love = armadillo.mob_entity.is_in_love();
+
+        armadillo.set_age(6000);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let cooldown_in_love = armadillo.mob_entity.is_in_love();
+
+        armadillo.set_baby(true);
+        armadillo.mob_entity.set_love_ticks(600, None);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let baby_in_love = armadillo.mob_entity.is_in_love();
+
+        world.level.shutdown().await;
+        assert!(adult_in_love);
+        assert!(!cooldown_in_love);
+        assert!(!baby_in_love);
         Ok(())
     }
 }
