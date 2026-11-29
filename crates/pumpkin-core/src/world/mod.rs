@@ -7758,19 +7758,26 @@ impl World {
     }
 
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
+        let is_valid_position =
+            |pos: BlockPos| pos.chunk_position() == chunk_pos && self.is_in_build_limit(pos);
         let Some(migrated) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
-            let pending: Vec<_> = chunk
-                .pending_block_entities
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .keys()
-                .copied()
-                .collect();
+            let pending: Vec<_> = {
+                let mut records = chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let count = records.len();
+                records.retain(|position, _| is_valid_position(*position));
+                if records.len() != count {
+                    chunk.mark_dirty(true);
+                }
+                records.keys().copied().collect()
+            };
             let legacy = chunk.legacy_block_entity_positions();
             let checked_legacy = legacy.is_some();
             let mut migrated = Vec::new();
             for pos in pending.into_iter().chain(legacy.into_iter().flatten()) {
-                if pos.chunk_position() != chunk_pos || !self.is_in_build_limit(pos) {
+                if !is_valid_position(pos) {
                     continue;
                 }
                 let already_loaded = self
@@ -9438,33 +9445,20 @@ mod tests {
         Ok(())
     }
 
-    #[tokio::test]
-    async fn dense_legacy_block_entity_chunk_round_trips_in_pump_format()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_nbt::{Nbt, tag::NbtTag};
-        use pumpkin_world::chunk::{
-            ChunkData,
-            format::{
-                anvil::{SingleChunkDataSerializer, WORLD_DATA_VERSION},
-                pump::PumpFile,
-            },
-            io::{Dirtiable, FileIO, LoadedData, file_manager::ChunkFileManager},
-            palette::BlockPalette,
-        };
-        use std::sync::Arc;
+    fn dense_furnace_anvil_fixture(
+        chunk_pos: Vector2<i32>,
+        full_sections: i32,
+        misplaced: &[BlockPos],
+    ) -> NbtCompound {
+        use pumpkin_nbt::tag::NbtTag;
+        use pumpkin_world::chunk::format::anvil::WORLD_DATA_VERSION;
 
-        // Sixteen full sections reach the old decoder limit. Recovery must save the next one too.
-        const FULL_SECTIONS: i32 = 17;
-
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let chunk_pos = Vector2::new(0, 0);
         let mut furnace = NbtCompound::new();
         furnace.put_string("Name", "minecraft:furnace".into());
         let mut block_states = NbtCompound::new();
         block_states.put_list("palette", vec![NbtTag::Compound(furnace)]);
 
-        let sections = (0..FULL_SECTIONS)
+        let sections = (0..full_sections)
             .map(|y| {
                 let mut section = NbtCompound::new();
                 section.put_int("Y", y);
@@ -9479,17 +9473,58 @@ mod tests {
         legacy.put_int("yPos", 0);
         legacy.put_string("Status", "minecraft:full".into());
         legacy.put_list("sections", sections);
+        let mut records = Vec::new();
+        for pos in misplaced {
+            let mut wrong = record(None, "minecraft:furnace");
+            wrong.put_int("x", pos.0.x);
+            wrong.put_int("y", pos.0.y);
+            wrong.put_int("z", pos.0.z);
+            records.push(NbtTag::Compound(wrong));
+        }
+        let mut valid = record(None, "minecraft:furnace");
+        valid.put_int("x", 0);
+        valid.put_int("y", 0);
+        valid.put_int("z", 0);
+        let mut custom = NbtCompound::new();
+        custom.put_int("marker", 42);
+        valid.put_compound("PumpkinCustomData", custom);
+        records.push(NbtTag::Compound(valid));
+        legacy.put_list("block_entities", records);
+        legacy
+    }
+
+    #[tokio::test]
+    async fn dense_legacy_block_entity_chunk_round_trips_in_pump_format()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_nbt::Nbt;
+        use pumpkin_world::chunk::{
+            ChunkData,
+            format::{anvil::SingleChunkDataSerializer, pump::PumpFile},
+            io::{Dirtiable, FileIO, LoadedData, file_manager::ChunkFileManager},
+            palette::BlockPalette,
+        };
+        use std::sync::Arc;
+
+        // Sixteen full sections reach the old decoder limit. Recovery must save the next one too.
+        const FULL_SECTIONS: i32 = 17;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk_pos = Vector2::new(0, 0);
+        let misplaced = [BlockPos::new(-1, 0, 0), BlockPos::new(0, 10_000, 0)];
+        let legacy = dense_furnace_anvil_fixture(chunk_pos, FULL_SECTIONS, &misplaced);
         let chunk = Arc::new(ChunkData::from_bytes(
             &Nbt::from(legacy).write(),
             chunk_pos,
         )?);
-        assert!(
-            chunk
+        let has_misplaced_records = {
+            let records = chunk
                 .pending_block_entities
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
-        );
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            misplaced.iter().all(|pos| records.contains_key(pos))
+        };
+        assert!(has_misplaced_records);
         assert!(!chunk.is_dirty());
 
         world.level.loaded_chunks.insert(chunk_pos, chunk.clone());
@@ -9515,7 +9550,7 @@ mod tests {
         assert!(reloaded.legacy_block_entity_positions().is_none());
         let last = BlockPalette::SIZE as i32 - 1;
         let last_furnace = BlockPos::new(last, FULL_SECTIONS * BlockPalette::SIZE as i32 - 1, last);
-        let (record_count, has_last_furnace) = {
+        let (count, last_is_furnace, removed_misplaced, retained_marker) = {
             let records = reloaded
                 .pending_block_entities
                 .lock()
@@ -9523,13 +9558,20 @@ mod tests {
             let last_id = records
                 .get(&last_furnace)
                 .and_then(|record| record.get_string("id"));
-            (records.len(), last_id == Some("minecraft:furnace"))
+            (
+                records.len(),
+                last_id == Some("minecraft:furnace"),
+                misplaced.iter().all(|pos| !records.contains_key(pos)),
+                records
+                    .get(&BlockPos::new(0, 0, 0))
+                    .and_then(|record| record.get_compound("PumpkinCustomData"))
+                    .and_then(|custom| custom.get_int("marker")),
+            )
         };
-        assert_eq!(record_count, FULL_SECTIONS as usize * BlockPalette::VOLUME);
-        assert!(
-            has_last_furnace,
-            "missing recovered furnace at {last_furnace:?}"
-        );
+        assert_eq!(count, FULL_SECTIONS as usize * BlockPalette::VOLUME);
+        assert!(last_is_furnace);
+        assert!(removed_misplaced);
+        assert_eq!(retained_marker, Some(42));
         world.level.shutdown().await;
         Ok(())
     }

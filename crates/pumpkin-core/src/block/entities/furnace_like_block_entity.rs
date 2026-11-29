@@ -737,6 +737,23 @@ macro_rules! impl_block_entity_for_cooking {
                 Some(self)
             }
 
+            fn on_block_replaced(
+                self: Arc<Self>,
+                world: &Arc<$crate::world::World>,
+                position: &pumpkin_util::math::position::BlockPos,
+            ) {
+                let inventory: Arc<dyn pumpkin_inventory::Inventory> = self.clone();
+                world.scatter_inventory(position, &inventory);
+                let experience = self.extract_experience_from_recipes();
+                if experience > 0 {
+                    $crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                        world,
+                        position.to_centered_f64(),
+                        experience as u32,
+                    );
+                }
+            }
+
             fn is_comparator_dirty(&self) -> bool {
                 self.comparator_dirty.load(Ordering::Relaxed)
             }

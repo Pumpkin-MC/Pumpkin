@@ -13,12 +13,9 @@ use pumpkin_inventory::{
 };
 use pumpkin_macros::pumpkin_block;
 
-use crate::{
-    block::{
-        BlockBehaviour, BrokenArgs, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs,
-        NormalUseArgs, OnPlaceArgs, registry::BlockActionResult,
-    },
-    entity::experience_orb::ExperienceOrbEntity,
+use crate::block::{
+    BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
+    OnPlaceArgs, registry::BlockActionResult,
 };
 
 struct FurnaceScreenFactory {
@@ -120,20 +117,6 @@ impl BlockBehaviour for FurnaceBlock {
         props.to_state_id(args.block)
     }
 
-    fn broken(&self, args: BrokenArgs<'_>) {
-        // Extract and drop accumulated XP as orbs before removing the block entity
-        if let Some(block_entity) = args.world.get_block_entity(args.position)
-            && let Some(experience_container) = block_entity.to_experience_container()
-        {
-            let xp = experience_container.extract_experience();
-            if xp > 0 {
-                let pos = args.position.to_f64();
-                ExperienceOrbEntity::spawn(args.world, pos, xp as u32);
-            }
-        }
-        args.world.remove_block_entity(args.position);
-    }
-
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
         crate::block::container_comparator_output(&args)
     }
@@ -141,6 +124,150 @@ impl BlockBehaviour for FurnaceBlock {
 
 #[cfg(test)]
 mod tests {
+    use crate::{
+        block::entities::{BlockEntity, barrel::BarrelBlockEntity},
+        plugin::{EventRwHandler, api::events::entity::entity_spawn::EntitySpawnEvent},
+        server::Server,
+    };
+    use pumpkin_data::{Block, entity::EntityType};
+    use pumpkin_world::world::BlockFlags;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct ReplaceFurnaceOnDrop {
+        replacement: Arc<BarrelBlockEntity>,
+        installed: AtomicBool,
+        saw_experience: AtomicBool,
+    }
+
+    impl EventRwHandler<EntitySpawnEvent> for ReplaceFurnaceOnDrop {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntitySpawnEvent,
+        ) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send + 'a>> {
+            Box::pin(async move {
+                let entity_type = event.entity_type.parse::<u16>();
+                if entity_type == Ok(EntityType::EXPERIENCE_ORB.id) {
+                    self.saw_experience.store(true, Ordering::Relaxed);
+                }
+                if entity_type == Ok(EntityType::ITEM.id)
+                    && !self.installed.swap(true, Ordering::Relaxed)
+                {
+                    let pos = self.replacement.get_position();
+                    event.world.set_block_state(
+                        &pos,
+                        Block::BARREL.default_state.id,
+                        BlockFlags::NOTIFY_ALL,
+                    );
+                    event.world.add_block_entity(self.replacement.clone());
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn breaking_furnace_drops_its_experience_and_preserves_a_reentrant_replacement()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{
+            block::entities::furnace::FurnaceBlockEntity,
+            data::VanillaData,
+            entity::player::Player,
+            net::{ClientPlatform, GameProfile, PlayerConfig},
+            plugin::EventPriority,
+        };
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_inventory::Inventory;
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_util::{GameMode, math::position::BlockPos};
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().join("world").to_string_lossy().into_owned(),
+            allow_nether: false,
+            allow_end: false,
+            spawn_protection: 0,
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing test world")?;
+        let pos = BlockPos::new(8, 64, 8);
+        let chunk_pos = pos.chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
+        world.set_block_state(
+            &pos,
+            Block::FURNACE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let mut recipes = NbtCompound::new();
+        recipes.put_int("minecraft:iron_ingot_from_smelting_iron_ore", 10);
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("RecipesUsed", recipes);
+        let furnace = Arc::new(FurnaceBlockEntity::from_nbt(&nbt, pos));
+        furnace.set_stack(0, ItemStack::new(3, &Item::IRON_ORE));
+        world.add_block_entity(furnace);
+
+        let replacement = Arc::new(BarrelBlockEntity::new(pos));
+        replacement.set_stack(0, ItemStack::new(7, &Item::DIAMOND));
+        let handler = Arc::new(ReplaceFurnaceOnDrop {
+            replacement: replacement.clone(),
+            installed: AtomicBool::new(false),
+            saw_experience: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::simulated_player(false)),
+            GameProfile {
+                id: uuid::Uuid::new_v4(),
+                name: "Notch".into(),
+                properties: arc_swap::ArcSwap::from_pointee(vec![]),
+                profile_actions: None,
+            },
+            PlayerConfig::default(),
+            &world,
+            GameMode::Creative,
+        ));
+        assert!(player.break_block(&pos));
+        assert!(handler.installed.load(Ordering::Relaxed));
+        assert_eq!(world.get_block(&pos), &Block::BARREL);
+        let registered: Arc<dyn BlockEntity> = replacement.clone();
+        assert!(
+            world.is_registered_block_entity(&registered),
+            "break removed the replacement barrel"
+        );
+        assert_eq!(replacement.get_stack(0).get_item(), &Item::DIAMOND);
+        assert_eq!(replacement.get_stack(0).item_count, 7);
+        assert!(
+            handler.saw_experience.load(Ordering::Relaxed),
+            "the outgoing furnace lost its experience"
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn furnace_callback_preserves_the_registered_inventory()
     -> Result<(), Box<dyn std::error::Error>> {
