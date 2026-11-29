@@ -387,6 +387,14 @@ impl ChunkSections {
         }
     }
 
+    /// Checks whether the absolute height is backed by this chunk's block sections.
+    #[must_use]
+    pub fn contains_absolute_y(&self, y: i32) -> bool {
+        y.checked_sub(self.min_y)
+            .and_then(|relative_y| usize::try_from(relative_y).ok())
+            .is_some_and(|relative_y| relative_y / BlockPalette::SIZE < self.count)
+    }
+
     #[must_use]
     pub fn get_block_absolute_y(
         &self,

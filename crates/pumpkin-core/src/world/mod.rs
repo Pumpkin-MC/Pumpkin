@@ -7758,9 +7758,12 @@ impl World {
     }
 
     fn migrate_pending_block_entities(&self, chunk_pos: Vector2<i32>) {
-        let is_valid_position =
-            |pos: BlockPos| pos.chunk_position() == chunk_pos && self.is_in_build_limit(pos);
         let Some(migrated) = self.level.read_chunk_sync(&chunk_pos, |chunk| {
+            let is_valid_position = |pos: BlockPos| {
+                pos.chunk_position() == chunk_pos
+                    && self.is_in_build_limit(pos)
+                    && chunk.section.contains_absolute_y(pos.0.y)
+            };
             let pending: Vec<_> = {
                 let mut records = chunk
                     .pending_block_entities
@@ -9511,7 +9514,16 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
         let chunk_pos = Vector2::new(0, 0);
-        let misplaced = [BlockPos::new(-1, 0, 0), BlockPos::new(0, 10_000, 0)];
+        let below_sections = BlockPos::new(0, -1, 0);
+        let above_sections = BlockPos::new(0, 300, 0);
+        assert!(world.is_in_build_limit(below_sections));
+        assert!(world.is_in_build_limit(above_sections));
+        let misplaced = [
+            BlockPos::new(-1, 0, 0),
+            BlockPos::new(0, 10_000, 0),
+            below_sections,
+            above_sections,
+        ];
         let legacy = dense_furnace_anvil_fixture(chunk_pos, FULL_SECTIONS, &misplaced);
         let chunk = Arc::new(ChunkData::from_bytes(
             &Nbt::from(legacy).write(),
