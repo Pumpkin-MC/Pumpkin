@@ -279,22 +279,27 @@ impl Goal for DolphinSwimToTreasureGoal {
 }
 
 struct DolphinSwimWithPlayerGoal {
-    player: Option<Arc<dyn EntityBase>>,
+    player: Option<Weak<dyn EntityBase>>,
     retained_player: Arc<crossbeam::atomic::AtomicCell<Option<i32>>>,
 }
 
 impl DolphinSwimWithPlayerGoal {
-    fn give_grace(&self) {
-        if let Some(player) = self.player.as_ref().and_then(|player| player.get_player()) {
-            player.add_effect(Effect {
-                effect_type: &StatusEffect::DOLPHINS_GRACE,
-                duration: 100,
-                amplifier: 0,
-                ambient: false,
-                show_particles: true,
-                show_icon: true,
-                blend: false,
-            });
+    fn give_grace(&self, source: &dyn EntityBase) {
+        if let Some(player) = self.player.as_ref().and_then(Weak::upgrade)
+            && let Some(player) = player.get_player()
+        {
+            player.add_effect_with_source(
+                Effect {
+                    effect_type: &StatusEffect::DOLPHINS_GRACE,
+                    duration: 100,
+                    amplifier: 0,
+                    ambient: false,
+                    show_particles: true,
+                    show_icon: true,
+                    blend: false,
+                },
+                source,
+            );
         }
     }
 }
@@ -306,42 +311,45 @@ impl Goal for DolphinSwimWithPlayerGoal {
         let conditions = TargetPredicate::create_non_attackable()
             .set_base_max_distance(10.0)
             .ignore_visibility();
-        self.player = TargetMatch::Type(&EntityType::PLAYER).find_nearest(
+        let found = TargetMatch::Type(&EntityType::PLAYER).find_nearest(
             &world,
             &SearchArea::from_feet(entity, 10.0, 0.0).players_anywhere(),
             |player| conditions.test(&world, Some(mob), player),
         );
-        let can_start = self.player.as_ref().is_some_and(|player| {
+        let can_start = found.as_ref().is_some_and(|player| {
             player.get_entity().is_swimming()
                 && mob.get_mob_entity().get_target().is_none_or(|target| {
                     target.get_entity().entity_id != player.get_entity().entity_id
                 })
         });
-        if !can_start {
+        if can_start {
+            self.player = found.as_ref().map(Arc::downgrade);
+            self.retained_player
+                .store(found.as_ref().map(|player| player.get_entity().entity_id));
+        } else {
             self.player = None;
+            self.retained_player.store(None);
         }
-        self.retained_player.store(
-            self.player
-                .as_ref()
-                .map(|player| player.get_entity().entity_id),
-        );
         can_start
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        self.player.as_ref().is_some_and(|player| {
-            player.get_entity().is_swimming()
-                && player
-                    .get_entity()
-                    .pos
-                    .load()
-                    .squared_distance_to_vec(&mob.get_entity().pos.load())
-                    < 256.0
-        })
+        self.player
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|player| {
+                player.get_entity().is_swimming()
+                    && player
+                        .get_entity()
+                        .pos
+                        .load()
+                        .squared_distance_to_vec(&mob.get_entity().pos.load())
+                        < 256.0
+            })
     }
 
-    fn start(&mut self, _mob: &dyn Mob) {
-        self.give_grace();
+    fn start(&mut self, mob: &dyn Mob) {
+        self.give_grace(mob);
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
@@ -351,7 +359,7 @@ impl Goal for DolphinSwimWithPlayerGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
-        let Some(player) = &self.player else {
+        let Some(player) = self.player.as_ref().and_then(Weak::upgrade) else {
             return;
         };
         let target = player.get_entity();
@@ -383,7 +391,7 @@ impl Goal for DolphinSwimWithPlayerGoal {
             );
         }
         if target.is_swimming() && mob.get_random().random_range(0..6) == 0 {
-            self.give_grace();
+            self.give_grace(mob);
         }
     }
 
@@ -521,7 +529,7 @@ fn drop_item(mob: &dyn Mob) -> bool {
         stack.item_count,
     );
     if let Some(server) = world.server.upgrade() {
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
     }
     if event.cancelled {
         return false;
@@ -640,7 +648,7 @@ enum FollowEntityGoal {
 
 struct FollowPlayerRiddenEntityGoal {
     targets: fn(&dyn EntityBase) -> bool,
-    player: Option<Arc<dyn EntityBase>>,
+    player: Option<Weak<dyn EntityBase>>,
     retained_player: Arc<crossbeam::atomic::AtomicCell<Option<i32>>>,
     time_to_recalc_path: i32,
     current_goal: FollowEntityGoal,
@@ -682,6 +690,7 @@ impl Goal for FollowPlayerRiddenEntityGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         self.player
             .as_ref()
+            .and_then(Weak::upgrade)
             .is_some_and(|player| Self::has_moved(player.as_ref()))
             || self
                 .nearby_controllers(mob)
@@ -690,14 +699,17 @@ impl Goal for FollowPlayerRiddenEntityGoal {
     }
 
     fn should_continue(&mut self, _mob: &dyn Mob) -> bool {
-        self.player.as_ref().is_some_and(|player| {
-            player.get_entity().has_vehicle() && Self::has_moved(player.as_ref())
-        })
+        self.player
+            .as_ref()
+            .and_then(Weak::upgrade)
+            .is_some_and(|player| {
+                player.get_entity().has_vehicle() && Self::has_moved(player.as_ref())
+            })
     }
 
     fn start(&mut self, mob: &dyn Mob) {
         if let Some(player) = self.nearby_controllers(mob).first() {
-            self.player = Some(player.clone());
+            self.player = Some(Arc::downgrade(player));
             self.retained_player
                 .store(Some(player.get_entity().entity_id));
         }
@@ -711,7 +723,7 @@ impl Goal for FollowPlayerRiddenEntityGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
-        let Some(player) = &self.player else {
+        let Some(player) = self.player.as_ref().and_then(Weak::upgrade) else {
             return;
         };
         let living = &mob.get_mob_entity().living_entity;

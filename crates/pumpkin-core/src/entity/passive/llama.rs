@@ -167,10 +167,7 @@ impl LlamaEntity {
 
     fn is_leashed_to_wandering_trader(&self) -> bool {
         self.get_entity()
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
+            .get_leash_holder()
             .is_some_and(|holder| holder.get_entity().entity_type == &EntityType::WANDERING_TRADER)
     }
 
@@ -304,11 +301,6 @@ impl AgeableMob for LlamaEntity {
     fn get_ageable_data(&self) -> &AgeableData {
         &self.ageable_data
     }
-
-    fn age_boundary_reached(&self) {
-        let entity = self.get_entity();
-        entity.set_default_dimensions(Entity::age_dimensions(entity.entity_type, self.is_baby()));
-    }
 }
 
 impl Animal for LlamaEntity {
@@ -327,8 +319,9 @@ impl Animal for LlamaEntity {
         {
             self.set_offspring_attributes(partner, baby.as_ref());
             let mut rng = self.get_random();
+            // A summoned llama has strength 0, which would make the range empty.
             let mut strength =
-                rng.random_range(0..self.get_strength().max(other.get_strength())) + 1;
+                rng.random_range(0..self.get_strength().max(other.get_strength()).max(1)) + 1;
             if rng.random::<f32>() < 0.03 {
                 strength += 1;
             }
@@ -491,6 +484,10 @@ impl CustomSound for LlamaEntity {
 }
 
 impl Mob for LlamaEntity {
+    fn on_climbable(&self) -> bool {
+        false
+    }
+
     fn on_elastic_leash_pull(&self) {
         if self.is_eating() {
             self.set_eating(false);

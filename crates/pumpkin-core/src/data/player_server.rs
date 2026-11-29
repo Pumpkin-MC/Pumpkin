@@ -72,7 +72,7 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
-                    if !player.has_played_before.load(Ordering::Relaxed) {
+                    if !Self::should_save_player(player) {
                         continue;
                     }
                     let mut nbt = NbtCompound::new();
@@ -108,7 +108,12 @@ impl ServerPlayerData {
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
-            for player in world.players.load().iter() {
+            for player in world
+                .players
+                .load()
+                .iter()
+                .filter(|player| Self::should_save_player(player))
+            {
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
             }
@@ -155,6 +160,12 @@ impl ServerPlayerData {
         }
     }
 
+    fn should_save_player(player: &Player) -> bool {
+        // A first join can end before the player's spawn position has been initialized.
+        player.has_played_before.load(Ordering::Relaxed)
+            && player.client.should_persist_player_data()
+    }
+
     /// Extracts and saves data from a player.
     ///
     /// This function extracts NBT data from a player and saves it to disk.
@@ -167,9 +178,7 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        // A rejected first spawn must not create a returning-player data file
-        // containing the uninitialized position.
-        if !self.storage.is_save_enabled() || !player.has_played_before.load(Ordering::Relaxed) {
+        if !self.storage.is_save_enabled() || !Self::should_save_player(player) {
             return Ok(());
         }
 

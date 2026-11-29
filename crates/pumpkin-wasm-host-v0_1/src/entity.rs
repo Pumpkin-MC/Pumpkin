@@ -389,14 +389,23 @@ impl HostEntity for PluginHostState {
             Vector3::new(pos.x + x, pos.y + y, pos.z + z),
         );
         let world = entity.get_entity().world.load_full();
-        let entities = world.get_entities_at_box(&box_range);
+        // Players are kept in their own list, outside the entity query.
+        let mut added = std::collections::HashSet::from([entity.get_entity().entity_id]);
 
         let mut result = Vec::new();
-        for e in entities {
-            // Don't include the entity itself
-            if e.get_entity().entity_id != entity.get_entity().entity_id {
+        for e in world.get_entities_at_box(&box_range) {
+            if added.insert(e.get_entity().entity_id) {
                 result.push(
                     self.add(e)
+                        .map_err(|_| wasmtime::Error::msg("failed to add entity resource"))?,
+                );
+            }
+        }
+        for player in world.get_players_at_box(&box_range) {
+            let player: Arc<dyn pumpkin_core::entity::EntityBase> = player;
+            if added.insert(player.get_entity().entity_id) {
+                result.push(
+                    self.add(player)
                         .map_err(|_| wasmtime::Error::msg("failed to add entity resource"))?,
                 );
             }
@@ -409,13 +418,8 @@ impl HostEntity for PluginHostState {
         entity: Resource<Entity>,
     ) -> wasmtime::Result<Option<Resource<Entity>>> {
         let entity = self.get(&entity)?.clone();
-        let vehicle = entity
-            .get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(v) = vehicle.as_ref() {
-            Ok(Some(self.add(Arc::clone(v)).map_err(|_| {
+        if let Some(v) = entity.get_entity().get_vehicle() {
+            Ok(Some(self.add(v).map_err(|_| {
                 wasmtime::Error::msg("failed to add entity resource")
             })?))
         } else {
@@ -802,13 +806,7 @@ impl crate::pumpkin::plugin::world::HostEntityWithStore<PluginHostState>
         plugin
             .store
             .pump_blocking(&mut host, move || {
-                let current_vehicle = entity
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(current_vehicle) = current_vehicle {
+                if let Some(current_vehicle) = entity.get_entity().get_vehicle() {
                     current_vehicle
                         .get_entity()
                         .remove_passenger(entity.get_entity().entity_id);

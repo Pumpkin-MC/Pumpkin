@@ -233,7 +233,11 @@ async fn null_source_spawn_collision_uses_vanilla_entity_filters() {
     let fixture = SpawnWorld::new();
     let world = Arc::new(fixture.world);
     let feet = BlockPos::new(0, 65, 0);
-    for entity_type in [&EntityType::COW, &EntityType::MINECART] {
+    for entity_type in [
+        &EntityType::COW,
+        &EntityType::MINECART,
+        &EntityType::CUSHION,
+    ] {
         let entity = from_type(entity_type, feet.to_f64(), &world, uuid::Uuid::new_v4());
         world.entities.store(Arc::new(vec![entity]));
         assert!(world.no_collision_no_liquid_at(&feet));

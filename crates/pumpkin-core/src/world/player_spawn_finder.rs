@@ -1,7 +1,6 @@
 use pumpkin_data::{
     BlockId,
     entity::EntityType,
-    fluid::Fluid,
     tag::{self, Taggable},
 };
 use pumpkin_util::{
@@ -14,7 +13,7 @@ use rustc_hash::FxHashSet;
 
 use super::World;
 use crate::entity::{
-    EntityBase, ageable::AgeableMob, mob::shulker::ShulkerEntity,
+    EntityBase, living::LivingEntity, mob::shulker::ShulkerEntity,
     passive::happy_ghast::HappyGhastEntity, spawn_util::is_face_full_up, vehicle::boat::BoatEntity,
 };
 
@@ -74,13 +73,9 @@ fn can_be_collided_with(entity: &dyn EntityBase) -> bool {
     if any.is::<ShulkerEntity>() {
         return entity
             .get_living_entity()
-            .is_some_and(|living| living.health.load() > 0.0);
+            .is_some_and(LivingEntity::is_alive);
     }
-    any.downcast_ref::<HappyGhastEntity>().is_some_and(|ghast| {
-        !ghast.is_baby()
-            && ghast.mob_entity.living_entity.health.load() > 0.0
-            && ghast.is_on_still_timeout()
-    })
+    any.is::<HappyGhastEntity>() && entity.is_collidable(None)
 }
 
 impl World {
@@ -164,15 +159,10 @@ impl World {
             return false;
         }
 
-        let entity_box = player_box.expand_all(COLLISION_EPSILON);
-        !self.entities.load().iter().any(|entity| {
-            can_be_collided_with(entity.as_ref())
-                && entity
-                    .get_entity()
-                    .bounding_box
-                    .load()
-                    .intersects(&entity_box)
-        })
+        !self
+            .get_entities_at_box(&expanded)
+            .iter()
+            .any(|entity| can_be_collided_with(entity.as_ref()))
     }
 
     pub(super) fn fixup_spawn_height_at(&self, mut position: BlockPos) -> BlockPos {
@@ -224,10 +214,9 @@ impl World {
             (self.get_bottom_y()..=surface)
                 .rev()
                 .find(|y| {
-                    let pos = BlockPos::new(x, *y, z);
-                    self.get_block(&pos)
-                        .has_tag(&tag::Block::MINECRAFT_BLOCKS_MOTION_IN_HEIGHTMAP)
-                        || self.get_fluid(&pos).id != Fluid::EMPTY.id
+                    let (block, state) = self.get_block_and_state(&BlockPos::new(x, *y, z));
+                    block.has_tag(&tag::Block::MINECRAFT_BLOCKS_MOTION_IN_HEIGHTMAP)
+                        || state.is_liquid()
                 })
                 .unwrap_or(self.get_bottom_y() - 1)
         };
@@ -246,10 +235,11 @@ impl World {
         }
         for y in (self.get_bottom_y()..=top + 1).rev() {
             let pos = BlockPos::new(x, y, z);
-            if self.get_fluid(&pos).id != Fluid::EMPTY.id {
+            let state = self.get_block_state(&pos);
+            if state.is_liquid() {
                 break;
             }
-            if is_face_full_up(self.get_block_state(&pos)) {
+            if is_face_full_up(state) {
                 return Some(pos.up());
             }
         }

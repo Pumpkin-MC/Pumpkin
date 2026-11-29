@@ -188,6 +188,10 @@ impl Mob for PufferfishEntity {
         }
     }
 
+    fn mob_receives_player_touch(&self) -> bool {
+        true
+    }
+
     fn mob_player_collision(&self, player: &Arc<Player>) {
         let this: &dyn EntityBase = self;
         if !this.do_teams_allow_damage(player.as_ref()) {
@@ -210,8 +214,7 @@ impl Mob for PufferfishEntity {
                     0.0,
                 ));
             }
-            // Through the player, so `effects_changed` advancements trigger like vanilla.
-            player.add_effect(Self::poison(state));
+            player.add_effect_with_source(Self::poison(state), this);
         }
     }
 

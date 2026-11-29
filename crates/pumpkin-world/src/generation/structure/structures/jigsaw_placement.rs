@@ -321,7 +321,7 @@ impl Placer {
                 continue;
             };
 
-            if target_pool.elements.is_empty() && target_pool.id != "minecraft:empty" {
+            if target_pool.elements().is_empty() && target_pool.id != "minecraft:empty" {
                 tracing::warn!("Empty or non-existent pool: {}", pool_name);
                 continue;
             }
@@ -522,7 +522,7 @@ impl Placer {
                                     self.placing.add(
                                         PieceState {
                                             piece_idx: target_piece_idx,
-                                            free: children_free.clone(),
+                                            free: children_free,
                                             depth: depth + 1,
                                         },
                                         placement_priority,
@@ -687,7 +687,7 @@ impl JigsawPlacement {
             junctions: Vec::new(),
             ground_level_delta,
             liquid_settings,
-            projection: pool.elements[0].projection,
+            projection: pool.elements()[0].projection,
         });
 
         let mut collector = super::StructurePiecesCollector::new();

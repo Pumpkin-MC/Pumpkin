@@ -102,6 +102,12 @@ impl BedrockClient {
                             );
                         }
                     } else {
+                        // Bedrock faces use the same order as Java's `Direction`; Continue
+                        // packets carry the current face, like Java's direction change.
+                        player.mining_face.store(
+                            u8::try_from(packet.face.0).unwrap_or_default(),
+                            Ordering::Relaxed,
+                        );
                         let mut mining_pos = player
                             .mining_pos
                             .lock()
@@ -231,10 +237,13 @@ impl BedrockClient {
                 player.drop_held_item(false);
             }
             PlayerAction::StartGliding => {
-                player.try_start_fall_flying(server);
+                Self::start_gliding(player, server);
             }
             PlayerAction::StopGliding => {
-                player.stop_fall_flying(server);
+                Self::stop_gliding(
+                    player,
+                    player.get_entity().on_ground.load(Ordering::Relaxed),
+                );
             }
             PlayerAction::StartSwimming => {
                 player.get_entity().set_swimming(true);
@@ -253,18 +262,10 @@ impl BedrockClient {
                 player.update_player_pose();
             }
             PlayerAction::StartSprinting => {
-                player.set_sprinting(true);
+                player.apply_sprint_input(server, true);
             }
             PlayerAction::StopSprinting => {
-                player.set_sprinting(false);
-            }
-            PlayerAction::StartSneaking => {
-                player.get_entity().set_sneaking(true);
-                player.update_bedrock_shield_sneaking();
-            }
-            PlayerAction::StopSneaking => {
-                player.get_entity().set_sneaking(false);
-                player.update_bedrock_shield_sneaking();
+                player.apply_sprint_input(server, false);
             }
             PlayerAction::StartCrawling => {
                 player
