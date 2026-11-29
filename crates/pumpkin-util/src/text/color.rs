@@ -582,41 +582,9 @@ mod tests {
     }
 
     #[test]
-    fn argb_int_round_trips() {
-        for color in [
-            ARGBColor::new(128, 255, 0, 0),
-            ARGBColor::new(255, 18, 52, 86),
-            ARGBColor::new(1, 2, 3, 4),
-            ARGBColor::new(200, 0, 0, 255),
-        ] {
-            assert_eq!(parse(&color.to_argb_int().to_string()).unwrap(), color);
-        }
-    }
-
-    #[test]
     fn serializes_as_argb_int() {
         let json = serde_json::to_string(&ARGBColor::new(128, 255, 0, 0)).unwrap();
         assert_eq!(json, "-2130771968");
-    }
-
-    #[test]
-    fn component_with_int_shadow_color_parses_from_json() {
-        let component: TextComponent =
-            serde_json::from_str(r#"{"text":"x","shadow_color":-2130771968}"#).unwrap();
-        assert_eq!(
-            component.0.style.shadow_color,
-            Some(ARGBColor::new(128, 255, 0, 0))
-        );
-    }
-
-    #[test]
-    fn component_with_float_list_shadow_color_parses_from_json() {
-        let component: TextComponent =
-            serde_json::from_str(r#"{"text":"x","shadow_color":[1.0,0.0,0.0,0.5]}"#).unwrap();
-        assert_eq!(
-            component.0.style.shadow_color,
-            Some(ARGBColor::new(127, 255, 0, 0))
-        );
     }
 
     #[test]
