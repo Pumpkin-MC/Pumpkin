@@ -739,6 +739,7 @@ impl Raids {
             (r.is_active() && dist <= Raid::VALID_RAID_RADIUS_SQR).then_some(id)
         });
 
+        // TODO: fire the cancellable `RaidTriggerEvent` before the callers take the raids lock.
         let id = existing_id.unwrap_or_else(|| {
             self.next_id += 1;
             let id = self.next_id;
