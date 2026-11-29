@@ -13,6 +13,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::command::string_reader::StringReader;
 use crate::command::suggestion::provider::{SuggestionProvider, SuggestionProviderResult};
 use crate::command::suggestion::suggestions::SuggestionsBuilder;
 use crate::plugin::{ManagerError, PluginEntry, PluginId, PluginStatus};
@@ -50,7 +51,11 @@ impl SuggestionProvider for PluginSuggestions {
             Suggested::Loadable => manager.inactive_names(),
         };
 
-        let opened_quote = builder.remaining().starts_with('"');
+        let opened_quote = builder
+            .remaining()
+            .chars()
+            .next()
+            .filter(|&c| StringReader::is_allowed_as_quoted_string_start_end(c));
         builder
             .filter_and_suggest_matching(name_suggestions(candidates, opened_quote))
             .build()
@@ -59,21 +64,39 @@ impl SuggestionProvider for PluginSuggestions {
 
 /// `(text to match, text to suggest)` for each name.
 ///
-/// The argument is a quotable phrase, so a name with a space has to come back quoted. Input is
-/// matched against the bare name, or against the quoted one once it opens a quote.
+/// The argument is a quotable phrase, so a name that can't be read unquoted comes back quoted,
+/// like Brigadier's `StringArgumentType.escapeIfRequired`. Input is matched against the bare
+/// name, or against the name quoted with the quote it opened.
 fn name_suggestions(
     candidates: Vec<String>,
-    opened_quote: bool,
+    opened_quote: Option<char>,
 ) -> impl Iterator<Item = (String, String)> {
     candidates.into_iter().map(move |candidate| {
-        let quoted = format!("\"{candidate}\"");
-        let suggestion = if candidate.contains(' ') {
-            quoted.clone()
-        } else {
+        let suggestion = if candidate
+            .chars()
+            .all(StringReader::is_allowed_in_unquoted_string)
+        {
             candidate.clone()
+        } else {
+            quoted(&candidate, '"')
         };
-        (if opened_quote { quoted } else { candidate }, suggestion)
+        let match_text = opened_quote.map_or(candidate, |quote| quoted(&candidate, quote));
+        (match_text, suggestion)
     })
+}
+
+/// `text` between `quote`, escaped the way `StringReader::read_string_until` reads it back.
+fn quoted(text: &str, quote: char) -> String {
+    let mut result = String::with_capacity(text.len() + 2);
+    result.push(quote);
+    for c in text.chars() {
+        if c == quote || c == '\\' {
+            result.push('\\');
+        }
+        result.push(c);
+    }
+    result.push(quote);
+    result
 }
 
 /// Green while running, yellow while starting, red for everything that is not.
@@ -644,8 +667,15 @@ mod tests {
     use super::*;
 
     fn suggest(input: &str) -> Vec<String> {
-        let names = vec!["My Plugin".to_string(), "other".to_string()];
-        let opened_quote = input.starts_with('"');
+        let names = vec![
+            "My Plugin".to_string(),
+            "other".to_string(),
+            r#"Say "hi""#.to_string(),
+        ];
+        let opened_quote = input
+            .chars()
+            .next()
+            .filter(|&c| StringReader::is_allowed_as_quoted_string_start_end(c));
         SuggestionsBuilder::new(input, 0)
             .filter_and_suggest_matching(name_suggestions(names, opened_quote))
             .build()
@@ -660,5 +690,13 @@ mod tests {
         assert_eq!(suggest("my"), ["\"My Plugin\""]);
         assert_eq!(suggest("\"my pl"), ["\"My Plugin\""]);
         assert_eq!(suggest("\"oth"), ["other"]);
+        assert_eq!(suggest("'my pl"), ["\"My Plugin\""]);
+    }
+
+    #[test]
+    fn quoted_names_escape_quotes_and_backslashes() {
+        assert_eq!(suggest("say"), [r#""Say \"hi\"""#]);
+        assert_eq!(suggest(r#""say \"h"#), [r#""Say \"hi\"""#]);
+        assert_eq!(quoted(r"a\b'c", '\''), r"'a\\b\'c'");
     }
 }
