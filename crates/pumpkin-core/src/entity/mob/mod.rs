@@ -1742,6 +1742,18 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
+    fn tick_body_rotation(&self, mob: &dyn Mob) {
+        self.get_mob_entity()
+            .body_rotation_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .client_tick(mob);
+    }
+
+    fn sanitize_scale(&self, scale: f32) -> f32 {
+        scale
+    }
+
     /// Vanilla `LookControl.resetXRotOnTick`: the look control levels the pitch each tick.
     fn look_resets_pitch(&self) -> bool {
         true
