@@ -1383,9 +1383,7 @@ pub(crate) fn drop_from_gift_loot_table(
                 stack.item_count,
             );
         if let Some(server) = world.server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut drop_event);
+            drop_event = server.plugin_manager.fire_blocking(&server, drop_event);
         }
         if drop_event.cancelled {
             continue;
@@ -1636,7 +1634,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        false
+        let entity = self.get_entity();
+        entity.has_vehicle() || entity.is_leashed()
     }
 
     /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
@@ -1679,6 +1678,17 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn follow_leash_speed(&self) -> f64 {
         1.0
+    }
+
+    fn mob_can_add_passenger(&self, _passenger: &dyn EntityBase) -> bool {
+        !self.get_entity().has_passengers()
+    }
+
+    fn mob_dismount_location_for_passenger(
+        &self,
+        _passenger: &dyn EntityBase,
+    ) -> Option<Vector3<f64>> {
+        None
     }
 
     fn mob_is_stepping_carefully(&self) -> bool {
@@ -1932,7 +1942,7 @@ pub trait Mob: EntityBase + Send + Sync {
                 hand: hand.packet_id(),
                 cancelled: false,
             };
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return Some(false);
             }
@@ -1961,9 +1971,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn check_spawn_obstruction(&self, world: &World) -> bool {
-        let bounding_box = self.get_entity().bounding_box.load();
-        !world.contains_any_liquid(bounding_box)
-            && world.get_entities_at_box(&bounding_box).is_empty()
+        let entity = self.get_entity();
+        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
     }
 
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
@@ -1999,6 +2008,14 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_is_pushed_by_fluids(&self) -> bool {
         true
+    }
+
+    fn can_stand_on_fluid(&self, _fluid: &pumpkin_data::fluid::Fluid) -> bool {
+        false
+    }
+
+    fn liquid_collision_shape(&self) -> Option<BoundingBox> {
+        None
     }
 
     fn pushes_entities(&self) -> bool {
@@ -2320,7 +2337,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn spawn_as_baby(&self) -> bool {
         self.as_ageable().is_some_and(|ageable| {
             ageable.set_baby(true);
-            true
+            ageable.is_baby()
         })
     }
 
@@ -2436,6 +2453,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn as_zombie(&self) -> Option<&zombie::ZombieEntityBase> {
+        None
+    }
+
+    fn as_strider(&self) -> Option<&crate::entity::passive::strider::StriderEntity> {
         None
     }
 
@@ -2664,7 +2685,7 @@ pub trait Mob: EntityBase + Send + Sync {
         if let Some(server) = world.server.upgrade() {
             let mut event =
                 EntityTargetEvent::new(mob.living_entity.entity.entity_id, target_id, reason);
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return false;
             }
@@ -2707,7 +2728,7 @@ pub trait Mob: EntityBase + Send + Sync {
             mob.living_entity.entity.entity_id,
             player.clone(),
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         !event.cancelled
     }
 
@@ -2727,7 +2748,7 @@ pub trait Mob: EntityBase + Send + Sync {
             child_id,
             experience,
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         (!event.cancelled).then_some(event.experience)
     }
 
@@ -2737,13 +2758,13 @@ pub trait Mob: EntityBase + Send + Sync {
         player: Option<&Arc<Player>>,
     ) {
         let mob = self.get_mob_entity();
-        let mut event = crate::plugin::api::events::entity::entity_dye::EntityDyeEvent::new(
+        let event = crate::plugin::api::events::entity::entity_dye::EntityDyeEvent::new(
             mob.living_entity.entity.entity_id,
             color,
             player.cloned(),
         );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
@@ -2758,68 +2779,66 @@ pub trait Mob: EntityBase + Send + Sync {
             human_entity_id,
             ticks_in_love,
         );
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         (!event.cancelled).then_some(event.ticks_in_love)
     }
 
     fn transform(&self, new_entity_id: i32, transform_reason: String) {
         let mob = self.get_mob_entity();
-        let mut event =
-            crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
-                mob.living_entity.entity.entity_id,
-                new_entity_id,
-                transform_reason,
-            );
+        let event = crate::plugin::api::events::entity::entity_transform::EntityTransformEvent::new(
+            mob.living_entity.entity.entity_id,
+            new_entity_id,
+            transform_reason,
+        );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn break_door(&self, block_pos: BlockPos) {
         let mob = self.get_mob_entity();
-        let mut event =
+        let event =
             crate::plugin::api::events::entity::entity_break_door::EntityBreakDoorEvent::new(
                 mob.living_entity.entity.entity_id,
                 block_pos,
             );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn enter_block(&self, block_pos: BlockPos) {
         let mob = self.get_mob_entity();
-        let mut event =
+        let event =
             crate::plugin::api::events::entity::entity_enter_block::EntityEnterBlockEvent::new(
                 mob.living_entity.entity.entity_id,
                 block_pos,
             );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn interact(&self, block_pos: BlockPos) {
         let mob = self.get_mob_entity();
-        let mut event =
-            crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
-                mob.living_entity.entity.entity_id,
-                block_pos,
-            );
+        let event = crate::plugin::api::events::entity::entity_interact::EntityInteractEvent::new(
+            mob.living_entity.entity.entity_id,
+            block_pos,
+        );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
     fn place_block(&self, block_pos: BlockPos, block_name: String) {
         let mob = self.get_mob_entity();
-        let mut event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
+        let event = crate::plugin::api::events::entity::entity_place::EntityPlaceEvent::new(
             mob.living_entity.entity.entity_id,
             block_pos,
             block_name,
         );
         if let Some(server) = mob.living_entity.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            server.plugin_manager.fire_blocking(&server, event);
         }
     }
 
@@ -2966,6 +2985,14 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
+    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        self.mob_can_add_passenger(passenger)
+    }
+
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Option<Vector3<f64>> {
+        self.mob_dismount_location_for_passenger(passenger)
+    }
+
     fn is_stepping_carefully(&self) -> bool {
         self.mob_is_stepping_carefully()
     }
