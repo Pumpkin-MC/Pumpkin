@@ -69,6 +69,18 @@ impl BlockEntity for CampfireBlockEntity {
         self.write_cooking_nbt(nbt);
     }
 
+    fn bedrock_block_actor_data(
+        &self,
+        _state_id: pumpkin_data::BlockStateId,
+    ) -> Option<NbtCompound> {
+        let items: [ItemStack; Self::SLOT_COUNT] = std::array::from_fn(|i| {
+            self.items[i]
+                .lock()
+                .map_or_else(|_| ItemStack::EMPTY.clone(), |g| g.clone())
+        });
+        Some(build_campfire_actor(self.position, &items))
+    }
+
     fn tick(&self, world: &Arc<World>) {
         let block = world.get_block(&self.position);
         if block != &Block::CAMPFIRE && block != &Block::SOUL_CAMPFIRE {
@@ -117,7 +129,7 @@ impl BlockEntity for CampfireBlockEntity {
                             slot as u8,
                             cooking_time,
                         );
-                        server.plugin_manager.fire_blocking(&server, &mut event);
+                        event = server.plugin_manager.fire_blocking(&server, event);
                         if event.cancelled {
                             continue;
                         }
@@ -153,7 +165,7 @@ impl BlockEntity for CampfireBlockEntity {
                     stack.clone(),
                     result.clone(),
                 );
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
                     continue;
                 }
@@ -186,6 +198,30 @@ impl BlockEntity for CampfireBlockEntity {
         let mut nbt = NbtCompound::new();
         self.write_cooking_nbt(&mut nbt);
         Some(nbt)
+    }
+
+    fn apply_item_components(&self, stack: &ItemStack) {
+        if let Some(container) =
+            stack.get_data_component::<pumpkin_data::data_component_impl::ContainerImpl>()
+        {
+            for (slot, item) in &container.items {
+                if let Some(cell) = self.items.get(*slot as usize) {
+                    *cell
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = item.clone();
+                }
+            }
+        }
+    }
+
+    fn collect_pick_item_components(&self, stack: &mut ItemStack) {
+        let items: [ItemStack; Self::SLOT_COUNT] = std::array::from_fn(|i| {
+            self.items[i]
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clone()
+        });
+        super::collect_container_items_from_slice(&items, stack);
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, _position: &BlockPos) {
@@ -232,10 +268,8 @@ impl CampfireBlockEntity {
             let stack = item
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !stack.is_empty() {
-                let mut item_nbt = NbtCompound::new();
+            if let Some(mut item_nbt) = stack.to_nbt() {
                 item_nbt.put_byte("Slot", slot as i8);
-                stack.write_item_stack(&mut item_nbt);
                 items.push(NbtTag::Compound(item_nbt));
             }
         }
@@ -294,5 +328,63 @@ impl CampfireBlockEntity {
         );
         let entity = Entity::new(world.clone(), spawn_position, &EntityType::ITEM);
         world.spawn_entity(Arc::new(ItemEntity::new(entity, stack)));
+    }
+}
+
+/// Builds the Bedrock block-actor NBT for campfires.
+#[must_use]
+pub fn build_campfire_actor(position: BlockPos, items: &[ItemStack; 4]) -> NbtCompound {
+    let mut builder = super::bedrock::BedrockBlockActorBuilder::new("Campfire", position);
+    for (i, item) in items.iter().enumerate() {
+        if !item.is_empty() {
+            let mut item_comp = NbtCompound::new();
+            item_comp.put_string(
+                "Name",
+                super::bedrock::bedrock_item_name(item.item.registry_key),
+            );
+            item_comp.put_byte("Count", item.item_count as i8);
+            item_comp.put_short("Damage", 0);
+            item_comp.put_byte("Slot", i as i8);
+            let key = match i {
+                0 => "Item1",
+                1 => "Item2",
+                2 => "Item3",
+                _ => "Item4",
+            };
+            builder = builder.put_compound(key, item_comp);
+        }
+    }
+    builder.finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn campfire_actor_builder() {
+        let pos = BlockPos::new(5, 65, 5);
+        let beef = ItemStack::new(1, &Item::BEEF);
+        let pork = ItemStack::new(1, &Item::PORKCHOP);
+        let items = [
+            beef,
+            ItemStack::EMPTY.clone(),
+            pork,
+            ItemStack::EMPTY.clone(),
+        ];
+        let nbt = build_campfire_actor(pos, &items);
+
+        assert_eq!(nbt.get_string("id"), Some("Campfire"));
+        let item1 = nbt.get_compound("Item1").expect("Item1 missing");
+        assert_eq!(item1.get_string("Name"), Some("minecraft:beef"));
+        assert_eq!(item1.get_byte("Count"), Some(1));
+        assert_eq!(item1.get_byte("Slot"), Some(0));
+
+        assert!(nbt.get_compound("Item2").is_none());
+
+        let item3 = nbt.get_compound("Item3").expect("Item3 missing");
+        assert_eq!(item3.get_string("Name"), Some("minecraft:porkchop"));
+        assert_eq!(item3.get_byte("Count"), Some(1));
+        assert_eq!(item3.get_byte("Slot"), Some(2));
     }
 }

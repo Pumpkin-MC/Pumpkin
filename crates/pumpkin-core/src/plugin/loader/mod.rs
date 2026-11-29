@@ -41,6 +41,11 @@ pub trait PluginLoader: Send + Sync {
 
     /// Called once per server tick for loaders that run work of their own, like scheduled plugin tasks.
     fn on_tick(&self, _server: &Arc<Server>) {}
+
+    /// Returns the guest binding language or runtime for a loaded plugin, if known.
+    fn binding_language(&self, _data: &(dyn Any + Send + Sync)) -> Option<String> {
+        None
+    }
 }
 
 /// Unified loader error type
@@ -60,6 +65,16 @@ pub enum LoaderError {
 
     #[error("Runtime error: {0}")]
     RuntimeError(String),
+
+    #[error(
+        "Event handlers, services or IPC calls of the plugin are still in use, its library stays loaded until restart"
+    )]
+    LibraryInUse,
+
+    #[error(
+        "Commands of the plugin stay in the command tree, its library stays loaded until restart"
+    )]
+    CommandsResident,
 
     #[error("Invalid loader data")]
     InvalidLoaderData,
