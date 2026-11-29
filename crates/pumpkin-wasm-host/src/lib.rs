@@ -101,29 +101,18 @@ impl WasmPluginLoader {
 /// manager calls `unload(data)` which drops this handle alongside the plugin instance.
 struct NativeWitLoaderData {
     language: String,
-    _library: Option<Arc<pumpkin_native_wit::libloading::Library>>,
+    #[cfg(target_os = "windows")]
+    #[expect(
+        dead_code,
+        reason = "Retained while can_unload() is false so Windows does not call FreeLibrary after PluginManager drops the instance"
+    )]
+    library: Option<Arc<pumpkin_native_wit::libloading::Library>>,
 }
 
 /// Loads native (`cdylib`) shared libraries compiled against Pumpkin's WIT world via `wit-bindgen`.
 pub struct NativeWitPluginLoader {
     legacy_sync_reentry: LegacySyncReentry,
     task_scheduler: Arc<TaskScheduler>,
-}
-
-impl Default for NativeWitPluginLoader {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl NativeWitPluginLoader {
-    #[must_use]
-    pub fn new() -> Self {
-        Self {
-            legacy_sync_reentry: LegacySyncReentry::new(),
-            task_scheduler: Arc::new(TaskScheduler::new()),
-        }
-    }
 }
 
 fn is_native_library_path(path: &Path) -> bool {
@@ -155,6 +144,7 @@ impl PluginLoader for NativeWitPluginLoader {
                 .binding_language
                 .clone()
                 .unwrap_or_else(|| "native-wit".to_string());
+            #[cfg(target_os = "windows")]
             let library = runtime::native_library(&plugin);
 
             Ok((
@@ -162,7 +152,8 @@ impl PluginLoader for NativeWitPluginLoader {
                 metadata,
                 Box::new(NativeWitLoaderData {
                     language,
-                    _library: library,
+                    #[cfg(target_os = "windows")]
+                    library,
                 }) as Box<dyn Any + Send + Sync>,
             ))
         })

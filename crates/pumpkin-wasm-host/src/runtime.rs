@@ -1,12 +1,6 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::{
-    any::Any,
-    fs,
-    net::SocketAddr,
-    path::Path,
-    sync::{Arc, LazyLock},
-};
+use std::{any::Any, fs, net::SocketAddr, path::Path, sync::Arc};
 use wasmtime::{Cache, CacheConfig, Engine, component::Component, component::Linker};
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder, sockets::SocketAddrUse};
 
@@ -261,14 +255,10 @@ impl PluginRuntime {
     }
 }
 
-/// Shared lightweight Wasmtime engine used purely to back sequential v0.1 `Store<PluginHostState>`
-/// for native WIT plugins (no WebAssembly modules are compiled on it).
-static NATIVE_STORE_ENGINE: LazyLock<Engine> = LazyLock::new(Engine::default);
-
 /// Shared lightweight Wasmtime engine with concurrency support used purely to back concurrent v0.2
 /// `Store<PluginHostState>` for native WIT plugins.
 #[cfg(feature = "v0_2")]
-static NATIVE_CONCURRENT_ENGINE: LazyLock<Engine> = LazyLock::new(|| {
+static NATIVE_CONCURRENT_ENGINE: std::sync::LazyLock<Engine> = std::sync::LazyLock::new(|| {
     let mut config = wasmtime::Config::new();
     config.wasm_component_model(true);
     config.wasm_component_model_async(true);
@@ -290,44 +280,6 @@ impl pumpkin_native_wit::ConcurrentStoreRunner<PluginHostState> for StoreHandleC
         self.0
             .run_with_accessor_blocking(move |accessor| op(accessor))
     }
-}
-
-async fn init_native_v0_1_plugin(
-    path: &Path,
-    legacy_sync_reentry: &LegacySyncReentry,
-    task_scheduler: Arc<TaskScheduler>,
-    store_spawner: Arc<dyn RuntimeSpawner>,
-) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
-    let (plugin, store, metadata) =
-        pumpkin_wasm_host_v0_1::init_native_plugin(&NATIVE_STORE_ENGINE, path, legacy_sync_reentry)
-            .await?;
-
-    let store = concurrent_store::start_legacy_store(
-        store,
-        legacy_sync_reentry.clone(),
-        store_spawner,
-        StoreMode::Sequential,
-    )
-    .await
-    .map_err(PluginInitError::InstantiationFailed)?;
-
-    let wasm_plugin = Arc::new(WasmPlugin {
-        plugin_instance: Arc::new(plugin) as Arc<dyn Any + Send + Sync>,
-        api_version: PluginApiVersion::V0_1,
-        binding_language: Some("native-wit".to_string()),
-        store,
-        task_scheduler,
-    });
-    let weak_plugin = Arc::downgrade(&wasm_plugin);
-    wasm_plugin
-        .store
-        .call(move |state| {
-            state.plugin = Some(weak_plugin);
-        })
-        .await
-        .map_err(PluginInitError::InstantiationFailed)?;
-
-    Ok((wasm_plugin, metadata))
 }
 
 #[cfg(feature = "v0_2")]
@@ -399,6 +351,7 @@ async fn init_native_v0_2_plugin(
 }
 
 /// Loads and initializes a native (`cdylib`) WIT plugin into the shared `WasmPlugin` runtime.
+#[cfg(feature = "v0_2")]
 pub async fn init_native_plugin<P: AsRef<Path>>(
     path: P,
     legacy_sync_reentry: &LegacySyncReentry,
@@ -406,32 +359,23 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
     store_spawner: Arc<dyn RuntimeSpawner>,
 ) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
     let path = path.as_ref();
-    let api_version = match pumpkin_native_wit::detect_native_wit_world_version(path) {
-        Some(version) if version.starts_with("0.1.") => PluginApiVersion::V0_1,
-        Some(version) if version.starts_with("0.2.") => v0_2_api_version(&version)?,
+    match pumpkin_native_wit::detect_native_wit_world_version(path) {
+        Some(version) if version.starts_with("0.2.") => {
+            v0_2_api_version(&version)?;
+        }
         Some(version) => return Err(PluginInitError::UnsupportedApiVersion(version)),
-        None => PluginApiVersion::V0_1,
-    };
+        None => {
+            return Err(PluginInitError::UnsupportedApiVersion(
+                "missing native WIT world metadata; native WIT requires 0.2.x".to_string(),
+            ));
+        }
+    }
 
-    let (wasm_plugin, metadata) = match api_version {
-        PluginApiVersion::V0_1 => {
-            init_native_v0_1_plugin(path, legacy_sync_reentry, task_scheduler, store_spawner)
-                .await?
-        }
-        #[cfg(feature = "v0_2")]
-        PluginApiVersion::V0_2 => {
-            init_native_v0_2_plugin(path, legacy_sync_reentry, task_scheduler, store_spawner)
-                .await?
-        }
-        #[cfg(not(feature = "v0_2"))]
-        PluginApiVersion::V0_2 => return Err(PluginInitError::ApiMismatch(v0_2_disabled())),
-    };
+    let (wasm_plugin, metadata) =
+        init_native_v0_2_plugin(path, legacy_sync_reentry, task_scheduler, store_spawner).await?;
 
     tracing::debug!(
-        wasm_plugin_api = match api_version {
-            PluginApiVersion::V0_1 => "0.1",
-            PluginApiVersion::V0_2 => "0.2",
-        },
+        wasm_plugin_api = "0.2",
         wasm_plugin_language = "native-wit",
         wasm_plugin_policy = LegacySyncReentry::NAME,
         "Loaded native WIT plugin"
@@ -440,13 +384,24 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
     Ok((wasm_plugin, metadata))
 }
 
+/// Native WIT plugins require the v0.2 host, which is disabled in this build.
+#[cfg(not(feature = "v0_2"))]
+#[allow(clippy::unused_async)]
+pub async fn init_native_plugin<P: AsRef<Path>>(
+    _path: P,
+    _legacy_sync_reentry: &LegacySyncReentry,
+    _task_scheduler: Arc<TaskScheduler>,
+    _store_spawner: Arc<dyn RuntimeSpawner>,
+) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
+    Err(PluginInitError::ApiMismatch(v0_2_disabled()))
+}
+
 /// Returns the shared native library handle if `plugin` was loaded through the native WIT host.
+#[cfg(target_os = "windows")]
 #[must_use]
 pub fn native_library(plugin: &WasmPlugin) -> Option<Arc<pumpkin_native_wit::libloading::Library>> {
     match plugin.api_version {
-        PluginApiVersion::V0_1 => plugin
-            .instance::<pumpkin_wasm_host_v0_1::Plugin>()
-            .native_library(),
+        PluginApiVersion::V0_1 => None,
         #[cfg(feature = "v0_2")]
         PluginApiVersion::V0_2 => plugin
             .instance::<pumpkin_wasm_host_v0_2::Plugin>()
@@ -669,19 +624,12 @@ pub async fn on_load(
         }
     }
 
-    let is_native = match wasm_plugin.api_version {
-        PluginApiVersion::V0_1 => {
-            guest_exports::<pumpkin_wasm_host_v0_1::Plugin>(&wasm_plugin.plugin_instance)
-                .is_ok_and(pumpkin_wasm_host_v0_1::Plugin::is_native)
-        }
-        #[cfg(feature = "v0_2")]
-        PluginApiVersion::V0_2 => {
-            guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&wasm_plugin.plugin_instance)
-                .is_ok_and(pumpkin_wasm_host_v0_2::Plugin::is_native)
-        }
-        #[cfg(not(feature = "v0_2"))]
-        PluginApiVersion::V0_2 => false,
-    };
+    #[cfg(feature = "v0_2")]
+    let is_native = matches!(wasm_plugin.api_version, PluginApiVersion::V0_2)
+        && guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&wasm_plugin.plugin_instance)
+            .is_ok_and(pumpkin_wasm_host_v0_2::Plugin::is_native);
+    #[cfg(not(feature = "v0_2"))]
+    let is_native = false;
 
     let native_data_folder = if is_native {
         let data_folder = context.get_data_folder();
@@ -739,7 +687,10 @@ pub async fn on_load(
                             guest_exports::<pumpkin_wasm_host_v0_1::Plugin>(&plugin_instance)?;
                         let context_res = guest.with(|mut store| store.data_mut().add(context))?;
 
-                        plugin.call_on_load(&mut guest, context_res).await
+                        guest
+                            .call(plugin.func_on_load(), (context_res,))
+                            .await
+                            .map(|(result,)| result)
                     }
                     #[cfg(feature = "v0_2")]
                     PluginApiVersion::V0_2 => {
@@ -786,7 +737,10 @@ pub async fn on_unload(
                             Ok::<_, wasmtime::Error>((resource, rep))
                         })?;
 
-                        let result = plugin.call_on_unload(&mut guest, context_res).await;
+                        let result = guest
+                            .call(plugin.func_on_unload(), (context_res,))
+                            .await
+                            .map(|(result,)| result);
 
                         guest.with(|mut store| {
                             let _ = store.data_mut().resource_table.delete::<Arc<Context>>(
@@ -842,9 +796,13 @@ pub async fn handle_ipc_message(
                     PluginApiVersion::V0_1 => {
                         let plugin =
                             guest_exports::<pumpkin_wasm_host_v0_1::Plugin>(&plugin_instance)?;
-                        plugin
-                            .call_handle_ipc_message(&mut context, sender, message)
+                        context
+                            .call_func::<(String, Vec<u8>), (Result<Vec<u8>, String>,)>(
+                                *plugin.func_handle_ipc_message().func(),
+                                (sender, message),
+                            )
                             .await
+                            .map(|(result,)| result)
                     }
                     #[cfg(feature = "v0_2")]
                     PluginApiVersion::V0_2 => {

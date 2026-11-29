@@ -507,27 +507,6 @@ where
         self.call(function, params).await
     }
 
-    /// Invokes a synchronous native WIT export on a sequential store, enforcing the same
-    /// failure latch as [`Self::call`].
-    pub fn call_native<R>(
-        &mut self,
-        call: impl FnOnce(StoreContextMut<'_, T>) -> wasmtime::Result<R>,
-    ) -> wasmtime::Result<R> {
-        if let Some(message) = self.guest_call_failure.message() {
-            return Err(wasmtime::Error::msg(message));
-        }
-        let result = match &mut self.access {
-            LegacyGuestAccess::Sequential { store, .. } => call(store.as_context_mut()),
-            LegacyGuestAccess::Concurrent(_) => Err(wasmtime::Error::msg(
-                "Native WIT exports are only supported on sequential stores",
-            )),
-        };
-        if let Err(error) = &result {
-            self.guest_call_failure.record(error);
-        }
-        result
-    }
-
     /// Invokes a synchronous native WIT export on a concurrent store using a dedicated export
     /// worker pool so the concurrent `Accessor` loop and Tokio's blocking pool remain free to
     /// service host imports and reentrant guest callbacks.
