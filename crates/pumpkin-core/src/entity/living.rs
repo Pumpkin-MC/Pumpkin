@@ -1704,15 +1704,25 @@ impl LivingEntity {
                     touched_attrs.push(m.attribute.clone());
                 }
             }
+            let touches_max_health = touched_attrs
+                .iter()
+                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_HEALTH.id);
+            let touches_max_absorption = touched_attrs
+                .iter()
+                .any(|a| a.id == pumpkin_data::attributes::Attributes::MAX_ABSORPTION.id);
             crate::entity::attributes::send_attribute_updates_for_living(self, touched_attrs);
 
-            let max_health = self.get_max_health();
-            if self.health.load() > max_health {
-                self.set_health(max_health);
+            if touches_max_health {
+                let max_health = self.get_max_health();
+                if self.health.load() > max_health {
+                    self.set_health(max_health);
+                }
             }
-            let max_absorption = self.get_max_absorption();
-            if self.absorption.load() > max_absorption {
-                self.set_absorption(max_absorption);
+            if touches_max_absorption {
+                let max_absorption = self.get_max_absorption();
+                if self.absorption.load() > max_absorption {
+                    self.set_absorption(max_absorption);
+                }
             }
         }
 
@@ -1788,16 +1798,18 @@ impl LivingEntity {
 
     pub fn remove_effect(&self, effect_type: &'static StatusEffect) -> bool {
         // Remove the effect
-        let succeeded = self
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&effect_type)
-            .is_some();
-        self.hidden_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&effect_type);
+        let succeeded = {
+            let mut active = self
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut hidden = self
+                .hidden_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            hidden.remove(&effect_type);
+            active.remove(&effect_type).is_some()
+        };
 
         // Broadcast effect removal
         self.entity
@@ -3250,83 +3262,103 @@ impl LivingEntity {
     }
 
     fn tick_effects(&self) {
-        let mut effects_to_remove = Vec::new();
-        let mut effects_to_apply = Vec::new();
-        let mut downgraded = Vec::new();
-        let mut resent = Vec::new();
-
-        {
-            let Ok(mut effects) = self.active_effects.try_lock() else {
+        let effect_types: Vec<&'static StatusEffect> = {
+            let Ok(effects) = self.active_effects.try_lock() else {
                 return;
             };
-            let mut hidden_effects = self
-                .hidden_effects
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let entity_age = self.entity.tick_count.load(Relaxed);
-            for effect in effects.values_mut() {
-                if !has_remaining_duration(effect) {
-                    effects_to_remove.push(effect.effect_type);
+            if effects.is_empty() {
+                return;
+            }
+            effects.keys().copied().collect()
+        };
+
+        let entity_age = self.entity.tick_count.load(Relaxed);
+        let mut effects_changed = false;
+
+        for effect_type in effect_types {
+            let (mob_effect, amplifier, expired_before_tick) = {
+                let effects = self
+                    .active_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(effect) = effects.get(&effect_type) else {
                     continue;
-                }
-
-                let tick_duration = if effect.duration == INFINITE_DURATION {
-                    entity_age
-                } else {
-                    effect.duration
                 };
-
-                if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect.effect_type)
-                    && mob_effect.should_apply_effect_tick(tick_duration, effect.amplifier)
-                {
-                    effects_to_apply.push((effect.effect_type, mob_effect, effect.amplifier));
+                if has_remaining_duration(effect) {
+                    let tick_duration = if effect.duration == INFINITE_DURATION {
+                        entity_age
+                    } else {
+                        effect.duration
+                    };
+                    let mob_effect = crate::entity::effect::get_mob_effect(effect_type)
+                        .filter(|me| me.should_apply_effect_tick(tick_duration, effect.amplifier));
+                    (mob_effect, effect.amplifier, false)
+                } else {
+                    (None, 0, true)
                 }
+            };
 
+            if expired_before_tick {
+                self.remove_effect(effect_type);
+                continue;
+            }
+
+            if let Some(mob_effect) = mob_effect
+                && !mob_effect.apply_effect_tick(self, amplifier)
+            {
+                self.remove_effect(effect_type);
+                continue;
+            }
+
+            let mut downgraded = None;
+            let mut resent = None;
+            let mut expired = false;
+            {
+                let mut effects = self
+                    .active_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut hidden_effects = self
+                    .hidden_effects
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some(effect) = effects.get_mut(&effect_type) else {
+                    continue;
+                };
                 tick_down_duration(effect);
-                if let Some(hidden) = hidden_effects.get_mut(&effect.effect_type) {
+                if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
                     hidden.iter_mut().for_each(tick_down_duration);
                     if effect.duration == 0 && !hidden.is_empty() {
                         *effect = hidden.remove(0);
-                        downgraded.push(effect.clone());
+                        downgraded = Some(effect.clone());
                     }
                     if hidden.is_empty() {
-                        hidden_effects.remove(&effect.effect_type);
+                        hidden_effects.remove(&effect_type);
                     }
                 }
                 if !has_remaining_duration(effect) {
-                    effects_to_remove.push(effect.effect_type);
+                    expired = true;
                 } else if effect.duration % EFFECT_RESEND_INTERVAL == 0 {
-                    resent.push(effect.clone());
+                    resent = Some(effect.clone());
                 }
             }
-        }
 
-        for (effect_type, mob_effect, amplifier) in effects_to_apply {
-            if !mob_effect.apply_effect_tick(self, amplifier) {
-                if !effects_to_remove.contains(&effect_type) {
-                    effects_to_remove.push(effect_type);
-                }
-                downgraded.retain(|effect: &Effect| effect.effect_type != effect_type);
-                resent.retain(|effect: &Effect| effect.effect_type != effect_type);
-            }
-        }
-
-        for effect in &resent {
-            self.send_effect_update(effect, false);
-        }
-
-        if !downgraded.is_empty() {
-            for effect in &downgraded {
+            if let Some(effect) = &downgraded {
                 self.refresh_effect(effect, false);
+                self.sync_effect_particles();
+                effects_changed = true;
             }
-            self.sync_effect_particles();
-        }
-        if !downgraded.is_empty() || !resent.is_empty() {
-            self.trigger_effects_changed(None);
+            if let Some(effect) = &resent {
+                self.send_effect_update(effect, false);
+                effects_changed = true;
+            }
+            if expired {
+                self.remove_effect(effect_type);
+            }
         }
 
-        for effect_type in effects_to_remove {
-            self.remove_effect(effect_type);
+        if effects_changed {
+            self.trigger_effects_changed(None);
         }
     }
 
@@ -3979,7 +4011,9 @@ impl LivingEntity {
         active_effects.clear();
         hidden_effects.clear();
         for (effect, hidden) in read_effects {
-            if !hidden.is_empty() {
+            if hidden.is_empty() {
+                hidden_effects.remove(&effect.effect_type);
+            } else {
                 hidden_effects.insert(effect.effect_type, hidden);
             }
             active_effects.insert(effect.effect_type, effect);
@@ -5533,7 +5567,7 @@ const fn has_remaining_duration(effect: &Effect) -> bool {
 }
 
 const fn tick_down_duration(effect: &mut Effect) {
-    if effect.duration != INFINITE_DURATION && effect.duration != 0 {
+    if effect.duration > 0 {
         effect.duration -= 1;
     }
 }

@@ -160,9 +160,11 @@ pub const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
     flags
 }
 
+const MAX_HIDDEN_EFFECTS: usize = 255;
+
 fn write_effect_details(effect: &Effect, nbt: &mut NbtCompound) {
     if effect.amplifier > 0 {
-        nbt.put("amplifier", NbtTag::Int(i32::from(effect.amplifier)));
+        nbt.put("amplifier", NbtTag::Byte(effect.amplifier as i8));
     }
     nbt.put("duration", NbtTag::Int(effect.duration));
     if effect.ambient {
@@ -176,10 +178,15 @@ fn write_effect_details(effect: &Effect, nbt: &mut NbtCompound) {
 
 fn read_effect_details(effect_type: &'static StatusEffect, nbt: &NbtCompound) -> Effect {
     let show_particles = nbt.get_byte("show_particles").unwrap_or(1) == 1;
+    let amplifier = nbt
+        .get_byte("amplifier")
+        .map(|b| b as u8)
+        .or_else(|| nbt.get_int("amplifier").map(|i| i.clamp(0, 255) as u8))
+        .unwrap_or(0);
     Effect {
         effect_type,
         duration: nbt.get_int("duration").unwrap_or(0),
-        amplifier: nbt.get_int("amplifier").unwrap_or(0) as u8,
+        amplifier,
         ambient: nbt.get_byte("ambient").unwrap_or(0) == 1,
         show_particles,
         show_icon: nbt
@@ -190,13 +197,18 @@ fn read_effect_details(effect_type: &'static StatusEffect, nbt: &NbtCompound) ->
 }
 
 pub(crate) fn write_hidden_effects(nbt: &mut NbtCompound, hidden: &[Effect]) {
-    let Some((effect, rest)) = hidden.split_first() else {
-        return;
-    };
-    let mut hidden_nbt = NbtCompound::new();
-    write_effect_details(effect, &mut hidden_nbt);
-    write_hidden_effects(&mut hidden_nbt, rest);
-    nbt.put("hidden_effect", NbtTag::Compound(hidden_nbt));
+    let mut nested: Option<NbtCompound> = None;
+    for effect in hidden.iter().rev() {
+        let mut current = NbtCompound::new();
+        write_effect_details(effect, &mut current);
+        if let Some(child) = nested {
+            current.put("hidden_effect", NbtTag::Compound(child));
+        }
+        nested = Some(current);
+    }
+    if let Some(root_hidden) = nested {
+        nbt.put("hidden_effect", NbtTag::Compound(root_hidden));
+    }
 }
 
 #[must_use]
@@ -206,7 +218,9 @@ pub(crate) fn read_hidden_effects(
 ) -> Vec<Effect> {
     let mut hidden = Vec::new();
     let mut current = nbt;
-    while let Some(hidden_nbt) = current.get_compound("hidden_effect") {
+    while hidden.len() < MAX_HIDDEN_EFFECTS
+        && let Some(hidden_nbt) = current.get_compound("hidden_effect")
+    {
         hidden.push(read_effect_details(effect_type, hidden_nbt));
         current = hidden_nbt;
     }

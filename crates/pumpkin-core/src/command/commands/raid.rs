@@ -40,13 +40,13 @@ impl CommandExecutor for StartExecutor {
         let pos = entity.block_pos.load();
         let world = entity.world.load();
 
-        let (is_already_started, raid_created) = {
+        let (is_already_started, raid_created, triggered) = {
             let mut raids = world
                 .raids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if raids.get_raid_at(&pos).is_some() {
-                (true, None)
+                (true, None, false)
             } else {
                 let omen_lvl = if self.has_omen_lvl {
                     IntegerArgumentType::get(context, "omenlvl")?
@@ -54,19 +54,27 @@ impl CommandExecutor for StartExecutor {
                     1
                 };
                 let omen = player
-                    .get_effect(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
+                    .get_effect(&StatusEffect::RAID_OMEN)
                     .map(|effect| effect.amplifier);
-                let raid_id = raids
-                    .create_or_extend_raid(pos, &world, omen)
-                    .map(|(id, _)| id);
+                let (raid_id, triggered) = match raids.create_or_extend_raid(pos, &world, omen) {
+                    Some((id, triggered)) => (Some(id), triggered),
+                    None => (None, false),
+                };
                 if let Some(id) = raid_id
                     && let Some(raid) = raids.get_mut(id)
                 {
                     raid.set_raid_omen_level(omen_lvl);
                 }
-                (false, raid_id)
+                (false, raid_id, triggered)
             }
         };
+        if triggered {
+            player.increment_stat(
+                pumpkin_data::statistic::StatisticCategory::Custom,
+                pumpkin_data::statistic::CustomStatistic::RaidTrigger as i32,
+                1,
+            );
+        }
         if is_already_started {
             context
                 .source

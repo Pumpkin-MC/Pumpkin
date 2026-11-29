@@ -19,7 +19,7 @@ impl MobEffect for RaidOmenMobEffect {
         let Some(raid_pos) = player.get_raid_omen_position() else {
             return true;
         };
-        if world.dimension.can_start_raid {
+        if world.dimension.can_start_raid && world.level_info.load().game_rules.raids {
             let mut raids = world
                 .raids
                 .lock()
