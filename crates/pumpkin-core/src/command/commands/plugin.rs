@@ -80,7 +80,10 @@ fn name_suggestions(
         } else {
             quoted(&candidate, '"')
         };
-        let match_text = opened_quote.map_or(candidate, |quote| quoted(&candidate, quote));
+        let match_text = match opened_quote {
+            Some(quote) => quoted(&candidate, quote),
+            None => candidate,
+        };
         (match_text, suggestion)
     })
 }
