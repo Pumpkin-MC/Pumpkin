@@ -2155,11 +2155,7 @@ impl LivingEntity {
             mob.mob_ai_step();
             crate::entity::mob::pick_up_nearby_items(mob);
             if mob.ticks_body_rotation() {
-                mob.get_mob_entity()
-                    .body_rotation_control
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .client_tick(mob);
+                mob.tick_body_rotation(mob);
             }
         }
     }
@@ -4726,7 +4722,10 @@ impl EntityBase for LivingEntity {
         // post-friction motion together with the new position.
 
         // Vanilla `LivingEntity.onAttributeUpdated(SCALE)`: resize when the attribute moves.
-        let scale = self.get_attribute_value(&Attributes::SCALE) as f32;
+        let raw_scale = self.get_attribute_value(&Attributes::SCALE) as f32;
+        let scale = caller
+            .get_mob()
+            .map_or(raw_scale, |mob| mob.sanitize_scale(raw_scale));
         if (self.entity.scale.load() - scale).abs() > f32::EPSILON {
             self.entity.scale.store(scale);
             self.entity.refresh_dimensions();
