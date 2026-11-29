@@ -16,6 +16,9 @@ use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::potion::Effect;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_protocol::bedrock::client::CMobEffect;
+use pumpkin_protocol::codec::{var_int::VarInt, var_ulong::VarULong};
+use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::Arc;
@@ -129,8 +132,7 @@ pub fn add_effect_to_players_around(
                     < radius * radius
                 && player.get_effect(effect.effect_type).is_none_or(|current| {
                     current.amplifier < effect.amplifier
-                        || (current.duration != crate::entity::living::INFINITE_DURATION
-                            && current.duration < display_limit)
+                        || crate::entity::living::ends_within(current.duration, display_limit - 1)
                 })
         })
         .collect();
@@ -143,7 +145,7 @@ pub fn add_effect_to_players_around(
 }
 
 #[must_use]
-pub const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
+const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
     let mut flags = 0;
     if effect.ambient {
         flags |= 1;
@@ -158,6 +160,35 @@ pub const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
         flags |= 8;
     }
     flags
+}
+
+/// The Java and Bedrock packets that add or update `effect` on `entity_id`. `blend` sets the
+/// Java blend flag, `bedrock_event` is `CMobEffect::EVENT_ADD` or `CMobEffect::EVENT_MODIFY`.
+#[must_use]
+pub fn effect_update_packets(
+    entity_id: i32,
+    effect: &Effect,
+    blend: bool,
+    bedrock_event: u8,
+) -> (CUpdateMobEffect, CMobEffect) {
+    let je_packet = CUpdateMobEffect::new(
+        VarInt(entity_id),
+        VarInt(i32::from(effect.effect_type.id)),
+        VarInt(i32::from(effect.amplifier)),
+        VarInt(effect.duration),
+        update_packet_flags(effect, blend),
+    );
+    let be_packet = CMobEffect {
+        target_runtime_id: VarULong(entity_id as u64),
+        event_id: bedrock_event,
+        effect_id: VarInt(effect.effect_type.to_bedrock_id()),
+        effect_amplifier: VarInt(i32::from(effect.amplifier)),
+        show_particles: effect.show_particles,
+        effect_duration_ticks: VarInt(effect.duration),
+        tick: VarULong(0),
+        ambient: effect.ambient,
+    };
+    (je_packet, be_packet)
 }
 
 const MAX_HIDDEN_EFFECTS: usize = 255;
@@ -245,5 +276,37 @@ impl NBTStorageInit for Effect {
             return None;
         };
         Some(read_effect_details(effect_type, nbt))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::MobEffect;
+    use super::{
+        poison::PoisonMobEffect, regeneration::RegenerationMobEffect, wither::WitherMobEffect,
+    };
+
+    #[test]
+    fn periodic_effect_intervals_follow_java_int_shift() {
+        // Regeneration `50 >> amp`: 3 at amp 4, 1 at amp 5, 0 (every tick) at amp 6,
+        // and Java masks the shift, so amp 32 is back to 50.
+        let regeneration = RegenerationMobEffect;
+        assert!(regeneration.should_apply_effect_tick(50, 0));
+        assert!(!regeneration.should_apply_effect_tick(49, 0));
+        assert!(!regeneration.should_apply_effect_tick(4, 4));
+        assert!(regeneration.should_apply_effect_tick(4, 5));
+        assert!(regeneration.should_apply_effect_tick(7, 6));
+        assert!(!regeneration.should_apply_effect_tick(49, 32));
+        assert!(regeneration.should_apply_effect_tick(0, 0));
+
+        // Wither `40 >> amp`: 2 at amp 4, 1 at amp 5.
+        let wither = WitherMobEffect;
+        assert!(!wither.should_apply_effect_tick(3, 4));
+        assert!(wither.should_apply_effect_tick(3, 5));
+
+        // Poison `25 >> amp`: 1 at amp 4, 0 at amp 5, 25 again at amp 32.
+        let poison = PoisonMobEffect;
+        assert!(poison.should_apply_effect_tick(3, 5));
+        assert!(!poison.should_apply_effect_tick(24, 32));
     }
 }

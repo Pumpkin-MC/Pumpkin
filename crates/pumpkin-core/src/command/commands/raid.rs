@@ -29,6 +29,7 @@ struct StartExecutor {
     has_omen_lvl: bool,
 }
 
+// TODO: match vanilla `RaidCommand.start` failure messages, return values and feedback broadcast.
 impl CommandExecutor for StartExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let player = context.source.as_player().ok_or_else(|| {
@@ -56,10 +57,11 @@ impl CommandExecutor for StartExecutor {
                 let omen = player
                     .get_effect(&StatusEffect::RAID_OMEN)
                     .map(|effect| effect.amplifier);
-                let (raid_id, triggered) = match raids.create_or_extend_raid(pos, &world, omen) {
-                    Some((id, triggered)) => (Some(id), triggered),
-                    None => (None, false),
-                };
+                let (raid_id, triggered) =
+                    match raids.create_or_extend_raid(&player, pos, &world, omen) {
+                        Some((id, triggered)) => (Some(id), triggered),
+                        None => (None, false),
+                    };
                 if let Some(id) = raid_id
                     && let Some(raid) = raids.get_mut(id)
                 {
@@ -69,11 +71,7 @@ impl CommandExecutor for StartExecutor {
             }
         };
         if triggered {
-            player.increment_stat(
-                pumpkin_data::statistic::StatisticCategory::Custom,
-                pumpkin_data::statistic::CustomStatistic::RaidTrigger as i32,
-                1,
-            );
+            player.increment_custom_stat(pumpkin_data::statistic::CustomStatistic::RaidTrigger, 1);
         }
         if is_already_started {
             context

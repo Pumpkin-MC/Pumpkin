@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Or
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
@@ -287,8 +288,8 @@ use pumpkin_protocol::java::client::play::{
     CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
     CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound,
     CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk,
-    CUpdateMobEffect, CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags,
-    PlayerSpawnData, PreviousMessage, Statistic,
+    CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData,
+    PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -5627,6 +5628,7 @@ impl Player {
         }
     }
 
+    // TODO: port vanilla `BadOmenMobEffect` (peaceful/raid level checks, player pos, no fallback).
     pub fn tick_raid_omen(&self) {
         if self.is_spectator() {
             return;
@@ -6746,26 +6748,12 @@ impl Player {
      * It won't be tracked on the server.
      */
     pub fn send_effect(&self, effect: &Effect) {
-        let flag = crate::entity::effect::update_packet_flags(effect, effect.blend);
-
-        let effect_id = VarInt(i32::from(effect.effect_type.id));
-        let je_packet = CUpdateMobEffect::new(
-            self.entity_id().into(),
-            effect_id,
-            effect.amplifier.into(),
-            effect.duration.into(),
-            flag,
+        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+            self.entity_id(),
+            effect,
+            effect.blend,
+            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
         );
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(self.entity_id() as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
-            show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
-            ambient: effect.ambient,
-        };
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
@@ -8468,6 +8456,9 @@ impl EntityBase for Player {
             "spawn_extra_particles_on_fall",
             self.spawn_extra_particles_on_fall.load(Ordering::Relaxed),
         );
+        if let Some(pos) = self.raid_omen_position.load() {
+            nbt.put("raid_omen_position", block_pos_to_tag(pos));
+        }
         nbt.put_bool(
             "HasPlayedBefore",
             self.has_played_before.load(Ordering::Relaxed),
@@ -8604,6 +8595,8 @@ impl EntityBase for Player {
                 .unwrap_or(false),
             Ordering::Relaxed,
         );
+        self.raid_omen_position
+            .store(nbt.get("raid_omen_position").and_then(block_pos_from_tag));
 
         let gamemode = nbt
             .get_int("playerGameType")

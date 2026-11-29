@@ -792,37 +792,15 @@ impl TrackedEntity {
 
             if let Ok(effects_guard) = living.active_effects.try_lock() {
                 for effect in effects_guard.values() {
-                    match player.client.as_ref() {
-                        ClientPlatform::Java(client) => {
-                            let flags = crate::entity::effect::update_packet_flags(effect, false);
-                            let pkt = pumpkin_protocol::java::client::play::CUpdateMobEffect::new(
-                                self.entity_id.into(),
-                                i32::from(effect.effect_type.id).into(),
-                                i32::from(effect.amplifier).into(),
-                                effect.duration.into(),
-                                flags,
-                            );
-                            if let Ok(data) = client.serialize_packet(&pkt) {
-                                client.try_enqueue_packet(data);
-                            }
-                        }
-                        ClientPlatform::Bedrock(client) => {
-                            let pkt = pumpkin_protocol::bedrock::client::CMobEffect {
-                                target_runtime_id: (self.entity_id as u64).into(),
-                                event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-                                effect_id: effect.effect_type.to_bedrock_id().into(),
-                                effect_amplifier: i32::from(effect.amplifier).into(),
-                                show_particles: effect.show_particles,
-                                effect_duration_ticks: effect.duration.into(),
-                                tick: 0u64.into(),
-                                ambient: effect.ambient,
-                            };
-                            if let Ok(data) = client.serialize_packet(&pkt) {
-                                client.try_enqueue_packet(data);
-                            }
-                        }
-                        ClientPlatform::SimulatedPlayer(_) => {}
-                    }
+                    let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+                        self.entity_id,
+                        effect,
+                        false,
+                        pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+                    );
+                    player
+                        .client
+                        .try_enqueue_packet_editioned(&je_packet, &be_packet);
                 }
             }
         }

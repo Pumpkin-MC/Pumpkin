@@ -56,9 +56,7 @@ use pumpkin_inventory::entity_equipment::EntityEquipment;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{
-    CHurtAnimation, CSwingArm, CTakeItemEntity, CUpdateMobEffect,
-};
+use pumpkin_protocol::java::client::play::{CHurtAnimation, CSwingArm, CTakeItemEntity};
 use pumpkin_protocol::{
     codec::item_stack_seralizer::ItemStackSerializer,
     java::client::play::{CSetEquipment, MetadataSerializer},
@@ -1731,35 +1729,52 @@ impl LivingEntity {
 
     /// `added` marks a newly added effect, which the client blends in.
     fn send_effect_update(&self, effect: &Effect, added: bool) {
-        let flag = crate::entity::effect::update_packet_flags(effect, added);
-        let je_packet = CUpdateMobEffect::new(
-            self.entity.entity_id.into(),
-            VarInt(i32::from(effect.effect_type.id)),
-            effect.amplifier.into(),
-            effect.duration.into(),
-            flag,
-        );
-
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(self.entity.entity_id as u64),
-            event_id: if added {
-                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD
-            } else {
-                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY
-            },
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
-            show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
-            ambient: effect.ambient,
+        let bedrock_event = if added {
+            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD
+        } else {
+            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY
         };
-
+        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+            self.entity.entity_id,
+            effect,
+            added,
+            bedrock_event,
+        );
         let chunk_pos = self.entity.chunk_pos.load();
         self.entity
             .world
             .load()
             .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+    }
+
+    /// Vanilla `onEffectUpdated` reaches only the entity's own player
+    /// (`ServerPlayer.onEffectUpdated`) and players riding it (`sendEffectToPassengers`).
+    fn send_effect_to_self_and_passengers(&self, effect: &Effect) {
+        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+            self.entity.entity_id,
+            effect,
+            false,
+            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_MODIFY,
+        );
+        if let Some(player) = self
+            .entity
+            .world
+            .load()
+            .get_player_by_id(self.entity.entity_id)
+        {
+            player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+        }
+        let passengers = self
+            .entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            if let Some(player) = passenger.get_player() {
+                player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+            }
+        }
     }
 
     fn trigger_effects_changed(&self, source: Option<&dyn EntityBase>) {
@@ -3349,7 +3364,7 @@ impl LivingEntity {
                 effects_changed = true;
             }
             if let Some(effect) = &resent {
-                self.send_effect_update(effect, false);
+                self.send_effect_to_self_and_passengers(effect);
                 effects_changed = true;
             }
             if expired {
@@ -4011,9 +4026,7 @@ impl LivingEntity {
         active_effects.clear();
         hidden_effects.clear();
         for (effect, hidden) in read_effects {
-            if hidden.is_empty() {
-                hidden_effects.remove(&effect.effect_type);
-            } else {
+            if !hidden.is_empty() {
                 hidden_effects.insert(effect.effect_type, hidden);
             }
             active_effects.insert(effect.effect_type, effect);
@@ -5560,6 +5573,12 @@ fn update_effect(chain: &mut Vec<Effect>, index: usize, take_over: &Effect) -> b
         changed = true;
     }
     changed
+}
+
+/// Vanilla `MobEffectInstance.endsWithin`.
+#[must_use]
+pub(crate) const fn ends_within(duration: i32, ticks: i32) -> bool {
+    duration != INFINITE_DURATION && duration <= ticks
 }
 
 const fn has_remaining_duration(effect: &Effect) -> bool {

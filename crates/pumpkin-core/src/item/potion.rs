@@ -151,6 +151,7 @@ impl PotionContents {
                 // Duration scaling
                 let duration_scale = source.duration_scale(scale);
 
+                // TODO: compare against `living::INFINITE_DURATION` instead of -1.
                 let dur = if duration == -1 {
                     -1
                 } else {
