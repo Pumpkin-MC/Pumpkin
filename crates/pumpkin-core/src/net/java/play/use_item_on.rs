@@ -181,8 +181,8 @@ impl JavaClient {
                 placed_block,
                 server,
                 use_item_on,
-                position,
                 face,
+                &before,
                 || {
                     source_is_current()
                         && (!changed
@@ -278,8 +278,8 @@ impl JavaClient {
         block: &'static Block,
         server: &Arc<Server>,
         use_item_on: &SUseItemOn,
-        location: BlockPos,
         face: BlockDirection,
+        source_stack: &ItemStack,
         commit_item: impl Fn() -> bool,
     ) -> Result<bool, BlockPlacingError> {
         match server.block_registry.place_block_with_commit(
@@ -287,8 +287,9 @@ impl JavaClient {
             block,
             server,
             use_item_on,
-            location,
+            use_item_on.position,
             face,
+            Some(source_stack),
             commit_item,
         ) {
             Ok(Some((final_block_pos, new_state))) => {

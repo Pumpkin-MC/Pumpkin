@@ -716,10 +716,12 @@ impl BlockRegistry {
             use_item_on,
             location,
             face,
+            None,
             || true,
         )
     }
 
+    /// A slot-aware caller supplies the same stack snapshot used by its commit check.
     #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
     pub(crate) fn place_block_with_commit(
         &self,
@@ -729,12 +731,19 @@ impl BlockRegistry {
         use_item_on: &SUseItemOn,
         location: BlockPos,
         face: BlockDirection,
+        source_stack: Option<&ItemStack>,
         commit_item: impl Fn() -> bool,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
-        let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
-            .ok()
-            .map(|hand| player.inventory().get_stack_in_hand(hand));
+        let live_hand = source_stack
+            .is_none()
+            .then(|| {
+                pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
+                    .ok()
+                    .map(|hand| player.inventory().get_stack_in_hand(hand))
+            })
+            .flatten();
+        let held_stack = source_stack.or(live_hand.as_ref());
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
         let clicked_block = world.get_block(&clicked_block_pos);
@@ -745,7 +754,6 @@ impl BlockRegistry {
             }
             pumpkin_util::GameMode::Adventure => {
                 let can_place = held_stack
-                    .as_ref()
                     .and_then(|s| {
                         s.get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
                     })
@@ -819,7 +827,7 @@ impl BlockRegistry {
             use_item_on,
         );
 
-        if let Some(ref stack) = held_stack
+        if let Some(stack) = held_stack
             && let Some(block_state_comp) =
                 stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
             && let Some(props) = placed_block.properties(new_state)
@@ -902,7 +910,7 @@ impl BlockRegistry {
             BlockState::to_be_network_id(new_state) as i32,
         );
 
-        if let Some(ref stack) = held_stack
+        if let Some(stack) = held_stack
             && placed_block.default_state.has_block_entity()
         {
             if let Some(block_entity_data) =

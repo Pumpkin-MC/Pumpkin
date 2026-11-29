@@ -4025,6 +4025,112 @@ async fn bedrock_placement_debits_when_a_callback_changes_the_clicked_block() ->
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_placement_uses_the_physical_source_snapshot_after_hand_selection_changes()
+-> TestResult {
+    use crate::{
+        block::entities::decorated_pot::DecoratedPotBlockEntity,
+        plugin::api::events::block::block_place::BlockPlaceEvent,
+    };
+    use pumpkin_data::{
+        Block, BlockDirection, data_component_impl::PotDecorationsImpl, item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_protocol::java::server::play::SUseItemOn;
+    use pumpkin_util::{math::position::BlockPos, permission::PermissionLvl};
+
+    struct SelectSource(AtomicBool);
+
+    impl EventRwHandler<BlockPlaceEvent> for SelectSource {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.store(true, Ordering::Relaxed);
+                event.player.inventory().set_selected_slot(0);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let support = BlockPos::new(8, 63, 8);
+    let target = BlockPos::new(8, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (player, _peer) = java_player(&server, &world, "Notch")?;
+    player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+    player.permission_lvl.store(PermissionLvl::Four);
+    let inventory = player.inventory();
+
+    let decorations = PotDecorationsImpl {
+        back: Some(ItemStack::new(1, &Item::ARCHER_POTTERY_SHERD)),
+        ..Default::default()
+    };
+    let mut source = ItemStack::new(2, &Item::DECORATED_POT);
+    source.set_data_component(decorations.clone());
+    let mut temporary_hand = ItemStack::new(2, &Item::DECORATED_POT);
+    temporary_hand.set_data_component(PotDecorationsImpl {
+        back: Some(ItemStack::new(1, &Item::FLOW_POTTERY_SHERD)),
+        ..Default::default()
+    });
+    inventory.set_slot(0, source.clone());
+    inventory.set_slot(1, temporary_hand.clone());
+    inventory.set_selected_slot(1);
+    assert_eq!(inventory.held_item().uid, temporary_hand.uid);
+    assert_eq!(world.get_block(&target), &Block::AIR);
+
+    let listener = Arc::new(SelectSource(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<BlockPlaceEvent, _>(listener.clone(), EventPriority::Normal, None);
+    let mut remainder = source.clone();
+    remainder.decrement(1);
+    let placement = server
+        .block_registry
+        .place_block_with_commit(
+            &player,
+            &Block::DECORATED_POT,
+            &server,
+            &SUseItemOn {
+                hand: 0.into(),
+                position: support,
+                face: 1.into(),
+                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+                inside_block: false,
+                is_against_world_border: false,
+                sequence: 1.into(),
+            },
+            support,
+            BlockDirection::Up,
+            Some(&source),
+            || {
+                inventory.get_selected_slot() == 0
+                    && inventory.replace_slot_if_same(0, &source, remainder.clone())
+            },
+        )
+        .map_err(|error| format!("pot placement failed: {error:?}"))?;
+    assert!(listener.0.load(Ordering::Relaxed));
+    assert_eq!(placement.map(|(position, _)| position), Some(target));
+    assert_eq!(inventory.get_slot(0).uid, source.uid);
+    assert_eq!(inventory.get_slot(0).item_count, 1);
+    assert_eq!(inventory.get_slot(1).uid, temporary_hand.uid);
+    assert_eq!(inventory.get_slot(1).item_count, 2);
+    let entity = world
+        .get_block_entity(&target)
+        .ok_or("missing placed pot")?;
+    let pot = entity
+        .as_any()
+        .downcast_ref::<DecoratedPotBlockEntity>()
+        .ok_or("unexpected entity type at pot position")?;
+    assert_eq!(pot.get_decorations(), decorations);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_on_foot_inserts_block_items_from_the_physical_slot() -> TestResult {
     use crate::block::entities::{
         decorated_pot::DecoratedPotBlockEntity, jukebox::JukeboxBlockEntity,

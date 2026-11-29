@@ -347,6 +347,7 @@ impl BedrockClient {
                                     &dummy_use_item_on,
                                     data.block_position,
                                     face,
+                                    physical_source.as_ref().map(|(_, _, source, _)| source),
                                     || {
                                         physical_source.as_ref().is_none_or(
                                             |(slot, equipment_slot, source, mode)| {
