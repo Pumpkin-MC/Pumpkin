@@ -37,28 +37,14 @@ impl PortalSearchResult {
         }
     }
 
-    /// Calculates the yaw adjustment when teleporting between portals with different axes.
-    /// Returns the new yaw value for the entity.
+    /// The yaw turn when teleporting between portals with different axes.
     #[must_use]
-    pub fn calculate_teleport_yaw(
-        &self,
-        current_yaw: f32,
-        source_axis: Option<HorizontalAxis>,
-    ) -> f32 {
-        let Some(src_axis) = source_axis else {
-            return current_yaw;
-        };
-
-        if src_axis == self.axis {
-            return current_yaw;
-        }
-
-        // Axis changed, rotate yaw by 90 degrees
-        // X axis portal faces East/West, Z axis portal faces North/South
-        match (src_axis, self.axis) {
-            (HorizontalAxis::X, HorizontalAxis::Z) => current_yaw + 90.0,
-            (HorizontalAxis::Z, HorizontalAxis::X) => current_yaw - 90.0,
-            _ => current_yaw,
+    pub const fn teleport_yaw_turn(&self, source_axis: Option<HorizontalAxis>) -> f32 {
+        // TODO: vanilla `createDimensionTransition` turns by +90 for any axis change.
+        match (source_axis, self.axis) {
+            (Some(HorizontalAxis::X), HorizontalAxis::Z) => 90.0,
+            (Some(HorizontalAxis::Z), HorizontalAxis::X) => -90.0,
+            _ => 0.0,
         }
     }
 
@@ -954,23 +940,11 @@ mod tests {
         };
 
         // Same axis -> no rotation
-        assert_eq!(
-            x_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::X)),
-            45.0
-        );
-        assert_eq!(
-            z_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::Z)),
-            45.0
-        );
+        assert_eq!(x_portal.teleport_yaw_turn(Some(HorizontalAxis::X)), 0.0);
+        assert_eq!(z_portal.teleport_yaw_turn(Some(HorizontalAxis::Z)), 0.0);
 
         // Cross axis -> 90 degree rotation
-        assert_eq!(
-            z_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::X)),
-            135.0
-        );
-        assert_eq!(
-            x_portal.calculate_teleport_yaw(45.0, Some(HorizontalAxis::Z)),
-            -45.0
-        );
+        assert_eq!(z_portal.teleport_yaw_turn(Some(HorizontalAxis::X)), 90.0);
+        assert_eq!(x_portal.teleport_yaw_turn(Some(HorizontalAxis::Z)), -90.0);
     }
 }

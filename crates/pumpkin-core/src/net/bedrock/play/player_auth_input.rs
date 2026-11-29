@@ -176,7 +176,7 @@ impl BedrockClient {
         self.client_delta.store(packet.delta.to_f64());
     }
 
-    /// Inputs are ignored until the client reaches a pending teleport, so stale
+    /// Inputs are ignored until the client handled a pending teleport, so stale
     /// positions (e.g. the death spot before a respawn) never count as movement or a fall.
     /// Returns true while still waiting.
     fn await_teleport(&self, player: &Arc<Player>, packet: &SPlayerAuthInput) -> bool {
@@ -187,19 +187,25 @@ impl BedrockClient {
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if awaiting.is_none() {
+        let Some((_, target)) = *awaiting else {
             return false;
-        }
-        // The f32 position actually sent, a f64 target can sit between two f32 values.
-        let target = self.teleport_sent_pos.load();
+        };
+        // Mojang: the client reports `HandledTeleport` once it applied a teleport `MovePlayer`.
+        // The flag has no id, so the position tells an older teleport from this one.
+        // Compared as the f32 that was sent, a f64 target can sit between two f32 values.
+        let target = target
+            .add_raw(0.0, player.bedrock_y_offset(), 0.0)
+            .to_f32_lossy();
         let position = packet.position;
-        if (position.x - target.x).abs() < TELEPORT_ERROR
+        if packet.input_data.get(InputData::HandledTeleport as usize)
+            && (position.x - target.x).abs() < TELEPORT_ERROR
             && (position.y - target.y).abs() < TELEPORT_ERROR
             && (position.z - target.z).abs() < TELEPORT_ERROR
         {
             *awaiting = None;
-            drop(awaiting);
+            // Under the lock, so a transfer that takes it next keeps its own protection.
             player.is_changing_dimension.store(false, Ordering::Relaxed);
+            drop(awaiting);
             // Bedrock sends no `PlayerLoaded` after a respawn, reaching the spawn stands in
             player.set_client_loaded(true);
             // Vanilla `handleAcceptTeleportPacket` -> `getChunkSource().move(player)`

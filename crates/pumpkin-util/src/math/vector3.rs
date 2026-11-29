@@ -121,6 +121,12 @@ impl Vector3<f64> {
 
         Self::new(-cos_pitch * sin_yaw, -sin_pitch, cos_pitch * cos_yaw)
     }
+
+    /// Whether no component is NaN or infinite.
+    #[must_use]
+    pub const fn is_finite(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.z.is_finite()
+    }
 }
 
 impl<T: Math + PartialOrd + Copy> Vector3<T> {

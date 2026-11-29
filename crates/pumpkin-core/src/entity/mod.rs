@@ -3801,15 +3801,30 @@ impl Entity {
 
                         if let Some(transition) = transition {
                             let dest_world = transition.new_world.clone();
-                            let yaw_val = transition.yaw;
-                            let pitch = transition.pitch;
                             let teleport_pos = transition.position;
 
                             // after the lookup, so passengers don't get the movement during it
                             let entity = entity_arc.get_entity();
-                            let yaw = entity.yaw.load();
+                            let old_yaw = entity.yaw.load();
                             let old_pitch = entity.pitch.load();
                             let old_pos = entity.pos.load();
+                            // A relative turn applies to this rotation, not the one before the lookup.
+                            let (yaw_val, pitch, yaw_delta, pitch_delta) =
+                                if transition.relative_rotation {
+                                    (
+                                        transition.yaw.map(|turn| old_yaw + turn),
+                                        transition.pitch.map(|turn| old_pitch + turn),
+                                        transition.yaw,
+                                        transition.pitch,
+                                    )
+                                } else {
+                                    (
+                                        transition.yaw,
+                                        transition.pitch,
+                                        transition.yaw.map(|yaw| yaw - old_yaw),
+                                        transition.pitch.map(|pitch| pitch - old_pitch),
+                                    )
+                                };
 
                             // Teleport the main entity
                             let cause = match portal_type {
@@ -3827,8 +3842,6 @@ impl Entity {
                             };
 
                             // Teleport all passengers recursively along with the vehicle
-                            let yaw_delta = yaw_val.map(|y| y - yaw);
-                            let pitch_delta = pitch.map(|p| p - old_pitch);
                             Self::teleport_passengers_recursive(
                                 entity_arc.get_entity(),
                                 old_pos,
@@ -4948,6 +4961,13 @@ impl Entity {
                 EntityTeleportEvent::new(self.entity_id, self.pos.load(), position),
             );
             if event.cancelled {
+                return None;
+            }
+            if !event.to_position.is_finite() {
+                tracing::warn!(
+                    "Plugin teleported entity {} to a non-finite position",
+                    self.entity_id
+                );
                 return None;
             }
             position = event.to_position;

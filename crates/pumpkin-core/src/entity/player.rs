@@ -5113,10 +5113,12 @@ impl Player {
                     awaiting.take()
                 };
                 // Clients without teleport confirmation would never clear it.
-                if !matches!(
-                    self.client.as_ref(),
-                    ClientPlatform::Java(c) if c.version.load() < JavaMinecraftVersion::V_1_9
-                ) {
+                let confirms_teleport = match self.client.as_ref() {
+                    ClientPlatform::Java(c) => c.version.load() >= JavaMinecraftVersion::V_1_9,
+                    ClientPlatform::Bedrock(_) => true,
+                    ClientPlatform::SimulatedPlayer(_) => false,
+                };
+                if confirms_teleport {
                     self.is_changing_dimension.store(true, Ordering::Relaxed);
                 }
                new_world.players.rcu(|current_list| {
@@ -5335,6 +5337,13 @@ impl Player {
             if event.cancelled {
                 return None;
             }
+            if !event.to.is_finite() {
+                warn!(
+                    "Plugin teleported {} to a non-finite position",
+                    self.gameprofile.name
+                );
+                return None;
+            }
             // Vanilla `setYRot`/`setXRot` discard a non-finite rotation, so the view stays.
             return Some((
                 event.to,
@@ -5429,7 +5438,7 @@ impl Player {
     }
 
     /// Teleports the Bedrock client to the current position. It has no teleport id and
-    /// confirms by reaching the position.
+    /// confirms with `HandledTeleport` at the position.
     pub fn send_bedrock_teleport(&self, client: &crate::net::bedrock::BedrockClient) {
         client
             .teleport_unconfirmed_inputs
@@ -5439,7 +5448,6 @@ impl Player {
             false,
             client.input_tick.load(Ordering::Relaxed),
         );
-        client.teleport_sent_pos.store(packet.position);
         client.try_enqueue_client_packet(&packet);
     }
 
@@ -8550,12 +8558,13 @@ impl EntityBase for Player {
             );
             Some(entity.pos.load())
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            // No task on a closed connection, so the player stays where it is.
             self.spawn_task(async move {
                 player_arc
                     .teleport_world_with_cause(world, position, yaw, pitch, cause)
                     .await;
-            });
-            Some(position)
+            })
+            .map(|_| position)
         } else {
             None
         }
