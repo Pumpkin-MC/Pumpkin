@@ -111,7 +111,7 @@ pub trait Animal: Mob {
                 .age
                 .load(std::sync::atomic::Ordering::Relaxed);
 
-            if age >= 0 && mob_entity.is_breeding_ready() && self.can_fall_in_love() {
+            if age == 0 && mob_entity.is_breeding_ready() && self.can_fall_in_love() {
                 self.use_player_item(player, item_stack);
                 if self.set_in_love(player) {
                     self.play_eating_sound();
