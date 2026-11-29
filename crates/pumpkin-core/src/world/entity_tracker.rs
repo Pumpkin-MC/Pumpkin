@@ -418,7 +418,8 @@ impl TrackedEntity {
 
         match delta {
             Some(delta)
-                if teleport_delay <= 400
+                if !entity.requires_precise_position.load(Relaxed)
+                    && teleport_delay <= 400
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground =>
             {
@@ -1102,43 +1103,22 @@ impl TrackedEntity {
                 retry.set(!matches && current.duration != 0);
                 matches.then_some((pairing, effects))
             };
+            let (java_packet, bedrock_packet) = crate::entity::effect::effect_update_packets(
+                self.entity_id,
+                &effect,
+                false,
+                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+            );
             match player.client.as_ref() {
                 ClientPlatform::Java(client) => {
-                    let mut flags: i8 = 0;
-                    if effect.ambient {
-                        flags |= 0x01;
-                    }
-                    if effect.show_particles {
-                        flags |= 0x02;
-                    }
-                    if effect.show_icon {
-                        flags |= 0x04;
-                    }
-                    let pkt = pumpkin_protocol::java::client::play::CUpdateMobEffect::new(
-                        self.entity_id.into(),
-                        i32::from(effect.effect_type.id).into(),
-                        i32::from(effect.amplifier).into(),
-                        effect.duration.into(),
-                        flags,
-                    );
-                    if let Ok(data) = client.serialize_packet(&pkt) {
+                    if let Ok(data) = client.serialize_packet(&java_packet) {
                         client.try_enqueue_packet_data_filtering(data, validate, |data| {
                             self.filter_java_pairing_extra(client, data)
                         });
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
-                    let pkt = pumpkin_protocol::bedrock::client::CMobEffect {
-                        target_runtime_id: (self.entity_id as u64).into(),
-                        event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-                        effect_id: effect.effect_type.to_bedrock_id().into(),
-                        effect_amplifier: i32::from(effect.amplifier).into(),
-                        show_particles: effect.show_particles,
-                        effect_duration_ticks: effect.duration.into(),
-                        tick: 0u64.into(),
-                        ambient: effect.ambient,
-                    };
-                    if let Ok(data) = client.serialize_packet(&pkt) {
+                    if let Ok(data) = client.serialize_packet(&bedrock_packet) {
                         client.try_enqueue_packet_data_filtering(data, validate, |data| {
                             (!self.is_bedrock_pairing_actor(&data)).then_some(data)
                         });
