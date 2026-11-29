@@ -594,6 +594,25 @@ impl LivingEntity {
         }
     }
 
+    pub fn remove_all_effects(&self) -> bool {
+        let effects: Vec<_> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+
+        let mut succeeded = false;
+        for effect in effects {
+            if self.remove_effect(effect) {
+                succeeded = true;
+            }
+        }
+
+        succeeded
+    }
+
     pub fn get_last_hurt_by_player(&self) -> Option<Arc<crate::entity::player::Player>> {
         let uuid = self.last_hurt_by_player.load()?;
         self.entity.world.load().get_player_by_uuid(uuid)
@@ -1231,7 +1250,7 @@ impl LivingEntity {
                 additional_health,
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return;
             }
@@ -1544,14 +1563,14 @@ impl LivingEntity {
         }
     }
 
-    pub fn add_effect(&self, effect: Effect) {
-        self.add_effect_with_source(effect, None);
+    pub fn add_effect(&self, effect: Effect) -> bool {
+        self.add_effect_with_source(effect, None)
     }
 
     #[expect(clippy::too_many_lines)]
-    pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) {
+    pub fn add_effect_with_source(&self, effect: Effect, source: Option<&dyn EntityBase>) -> bool {
         if !self.can_be_affected(&effect) {
-            return;
+            return false;
         }
 
         let mut effect_event =
@@ -1562,17 +1581,15 @@ impl LivingEntity {
                 effect.amplifier,
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut effect_event);
+            effect_event = server.plugin_manager.fire_blocking(&server, effect_event);
         }
         if effect_event.cancelled {
-            return;
+            return false;
         }
 
         // Like vanilla, instant effects are never sent or stored as active effects.
         if self.apply_instant_effect(effect.effect_type, effect.amplifier, None, None) {
-            return;
+            return true;
         }
 
         // Apply non-instant effects
@@ -1687,6 +1704,8 @@ impl LivingEntity {
             self.trigger_effects_changed(source);
         }
         self.sync_effect_particles();
+
+        true
     }
 
     fn trigger_effects_changed(&self, source: Option<&dyn EntityBase>) {
@@ -2132,11 +2151,13 @@ impl LivingEntity {
     fn travel(&self, caller: &dyn EntityBase) -> f64 {
         let should_swim_in_fluids = caller.get_player().is_none_or(|player| !player.is_flying());
         let touching_water = self.entity.touching_water.load(SeqCst);
-        // Strider is the only entity that has canWalkOnFluid = false
-        if self.entity.is_in_liquid()
-            && should_swim_in_fluids
-            && self.entity.entity_type != &EntityType::STRIDER
-        {
+        let can_stand_on_fluid = || {
+            caller.get_mob().is_some_and(|mob| {
+                let world = self.entity.world.load();
+                mob.can_stand_on_fluid(world.get_fluid(&self.entity.block_pos.load()))
+            })
+        };
+        if self.entity.is_in_liquid() && should_swim_in_fluids && !can_stand_on_fluid() {
             self.travel_in_fluid(caller, touching_water)
         } else {
             self.travel_in_air(caller)
@@ -3048,7 +3069,7 @@ impl LivingEntity {
                             final_death_message.clone(),
                             0,
                         );
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     if event.cancelled {
                         return;
                     }
@@ -3247,9 +3268,9 @@ impl LivingEntity {
                     self.entity.entity_id,
                 );
             if let Some(server) = self.entity.world.load().server.upgrade() {
-                server
+                resurrect_event = server
                     .plugin_manager
-                    .fire_blocking(&server, &mut resurrect_event);
+                    .fire_blocking(&server, resurrect_event);
             }
             if resurrect_event.cancelled {
                 return false;
@@ -3994,7 +4015,7 @@ impl LivingEntity {
         if !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_RESISTANCE)
             && let Some(effect) = self.get_effect(&StatusEffect::RESISTANCE)
         {
-            let absorb_value = (effect.amplifier + 1) * 5;
+            let absorb_value = (i32::from(effect.amplifier) + 1) * 5;
             let absorb = 25 - absorb_value;
             let v = damage * absorb as f32;
             let old_damage = damage;
@@ -4087,9 +4108,7 @@ impl LivingEntity {
                 amount,
             );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut damage_event);
+            damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
         }
         if damage_event.cancelled {
             return false;
@@ -4106,9 +4125,9 @@ impl LivingEntity {
                     cancelled: false,
                 };
             if let Some(server) = self.entity.world.load().server.upgrade() {
-                server
+                by_entity_event = server
                     .plugin_manager
-                    .fire_blocking(&server, &mut by_entity_event);
+                    .fire_blocking(&server, by_entity_event);
             }
             if by_entity_event.cancelled {
                 return false;
@@ -4140,9 +4159,7 @@ impl LivingEntity {
                     cancelled: false,
                 };
             if let Some(server) = self.entity.world.load().server.upgrade() {
-                server
-                    .plugin_manager
-                    .fire_blocking(&server, &mut by_block_event);
+                by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
             }
             if by_block_event.cancelled {
                 return false;
@@ -4333,15 +4350,13 @@ impl LivingEntity {
             } else {
                 self.set_health(0.0);
             }
-            let mut death_event =
+            let death_event =
                 crate::plugin::api::events::entity::entity_death::EntityDeathEvent::new(
                     self.entity.entity_id,
                     0,
                 );
             if let Some(server) = world.server.upgrade() {
-                server
-                    .plugin_manager
-                    .fire_blocking(&server, &mut death_event);
+                server.plugin_manager.fire_blocking(&server, death_event);
             }
             self.on_death(damage_type, source, cause);
         }
@@ -5159,7 +5174,7 @@ impl LivingEntity {
         }
         let bounding_box = BoundingBox::new_from_pos(x, y, z, &entity.entity_dimension.load());
         if !world.is_space_empty(bounding_box)
-            || !world.no_entity_collision(caller, bounding_box)
+            || !world.no_entity_collision(Some(caller), bounding_box)
             || world.contains_any_liquid(bounding_box)
             || BlockPos::iterate(bounding_box.min_block_pos(), bounding_box.max_block_pos())
                 .any(|pos| is_invalid(world.get_block(&pos)))
@@ -5181,7 +5196,7 @@ impl LivingEntity {
                     entity.pos.load(),
                     new_pos,
                 );
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
                 return false;
             }
@@ -6486,6 +6501,45 @@ mod player_wall_tests {
         assert_eq!(restored.last_damage_taken.load(), 3.0);
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn resistance_caps_at_level_five_instead_of_overflowing() -> TestResult {
+        use crate::entity::mob::bat::BatEntity;
+        use pumpkin_data::{damage::DamageType, effect::StatusEffect, potion::Effect};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let bat = BatEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::BAT,
+        ));
+        let living = &bat.mob_entity.living_entity;
+
+        // Each level is stronger than the last, so every `add_effect` replaces the previous one.
+        let mut after_resistance = Vec::new();
+        for amplifier in [0, 1, 3, 4, 5, 50, 255] {
+            living.add_effect(Effect {
+                effect_type: &StatusEffect::RESISTANCE,
+                duration: 600,
+                amplifier,
+                ambient: false,
+                show_particles: false,
+                show_icon: false,
+                blend: false,
+            });
+            after_resistance.push(living.get_damage_after_magic_absorb(
+                10.0,
+                &DamageType::MOB_ATTACK,
+                bat.as_ref(),
+                None,
+            ));
+        }
+        world.level.shutdown().await;
+
+        assert_eq!(after_resistance, [8.0, 6.0, 2.0, 0.0, 0.0, 0.0, 0.0]);
         Ok(())
     }
 }
