@@ -6746,20 +6746,7 @@ impl Player {
      * It won't be tracked on the server.
      */
     pub fn send_effect(&self, effect: &Effect) {
-        let mut flag: i8 = 0;
-
-        if effect.ambient {
-            flag |= 1;
-        }
-        if effect.show_particles {
-            flag |= 2;
-        }
-        if effect.show_icon {
-            flag |= 4;
-        }
-        if effect.blend {
-            flag |= 8;
-        }
+        let flag = crate::entity::effect::update_packet_flags(effect, effect.blend);
 
         let effect_id = VarInt(i32::from(effect.effect_type.id));
         let je_packet = CUpdateMobEffect::new(

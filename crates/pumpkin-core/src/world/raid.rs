@@ -123,7 +123,7 @@ impl Raid {
             active: true,
             started: false,
             ticks_active: 0,
-            raid_omen_level: 1,
+            raid_omen_level: 0,
             groups_spawned: 0,
             num_groups,
             raid_cooldown_ticks: 300,
@@ -259,9 +259,15 @@ impl Raid {
         self.players_in_raid.clear();
     }
 
-    pub fn absorb_raid_omen(&mut self) -> bool {
-        self.raid_omen_level = (self.raid_omen_level + 1).clamp(1, Self::MAX_RAID_OMEN_LEVEL);
-        true
+    /// `omen_amplifier` is the amplifier of the player's Raid Omen, if they have one.
+    /// Returns whether the omen counts as triggering the raid.
+    pub fn absorb_raid_omen(&mut self, omen_amplifier: Option<u8>) -> bool {
+        let Some(amplifier) = omen_amplifier else {
+            return false;
+        };
+        self.raid_omen_level =
+            (self.raid_omen_level + i32::from(amplifier) + 1).clamp(0, Self::MAX_RAID_OMEN_LEVEL);
+        self.groups_spawned == 0
     }
 
     pub fn add_hero_of_the_village(&mut self, killer_uuid: Uuid) {
@@ -704,11 +710,13 @@ impl Raids {
         closest
     }
 
+    /// Returns the raid id and whether the omen triggered it.
     pub fn create_or_extend_raid(
         &mut self,
         raid_position: BlockPos,
         world: &Arc<World>,
-    ) -> Option<i32> {
+        omen_amplifier: Option<u8>,
+    ) -> Option<(i32, bool)> {
         let raid_center_pos = raid_position;
 
         let existing_id = self.raid_map.iter().find_map(|(&id, r)| {
@@ -719,19 +727,19 @@ impl Raids {
             (r.is_active() && dist <= Raid::VALID_RAID_RADIUS_SQR).then_some(id)
         });
 
-        if let Some(id) = existing_id {
-            if let Some(raid) = self.raid_map.get_mut(&id) {
-                raid.absorb_raid_omen();
-            }
-            Some(id)
-        } else {
+        let id = existing_id.unwrap_or_else(|| {
             self.next_id += 1;
             let id = self.next_id;
-            let mut raid = Raid::new(id, raid_center_pos, world.level_info.load().difficulty);
-            raid.absorb_raid_omen();
-            self.raid_map.insert(id, raid);
-            Some(id)
-        }
+            self.raid_map.insert(
+                id,
+                Raid::new(id, raid_center_pos, world.level_info.load().difficulty),
+            );
+            id
+        });
+        let raid = self.raid_map.get_mut(&id)?;
+        let triggered = (!raid.is_started() || raid.raid_omen_level < Raid::MAX_RAID_OMEN_LEVEL)
+            && raid.absorb_raid_omen(omen_amplifier);
+        Some((id, triggered))
     }
 
     pub fn tick(&mut self, world: &Arc<World>) {

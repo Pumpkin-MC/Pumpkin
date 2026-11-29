@@ -794,16 +794,7 @@ impl TrackedEntity {
                 for effect in effects_guard.values() {
                     match player.client.as_ref() {
                         ClientPlatform::Java(client) => {
-                            let mut flags: i8 = 0;
-                            if effect.ambient {
-                                flags |= 0x01;
-                            }
-                            if effect.show_particles {
-                                flags |= 0x02;
-                            }
-                            if effect.show_icon {
-                                flags |= 0x04;
-                            }
+                            let flags = crate::entity::effect::update_packet_flags(effect, false);
                             let pkt = pumpkin_protocol::java::client::play::CUpdateMobEffect::new(
                                 self.entity_id.into(),
                                 i32::from(effect.effect_type.id).into(),

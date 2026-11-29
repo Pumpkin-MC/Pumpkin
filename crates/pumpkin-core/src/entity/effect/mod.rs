@@ -1,3 +1,5 @@
+pub mod absorption;
+pub mod heal_or_harm;
 pub mod hunger;
 pub mod infested;
 pub mod oozing;
@@ -11,12 +13,19 @@ pub mod wither;
 
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::effect::StatusEffect;
+use pumpkin_data::potion::Effect;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_util::GameMode;
+use pumpkin_util::math::vector3::Vector3;
+use std::sync::Arc;
 use tracing::warn;
 
+use crate::entity::EntityBase;
 use crate::entity::living::LivingEntity;
+use crate::entity::player::Player;
 use crate::entity::{NBTStorage, NBTStorageInit};
+use crate::world::World;
 
 pub trait MobEffect: Send + Sync {
     /// Returns true if `apply_effect_tick` should be called for the current tick and duration.
@@ -24,8 +33,10 @@ pub trait MobEffect: Send + Sync {
         false
     }
 
-    /// Applies periodic/tick-based effect logic on a living entity.
-    fn apply_effect_tick(&self, _living: &LivingEntity, _amplifier: u8) {}
+    /// Applies periodic/tick-based effect logic on a living entity. Returning false ends the effect.
+    fn apply_effect_tick(&self, _living: &LivingEntity, _amplifier: u8) -> bool {
+        true
+    }
 
     /// Called when an entity carrying this effect is hurt.
     fn on_mob_hurt(
@@ -41,6 +52,13 @@ pub trait MobEffect: Send + Sync {
     fn on_mob_death(&self, _living: &LivingEntity, _amplifier: u8, _damage_type: &DamageType) {}
 }
 
+pub static ABSORPTION: absorption::AbsorptionMobEffect = absorption::AbsorptionMobEffect;
+pub static INSTANT_HEALTH: heal_or_harm::HealOrHarmMobEffect = heal_or_harm::HealOrHarmMobEffect {
+    effect_type: &StatusEffect::INSTANT_HEALTH,
+};
+pub static INSTANT_DAMAGE: heal_or_harm::HealOrHarmMobEffect = heal_or_harm::HealOrHarmMobEffect {
+    effect_type: &StatusEffect::INSTANT_DAMAGE,
+};
 pub static REGENERATION: regeneration::RegenerationMobEffect = regeneration::RegenerationMobEffect;
 pub static POISON: poison::PoisonMobEffect = poison::PoisonMobEffect;
 pub static WITHER: wither::WitherMobEffect = wither::WitherMobEffect;
@@ -54,7 +72,13 @@ pub static WIND_CHARGED: wind_charged::WindChargedMobEffect = wind_charged::Wind
 
 #[must_use]
 pub fn get_mob_effect(effect: &'static StatusEffect) -> Option<&'static dyn MobEffect> {
-    if effect == &StatusEffect::REGENERATION {
+    if effect == &StatusEffect::ABSORPTION {
+        Some(&ABSORPTION)
+    } else if effect == &StatusEffect::INSTANT_HEALTH {
+        Some(&INSTANT_HEALTH)
+    } else if effect == &StatusEffect::INSTANT_DAMAGE {
+        Some(&INSTANT_DAMAGE)
+    } else if effect == &StatusEffect::REGENERATION {
         Some(&REGENERATION)
     } else if effect == &StatusEffect::POISON {
         Some(&POISON)
@@ -79,25 +103,124 @@ pub fn get_mob_effect(effect: &'static StatusEffect) -> Option<&'static dyn MobE
     }
 }
 
-impl NBTStorage for pumpkin_data::potion::Effect {
-    fn write_nbt(&self, nbt: &mut NbtCompound) {
-        nbt.put("id", self.effect_type.minecraft_name);
-        if self.amplifier > 0 {
-            nbt.put("amplifier", NbtTag::Int(i32::from(self.amplifier)));
-        }
-        nbt.put("duration", NbtTag::Int(self.duration));
-        if self.ambient {
-            nbt.put("ambient", NbtTag::Byte(1));
-        }
-        if !self.show_particles {
-            nbt.put("show_particles", NbtTag::Byte(0));
-        }
-        let show_icon: i8 = i8::from(self.show_icon);
-        nbt.put("show_icon", NbtTag::Byte(show_icon));
+/// Gives `effect` to survival and adventure players within `radius` that are not allied to
+/// `source` and either lack it, have a weaker one, or have one ending within `display_limit`.
+pub fn add_effect_to_players_around(
+    world: &World,
+    source: Option<&dyn EntityBase>,
+    position: Vector3<f64>,
+    radius: f64,
+    effect: &Effect,
+    display_limit: i32,
+) -> Vec<Arc<Player>> {
+    let players: Vec<_> = world
+        .get_nearby_players(position, radius)
+        .into_iter()
+        .filter(|player| {
+            matches!(
+                player.gamemode.load(),
+                GameMode::Survival | GameMode::Adventure
+            ) && source.is_none_or(|source| !source.is_allied_to(player.as_ref()))
+                && player
+                    .get_entity()
+                    .pos
+                    .load()
+                    .squared_distance_to_vec(&position)
+                    < radius * radius
+                && player.get_effect(effect.effect_type).is_none_or(|current| {
+                    current.amplifier < effect.amplifier
+                        || (current.duration != crate::entity::living::INFINITE_DURATION
+                            && current.duration < display_limit)
+                })
+        })
+        .collect();
+    for player in &players {
+        player
+            .living_entity
+            .add_effect_with_source(effect.clone(), source);
+    }
+    players
+}
+
+#[must_use]
+pub const fn update_packet_flags(effect: &Effect, blend: bool) -> i8 {
+    let mut flags = 0;
+    if effect.ambient {
+        flags |= 1;
+    }
+    if effect.show_particles {
+        flags |= 2;
+    }
+    if effect.show_icon {
+        flags |= 4;
+    }
+    if blend {
+        flags |= 8;
+    }
+    flags
+}
+
+fn write_effect_details(effect: &Effect, nbt: &mut NbtCompound) {
+    if effect.amplifier > 0 {
+        nbt.put("amplifier", NbtTag::Int(i32::from(effect.amplifier)));
+    }
+    nbt.put("duration", NbtTag::Int(effect.duration));
+    if effect.ambient {
+        nbt.put("ambient", NbtTag::Byte(1));
+    }
+    if !effect.show_particles {
+        nbt.put("show_particles", NbtTag::Byte(0));
+    }
+    nbt.put("show_icon", NbtTag::Byte(i8::from(effect.show_icon)));
+}
+
+fn read_effect_details(effect_type: &'static StatusEffect, nbt: &NbtCompound) -> Effect {
+    let show_particles = nbt.get_byte("show_particles").unwrap_or(1) == 1;
+    Effect {
+        effect_type,
+        duration: nbt.get_int("duration").unwrap_or(0),
+        amplifier: nbt.get_int("amplifier").unwrap_or(0) as u8,
+        ambient: nbt.get_byte("ambient").unwrap_or(0) == 1,
+        show_particles,
+        show_icon: nbt
+            .get_byte("show_icon")
+            .map_or(show_particles, |show_icon| show_icon == 1),
+        blend: false,
     }
 }
 
-impl NBTStorageInit for pumpkin_data::potion::Effect {
+pub(crate) fn write_hidden_effects(nbt: &mut NbtCompound, hidden: &[Effect]) {
+    let Some((effect, rest)) = hidden.split_first() else {
+        return;
+    };
+    let mut hidden_nbt = NbtCompound::new();
+    write_effect_details(effect, &mut hidden_nbt);
+    write_hidden_effects(&mut hidden_nbt, rest);
+    nbt.put("hidden_effect", NbtTag::Compound(hidden_nbt));
+}
+
+#[must_use]
+pub(crate) fn read_hidden_effects(
+    effect_type: &'static StatusEffect,
+    nbt: &NbtCompound,
+) -> Vec<Effect> {
+    let mut hidden = Vec::new();
+    let mut current = nbt;
+    while let Some(hidden_nbt) = current.get_compound("hidden_effect") {
+        hidden.push(read_effect_details(effect_type, hidden_nbt));
+        current = hidden_nbt;
+    }
+    hidden
+}
+
+impl NBTStorage for Effect {
+    fn write_nbt(&self, nbt: &mut NbtCompound) {
+        nbt.put("id", self.effect_type.minecraft_name);
+        write_effect_details(self, nbt);
+    }
+}
+
+impl NBTStorageInit for Effect {
     fn create_from_nbt(nbt: &mut NbtCompound) -> Option<Self> {
         let Some(effect_id) = nbt.get_string("id") else {
             warn!("Unable to read effect. Effect id is not present");
@@ -107,23 +230,6 @@ impl NBTStorageInit for pumpkin_data::potion::Effect {
             warn!("Unable to read effect. Unknown effect type: {effect_id}");
             return None;
         };
-        let Some(show_icon) = nbt.get_byte("show_icon") else {
-            warn!("Unable to read effect. Show icon is not present");
-            return None;
-        };
-        let amplifier = nbt.get_int("amplifier").unwrap_or(0) as u8;
-        let duration = nbt.get_int("duration").unwrap_or(0);
-        let ambient = nbt.get_byte("ambient").unwrap_or(0) == 1;
-        let show_particles = nbt.get_byte("show_particles").unwrap_or(1) == 1;
-        let show_icon = show_icon == 1;
-        Some(Self {
-            effect_type,
-            duration,
-            amplifier,
-            ambient,
-            show_particles,
-            show_icon,
-            blend: false,
-        })
+        Some(read_effect_details(effect_type, nbt))
     }
 }

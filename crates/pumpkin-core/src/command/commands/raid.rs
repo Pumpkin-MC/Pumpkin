@@ -53,7 +53,12 @@ impl CommandExecutor for StartExecutor {
                 } else {
                     1
                 };
-                let raid_id = raids.create_or_extend_raid(pos, &world);
+                let omen = player
+                    .get_effect(&pumpkin_data::effect::StatusEffect::RAID_OMEN)
+                    .map(|effect| effect.amplifier);
+                let raid_id = raids
+                    .create_or_extend_raid(pos, &world, omen)
+                    .map(|(id, _)| id);
                 if let Some(id) = raid_id
                     && let Some(raid) = raids.get_mut(id)
                 {
