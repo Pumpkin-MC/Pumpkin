@@ -3879,6 +3879,8 @@ impl Entity {
                 Ordering::Relaxed,
             );
 
+            // TODO: a player changing world only starts the move here, so a later plugin cancel
+            // leaves it linked and its own passengers use the requested, not the accepted, position.
             let Some(passenger_position) = passenger.teleport_with_cause(
                 requested_position,
                 passenger_yaw,
@@ -6057,7 +6059,9 @@ impl Entity {
             dismount_event = server.plugin_manager.fire_blocking(&server, dismount_event);
             vehicle_exit = server.plugin_manager.fire_blocking(&server, vehicle_exit);
         }
-        if dismount_event.cancelled || vehicle_exit.cancelled {
+        // A passenger left behind by a teleport is always unlinked, like vanilla
+        // `teleportCrossDimension`, which only remounts passengers that followed.
+        if reposition && (dismount_event.cancelled || vehicle_exit.cancelled) {
             return;
         }
 

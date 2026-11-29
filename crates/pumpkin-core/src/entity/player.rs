@@ -5335,7 +5335,12 @@ impl Player {
             if event.cancelled {
                 return None;
             }
-            return Some((event.to, event.yaw, event.pitch));
+            // Vanilla `setYRot`/`setXRot` discard a non-finite rotation, so the view stays.
+            return Some((
+                event.to,
+                event.yaw.filter(|yaw| yaw.is_finite()),
+                event.pitch.filter(|pitch| pitch.is_finite()),
+            ));
         }
         Some((position, yaw, pitch))
     }
