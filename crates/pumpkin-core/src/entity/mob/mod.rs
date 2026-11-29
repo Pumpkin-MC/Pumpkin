@@ -568,6 +568,10 @@ impl MobEntity {
             );
         }
 
+        // Vanilla `Animal.customServerAiStep`: love mode only lasts while adult and off cooldown.
+        if mob.as_animal().is_some() && mob.as_ageable().is_some_and(|a| a.get_age() != 0) {
+            self.reset_love_ticks();
+        }
         mob.custom_server_ai_step(caller);
 
         if mob.ticks_move_control() {
@@ -1158,7 +1162,7 @@ impl MobEntity {
     }
 
     pub fn is_bright_enough_to_spawn(world: &World, pos: &BlockPos) -> bool {
-        world.get_max_local_raw_brightness(pos) > 8
+        world.get_raw_brightness(pos, 0) > 8
     }
 
     pub fn check_surface_water_animal_spawn_rules(world: &World, pos: &BlockPos) -> bool {
@@ -3274,6 +3278,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             mob_entity.breeding_cooldown.fetch_sub(1, Relaxed);
         }
 
+        if self.as_animal().is_some() && self.as_ageable().is_some_and(|a| a.get_age() != 0) {
+            mob_entity.reset_love_ticks();
+        }
+
         if mob_entity.love_ticks.load(Relaxed) > 0 {
             let ticks = mob_entity.love_ticks.fetch_sub(1, Relaxed);
             if ticks % 10 == 0 {
@@ -4315,6 +4323,46 @@ mod lifecycle_tests {
         assert!(cow_navigating);
         assert!(!rider_navigating);
         assert!(steers_itself);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn animal_server_ai_step_clears_love_when_age_is_nonzero()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ageable::AgeableMob;
+        use crate::entity::passive::armadillo::ArmadilloEntity;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let armadillo = ArmadilloEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ARMADILLO,
+        ));
+
+        armadillo.mob_entity.set_love_ticks(600, None);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let adult_in_love = armadillo.mob_entity.is_in_love();
+
+        armadillo.set_age(6000);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let cooldown_in_love = armadillo.mob_entity.is_in_love();
+
+        armadillo.set_baby(true);
+        armadillo.mob_entity.set_love_ticks(600, None);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let baby_in_love = armadillo.mob_entity.is_in_love();
+
+        world.level.shutdown().await;
+        assert!(adult_in_love);
+        assert!(!cooldown_in_love);
+        assert!(!baby_in_love);
         Ok(())
     }
 }
