@@ -463,13 +463,16 @@ impl Server {
         }
 
         let level_data = server.level_info.load_full();
-        server.datapack_manager.load_all(
+        let mut dimension_definitions = std::collections::HashMap::new();
+        server.datapack_manager.load_all_with_dimensions(
             &world_path,
             &level_data.data_packs.enabled,
             &server.recipe_manager,
+            Some(&mut dimension_definitions),
         );
-        let dimensions = server.datapack_manager.resolve_dimensions(
+        let dimensions = DatapackManager::resolve_dimensions(
             level_data.world_gen_settings.dimensions.clone(),
+            dimension_definitions,
             &server.dimensions,
         )?;
 
