@@ -510,6 +510,9 @@ impl Server {
             worlds_vec.push(world);
         }
 
+        // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
+        // while keeping world publication after them. Until then, Nether and End callbacks can
+        // see the saved generator's flatness when a datapack overrides the Overworld.
         for world in &worlds_vec {
             let mut world_init_event =
                 crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());

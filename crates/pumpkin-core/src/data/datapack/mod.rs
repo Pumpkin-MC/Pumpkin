@@ -828,6 +828,13 @@ impl DatapackManager {
             let Some(definition) = dimension_definitions.remove(id) else {
                 continue;
             };
+            if definition
+                .pointer("/generator/type")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|generator_type| generator_type != "minecraft:flat")
+            {
+                continue;
+            }
             let invalid = |message| {
                 WorldInfoError::DeserializationError(format!(
                     "Datapack dimension '{id}': {message}"
@@ -842,13 +849,12 @@ impl DatapackManager {
                     resolved.dimension_type
                 )));
             }
-            if resolved.generator.generator_type != "minecraft:flat"
-                || resolved
-                    .generator
-                    .settings
-                    .as_ref()
-                    .and_then(GeneratorSettings::as_flat_settings)
-                    .is_none()
+            if resolved
+                .generator
+                .settings
+                .as_ref()
+                .and_then(GeneratorSettings::as_flat_settings)
+                .is_none()
             {
                 return Err(invalid("expected valid minecraft:flat settings".to_owned()));
             }
@@ -2975,6 +2981,30 @@ mod tests {
         )
         .await
         .expect("the test server must start")
+    }
+
+    #[test]
+    fn noise_datapack_override_preserves_saved_overworld_generator() {
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::world_info::WorldGenSettings;
+        use std::collections::HashMap;
+
+        let saved = WorldGenSettings::new(Seed(0)).dimensions;
+        let overworld = Dimension::OVERWORLD;
+        let id = overworld.minecraft_name;
+        let amplified = WorldGenSettings::from_preset_name("minecraft:amplified", Seed(0))
+            .expect("amplified preset");
+        let override_definition =
+            serde_json::to_value(&amplified.dimensions[id]).expect("serialize noise definition");
+        let resolved = DatapackManager::resolve_dimensions(
+            saved.clone(),
+            HashMap::from([(id.to_owned(), override_definition)]),
+            &[overworld],
+        )
+        .expect("ignore unsupported noise override");
+
+        assert_eq!(resolved, saved);
     }
 
     #[tokio::test]
