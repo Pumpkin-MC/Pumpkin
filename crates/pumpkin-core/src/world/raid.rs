@@ -5,6 +5,7 @@ use uuid::Uuid;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::sound::Sound;
 use pumpkin_util::difficulty::Difficulty;
@@ -14,6 +15,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
+use crate::entity::player::Player;
 use crate::entity::r#type::from_type;
 use crate::world::World;
 use crate::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions};
@@ -710,13 +712,23 @@ impl Raids {
         closest
     }
 
-    /// Returns the raid id and whether the omen triggered it.
+    /// Returns the raid id and whether the omen triggered it, or `None` when no
+    /// raid may start (vanilla `Raids.createOrExtendRaid`).
     pub fn create_or_extend_raid(
         &mut self,
+        player: &Player,
         raid_position: BlockPos,
         world: &Arc<World>,
         omen_amplifier: Option<u8>,
     ) -> Option<(i32, bool)> {
+        if player.is_spectator()
+            || !world.level_info.load().game_rules.raids
+            || !world
+                .environment_attributes()
+                .get_value_bool(EnvironmentAttribute::GameplayCanStartRaid, &raid_position)
+        {
+            return None;
+        }
         let raid_center_pos = raid_position;
 
         let existing_id = self.raid_map.iter().find_map(|(&id, r)| {
@@ -745,11 +757,17 @@ impl Raids {
     pub fn tick(&mut self, world: &Arc<World>) {
         self.tick_counter += 1;
 
+        let raids_enabled = world.level_info.load().game_rules.raids;
         let mut stopped_ids = Vec::new();
         for (&id, raid) in &mut self.raid_map {
-            raid.tick(world);
+            if !raids_enabled {
+                raid.stop(world);
+            }
+            // Like vanilla, a raid that stops during its tick is removed on the next one.
             if raid.is_stopped() {
                 stopped_ids.push(id);
+            } else {
+                raid.tick(world);
             }
         }
 

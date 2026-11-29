@@ -56,10 +56,11 @@ impl CommandExecutor for StartExecutor {
                 let omen = player
                     .get_effect(&StatusEffect::RAID_OMEN)
                     .map(|effect| effect.amplifier);
-                let (raid_id, triggered) = match raids.create_or_extend_raid(pos, &world, omen) {
-                    Some((id, triggered)) => (Some(id), triggered),
-                    None => (None, false),
-                };
+                let (raid_id, triggered) =
+                    match raids.create_or_extend_raid(&player, pos, &world, omen) {
+                        Some((id, triggered)) => (Some(id), triggered),
+                        None => (None, false),
+                    };
                 if let Some(id) = raid_id
                     && let Some(raid) = raids.get_mut(id)
                 {
