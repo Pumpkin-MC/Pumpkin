@@ -152,6 +152,8 @@ pub struct JavaClient {
     pub pending_block_entity_resync: std::sync::Mutex<Vec<pumpkin_util::math::position::BlockPos>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
+    /// ID of the last vehicle ridden by this player.
+    pub last_vehicle_id: AtomicCell<Option<i32>>,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
 }
@@ -192,6 +194,7 @@ impl JavaClient {
             packet_sequence: AtomicI32::new(-1),
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
+            last_vehicle_id: AtomicCell::new(None),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
         }
     }
