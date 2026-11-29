@@ -3261,6 +3261,25 @@ impl World {
         self.can_see_sky(pos) && self.get_biome(pos).weather.has_precipitation()
     }
 
+    /// Vanilla `ServerGamePacketListenerImpl.noBlocksAround`: checks whether every block
+    /// intersecting `bb` inflated by 0.0625 and expanded downward by 0.55 is air.
+    #[must_use]
+    pub fn no_blocks_around(&self, bb: BoundingBox) -> bool {
+        let inflated = bb.expand_all(0.0625);
+        let check_box = BoundingBox::new(
+            Vector3::new(inflated.min.x, inflated.min.y - 0.55, inflated.min.z),
+            inflated.max,
+        );
+        let min = BlockPos::floored_v(check_box.min);
+        let max = BlockPos::floored_v(check_box.max);
+        for pos in BlockPos::iterate(min, max) {
+            if !self.get_block_state(&pos).is_air() {
+                return false;
+            }
+        }
+        true
+    }
+
     pub fn set_raining(&self, raining: bool) {
         if let Some(server) = self.server.upgrade() {
             let world_arc = server.get_world_from_dimension(&self.dimension);

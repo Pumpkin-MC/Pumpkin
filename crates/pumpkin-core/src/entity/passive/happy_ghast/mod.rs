@@ -491,6 +491,10 @@ impl Mob for HappyGhastEntity {
         Self::MAX_PASSENGERS
     }
 
+    fn mob_is_flying_vehicle(&self) -> bool {
+        !self.is_baby()
+    }
+
     fn mob_leash_snap_distance(&self) -> f64 {
         LEASH_SNAP_DISTANCE
     }

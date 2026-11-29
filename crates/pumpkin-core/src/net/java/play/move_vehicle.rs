@@ -2,7 +2,12 @@
 use super::*;
 
 impl JavaClient {
-    pub fn handle_move_vehicle(&self, player: &Arc<Player>, packet: &SMoveVehicle) {
+    pub fn handle_move_vehicle(
+        &self,
+        player: &Arc<Player>,
+        packet: &SMoveVehicle,
+        server: &Server,
+    ) {
         // A movement packet was received this tick — tracked for SClientTickEnd zeroing.
         self.received_movement_this_tick
             .store(true, Ordering::Relaxed);
@@ -61,6 +66,14 @@ impl JavaClient {
         }
 
         let world = player.world();
+        self.update_vehicle_floating(
+            server,
+            &world,
+            vehicle.as_ref(),
+            pos.y - old_y,
+            packet.on_ground,
+        );
+
         let vehicle_pos = pos.to_block_pos();
         let check_below = BlockPos::new(vehicle_pos.0.x, vehicle_pos.0.y - 1, vehicle_pos.0.z);
         let in_lava = world.get_block(&vehicle_pos) == &pumpkin_data::Block::LAVA
@@ -101,5 +114,29 @@ impl JavaClient {
             );
         }
         chunker::update_position(player);
+    }
+
+    fn update_vehicle_floating(
+        &self,
+        server: &Server,
+        world: &World,
+        vehicle: &dyn crate::entity::EntityBase,
+        delta_y: f64,
+        on_ground: bool,
+    ) {
+        let allow_flight = server
+            .management_hub
+            .settings
+            .allow_flight
+            .load(Ordering::Relaxed);
+        let vehicle_entity = vehicle.get_entity();
+        let floating = delta_y >= -0.03125
+            && !on_ground
+            && !allow_flight
+            && !vehicle.is_flying_vehicle()
+            && !vehicle_entity.has_no_gravity()
+            && world.no_blocks_around(vehicle_entity.bounding_box.load());
+        self.client_vehicle_is_floating
+            .store(floating, Ordering::Relaxed);
     }
 }

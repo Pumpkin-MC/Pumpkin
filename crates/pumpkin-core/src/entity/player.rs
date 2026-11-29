@@ -3359,6 +3359,15 @@ impl Player {
         }
     }
 
+    fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
+        let gravity = entity.get_gravity();
+        if gravity < f64::from(1.0e-5f32) {
+            return i32::MAX;
+        }
+        let gravity_ratio = 0.08 / gravity;
+        (80.0 * gravity_ratio.max(1.0)).ceil() as i32
+    }
+
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
     #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
@@ -3367,14 +3376,69 @@ impl Player {
         }
         self.tick_shoulders();
 
-        // Vanilla ServerGamePacketListenerImpl#tick: this.lastVehicle = this.player.getRootVehicle()
+        // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
-            let root_id = self
-                .living_entity
-                .entity
-                .get_root_vehicle()
-                .map(|vehicle| vehicle.get_entity().entity_id);
+            if client.client_is_floating.load(Ordering::Relaxed)
+                && !self.is_sleeping()
+                && !self.living_entity.entity.has_vehicle()
+                && !self.living_entity.is_dead_or_dying()
+            {
+                let ticks = client
+                    .above_ground_tick_count
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                if ticks > Self::get_maximum_flying_ticks(self) {
+                    warn!(
+                        "{} was kicked for floating too long!",
+                        self.gameprofile.name
+                    );
+                    client.try_kick(&TextComponent::translate_cross(
+                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                        [],
+                    ));
+                    return;
+                }
+            } else {
+                client.client_is_floating.store(false, Ordering::Relaxed);
+                client.above_ground_tick_count.store(0, Ordering::Relaxed);
+            }
+
+            let root_vehicle = self.living_entity.entity.get_root_vehicle();
+            let root_id = root_vehicle.as_ref().map(|v| v.get_entity().entity_id);
             client.last_vehicle_id.store(root_id);
+
+            if let Some(vehicle) = root_vehicle
+                && client.client_vehicle_is_floating.load(Ordering::Relaxed)
+                && vehicle
+                    .get_controlling_passenger()
+                    .map(|p| p.get_entity().entity_id)
+                    == Some(self.entity_id())
+            {
+                let ticks = client
+                    .above_ground_vehicle_tick_count
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                if ticks > Self::get_maximum_flying_ticks(vehicle.as_ref()) {
+                    warn!(
+                        "{} was kicked for floating a vehicle too long!",
+                        self.gameprofile.name
+                    );
+                    client.try_kick(&TextComponent::translate_cross(
+                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                        [],
+                    ));
+                    return;
+                }
+            } else {
+                client
+                    .client_vehicle_is_floating
+                    .store(false, Ordering::Relaxed);
+                client
+                    .above_ground_vehicle_tick_count
+                    .store(0, Ordering::Relaxed);
+            }
         }
 
         if self.is_spectator() {

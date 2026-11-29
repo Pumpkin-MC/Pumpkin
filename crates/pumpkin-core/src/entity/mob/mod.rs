@@ -1701,6 +1701,10 @@ pub trait Mob: EntityBase + Send + Sync {
         Entity::LEASH_ELASTIC_DISTANCE
     }
 
+    fn mob_is_flying_vehicle(&self) -> bool {
+        false
+    }
+
     fn on_elastic_leash_pull(&self) {}
 
     fn follow_leash_speed(&self) -> f64 {
@@ -3106,6 +3110,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn leash_snap_distance(&self) -> f64 {
         self.mob_leash_snap_distance()
+    }
+
+    fn is_flying_vehicle(&self) -> bool {
+        self.mob_is_flying_vehicle()
     }
 
     fn leash_elastic_distance(&self) -> f64 {
