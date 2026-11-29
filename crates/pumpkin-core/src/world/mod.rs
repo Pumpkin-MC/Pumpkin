@@ -7504,36 +7504,34 @@ impl World {
             .pending_block_entities
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let saved = pending.get(block_pos);
-        let promoted = saved
+        let promoted = pending
+            .get(block_pos)
             .filter(|nbt| nbt.get_string("id") != Some("DUMMY"))
-            .and_then(block_entity_from_nbt)
-            .filter(|entity| entity.get_position() == *block_pos && matches_state(entity));
-        let (entity, recovered) = match promoted {
-            Some(entity) => (entity, false),
-            None if create_if_missing => (
-                crate::block::entities::create_block_entity_for_state(block_state, *block_pos)?,
-                true,
-            ),
+            .and_then(|nbt| {
+                let entity = block_entity_from_nbt(nbt)?;
+                (entity.get_position() == *block_pos && matches_state(&entity))
+                    .then_some((entity, nbt))
+            });
+        let entity = match promoted {
+            Some((entity, nbt)) => {
+                if let Some(custom_data) = nbt
+                    .get_compound("PumpkinCustomData")
+                    .or_else(|| nbt.get_compound("BukkitValues"))
+                {
+                    self.custom_block_entity_data
+                        .insert(*block_pos, custom_data.clone());
+                }
+                entity
+            }
+            None if create_if_missing => {
+                let entity =
+                    crate::block::entities::create_block_entity_for_state(block_state, *block_pos)?;
+                pending.insert(*block_pos, block_entity_nbt(entity.as_ref()));
+                chunk.mark_dirty(true);
+                entity
+            }
             _ => return None,
         };
-        let custom_data = saved.and_then(|nbt| {
-            nbt.get_compound("PumpkinCustomData")
-                .or_else(|| nbt.get_compound("BukkitValues"))
-        });
-        if let Some(custom_data) = custom_data {
-            self.custom_block_entity_data
-                .insert(*block_pos, custom_data.clone());
-        }
-        if recovered {
-            let mut nbt = NbtCompound::new();
-            entity.write_internal(&mut nbt);
-            if let Some(custom_data) = custom_data {
-                nbt.put_compound("PumpkinCustomData", custom_data.clone());
-            }
-            pending.insert(*block_pos, nbt);
-            chunk.mark_dirty(true);
-        }
         if let Some(weak) = self.weak_self() {
             entity.set_world(weak);
         }
@@ -9043,7 +9041,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn placement_recovers_stale_records_without_overwriting_valid_saved_inventory()
+    async fn placement_recovers_stale_records_and_preserves_valid_saved_data()
     -> Result<(), Box<dyn std::error::Error>> {
         use pumpkin_data::{item::Item, item_stack::ItemStack};
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
@@ -9058,26 +9056,59 @@ mod tests {
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
 
-        let mut sign = record(None, "minecraft:sign");
-        sign.put_int("x", furnace.0.x);
-        sign.put_int("y", furnace.0.y);
-        sign.put_int("z", furnace.0.z);
-        world.add_block_entity_nbt(furnace, &sign);
-        assert_eq!(world.get_block(&furnace), &Block::AIR);
-        world.set_block_state(
-            &furnace,
-            Block::FURNACE.default_state.id,
-            BlockFlags::NOTIFY_ALL,
-        );
-        let entity = world
-            .get_existing_block_entity(&furnace)
-            .ok_or("furnace blocked by stale saved record")?;
-        assert_eq!(entity.resource_location(), "minecraft:furnace");
+        let mut namespace = NbtCompound::new();
+        namespace.put_int("marker", 42);
+        let mut custom_data = NbtCompound::new();
+        custom_data.put_compound("test", namespace);
+        for (position, saved_position, id, data_key) in [
+            (furnace, furnace, "minecraft:sign", "BukkitValues"),
+            (
+                furnace.south(),
+                furnace,
+                "minecraft:furnace",
+                "PumpkinCustomData",
+            ),
+        ] {
+            let mut stale = record(None, id);
+            stale.put_int("x", saved_position.0.x);
+            stale.put_int("y", saved_position.0.y);
+            stale.put_int("z", saved_position.0.z);
+            stale.put_compound(data_key, custom_data.clone());
+            world.add_block_entity_nbt(position, &stale);
+            assert_eq!(world.get_block(&position), &Block::AIR);
+            world.set_block_state(
+                &position,
+                Block::FURNACE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            let entity = world
+                .get_existing_block_entity(&position)
+                .ok_or("furnace blocked by stale saved record")?;
+            assert_eq!(entity.resource_location(), "minecraft:furnace");
+            assert_eq!(entity.get_position(), position);
+            assert!(
+                !world.has_block_entity_custom_data(&position, "test", "marker"),
+                "recovered furnace inherited custom data from {id} at {saved_position:?}"
+            );
+            let stored = world.level.read_chunk_sync(&chunk, |chunk| {
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&position)
+                    .cloned()
+            });
+            let stored = stored.flatten().ok_or("missing recovered furnace record")?;
+            assert_eq!(stored.get_string("id"), Some("minecraft:furnace"));
+            assert!(stored.get_compound("PumpkinCustomData").is_none());
+            assert!(stored.get_compound("BukkitValues").is_none());
+        }
 
         let mut saved = record(None, "minecraft:barrel");
         saved.put_int("x", barrel.0.x);
         saved.put_int("y", barrel.0.y);
         saved.put_int("z", barrel.0.z);
+        saved.put_compound("BukkitValues", custom_data);
         pumpkin_inventory::sync_write_items_to_nbt(
             &[ItemStack::new(3, &Item::IRON_ORE)],
             &mut saved,
@@ -9094,6 +9125,10 @@ mod tests {
             .ok_or("missing saved barrel inventory")?;
         let item = inventory.get_stack(0);
         assert_eq!((item.get_item(), item.item_count), (&Item::IRON_ORE, 3));
+        assert_eq!(
+            world.get_block_entity_custom_data(&barrel, "test", "marker"),
+            Some(pumpkin_nbt::tag::NbtTag::Int(42))
+        );
         world.level.shutdown().await;
         Ok(())
     }

@@ -163,7 +163,7 @@ mod tests {
             fn placed(&self, args: PlacedArgs<'_>) {
                 let world = args.world;
                 let position = args.position;
-                let before = world.get_block_entity(position);
+                let before = world.get_existing_block_entity(position);
                 assert!(before.as_ref().is_some_and(|entity| {
                     entity.clone().get_inventory().is_some_and(|inventory| {
                         inventory.set_stack(0, ItemStack::new(3, &Item::IRON_ORE));
@@ -171,7 +171,7 @@ mod tests {
                     })
                 }));
                 FurnaceBlock.placed(args);
-                let after = world.get_block_entity(position);
+                let after = world.get_existing_block_entity(position);
                 let same_instance = before
                     .zip(after.clone())
                     .is_some_and(|(registered, placed)| Arc::ptr_eq(&registered, &placed));
@@ -209,7 +209,7 @@ mod tests {
             false,
         );
         let placed = world
-            .get_block_entity(&position)
+            .get_existing_block_entity(&position)
             .ok_or("missing placed furnace")?;
         let inventory = placed.get_inventory().ok_or("missing placed inventory")?;
         let stack = inventory.get_stack(0);
