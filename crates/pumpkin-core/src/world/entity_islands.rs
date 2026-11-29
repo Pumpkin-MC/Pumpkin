@@ -24,6 +24,7 @@ use crate::plugin::api::events::block::{
 use crate::plugin::api::events::entity::{
     entity_breed::EntityBreedEvent, entity_target::EntityTargetEvent,
     entity_toggle_sit::EntityToggleSitEvent, pig_zombie_anger::PigZombieAngerEvent,
+    strider_temperature_change::StriderTemperatureChangeEvent,
 };
 use crate::plugin::{
     PluginManager, api::events::vehicle::vehicle_update::VehicleUpdateEvent,
@@ -138,6 +139,7 @@ pub(super) fn plugins_observe_entity_ticks(plugins: &PluginManager) -> bool {
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<StriderTemperatureChangeEvent>()
 }
 
 pub(super) fn plugins_observe_passive_block_writes(plugins: &PluginManager) -> bool {

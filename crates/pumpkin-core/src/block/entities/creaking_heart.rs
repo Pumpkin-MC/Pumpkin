@@ -273,7 +273,7 @@ impl CreakingHeartBlockEntity {
 
     fn is_current(&self, world: &World) -> bool {
         world
-            .get_block_entity(&self.position)
+            .get_existing_block_entity(&self.position)
             .is_some_and(|current| {
                 current
                     .as_any()

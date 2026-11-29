@@ -1,8 +1,5 @@
-use std::sync::Arc;
-
-use crate::block::entities::jigsaw_block::JigsawBlockEntity;
 use crate::block::registry::BlockActionResult;
-use crate::block::{BlockBehaviour, NormalUseArgs, OnPlaceArgs, PlacedArgs};
+use crate::block::{BlockBehaviour, NormalUseArgs, OnPlaceArgs};
 use crate::entity::EntityBase;
 use pumpkin_data::block_properties::{HorizontalFacing, JigsawLikeProperties, Orientation};
 use pumpkin_data::block_rotation::{Mirror, Rotation};
@@ -124,13 +121,6 @@ impl BlockBehaviour for JigsawBlock {
             };
             args.world.update_block_entity(&block_entity);
             BlockActionResult::SuccessServer
-        }
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        {
-            let entity = JigsawBlockEntity::new(*args.position);
-            args.world.add_block_entity(Arc::new(entity));
         }
     }
 

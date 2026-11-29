@@ -8,7 +8,6 @@ use pumpkin_util::{Difficulty, math::position::BlockPos};
 use pumpkin_world::world::BlockFlags;
 use std::sync::Arc;
 
-use crate::block::entities::skull::SkullBlockEntity;
 use crate::{
     block::{
         BlockBehaviour, BlockMetadata, OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
@@ -121,9 +120,6 @@ impl BlockBehaviour for WitherSkeletonSkullBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        args.world
-            .add_block_entity(Arc::new(SkullBlockEntity::new(*args.position)));
-
         if let Some(pattern) = find_wither_pattern(args.world, args.position) {
             spawn_wither(args.world, &pattern);
         }

@@ -6,7 +6,7 @@ use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
-    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
+    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
 };
 use crate::entity::item::ItemEntity;
 use crate::entity::{Entity, EntityBase};
@@ -117,11 +117,6 @@ impl BlockBehaviour for DropperBlock {
         let mut props = DispenserLikeProperties::default(args.block);
         props.facing = args.player.get_entity().get_facing().opposite();
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let dropper_block_entity = DropperBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(dropper_block_entity));
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {

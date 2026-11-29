@@ -1,7 +1,5 @@
-use std::sync::Arc;
-
 use pumpkin_data::BlockStateId;
-use pumpkin_data::block_properties::{LadderLikeProperties, VaultLikeProperties, VaultState};
+use pumpkin_data::block_properties::{VaultLikeProperties, VaultState};
 use pumpkin_data::item::Item;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_macros::pumpkin_block;
@@ -9,7 +7,7 @@ use pumpkin_world::world::BlockFlags;
 
 use crate::block::entities::vault::VaultBlockEntity;
 use crate::block::registry::BlockActionResult;
-use crate::block::{BlockBehaviour, OnPlaceArgs, PlacedArgs, UseWithItemArgs};
+use crate::block::{BlockBehaviour, OnPlaceArgs, UseWithItemArgs};
 use crate::entity::EntityBase;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 
@@ -18,7 +16,7 @@ pub struct VaultBlock;
 
 impl BlockBehaviour for VaultBlock {
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        let mut props = LadderLikeProperties::default(args.block);
+        let mut props = VaultLikeProperties::default(args.block);
         props.facing = args
             .player
             .living_entity
@@ -26,11 +24,6 @@ impl BlockBehaviour for VaultBlock {
             .get_horizontal_facing()
             .opposite();
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = VaultBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
     }
 
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {

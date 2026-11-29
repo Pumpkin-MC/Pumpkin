@@ -11,7 +11,7 @@ use crate::block::blocks::wither_skull::find_wither_pattern;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
-    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
+    OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs,
 };
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::item::ItemEntity;
@@ -220,12 +220,6 @@ impl BlockBehaviour for DispenserBlock {
         let mut props = DispenserLikeProperties::default(args.block);
         props.facing = args.player.get_entity().get_facing().opposite();
         props.to_state_id(args.block)
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let dispenser_block_entity = DispenserBlockEntity::new(*args.position);
-        args.world
-            .add_block_entity(Arc::new(dispenser_block_entity));
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {

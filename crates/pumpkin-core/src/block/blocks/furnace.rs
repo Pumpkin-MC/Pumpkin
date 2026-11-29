@@ -196,7 +196,7 @@ mod tests {
         let state = Block::FURNACE.default_state.id;
         chunk.set_block_absolute_y(8, 64, 8, state);
         world.level.loaded_chunks.insert(chunk_pos, chunk);
-        assert!(world.get_block_entity(&position).is_none());
+        assert!(world.get_existing_block_entity(&position).is_none());
 
         let mut registry = BlockRegistry::default();
         registry.register(ObservedFurnace);
