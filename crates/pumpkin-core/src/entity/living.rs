@@ -24,6 +24,7 @@ use uuid::Uuid;
 use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
 use crate::entity::NBTStorage;
+use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
@@ -4910,18 +4911,7 @@ impl EntityBase for LivingEntity {
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
                 // Consume item
-                if let Some(food) = item.get_data_component::<FoodImpl>()
-                    && let Some(player) = caller.get_player()
-                {
-                    player
-                        .hunger_manager
-                        .eat(player, food.nutrition as u8, food.saturation);
-                    self.entity.world.load().play_bedrock_level_sound(
-                        "burp",
-                        &self.entity.pos.load(),
-                        -1,
-                    );
-                }
+                self.on_consume_food(caller, item);
 
                 if caller.get_player().is_none()
                     && item.get_data_component::<ConsumableImpl>().is_some()
@@ -5179,6 +5169,37 @@ impl LivingEntity {
             None => {
                 world.play_sound_event_fine(&consumable.sound_event, category, &pos, volume, pitch);
             }
+        }
+    }
+
+    fn on_consume_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        let Some(food) = item.get_data_component::<FoodImpl>() else {
+            return;
+        };
+        let world = self.entity.world.load();
+        let pos = self.entity.pos.load();
+        let mut rng = rand::rng();
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+            world.play_sound_event_fine(
+                &consumable.sound_event,
+                SoundCategory::Neutral,
+                &pos,
+                1.0,
+                rng.triangle(1.0, 0.4) as f32,
+            );
+        }
+        if let Some(player) = caller.get_player() {
+            player
+                .hunger_manager
+                .eat(player, food.nutrition as u8, food.saturation);
+            world.play_sound_fine(
+                Sound::EntityPlayerBurp,
+                SoundCategory::Players,
+                &pos,
+                0.5,
+                rng.random_range(0.9..1.0),
+            );
+            world.play_bedrock_level_sound("burp", &pos, -1);
         }
     }
 
