@@ -278,9 +278,8 @@ impl AbstractMinecart {
         let Some(vehicle) = world.get_entity_by_id(entity.entity_id) else {
             return false;
         };
-        entity.add_passenger(vehicle, passenger.clone());
         // Plugins may cancel the mount, so the rest only follows a boarding.
-        if !entity.has_passenger(rider.entity_id) {
+        if !entity.add_passenger(vehicle, passenger.clone()) {
             return false;
         }
         rider.set_pose(EntityPose::Standing);
