@@ -1731,6 +1731,47 @@ impl LivingEntity {
 
     /// `added` marks a newly added effect, which the client blends in.
     fn send_effect_update(&self, effect: &Effect, added: bool) {
+        let (je_packet, be_packet) = self.effect_update_packets(effect, added);
+        let chunk_pos = self.entity.chunk_pos.load();
+        self.entity
+            .world
+            .load()
+            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+    }
+
+    /// Vanilla `onEffectUpdated` reaches only the entity's own player
+    /// (`ServerPlayer.onEffectUpdated`) and players riding it (`sendEffectToPassengers`).
+    fn send_effect_to_self_and_passengers(&self, effect: &Effect) {
+        let (je_packet, be_packet) = self.effect_update_packets(effect, false);
+        if let Some(player) = self
+            .entity
+            .world
+            .load()
+            .get_player_by_id(self.entity.entity_id)
+        {
+            player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+        }
+        let passengers = self
+            .entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            if let Some(player) = passenger.get_player() {
+                player.try_enqueue_packet_editioned(&je_packet, &be_packet);
+            }
+        }
+    }
+
+    fn effect_update_packets(
+        &self,
+        effect: &Effect,
+        added: bool,
+    ) -> (
+        CUpdateMobEffect,
+        pumpkin_protocol::bedrock::client::CMobEffect,
+    ) {
         let flag = crate::entity::effect::update_packet_flags(effect, added);
         let je_packet = CUpdateMobEffect::new(
             self.entity.entity_id.into(),
@@ -1754,12 +1795,7 @@ impl LivingEntity {
             tick: VarULong(0),
             ambient: effect.ambient,
         };
-
-        let chunk_pos = self.entity.chunk_pos.load();
-        self.entity
-            .world
-            .load()
-            .broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
+        (je_packet, be_packet)
     }
 
     fn trigger_effects_changed(&self, source: Option<&dyn EntityBase>) {
@@ -3349,7 +3385,7 @@ impl LivingEntity {
                 effects_changed = true;
             }
             if let Some(effect) = &resent {
-                self.send_effect_update(effect, false);
+                self.send_effect_to_self_and_passengers(effect);
                 effects_changed = true;
             }
             if expired {
