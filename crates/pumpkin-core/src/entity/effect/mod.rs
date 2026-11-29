@@ -247,3 +247,35 @@ impl NBTStorageInit for Effect {
         Some(read_effect_details(effect_type, nbt))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::MobEffect;
+    use super::{
+        poison::PoisonMobEffect, regeneration::RegenerationMobEffect, wither::WitherMobEffect,
+    };
+
+    #[test]
+    fn periodic_effect_intervals_follow_java_int_shift() {
+        // Regeneration `50 >> amp`: 3 at amp 4, 1 at amp 5, 0 (every tick) at amp 6,
+        // and Java masks the shift, so amp 32 is back to 50.
+        let regeneration = RegenerationMobEffect;
+        assert!(regeneration.should_apply_effect_tick(50, 0));
+        assert!(!regeneration.should_apply_effect_tick(49, 0));
+        assert!(!regeneration.should_apply_effect_tick(4, 4));
+        assert!(regeneration.should_apply_effect_tick(4, 5));
+        assert!(regeneration.should_apply_effect_tick(7, 6));
+        assert!(!regeneration.should_apply_effect_tick(49, 32));
+        assert!(regeneration.should_apply_effect_tick(0, 0));
+
+        // Wither `40 >> amp`: 2 at amp 4, 1 at amp 5.
+        let wither = WitherMobEffect;
+        assert!(!wither.should_apply_effect_tick(3, 4));
+        assert!(wither.should_apply_effect_tick(3, 5));
+
+        // Poison `25 >> amp`: 1 at amp 4, 0 at amp 5, 25 again at amp 32.
+        let poison = PoisonMobEffect;
+        assert!(poison.should_apply_effect_tick(3, 5));
+        assert!(!poison.should_apply_effect_tick(24, 32));
+    }
+}
