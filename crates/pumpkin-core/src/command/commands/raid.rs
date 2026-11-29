@@ -29,6 +29,8 @@ struct StartExecutor {
     has_omen_lvl: bool,
 }
 
+// TODO: vanilla `RaidCommand.start` reports both failures with `sendFailure`, returns -1 when a
+// raid is already close by and 1 otherwise, and does not broadcast the success message.
 impl CommandExecutor for StartExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let player = context.source.as_player().ok_or_else(|| {

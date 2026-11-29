@@ -5628,6 +5628,9 @@ impl Player {
         }
     }
 
+    // TODO: port vanilla `BadOmenMobEffect.applyEffectTick` as an effect tick: it also needs the
+    // peaceful check and `raid == null || raid level < max`, stores the player's own position,
+    // and has no `can_start_raid` check, nearby-raid fallback or bell sound.
     pub fn tick_raid_omen(&self) {
         if self.is_spectator() {
             return;
