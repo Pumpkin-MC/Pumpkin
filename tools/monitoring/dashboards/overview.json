@@ -1188,6 +1188,18 @@
         "keepTime": true
       },
       {
+        "title": "CPU and threading",
+        "type": "link",
+        "icon": "",
+        "tooltip": "",
+        "url": "/d/pumpkin-cpu-threading",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": false,
+        "includeVars": false,
+        "keepTime": true
+      },
+      {
         "title": "Entity Simulation",
         "type": "link",
         "icon": "",
