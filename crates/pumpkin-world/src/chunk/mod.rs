@@ -366,6 +366,7 @@ impl ChunkSections {
         block_sections: Box<[BlockPalette]>,
         biome_sections: Box<[BiomePalette]>,
         min_y: i32,
+        block_entity_records_checked: bool,
     ) -> Self {
         assert_eq!(
             block_sections.len(),
@@ -383,8 +384,12 @@ impl ChunkSections {
             randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
-            block_entity_records_checked: AtomicBool::new(true),
+            block_entity_records_checked: AtomicBool::new(block_entity_records_checked),
         }
+    }
+
+    pub(crate) fn block_entity_records_checked(&self) -> bool {
+        self.block_entity_records_checked.load(Ordering::Acquire)
     }
 
     /// Checks whether the absolute height is backed by this chunk's block sections.
@@ -665,11 +670,7 @@ impl ChunkData {
     /// Finds candidate positions for the one-time repair of older chunk saves.
     #[must_use]
     pub fn legacy_block_entity_positions(&self) -> Option<Vec<BlockPos>> {
-        if self
-            .section
-            .block_entity_records_checked
-            .load(Ordering::Acquire)
-        {
+        if self.section.block_entity_records_checked() {
             return None;
         }
 

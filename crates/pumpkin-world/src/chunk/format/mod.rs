@@ -550,10 +550,7 @@ impl ChunkData {
             .light_populated
             .load(std::sync::atomic::Ordering::Relaxed);
 
-        let block_entity_records_checked = self
-            .section
-            .block_entity_records_checked
-            .load(Ordering::Acquire);
+        let block_entity_records_checked = self.section.block_entity_records_checked();
         let block_entities_nbt = {
             let entities_guard = self
                 .pending_block_entities
@@ -764,10 +761,7 @@ impl ChunkData {
         const PUMP_CHUNK_VERSION: u8 = 1;
 
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
-        let block_entity_records_checked = self
-            .section
-            .block_entity_records_checked
-            .load(Ordering::Acquire);
+        let block_entity_records_checked = self.section.block_entity_records_checked();
         let block_entities_nbt = {
             let entities_guard = self
                 .pending_block_entities

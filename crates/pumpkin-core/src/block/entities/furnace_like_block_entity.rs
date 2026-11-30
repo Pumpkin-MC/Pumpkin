@@ -4,6 +4,31 @@ use crate::block::entities::{BlockEntity, PropertyDelegate};
 pub use pumpkin_inventory::ExperienceContainer;
 use pumpkin_inventory::{Clearable, Inventory};
 
+pub(crate) fn award_cooking_experience(
+    world: &std::sync::Arc<crate::world::World>,
+    position: pumpkin_util::math::position::BlockPos,
+    recipes: std::collections::HashMap<String, u32>,
+) {
+    for (id, count) in recipes {
+        if let Some(experience) = pumpkin_data::recipes::get_recipe_experience(&id) {
+            let amount = round_recipe_experience(experience * count as f32, rand::random::<f32>);
+            if amount > 0 {
+                crate::entity::experience_orb::ExperienceOrbEntity::spawn(
+                    world,
+                    position.to_centered_f64(),
+                    amount,
+                );
+            }
+        }
+    }
+}
+
+fn round_recipe_experience(experience: f32, draw: impl FnOnce() -> f32) -> u32 {
+    let whole = experience.floor();
+    let fraction = experience - whole;
+    whole as u32 + u32::from(fraction != 0.0 && draw() < fraction)
+}
+
 /// `FurnaceLikeProperties::handles_block_id` also matches `REDSTONE_WALL_TORCH`, which shares the
 /// same `lit`+`facing` property layout as the cooking blocks - so it can't be used to guard
 /// against a furnace/blast furnace/smoker entity outliving its block.
@@ -120,7 +145,7 @@ macro_rules! impl_cooking_block_entity_base {
             }
 
             fn extract_experience_from_recipes(&self) -> i32 {
-                // Calculate total XP from tracked recipes and clear the map (vanilla behavior)
+                // The output slot consumes the accumulated XP as a single integer.
                 let mut recipes = self
                     .recipes_used
                     .lock()
@@ -647,8 +672,10 @@ macro_rules! impl_block_entity_for_cooking {
                 let mut recipes_used_map = HashMap::new();
                 if let Some(recipes_compound) = nbt.get_compound("RecipesUsed") {
                     for (recipe_id, tag) in &recipes_compound.child_tags {
-                        if let pumpkin_nbt::tag::NbtTag::Int(count) = tag {
-                            recipes_used_map.insert(recipe_id.to_string(), *count as u32);
+                        if let pumpkin_nbt::tag::NbtTag::Int(count) = tag
+                            && let Ok(count) = u32::try_from(*count)
+                        {
+                            recipes_used_map.insert(recipe_id.to_string(), count);
                         }
                     }
                 }
@@ -744,14 +771,10 @@ macro_rules! impl_block_entity_for_cooking {
             ) {
                 let inventory: Arc<dyn pumpkin_inventory::Inventory> = self.clone();
                 world.scatter_inventory(position, &inventory);
-                let experience = self.extract_experience_from_recipes();
-                if experience > 0 {
-                    $crate::entity::experience_orb::ExperienceOrbEntity::spawn(
-                        world,
-                        position.to_centered_f64(),
-                        experience as u32,
-                    );
-                }
+                let recipes = std::mem::take(
+                    &mut *self.recipes_used.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+                );
+                $crate::block::entities::furnace_like_block_entity::award_cooking_experience(world, *position, recipes);
             }
 
             fn is_comparator_dirty(&self) -> bool {
@@ -863,6 +886,35 @@ pub fn build_furnace_actor(
 mod tests {
     use super::*;
     use pumpkin_util::math::position::BlockPos;
+
+    #[test]
+    fn cooking_experience_rounds_only_fractional_awards() {
+        let unexpected_draw = std::cell::Cell::new(false);
+        assert_eq!(
+            round_recipe_experience(7.0, || {
+                unexpected_draw.set(true);
+                0.0
+            }),
+            7
+        );
+        assert!(!unexpected_draw.get());
+        assert_eq!(round_recipe_experience(0.7, || 0.69), 1);
+        assert_eq!(round_recipe_experience(0.7, || 0.7), 0);
+    }
+
+    #[test]
+    fn cooking_experience_ignores_negative_saved_counts() {
+        use crate::block::entities::furnace::FurnaceBlockEntity;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let mut recipes = NbtCompound::new();
+        recipes.put_int("minecraft:iron_ingot_from_smelting_iron_ore", -1);
+        recipes.put_int("minecraft:gold_ingot_from_smelting_gold_ore", 2);
+        let mut nbt = NbtCompound::new();
+        nbt.put_compound("RecipesUsed", recipes);
+        let furnace = FurnaceBlockEntity::from_nbt(&nbt, BlockPos::new(0, 64, 0));
+        assert_eq!(furnace.extract_experience_from_recipes(), 2);
+    }
 
     #[test]
     fn furnace_actor_builder() {

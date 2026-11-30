@@ -80,9 +80,8 @@ impl JukeboxBlock {
 }
 
 impl BlockBehaviour for JukeboxBlock {
-    /// Called when the jukebox is placed - creates the block entity
     fn placed(&self, args: PlacedArgs<'_>) {
-        if let Some(entity) = args.world.get_block_entity(args.position) {
+        if let Some(entity) = args.block_entity {
             entity.set_world(Arc::downgrade(args.world));
         }
     }

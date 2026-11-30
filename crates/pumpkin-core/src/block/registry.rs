@@ -1273,19 +1273,19 @@ impl BlockRegistry {
         }
     }
 
-    pub fn on_placed(
+    pub(crate) fn on_placed(
         &self,
         world: &Arc<World>,
         block: &Block,
-        _state_id: BlockStateId,
+        placed_entity: Option<&Arc<dyn BlockEntity>>,
         position: &BlockPos,
         old_state_id: BlockStateId,
         notify: bool,
-    ) {
-        let Some((state_id, entity)) = world.prepare_block_entity_for_placement(position, block)
-        else {
-            return;
-        };
+    ) -> Option<BlockStateId> {
+        let state_id = world
+            .get_block_state_id_if_loaded(position)
+            .filter(|&state| Block::from_state_id(state) == block)?;
+        let block_entity = placed_entity.filter(|entity| world.is_registered_block_entity(entity));
 
         let pumpkin_block = self.get_pumpkin_block(block.id);
         if let Some(pumpkin_block) = pumpkin_block {
@@ -1296,12 +1296,14 @@ impl BlockRegistry {
                 old_state_id,
                 position,
                 notify,
+                block_entity,
             });
         }
-        if let Some(entity) = entity {
+        if let Some(entity) = block_entity {
             // A placement callback can reenter world code and install another entity.
-            world.broadcast_block_entity(&entity);
+            world.broadcast_block_entity(entity);
         }
+        Some(state_id)
     }
 
     pub fn on_placed_fluid(
@@ -1672,32 +1674,51 @@ mod replacement_tests {
         block_properties::{GlowLichenLikeProperties, SnowLikeProperties},
     };
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread")]
     async fn placed_barrel_receives_item_nbt_and_components()
     -> Result<(), Box<dyn std::error::Error>> {
-        use super::BlockRegistry;
         use pumpkin_data::{
             data_component_impl::{BlockEntityDataImpl, CustomNameImpl},
             item::Item,
             item_stack::ItemStack,
         };
         use pumpkin_nbt::compound::NbtCompound;
-        use pumpkin_util::{math::position::BlockPos, text::TextComponent};
+        use pumpkin_util::{
+            GameMode, Hand, PermissionLvl, math::position::BlockPos, text::TextComponent,
+        };
         use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-        use std::sync::Arc;
 
         let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing test world")?;
         let pos = BlockPos::new(8, 64, 8);
+        let clicked = pos.south();
         let chunk = pos.chunk_position();
         world
             .level
             .loaded_chunks
             .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
-        world.set_block_state(&pos, Block::BARREL.default_state.id, BlockFlags::NOTIFY_ALL);
-        let initial = world
-            .get_block_entity(&pos)
-            .ok_or("missing initial barrel")?;
+        world.set_block_state(
+            &clicked,
+            Block::STONE.default_state.id,
+            BlockFlags::NOTIFY_ALL,
+        );
+        let player = server
+            .spawn_simulated_player(
+                &world,
+                "Notch",
+                pos.north().north().to_f64(),
+                GameMode::Survival,
+            )
+            .await?;
+        player.set_permission_level(PermissionLvl::Four)?;
+        assert_eq!(world.get_block(&pos), &Block::AIR);
+        assert!(world.get_existing_block_entity(&pos).is_none());
         let mut stack = ItemStack::new(1, &Item::BARREL);
         let mut nbt = NbtCompound::new();
         nbt.put_string("id", "minecraft:barrel".to_string());
@@ -1707,16 +1728,22 @@ mod replacement_tests {
             name: TextComponent::text("Tools"),
         });
 
-        BlockRegistry::place_block_with_item_data(
-            &world,
-            &pos,
-            Block::BARREL.default_state.id,
-            Some(&stack),
+        player
+            .player()
+            .inventory()
+            .set_stack_in_hand(Hand::Right, stack);
+        player.use_block(&clicked, Hand::Right)?;
+        assert_eq!(world.get_block(&pos), &Block::BARREL);
+        assert!(
+            player
+                .player()
+                .inventory()
+                .get_stack_in_hand(Hand::Right)
+                .is_empty()
         );
         let configured = world
-            .get_block_entity(&pos)
+            .get_existing_block_entity(&pos)
             .ok_or("missing configured barrel")?;
-        assert!(!Arc::ptr_eq(&initial, &configured));
         assert_eq!(
             configured.get_custom_name().map(TextComponent::get_text),
             Some("Tools".to_string())
@@ -1726,6 +1753,7 @@ mod replacement_tests {
             .ok_or("missing barrel inventory")?;
         let iron = inventory.get_stack(0);
         assert_eq!((iron.get_item(), iron.item_count), (&Item::IRON_ORE, 3));
+        player.disconnect().await?;
         world.level.shutdown().await;
         Ok(())
     }

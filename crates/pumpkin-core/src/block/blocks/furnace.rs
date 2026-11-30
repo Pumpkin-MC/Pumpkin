@@ -151,6 +151,10 @@ mod tests {
             Box::pin(async move {
                 let entity_type = event.entity_type.parse::<u16>();
                 if entity_type == Ok(EntityType::EXPERIENCE_ORB.id) {
+                    assert!(
+                        self.installed.load(Ordering::Relaxed),
+                        "the furnace released experience before dropping its inventory"
+                    );
                     self.saw_experience.store(true, Ordering::Relaxed);
                 }
                 if entity_type == Ok(EntityType::ITEM.id)
@@ -316,25 +320,20 @@ mod tests {
         }
 
         let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
+        let mut world = crate::entity::ai::test_support::world(&folder);
+        let mut registry = BlockRegistry::default();
+        registry.register(ObservedFurnace);
+        Arc::get_mut(&mut world)
+            .ok_or("fixture world is already shared")?
+            .block_registry = Arc::new(registry);
         let position = BlockPos::new(8, 64, 8);
         let chunk_pos = position.chunk_position();
         let chunk = ChunkData::empty_sync(chunk_pos.x, chunk_pos.y);
         let state = Block::FURNACE.default_state.id;
-        chunk.set_block_absolute_y(8, 64, 8, state);
         world.level.loaded_chunks.insert(chunk_pos, chunk);
         assert!(world.get_existing_block_entity(&position).is_none());
 
-        let mut registry = BlockRegistry::default();
-        registry.register(ObservedFurnace);
-        registry.on_placed(
-            &world,
-            &Block::FURNACE,
-            state,
-            &position,
-            Block::AIR.default_state.id,
-            false,
-        );
+        world.set_block_state(&position, state, BlockFlags::NOTIFY_ALL);
         let placed = world
             .get_existing_block_entity(&position)
             .ok_or("missing placed furnace")?;

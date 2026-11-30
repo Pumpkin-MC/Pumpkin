@@ -385,6 +385,8 @@ pub struct PlacedArgs<'a> {
     pub old_state_id: BlockStateId,
     pub position: &'a BlockPos,
     pub notify: bool,
+    /// The entity captured by the placement, while it still owns the position.
+    pub block_entity: Option<&'a Arc<dyn entities::BlockEntity>>,
 }
 
 pub struct PlayerPlacedArgs<'a> {
