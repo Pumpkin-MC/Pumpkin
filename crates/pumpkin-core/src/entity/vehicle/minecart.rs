@@ -52,6 +52,7 @@ pub(crate) const RAIL_HEIGHT: f64 = 0.0625;
 /// Vanilla `AbstractMinecart.WATER_SLOWDOWN_FACTOR`.
 const WATER_SLOWDOWN_FACTOR: f64 = 0.95f32 as f64;
 const LOWERED_PASSENGER_ATTACHMENT: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
+const IN_WATER_GRAVITY: f64 = 0.005;
 const DEFAULT_DISPLAY_OFFSET: i32 = 6;
 const HOPPER_DISPLAY_OFFSET: i32 = 1;
 
@@ -500,6 +501,15 @@ impl AbstractMinecart {
 }
 
 impl EntityBase for AbstractMinecart {
+    /// Vanilla `AbstractMinecart.getDefaultGravity`.
+    fn get_gravity(&self) -> f64 {
+        if self.vehicle.entity.is_in_water() {
+            IN_WATER_GRAVITY
+        } else {
+            super::DEFAULT_GRAVITY
+        }
+    }
+
     fn passenger_attachment_point(
         &self,
         passenger: &dyn EntityBase,

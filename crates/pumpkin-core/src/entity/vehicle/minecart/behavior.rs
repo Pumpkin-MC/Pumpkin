@@ -25,8 +25,6 @@ use crate::world::scoreboard::Team;
 
 /// Vanilla `FeatureFlags.MINECART_IMPROVEMENTS`.
 const MINECART_IMPROVEMENTS: &str = "minecraft:minecart_improvements";
-const IN_WATER_GRAVITY: f64 = 0.005;
-const GRAVITY: f64 = 0.04;
 /// Vanilla `getAirDrag`.
 const AIR_DRAG: f64 = 0.95f32 as f64;
 /// Vanilla `MINECART_RIDABLE_THRESHOLD`, squared horizontal speed.
@@ -190,19 +188,14 @@ impl AbstractMinecart {
         (current, Rail::of(current, block, state))
     }
 
-    /// Vanilla `Entity.applyGravity` with `AbstractMinecart.getDefaultGravity`.
+    /// Vanilla `Entity.applyGravity`.
     pub(super) fn apply_gravity(&self) {
         let entity = &self.vehicle.entity;
         if entity.has_no_gravity() {
             return;
         }
-        let gravity = if entity.is_in_water() {
-            IN_WATER_GRAVITY
-        } else {
-            GRAVITY
-        };
         let mut velocity = entity.velocity.load();
-        velocity.y -= gravity;
+        velocity.y -= self.get_gravity();
         entity.velocity.store(velocity);
     }
 

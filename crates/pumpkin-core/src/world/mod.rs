@@ -3266,6 +3266,47 @@ impl World {
         self.can_see_sky(pos) && self.get_biome(pos).weather.has_precipitation()
     }
 
+    /// Block check matches vanilla `ServerGamePacketListenerImpl.noBlocksAround` (inflated by
+    /// `0.0625`, expanded `0.55` downward). The entity scan below the subject's feet stands in
+    /// for vanilla's server-side `verticalCollisionBelow` on collidable entities (boats, shulkers,
+    /// happy ghasts).
+    #[must_use]
+    pub fn no_blocks_around(&self, subject: &dyn EntityBase, bb: BoundingBox) -> bool {
+        let inflated = bb.expand_all(0.0625);
+        let check_box = BoundingBox::new(
+            Vector3::new(inflated.min.x, inflated.min.y - 0.55, inflated.min.z),
+            inflated.max,
+        );
+        let min = BlockPos::floored_v(check_box.min);
+        let max = BlockPos::floored_v(check_box.max);
+        if !self.has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z) {
+            return false;
+        }
+        for pos in BlockPos::iterate(min, max) {
+            if !self.get_block_state(&pos).is_air() {
+                return false;
+            }
+        }
+        let support_top = bb.min.y + 0.0625;
+        let support_box = BoundingBox::new(
+            Vector3::new(bb.min.x, check_box.min.y, bb.min.z),
+            Vector3::new(bb.max.x, support_top, bb.max.z),
+        );
+        let subject_id = subject.get_entity().entity_id;
+        for other in self
+            .entity_index
+            .query(self.entities.load_full(), support_box)
+        {
+            if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
+                let other_bb = other.get_entity().bounding_box.load();
+                if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     pub fn set_raining(&self, raining: bool) {
         if let Some(server) = self.server.upgrade() {
             let world_arc = server.get_world_from_dimension(&self.dimension);
@@ -6151,6 +6192,30 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
+        self.break_block_inner(position, cause, flags, None)
+    }
+
+    /// Breaks a block on behalf of a non-player only if it still matches the
+    /// expected state after the break event. Loot requires a successful write.
+    pub(crate) fn break_block_if_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        flags: BlockFlags,
+    ) -> Option<BlockStateId> {
+        if !self.is_in_build_limit(*position) {
+            return None;
+        }
+        self.break_block_inner(position, None, flags, Some(expected))
+    }
+
+    fn break_block_inner(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        cause: Option<&Arc<Player>>,
+        flags: BlockFlags,
+        expected: Option<BlockStateId>,
+    ) -> Option<BlockStateId> {
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -6163,7 +6228,7 @@ impl World {
         }
 
         let (broken_block, broken_block_state) = self.get_block_and_state(position);
-        if broken_block_state.is_air() {
+        if broken_block_state.is_air() || expected.is_some_and(|id| id != broken_block_state.id) {
             return None;
         }
 
@@ -6206,6 +6271,14 @@ impl World {
                 cause,
             );
 
+        let committed = if let Some(expected) = expected {
+            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
+            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
+            Some((previous, replacement))
+        } else {
+            None
+        };
+
         let tool = cause.map(|player| player.inventory().held_item());
         if !flags.contains(BlockFlags::SKIP_DROPS) {
             let params = crate::world::loot::LootContextParameters {
@@ -6219,11 +6292,6 @@ impl World {
             crate::block::drop_loot(self, broken_block, position, true, &params);
         }
 
-        // Level.destroyBlock: the fluid's legacy block, air when empty
-        let new_state_id = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-
         let block_entity = cause
             .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
             .filter(|_| broken_block_state.block_entity_type != u16::MAX)
@@ -6231,7 +6299,21 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
-        let broken_state_id = self.set_block_state(position, new_state_id, flags);
+        let (broken_state_id, new_state_id) = if let Some((previous, replacement)) = committed {
+            (
+                self.on_block_state_set(position, previous, replacement, flags),
+                replacement,
+            )
+        } else {
+            // Level.destroyBlock: the fluid's legacy block, air when empty.
+            let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
+                .1
+                .block_state_id;
+            (
+                self.set_block_state(position, replacement, flags),
+                replacement,
+            )
+        };
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {
