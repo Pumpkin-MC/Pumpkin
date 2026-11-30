@@ -10,6 +10,7 @@ use crate::entity::player::Player;
 use crate::world::World;
 use crate::world::loot::LootContextParameters;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 pub mod blocks;
 pub mod entities;
@@ -64,6 +65,16 @@ pub(crate) fn bounce_entity_after_fall(entity: &dyn EntityBase, bounce_multiplie
         } else {
             0.8
         };
+        // Vanilla `restituteMovementAfterCollisions` counts only a landing faster than gravity
+        // pulls as a bounce for the tracker.
+        let gravity = match entity.get_living_entity() {
+            Some(living) => living.get_effective_gravity(entity),
+            None if base_entity.has_no_gravity() => 0.0,
+            None => entity.get_gravity(),
+        };
+        if -velocity.y > gravity {
+            base_entity.sync_position.store(true, Ordering::SeqCst);
+        }
         velocity.y = -velocity.y * bounce_multiplier * entity_factor;
     }
 

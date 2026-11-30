@@ -11,6 +11,7 @@ use crate::{
     world::{
         World,
         portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
+        scoreboard::{CollisionRule, Team},
     },
 };
 use arc_swap::ArcSwap;
@@ -57,7 +58,7 @@ use pumpkin_protocol::{
 use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{
     boundingbox::{BoundingBox, EntityDimensions},
-    get_section_cord, pack_degrees,
+    get_section_cord,
     position::BlockPos,
     vector2::Vector2,
     vector3::Vector3,
@@ -248,6 +249,24 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
     } else {
         entity_type.resource_name
     }
+}
+
+/// Reads a non-player entity's team in place, since a `Team` is expensive to clone.
+fn read_entity_team<E: EntityBase + ?Sized, T>(
+    entity: &E,
+    read: impl FnOnce(&Team) -> T,
+) -> Option<T> {
+    let world = entity.get_entity().world.load();
+    let scoreboard = world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if scoreboard.get_teams().is_empty() {
+        return None;
+    }
+    scoreboard
+        .get_entity_team(&entity.get_scoreboard_name())
+        .map(read)
 }
 
 pub trait EntityBase: Send + Sync + std::any::Any {
@@ -482,21 +501,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         )
     }
 
-    fn get_team(&self) -> Option<crate::world::scoreboard::Team> {
+    fn get_team(&self) -> Option<Team> {
         if let Some(player) = self.get_player() {
             return player.get_team();
         }
-        let world = self.get_entity().world.load();
-        let scoreboard = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
-        }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .cloned()
+        read_entity_team(self, Clone::clone)
     }
 
     /// The team name alone, which is all the ally checks need. Worth having because
@@ -506,17 +515,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if let Some(player) = self.get_player() {
             return player.get_team_name();
         }
-        let world = self.get_entity().world.load();
-        let scoreboard = world
-            .scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if scoreboard.get_teams().is_empty() {
-            return None;
+        read_entity_team(self, |team| team.name.clone())
+    }
+
+    /// The team's name and collision rule, which is all the push checks need.
+    fn get_team_collision(&self) -> Option<(String, CollisionRule)> {
+        if let Some(player) = self.get_player() {
+            return player.get_team_collision();
         }
-        scoreboard
-            .get_entity_team(&self.get_scoreboard_name())
-            .map(|team| team.name.clone())
+        read_entity_team(self, |team| (team.name.clone(), team.collision_rule))
     }
 
     fn considers_entity_as_ally(&self, other: &dyn EntityBase) -> bool {
@@ -1777,6 +1784,9 @@ pub struct Entity {
     pub velocity_dirty: AtomicBool,
     /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
     pub requires_precise_position: AtomicBool,
+    /// Vanilla `syncPosition`: the entity bounced. Its tracker gives the bounce a step of its
+    /// own, or sends it at once.
+    pub sync_position: AtomicBool,
     /// velocity goes to the own client
     pub sync_velocity: AtomicBool,
     /// Unsent entity pushes on a player. Bedrock clients don't predict them, so they stay
@@ -2051,6 +2061,7 @@ impl Entity {
             movement_multiplier: AtomicCell::new(Vector3::default()),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
+            sync_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
             push_impulse: AtomicCell::new(Vector3::default()),
             removed: AtomicBool::new(false),
@@ -4151,24 +4162,13 @@ impl Entity {
     }
 
     /// Vanilla `ClientboundAddEntityPacket(entity, serverEntity)`: tracker, not live.
-    /// Players live: tracker skips `send_changes` for them.
     fn spawn_state(&self) -> SpawnState {
-        if self.entity_type == &EntityType::PLAYER {
-            SpawnState {
-                pos: self.pos.load(),
-                velocity: self.velocity.load(),
-                pitch: pack_degrees(self.pitch.load()),
-                yaw: pack_degrees(self.yaw.load()),
-                head_yaw: pack_degrees(self.head_yaw.load()),
-            }
-        } else {
-            SpawnState {
-                pos: self.last_sent_pos.load(),
-                velocity: self.last_sent_velocity.load(),
-                pitch: self.last_sent_pitch.load(Relaxed),
-                yaw: self.last_sent_yaw.load(Relaxed),
-                head_yaw: self.last_sent_head_yaw.load(Relaxed),
-            }
+        SpawnState {
+            pos: self.last_sent_pos.load(),
+            velocity: self.last_sent_velocity.load(),
+            pitch: self.last_sent_pitch.load(Relaxed),
+            yaw: self.last_sent_yaw.load(Relaxed),
+            head_yaw: self.last_sent_head_yaw.load(Relaxed),
         }
     }
 
@@ -5000,6 +5000,10 @@ impl Entity {
                 self.on_ground.load(Ordering::SeqCst),
             ),
         );
+        // A tracker pass on another thread may have queued a relative move from before the
+        // teleport that reaches a watcher after the packet above. The next move is absolute,
+        // so the watcher does not stay off by that step.
+        world.entity_tracker.resync_position(self.entity_id);
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {

@@ -5,12 +5,14 @@
 //! `PlayerAuthInput` tick. Rewind history applies that motion at that tick and replays
 //! later inputs, so a jump is not overwritten.
 
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pumpkin_util::math::vector3::Vector3;
 
 use super::Player;
 use crate::entity::EntityBase;
+use crate::entity::living::PushLookup;
 
 /// Most ticks a Bedrock motion and the answering `PlayerAuthInput` take together.
 const MAX_ROUND_TRIP_TICKS: u32 = 9;
@@ -66,10 +68,36 @@ fn bedrock_round_trip_ticks(ping_ms: u32) -> u32 {
 impl Player {
     /// Vanilla `LivingEntity.pushEntities` for a player, run after all player ticks.
     pub fn push_entities(&self) {
-        let living = &self.living_entity;
-        if !living.dead.load(Ordering::Relaxed) && living.health.load() > 0.0 {
-            living.push_entities(self);
+        if !self.living_entity.is_dead_or_dying() {
+            self.living_entity.push_entities(self);
         }
+    }
+
+    /// The entities [`Self::push_entities`] would act on now.
+    pub(crate) fn pushable_entities(&self, lookup: &dyn PushLookup) -> Vec<Arc<dyn EntityBase>> {
+        if self.living_entity.is_dead_or_dying() {
+            Vec::new()
+        } else {
+            self.living_entity.pushable_entities(self, lookup)
+        }
+    }
+
+    /// [`Self::push_entities`] with the entities found earlier in the same pass. `true` when the
+    /// cramming check tried to hurt the player, landed or not.
+    pub(crate) fn push_entities_among(&self, mut pushable: Vec<Arc<dyn EntityBase>>) -> bool {
+        if self.living_entity.is_dead_or_dying() {
+            return false;
+        }
+        let own_box = self.get_entity().bounding_box.load();
+        // Since the lookup, cramming may have killed some of them, and another thread may
+        // have moved them or this player.
+        pushable.retain(|entity| {
+            own_box.intersects(&entity.get_entity().bounding_box.load())
+                && entity
+                    .get_living_entity()
+                    .is_none_or(|living| !living.is_dead_or_dying())
+        });
+        self.living_entity.push_entities_among(self, pushable)
     }
 
     /// Server `travel` friction, which the Bedrock client applies to pushes it carries.
@@ -85,18 +113,18 @@ impl Player {
 
     /// Velocity part of vanilla `ServerEntity.sendChanges`. Runs after the entity pass,
     /// so this tick's knockback goes out before the next packets and friction.
+    ///
+    /// `velocity_dirty` stays set until the tracker pass that follows clears it. Like vanilla
+    /// `needsSync`, it makes that pass send the player between two updates too.
     pub fn send_velocity_changes(&self) {
         let entity = self.get_entity();
         if entity.sync_velocity.swap(false, Ordering::SeqCst) {
             // The server velocity already holds the pushes
             entity.push_impulse.store(Vector3::default());
-            entity.velocity_dirty.store(false, Ordering::SeqCst);
             self.send_hurt_velocity();
             return;
         }
-        if entity.velocity_dirty.swap(false, Ordering::SeqCst)
-            && entity.velocity_changed_since_sent()
-        {
+        if entity.velocity_dirty.load(Ordering::SeqCst) && entity.velocity_changed_since_sent() {
             // Vanilla `needsSync`: watchers only, Java clients predict their own pushes
             entity.send_velocity_to_watchers();
         }
