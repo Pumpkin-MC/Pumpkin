@@ -502,6 +502,10 @@ impl TrackedEntity {
         ];
         let last_pos = self.bedrock_pos.load();
         let last_rot = self.bedrock_rot.load();
+        // Like vanilla `sendChanges`, a rider's base moves with it, so getting off is no teleport.
+        if self.entity.is_passenger() && self.entity.get_player().is_some() {
+            self.bedrock_pos.store(pos);
+        }
 
         let mut flags = 0;
         if !self.entity.is_passenger() {
@@ -558,8 +562,8 @@ impl TrackedEntity {
         }
         if let Some(player) = self.entity.get_player() {
             let on_ground = entity.on_ground.load(Relaxed);
-            // Bedrock moves remote players with `MovePlayer`. A rider's last position stays where
-            // it got on, and the way its vehicle carried it is no teleport.
+            // Bedrock moves remote players with `MovePlayer`. A rider moves with its vehicle, which
+            // is no teleport.
             if !self.entity.is_passenger()
                 && (pos - last_pos).length_squared() >= BEDROCK_TELEPORT_DISTANCE_SQ
             {

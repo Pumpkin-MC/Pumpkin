@@ -786,6 +786,35 @@ async fn a_mob_teleported_after_a_bounce_is_not_drawn_back_to_the_bounce() -> Te
     Ok(())
 }
 
+/// Bedrock compares a player's move with its base. On a vehicle the base rides along, so getting
+/// off far from where it got on is no teleport.
+#[tokio::test]
+async fn a_riding_players_bedrock_base_moves_with_it() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let rider = Client::join(&server, 1, Vector3::new(0.5, 100.0, 0.5));
+    let cow: Arc<dyn EntityBase> = CowEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(0.5, 100.0, 0.5),
+        &EntityType::COW,
+    ));
+    world.entity_tracker.add_entity(&cow, &world);
+    cow.get_entity()
+        .add_passenger_silently(cow.clone(), rider.player.clone());
+    world.entity_tracker.update_all(&world);
+
+    let far = Vector3::new(20.5, 100.0, 0.5);
+    cow.get_entity().set_pos(far);
+    rider.player.get_entity().set_pos(far);
+    world.entity_tracker.update_all(&world);
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(rider.entity_id())
+        .ok_or("a tracked rider")?;
+    assert_eq!(tracked.bedrock_pos.load(), tracked.entity.bedrock_pos());
+    shutdown(&server).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_riding_player_turns_but_moves_with_its_vehicle() -> TestResult {
     let (_folder, server, world) = world().await?;
