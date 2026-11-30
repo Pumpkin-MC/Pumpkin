@@ -391,24 +391,20 @@ impl CommandExecutor for ReloadExecutor {
                 }
                 if let Err(e) = server_clone.plugin_manager.unload_loaded(&id).await {
                     let in_use = e.is_library_in_use();
-                    let replaced = matches!(e, ManagerError::PluginNotFound(_));
-                    let message = if replaced {
-                        format!(
-                            "Plugin {plugin_name} was loaded again in the meantime, not reloaded"
-                        )
+                    let (message, color) = if matches!(e, ManagerError::PluginNotFound(_)) {
+                        let message = "was loaded again in the meantime, not reloaded";
+                        (format!("Plugin {plugin_name} {message}"), NamedColor::Red)
                     } else if in_use {
-                        format!("Plugin {plugin_name} unloaded. {e}")
+                        (
+                            format!("Plugin {plugin_name} unloaded. {e}"),
+                            NamedColor::Yellow,
+                        )
                     } else {
-                        format!("Failed to unload plugin {plugin_name}: {e}")
+                        let message = format!("Failed to unload plugin {plugin_name}: {e}");
+                        (message, NamedColor::Red)
                     };
-                    source_clone.send_feedback(
-                        TextComponent::text(message).color_named(if in_use {
-                            NamedColor::Yellow
-                        } else {
-                            NamedColor::Red
-                        }),
-                        false,
-                    );
+                    source_clone
+                        .send_feedback(TextComponent::text(message).color_named(color), false);
                     // Unloaded all the same, only its library is kept
                     if !in_use {
                         return;
