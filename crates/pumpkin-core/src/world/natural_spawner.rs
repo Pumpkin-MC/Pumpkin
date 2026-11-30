@@ -541,6 +541,11 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    #[cfg(feature = "monitoring")]
+    let _activity_timer = world
+        .monitoring_activity
+        .get()
+        .and_then(|m| m.sampled_timer(crate::monitoring::activity::Stage::MobSpawning));
     for category in spawn_list {
         if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
             let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);

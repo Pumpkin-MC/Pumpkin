@@ -266,6 +266,12 @@ pub struct World {
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
+    #[cfg(feature = "monitoring")]
+    pub(crate) monitoring_activity: std::sync::OnceLock<Arc<crate::monitoring::activity::Activity>>,
+    #[cfg(feature = "monitoring")]
+    pub(crate) monitoring_active_entities: std::sync::atomic::AtomicUsize,
+    #[cfg(feature = "monitoring")]
+    pub(crate) monitoring_islands: std::sync::atomic::AtomicUsize,
     synced_block_event_queue: std::sync::Mutex<Vec<BlockEvent>>,
     /// A map of unsent block changes, keyed by block position.
     unsent_block_changes: std::sync::Mutex<HashMap<BlockPos, BlockStateId>>,
@@ -455,6 +461,12 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
+            #[cfg(feature = "monitoring")]
+            monitoring_activity: std::sync::OnceLock::new(),
+            #[cfg(feature = "monitoring")]
+            monitoring_active_entities: std::sync::atomic::AtomicUsize::new(0),
+            #[cfg(feature = "monitoring")]
+            monitoring_islands: std::sync::atomic::AtomicUsize::new(0),
             scoreboard: std::sync::Mutex::new(Scoreboard::default()),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
@@ -793,6 +805,11 @@ impl World {
         unloading: bool,
     ) {
         let mut groups: FxHashMap<Vector2<i32>, Vec<NbtCompound>> = FxHashMap::default();
+        #[cfg(feature = "monitoring")]
+        let serialization = self
+            .monitoring_activity
+            .get()
+            .map(|m| m.timer(crate::monitoring::activity::Stage::EntitySerialization));
         for entity in entities {
             let base_entity = entity.get_entity();
             if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
@@ -805,6 +822,8 @@ impl World {
                 .or_default()
                 .push(nbt);
         }
+        #[cfg(feature = "monitoring")]
+        drop(serialization);
         for pos in snapshot_chunks {
             groups.entry(pos).or_default();
         }
@@ -1911,6 +1930,15 @@ impl World {
         } else {
             None
         };
+        #[cfg(feature = "monitoring")]
+        if self.monitoring_activity.get().is_some() {
+            self.monitoring_active_entities
+                .store(tickable.len(), Relaxed);
+            self.monitoring_islands.store(
+                islands.as_ref().map_or(0, |plan| plan.islands.len()),
+                Relaxed,
+            );
+        }
         let first_order = self.level.reserve_entity_tick_orders(tickable.len());
 
         let server_ref = server.as_ref();
@@ -1932,6 +1960,12 @@ impl World {
                 .par_iter()
                 .with_max_len(1)
                 .for_each(|island| {
+                    #[cfg(feature = "monitoring")]
+                    let _timer = self.monitoring_activity.get().and_then(|m| {
+                        let timer = m.sampled_timer(crate::monitoring::activity::Stage::Island)?;
+                        m.island_size(island.len());
+                        Some(timer)
+                    });
                     for &index in island {
                         #[cfg(debug_assertions)]
                         entity_islands::enter(&islands, tickable[index].0.get_entity().entity_id);
@@ -2907,6 +2941,11 @@ impl World {
         source: Option<&dyn EntityBase>,
         bounding_box: BoundingBox,
     ) -> bool {
+        #[cfg(feature = "monitoring")]
+        let _activity_timer = self
+            .monitoring_activity
+            .get()
+            .and_then(|m| m.sampled_timer(crate::monitoring::activity::Stage::EntityCollision));
         let average_size = ((bounding_box.max.x - bounding_box.min.x)
             + (bounding_box.max.y - bounding_box.min.y)
             + (bounding_box.max.z - bounding_box.min.z))
@@ -5152,7 +5191,7 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
-                self.add_entity_silent(entity.clone());
+                self.insert_entity_silent(&entity);
                 entities.push(entity);
             }
         }
@@ -5746,6 +5785,12 @@ impl World {
             new_entities
         });
         self.record_tick_spawn(entity.get_entity().entity_id);
+        #[cfg(feature = "monitoring")]
+        if entity.get_player().is_none()
+            && let Some(metrics) = self.monitoring_activity.get()
+        {
+            metrics.spawned.increment(1);
+        }
         self.add_pending_riders(&entity);
     }
 
@@ -5875,6 +5920,21 @@ impl World {
 
     #[expect(clippy::needless_pass_by_value)]
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) {
+        #[cfg(feature = "monitoring")]
+        let activity = self
+            .monitoring_activity
+            .get()
+            .filter(|_| entity.get_player().is_none());
+        let inserted = self.insert_entity_silent(&entity);
+        #[cfg(feature = "monitoring")]
+        if inserted && let Some(activity) = activity {
+            activity.spawned.increment(1);
+        }
+        #[cfg(not(feature = "monitoring"))]
+        let _ = inserted;
+    }
+
+    fn insert_entity_silent(&self, entity: &Arc<dyn EntityBase>) -> bool {
         let base_entity = entity.get_entity();
 
         // Guard against duplicate entities with the same UUID.
@@ -5886,14 +5946,14 @@ impl World {
             .iter()
             .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid);
         if already_exists {
-            return;
+            return false;
         }
 
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
         self.spawn_state.load().add_entity(self, entity.as_ref());
-        self.entity_tracker.add_entity(&entity, self);
+        self.entity_tracker.add_entity(entity, self);
 
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
@@ -5901,7 +5961,8 @@ impl World {
             new_entities
         });
         self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        self.add_pending_riders(entity);
+        true
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
@@ -5917,6 +5978,13 @@ impl World {
             return;
         }
         base_entity.removed.store(true, Ordering::Release);
+        #[cfg(feature = "monitoring")]
+        if registered.is_some()
+            && entity.get_player().is_none()
+            && let Some(m) = self.monitoring_activity.get()
+        {
+            m.despawned.increment(1);
+        }
 
         if let Some(vehicle) = base_entity.get_vehicle() {
             vehicle

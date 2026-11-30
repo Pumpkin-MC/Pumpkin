@@ -2747,8 +2747,14 @@ impl Entity {
         test_area: &BoundingBox,
         caller: &dyn EntityBase,
     ) -> Vec<BoundingBox> {
+        let world = self.world.load();
+        #[cfg(feature = "monitoring")]
+        let _timer = world
+            .monitoring_activity
+            .get()
+            .and_then(|m| m.sampled_timer(crate::monitoring::activity::Stage::EntityCollision));
         let mut collisions = Vec::new();
-        for entity in self.world.load().get_all_at_box(test_area) {
+        for entity in world.get_all_at_box(test_area) {
             let other = entity.get_entity();
             if other.entity_id != self.entity_id
                 && !entity.is_spectator()
@@ -3486,6 +3492,13 @@ impl Entity {
         if caller.get_player().is_some() {
             return;
         }
+        #[cfg(feature = "monitoring")]
+        let monitored_world = self.world.load();
+        #[cfg(feature = "monitoring")]
+        let _activity_timer = monitored_world
+            .monitoring_activity
+            .get()
+            .and_then(|m| m.sampled_timer(crate::monitoring::activity::Stage::Physics));
 
         if self.no_physics.load(Ordering::Relaxed) {
             self.move_pos(motion);

@@ -591,6 +591,10 @@ impl Server {
             level.attach_monitoring(&monitoring.world.metrics);
         }
         let world: World = World::load(level.clone(), l_info, dimension, registry, weak);
+        #[cfg(feature = "monitoring")]
+        if let Some(monitoring) = self.monitoring.get() {
+            let _ = world.monitoring_activity.set(monitoring.activity.clone());
+        }
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         level.world_portal.store(Arc::new(Some(portal)));
