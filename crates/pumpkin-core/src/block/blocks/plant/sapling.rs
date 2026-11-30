@@ -55,8 +55,8 @@ impl SaplingBlock {
         }
 
         let tree_type = Self::get_tree_type(block);
-        let mut event = StructureGrowEvent::new(*pos, tree_type, bone_meal);
-        if !world.fire_block_event(pos, block, &mut event) {
+        let event = StructureGrowEvent::new(*pos, tree_type, bone_meal);
+        if world.fire_block_event(pos, block, event).is_none() {
             return;
         }
         let Some(grower) = TreeGrower::for_block(block) else {

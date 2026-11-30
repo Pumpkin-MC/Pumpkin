@@ -61,8 +61,8 @@ impl MushroomPlantBlock {
             TreeType::Custom
         };
 
-        let mut event = StructureGrowEvent::new(*pos, species, true);
-        if !world.fire_block_event(pos, block, &mut event) {
+        let event = StructureGrowEvent::new(*pos, species, true);
+        if world.fire_block_event(pos, block, event).is_none() {
             return false;
         }
 

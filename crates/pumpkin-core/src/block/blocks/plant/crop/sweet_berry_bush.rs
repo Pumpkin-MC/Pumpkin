@@ -74,17 +74,20 @@ impl BlockBehaviour for SweetBerryBushBlock {
                 else {
                     return BlockActionResult::Pass;
                 };
-                let mut event = crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent {
+                let event = crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent {
                     player: player_arc,
                     block_pos: *args.position,
                     harvested_items: drops.clone(),
                     cancelled: false,
                 };
-                if !args
-                    .world
-                    .fire_block_event(args.position, &Block::SWEET_BERRY_BUSH, &mut event)
-                    || !Arc::ptr_eq(&args.player.world(), args.world)
-                {
+                let Some(event) =
+                    args.world
+                        .fire_block_event(args.position, &Block::SWEET_BERRY_BUSH, event)
+                else {
+                    return BlockActionResult::Pass;
+                };
+                // handlers may move the player
+                if !Arc::ptr_eq(&args.player.world(), args.world) {
                     return BlockActionResult::Pass;
                 }
                 drops = event.harvested_items;

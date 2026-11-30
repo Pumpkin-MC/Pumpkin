@@ -132,14 +132,14 @@ impl FireBlock {
         }
         let odds = Self::get_burn_odds(block);
         if rand::rng().random_range(0..chance) < odds {
-            let mut event = crate::plugin::api::events::block::block_burn::BlockBurnEvent {
+            let event = crate::plugin::api::events::block::block_burn::BlockBurnEvent {
                 world: world.clone(),
                 igniting_block: &Block::FIRE,
                 block,
                 block_pos: *pos,
                 cancelled: false,
             };
-            if !world.fire_block_event(pos, block, &mut event) {
+            if world.fire_block_event(pos, block, event).is_none() {
                 return;
             }
             let old_block = block;
@@ -428,7 +428,7 @@ impl BlockBehaviour for FireBlock {
                                         world.clone(),
                                         new_state_id,
                                     );
-                                    server.plugin_manager.fire_blocking(&server, &mut event);
+                                    event = server.plugin_manager.fire_blocking(&server, event);
                                     if event.cancelled {
                                         continue;
                                     }

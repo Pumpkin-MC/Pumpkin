@@ -85,18 +85,20 @@ impl BeehiveBlock {
                 },
             );
 
-        let mut event = PlayerHarvestBlockEvent {
+        let event = PlayerHarvestBlockEvent {
             player: args.player.clone(),
             block_pos: *args.position,
             harvested_items: drops,
             cancelled: false,
         };
-        // handlers may move the player
-        if !args
+        let Some(event) = args
             .world
-            .fire_block_event(args.position, args.block, &mut event)
-            || !Arc::ptr_eq(&args.player.world(), args.world)
-        {
+            .fire_block_event(args.position, args.block, event)
+        else {
+            return false;
+        };
+        // handlers may move the player
+        if !Arc::ptr_eq(&args.player.world(), args.world) {
             return false;
         }
         drops = event.harvested_items;
@@ -121,18 +123,20 @@ impl BeehiveBlock {
     }
 
     fn collect_honey_bottle(args: &mut UseWithItemArgs<'_>) -> bool {
-        let mut event = PlayerHarvestBlockEvent {
+        let event = PlayerHarvestBlockEvent {
             player: args.player.clone(),
             block_pos: *args.position,
             harvested_items: vec![ItemStack::new(1, &Item::HONEY_BOTTLE)],
             cancelled: false,
         };
-        // handlers may move the player
-        if !args
+        let Some(event) = args
             .world
-            .fire_block_event(args.position, args.block, &mut event)
-            || !Arc::ptr_eq(&args.player.world(), args.world)
-        {
+            .fire_block_event(args.position, args.block, event)
+        else {
+            return false;
+        };
+        // handlers may move the player
+        if !Arc::ptr_eq(&args.player.world(), args.world) {
             return false;
         }
 

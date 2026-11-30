@@ -57,9 +57,9 @@ fn fire_cauldron_change(
     entity: Option<Arc<dyn EntityBase>>,
 ) -> bool {
     let block = world.get_block(&pos);
-    let mut event =
+    let event =
         CauldronLevelChangeEvent::new(pos, world.clone(), old_level, new_level, reason, entity);
-    world.fire_block_event(&pos, block, &mut event)
+    world.fire_block_event(&pos, block, event).is_some()
 }
 
 fn cauldron_level(block_id: BlockId, state_id: BlockStateId) -> i32 {

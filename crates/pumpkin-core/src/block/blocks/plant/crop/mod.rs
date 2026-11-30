@@ -130,7 +130,7 @@ trait CropBlockBase: PlantBlockBase {
             let f = get_available_moisture(world, pos, block);
             if rand::rng().random_range(0..=(25.0 / f).floor() as i64) == 0 {
                 let new_state_id = self.state_with_age(block, state, age + 1);
-                let mut event = crate::plugin::api::events::block::block_grow::BlockGrowEvent::new(
+                let event = crate::plugin::api::events::block::block_grow::BlockGrowEvent::new(
                     world.clone(),
                     block,
                     state,
@@ -138,9 +138,9 @@ trait CropBlockBase: PlantBlockBase {
                     new_state_id,
                     *pos,
                 );
-                if !world.fire_block_event(pos, block, &mut event) {
+                let Some(event) = world.fire_block_event(pos, block, event) else {
                     return;
-                }
+                };
                 world.set_block_state(pos, event.new_state_id, BlockFlags::NOTIFY_LISTENERS);
             }
         }

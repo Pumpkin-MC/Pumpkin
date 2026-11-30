@@ -135,12 +135,12 @@ impl PistonBlock {
 
         // Extend Piston
         if r#type == 0 {
-            let mut event =
+            let event =
                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
                     *pos,
                     format!("{dir:?}"),
                 );
-            if !world.fire_block_event(pos, block, &mut event) {
+            if world.fire_block_event(pos, block, event).is_none() {
                 return false;
             }
 
@@ -170,12 +170,11 @@ impl PistonBlock {
         }
         // Reduce Piston
 
-        let mut event =
-            crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
-                *pos,
-                format!("{dir:?}"),
-            );
-        if !world.fire_block_event(pos, block, &mut event) {
+        let event = crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+            *pos,
+            format!("{dir:?}"),
+        );
+        if world.fire_block_event(pos, block, event).is_none() {
             return false;
         }
 
