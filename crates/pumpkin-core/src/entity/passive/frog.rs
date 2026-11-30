@@ -188,6 +188,10 @@ impl Animal for FrogEntity {
         false
     }
 
+    fn bred_without_offspring_updates_brain(&self) -> bool {
+        true
+    }
+
     fn on_bred_without_offspring(&self, brain: Option<&mut BrainState>) {
         match brain {
             Some(brain) => brain.set(types::IS_PREGNANT, ()),

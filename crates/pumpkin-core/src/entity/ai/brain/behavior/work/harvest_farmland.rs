@@ -128,9 +128,9 @@ impl Behavior for HarvestFarmland {
         if let Some(farmland_pos) = self.above_farmland_pos
             && tick.time > self.next_ok_start_time
         {
-            if !tick.mob.cast_any().is::<VillagerEntity>() {
+            let Some(villager) = tick.mob.cast_any().downcast_ref::<VillagerEntity>() else {
                 return;
-            }
+            };
             let (block, state) = tick.world.get_block_and_state(&farmland_pos);
             let block_below = tick.world.get_block(&farmland_pos.down());
             let world = tick.world.clone();
@@ -144,7 +144,8 @@ impl Behavior for HarvestFarmland {
                         emit_crop_event(&world, farmland_pos, mob, GameEvent::BlockDestroy);
                     }
                 });
-            } else if state.is_air() && block_below == &Block::FARMLAND {
+            } else if state.is_air() && block_below == &Block::FARMLAND && villager.has_farm_seeds()
+            {
                 tick.defer(move |mob| {
                     if let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() {
                         plant_seed(&world, farmland_pos, villager);

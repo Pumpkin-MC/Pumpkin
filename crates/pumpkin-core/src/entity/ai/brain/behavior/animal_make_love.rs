@@ -166,12 +166,12 @@ impl Behavior for AnimalMakeLove {
             });
             tick.defer_with_update(
                 move |mob| {
-                    let mut pregnant = false;
+                    let mut update_brain = false;
                     BreedGoal::breed(mob, partner.as_ref(), |animal| {
-                        // Frog's offspring hook writes Brain memory. Run it in the guarded
-                        // update so the event cannot redirect the write to a replacement Brain.
-                        if mob.get_entity().entity_type == &EntityType::FROG {
-                            pregnant = true;
+                        // Species whose hook writes Brain memory run it in the guarded update so
+                        // the event cannot redirect the write to a replacement Brain.
+                        if animal.bred_without_offspring_updates_brain() {
+                            update_brain = true;
                         } else {
                             animal.on_bred_without_offspring(None);
                         }
@@ -187,10 +187,10 @@ impl Behavior for AnimalMakeLove {
                             }
                         });
                     }
-                    pregnant
+                    update_brain
                 },
-                move |tick, pregnant| {
-                    if pregnant && let Some(animal) = tick.mob.as_animal() {
+                move |tick, update_brain| {
+                    if update_brain && let Some(animal) = tick.mob.as_animal() {
                         animal.on_bred_without_offspring(Some(tick.state));
                     }
                     if tick
