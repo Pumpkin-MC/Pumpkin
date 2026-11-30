@@ -3284,8 +3284,8 @@ impl World {
         }
         let support_top = bb.min.y + 0.0625;
         let support_box = BoundingBox::new(
-            check_box.min,
-            Vector3::new(inflated.max.x, support_top, inflated.max.z),
+            Vector3::new(bb.min.x, check_box.min.y, bb.min.z),
+            Vector3::new(bb.max.x, support_top, bb.max.z),
         );
         let subject_id = subject.get_entity().entity_id;
         for other in self
