@@ -25,11 +25,13 @@ use crate::plugin::api::events::entity::entity_target::TargetReason;
 
 const SPEED_MULTIPLIER_WHEN_IDLING_IN_WATER: f32 = 1.0;
 const SPEED_MULTIPLIER_WHEN_TEMPTED: f32 = 1.3;
+const ZOMBIE_SPEED_MULTIPLIER_WHEN_TEMPTED: f32 = 0.9;
 const SPEED_MULTIPLIER_WHEN_MAKING_LOVE: f32 = 0.4;
 const SPEED_MULTIPLIER_WHEN_PANICKING: f32 = 1.6;
 const TIME_BETWEEN_NON_PLAYER_ATTACKS_MIN: i32 = 2400;
 const TIME_BETWEEN_NON_PLAYER_ATTACKS_MAX: i32 = 3600;
 const SPEED_WHEN_ATTACKING: f32 = 0.6;
+const ZOMBIE_SPEED_WHEN_ATTACKING: f32 = 0.5;
 const ATTACK_KNOCKBACK_FORCE: f32 = 2.0;
 const ANGER_DURATION: i64 = 400;
 const TIME_BETWEEN_ATTACKS: i32 = 80;
@@ -101,6 +103,15 @@ pub fn make_nautilus_brain(mob: &dyn Mob, packed: &PackedMemories) -> Brain {
         memory_types: NAUTILUS_MEMORY_TYPES,
         sensor_types: NAUTILUS_SENSOR_TYPES,
         activities: nautilus_activities,
+    }
+    .make_brain(mob, packed)
+}
+
+pub fn make_zombie_nautilus_brain(mob: &dyn Mob, packed: &PackedMemories) -> Brain {
+    BrainProvider {
+        memory_types: NAUTILUS_MEMORY_TYPES,
+        sensor_types: NAUTILUS_SENSOR_TYPES,
+        activities: zombie_nautilus_activities,
     }
     .make_brain(mob, packed)
 }
@@ -266,5 +277,44 @@ fn nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
             ],
         ),
         fight_activity(SPEED_WHEN_ATTACKING, Sound::EntityNautilusDash),
+    ]
+}
+
+fn zombie_nautilus_activities(_mob: &dyn Mob) -> Vec<ActivityData> {
+    vec![
+        ActivityData::with_priority_start(
+            Activity::Core,
+            0,
+            vec![
+                Box::new(Timed::new(LookAtTargetSink::new(45, 90))),
+                Box::new(Timed::new(MoveToTargetSink::default())),
+                Box::new(CountDownCooldownTicks::new(
+                    types::TEMPTATION_COOLDOWN_TICKS,
+                )),
+                Box::new(CountDownCooldownTicks::new(types::CHARGE_COOLDOWN_TICKS)),
+                Box::new(CountDownCooldownTicks::new(types::ATTACK_TARGET_COOLDOWN)),
+            ],
+        ),
+        ActivityData::with_pairs(
+            Activity::Idle,
+            vec![
+                (
+                    1,
+                    Box::new(Timed::new(FollowTemptation::new(
+                        |_| ZOMBIE_SPEED_MULTIPLIER_WHEN_TEMPTED,
+                        |mob| {
+                            if mob.get_mob_entity().living_entity.is_baby() {
+                                2.5
+                            } else {
+                                3.5
+                            }
+                        },
+                    ))),
+                ),
+                (2, Box::new(nautilus_start_attacking())),
+                (3, Box::new(idle_stroll_gate())),
+            ],
+        ),
+        fight_activity(ZOMBIE_SPEED_WHEN_ATTACKING, Sound::EntityZombieNautilusDash),
     ]
 }

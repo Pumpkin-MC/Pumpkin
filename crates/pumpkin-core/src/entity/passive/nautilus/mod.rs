@@ -215,6 +215,12 @@ pub(super) fn nautilus_is_aggravated(mob: &dyn Mob) -> bool {
     })
 }
 
+pub(super) fn nautilus_is_mob_controlled(mob: &dyn Mob) -> bool {
+    mob.get_mob_entity()
+        .first_passenger()
+        .is_some_and(|passenger| passenger.get_mob().is_some())
+}
+
 pub(super) fn on_nautilus_damaged(
     mob: &dyn Mob,
     source: Option<&dyn EntityBase>,
