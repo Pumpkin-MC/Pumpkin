@@ -269,6 +269,7 @@ mod tests {
             ai::test_support::world,
             passive::{cow::CowEntity, iron_golem::IronGolemEntity, wolf::WolfEntity},
             projectile::{ProjectileHit, arrow::ArrowEntity},
+            vehicle::minecart::{AbstractMinecart, MinecartType},
         },
     };
 
@@ -396,6 +397,39 @@ mod tests {
                 assert!(!dirty);
             }
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn creaking_rejects_minecart_push_while_frozen() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let creaking = add_linked_creaking(&world);
+        let cart = AbstractMinecart::new(
+            world.clone(),
+            Vector3::new(9.5, 64.0, 8.5),
+            MinecartType::Chest,
+        );
+        let entity = creaking.get_entity();
+        assert_eq!(entity.velocity.load(), Vector3::default());
+        entity.velocity_dirty.store(false, Relaxed);
+
+        creaking.set_can_move(false);
+        cart.push(creaking.as_ref());
+        let frozen_motion = entity.velocity.load();
+        let frozen_dirty = entity.velocity_dirty.load(Relaxed);
+
+        creaking.set_can_move(true);
+        cart.push(creaking.as_ref());
+        let moving_motion = entity.velocity.load();
+        let moving_dirty = entity.velocity_dirty.load(Relaxed);
+        world.level.shutdown().await;
+
+        assert_eq!(frozen_motion, Vector3::default());
+        assert!(!frozen_dirty);
+        assert!(moving_motion.x > 0.0);
+        assert!(moving_dirty);
         Ok(())
     }
 

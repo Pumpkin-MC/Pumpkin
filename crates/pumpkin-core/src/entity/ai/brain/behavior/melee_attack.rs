@@ -100,7 +100,8 @@ mod tests {
     use crate::entity::ai::brain::activity::ActivityData;
     use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
     use crate::entity::ai::test_support::{server, world};
-    use crate::entity::mob::{Mob, MobEntity, creaking::CreakingEntity};
+    use crate::entity::mob::{Mob, MobEntity};
+    use crate::entity::passive::axolotl::AxolotlEntity;
     use crate::entity::passive::cow::CowEntity;
     use crate::plugin::{
         BoxFuture, EventRwHandler,
@@ -245,17 +246,17 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn creaking_damage_callback_reads_brain_before_cooldown() -> TestResult {
+    async fn axolotl_damage_callback_reads_brain_before_cooldown() -> TestResult {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let creaking = CreakingEntity::new(Entity::new(
+        let axolotl = AxolotlEntity::new(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::CREAKING,
+            &EntityType::AXOLOTL,
         ));
         let prey = cow(&world, 1.5);
-        world.add_entity_silent(creaking.clone());
+        world.add_entity_silent(axolotl.clone());
         world.add_entity_silent(prey.clone());
         let health = prey.get_mob_entity().living_entity.health.load();
         let handler = Arc::new(ReadAttackerNbt::default());
@@ -284,9 +285,9 @@ mod tests {
                 }
             }))],
         ));
-        let mob = creaking.get_mob_entity();
+        let mob = axolotl.get_mob_entity();
         mob.set_brain(brain);
-        mob.tick_brain(creaking.as_ref());
+        mob.tick_brain(axolotl.as_ref());
         server.shutdown().await;
 
         assert!(handler.0.load(Ordering::Relaxed));

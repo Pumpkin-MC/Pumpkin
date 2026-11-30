@@ -140,11 +140,10 @@ pub trait BlockBehaviour: Send + Sync {
     fn player_placed(&self, _args: PlayerPlacedArgs<'_>) {}
 
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {
-        if let Some(living) = args.entity.get_living_entity() {
-            let reduced_fall_distance =
-                args.fall_distance * (1.0 - args.block.fall_distance_reduction);
-            living.handle_fall_damage(args.entity, reduced_fall_distance, 1.0);
-        }
+        let reduced_fall_distance =
+            args.fall_distance * f64::from(1.0 - args.block.fall_distance_reduction);
+        args.entity
+            .cause_fall_damage(args.entity, reduced_fall_distance, 1.0);
     }
 
     fn update_entity_movement_after_fall_on(&self, args: UpdateEntityMovementAfterFallOnArgs<'_>) {
@@ -395,6 +394,8 @@ pub struct PlacedArgs<'a> {
     pub old_state_id: BlockStateId,
     pub position: &'a BlockPos,
     pub notify: bool,
+    /// The entity captured by the placement, while it still owns the position.
+    pub block_entity: Option<&'a Arc<dyn entities::BlockEntity>>,
 }
 
 pub struct PlayerPlacedArgs<'a> {
@@ -409,7 +410,7 @@ pub struct PlayerPlacedArgs<'a> {
 pub struct OnLandedUponArgs<'a> {
     pub world: &'a Arc<World>,
     pub block: &'a Block,
-    pub fall_distance: f32,
+    pub fall_distance: f64,
     pub entity: &'a dyn EntityBase,
 }
 
