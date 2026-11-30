@@ -1,4 +1,5 @@
 use pumpkin_data::BlockDirection;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
@@ -46,13 +47,11 @@ impl ItemBehaviour for FireChargeItem {
                 &pumpkin_data::Block::FIRE,
                 player_arc,
             );
-            server_ref
-                .plugin_manager
-                .fire_blocking(&server_ref, &mut event);
+            event = server_ref.plugin_manager.fire_blocking(&server_ref, event);
             let mut portal_event = PortalCreateEvent::new(location, PortalType::Nether);
-            server_ref
+            portal_event = server_ref
                 .plugin_manager
-                .fire_blocking(&server_ref, &mut portal_event);
+                .fire_blocking(&server_ref, portal_event);
             if event.cancelled || portal_event.cancelled {
                 return BlockActionResult::Fail;
             }
@@ -70,6 +69,12 @@ impl ItemBehaviour for FireChargeItem {
                     1.0,
                     pitch,
                 );
+                let event = if pos == location {
+                    GameEvent::BlockChange
+                } else {
+                    GameEvent::BlockPlace
+                };
+                world.emit_game_event(event.name(), pos.to_f64());
             },
             &world,
             location,

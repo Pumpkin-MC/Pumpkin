@@ -3,16 +3,19 @@ use std::sync::{
     atomic::{AtomicI32, Ordering},
 };
 
+use pumpkin_data::BlockState;
 use pumpkin_data::{
     effect::StatusEffect,
     entity::{EntityPose, EntityType},
     potion::Effect,
     sound::{Sound, SoundCategory},
 };
-use pumpkin_util::{GameMode, math::vector3::Vector3};
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 
+use crate::entity::effect::add_effect_to_players_around;
 use crate::entity::{
-    Entity,
+    Entity, EntityBase,
     ai::goal::{
         Controls, Goal, active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
         look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, swim::SwimGoal,
@@ -25,6 +28,8 @@ use crate::world::World;
 const EMERGE_DURATION: i32 = 134;
 const DARKNESS_DISPLAY_LIMIT: i32 = 200;
 const DARKNESS_DURATION: i32 = 260;
+const DARKNESS_RADIUS: f64 = 20.0;
+const DARKNESS_INTERVAL: i32 = 120;
 
 pub struct WardenEntity {
     pub mob_entity: MobEntity,
@@ -41,11 +46,7 @@ impl Goal for EmergeGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        mob.get_mob_entity()
-            .navigator
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop();
+        mob.get_mob_entity().steered().navigator().stop();
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
@@ -87,11 +88,7 @@ impl WardenEntity {
         };
 
         {
-            let mut goal_selector = mob_arc
-                .mob_entity
-                .goals_selector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let goal_selector = &mob_arc.mob_entity.goals_selector;
 
             goal_selector.add_goal(0, Box::new(EmergeGoal { emerge_ticks }));
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
@@ -103,11 +100,7 @@ impl WardenEntity {
             );
             goal_selector.add_goal(7, Box::new(RandomLookAroundGoal::default()));
 
-            let mut target_selector = mob_arc
-                .mob_entity
-                .target_selector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let target_selector = &mob_arc.mob_entity.target_selector;
             target_selector.add_goal(
                 1,
                 ActiveTargetGoal::with_default(&mob_arc.mob_entity, &EntityType::PLAYER, true),
@@ -130,45 +123,65 @@ impl WardenEntity {
         );
     }
 
-    pub fn apply_darkness_around(world: &World, position: Vector3<f64>, radius: f64) {
-        for player in world.get_nearby_players(position, radius) {
-            if !matches!(
-                player.gamemode.load(),
-                GameMode::Survival | GameMode::Adventure
-            ) {
-                continue;
-            }
-            let current = player.living_entity.get_effect(&StatusEffect::DARKNESS);
-            if current.is_some_and(|effect| {
-                effect.duration < 0 || effect.duration >= DARKNESS_DISPLAY_LIMIT
-            }) {
-                continue;
-            }
-            let darkness = Effect {
-                effect_type: &StatusEffect::DARKNESS,
-                duration: DARKNESS_DURATION,
-                amplifier: 0,
-                ambient: false,
-                show_particles: false,
-                show_icon: false,
-                blend: true,
-            };
-            player.send_effect(&darkness);
-            player.living_entity.add_effect(darkness);
-        }
+    pub fn apply_darkness_around(
+        world: &World,
+        position: Vector3<f64>,
+        source: Option<&dyn EntityBase>,
+        radius: f64,
+    ) {
+        let darkness = Effect {
+            effect_type: &StatusEffect::DARKNESS,
+            duration: DARKNESS_DURATION,
+            amplifier: 0,
+            ambient: false,
+            show_particles: false,
+            show_icon: false,
+            blend: false,
+        };
+        add_effect_to_players_around(
+            world,
+            source,
+            position,
+            radius,
+            &darkness,
+            DARKNESS_DISPLAY_LIMIT,
+        );
     }
 }
 
 impl Mob for WardenEntity {
+    fn mob_is_pushable(&self) -> bool {
+        let pose = self.mob_entity.living_entity.entity.pose.load();
+        pose != EntityPose::Digging
+            && pose != EntityPose::Emerging
+            && self.mob_entity.living_entity.is_pushable()
+    }
+
+    fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
+        self.play_entity_sound(Sound::EntityWardenStep, 10.0, 1.0);
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
+    }
+
+    fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        let entity = &self.mob_entity.living_entity.entity;
+        if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % DARKNESS_INTERVAL == 0 {
+            Self::apply_darkness_around(
+                &entity.world.load(),
+                entity.pos.load(),
+                Some(self),
+                DARKNESS_RADIUS,
+            );
+        }
     }
 
     fn check_spawn_obstruction(&self, world: &World) -> bool {
         let entity = &self.mob_entity.living_entity.entity;
         let bounding_box = entity.bounding_box.load();
         !world.contains_any_liquid(bounding_box)
-            && world.get_entities_at_box(&bounding_box).is_empty()
+            && world.is_unobstructed(entity)
             && world.is_space_empty(bounding_box)
     }
 }

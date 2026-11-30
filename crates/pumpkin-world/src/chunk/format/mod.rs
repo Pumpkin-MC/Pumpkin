@@ -7,8 +7,8 @@ use std::{
     },
 };
 
-use bytes::Bytes;
-use pumpkin_data::{Block, BlockStateId, chunk::ChunkStatus, fluid::Fluid};
+use bytes::{Buf, BufMut, Bytes};
+use pumpkin_data::{Block, BlockId, BlockStateId, chunk::ChunkStatus, fluid::Fluid};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::resource_location::{FromResourceLocation, ResourceLocation, ToResourceLocation};
 use rustc_hash::FxHashMap;
@@ -33,6 +33,37 @@ use super::{
 pub mod anvil;
 pub mod linear;
 pub mod pump;
+mod zstd;
+
+/// Root tags `internal_from_bytes` consumes or `internal_to_bytes` regenerates.
+/// Everything else a chunk carries is data this server does not model, and it
+/// rides through a load/save cycle untouched rather than being dropped.
+const MODELLED_ROOT_TAGS: &[&str] = &[
+    "DataVersion",
+    "xPos",
+    "yPos",
+    "zPos",
+    "Status",
+    "Heightmaps",
+    "sections",
+    "block_entities",
+    "block_ticks",
+    "fluid_ticks",
+    "isLightOn",
+    "InhabitedTime",
+    "PumpkinCustomData",
+    "BukkitValues",
+];
+
+fn preserved_root_tags(root_tag: &NbtCompound) -> NbtCompound {
+    let mut preserved = NbtCompound::new();
+    for (name, tag) in &root_tag.child_tags {
+        if !MODELLED_ROOT_TAGS.contains(&&**name) {
+            preserved.put(name, tag.clone());
+        }
+    }
+    preserved
+}
 
 impl SingleChunkDataSerializer for ChunkData {
     #[inline]
@@ -43,6 +74,11 @@ impl SingleChunkDataSerializer for ChunkData {
     #[inline]
     fn to_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
         Ok(self.internal_to_bytes())
+    }
+
+    #[inline]
+    fn to_pump_bytes(&self) -> Result<Bytes, ChunkSerializingError> {
+        Ok(self.internal_to_pump_bytes())
     }
 
     #[inline]
@@ -128,6 +164,18 @@ fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId
                     pumpkin_nbt::tag::NbtTag::Short(x) => BlockStateId::new_or_air(*x as u16),
                     pumpkin_nbt::tag::NbtTag::Byte(x) => BlockStateId::new_or_air(*x as u16),
                     pumpkin_nbt::tag::NbtTag::Long(x) => BlockStateId::new_or_air(*x as u16),
+                    pumpkin_nbt::tag::NbtTag::String(s) => {
+                        let entry =
+                            crate::generation::structure::template::PaletteEntry::new(s.to_string());
+                        if let Some(state) =
+                            crate::generation::structure::template::BlockStateResolver::resolve_simple(
+                                &entry,
+                            )
+                        {
+                            return state.id;
+                        }
+                        BlockStateId::AIR
+                    }
                     pumpkin_nbt::tag::NbtTag::Compound(compound) => {
                         if let Ok(entry) =
                             crate::generation::structure::template::PaletteEntry::from_nbt_compound(
@@ -201,6 +249,10 @@ impl ChunkData {
         chunk_data: &[u8],
         position: Vector2<i32>,
     ) -> Result<Self, ChunkParsingError> {
+        if chunk_data.starts_with(&pump::PUMP_CHUNK_MAGIC) {
+            return Self::internal_from_pump_bytes(chunk_data, position);
+        }
+
         let is_named = chunk_data.len() >= 3
             && chunk_data[0] == 0x0a
             && chunk_data[1] == 0x00
@@ -467,11 +519,12 @@ impl ChunkData {
             blending_data: None,
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
             custom_data: std::sync::Mutex::new(custom_data),
+            preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
         })
     }
 
     #[allow(clippy::too_many_lines)]
-    fn internal_to_bytes(&self) -> Bytes {
+    pub fn internal_to_bytes(&self) -> Bytes {
         use pumpkin_nbt::tag::NbtTag;
 
         fn extract_light_ref(light: Option<&LightContainer>) -> Option<&[u8]> {
@@ -515,6 +568,21 @@ impl ChunkData {
         let min_section_y = (self.section.min_y >> 4) as i8;
 
         let mut root_compound = NbtCompound::new();
+
+        // First, so that every tag this server does model overwrites whatever
+        // the chunk arrived with. Going the other way round would let a stale
+        // value survive any name missing from `MODELLED_ROOT_TAGS`, which is a
+        // worse failure than the dropped tags this exists to prevent.
+        {
+            let preserved = self
+                .preserved_tags
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for (name, tag) in &preserved.child_tags {
+                root_compound.put(name, tag.clone());
+            }
+        }
+
         root_compound.put_int("DataVersion", WORLD_DATA_VERSION);
         root_compound.put_int("xPos", self.x);
         root_compound.put_int("zPos", self.z);
@@ -570,15 +638,12 @@ impl ChunkData {
                         format!("minecraft:{}", block.name)
                     };
                     comp.put_string("Name", name);
-                    if let Some(props) = block.properties(id) {
-                        let prop_vec = props.to_props();
-                        if !prop_vec.is_empty() {
-                            let mut props_comp = NbtCompound::new();
-                            for (k, v) in prop_vec {
-                                props_comp.put_string(k, v.to_string());
-                            }
-                            comp.put_compound("Properties", props_comp);
+                    if !block.property_slots.is_empty() {
+                        let mut props_comp = NbtCompound::new();
+                        for p in block.property_values(id) {
+                            props_comp.put_string(p.key_str(), p.value_str().to_string());
                         }
+                        comp.put_compound("Properties", props_comp);
                     }
                     NbtTag::Compound(comp)
                 })
@@ -673,6 +738,484 @@ impl ChunkData {
 
         let nbt = pumpkin_nbt::Nbt::from(root_compound);
         nbt.write()
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub fn internal_to_pump_bytes(&self) -> Bytes {
+        const PUMP_CHUNK_VERSION: u8 = 1;
+
+        let is_light_correct = self.light_populated.load(Ordering::Relaxed);
+        let block_entities_nbt = {
+            let entities_guard = self
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            entities_guard.values().cloned().collect::<Vec<_>>()
+        };
+
+        let light_lock = self
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let heightmap_lock = self
+            .heightmap
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let block_lock = self
+            .section
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let biome_lock = self
+            .section
+            .biome_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let custom_data = self
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let preserved_tags = self
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let ws = heightmap_lock
+            .world_surface
+            .as_deref()
+            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+        let mb = heightmap_lock
+            .motion_blocking
+            .as_deref()
+            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+        let mbnl = heightmap_lock
+            .motion_blocking_no_leaves
+            .as_deref()
+            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+        let has_custom = !custom_data.is_empty();
+        let has_preserved = !preserved_tags.is_empty();
+
+        let mut flags = u8::from(is_light_correct);
+        if ws.is_some() {
+            flags |= 1 << 1;
+        }
+        if mb.is_some() {
+            flags |= 1 << 2;
+        }
+        if mbnl.is_some() {
+            flags |= 1 << 3;
+        }
+        if has_custom {
+            flags |= 1 << 4;
+        }
+        // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
+        if has_preserved {
+            flags |= 1 << 5;
+        }
+
+        let status_u8 = match self.status {
+            ChunkStatus::Empty => 0,
+            ChunkStatus::StructureStarts => 1,
+            ChunkStatus::StructureReferences => 2,
+            ChunkStatus::Biomes => 3,
+            ChunkStatus::Terrain => 4,
+            ChunkStatus::Features => 5,
+            ChunkStatus::InitializeLight => 6,
+            ChunkStatus::Light => 7,
+            ChunkStatus::Spawn => 8,
+            ChunkStatus::Full => 9,
+        };
+
+        let mut out = Vec::with_capacity(16 * 1024);
+        out.extend_from_slice(&pump::PUMP_CHUNK_MAGIC);
+        out.put_u8(PUMP_CHUNK_VERSION);
+        out.put_i32(WORLD_DATA_VERSION);
+        out.put_i32(self.x);
+        out.put_i32(self.z);
+        out.put_i32(self.section.min_y);
+        out.put_u8(status_u8);
+        out.put_u8(flags);
+        out.put_u64(self.inhabited_time.load(Ordering::Relaxed));
+
+        for hm in [ws, mb, mbnl].into_iter().flatten() {
+            for &val in hm {
+                out.put_i64(val);
+            }
+        }
+
+        out.put_u16(self.section.count as u16);
+        for i in 0..self.section.count {
+            block_lock[i].write_pump_binary(&mut out);
+            biome_lock[i].write_pump_binary(&mut out);
+
+            let bl = match light_lock.block_light.get(i) {
+                Some(LightContainer::Full(data)) if data.len() == LightContainer::ARRAY_SIZE => {
+                    Some(data.as_ref())
+                }
+                _ => None,
+            };
+            let sl = match light_lock.sky_light.get(i) {
+                Some(LightContainer::Full(data)) if data.len() == LightContainer::ARRAY_SIZE => {
+                    Some(data.as_ref())
+                }
+                _ => None,
+            };
+            let mut light_flags = 0u8;
+            if bl.is_some() {
+                light_flags |= 1;
+            }
+            if sl.is_some() {
+                light_flags |= 2;
+            }
+            out.put_u8(light_flags);
+            if let Some(data) = bl {
+                out.extend_from_slice(data);
+            }
+            if let Some(data) = sl {
+                out.extend_from_slice(data);
+            }
+        }
+
+        let block_ticks = self.block_ticks.to_vec();
+        out.put_u32(block_ticks.len() as u32);
+        for tick in block_ticks {
+            out.put_i32(tick.position.0.x);
+            out.put_i32(tick.position.0.y);
+            out.put_i32(tick.position.0.z);
+            out.put_u8(tick.delay);
+            out.put_i8(tick.priority as i32 as i8);
+            out.put_u16(tick.value.id.as_u16());
+        }
+
+        let fluid_ticks = self.fluid_ticks.to_vec();
+        out.put_u32(fluid_ticks.len() as u32);
+        for tick in fluid_ticks {
+            out.put_i32(tick.position.0.x);
+            out.put_i32(tick.position.0.y);
+            out.put_i32(tick.position.0.z);
+            out.put_u8(tick.delay);
+            out.put_i8(tick.priority as i32 as i8);
+            out.put_u16(tick.value.id);
+        }
+
+        out.put_u32(block_entities_nbt.len() as u32);
+        for entity_comp in block_entities_nbt {
+            let bytes = pumpkin_nbt::Nbt::new(String::new(), entity_comp).write_unnamed();
+            out.put_u32(bytes.len() as u32);
+            out.extend_from_slice(&bytes);
+        }
+
+        if has_custom {
+            let bytes = pumpkin_nbt::Nbt::new(String::new(), custom_data.clone()).write_unnamed();
+            out.put_u32(bytes.len() as u32);
+            out.extend_from_slice(&bytes);
+        }
+
+        if has_preserved {
+            let bytes =
+                pumpkin_nbt::Nbt::new(String::new(), preserved_tags.clone()).write_unnamed();
+            out.put_u32(bytes.len() as u32);
+            out.extend_from_slice(&bytes);
+        }
+
+        out.into()
+    }
+
+    #[allow(clippy::too_many_lines)]
+    pub fn internal_from_pump_bytes(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+    ) -> Result<Self, ChunkParsingError> {
+        const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
+        const MAX_SECTIONS: usize = 256;
+        const MAX_TICKS: usize = 65_536;
+        const MAX_BLOCK_ENTITIES: usize = 65_536;
+
+        if chunk_data.len() < HEADER_MIN_LEN || chunk_data[..4] != pump::PUMP_CHUNK_MAGIC {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Invalid pump chunk header".into(),
+            ));
+        }
+
+        let mut buf = &chunk_data[4..];
+        let version = buf.get_u8();
+        if version != 1 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Unsupported pump chunk version {version}"
+            )));
+        }
+
+        let _data_version = buf.get_i32();
+        let x_pos = buf.get_i32();
+        let z_pos = buf.get_i32();
+        if x_pos != position.x || z_pos != position.y {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Expected data for chunk {},{} but got it for {},{}!",
+                position.x, position.y, x_pos, z_pos,
+            )));
+        }
+
+        let min_y = buf.get_i32();
+        let status_u8 = buf.get_u8();
+        let flags = buf.get_u8();
+        let inhabited_time = buf.get_u64();
+
+        let status = match status_u8 {
+            1 => ChunkStatus::StructureStarts,
+            2 => ChunkStatus::StructureReferences,
+            3 => ChunkStatus::Biomes,
+            4 => ChunkStatus::Terrain,
+            5 => ChunkStatus::Features,
+            6 => ChunkStatus::InitializeLight,
+            7 => ChunkStatus::Light,
+            8 => ChunkStatus::Spawn,
+            9 => ChunkStatus::Full,
+            _ => ChunkStatus::Empty,
+        };
+        let light_correct = (flags & 1) != 0;
+
+        let read_heightmap =
+            |buf: &mut &[u8], present: bool| -> Result<Option<Box<[i64]>>, ChunkParsingError> {
+                if !present {
+                    return Ok(None);
+                }
+                if buf.remaining() < ChunkHeightmaps::LONGS * 8 {
+                    return Err(ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading heightmap".into(),
+                    ));
+                }
+                let mut hm = Vec::with_capacity(ChunkHeightmaps::LONGS);
+                for _ in 0..ChunkHeightmaps::LONGS {
+                    hm.push(buf.get_i64());
+                }
+                Ok(Some(hm.into_boxed_slice()))
+            };
+
+        let heightmaps = ChunkHeightmaps {
+            world_surface: read_heightmap(&mut buf, (flags & (1 << 1)) != 0)?,
+            motion_blocking: read_heightmap(&mut buf, (flags & (1 << 2)) != 0)?,
+            motion_blocking_no_leaves: read_heightmap(&mut buf, (flags & (1 << 3)) != 0)?,
+        };
+
+        if buf.remaining() < 2 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Unexpected EOF reading section count".into(),
+            ));
+        }
+        let section_count = buf.get_u16() as usize;
+        if section_count > MAX_SECTIONS {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Section count {section_count} exceeds maximum {MAX_SECTIONS}"
+            )));
+        }
+
+        let mut block_palettes = Vec::with_capacity(section_count);
+        let mut biome_palettes = Vec::with_capacity(section_count);
+        let mut block_lights = Vec::with_capacity(section_count);
+        let mut sky_lights = Vec::with_capacity(section_count);
+
+        for _ in 0..section_count {
+            block_palettes.push(BlockPalette::read_pump_binary(&mut buf)?);
+            biome_palettes.push(BiomePalette::read_pump_binary(&mut buf)?);
+
+            if !buf.has_remaining() {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(
+                    "Unexpected EOF reading section light flags".into(),
+                ));
+            }
+            let light_flags = buf.get_u8();
+            let block_light = if (light_flags & 1) != 0 {
+                if buf.remaining() < LightContainer::ARRAY_SIZE {
+                    return Err(ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading block light".into(),
+                    ));
+                }
+                let data: Box<[u8]> = buf[..LightContainer::ARRAY_SIZE].into();
+                buf.advance(LightContainer::ARRAY_SIZE);
+                LightContainer::Full(data)
+            } else {
+                LightContainer::Empty(0)
+            };
+            let sky_light = if (light_flags & 2) != 0 {
+                if buf.remaining() < LightContainer::ARRAY_SIZE {
+                    return Err(ChunkParsingError::ErrorDeserializingChunk(
+                        "Unexpected EOF reading sky light".into(),
+                    ));
+                }
+                let data: Box<[u8]> = buf[..LightContainer::ARRAY_SIZE].into();
+                buf.advance(LightContainer::ARRAY_SIZE);
+                LightContainer::Full(data)
+            } else {
+                LightContainer::Empty(0)
+            };
+            block_lights.push(block_light);
+            sky_lights.push(sky_light);
+        }
+
+        let (random_tick_sections, randomly_ticking_mask) =
+            ChunkSections::build_random_tick_sections_cache(&block_palettes);
+        let section = ChunkSections {
+            count: block_palettes.len(),
+            block_sections: RwLock::new(block_palettes.into_boxed_slice()),
+            random_tick_sections: RwLock::new(random_tick_sections),
+            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
+            min_y,
+        };
+        let light_engine = ChunkLight {
+            block_light: block_lights.into_boxed_slice(),
+            sky_light: sky_lights.into_boxed_slice(),
+        };
+
+        if buf.remaining() < 4 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Unexpected EOF reading block tick count".into(),
+            ));
+        }
+        let block_tick_count = buf.get_u32() as usize;
+        if block_tick_count > MAX_TICKS || buf.remaining() < block_tick_count * 16 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Invalid block tick count".into(),
+            ));
+        }
+        let mut block_ticks = Vec::with_capacity(block_tick_count);
+        for _ in 0..block_tick_count {
+            let x = buf.get_i32();
+            let y = buf.get_i32();
+            let z = buf.get_i32();
+            let delay = buf.get_u8();
+            let priority = i32::from(buf.get_i8());
+            let raw_id = buf.get_u16();
+            if let Ok(priority) = TickPriority::try_from(priority)
+                && let Some(block_id) = BlockId::new(raw_id)
+            {
+                block_ticks.push(ScheduledTick {
+                    delay,
+                    priority,
+                    position: BlockPos::new(x, y, z),
+                    value: Block::from_id(block_id),
+                });
+            }
+        }
+
+        if buf.remaining() < 4 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Unexpected EOF reading fluid tick count".into(),
+            ));
+        }
+        let fluid_tick_count = buf.get_u32() as usize;
+        if fluid_tick_count > MAX_TICKS || buf.remaining() < fluid_tick_count * 16 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Invalid fluid tick count".into(),
+            ));
+        }
+        let mut fluid_ticks = Vec::with_capacity(fluid_tick_count);
+        for _ in 0..fluid_tick_count {
+            let x = buf.get_i32();
+            let y = buf.get_i32();
+            let z = buf.get_i32();
+            let delay = buf.get_u8();
+            let priority = i32::from(buf.get_i8());
+            let raw_id = buf.get_u16();
+            if let Ok(priority) = TickPriority::try_from(priority)
+                && let Some(fluid) = Fluid::from_id(raw_id)
+            {
+                fluid_ticks.push(ScheduledTick {
+                    delay,
+                    priority,
+                    position: BlockPos::new(x, y, z),
+                    value: fluid,
+                });
+            }
+        }
+
+        if buf.remaining() < 4 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Unexpected EOF reading block entity count".into(),
+            ));
+        }
+        let be_count = buf.get_u32() as usize;
+        if be_count > MAX_BLOCK_ENTITIES {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(
+                "Invalid block entity count".into(),
+            ));
+        }
+        let mut block_entities = FxHashMap::default();
+        for _ in 0..be_count {
+            if buf.remaining() < 4 {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(
+                    "Unexpected EOF reading block entity length".into(),
+                ));
+            }
+            let len = buf.get_u32() as usize;
+            if buf.remaining() < len {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(
+                    "Unexpected EOF reading block entity payload".into(),
+                ));
+            }
+            let mut cursor = std::io::Cursor::new(&buf[..len]);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+                .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
+                .root_tag;
+            buf.advance(len);
+            if let Some(x) = nbt.get_int("x")
+                && let Some(y) = nbt.get_int("y")
+                && let Some(z) = nbt.get_int("z")
+            {
+                block_entities.insert(BlockPos::new(x, y, z), nbt);
+            }
+        }
+
+        let read_nbt = |buf: &mut &[u8], what: &str| -> Result<NbtCompound, ChunkParsingError> {
+            if buf.remaining() < 4 {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Unexpected EOF reading {what} length"
+                )));
+            }
+            let len = buf.get_u32() as usize;
+            if buf.remaining() < len {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Unexpected EOF reading {what} payload"
+                )));
+            }
+            let mut cursor = std::io::Cursor::new(&buf[..len]);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+            let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+                .map_err(|e| ChunkParsingError::ErrorDeserializingChunk(e.to_string()))?
+                .root_tag;
+            buf.advance(len);
+            Ok(nbt)
+        };
+
+        let custom_data = if (flags & (1 << 4)) != 0 {
+            read_nbt(&mut buf, "custom data")?
+        } else {
+            NbtCompound::default()
+        };
+        let preserved_tags = if (flags & (1 << 5)) != 0 {
+            read_nbt(&mut buf, "preserved tags")?
+        } else {
+            NbtCompound::default()
+        };
+
+        Ok(Self {
+            section,
+            heightmap: std::sync::Mutex::new(heightmaps),
+            x: position.x,
+            z: position.y,
+            dirty: AtomicBool::new(false),
+            block_ticks: ChunkTickScheduler::from_iter(block_ticks),
+            fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
+            pending_block_entities: std::sync::Mutex::new(block_entities),
+            light_engine: std::sync::Mutex::new(light_engine),
+            light_populated: AtomicBool::new(light_correct),
+            status,
+            blending_data: None,
+            inhabited_time: AtomicU64::new(inhabited_time),
+            custom_data: std::sync::Mutex::new(custom_data),
+            preserved_tags: std::sync::Mutex::new(preserved_tags),
+        })
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
@@ -1020,7 +1563,7 @@ mod tests {
 
     fn test_chunk(sections: Vec<NbtCompound>) -> pumpkin_nbt::Nbt {
         let mut root = NbtCompound::new();
-        root.put_int("DataVersion", 4903);
+        root.put_int("DataVersion", 5023);
         root.put_int("xPos", 0);
         root.put_int("zPos", 0);
         root.put_string("Status", "minecraft:full".to_string());
@@ -1185,10 +1728,10 @@ mod tests {
 
         let repeater_state = Block::REPEATER
             .from_properties(&[
-                ("facing", "north"),
-                ("delay", "2"),
-                ("locked", "false"),
-                ("powered", "false"),
+                pumpkin_data::Property::Facing(pumpkin_data::block_properties::Facing::North),
+                pumpkin_data::Property::Delay(2),
+                pumpkin_data::Property::Locked(false),
+                pumpkin_data::Property::Powered(false),
             ])
             .to_state_id(&Block::REPEATER);
         assert_eq!(result[1], repeater_state);
@@ -1212,6 +1755,76 @@ mod tests {
             pumpkin_data::biome::Biome::from_name("the_void")
                 .unwrap()
                 .id
+        );
+    }
+
+    /// A vanilla chunk carries tags this server has no field for. Dropping them
+    /// on save destroys map data: `structures` is what makes a village a
+    /// village to every structure-aware feature, and the generation-phase tags
+    /// decide what still has to happen to a chunk that is not finished yet.
+    #[test]
+    fn saving_keeps_the_top_level_tags_this_server_never_reads() {
+        use crate::chunk::ChunkData;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let mut nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+
+        let mut structures = NbtCompound::new();
+        structures.put("starts", NbtTag::Compound(NbtCompound::new()));
+        structures.put("References", NbtTag::Compound(NbtCompound::new()));
+        nbt.root_tag.put("structures", NbtTag::Compound(structures));
+        nbt.root_tag.put(
+            "PostProcessing",
+            NbtTag::List(vec![NbtTag::List(Vec::new())]),
+        );
+        nbt.root_tag.put(
+            "carving_mask",
+            NbtTag::ByteArray(vec![1i8, 2, 3].into_boxed_slice()),
+        );
+        nbt.root_tag.put_long("LastUpdate", 1_287_805);
+
+        let written = nbt.root_tag.clone();
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        let saved = chunk.to_bytes().expect("chunk serializes");
+
+        let mut cursor = std::io::Cursor::new(saved.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let reloaded = pumpkin_nbt::Nbt::read(&mut reader).expect("saved chunk parses");
+
+        for key in ["structures", "PostProcessing", "carving_mask", "LastUpdate"] {
+            assert_eq!(
+                reloaded.root_tag.get(key),
+                written.get(key),
+                "{key} did not survive the save"
+            );
+        }
+    }
+
+    /// `MODELLED_ROOT_TAGS` can fall behind the writer. When it does, the name
+    /// lands in the preserved bag as well, and the value the server computed
+    /// still has to be the one that reaches disk — a stale tag winning would be
+    /// a worse bug than the dropped tags this preservation exists to prevent.
+    #[test]
+    fn a_preserved_tag_never_shadows_one_this_server_owns() {
+        use crate::chunk::ChunkData;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let nbt = test_chunk(vec![test_section(-4, "minecraft:stone", true)]);
+        let chunk = ChunkData::from_bytes(&nbt.write(), Vector2::new(0, 0)).expect("chunk parses");
+        chunk
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .put_int("DataVersion", 1);
+
+        let saved = chunk.to_bytes().expect("chunk serializes");
+        let mut cursor = std::io::Cursor::new(saved.as_ref());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(&mut cursor);
+        let reloaded = pumpkin_nbt::Nbt::read(&mut reader).expect("saved chunk parses");
+
+        assert_eq!(
+            reloaded.root_tag.get_int("DataVersion"),
+            Some(WORLD_DATA_VERSION)
         );
     }
 }

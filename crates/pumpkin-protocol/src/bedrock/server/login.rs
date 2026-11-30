@@ -19,38 +19,74 @@ pub struct SLogin {
     pub raw_token: Vec<u8>,
 }
 
+/// Reads a Bedrock connection request (`VarUInt` length + LE-u32 JWT + LE-u32 raw client token),
+/// shared between `Login` (ID 1) and `SubClientLogin` (ID 94).
+pub(crate) fn read_connection_request<R: Read>(
+    reader: &mut R,
+) -> Result<(Vec<u8>, Vec<u8>), Error> {
+    let connection_request_len = VarUInt::read(reader)?.0 as usize;
+    if connection_request_len > MAX_PACKET_DATA_SIZE {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!(
+                "Connection request length {connection_request_len} exceeds limit {MAX_PACKET_DATA_SIZE}"
+            ),
+        ));
+    }
+
+    let mut remaining = connection_request_len;
+    if remaining < 4 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("Connection request too short ({remaining} bytes) for JWT length"),
+        ));
+    }
+    let jwt_len = u32::read(reader)? as usize;
+    remaining -= 4;
+    if jwt_len > remaining {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("JWT length {jwt_len} exceeds remaining connection request bytes {remaining}"),
+        ));
+    }
+    let mut jwt = vec![0; jwt_len];
+    reader.read_exact(&mut jwt)?;
+    remaining -= jwt_len;
+
+    if remaining < 4 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("Connection request too short ({remaining} bytes) for raw token length"),
+        ));
+    }
+    let raw_token_len = u32::read(reader)? as usize;
+    remaining -= 4;
+    if raw_token_len > remaining {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!(
+                "Raw token length {raw_token_len} exceeds remaining connection request bytes {remaining}"
+            ),
+        ));
+    }
+    let mut raw_token = vec![0; raw_token_len];
+    reader.read_exact(&mut raw_token)?;
+    remaining -= raw_token_len;
+
+    if remaining != 0 {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            format!("Connection request has {remaining} unexpected trailing bytes"),
+        ));
+    }
+
+    Ok((jwt, raw_token))
+}
+
 impl PacketRead for SLogin {
     fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
         let protocol_version = i32::read_be(reader)?;
-        let connection_request_len = VarUInt::read(reader)?.0 as usize;
-        if connection_request_len > MAX_PACKET_DATA_SIZE {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!(
-                    "Connection request length {connection_request_len} exceeds limit {MAX_PACKET_DATA_SIZE}"
-                ),
-            ));
-        }
-
-        let jwt_len = u32::read(reader)? as usize;
-        if jwt_len > MAX_PACKET_DATA_SIZE {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!("JWT length {jwt_len} exceeds limit {MAX_PACKET_DATA_SIZE}"),
-            ));
-        }
-        let mut jwt = vec![0; jwt_len];
-        reader.read_exact(&mut jwt)?;
-
-        let raw_token_len = u32::read(reader)? as usize;
-        if raw_token_len > MAX_PACKET_DATA_SIZE {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                format!("Raw token length {raw_token_len} exceeds limit {MAX_PACKET_DATA_SIZE}"),
-            ));
-        }
-        let mut raw_token = vec![0; raw_token_len];
-        reader.read_exact(&mut raw_token)?;
+        let (jwt, raw_token) = read_connection_request(reader)?;
 
         Ok(Self {
             protocol_version,
@@ -76,7 +112,7 @@ mod tests {
         let connection_request_len = 4 + jwt.len() + 4 + client_token.len();
         let mut input = Vec::new();
 
-        2193i32
+        2225i32
             .write_be(&mut input)
             .expect("write protocol version");
         VarUInt(connection_request_len as u32)
@@ -93,7 +129,7 @@ mod tests {
 
         let packet = SLogin::read(&mut Cursor::new(input)).expect("read login packet");
 
-        assert_eq!(packet.protocol_version, 2193);
+        assert_eq!(packet.protocol_version, 2225);
         assert_eq!(packet.jwt, jwt);
         assert_eq!(packet.raw_token.len(), RAW_TOKEN_LEN);
         assert_eq!(packet.raw_token, client_token);
@@ -101,7 +137,7 @@ mod tests {
 }
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase")]
-pub struct SkinAnimation {
+pub struct LoginSkinAnimation {
     pub frames: f64,
     pub image: String,
     pub image_height: i32,
@@ -113,7 +149,7 @@ pub struct SkinAnimation {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase")]
-pub struct PersonaPiece {
+pub struct LoginPersonaPiece {
     #[serde(rename = "IsDefault")]
     pub is_default: bool,
     #[serde(rename = "PackId")]
@@ -127,7 +163,7 @@ pub struct PersonaPiece {
 
 #[derive(Debug, Deserialize, Clone)]
 #[serde(rename_all = "PascalCase")]
-pub struct PersonaPieceTintColour {
+pub struct LoginPersonaPieceTintColour {
     #[serde(rename = "Colors")]
     pub colours: [String; 4],
     pub piece_type: String,
@@ -221,11 +257,11 @@ pub struct ClientData {
     pub skin_resource_patch: String,
 
     #[serde(default)]
-    pub animated_image_data: Vec<SkinAnimation>,
+    pub animated_image_data: Vec<LoginSkinAnimation>,
     #[serde(default)]
     pub skin_animation_data: String,
     #[serde(default)]
-    pub persona_pieces: Vec<PersonaPiece>,
+    pub persona_pieces: Vec<LoginPersonaPiece>,
     #[serde(rename = "PieceTintColors", default)]
-    pub piece_tint_colours: Vec<PersonaPieceTintColour>,
+    pub piece_tint_colours: Vec<LoginPersonaPieceTintColour>,
 }

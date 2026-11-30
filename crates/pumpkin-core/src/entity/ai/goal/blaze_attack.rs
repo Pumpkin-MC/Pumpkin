@@ -1,4 +1,5 @@
 use crate::entity::ai::util::RandomExt;
+use pumpkin_data::attributes::Attributes;
 use pumpkin_protocol::java::client::play::CWorldEvent;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::Arc;
@@ -29,9 +30,13 @@ impl BlazeShootFireballGoal {
         }
     }
 
-    const fn get_follow_distance() -> f64 {
-        // TODO: use FOLLOW_RANGE
-        48.0
+    /// Vanilla `BlazeAttackGoal.getFollowDistance`. Read from the attribute so the
+    /// random follow range bonus `finalizeSpawn` rolls still applies.
+    fn get_follow_distance(blaze: &BlazeEntity) -> f64 {
+        blaze
+            .entity
+            .living_entity
+            .get_attribute_value(&Attributes::FOLLOW_RANGE)
     }
 }
 
@@ -103,13 +108,13 @@ impl Goal for BlazeShootFireballGoal {
                 }
             }
 
-            blaze
-                .entity
-                .move_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .set_wanted_position(target_pos.x, target_pos.y, target_pos.z, 1.0);
-        } else if distance_sq < Self::get_follow_distance().powi(2) && has_line_of_sight {
+            blaze.entity.steered().move_control().set_wanted_position(
+                target_pos.x,
+                target_pos.y,
+                target_pos.z,
+                1.0,
+            );
+        } else if distance_sq < Self::get_follow_distance(&blaze).powi(2) && has_line_of_sight {
             let yd = (target_pos.y + f64::from(target_entity.entity_dimension.load().height) * 0.5)
                 - (blaze_pos.y + f64::from(entity.entity_dimension.load().height) * 0.5);
 
@@ -138,12 +143,12 @@ impl Goal for BlazeShootFireballGoal {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .look_at_entity_with_range(&target, 10.0, 10.0);
         } else if self.last_seen < 5 {
-            blaze
-                .entity
-                .move_control
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .set_wanted_position(target_pos.x, target_pos.y, target_pos.z, 1.0);
+            blaze.entity.steered().move_control().set_wanted_position(
+                target_pos.x,
+                target_pos.y,
+                target_pos.z,
+                1.0,
+            );
         }
     }
 
@@ -182,6 +187,6 @@ fn shoot_fireball(blaze: &Entity, dx: f64, yd: f64, dz: f64, distance_sq: f64) {
 
     let fireball = SmallFireballEntity::new_shot(base_entity, blaze, direction);
     // `ThrownItemEntity::new` puts the projectile at the shooter's eye, re-anchor it.
-    fireball.thrown.entity.pos.store(spawn_pos);
+    fireball.thrown.entity.set_pos(spawn_pos);
     world.spawn_entity(Arc::new(fireball));
 }

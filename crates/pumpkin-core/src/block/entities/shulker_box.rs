@@ -1,6 +1,7 @@
 use pumpkin_data::data_component_impl::ContainerImpl;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::tag::Taggable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use std::any::Any;
@@ -21,6 +22,7 @@ pub struct ShulkerBoxBlockEntity {
 
     // Viewer
     pub viewers: ViewerCountTracker,
+    pub metadata: super::ContainerMetadata,
 }
 
 impl BlockEntity for ShulkerBoxBlockEntity {
@@ -42,6 +44,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
+            metadata: super::ContainerMetadata::from_nbt(nbt),
         };
 
         pumpkin_inventory::sync_read_items_from_nbt(
@@ -57,6 +60,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
 
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_inventory_nbt(nbt, true);
+        self.metadata.write_nbt(nbt);
     }
 
     fn tick(&self, world: &Arc<World>) {
@@ -73,6 +77,7 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn collect_item_components(&self, stack: &mut ItemStack) {
+        self.metadata.collect_item_components(stack);
         let items = self
             .items
             .read()
@@ -90,22 +95,28 @@ impl BlockEntity for ShulkerBoxBlockEntity {
     }
 
     fn apply_item_components(&self, stack: &ItemStack) {
-        let Some(container) = stack.get_data_component::<ContainerImpl>() else {
-            return;
-        };
+        self.metadata.apply_item_components(stack);
+        if let Some(container) = stack.get_data_component::<ContainerImpl>() {
+            let mut items = self
+                .items
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
 
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        for (slot, item) in &container.items {
-            if let Some(target) = items.get_mut(*slot as usize) {
-                *target = item.clone();
+            for (slot, item) in &container.items {
+                if let Some(target) = items.get_mut(*slot as usize) {
+                    *target = item.clone();
+                }
             }
         }
-
         self.mark_dirty();
+    }
+
+    fn get_lock(&self) -> Option<pumpkin_data::data_component_impl::LockImpl> {
+        self.metadata.get_lock()
+    }
+
+    fn get_custom_name(&self) -> Option<pumpkin_util::text::TextComponent> {
+        self.metadata.get_custom_name()
     }
 
     fn drops_for_creative_player(&self) -> bool {
@@ -134,6 +145,24 @@ impl BlockEntity for ShulkerBoxBlockEntity {
             sync_write_items_to_nbt(items.as_slice(), &mut nbt);
         }
         Some(nbt)
+    }
+
+    fn bedrock_block_actor_data(
+        &self,
+        state_id: pumpkin_data::BlockStateId,
+    ) -> Option<NbtCompound> {
+        let facing =
+            match pumpkin_data::block_properties::ShulkerBoxProperties::from_state_id(state_id)
+                .facing
+            {
+                pumpkin_data::block_properties::Facing::Down => 0,
+                pumpkin_data::block_properties::Facing::Up => 1,
+                pumpkin_data::block_properties::Facing::North => 2,
+                pumpkin_data::block_properties::Facing::South => 3,
+                pumpkin_data::block_properties::Facing::West => 4,
+                pumpkin_data::block_properties::Facing::East => 5,
+            };
+        Some(build_shulker_box_actor(self.position, facing, None))
     }
 
     fn as_any(&self) -> &dyn std::any::Any {
@@ -170,6 +199,7 @@ impl ShulkerBoxBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             viewers: ViewerCountTracker::new(),
+            metadata: super::ContainerMetadata::default(),
         }
     }
 
@@ -188,6 +218,11 @@ impl ShulkerBoxBlockEntity {
         world.play_sound(sound, SoundCategory::Blocks, &position.to_f64());
     }
 }
+
+const SHULKER_SLOTS: [usize; ShulkerBoxBlockEntity::INVENTORY_SIZE] = [
+    0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25,
+    26,
+];
 
 impl Inventory for ShulkerBoxBlockEntity {
     fn size(&self) -> usize {
@@ -243,6 +278,24 @@ impl Inventory for ShulkerBoxBlockEntity {
         self.mark_dirty();
     }
 
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
+    }
+
+    fn is_valid_slot_for(&self, _slot: usize, stack: &ItemStack) -> bool {
+        !stack
+            .item
+            .has_tag(&pumpkin_data::tag::Item::MINECRAFT_SHULKER_BOXES)
+    }
+
+    fn is_sided(&self) -> bool {
+        true
+    }
+
+    fn get_slots_for_face(&self, _direction: pumpkin_data::BlockDirection) -> &'static [usize] {
+        &SHULKER_SLOTS
+    }
+
     fn on_open(&self) {
         self.viewers.open_container();
     }
@@ -269,5 +322,34 @@ impl Clearable for ShulkerBoxBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         items.fill_with(|| ItemStack::EMPTY.clone());
         self.mark_dirty();
+    }
+}
+
+/// Builds the Bedrock block-actor NBT for shulker boxes.
+#[must_use]
+pub fn build_shulker_box_actor(
+    position: BlockPos,
+    facing: u8,
+    custom_name: Option<&str>,
+) -> NbtCompound {
+    super::bedrock::BedrockBlockActorBuilder::new("ShulkerBox", position)
+        .movable(false)
+        .custom_name(custom_name)
+        .put_byte("facing", facing as i8)
+        .finish()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn shulker_box_actor_builder() {
+        let pos = BlockPos::new(4, 64, 4);
+        let nbt = build_shulker_box_actor(pos, 1, Some("Box"));
+        assert_eq!(nbt.get_string("id"), Some("ShulkerBox"));
+        assert_eq!(nbt.get_byte("facing"), Some(1));
+        assert_eq!(nbt.get_bool("isMovable"), Some(false));
+        assert_eq!(nbt.get_string("CustomName"), Some("Box"));
     }
 }

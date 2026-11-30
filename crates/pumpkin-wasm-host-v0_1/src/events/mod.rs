@@ -12,7 +12,7 @@ use wasmtime::component::Resource;
 use crate::pumpkin;
 use pumpkin_core::{
     entity::player::Player,
-    plugin::{BoxFuture, EventHandler, Payload},
+    plugin::{BoxFuture, EventRoHandler, EventRwHandler, Payload},
     server::Server,
     world::World,
 };
@@ -222,7 +222,7 @@ pub(super) fn consume_world(
 type WasmEvent = crate::pumpkin::plugin::event::Event;
 
 /// An event crossing into a guest handler and back, with its type erased.
-trait PendingWasmEvent: Send {
+pub(crate) trait PendingWasmEvent: Send {
     fn to_wasm(&self, state: &mut PluginHostState) -> WasmEvent;
 
     fn from_wasm(
@@ -232,7 +232,7 @@ trait PendingWasmEvent: Send {
     ) -> Box<dyn Any + Send>;
 }
 
-struct NotifiedEvent<E>(E);
+pub(crate) struct NotifiedEvent<E>(pub(crate) E);
 
 impl<E: ToFromWasmEvent + Send> PendingWasmEvent for NotifiedEvent<E> {
     fn to_wasm(&self, state: &mut PluginHostState) -> WasmEvent {
@@ -249,7 +249,7 @@ impl<E: ToFromWasmEvent + Send> PendingWasmEvent for NotifiedEvent<E> {
     }
 }
 
-struct BlockingEvent<E>(E);
+pub(crate) struct BlockingEvent<E>(pub(crate) E);
 
 impl<E: ToFromWasmEvent + Send + 'static> PendingWasmEvent for BlockingEvent<E> {
     fn to_wasm(&self, state: &mut PluginHostState) -> WasmEvent {
@@ -270,13 +270,17 @@ impl<E: ToFromWasmEvent + Send + 'static> PendingWasmEvent for BlockingEvent<E> 
 impl WasmPluginEventHandler {
     // Kept non-generic over the event type so the guest round trip is compiled once, not
     // once per event (~27% of the pumpkin crate's LLVM IR before this was split out).
-    async fn dispatch(
+    pub(crate) async fn dispatch(
         &self,
         server: Arc<Server>,
         event: Box<dyn PendingWasmEvent>,
     ) -> wasmtime::Result<Box<dyn Any + Send>> {
         let handler_id = self.handler_id;
-        let function = self.plugin.instance::<crate::Plugin>().func_handle_event();
+        let function = *self
+            .plugin
+            .instance::<crate::Plugin>()
+            .func_handle_event()
+            .func();
         self.plugin
             .store
             .call_guest(move |mut guest| {
@@ -294,7 +298,13 @@ impl WasmPluginEventHandler {
                     // Lowering transfers these resources to the guest. Only a
                     // successfully returned event is owned by the host again.
                     let (returned_event,) = guest
-                        .call(function, (handler_id, server_res, wasm_event))
+                        .call_func::<(
+                            u32,
+                            Resource<crate::pumpkin::plugin::server::Server>,
+                            WasmEvent,
+                        ), (WasmEvent,)>(
+                            function, (handler_id, server_res, wasm_event)
+                        )
                         .await?;
                     Ok(guest.with(|mut store| event.from_wasm(returned_event, store.data_mut())))
                 })
@@ -303,7 +313,7 @@ impl WasmPluginEventHandler {
     }
 }
 
-impl<E: Payload + ToFromWasmEvent + Clone + 'static> EventHandler<E> for WasmPluginEventHandler {
+impl<E: Payload + ToFromWasmEvent + Clone + 'static> EventRoHandler<E> for WasmPluginEventHandler {
     fn handle<'a>(&'a self, server: &'a Arc<Server>, event: &'a E) -> BoxFuture<'a, ()> {
         Box::pin(async {
             let pending = Box::new(NotifiedEvent(event.clone()));
@@ -312,12 +322,10 @@ impl<E: Payload + ToFromWasmEvent + Clone + 'static> EventHandler<E> for WasmPlu
             }
         })
     }
+}
 
-    fn handle_blocking<'a>(
-        &'a self,
-        server: &'a Arc<Server>,
-        event: &'a mut E,
-    ) -> BoxFuture<'a, ()> {
+impl<E: Payload + ToFromWasmEvent + Clone + 'static> EventRwHandler<E> for WasmPluginEventHandler {
+    fn handle<'a>(&'a self, server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
         Box::pin(async {
             let pending = Box::new(BlockingEvent(event.clone()));
             match self.dispatch(server.clone(), pending).await {

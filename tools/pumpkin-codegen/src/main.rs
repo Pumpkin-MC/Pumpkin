@@ -30,6 +30,9 @@ mod attributes;
 mod banner_pattern;
 mod bedrock_biome;
 mod bedrock_creative;
+mod bedrock_jigsaw;
+mod bedrock_recipe;
+mod bedrock_voxel_shape;
 mod biome;
 mod bitsets;
 mod block;
@@ -52,6 +55,7 @@ mod enchantments;
 mod entity_pose;
 mod entity_status;
 mod entity_type;
+mod entity_variant;
 mod environment_attribute;
 mod flower_pot_transformations;
 mod fluid;
@@ -75,6 +79,7 @@ mod packet;
 mod painting_variant;
 mod particle;
 mod placed_feature;
+mod poi_type;
 mod potion;
 mod potion_brewing;
 mod processor_list;
@@ -90,6 +95,8 @@ mod statistic;
 mod structure_metadata;
 mod structure_template;
 mod structures;
+mod sulfur_cube_archetype;
+mod suspicious_effects;
 mod tag;
 mod template_pool;
 mod test_instance;
@@ -106,6 +113,19 @@ mod world_event;
 
 /// Output directory where all generated Rust source files are written.
 pub const OUT_DIR: &str = "../../crates/pumpkin-data/src/generated";
+
+/// Finds assets beside the executable, falling back to the source checkout.
+fn asset_path(path: &str) -> std::path::PathBuf {
+    let assets = std::env::current_exe()
+        .expect("Failed to locate codegen executable")
+        .with_file_name("assets");
+    let assets = if assets.is_dir() {
+        assets
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets")
+    };
+    assets.join(path)
+}
 
 /// Entry point for the code generator. Runs all registered builder functions in parallel
 /// and writes their output to [`OUT_DIR`].
@@ -137,6 +157,9 @@ pub fn main() {
         (advancement::build, "advancement.rs"),
         (bedrock_biome::build, "bedrock_biome.rs"),
         (bedrock_creative::build, "bedrock_creative.rs"),
+        (bedrock_jigsaw::build, "bedrock_jigsaw.rs"),
+        (bedrock_recipe::build, "bedrock_recipe.rs"),
+        (bedrock_voxel_shape::build, "bedrock_voxel_shape.rs"),
         (packet::build, "packet.rs"),
         (screen::build, "screen.rs"),
         (particle::build, "particle.rs"),
@@ -170,7 +193,10 @@ pub fn main() {
         (structure_metadata::build, "structure_metadata.rs"),
         (structure_template::build, "structure_template.rs"),
         (test_instance::build, "test_instance.rs"),
+        (test_instance::build_environment, "test_environment.rs"),
+        (test_instance::build_function, "test_function.rs"),
         (painting_variant::build, "painting_variant.rs"),
+        (poi_type::build, "poi_type.rs"),
         (context_provider::build, "context_provider.rs"),
         (material_rule::build, "material_rule.rs"),
         (noise_settings::build, "noise_settings.rs"),
@@ -183,6 +209,7 @@ pub fn main() {
             flower_pot_transformations::build,
             "flower_pot_transformations.rs",
         ),
+        (suspicious_effects::build, "suspicious_effects.rs"),
         (recipes::build, "recipes.rs"),
         (enchantments::build, "enchantment.rs"),
         (data_component::build, "data_component.rs"),
@@ -203,6 +230,7 @@ pub fn main() {
         (map_color::build, "map_color.rs"),
         (map_decoration::build, "map_decoration.rs"),
         (dye_color::build, "dye_color.rs"),
+        (entity_variant::build, "entity_variant.rs"),
         (block_transformer::build, "block_transformer.rs"),
         (trial_spawner::build, "trial_spawner.rs"),
         (banner_pattern::build, "banner_pattern.rs"),
@@ -210,6 +238,7 @@ pub fn main() {
         (chat_type::build, "chat_type.rs"),
         (decorated_pot_pattern::build, "decorated_pot_pattern.rs"),
         (frog_variant::build, "frog_variant.rs"),
+        (sulfur_cube_archetype::build, "sulfur_cube_archetype.rs"),
         (instrument::build, "instrument.rs"),
         (trim_material::build, "trim_material.rs"),
         (trim_pattern::build, "trim_pattern.rs"),
@@ -233,12 +262,10 @@ pub fn main() {
     // e.g. `cargo run -- chest_loot` only regenerates chest_loot.rs.
     let filters: Vec<String> = std::env::args().skip(1).collect();
     if filters.iter().any(|f| f == "wit") {
-        wit::v0_1::main();
         wit::v0_2::main();
         return;
     }
     let build_functions: Vec<_> = if filters.is_empty() {
-        wit::v0_1::main();
         wit::v0_2::main();
         sdk::main();
         build_functions

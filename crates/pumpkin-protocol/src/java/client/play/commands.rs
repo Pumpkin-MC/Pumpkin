@@ -233,14 +233,19 @@ pub enum ArgumentType {
     ResourceOrTagKey { identifier: Identifier },
     Resource { identifier: Identifier },
     ResourceKey { identifier: Identifier },
-    ResourceSelector,
+    ResourceSelector { identifier: Identifier },
     TemplateMirror,
     TemplateRotation,
     Heightmap,
     LootTable,
     LootPredicate,
     LootModifier,
+    ContextFloatProvider,
+    ContextIntProvider,
+    SlotSource,
     Dialog,
+    Feature,
+    SwingAnimation,
     Uuid,
 }
 
@@ -406,6 +411,9 @@ impl ArgumentType {
                 }
                 Self::Resource { identifier } => Self::write_with_identifier(identifier, write),
                 Self::ResourceKey { identifier } => Self::write_with_identifier(identifier, write),
+                Self::ResourceSelector { identifier } => {
+                    Self::write_with_identifier(identifier, write)
+                }
                 _ => Ok(()),
             }
         } else {
@@ -531,5 +539,42 @@ impl SuggestionProviders {
             Self::AvailableSounds => "minecraft:available_sounds",
             Self::SummonableEntities => "minecraft:summonable_entities",
         }
+    }
+}
+
+#[cfg(test)]
+mod argument_type_id_tests {
+    use super::ArgumentType;
+    use pumpkin_util::identifier::Identifier;
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    /// Ids of `ArgumentTypeInfos` in 26.3.
+    #[test]
+    fn ids_follow_vanilla() {
+        let v = JavaMinecraftVersion::V_26_3;
+        assert_eq!(ArgumentType::LootModifier.to_id(&v), 54);
+        assert_eq!(ArgumentType::ContextFloatProvider.to_id(&v), 55);
+        assert_eq!(ArgumentType::ContextIntProvider.to_id(&v), 56);
+        assert_eq!(ArgumentType::SlotSource.to_id(&v), 57);
+        assert_eq!(ArgumentType::Dialog.to_id(&v), 58);
+        assert_eq!(ArgumentType::Feature.to_id(&v), 59);
+        assert_eq!(ArgumentType::SwingAnimation.to_id(&v), 60);
+        assert_eq!(ArgumentType::Uuid.to_id(&v), 61);
+    }
+
+    #[test]
+    fn resource_selector_writes_registry_key() {
+        let mut bytes = Vec::new();
+        let parser = ArgumentType::ResourceSelector {
+            identifier: Identifier::parse_static("minecraft:test_instance"),
+        };
+        assert!(
+            parser
+                .write_to_buffer(&mut bytes, &JavaMinecraftVersion::V_26_3)
+                .is_ok()
+        );
+        let mut expected = vec![48, 23];
+        expected.extend_from_slice(b"minecraft:test_instance");
+        assert_eq!(bytes, expected);
     }
 }
