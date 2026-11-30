@@ -37,6 +37,7 @@ libc.workspace = true
 
 [features]
 console-subscriber = ["dep:console-subscriber"]
+monitoring = ["pumpkin-core/monitoring"]
 # Load plugins built against the v0.2 API. Off until the v0.2 ABI is finished.
 plugin-v0_2 = ["pumpkin-wasm-host/v0_2"]
 

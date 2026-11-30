@@ -257,6 +257,8 @@ reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no
 notify = { version = "8.2.2", default-features = false, features = ["macos_fsevent"] }
 
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
+metrics = "0.24"
+metrics-exporter-prometheus = { version = "0.18.3", default-features = false }
 xxhash-rust = { version = "0.8", default-features = false, features = ["xxh64"] }
 
 wasmtime = { version = "51.0.0", default-features = false, features = ["runtime", "component-model", "component-model-async", "async", "cache", "cranelift", "gc", "gc-drc", "threads", "std"] }

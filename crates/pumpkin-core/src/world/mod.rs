@@ -1999,6 +1999,20 @@ impl World {
         }
 
         let total_elapsed = start.elapsed();
+        #[cfg(feature = "monitoring")]
+        if let Some(monitoring) = server.monitoring.get() {
+            monitoring.tick.record_world(
+                self,
+                total_elapsed,
+                [
+                    packet_elapsed,
+                    chunk_elapsed,
+                    player_elapsed,
+                    entity_elapsed,
+                    block_entity_elapsed,
+                ],
+            );
+        }
         if total_elapsed.as_millis() > 50 {
             debug!(
                 "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",

@@ -17,5 +17,8 @@ toml.workspace = true
 [dev-dependencies]
 tempfile.workspace = true
 
+[features]
+monitoring = []
+
 [lints]
 workspace = true

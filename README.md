@@ -35,6 +35,10 @@ Or grab a prebuilt binary from the [Download page](https://pumpkinmc.org/downloa
 
 Prebuilt Linux binaries require glibc. Alpine Linux uses musl, so the binaries do not run on a standard Alpine installation. On an Alpine host with Docker, use the [official Pumpkin container image](https://docs.pumpkinmc.org/#docker), which includes a glibc-based userspace.
 
+## Monitoring
+
+See the [monitoring guide](tools/monitoring/README.md) for the Prometheus endpoint, Docker stack, and Grafana dashboards.
+
 ## Goals
 
 - **Performance**: Leveraging multi-threading for maximum speed and efficiency.

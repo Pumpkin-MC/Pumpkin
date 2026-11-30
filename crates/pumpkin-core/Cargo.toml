@@ -11,6 +11,8 @@ license.workspace = true
 doctest = false
 
 [dependencies]
+metrics = { workspace = true, optional = true }
+metrics-exporter-prometheus = { workspace = true, optional = true }
 # pumpkin
 arc-swap.workspace = true
 rayon.workspace = true
@@ -113,6 +115,9 @@ libc = { workspace = true }
 [dev-dependencies]
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
+
+[features]
+monitoring = ["dep:metrics", "dep:metrics-exporter-prometheus", "pumpkin-config/monitoring"]
 
 [lints]
 workspace = true
