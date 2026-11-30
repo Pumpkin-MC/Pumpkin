@@ -3887,14 +3887,10 @@ impl Player {
             position,
             BlockBreakingProgress::Stop,
         );
-        // Events may have moved the player.
-        if !Arc::ptr_eq(&self.world(), world) {
-            return;
+        // Delayed destroy is Java only.
+        if let ClientPlatform::Java(client) = self.client.as_ref() {
+            client.sync_block_state_to_client(self, world, position);
         }
-        self.try_send_client_packet(&CBlockUpdate::new(
-            position,
-            VarInt(i32::from(world.get_block_state_id(&position).as_u16())),
-        ));
     }
 
     /// Clears normal and delayed mining state without sending block updates.

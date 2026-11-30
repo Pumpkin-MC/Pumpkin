@@ -69,44 +69,15 @@ impl BedrockClient {
                         server
                             .block_registry
                             .attack(&world, block, state, &location, player);
+                        // the attack callback may have moved the player
+                        if !Arc::ptr_eq(&player.world(), &world) {
+                            return;
+                        }
                     }
                     let speed = crate::block::calc_block_breaking(player, state, block);
                     if speed >= 1.0 {
                         player.stop_mining();
-                        // attack may change it
-                        let (block, broken_state) = world.get_block_and_state(&location);
-                        let can_harvest = player.can_harvest(broken_state, block);
-                        let flags = if can_harvest {
-                            BlockFlags::NOTIFY_ALL
-                        } else {
-                            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
-                        };
-                        let new_state = player.destroy_block(server, &world, &location, flags);
-                        if new_state.is_some() {
-                            server.block_registry.broken(
-                                &world,
-                                block,
-                                player,
-                                &location,
-                                server,
-                                broken_state,
-                            );
-                            player.apply_tool_damage_for_block_break(broken_state);
-                            if can_harvest {
-                                player.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-                            }
-                            let item_id = player.inventory().held_item().item.id;
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                item_id as i32,
-                                1,
-                            );
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Mined,
-                                block.id.as_u16() as i32,
-                                1,
-                            );
-                        } else {
+                        if !player.break_block(&location) {
                             self.sync_block_state_to_client(player, &world, location);
                         }
                     } else {
@@ -185,36 +156,7 @@ impl BedrockClient {
                         && speed * elapsed as f32 >= MIN_PREDICTED_BREAK_PROGRESS
                     {
                         player.stop_mining();
-
-                        let can_harvest = player.can_harvest(state, block);
-                        let flags = if can_harvest {
-                            BlockFlags::NOTIFY_ALL
-                        } else {
-                            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL
-                        };
-                        if player
-                            .destroy_block(server, &world, &location, flags)
-                            .is_some()
-                        {
-                            server
-                                .block_registry
-                                .broken(&world, block, player, &location, server, state);
-                            player.apply_tool_damage_for_block_break(state);
-                            if can_harvest {
-                                player.add_exhaustion(MINE_BLOCK_EXHAUSTION);
-                            }
-                            let item_id = player.inventory().held_item().item.id;
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Used,
-                                item_id as i32,
-                                1,
-                            );
-                            player.increment_stat(
-                                pumpkin_data::statistic::StatisticCategory::Mined,
-                                block.id.as_u16() as i32,
-                                1,
-                            );
-                        } else {
+                        if !player.break_block(&location) {
                             self.sync_block_state_to_client(player, &world, location);
                         }
                     } else {

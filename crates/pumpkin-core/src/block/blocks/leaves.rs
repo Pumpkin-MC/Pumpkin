@@ -120,6 +120,10 @@ impl BlockBehaviour for LeavesBlock {
             };
             // loot is dropped
             drop_loot(args.world, args.block, args.position, true, &params);
+            // loot event handlers may replace the block
+            if args.world.get_block_state_id(args.position) != state_id {
+                return;
+            }
             let new_state_id = if args.block.is_waterlogged(state_id) {
                 Block::WATER.default_state.id
             } else {

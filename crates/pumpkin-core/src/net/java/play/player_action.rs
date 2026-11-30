@@ -49,17 +49,22 @@ impl JavaClient {
                             return;
                         }
 
-                        let mut event =
-                            crate::plugin::api::events::block::block_damage::BlockDamageEvent::new(
-                                player.clone(),
-                                block,
-                                position,
-                                false,
-                            );
-                        event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
-                        if event.cancelled {
-                            self.update_sequence(player_action.sequence.0);
-                            return;
+                        // skip the damage event if the interact event moved the player
+                        if Arc::ptr_eq(&player.world(), &world) {
+                            // the interact event may change the block
+                            let block = world.get_block(&position);
+                            let mut event =
+                                crate::plugin::api::events::block::block_damage::BlockDamageEvent::new(
+                                    player.clone(),
+                                    block,
+                                    position,
+                                    false,
+                                );
+                            event = server_arc.plugin_manager.fire_blocking(&server_arc, event);
+                            if event.cancelled {
+                                self.update_sequence(player_action.sequence.0);
+                                return;
+                            }
                         }
                     }
                     // interact and damage events may move the player or change it
@@ -308,7 +313,12 @@ impl JavaClient {
         );
     }
 
-    fn sync_block_state_to_client(&self, player: &Player, world: &Arc<World>, position: BlockPos) {
+    pub(crate) fn sync_block_state_to_client(
+        &self,
+        player: &Player,
+        world: &Arc<World>,
+        position: BlockPos,
+    ) {
         // event moved the player
         if !Arc::ptr_eq(&player.world(), world) {
             return;
