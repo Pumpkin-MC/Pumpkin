@@ -2509,6 +2509,65 @@ mod tests {
         CENTER, TestResult, inventory_world as vehicle_world, java_player as java_rider,
     };
 
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn tracked_head_rotation_listener_can_forget_its_viewer() -> TestResult {
+        struct ForgetViewer(Arc<TrackedEntity>, AtomicU32);
+
+        impl EventRwHandler<PacketSentEvent> for ForgetViewer {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async {
+                    if event.packet_id == CHeadRot::to_id(CURRENT_MC_VERSION) {
+                        self.1.fetch_add(1, Relaxed);
+                        // A regression would otherwise block the sending thread.
+                        if self.0.seen_by.try_write().is_ok() {
+                            self.0.forget_player(&event.player);
+                        }
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let client = viewer.client.java().ok_or("Java viewer")?;
+        client.player.store(Arc::new(Some(viewer.clone())));
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let actor =
+            crate::entity::r#type::from_type(&EntityType::ZOMBIE, CENTER, &world, Uuid::new_v4());
+        let tracked = Arc::new(TrackedEntity::new(actor, 8, 3, true));
+        let viewer_id = viewer.gameprofile.id;
+        assert!(tracked.insert_viewer(&viewer).is_some());
+        assert!(tracked.is_seen_by(&viewer_id));
+        let observer = Arc::new(ForgetViewer(tracked.clone(), AtomicU32::new(0)));
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+
+        let packet = CHeadRot::new(VarInt(tracked.entity_id), 0);
+        tracked.send_to_tracking_players(&packet, &world);
+        assert_eq!(observer.1.load(Relaxed), 1);
+        assert!(!tracked.is_seen_by(&viewer_id));
+        tracked.send_to_tracking_players(&packet, &world);
+        assert_eq!(observer.1.load(Relaxed), 1);
+        assert_eq!(
+            queued_packets(client, &mut decoder)
+                .await?
+                .iter()
+                .filter(|packet| packet.id == CHeadRot::to_id(CURRENT_MC_VERSION))
+                .count(),
+            1
+        );
+        client.player.store(Arc::new(None));
+        client.close();
+        server.shutdown().await;
+        Ok(())
+    }
+
     async fn queued_packets(
         client: &JavaClient,
         decoder: &mut TCPNetworkDecoder<BufReader<DuplexStream>>,

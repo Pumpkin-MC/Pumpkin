@@ -229,11 +229,25 @@ impl BedrockClient {
                                             &stack,
                                         );
                                     }
-                                    record_update(
+                                    // CreatedOutput describes the consumed result. The trade
+                                    // preview aliases still refer to the refreshed physical slot.
+                                    let (source_stack, source_record) =
+                                        if source.container_name.container_name
+                                            == ContainerName::CreatedOutput
+                                        {
+                                            (ItemStack::EMPTY.clone(), SlotRecord::Virtual)
+                                        } else {
+                                            (
+                                                handler.get_behaviour().slots[2].get_cloned_stack(),
+                                                SlotRecord::Write,
+                                            )
+                                        };
+                                    record_slot_update(
                                         &mut updates,
                                         source.container_name.clone(),
                                         source.slot_id,
-                                        ItemStack::EMPTY,
+                                        &source_stack,
+                                        source_record,
                                     );
                                     record_update(
                                         &mut updates,

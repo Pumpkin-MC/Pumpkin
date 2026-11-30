@@ -119,6 +119,7 @@ impl JavaClient {
                     player.gamemode.load() == GameMode::Creative,
                 )
             {
+                let committed = player.screen_equipment();
                 player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
                 if held.get_base_use_time() == 0
                     && let Some(cooldown) = cooldown
@@ -128,7 +129,7 @@ impl JavaClient {
                 for extra in extras {
                     player.inventory().offer(extra, false, player);
                 }
-                player.publish_screen_equipment(&before);
+                player.publish_committed_screen_equipment(&before, &committed);
                 player.send_player_screen_updates();
             }
             return;

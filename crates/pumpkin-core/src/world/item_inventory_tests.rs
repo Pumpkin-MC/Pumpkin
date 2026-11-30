@@ -5208,3 +5208,248 @@ async fn bedrock_beacon_sync_uses_the_final_payment_in_the_batch() -> TestResult
     world.level.shutdown().await;
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "successive trades exercise every response alias and payment exhaustion in one session"
+)]
+async fn bedrock_merchant_acknowledges_trade_with_payment_remaining() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::{
+        inventory::{Inventory, SimpleInventory},
+        merchant::merchant_screen_handler::MerchantScreenHandler,
+    };
+    use pumpkin_protocol::{
+        Packet,
+        bedrock::{
+            client::item_stack_response::CItemStackResponse,
+            network_item::{ContainerName, FullContainerName},
+            server::item_stack_request::{
+                ItemStackRequest, ItemStackRequestAction, ItemStackRequestSlotInfo,
+                SItemStackRequest,
+            },
+        },
+        codec::{item_stack_seralizer::ItemStackSerializer, var_int::VarInt, var_uint::VarUInt},
+        java::client::play::MerchantOffer,
+        serial::PacketRead,
+    };
+    use pumpkin_util::text::TextComponent;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, mut packets) = bedrock_player(&server, &world, "jeb_").await?;
+    player
+        .screen_handler_sync_handler
+        .store_player(player.clone());
+
+    let merchant_inventory = Arc::new(SimpleInventory::new(3));
+    merchant_inventory.set_stack(0, ItemStack::new(27, &Item::EMERALD));
+    let mut merchant = MerchantScreenHandler::new(
+        1,
+        player.inventory(),
+        merchant_inventory.clone(),
+        vec![MerchantOffer {
+            base_cost_a: ItemStackSerializer::from(ItemStack::new(9, &Item::EMERALD)),
+            output: ItemStackSerializer::from(ItemStack::new(1, &Item::BOOKSHELF)),
+            cost_b: None,
+            reward_exp: true,
+            uses: 0,
+            max_uses: 12,
+            xp: 2,
+            special_price: 0,
+            price_multiplier: 0.05,
+            demand: 0,
+        }],
+    );
+    merchant.update_result_slot();
+    let preview = merchant_inventory.get_stack(2);
+    assert_eq!(preview.item, &Item::BOOKSHELF);
+    assert_eq!(preview.item_count, 1);
+    assert!(player.inventory().get_slot(0).is_empty());
+    let merchant = Arc::new(Mutex::new(merchant));
+    player.open_handled_screen_direct(merchant.clone(), &TextComponent::text("Villager"));
+    while packets.try_recv().is_ok() {}
+
+    let slot = |container_name, slot_id, stack_id| ItemStackRequestSlotInfo {
+        container_name: FullContainerName {
+            container_name,
+            dynamic_id: None,
+        },
+        slot_id,
+        stack_id,
+    };
+    let client = player.client.bedrock().ok_or("Bedrock client")?;
+    for (trades, source) in [
+        (1, ContainerName::CreatedOutput),
+        (2, ContainerName::TradeResultPreview),
+        (3, ContainerName::Trade2ResultPreview),
+    ] {
+        let output = merchant_inventory.get_stack(2);
+        assert_eq!(output.item, &Item::BOOKSHELF);
+        let request_id = -2 - i32::from(trades);
+        let destination = player.inventory().get_slot(0);
+        let destination_id = if destination.is_empty() {
+            0
+        } else {
+            destination.uid.get()
+        };
+        client.handle_item_stack_request(
+            &player,
+            SItemStackRequest {
+                requests: vec![ItemStackRequest {
+                    request_id: request_id.into(),
+                    actions: vec![ItemStackRequestAction::Take {
+                        count: 1,
+                        source: slot(source, 50, output.uid.get()),
+                        destination: slot(ContainerName::HotBar, 0, destination_id),
+                    }],
+                    filter_strings: Vec::new(),
+                    filter_cause: 0,
+                }],
+            },
+        );
+
+        let payment = merchant_inventory.get_stack(0);
+        assert_eq!(payment.item_count, 27 - 9 * trades);
+        let placed = player.inventory().get_slot(0);
+        assert_eq!(placed.item, &Item::BOOKSHELF);
+        assert_eq!(placed.item_count, trades);
+        assert_eq!(
+            merchant
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .offers[0]
+                .uses,
+            i32::from(trades)
+        );
+        let next_preview = merchant_inventory.get_stack(2);
+        assert_eq!(next_preview.is_empty(), trades == 3);
+
+        let response = std::iter::from_fn(|| packets.try_recv().ok())
+            .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+            .find(|(id, _)| i32::from(*id) == CItemStackResponse::PACKET_ID)
+            .ok_or("Missing merchant item stack response")?
+            .1;
+        let mut payload = response.as_ref();
+        assert_eq!(VarUInt::read(&mut payload)?.0, 1);
+        assert_eq!(
+            u8::read(&mut payload)?,
+            0,
+            "committed trade from {source:?}"
+        );
+        assert_eq!(VarInt::read(&mut payload)?.0, request_id);
+        assert!(bool::read(&mut payload)?);
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_equippable_use_does_not_publish_the_reentrant_equip_twice() -> TestResult {
+    use crate::plugin::api::events::player::player_statistic_increment::PlayerStatisticIncrementEvent;
+    use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::server::play::SUseItem;
+    use std::sync::atomic::AtomicUsize;
+
+    struct EquipSecondHelmet {
+        head_slot: usize,
+        inner_started: AtomicBool,
+        equipment_events: Arc<EquipmentEvents>,
+    }
+
+    impl EventRwHandler<PlayerStatisticIncrementEvent> for EquipSecondHelmet {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerStatisticIncrementEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.inner_started.swap(true, Ordering::Relaxed) {
+                    return;
+                }
+
+                let inventory = event.player.inventory();
+                assert_eq!(inventory.get_slot(self.head_slot).item, &Item::IRON_HELMET);
+                assert!(inventory.get_slot(0).is_empty());
+                assert_eq!(self.equipment_events.0.load(Ordering::Relaxed), 0);
+                inventory.set_slot(0, ItemStack::new(1, &Item::DIAMOND_HELMET));
+                if let Some(java) = event.player.client.java() {
+                    java.handle_use_item(
+                        &event.player,
+                        &SUseItem {
+                            hand: 0.into(),
+                            sequence: 2.into(),
+                            yaw: 0.0,
+                            pitch: 0.0,
+                        },
+                        server,
+                    );
+                }
+                assert_eq!(
+                    inventory.get_slot(self.head_slot).item,
+                    &Item::DIAMOND_HELMET
+                );
+                assert_eq!(inventory.get_slot(0).item, &Item::IRON_HELMET);
+                assert_eq!(self.equipment_events.0.load(Ordering::Relaxed), 1);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, _peer) = java_equipment_watcher(&server, &world)?;
+    player
+        .get_entity()
+        .first_tick
+        .store(false, Ordering::Relaxed);
+    let inventory = player.inventory();
+    let head_slot = inventory
+        .equipment_slot_index(&EquipmentSlot::HEAD)
+        .ok_or("Player head slot")?;
+    inventory.set_selected_slot(0);
+    assert!(inventory.get_slot(head_slot).is_empty());
+    inventory.set_slot(0, ItemStack::new(1, &Item::IRON_HELMET));
+
+    let equipment_events = Arc::new(EquipmentEvents(AtomicUsize::new(0)));
+    let listener = Arc::new(EquipSecondHelmet {
+        head_slot,
+        inner_started: AtomicBool::new(false),
+        equipment_events: equipment_events.clone(),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<GenericGameEvent, _>(
+            equipment_events.clone(),
+            EventPriority::Normal,
+            None,
+        );
+    server
+        .plugin_manager
+        .register_blocking::<PlayerStatisticIncrementEvent, _>(
+            listener.clone(),
+            EventPriority::Normal,
+            None,
+        );
+
+    player.client.java().ok_or("Java client")?.handle_use_item(
+        &player,
+        &SUseItem {
+            hand: 0.into(),
+            sequence: 1.into(),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        &server,
+    );
+    assert!(listener.inner_started.load(Ordering::Relaxed));
+    assert_eq!(inventory.get_slot(head_slot).item, &Item::DIAMOND_HELMET);
+    assert_eq!(inventory.get_slot(0).item, &Item::IRON_HELMET);
+    assert_eq!(
+        equipment_events.0.load(Ordering::Relaxed),
+        1,
+        "the outer use must not publish the callback's equip event again"
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
