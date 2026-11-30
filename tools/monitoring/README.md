@@ -55,8 +55,12 @@ Dashboard panels hide automatically when none of their queries return data for t
 | `pumpkin_world_tick_samples_dropped_total` | World and subsystem observations omitted when their queue filled. |
 | `pumpkin_players_online` | Connected Java and Bedrock players, sampled every five seconds. Pumpkin's simulated players are excluded. |
 | `pumpkin_player_round_trip_seconds` | Histogram of the latest nonzero smoothed RTT for each connected player, sampled every five seconds. |
+| `pumpkin_monitored_operations_total` | Completed attempts of the persistence operations listed below, including failures. |
+| `pumpkin_internal_errors_total` | Failed attempts of those same operations. |
 | `pumpkin_process_cpu_usage_ratio` | Process CPU usage every five seconds. `1` means one logical CPU was fully used and multithreaded use can exceed `1`. |
 | `pumpkin_process_resident_memory_bytes` | Process RSS, sampled every five seconds. |
+
+The reliability counters use a fixed `operation` label. `world_info_save` measures server requests to write `level.dat` after startup. `player_data_load` covers enabled player-data lookups, including successful lookups for new players with no save file. `player_data_save` covers enabled player-data writes, including autosaves. The error ratio describes these persistence operations.
 
 Tick samples are drained every second. A large tick sprint or a delayed drain can fill the bounded queues. Completed-tick, overrun, and catch-up counters, current overrun streak, and extrema still include all ticks they measure. The slow-tail averages use at least one tick and round the number of ticks in each tail up. Histogram percentiles are estimates based on bucket boundaries. Scheduling delay, jitter, and catch-up accounting apply to scheduled ticks. World timings cover the first 32 distinct world and dimension pairs observed during the process lifetime, with additional worlds grouped under `world="other"`. Worlds can run in parallel, so their durations can overlap. CPU usage needs two samples to establish a rate. Metrics are stored in memory and reset on restart.
 
@@ -82,14 +86,17 @@ Tick P99.9 and player RTT P95 in milliseconds. Use `0.50`, `0.90`, `0.95`, `0.99
 1000 * histogram_quantile(0.95, rate(pumpkin_player_round_trip_seconds_bucket[5m]))
 ```
 
-Overruns per second and the fraction of ticks that overran.
+Overruns per second, fraction of ticks that overran, and the failure fraction per operation.
 
 ```promql
 rate(pumpkin_tick_overruns_total[5m])
 
 rate(pumpkin_tick_overruns_total[5m]) / rate(pumpkin_ticks_total[5m])
 
+rate(pumpkin_internal_errors_total[5m]) / rate(pumpkin_monitored_operations_total[5m])
 ```
+
+For a server-wide failure fraction, divide `sum without (operation) (rate(pumpkin_internal_errors_total[5m]))` by `sum without (operation) (rate(pumpkin_monitored_operations_total[5m]))`. Averages and fractions have an undefined value when the corresponding window contains zero observations or attempts.
 
 ## Dashboard measurement scope
 

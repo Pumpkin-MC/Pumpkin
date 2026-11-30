@@ -1152,6 +1152,18 @@
         "keepTime": true
       },
       {
+        "title": "Resources and reliability",
+        "type": "link",
+        "icon": "",
+        "tooltip": "",
+        "url": "/d/pumpkin-resources",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": false,
+        "includeVars": false,
+        "keepTime": true
+      },
+      {
         "title": "Networking",
         "type": "link",
         "icon": "",

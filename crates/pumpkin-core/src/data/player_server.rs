@@ -18,6 +18,8 @@ use tracing::{debug, error};
 /// This struct provides server-wide access to the `PlayerDataStorage` and
 /// convenience methods for player handling.
 pub struct ServerPlayerData {
+    #[cfg(feature = "monitoring")]
+    pub(crate) monitoring: std::sync::OnceLock<crate::monitoring::PlayerDataMetrics>,
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
@@ -27,6 +29,8 @@ impl ServerPlayerData {
     /// Creates a new `ServerPlayerData` with specified configuration.
     pub fn new(data_path: impl Into<PathBuf>, save_interval: Duration, enabled: bool) -> Self {
         Self {
+            #[cfg(feature = "monitoring")]
+            monitoring: std::sync::OnceLock::new(),
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
@@ -86,11 +90,18 @@ impl ServerPlayerData {
             }
 
             let storage = self.storage.clone();
+            #[cfg(feature = "monitoring")]
+            let save_metrics = self.monitoring.get().map(|metrics| metrics.save.clone());
             // The tick runs on a simulation thread with no Tokio context, so use the
             // server's runtime handle instead of `tokio::task::spawn_blocking`.
             server.runtime.spawn_blocking(move || {
                 for (uuid, nbt) in snapshots {
-                    if let Err(e) = storage.save_player_data(&uuid, nbt) {
+                    let result = storage.save_player_data(&uuid, nbt);
+                    #[cfg(feature = "monitoring")]
+                    if let Some(metrics) = &save_metrics {
+                        metrics.record(result.is_err());
+                    }
+                    if let Err(e) = result {
                         error!("Failed to save player data for {uuid}: {e}");
                     }
                 }
@@ -137,6 +148,12 @@ impl ServerPlayerData {
     /// A Result indicating success or the error that occurred.
     pub fn load_data(&self, uuid: &uuid::Uuid) -> Result<Option<NbtCompound>, PlayerDataError> {
         let result = self.storage.load_player_data(uuid);
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = self.monitoring.get()
+            && self.storage.is_save_enabled()
+        {
+            metrics.load.record(result.is_err());
+        }
 
         match result {
             Ok((should_load, data)) => {
@@ -180,8 +197,12 @@ impl ServerPlayerData {
         let mut nbt = NbtCompound::new();
         player.write_nbt(&mut nbt);
 
-        self.storage.save_player_data(&uuid, nbt)?;
-        Ok(())
+        let result = self.storage.save_player_data(&uuid, nbt);
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = self.monitoring.get() {
+            metrics.save.record(result.is_err());
+        }
+        result
     }
 }
 

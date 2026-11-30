@@ -6,7 +6,10 @@ use axum::{
     response::IntoResponse,
     routing::get,
 };
-use metrics::{Gauge, Histogram, describe_gauge, describe_histogram, gauge, histogram};
+use metrics::{
+    Counter, Gauge, Histogram, counter, describe_counter, describe_gauge, describe_histogram,
+    gauge, histogram,
+};
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle, PrometheusRecorder};
 use std::{
     net::SocketAddr,
@@ -46,17 +49,54 @@ pub struct Monitoring {
     pub(crate) activity: Arc<activity::Activity>,
     pub(crate) network: network::NetworkMetrics,
     pub(crate) world: Arc<world::WorldCollector>,
+    pub(crate) world_info_save: OperationMetrics,
 }
 
 impl Monitoring {
     fn register() -> Self {
+        describe_counter!(
+            "pumpkin_monitored_operations_total",
+            "Completed attempts of monitored persistence operations."
+        );
+        describe_counter!(
+            "pumpkin_internal_errors_total",
+            "Failed attempts of monitored persistence operations."
+        );
         Self {
             tick: TickMetrics::register(TICK_SAMPLE_CAPACITY),
             activity: Arc::new(activity::Activity::register()),
             network: network::NetworkMetrics::register(),
             world: Arc::new(world::WorldCollector::register()),
+            world_info_save: OperationMetrics::register("world_info_save"),
         }
     }
+}
+
+#[derive(Clone)]
+pub struct OperationMetrics {
+    operations: Counter,
+    errors: Counter,
+}
+
+impl OperationMetrics {
+    fn register(operation: &'static str) -> Self {
+        Self {
+            operations: counter!("pumpkin_monitored_operations_total", "operation" => operation),
+            errors: counter!("pumpkin_internal_errors_total", "operation" => operation),
+        }
+    }
+
+    pub(crate) fn record(&self, failed: bool) {
+        self.operations.increment(1);
+        if failed {
+            self.errors.increment(1);
+        }
+    }
+}
+
+pub struct PlayerDataMetrics {
+    pub(crate) load: OperationMetrics,
+    pub(crate) save: OperationMetrics,
 }
 
 struct BackgroundMetrics {
@@ -165,6 +205,13 @@ pub async fn start(server: &Arc<Server>) {
     let (background, tick_collector, cpu, population, memory) =
         metrics::with_local_recorder(recorder.as_ref(), || {
             let _ = server.monitoring.set(Monitoring::register());
+            let _ = server
+                .player_data_storage
+                .monitoring
+                .set(PlayerDataMetrics {
+                    load: OperationMetrics::register("player_data_load"),
+                    save: OperationMetrics::register("player_data_save"),
+                });
             (
                 BackgroundMetrics::register(),
                 TickCollector::register(),
@@ -355,8 +402,9 @@ mod tests {
     #[tokio::test]
     async fn exposes_a_scrape_only_at_metrics() {
         let recorder = exporter_builder().unwrap().build_recorder();
-        let metrics = metrics::with_local_recorder(&recorder, BackgroundMetrics::register);
-        metrics.players.set(2);
+        let metrics = metrics::with_local_recorder(&recorder, Monitoring::register);
+        metrics.world_info_save.record(false);
+        metrics.world_info_save.record(true);
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
@@ -378,7 +426,14 @@ mod tests {
                 assert!(
                     response.contains("content-type: text/plain; version=0.0.4; charset=utf-8")
                 );
-                assert!(response.contains("pumpkin_players_online 2\n"));
+                assert!(response.contains(
+                    "pumpkin_monitored_operations_total{operation=\"world_info_save\"} 2\n"
+                ));
+                assert!(
+                    response.contains(
+                        "pumpkin_internal_errors_total{operation=\"world_info_save\"} 1\n"
+                    )
+                );
             }
         }
         task.abort();

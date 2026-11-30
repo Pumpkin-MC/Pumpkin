@@ -644,8 +644,14 @@ impl Server {
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
         let level_data = self.level_info.load();
-        self.world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
+        let result = self
+            .world_info_writer
+            .write_world_info(&level_data, &self.basic_config.get_world_path());
+        #[cfg(feature = "monitoring")]
+        if let Some(monitoring) = self.monitoring.get() {
+            monitoring.world_info_save.record(result.is_err());
+        }
+        result
     }
 
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
@@ -1097,13 +1103,7 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.shutdown().await;
         }
-        let level_data = self.level_info.load();
-        // then lets save the world info
-
-        if let Err(err) = self
-            .world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
-        {
+        if let Err(err) = self.save_world_info() {
             error!("Failed to save level.dat: {err}");
         }
         info!("Completed worlds");
