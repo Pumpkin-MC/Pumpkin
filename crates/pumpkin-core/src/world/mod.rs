@@ -2651,9 +2651,8 @@ impl World {
 
         let min = BlockPos::floored_v(bounding_box.min.add_raw(0.0, -0.50001, 0.0));
         let max = bounding_box.max_block_pos();
-        let pos_iter = BlockPos::iterate(min, max);
-
-        for pos in pos_iter {
+        let moving_pistons = self.moving_pistons_around(&bounding_box, min, max);
+        for pos in BlockPos::iterate(min, max).chain(moving_pistons) {
             let state = self.get_block_state(&pos);
 
             if state.is_air() {
@@ -2663,7 +2662,14 @@ impl World {
             let block = Block::from_state_id(state.id);
             let mut collided = false;
 
-            if block == &Block::POWDER_SNOW {
+            if block == &Block::MOVING_PISTON {
+                for shape in self.moving_piston_collisions(&pos) {
+                    if shape.intersects(&bounding_box) {
+                        collided = true;
+                        collisions.push(shape);
+                    }
+                }
+            } else if block == &Block::POWDER_SNOW {
                 if let Some(shape) =
                     crate::block::blocks::powder_snow::collision_shape_for_entity(entity, &pos)
                 {
@@ -2759,12 +2765,75 @@ impl World {
             })
     }
 
+    /// The collision boxes of the block a piston is moving through `pos`, in world
+    /// coordinates. The `moving_piston` state itself has no shape: vanilla asks its block
+    /// entity, which places the moved block where the animation currently has it.
+    pub fn moving_piston_collisions(&self, pos: &BlockPos) -> Vec<BoundingBox> {
+        self.get_block_entity(pos)
+            .and_then(|entity| {
+                entity
+                    .as_any()
+                    .downcast_ref::<crate::block::entities::piston::PistonBlockEntity>()
+                    .map(crate::block::entities::piston::PistonBlockEntity::collision_shapes)
+            })
+            .unwrap_or_default()
+    }
+
+    /// Outside `min..=max`, the `moving_piston`s whose moved shape can still reach
+    /// `bounding_box`: it is drawn up to a block away from its position (vanilla's
+    /// `BlockCollisions` looks a block further out for them). They are found among the
+    /// block entities of the chunks around, so no other block outside the range is read.
+    fn moving_pistons_around(
+        &self,
+        bounding_box: &BoundingBox,
+        min: BlockPos,
+        max: BlockPos,
+    ) -> Vec<BlockPos> {
+        let reach = MovingPistonReach::new(bounding_box);
+        let (from, to) = (reach.min(), reach.max());
+        let mut found = Vec::new();
+        for chunk_x in (from.0.x >> 4)..=(to.0.x >> 4) {
+            for chunk_z in (from.0.z >> 4)..=(to.0.z >> 4) {
+                let Some(entities) = self.block_entities.get(&Vector2::new(chunk_x, chunk_z))
+                else {
+                    continue;
+                };
+                found.extend(
+                    entities
+                        .iter()
+                        .filter(|(pos, entity)| {
+                            !((min.0.x..=max.0.x).contains(&pos.0.x)
+                                && (min.0.y..=max.0.y).contains(&pos.0.y)
+                                && (min.0.z..=max.0.z).contains(&pos.0.z))
+                                && reach.contains(pos)
+                                && entity
+                                    .as_any()
+                                    .is::<crate::block::entities::piston::PistonBlockEntity>()
+                        })
+                        .map(|(pos, _)| *pos),
+                );
+            }
+        }
+        found
+    }
+
     pub fn is_space_empty(&self, bounding_box: BoundingBox) -> bool {
         let min = bounding_box.min_block_pos();
         let max = bounding_box.max_block_pos();
 
-        for pos in BlockPos::iterate(min, max) {
+        let moving_pistons = self.moving_pistons_around(&bounding_box, min, max);
+        for pos in BlockPos::iterate(min, max).chain(moving_pistons) {
             let state = self.get_block_state(&pos);
+            if Block::from_state_id(state.id) == &Block::MOVING_PISTON {
+                if self
+                    .moving_piston_collisions(&pos)
+                    .iter()
+                    .any(|shape| shape.intersects(&bounding_box))
+                {
+                    return false;
+                }
+                continue;
+            }
             let collided = Self::check_collision(&bounding_box, pos, state, false, |_| ());
 
             if collided {
@@ -2781,11 +2850,21 @@ impl World {
             .min_block_pos()
             .offset(Vector3::new(-1, -1, -1));
         let max = bounding_box.max_block_pos().offset(Vector3::new(1, 1, 1));
-        BlockPos::iterate(min, max).all(|position| {
-            self.get_block_state(&position)
-                .get_block_collision_shapes_at(&position)
-                .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
-        })
+        let moving_pistons = self.moving_pistons_around(&bounding_box, min, max);
+        BlockPos::iterate(min, max)
+            .chain(moving_pistons)
+            .all(|position| {
+                let state = self.get_block_state(&position);
+                if Block::from_state_id(state.id) == &Block::MOVING_PISTON {
+                    return self
+                        .moving_piston_collisions(&position)
+                        .iter()
+                        .all(|shape| !shape.intersects(&bounding_box));
+                }
+                state
+                    .get_block_collision_shapes_at(&position)
+                    .all(|shape| !shape.at_pos(position).intersects(&bounding_box))
+            })
     }
 
     /// No other entity that blocks building overlaps `entity`, ignoring its own vehicle group.
@@ -8707,6 +8786,105 @@ fn merge_entity_records(data: &mut Vec<NbtCompound>, live: bool, fresh: Vec<NbtC
             data.retain(|existing| existing.get_uuid("UUID") != Some(uuid));
         }
         data.push(record);
+    }
+}
+
+/// The union of every block collision shape, relative to its block: how far a block's shape
+/// can reach past its own cube (fences and walls are 1.5 blocks tall).
+static COLLISION_SHAPE_EXTENT: std::sync::LazyLock<BoundingBox> = std::sync::LazyLock::new(|| {
+    pumpkin_data::block_properties::COLLISION_SHAPES
+        .iter()
+        .fold(
+            BoundingBox::new(Vector3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 1.0, 1.0)),
+            |extent, shape| {
+                BoundingBox::new(
+                    Vector3::new(
+                        extent.min.x.min(shape.min.x),
+                        extent.min.y.min(shape.min.y),
+                        extent.min.z.min(shape.min.z),
+                    ),
+                    Vector3::new(
+                        extent.max.x.max(shape.max.x),
+                        extent.max.y.max(shape.max.y),
+                        extent.max.z.max(shape.max.z),
+                    ),
+                )
+            },
+        )
+});
+
+/// On one axis, the block coordinates `p` (inclusive range) whose shape, spanning
+/// `p + shape_min..p + shape_max` and shifted by up to `reach` either way, overlaps
+/// `low..high`.
+fn overlapping_blocks(
+    low: f64,
+    high: f64,
+    shape_min: f64,
+    shape_max: f64,
+    reach: f64,
+) -> (i32, i32) {
+    (
+        (low - shape_max - reach).floor() as i32 + 1,
+        (high - shape_min + reach).ceil() as i32 - 1,
+    )
+}
+
+/// Where a `moving_piston` must be for its moved shape to reach a box: the shape can reach
+/// past its block as far as `COLLISION_SHAPE_EXTENT`, and is shifted up to a block along one
+/// axis, so it already overlaps the box unshifted on the other two.
+struct MovingPistonReach {
+    /// Per axis, the blocks whose unshifted shape overlaps the box.
+    unshifted: [(i32, i32); 3],
+    /// Per axis, the blocks whose shape overlaps the box once shifted by a block.
+    shifted: [(i32, i32); 3],
+}
+
+impl MovingPistonReach {
+    fn new(bounding_box: &BoundingBox) -> Self {
+        let extent = *COLLISION_SHAPE_EXTENT;
+        let axes = [
+            (
+                bounding_box.min.x,
+                bounding_box.max.x,
+                extent.min.x,
+                extent.max.x,
+            ),
+            (
+                bounding_box.min.y,
+                bounding_box.max.y,
+                extent.min.y,
+                extent.max.y,
+            ),
+            (
+                bounding_box.min.z,
+                bounding_box.max.z,
+                extent.min.z,
+                extent.max.z,
+            ),
+        ];
+        Self {
+            unshifted: axes
+                .map(|(low, high, min, max)| overlapping_blocks(low, high, min, max, 0.0)),
+            shifted: axes.map(|(low, high, min, max)| overlapping_blocks(low, high, min, max, 1.0)),
+        }
+    }
+
+    const fn min(&self) -> BlockPos {
+        BlockPos::new(self.shifted[0].0, self.shifted[1].0, self.shifted[2].0)
+    }
+
+    const fn max(&self) -> BlockPos {
+        BlockPos::new(self.shifted[0].1, self.shifted[1].1, self.shifted[2].1)
+    }
+
+    fn contains(&self, pos: &BlockPos) -> bool {
+        let coords = [pos.0.x, pos.0.y, pos.0.z];
+        let within = |(low, high): (i32, i32), value: i32| (low..=high).contains(&value);
+        let shifted = (0..3).all(|axis| within(self.shifted[axis], coords[axis]));
+        let unshifted = (0..3)
+            .filter(|&axis| within(self.unshifted[axis], coords[axis]))
+            .count();
+        shifted && unshifted >= 2
     }
 }
 
