@@ -129,6 +129,8 @@ pub struct PluginHostState {
     pub wasi_http_hooks: PluginHttpHooks,
     pub resource_table: ResourceTable,
     pub limits: wasmtime::StoreLimits,
+    #[cfg(feature = "monitoring")]
+    wasm_memory: pumpkin_core::WasmLinearMemory,
     pub plugin: Option<Weak<WasmPlugin>>,
     pub server: Option<Arc<Server>>,
     pub permissions: Vec<String>,
@@ -143,6 +145,32 @@ impl Default for PluginHostState {
 }
 
 impl PluginHostState {
+    /// Counts guest transitions and permitted linear-memory growth.
+    #[cfg(feature = "monitoring")]
+    pub fn monitor_store(store: &mut wasmtime::Store<Self>) {
+        use wasmtime::CallHook;
+
+        store.limiter(|state| state);
+        let mut entered_guest = None;
+        store.call_hook(move |state, hook| {
+            let Some(server) = state.data().server.as_ref() else {
+                return Ok(());
+            };
+            match hook {
+                CallHook::CallingWasm | CallHook::ReturningFromHost => {
+                    entered_guest = Some(std::time::Instant::now());
+                }
+                CallHook::CallingHost | CallHook::ReturningFromWasm => {
+                    server.observe_wasm_transition(
+                        entered_guest.take().map(|started| started.elapsed()),
+                        matches!(hook, CallHook::CallingHost),
+                    );
+                }
+            }
+            Ok(())
+        });
+    }
+
     #[must_use]
     pub fn new() -> Self {
         let resource_table = ResourceTable::new();
@@ -155,6 +183,8 @@ impl PluginHostState {
             wasi_http_hooks: PluginHttpHooks::new(),
             resource_table,
             limits: wasmtime::StoreLimitsBuilder::new().build(),
+            #[cfg(feature = "monitoring")]
+            wasm_memory: pumpkin_core::WasmLinearMemory::default(),
             plugin: None,
             server: None,
             permissions: Vec::new(),
@@ -276,5 +306,50 @@ impl WasiHttpView for PluginHostState {
             table: &mut self.resource_table,
             hooks: &mut self.wasi_http_hooks,
         }
+    }
+}
+
+#[cfg(feature = "monitoring")]
+impl wasmtime::ResourceLimiter for PluginHostState {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let approved = self.limits.memory_growing(current, desired, maximum)?;
+        if approved && maximum.is_none_or(|limit| desired <= limit) {
+            self.wasm_memory.grow(desired.saturating_sub(current));
+        }
+        Ok(approved)
+    }
+
+    fn memory_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.limits.memory_grow_failed(error)
+    }
+
+    fn table_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        self.limits.table_growing(current, desired, maximum)
+    }
+
+    fn table_grow_failed(&mut self, error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.limits.table_grow_failed(error)
+    }
+
+    fn instances(&self) -> usize {
+        self.limits.instances()
+    }
+
+    fn tables(&self) -> usize {
+        self.limits.tables()
+    }
+
+    fn memories(&self) -> usize {
+        self.limits.memories()
     }
 }

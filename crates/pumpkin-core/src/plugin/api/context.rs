@@ -52,6 +52,13 @@ pub struct Context {
     sealed: RwLock<bool>,
 }
 impl Context {
+    #[cfg(feature = "monitoring")]
+    fn observe_api_call(&self) {
+        if let Some(metrics) = self.server.monitoring.get() {
+            metrics.activity.native_api_calls.increment(1);
+        }
+    }
+
     /// Creates a new instance of `Context`.
     ///
     /// # Arguments
@@ -137,6 +144,8 @@ impl Context {
     /// An optional reference to the player if found, or `None` if not.
     #[must_use]
     pub fn get_player_by_name(&self, player_name: &str) -> Option<Arc<Player>> {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         self.server.get_player_by_name(player_name)
     }
 
@@ -161,6 +170,8 @@ impl Context {
         name: N,
         service: Arc<T>,
     ) {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         // Owner recorded: unloading it takes the service off again
         let service = crate::plugin::Service {
             owner: self.metadata.name.clone(),
@@ -179,6 +190,8 @@ impl Context {
         &self,
         versions: impl IntoIterator<Item = pumpkin_util::version::JavaMinecraftVersion>,
     ) {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         self.plugin_manager
             .java_versions
             .register_if(&self.metadata.name, versions, || !self.is_closed());
@@ -186,6 +199,8 @@ impl Context {
 
     /// Admits these Bedrock protocol numbers for this plugin, replacing its earlier set.
     pub fn register_bedrock_versions(&self, protocols: impl IntoIterator<Item = u32>) {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         self.plugin_manager
             .bedrock_versions
             .register_if(&self.metadata.name, protocols, || !self.is_closed());
@@ -216,6 +231,8 @@ impl Context {
     /// }
     /// ```
     pub async fn get_service<T: Payload + 'static>(&self, name: &str) -> Option<Arc<T>> {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         let services = self.plugin_manager.services.read().await;
         let service = Arc::clone(services.get(name)?);
         <dyn Payload>::downcast_arc::<T>(service)
@@ -231,6 +248,8 @@ impl Context {
         node: impl Into<crate::command::node::detached::CommandDetachedNode>,
         permission: P,
     ) {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         let permission = permission.into();
 
         let full_permission_node = if permission.contains(':') {
@@ -269,6 +288,8 @@ impl Context {
         aliases: &[String],
         permission: P,
     ) {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         let permission = permission.into();
 
         let full_permission_node = if permission.contains(':') {
@@ -305,6 +326,8 @@ impl Context {
     /// # Arguments
     /// - `name`: The name of the command to unregister.
     pub fn unregister_command(&self, name: &str) {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         self.server.command_dispatcher.rcu(|dispatcher| {
             let mut new_dispatcher = (**dispatcher).clone();
             new_dispatcher.deactivate_plugin_command_and_aliases(name);
@@ -359,6 +382,8 @@ impl Context {
 
     /// Register a permission for this plugin
     pub fn register_permission(&self, permission: Permission) -> Result<(), String> {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         // Ensure the permission has the correct namespace
         if !permission
             .node
@@ -381,6 +406,8 @@ impl Context {
     /// Check if a player has a permission
     #[must_use]
     pub fn player_has_permission(&self, player_uuid: &uuid::Uuid, permission: &str) -> bool {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         // If the player isn't online, we need to find their op level
         let player_op_level = self
             .server
@@ -414,6 +441,8 @@ impl Context {
     ) where
         H: EventRoHandler<E> + 'static,
     {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         let handler: Arc<dyn DynEventHandler> = Arc::new(TypedEventRoHandler {
             handler,
             priority,
@@ -446,6 +475,8 @@ impl Context {
     ) where
         H: EventRwHandler<E> + 'static,
     {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         let handler: Arc<dyn DynEventHandler> = Arc::new(TypedEventRwHandler {
             handler,
             priority,
@@ -467,6 +498,8 @@ impl Context {
     /// # Constraints
     /// The handler must implement the `DynEventHandler` trait.
     pub fn register_event_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         self.plugin_manager
             .register_dyn_if(event_type, handler, || !self.is_closed());
     }
@@ -497,6 +530,8 @@ impl Context {
         &self,
         loader: Arc<dyn crate::plugin::loader::PluginLoader>,
     ) -> crate::plugin::LoaderRetry {
+        #[cfg(feature = "monitoring")]
+        self.observe_api_call();
         self.plugin_manager
             .add_owned_loader(&self.server, Some(self), loader)
             .await

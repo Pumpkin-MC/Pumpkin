@@ -512,7 +512,10 @@ pub async fn init_plugin(
     legacy_sync_reentry: &LegacySyncReentry,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
     let mut store = Store::new(engine, PluginHostState::new());
+    #[cfg(not(feature = "monitoring"))]
     store.limiter(|state| &mut state.limits);
+    #[cfg(feature = "monitoring")]
+    PluginHostState::monitor_store(&mut store);
     let plugin = legacy_sync_reentry
         .scope_bootstrap(plugin_pre.instantiate_async(&mut store))
         .await

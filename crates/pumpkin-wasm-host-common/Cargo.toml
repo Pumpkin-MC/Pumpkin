@@ -33,5 +33,8 @@ wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 wasmtime-wasi-http = { workspace = true }
 
+[features]
+monitoring = ["pumpkin-core/monitoring", "wasmtime/call-hook"]
+
 [lints]
 workspace = true

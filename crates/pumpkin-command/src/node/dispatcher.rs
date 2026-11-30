@@ -347,17 +347,22 @@ impl<S: CommandSource> CommandDispatcher<S> {
     /// # Note
     /// This does not cache parsed input.
     pub fn execute_input(&self, input: &str, source: &S) -> Result<i32, CommandSyntaxError> {
+        #[cfg(feature = "monitoring")]
+        let started = std::time::Instant::now();
         let mut reader = StringReader::new(input);
 
         // A disabled command must behave as if it does not exist from every
         // execution path, not just `handle_command`. This backstop covers
         // programmatic callers such as `/execute run <command>`, which reach the
         // dispatcher here without going through `handle_command`.
-        if self.is_disabled(Self::command_name(input)) {
-            return Err(Self::unknown_command_error(&reader));
-        }
-
-        self.execute_reader(&mut reader, source)
+        let result = if self.is_disabled(Self::command_name(input)) {
+            Err(Self::unknown_command_error(&reader))
+        } else {
+            self.execute_reader(&mut reader, source)
+        };
+        #[cfg(feature = "monitoring")]
+        source.record_command(started.elapsed(), result.is_err());
+        result
     }
 
     /// Executes the given command in a [`StringReader`] with the provided source, returning a result of execution.
@@ -526,15 +531,6 @@ impl<S: CommandSource> CommandDispatcher<S> {
             {
                 input = sliced;
             }
-        }
-
-        // A command that has been turned off in the configuration must behave as
-        // if it does not exist, so we report the usual "unknown command" error
-        // before either dispatcher gets a chance to run it.
-        if self.is_disabled(Self::command_name(input)) {
-            let reader = StringReader::new(input);
-            Self::send_error_to_source(source, Self::unknown_command_error(&reader), input);
-            return;
         }
 
         let output = self.execute_input(input, source);

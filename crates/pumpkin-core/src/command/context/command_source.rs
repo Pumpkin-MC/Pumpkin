@@ -464,6 +464,23 @@ impl CommandSource {
 }
 
 impl pumpkin_command::source::CommandSource for CommandSource {
+    #[cfg(feature = "monitoring")]
+    fn record_command(&self, elapsed: std::time::Duration, failed: bool) {
+        if let Some(metrics) = self
+            .server
+            .as_ref()
+            .and_then(|server| server.monitoring.get())
+        {
+            metrics.activity.commands.increment(1);
+            if failed {
+                metrics.activity.command_failures.increment(1);
+            }
+            metrics
+                .activity
+                .record(crate::monitoring::activity::Stage::Command, elapsed);
+        }
+    }
+
     fn send_message(&self, message: TextComponent) {
         self.send_message(message);
     }

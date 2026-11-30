@@ -80,6 +80,27 @@ fn record_deallocation(shard: &AllocatorShard, size: usize) {
     shard.deallocations.fetch_add(1, Relaxed);
 }
 
+static WASM_LINEAR_MEMORY: AtomicU64 = AtomicU64::new(0);
+
+/// Tracks approved linear-memory growth for one live Wasm store.
+#[derive(Default)]
+pub struct WasmLinearMemory(u64);
+
+impl WasmLinearMemory {
+    /// Adds approved linear-memory bytes to this store's estimate.
+    pub fn grow(&mut self, bytes: usize) {
+        let added = (bytes as u64).min(u64::MAX - self.0);
+        self.0 += added;
+        WASM_LINEAR_MEMORY.fetch_add(added, Relaxed);
+    }
+}
+
+impl Drop for WasmLinearMemory {
+    fn drop(&mut self) {
+        WASM_LINEAR_MEMORY.fetch_sub(self.0, Relaxed);
+    }
+}
+
 /// Counts successful Rust allocations made through the process system allocator.
 pub struct MonitoringAllocator;
 
@@ -134,6 +155,7 @@ pub(super) struct MemoryMetrics {
     allocated: Counter,
     allocation_duration: Histogram,
     heap: Gauge,
+    wasm: Gauge,
     #[cfg(target_os = "linux")]
     linux: linux::MemoryMetrics,
 }
@@ -183,12 +205,14 @@ impl MemoryMetrics {
             allocated: counter!("pumpkin_allocator_allocated_bytes_total"),
             allocation_duration: histogram!("pumpkin_allocator_allocation_duration_seconds"),
             heap: gauge!("pumpkin_subsystem_memory_bytes", "subsystem" => "rust_heap"),
+            wasm: gauge!("pumpkin_subsystem_memory_bytes", "subsystem" => "wasm_linear_memory"),
             #[cfg(target_os = "linux")]
             linux: linux::MemoryMetrics::register(),
         }
     }
 
     pub(super) fn sample(&mut self, system: &mut sysinfo::System, pid: sysinfo::Pid) {
+        self.wasm.set(WASM_LINEAR_MEMORY.load(Relaxed) as f64);
         system.refresh_memory();
         self.available.set(system.available_memory() as f64);
         if let Some(process) = system.process(pid) {

@@ -43,7 +43,12 @@ stages!(Stage,
     Inventory => "inventory",
     Teleport => "teleport",
     PlayerTracking => "player_tracking",
-
+    PluginHandler => "plugin_handler",
+    PluginDispatch => "plugin_dispatch",
+    PluginInitialization => "plugin_initialization",
+    PluginExecution => "plugin_execution",
+    WasmExecution => "wasm_execution",
+    Command => "command",
 );
 
 const HOT_SAMPLE_PERIOD: u8 = 16;
@@ -67,6 +72,12 @@ pub struct Activity {
     dropped: Counter,
     pub(crate) spawned: Counter,
     pub(crate) despawned: Counter,
+    pub(crate) commands: Counter,
+    pub(crate) command_failures: Counter,
+    pub(crate) plugin_calls: Counter,
+    pub(crate) plugin_errors: Counter,
+    pub(crate) native_api_calls: Counter,
+    pub(crate) wasm_api_calls: Counter,
     players_peak: AtomicUsize,
     player_peak_gauge: Gauge,
 }
@@ -75,7 +86,7 @@ impl Activity {
     pub(super) fn register() -> Self {
         describe_histogram!(
             "pumpkin_activity_duration_seconds",
-            "Elapsed time of entity and player operations."
+            "Elapsed time of entity, player, plugin and command operations."
         );
         describe_histogram!(
             "pumpkin_entity_island_size",
@@ -97,6 +108,26 @@ impl Activity {
             "pumpkin_entities_despawned_total",
             "Live non-player entities removed by the world, excluding chunk unloads."
         );
+        describe_counter!(
+            "pumpkin_commands_total",
+            "Command dispatches processed by the server."
+        );
+        describe_counter!(
+            "pumpkin_command_failures_total",
+            "Command dispatches that reported failure."
+        );
+        describe_counter!(
+            "pumpkin_plugin_calls_total",
+            "Completed plugin lifecycle, IPC and Wasm event calls with explicit outcomes."
+        );
+        describe_counter!(
+            "pumpkin_plugin_errors_total",
+            "Failed plugin lifecycle, IPC and Wasm event calls."
+        );
+        describe_counter!(
+            "pumpkin_plugin_api_calls_total",
+            "Plugin API calls observed at a host API boundary."
+        );
         describe_gauge!(
             "pumpkin_players_peak",
             "Highest observed concurrently admitted network players since startup."
@@ -113,6 +144,12 @@ impl Activity {
             dropped: counter!("pumpkin_activity_samples_dropped_total"),
             spawned: counter!("pumpkin_entities_spawned_total"),
             despawned: counter!("pumpkin_entities_despawned_total"),
+            commands: counter!("pumpkin_commands_total"),
+            command_failures: counter!("pumpkin_command_failures_total"),
+            plugin_calls: counter!("pumpkin_plugin_calls_total"),
+            plugin_errors: counter!("pumpkin_plugin_errors_total"),
+            native_api_calls: counter!("pumpkin_plugin_api_calls_total", "interface" => "native_context"),
+            wasm_api_calls: counter!("pumpkin_plugin_api_calls_total", "interface" => "wasm_host"),
             players_peak: AtomicUsize::new(0),
             player_peak_gauge: gauge!("pumpkin_players_peak"),
         }
@@ -127,6 +164,7 @@ impl Activity {
             activity: self,
             stage,
             start: Instant::now(),
+            include_plugin_execution: false,
         }
     }
 
@@ -156,6 +194,19 @@ impl Activity {
         self.players_peak.fetch_max(players, Relaxed);
     }
 
+    pub(crate) fn plugin_timer(&self, stage: Stage) -> Timer<'_> {
+        let mut timer = self.timer(stage);
+        timer.include_plugin_execution = true;
+        timer
+    }
+
+    pub(crate) fn plugin_result(&self, failed: bool) {
+        self.plugin_calls.increment(1);
+        if failed {
+            self.plugin_errors.increment(1);
+        }
+    }
+
     fn push(&self, sample: Sample) {
         if self.samples.push(sample).is_err() {
             self.dropped.increment(1);
@@ -182,12 +233,16 @@ pub struct Timer<'a> {
     activity: &'a Activity,
     stage: Stage,
     start: Instant,
+    include_plugin_execution: bool,
 }
 
 impl Drop for Timer<'_> {
     fn drop(&mut self) {
         let elapsed = self.start.elapsed();
         self.activity.record(self.stage, elapsed);
+        if self.include_plugin_execution {
+            self.activity.record(Stage::PluginExecution, elapsed);
+        }
     }
 }
 
@@ -199,6 +254,7 @@ pub(super) struct Population {
     active_entities: Gauge,
     block_entities: Gauge,
     islands: Gauge,
+    plugins: Gauge,
     encoded_chunks: Gauge,
 }
 
@@ -222,6 +278,10 @@ impl Population {
             "pumpkin_players_by_world",
             "Connected network players by world."
         );
+        describe_gauge!(
+            "pumpkin_plugins_loaded",
+            "Plugins registered as loaded across plugin loaders."
+        );
         Self {
             entity_types: HashMap::new(),
             worlds: HashMap::new(),
@@ -230,6 +290,7 @@ impl Population {
             active_entities: gauge!("pumpkin_active_entities"),
             block_entities: gauge!("pumpkin_block_entities"),
             islands: gauge!("pumpkin_entity_islands"),
+            plugins: gauge!("pumpkin_plugins_loaded"),
             encoded_chunks: gauge!("pumpkin_subsystem_memory_bytes", "subsystem" => "encoded_chunk_cache"),
         }
     }
@@ -299,6 +360,8 @@ impl Population {
         self.islands.set(islands as f64);
         self.encoded_chunks.set(encoded_chunk_bytes as f64);
         self.other_worlds.set(other_players as f64);
+        self.plugins
+            .set(server.plugin_manager.loaded_plugin_count() as f64);
         if let Some(metrics) = server.monitoring.get() {
             metrics.activity.observe_players(online);
         }

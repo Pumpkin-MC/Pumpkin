@@ -30,5 +30,8 @@ tracing.workspace = true
 uuid.workspace = true
 wasmtime = { workspace = true }
 
+[features]
+monitoring = ["pumpkin-wasm-host-common/monitoring"]
+
 [lints]
 workspace = true

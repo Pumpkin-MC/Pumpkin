@@ -409,14 +409,31 @@ impl PluginManager {
         if let Some(instance) = &instance {
             let mut unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
             unloading.push((self.id, token));
-            match UNLOADING_PLUGINS
+            #[cfg(feature = "monitoring")]
+            let activity = context
+                .server
+                .monitoring
+                .get()
+                .map(|metrics| &metrics.activity);
+            #[cfg(feature = "monitoring")]
+            let timer = activity.map(|activity| {
+                activity.timer(crate::monitoring::activity::Stage::PluginExecution)
+            });
+            let result = UNLOADING_PLUGINS
                 .scope(
                     unloading,
                     AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
                         .catch_unwind(),
                 )
-                .await
+                .await;
+            #[cfg(feature = "monitoring")]
             {
+                drop(timer);
+                if let Some(activity) = activity {
+                    activity.plugin_result(!matches!(&result, Ok(Ok(()))));
+                }
+            }
+            match result {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => warn!("Plugin {name} failed to unload cleanly: {e}"),
                 Err(_) => error!("Plugin {name} panicked in on_unload"),

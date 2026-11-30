@@ -921,7 +921,7 @@
         "spec": {
           "id": 18,
           "title": "Measured memory by subsystem",
-          "description": "Available memory observations by subsystem. Rust heap includes cached Rust buffers, so these series are not additive.",
+          "description": "Observed memory by subsystem. Rust heap and the encoded chunk cache overlap. Wasm linear memory is estimated from approved growth requests.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -964,6 +964,26 @@
                       }
                     },
                     "refId": "B",
+                    "hidden": false
+                  }
+                },
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "query": {
+                      "kind": "DataQuery",
+                      "group": "prometheus",
+                      "version": "v0",
+                      "datasource": {
+                        "name": "prometheus"
+                      },
+                      "spec": {
+                        "expr": "pumpkin_subsystem_memory_bytes{job=\"pumpkin\",subsystem=\"wasm_linear_memory\"}",
+                        "legendFormat": "Wasm linear memory",
+                        "range": true
+                      }
+                    },
+                    "refId": "C",
                     "hidden": false
                   }
                 }

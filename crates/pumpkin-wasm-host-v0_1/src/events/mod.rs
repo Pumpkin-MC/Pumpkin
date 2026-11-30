@@ -275,13 +275,16 @@ impl WasmPluginEventHandler {
         server: Arc<Server>,
         event: Box<dyn PendingWasmEvent>,
     ) -> wasmtime::Result<Box<dyn Any + Send>> {
+        #[cfg(feature = "monitoring")]
+        let monitored_server = server.clone();
         let handler_id = self.handler_id;
         let function = *self
             .plugin
             .instance::<crate::Plugin>()
             .func_handle_event()
             .func();
-        self.plugin
+        let result = self
+            .plugin
             .store
             .call_guest(move |mut guest| {
                 Box::pin(async move {
@@ -309,7 +312,10 @@ impl WasmPluginEventHandler {
                     Ok(guest.with(|mut store| event.from_wasm(returned_event, store.data_mut())))
                 })
             })
-            .await
+            .await;
+        #[cfg(feature = "monitoring")]
+        monitored_server.observe_plugin_result(result.is_err());
+        result
     }
 }
 

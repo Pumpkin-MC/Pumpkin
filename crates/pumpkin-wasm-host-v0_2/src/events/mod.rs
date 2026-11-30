@@ -1720,6 +1720,8 @@ impl DynEventHandler for WasmPluginEventHandler {
         Box::pin(async move {
             type ServerResource = Resource<crate::pumpkin::plugin::server::Server>;
 
+            #[cfg(feature = "monitoring")]
+            let monitored_server = server;
             let server = Arc::clone(server);
             let handler_id = self.handler_id;
             let function = *self
@@ -1747,6 +1749,8 @@ impl DynEventHandler for WasmPluginEventHandler {
                     result.and(cleanup)
                 })
             }).await;
+            #[cfg(feature = "monitoring")]
+            monitored_server.observe_plugin_result(result.is_err());
             if let Err(error) = result {
                 tracing::error!(handler_id, %error, "Wasm event dispatch failed");
             }

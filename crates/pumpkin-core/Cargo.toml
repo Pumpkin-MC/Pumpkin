@@ -117,7 +117,7 @@ tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 
 [features]
-monitoring = ["dep:metrics", "dep:metrics-exporter-prometheus", "pumpkin-config/monitoring", "pumpkin-protocol/monitoring", "pumpkin-world/monitoring"]
+monitoring = ["pumpkin-command/monitoring", "dep:metrics", "dep:metrics-exporter-prometheus", "pumpkin-config/monitoring", "pumpkin-protocol/monitoring", "pumpkin-world/monitoring"]
 
 [lints]
 workspace = true

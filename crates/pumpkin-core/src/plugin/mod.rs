@@ -1056,6 +1056,10 @@ impl PluginManager {
         let loader_clone = loader.clone();
 
         let task = server.spawn_task(async move {
+            #[cfg(feature = "monitoring")]
+            let activity = context.server.monitoring.get().map(|m| &m.activity);
+            #[cfg(feature = "monitoring")]
+            let initialization = activity.map(|m| m.plugin_timer(crate::monitoring::activity::Stage::PluginInitialization));
             // A panic must still reach the failure path, or the plugin stays Loading forever
             let result = INITIALIZING_PLUGIN
                 .scope(
@@ -1066,6 +1070,13 @@ impl PluginManager {
                 )
                 .await
                 .unwrap_or_else(|_| Err("on_load panicked".to_string()));
+            #[cfg(feature = "monitoring")]
+            {
+                drop(initialization);
+                if let Some(activity) = activity {
+                    activity.plugin_result(result.is_err());
+                }
+            }
             match result {
                 Ok(()) => {
                     // Update plugin state to loaded
@@ -1305,7 +1316,12 @@ impl PluginManager {
             let mut loader_found = false;
             for loader in &loaders {
                 if loader.can_load(&path) {
-                    match loader.load(&path).await {
+                    let loaded = loader.load(&path).await;
+                    #[cfg(feature = "monitoring")]
+                    if let Some(m) = server.monitoring.get() {
+                        m.activity.plugin_result(loaded.is_err());
+                    }
+                    match loaded {
                         Ok((instance, metadata, loader_data)) => {
                             let library = PendingLibrary::new(loader, loader_data);
                             let instance = instance;
@@ -1617,7 +1633,12 @@ impl PluginManager {
                 // A loader took it, so it is no longer waiting for one
                 self.unloaded_files.write().await.remove(path);
 
-                let (instance, metadata, loader_data) = match loader.load(path).await {
+                let loaded = loader.load(path).await;
+                #[cfg(feature = "monitoring")]
+                if let Some(m) = server.monitoring.get() {
+                    m.activity.plugin_result(loaded.is_err());
+                }
+                let (instance, metadata, loader_data) = match loaded {
                     Ok(loaded) => loaded,
                     Err(err) => {
                         error!("Failed to load plugin from {:?}: {}", path, err);
@@ -1912,6 +1933,14 @@ impl PluginManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins.iter().any(|p| p.metadata.name == name)
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn loaded_plugin_count(&self) -> usize {
+        self.plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
     }
 
     /// Get list of loaded plugins
@@ -2246,17 +2275,21 @@ impl PluginManager {
         event: E,
         handlers: &[Arc<dyn DynEventHandler>],
     ) -> E {
+        #[cfg(feature = "monitoring")]
+        let activity = server.monitoring.get().map(|m| &m.activity);
+        #[cfg(feature = "monitoring")]
+        let _dispatch =
+            activity.map(|m| m.timer(crate::monitoring::activity::Stage::PluginDispatch));
         let slot = Arc::new(RwLock::new(Some(event)));
 
         for handler in handlers.iter().filter(|handler| handler.is_blocking()) {
             let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
 
-            handler
-                .handle_dyn(
-                    server,
-                    QueuedEvent(QueuedEventInner::ReadWrite(slot_clone.write_owned().await)),
-                )
-                .await;
+            let event = QueuedEvent(QueuedEventInner::ReadWrite(slot_clone.write_owned().await));
+            #[cfg(feature = "monitoring")]
+            let _handler =
+                activity.map(|m| m.plugin_timer(crate::monitoring::activity::Stage::PluginHandler));
+            handler.handle_dyn(server, event).await;
         }
 
         join_all(
@@ -2266,14 +2299,13 @@ impl PluginManager {
                 .map(|handler| {
                     let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
                     async {
-                        handler
-                            .handle_dyn(
-                                server,
-                                QueuedEvent(QueuedEventInner::ReadOnly(
-                                    slot_clone.read_owned().await,
-                                )),
-                            )
-                            .await;
+                        let event =
+                            QueuedEvent(QueuedEventInner::ReadOnly(slot_clone.read_owned().await));
+                        #[cfg(feature = "monitoring")]
+                        let _handler = activity.map(|m| {
+                            m.plugin_timer(crate::monitoring::activity::Stage::PluginHandler)
+                        });
+                        handler.handle_dyn(server, event).await;
                     }
                 }),
         )
@@ -2347,10 +2379,32 @@ impl PluginManager {
                 .iter()
                 .find(|p| p.metadata.name == recipient)
                 .ok_or(())?;
-            target_plugin.instance.clone()
+            let instance = target_plugin.instance.clone();
+            #[cfg(feature = "monitoring")]
+            let instance = (
+                instance,
+                target_plugin
+                    .context
+                    .server
+                    .monitoring
+                    .get()
+                    .map(|m| m.activity.clone()),
+            );
+            instance
         };
+        #[cfg(feature = "monitoring")]
+        let (instance, activity) = instance;
         if let Some(instance) = instance {
-            Ok(instance.on_ipc_message(sender, message).await)
+            #[cfg(feature = "monitoring")]
+            let _timer = activity
+                .as_ref()
+                .map(|m| m.timer(crate::monitoring::activity::Stage::PluginExecution));
+            let result = instance.on_ipc_message(sender, message).await;
+            #[cfg(feature = "monitoring")]
+            if let Some(activity) = &activity {
+                activity.plugin_result(result.is_err());
+            }
+            Ok(result)
         } else {
             Err(())
         }
