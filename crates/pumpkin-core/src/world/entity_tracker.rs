@@ -323,14 +323,15 @@ impl TrackedEntity {
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .take_path(pos)
             });
-            let yaw = pack_degrees(entity.yaw.load());
-            let pitch = pack_degrees(entity.pitch.load());
+            // Read once, so an absolute move carries the angles its baselines store.
+            let rot = (entity.yaw.load(), entity.pitch.load());
+            let (yaw, pitch) = (pack_degrees(rot.0), pack_degrees(rot.1));
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
                 || pitch != entity.last_sent_pitch.load(Relaxed);
 
             if self.entity.is_passenger() {
                 if rot_changed {
-                    self.send_move(entity, MoveSync::Rot, yaw, pitch, || {
+                    self.send_move(entity, MoveSync::Rot, rot, || {
                         entity.last_sent_yaw.store(yaw, Relaxed);
                         entity.last_sent_pitch.store(pitch, Relaxed);
                     });
@@ -346,7 +347,7 @@ impl TrackedEntity {
                 if let Some(sync) = sync {
                     let (sends_position, sends_rotation) =
                         (sync.sends_position(), sync.sends_rotation());
-                    self.send_move(entity, sync, yaw, pitch, || {
+                    self.send_move(entity, sync, rot, || {
                         if sends_position {
                             entity.last_sent_pos.store(pos);
                         }
@@ -457,7 +458,8 @@ impl TrackedEntity {
 
     /// Java only -> Bedrock uses [`Self::send_bedrock_move`].
     /// `sent` moves the baselines of the move.
-    fn send_move(&self, entity: &Entity, sync: MoveSync, yaw: u8, pitch: u8, sent: impl FnOnce()) {
+    fn send_move(&self, entity: &Entity, sync: MoveSync, rot: (f32, f32), sent: impl FnOnce()) {
+        let (yaw, pitch) = (pack_degrees(rot.0), pack_degrees(rot.1));
         let on_ground = entity.on_ground.load(Relaxed);
         let id = VarInt(self.entity_id);
         match sync {
@@ -481,8 +483,8 @@ impl TrackedEntity {
                     id,
                     pos,
                     entity.velocity.load(),
-                    entity.yaw.load(),
-                    entity.pitch.load(),
+                    rot.0,
+                    rot.1,
                     on_ground,
                 );
                 send_to_watchers_then(self, &Stepped { packet, steps }, sent);
