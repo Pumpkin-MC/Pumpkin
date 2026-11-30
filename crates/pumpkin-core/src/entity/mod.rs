@@ -599,6 +599,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         1
     }
 
+    /// Whether this entity is a flying vehicle exempt from floating-vehicle kicks.
+    fn is_flying_vehicle(&self) -> bool {
+        false
+    }
+
     /// Called after a passenger has been added to this entity.
     fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
 

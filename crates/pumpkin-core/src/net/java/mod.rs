@@ -203,6 +203,14 @@ pub struct JavaClient {
     pub packet_limiter: PacketRateLimiter,
     /// ID of the last vehicle ridden by this player.
     pub last_vehicle_id: AtomicCell<Option<i32>>,
+    /// Whether the player was floating on their last move packet.
+    pub client_is_floating: AtomicBool,
+    /// Consecutive ticks the player has been floating on foot.
+    pub above_ground_tick_count: AtomicI32,
+    /// Whether the player's controlled vehicle was floating on its last move packet.
+    pub client_vehicle_is_floating: AtomicBool,
+    /// Consecutive ticks the player has been floating a non-flying vehicle.
+    pub above_ground_vehicle_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
 }
@@ -244,6 +252,10 @@ impl JavaClient {
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
             last_vehicle_id: AtomicCell::new(None),
+            client_is_floating: AtomicBool::new(false),
+            above_ground_tick_count: AtomicI32::new(0),
+            client_vehicle_is_floating: AtomicBool::new(false),
+            above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -251,6 +263,15 @@ impl JavaClient {
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
     pub fn suspend_flushing(&self) {
         self.suspend_flushing.store(true, Ordering::Release);
+    }
+
+    pub fn reset_flying_ticks(&self) {
+        self.client_is_floating.store(false, Ordering::Relaxed);
+        self.above_ground_tick_count.store(0, Ordering::Relaxed);
+        self.client_vehicle_is_floating
+            .store(false, Ordering::Relaxed);
+        self.above_ground_vehicle_tick_count
+            .store(0, Ordering::Relaxed);
     }
 
     /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.
@@ -1207,7 +1228,11 @@ impl JavaClient {
                 );
             }
             id if id == SMoveVehicle::to_id(version) => {
-                self.handle_move_vehicle(player, &SMoveVehicle::read(&mut payload, &version)?);
+                self.handle_move_vehicle(
+                    player,
+                    &SMoveVehicle::read(&mut payload, &version)?,
+                    server,
+                );
             }
             id if id == SPaddleBoat::to_id(version) => {
                 self.handle_paddle_boat(player, &SPaddleBoat::read(&mut payload, &version)?);
