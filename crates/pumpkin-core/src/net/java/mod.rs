@@ -205,7 +205,10 @@ pub struct JavaClient {
     pub pending_block_entity_resync: std::sync::Mutex<Vec<pumpkin_util::math::position::BlockPos>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
-    /// ID of the last vehicle ridden by this player.
+    /// Whether the player was floating on their last move packet.
+    pub client_is_floating: AtomicBool,
+    /// Consecutive ticks the player has been floating on foot.
+    pub above_ground_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
 }
@@ -248,6 +251,8 @@ impl JavaClient {
             packet_sequence: AtomicI32::new(-1),
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
+            client_is_floating: AtomicBool::new(false),
+            above_ground_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -255,6 +260,12 @@ impl JavaClient {
     /// Vanilla `ServerCommonPacketListenerImpl.suspendFlushing`.
     pub fn suspend_flushing(&self) {
         self.suspend_flushing.store(true, Ordering::Release);
+    }
+
+    pub fn reset_flying_ticks(&self) {
+        self.client_is_floating.store(false, Ordering::Relaxed);
+        self.above_ground_tick_count.store(0, Ordering::Relaxed);
+        // Vehicle floating state expires with the teleport ID or riding revision.
     }
 
     /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.

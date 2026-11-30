@@ -2,10 +2,10 @@ use pumpkin_data::Block;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
+use super::super::DEFAULT_GRAVITY;
 use super::BoatEntity;
 use crate::entity::EntityBase;
 
-pub(super) const DEFAULT_GRAVITY: f64 = 0.04;
 const WATER_OFFSET: f64 = 0.001;
 
 #[derive(Clone, Copy, PartialEq, Eq)]

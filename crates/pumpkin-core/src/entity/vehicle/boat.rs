@@ -390,10 +390,6 @@ impl EntityBase for BoatEntity {
             && self.get_entity().has_passengers()
     }
 
-    fn client_vehicle_float_threshold(&self) -> Option<f64> {
-        Some(-0.03125)
-    }
-
     fn vehicle_dismount_position(
         &self,
         passenger: &dyn EntityBase,
@@ -744,7 +740,7 @@ impl EntityBase for BoatEntity {
         if self.get_entity().has_no_gravity() {
             0.0
         } else {
-            physics::DEFAULT_GRAVITY
+            super::DEFAULT_GRAVITY
         }
     }
 }

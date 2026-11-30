@@ -898,6 +898,52 @@ async fn outbound_packets_before_marker(
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_vehicle_floating_uses_gravity_and_resets_with_allow_flight() -> TestResult {
+    use crate::entity::passive::horse::HorseEntity;
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    world
+        .level
+        .loaded_chunks
+        .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+    let (rider, _peer) = java_rider(&server, &world, "Notch")?;
+    let client = rider.client.java().ok_or("Missing Java client")?;
+    let horse = HorseEntity::new(Entity::new(world.clone(), CENTER, &EntityType::HORSE));
+    horse.mob_entity.read_legacy_saddle(true);
+    assert!(world.spawn_entity(horse.clone()));
+    let carrier = horse.get_entity();
+    carrier.add_passenger_silently(horse.clone(), rider.clone());
+    crate::entity::position_rider(horse.as_ref(), rider.as_ref());
+    assert_mounted(carrier, rider.get_entity());
+    assert!(world.no_blocks_around(horse.as_ref(), carrier.bounding_box.load()));
+    let allow_flight = &server.management_hub.settings.allow_flight;
+    allow_flight.store(false, Ordering::Relaxed);
+
+    for (attempt, offset) in [0.25, 0.5].into_iter().enumerate() {
+        let target = CENTER.add_raw(offset, 0.0, 0.0);
+        queue_vehicle_position(&rider, target, 0.0)?;
+        World::process_player_packets(&world.players.load());
+        assert_eq!(carrier.pos.load(), target);
+
+        for _ in 0..80 {
+            client.tick_vehicle_floating(&rider, false);
+        }
+        assert!(!client.is_closed());
+        if attempt == 0 {
+            allow_flight.store(true, Ordering::Relaxed);
+            rider.tick(&server);
+            assert!(!client.is_closed());
+            allow_flight.store(false, Ordering::Relaxed);
+        }
+    }
+    rider.tick(&server);
+    assert!(client.is_closed());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_vehicle_movement_preserves_a_saddled_horses_cart_collision_rule() -> TestResult {
     use crate::entity::passive::horse::HorseEntity;
     use pumpkin_data::packet::CURRENT_MC_VERSION;

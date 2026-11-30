@@ -609,6 +609,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         1
     }
 
+    /// Whether this entity is a flying vehicle exempt from floating-vehicle kicks.
+    fn is_flying_vehicle(&self) -> bool {
+        false
+    }
+
     /// Called after a passenger has been added to this entity.
     fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
 
@@ -1155,10 +1160,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Whether vehicle tick behavior can reach beyond the island planner's bounds.
     fn vehicle_requires_serial_tick(&self) -> bool {
         false
-    }
-
-    fn client_vehicle_float_threshold(&self) -> Option<f64> {
-        None
     }
 
     fn vehicle_dismount_position(

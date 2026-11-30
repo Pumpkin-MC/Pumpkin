@@ -10,10 +10,10 @@ use pumpkin_data::{
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::math::{atan2, cos, position::BlockPos, sin, vector3::Vector3, wrap_degrees};
 
+use super::super::DEFAULT_GRAVITY;
 use super::{MinecartEntity, MinecartKind, container};
 use crate::{entity::EntityBase, world::World};
 
-const GRAVITY: f64 = 0.04;
 const WATER_GRAVITY: f64 = 0.005;
 pub(super) const AIR_DRAG: f64 = 0.95f32 as f64;
 const RAIL_HEIGHT_OFFSET: f64 = 0.0625;
@@ -165,7 +165,7 @@ impl MinecartEntity {
         } else if entity.touching_water.load(Relaxed) {
             WATER_GRAVITY
         } else {
-            GRAVITY
+            DEFAULT_GRAVITY
         }
     }
 

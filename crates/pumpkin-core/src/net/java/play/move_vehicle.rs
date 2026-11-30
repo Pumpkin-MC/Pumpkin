@@ -14,6 +14,7 @@ use pumpkin_util::text::TextComponent;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{EntityBase, position_rider, position_riders};
+use crate::net::DisconnectReason;
 use crate::net::java::JavaClient;
 use crate::plugin::api::events::vehicle::vehicle_move::VehicleMoveEvent;
 use crate::server::Server;
@@ -22,11 +23,21 @@ use crate::world::chunker;
 #[derive(Clone, Copy)]
 pub(in crate::net::java) struct VehicleMovement {
     root_id: i32,
+    rider_revision: u64,
+    teleport_id: i32,
     first_good: Vector3<f64>,
     last_good: Vector3<f64>,
     last_rider_position: Option<(u64, Vector3<f64>)>,
     floating: bool,
-    floating_ticks: u16,
+    floating_ticks: i32,
+}
+
+impl VehicleMovement {
+    fn is_current(&self, player: &Player, root_id: i32) -> bool {
+        self.root_id == root_id
+            && self.rider_revision == player.get_entity().riding_revision()
+            && self.teleport_id == player.teleport_id_count.load(Ordering::Acquire)
+    }
 }
 
 fn root_vehicle(player: &Player) -> Option<Arc<dyn EntityBase>> {
@@ -89,35 +100,51 @@ impl JavaClient {
                 let previous = self
                     .vehicle_movement
                     .load()
-                    .filter(|state| state.root_id == entity.entity_id);
-                let floating = previous.is_some_and(|state| state.floating)
-                    && player.world().server.upgrade().is_some_and(|server| {
-                        !server
-                            .management_hub
-                            .settings
-                            .allow_flight
-                            .load(Ordering::Relaxed)
-                    });
-                let floating_ticks = previous
-                    .filter(|_| floating)
-                    .map_or(0, |state| state.floating_ticks.saturating_add(1));
-                if floating_ticks > 160 {
-                    self.try_kick(&TextComponent::translate(
-                        translation::java::MULTIPLAYER_DISCONNECT_FLYING,
-                        [],
-                    ));
-                }
+                    .filter(|state| state.is_current(player, entity.entity_id));
                 VehicleMovement {
                     root_id: entity.entity_id,
+                    rider_revision: player.get_entity().riding_revision(),
+                    teleport_id: player.teleport_id_count.load(Ordering::Acquire),
                     first_good: pos,
                     last_good: pos,
                     last_rider_position: None,
-                    floating,
-                    floating_ticks,
+                    floating: previous.is_some_and(|state| state.floating),
+                    floating_ticks: previous.map_or(0, |state| state.floating_ticks),
                 }
             });
         self.vehicle_movement.store(state);
         state.is_some()
+    }
+
+    pub(crate) fn tick_vehicle_floating(&self, player: &Player, allow_flight: bool) {
+        let Some(mut state) = self.vehicle_movement.load() else {
+            return;
+        };
+        let kick = if state.floating
+            && !allow_flight
+            && let Some(root) = root_vehicle(player)
+            && state.is_current(player, root.get_entity().entity_id)
+            && controls(player, root.as_ref())
+            && !root.is_flying_vehicle()
+            && !root.get_entity().has_no_gravity()
+        {
+            state.floating_ticks = state.floating_ticks.saturating_add(1);
+            state.floating_ticks > Player::get_maximum_flying_ticks(root.as_ref())
+        } else {
+            state.floating = false;
+            false
+        };
+        if !state.floating || kick {
+            state.floating = false;
+            state.floating_ticks = 0;
+        }
+        self.vehicle_movement.store(Some(state));
+        if kick {
+            player.kick(
+                DisconnectReason::Kicked,
+                &TextComponent::translate(translation::java::MULTIPLAYER_DISCONNECT_FLYING, []),
+            );
+        }
     }
 
     pub(crate) fn last_vehicle_rider_position(&self, attachment: u64) -> Option<Vector3<f64>> {
@@ -171,7 +198,7 @@ impl JavaClient {
         let Some(mut state) = self
             .vehicle_movement
             .load()
-            .filter(|state| state.root_id == vehicle.entity_id)
+            .filter(|state| state.is_current(player, vehicle.entity_id))
         else {
             return;
         };
@@ -310,17 +337,17 @@ impl JavaClient {
             state.last_rider_position = Some((rider.riding_revision(), rider.pos.load()));
         }
         state.last_good = target;
-        state.floating = root
-            .client_vehicle_float_threshold()
-            .is_some_and(|minimum| requested.y >= minimum)
+        state.floating = state.is_current(player, vehicle.entity_id)
+            && requested.y >= -0.03125
             && !was_supported
+            && !root.is_flying_vehicle()
             && !vehicle.has_no_gravity()
             && !server
                 .management_hub
                 .settings
                 .allow_flight
                 .load(Ordering::Relaxed)
-            && no_blocks_around(&world, vehicle.bounding_box.load());
+            && world.no_blocks_around(root, vehicle.bounding_box.load());
         self.vehicle_movement.store(Some(state));
         self.commit_vehicle_rider_move(player, root, target, delta);
     }
@@ -407,12 +434,6 @@ fn check_ride_in_lava(player: &Player, vehicle: &dyn EntityBase, pos: Vector3<f6
             vehicle.get_entity().entity_type.resource_name
         )),
     });
-}
-
-fn no_blocks_around(world: &crate::world::World, bounds: BoundingBox) -> bool {
-    let area = bounds.expand_all(0.0625).expand_towards(0.0, -0.55, 0.0);
-    BlockPos::iterate(area.min_block_pos(), area.max_block_pos())
-        .all(|pos| world.get_block_state(&pos).is_air())
 }
 
 fn clips_fall_resetting_block(
