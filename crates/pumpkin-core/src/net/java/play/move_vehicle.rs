@@ -13,7 +13,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
-use crate::entity::{EntityBase, position_rider};
+use crate::entity::{EntityBase, position_rider, position_riders};
 use crate::net::java::JavaClient;
 use crate::plugin::api::events::vehicle::vehicle_move::VehicleMoveEvent;
 use crate::server::Server;
@@ -295,12 +295,17 @@ impl JavaClient {
         if let Some(living) = root.get_living_entity() {
             living.fall(root, delta.y, packet.on_ground);
         }
+        if !vehicle.uses_vehicle_collisions() {
+            position_riders(root);
+        }
         if player
             .get_entity()
             .get_vehicle()
             .is_some_and(|mount| mount.get_entity().entity_id == vehicle.entity_id)
         {
-            position_rider(root, player.as_ref());
+            if vehicle.uses_vehicle_collisions() {
+                position_rider(root, player.as_ref());
+            }
             let rider = player.get_entity();
             state.last_rider_position = Some((rider.riding_revision(), rider.pos.load()));
         }

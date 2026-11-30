@@ -1,13 +1,17 @@
 use arc_swap::ArcSwap;
-use futures::future::join_all;
+use futures::{FutureExt, future::join_all};
 use loader::{LoaderError, PluginLoader, native::NativePluginLoader};
-use notify::{EventKind, RecursiveMode, Watcher, event::ModifyKind};
 use std::{
     any::Any,
+    borrow::Cow,
     collections::{HashMap, HashSet},
+    panic::AssertUnwindSafe,
     path::{Path, PathBuf},
     pin::{Pin, pin},
-    sync::{Arc, RwLock as SyncRwLock, atomic::AtomicBool},
+    sync::{
+        Arc, Mutex as SyncMutex, PoisonError, RwLock as SyncRwLock,
+        atomic::{AtomicBool, AtomicU64},
+    },
     thread::ThreadId,
     time::Duration,
 };
@@ -16,7 +20,7 @@ use tokio::{
     sync::{Notify, OwnedRwLockReadGuard, OwnedRwLockWriteGuard, RwLock},
     task::JoinHandle,
 };
-use tracing::{debug, error, info, warn};
+use tracing::{error, info, warn};
 
 pub mod api;
 pub mod cache;
@@ -26,19 +30,40 @@ pub mod loader;
 /// Plugins can request these permissions in their metadata to access specific
 /// host features.
 pub mod permissions;
+mod reloading;
+mod unload;
+
+use unload::{UnloadGuard, release_library};
 
 use crate::{
     LOGGER_IMPL,
     net::{bedrock::BedrockVersions, java::JavaVersions},
     server::Server,
 };
+
+tokio::task_local! {
+    /// The plugin whose `on_load` runs on this task
+    static INITIALIZING_PLUGIN: PluginKey;
+    /// Manager id and token of each plugin whose `on_unload` runs on this task
+    static UNLOADING_PLUGINS: Vec<(u64, u64)>;
+}
+
+/// A plugin and the manager that owns it, since managers can hold same-named plugins.
+type PluginKey = (u64, String);
+
+/// Gives every manager its own id.
+static NEXT_MANAGER_ID: AtomicU64 = AtomicU64::new(0);
+
+/// (waiting plugin, awaited plugin) for every `on_load` waiting on an initialization.
+/// Shared by all managers, a cycle can run through more than one.
+static INIT_WAITS: SyncMutex<Vec<(PluginKey, PluginKey)>> = SyncMutex::new(Vec::new());
 pub use api::*;
 
 pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 8;
+pub const PLUGIN_API_VERSION: u32 = 10;
 
 const PLUGIN_DIR: &str = "./plugins";
 
@@ -256,16 +281,277 @@ pub enum PluginState {
     Failed(String),
 }
 
+/// State of a plugin file the manager knows about, running or not.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PluginStatus {
+    Active,
+    Loading,
+    /// Unloaded on request
+    Unloaded,
+    /// Turned off in the configuration
+    Disabled,
+    /// Unsigned while `allow_unsigned` is off
+    Unsigned,
+    PermissionDenied,
+    /// Loader or initialization error
+    Failed(String),
+    /// No loader accepts the file
+    NoLoader,
+}
+
+impl PluginStatus {
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
+        matches!(self, Self::Active)
+    }
+}
+
+impl std::fmt::Display for PluginStatus {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Active => f.write_str("Active"),
+            Self::Loading => f.write_str("Loading"),
+            Self::Unloaded => f.write_str("Unloaded"),
+            Self::Disabled => f.write_str("Disabled in the server configuration"),
+            Self::Unsigned => {
+                f.write_str("Unsigned or invalid signature, and allow_unsigned is off")
+            }
+            Self::PermissionDenied => f.write_str("Permission request denied"),
+            Self::Failed(error) => write!(f, "Failed: {error}"),
+            Self::NoLoader => f.write_str("No plugin loader accepts this file"),
+        }
+    }
+}
+
+/// A plugin file, running or not.
+#[derive(Debug, Clone)]
+pub struct PluginEntry {
+    /// `None` when the file never got far enough to name itself
+    pub metadata: Option<PluginMetadata>,
+    pub path: PathBuf,
+    pub status: PluginStatus,
+    /// False while the loader holds it and cannot release it at runtime
+    pub can_unload: bool,
+}
+
+impl PluginEntry {
+    /// The plugin name, or the file name when it never named itself.
+    #[must_use]
+    pub fn name(&self) -> Cow<'_, str> {
+        self.metadata.as_ref().map_or_else(
+            || self.path.file_name().unwrap_or_default().to_string_lossy(),
+            |metadata| Cow::Borrowed(metadata.name.as_str()),
+        )
+    }
+}
+
+/// Keeps the first, richer record when a later source names the same file again.
+///
+/// Another file declaring a known name stays listed.
+fn push_unless_known(entries: &mut Vec<PluginEntry>, entry: PluginEntry) {
+    if !entries
+        .iter()
+        .any(|known| known.name() == entry.name() && same_file(&known.path, &entry.path))
+    {
+        entries.push(entry);
+    }
+}
+
+/// Equal paths, or two spellings of one file.
+fn same_file(a: &Path, b: &Path) -> bool {
+    a == b || std::fs::canonicalize(a).is_ok_and(|a| std::fs::canonicalize(b).is_ok_and(|b| a == b))
+}
+
+/// Whether a file claims to be a plugin, by extension.
+fn is_plugin_file(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| {
+        ["wasm", "so", "dll", "dylib"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
+    })
+}
+
+/// Server permission namespaces, never a plugin name.
+const RESERVED_NAMESPACES: [&str; 2] = ["minecraft", "pumpkin"];
+
+/// How long an unload waits for events still running the plugin's handlers.
+const HANDLER_DRAIN_TIMEOUT: Duration = Duration::from_secs(5);
+const HANDLER_DRAIN_POLL: Duration = Duration::from_millis(10);
+
+/// A registered service and the plugin that registered it.
+pub(crate) struct Service {
+    pub(crate) owner: String,
+    pub(crate) payload: Arc<dyn Payload>,
+}
+
+/// Services by name, plus replaced ones a holder may still use.
+#[derive(Default)]
+pub(crate) struct Services {
+    active: HashMap<String, Service>,
+    /// Off the map, still drained with their owner.
+    replaced: Vec<Service>,
+}
+
+impl Services {
+    pub(crate) fn insert(&mut self, name: String, service: Service) {
+        // Only our count left: owner still loaded, safe to drop
+        // TODO: a holder with only a `Weak` can upgrade between this check and the drop
+        self.replaced
+            .retain(|old| Arc::strong_count(&old.payload) > 1);
+        // The same registration again retires nothing, its copy would never be pruned
+        let same = self.active.get(&name).is_some_and(|old| {
+            old.owner == service.owner && Arc::ptr_eq(&old.payload, &service.payload)
+        });
+        if let Some(old) = self.active.insert(name, service)
+            && !same
+        {
+            self.replaced.push(old);
+        }
+    }
+
+    pub(crate) fn get(&self, name: &str) -> Option<&Arc<dyn Payload>> {
+        self.active.get(name).map(|service| &service.payload)
+    }
+
+    /// Takes every service `owner` registered, replaced ones included.
+    fn take_owned(&mut self, owner: &str) -> Vec<Arc<dyn Payload>> {
+        let mut taken = Vec::new();
+        let mut take = |service: &Service| {
+            let keep = service.owner != owner;
+            // One handle per payload: a service under two names would count twice as in use
+            if !keep && !taken.iter().any(|t| Arc::ptr_eq(t, &service.payload)) {
+                taken.push(Arc::clone(&service.payload));
+            }
+            keep
+        };
+        self.active.retain(|_, service| take(service));
+        self.replaced.retain(|service| take(service));
+        taken
+    }
+}
+
+/// A plugin loader and the plugin that registered it, `None` for the server's own.
+struct RegisteredLoader {
+    owner: Option<String>,
+    loader: Arc<dyn PluginLoader>,
+}
+
+/// What adding a loader did with the plugin files waiting for one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoaderRetry {
+    /// Added, and this many of those files loaded
+    Loaded(usize),
+    /// Added from an `on_load`: those files load in the background, their outcome is not known yet
+    Pending,
+    /// Not added: its plugin is unloading, or the loader is registered already
+    Refused,
+}
+
+/// Keeps a plugin's library loaded for good. Its leftover work may run the loader's code too,
+/// so the loader stays held and its owner's unload keeps that library.
+fn keep_library(loader: &Arc<dyn PluginLoader>, loader_data: Box<dyn Any + Send + Sync>) {
+    Box::leak(loader_data);
+    std::mem::forget(Arc::clone(loader));
+}
+
+/// An `on_load` waiting on another plugin's initialization, for as long as the wait runs.
+struct InitWait {
+    edge: (PluginKey, PluginKey),
+}
+
+impl Drop for InitWait {
+    fn drop(&mut self) {
+        let mut waits = INIT_WAITS.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(index) = waits.iter().position(|edge| *edge == self.edge) {
+            waits.swap_remove(index);
+        }
+    }
+}
+
+/// Releases a plugin that was loaded but will not run.
+async fn discard_loaded(
+    instance: Arc<dyn Plugin>,
+    loader: &Arc<dyn PluginLoader>,
+    loader_data: Box<dyn Any + Send + Sync>,
+) {
+    // The instance's code lives in the library, so it goes first
+    drop(instance);
+    // Loader keeps the library, as `release_library` does. Its work may run the loader's
+    // code too, so the loader stays held and its owner's unload keeps that library
+    if !loader.can_unload() {
+        keep_library(loader, loader_data);
+        return;
+    }
+    loader.unload(loader_data).await.ok();
+}
+
+/// The library of a loaded plugin no record owns yet.
+///
+/// Dropped unclaimed, by a cancelled load, it stays mapped: work the plugin's factory started
+/// may still run its code. The instance is declared after it, so it drops first.
+struct PendingLibrary {
+    loader: Arc<dyn PluginLoader>,
+    data: Option<Box<dyn Any + Send + Sync>>,
+}
+
+impl PendingLibrary {
+    fn new(loader: &Arc<dyn PluginLoader>, data: Box<dyn Any + Send + Sync>) -> Self {
+        Self {
+            loader: Arc::clone(loader),
+            data: Some(data),
+        }
+    }
+
+    /// Hands the library to the plugin's record.
+    fn claim(mut self) -> Option<Box<dyn Any + Send + Sync>> {
+        self.data.take()
+    }
+
+    /// `discard_loaded` for the plugin of this library.
+    async fn discard(mut self, instance: Arc<dyn Plugin>) {
+        match self.data.take() {
+            Some(data) => discard_loaded(instance, &self.loader, data).await,
+            None => drop(instance),
+        }
+    }
+}
+
+impl Drop for PendingLibrary {
+    fn drop(&mut self) {
+        if let Some(data) = self.data.take() {
+            keep_library(&self.loader, data);
+        }
+    }
+}
+
+/// A started load and its initialization task.
+type LoadStart = (PluginId, tokio::task::JoinHandle<Result<(), String>>);
+
+/// A plugin a scan loaded but has not started yet. The instance drops before its library.
+type Prepared = (Arc<dyn Plugin>, PluginMetadata, PendingLibrary, PathBuf);
+
+/// One load of a plugin: a later load of the same name is another one.
+#[derive(Debug, Clone)]
+pub struct PluginId {
+    pub name: String,
+    token: u64,
+    /// Tokens count per manager
+    manager: u64,
+}
+
 /// Core plugin management system
 #[repr(C)]
 pub struct PluginManager {
     plugins: SyncRwLock<Vec<LoadedPlugin>>,
-    loaders: RwLock<Vec<Arc<dyn PluginLoader>>>,
+    next_plugin_token: AtomicU64,
+    loaders: RwLock<Vec<RegisteredLoader>>,
     pub handlers: Arc<ArcSwap<HandlerMap>>,
     pub java_versions: Arc<JavaVersions>,
     pub bedrock_versions: Arc<BedrockVersions>,
     unloaded_files: RwLock<HashSet<PathBuf>>,
-    services: Arc<RwLock<HashMap<String, Arc<dyn Payload>>>>,
+    /// Plugin files that are known but not running, by path
+    inactive: SyncRwLock<HashMap<PathBuf, PluginEntry>>,
+    services: Arc<RwLock<Services>>,
     // Plugin state tracking
     plugin_states: RwLock<HashMap<String, PluginState>>,
     // Notification for plugin state changes
@@ -276,6 +562,8 @@ pub struct PluginManager {
     // Thread ID of the thread that created the plugin manager.
     // Permission prompts use rustyline, which is only safe on this thread.
     main_thread_id: ThreadId,
+    /// Tells this manager's plugins from same-named ones of another manager
+    id: u64,
 }
 
 /// Represents a successfully loaded plugin
@@ -283,11 +571,14 @@ pub struct PluginManager {
 /// OS specific issues
 /// - Windows: Plugin cannot be unloaded, it can be only active or not
 struct LoadedPlugin {
+    token: u64,
     metadata: PluginMetadata,
     instance: Option<Arc<dyn Plugin>>,
     loader: Arc<dyn PluginLoader>,
     loader_data: Option<Box<dyn Any + Send + Sync>>,
     is_active: bool,
+    /// Claimed by an unload that has not finished
+    unloading: bool,
     context: Arc<Context>,
     path: PathBuf,
 }
@@ -303,6 +594,19 @@ pub enum ManagerError {
     IoError(#[from] std::io::Error),
     #[error("Dependency error: {0}")]
     DependencyError(String),
+    #[error("Waiting on plugin {0} would deadlock, its initialization waits on the caller")]
+    InitializationDeadlock(String),
+}
+
+impl ManagerError {
+    /// Unload done, only the library stays loaded.
+    #[must_use]
+    pub const fn is_library_in_use(&self) -> bool {
+        matches!(
+            self,
+            Self::LoaderError(LoaderError::LibraryInUse | LoaderError::CommandsResident)
+        )
+    }
 }
 
 impl Default for PluginManager {
@@ -315,178 +619,121 @@ impl PluginManager {
     /// Create a new plugin manager with the native loader and the given extra loaders
     #[must_use]
     pub fn new(extra_loaders: Vec<Arc<dyn PluginLoader>>) -> Self {
-        let mut loaders: Vec<Arc<dyn PluginLoader>> = vec![Arc::new(NativePluginLoader)];
-        loaders.extend(extra_loaders);
+        let loaders = std::iter::once(Arc::new(NativePluginLoader) as Arc<dyn PluginLoader>)
+            .chain(extra_loaders)
+            .map(|loader| RegisteredLoader {
+                owner: None,
+                loader,
+            })
+            .collect();
         Self {
             plugins: SyncRwLock::new(Vec::new()),
+            next_plugin_token: AtomicU64::new(0),
             loaders: RwLock::new(loaders),
             handlers: Arc::new(ArcSwap::from_pointee(HashMap::new())),
             java_versions: Arc::new(JavaVersions::new()),
             bedrock_versions: Arc::new(BedrockVersions::new()),
             unloaded_files: RwLock::new(HashSet::new()),
-            services: Arc::new(RwLock::new(HashMap::new())),
+            inactive: SyncRwLock::new(HashMap::new()),
+            services: Arc::new(RwLock::new(Services::default())),
             plugin_states: RwLock::new(HashMap::new()),
             state_notify: Arc::new(Notify::new()),
             hot_reload_task: RwLock::new(None),
             hot_reload_enabled: AtomicBool::new(false),
             main_thread_id: std::thread::current().id(),
+            id: NEXT_MANAGER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
-    }
-
-    /// Unload all loaded plugins
-    pub async fn unload_all_plugins(&self) -> Result<(), ManagerError> {
-        let plugin_names: Vec<String> = {
-            let plugins = self
-                .plugins
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            plugins
-                .iter()
-                .filter(|p| p.is_active)
-                .map(|p| p.metadata.name.clone())
-                .collect()
-        };
-
-        for name in plugin_names {
-            if let Err(e) = self.unload_plugin(&name).await {
-                error!("Failed to unload plugin {name}: {e}");
-            }
-        }
-
-        Ok(())
     }
 
     /// Add a new plugin loader implementation
-    pub async fn add_loader(self: &Arc<Self>, server: &Arc<Server>, loader: Arc<dyn PluginLoader>) {
-        self.loaders.write().await.push(loader);
+    pub async fn add_loader(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        loader: Arc<dyn PluginLoader>,
+    ) -> LoaderRetry {
+        self.add_owned_loader(server, None, loader).await
+    }
+
+    /// `owner`: plugin whose unload takes the loader off again. Refused once it unloads.
+    pub(crate) async fn add_owned_loader(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+        owner: Option<&Context>,
+        loader: Arc<dyn PluginLoader>,
+    ) -> LoaderRetry {
+        // Checked under the sweep's lock: no add can land after it
+        let mut loaders = self.loaders.write().await;
+        if owner.is_some_and(Context::is_closed) {
+            return LoaderRetry::Refused;
+        }
+        // One registration per loader: its owner is looked up by the loader alone
+        if loaders
+            .iter()
+            .any(|registered| Arc::ptr_eq(&registered.loader, &loader))
+        {
+            warn!("Plugin loader is registered already, not adding it again");
+            return LoaderRetry::Refused;
+        }
+        loaders.push(RegisteredLoader {
+            owner: owner.map(|context| context.get_metadata().name.clone()),
+            loader,
+        });
+        drop(loaders);
 
         // Try to load previously unloaded files with the new loader
-        self.retry_unloaded_files(server).await;
-    }
-
-    /// Start watching the plugins directory for changes
-    pub async fn start_watcher(self: &Arc<Self>, server: &Arc<Server>) -> Result<(), ManagerError> {
-        if self.hot_reload_task.read().await.is_some() {
-            return Ok(());
-        }
-
-        let (tx, mut rx) = tokio::sync::mpsc::channel(100);
-        let mut watcher = notify::recommended_watcher(move |res| {
-            if let Ok(event) = res {
-                let _ = tx.blocking_send(event);
-            }
-        })
-        .map_err(|e| ManagerError::IoError(std::io::Error::other(e)))?;
-
-        let plugin_dir = Path::new(PLUGIN_DIR);
-        if !plugin_dir.exists() {
-            std::fs::create_dir_all(plugin_dir)?;
-        }
-
-        watcher
-            .watch(plugin_dir, RecursiveMode::NonRecursive)
-            .map_err(|e| ManagerError::IoError(std::io::Error::other(e)))?;
-
-        let manager = self.clone();
-        let server_clone = Arc::clone(server);
-        let task = server.spawn_task(async move {
-            // Keep watcher alive by moving it into the task
-            let _watcher = watcher;
-
-            while let Some(event) = rx.recv().await {
-                if !manager
-                    .hot_reload_enabled
-                    .load(std::sync::atomic::Ordering::Relaxed)
-                {
-                    continue;
-                }
-
-                match event.kind {
-                    EventKind::Modify(ModifyKind::Data(_)) | EventKind::Create(_) => {
-                        for path in event.paths {
-                            if path.extension().is_some_and(|ext| ext == "wasm") {
-                                debug!("Detected change in plugin: {:?}", path);
-                                // Give it a small delay to ensure file is completely written
-                                tokio::time::sleep(Duration::from_millis(100)).await;
-
-                                // We need to find if this plugin is already loaded to unload it first
-                                let plugin_name = {
-                                    let plugins = manager
-                                        .plugins
-                                        .read()
-                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                    plugins
-                                        .iter()
-                                        .find(|p| p.path == path)
-                                        .map(|p| p.metadata.name.clone())
-                                };
-
-                                if let Some(name) = plugin_name {
-                                    info!("Hot-reloading plugin: {}", name);
-                                    let _ = manager.unload_plugin(&name).await;
-                                }
-
-                                // For now, we just try to load it. If it's already loaded,
-                                // the loader might handle it or we might get a duplicate.
-                                // Most WASM loaders will just create a new instance.
-                                if let Err(e) =
-                                    manager.start_loading_plugin(&server_clone, &path).await
-                                {
-                                    error!("Failed to hot-reload plugin {:?}: {}", path, e);
-                                }
-                            }
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
-
-        *self.hot_reload_task.write().await = Some(task);
-        self.set_hot_reload_enabled(true);
-        Ok(())
-    }
-
-    /// Stop watching the plugins directory for changes
-    pub async fn stop_watcher(&self) {
-        let mut task_lock = self.hot_reload_task.write().await;
-        if let Some(handle) = task_lock.take() {
-            handle.abort();
-        }
-        self.set_hot_reload_enabled(false);
-    }
-
-    pub fn set_hot_reload_enabled(&self, enabled: bool) {
-        self.hot_reload_enabled
-            .store(enabled, std::sync::atomic::Ordering::Relaxed);
-    }
-
-    pub fn is_hot_reload_enabled(&self) -> bool {
-        self.hot_reload_enabled
-            .load(std::sync::atomic::Ordering::Relaxed)
+        self.retry_unloaded_files(server).await
     }
 
     /// Retry loading files that couldn't be loaded previously
-    async fn retry_unloaded_files(self: &Arc<Self>, server: &Arc<Server>) {
-        let files_to_retry: Vec<PathBuf> =
+    async fn retry_unloaded_files(self: &Arc<Self>, server: &Arc<Server>) -> LoaderRetry {
+        // From an on_load, e.g. a plugin adding its loader: a retried plugin may depend on or
+        // wait on that caller. Off its task, so that wait is not taken for a cycle
+        if self.initializing_caller().is_some() {
+            let (manager, server) = (Arc::clone(self), Arc::clone(server));
+            tokio::spawn(async move { manager.start_unloaded_files(&server).await });
+            return LoaderRetry::Pending;
+        }
+        let loaded = join_all(self.start_unloaded_files(server).await)
+            .await
+            .into_iter()
+            .filter(|result| matches!(result, Ok(Ok(()))))
+            .count();
+        LoaderRetry::Loaded(loaded)
+    }
+
+    /// Starts loading the files that couldn't be loaded previously.
+    async fn start_unloaded_files(
+        self: &Arc<Self>,
+        server: &Arc<Server>,
+    ) -> Vec<tokio::task::JoinHandle<Result<(), String>>> {
+        let mut pending: Vec<PathBuf> =
             { self.unloaded_files.read().await.iter().cloned().collect() };
         let mut retry_tasks = Vec::new();
-
-        for path in files_to_retry {
-            if let Ok(task) = self.start_loading_plugin(server, &path).await {
-                retry_tasks.push(task);
+        // The files come in no set order, so one visited before its dependency is blocked on it.
+        // Those go again for as long as a pass still starts something
+        while !pending.is_empty() {
+            let started = retry_tasks.len();
+            let mut blocked = Vec::new();
+            for path in pending {
+                match self.start_loading_plugin(server, &path).await {
+                    Ok((_, task)) => retry_tasks.push(task),
+                    Err(ManagerError::DependencyError(_)) => blocked.push(path),
+                    Err(_) => {}
+                }
             }
+            if retry_tasks.len() == started {
+                break;
+            }
+            pending = blocked;
         }
-
-        // Wait for all retry tasks to complete
-        join_all(retry_tasks).await;
+        retry_tasks
     }
 
     /// Lets every loader run its per-tick work.
     pub fn tick_loaders(&self, server: &Arc<Server>) {
         if let Ok(loaders) = self.loaders.try_read() {
-            for loader in loaders.iter() {
-                loader.on_tick(server);
+            for registered in loaders.iter() {
+                registered.loader.on_tick(server);
             }
         }
     }
@@ -494,11 +741,41 @@ impl PluginManager {
     /// Get a clone of the loaders for context use
     #[must_use]
     pub async fn get_loaders(&self) -> Vec<Arc<dyn PluginLoader>> {
-        self.loaders.read().await.clone()
+        self.loaders
+            .read()
+            .await
+            .iter()
+            .map(|registered| Arc::clone(&registered.loader))
+            .collect()
     }
 
-    /// Helper for topological sort of plugins based on dependencies
-    fn topological_sort(plugins: &[(String, Vec<String>)]) -> Result<Vec<String>, String> {
+    /// Loaders a load may use: not those of a plugin that is unloading.
+    async fn usable_loaders(&self) -> Vec<Arc<dyn PluginLoader>> {
+        let loaders = self.loaders.read().await;
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        loaders
+            .iter()
+            .filter(|registered| {
+                registered.owner.as_deref().is_none_or(|owner| {
+                    plugins
+                        .iter()
+                        .any(|p| p.metadata.name == owner && !p.context.is_closed())
+                })
+            })
+            .map(|registered| Arc::clone(&registered.loader))
+            .collect()
+    }
+
+    /// Order plugins so that dependencies load before their dependents.
+    ///
+    /// Returns the load order together with the plugins that cannot be
+    /// loaded, each with the reason. A plugin whose dependencies can never
+    /// be satisfied (one is not installed, or they form a cycle) is left out
+    /// on its own, so it cannot stop the healthy plugins from loading.
+    fn topological_sort(plugins: &[(String, Vec<String>)]) -> (Vec<String>, Vec<(String, String)>) {
         fn visit(
             name: &str,
             deps_map: &HashMap<String, &Vec<String>>,
@@ -529,24 +806,30 @@ impl PluginManager {
             Ok(())
         }
         let mut sorted = Vec::new();
+        let mut skipped = Vec::new();
         let mut visited = HashSet::new();
-        let mut current_path = HashSet::new();
         let plugin_names: HashSet<String> = plugins.iter().map(|(n, _)| n.clone()).collect();
         let deps_map: HashMap<String, &Vec<String>> =
             plugins.iter().map(|(n, d)| (n.clone(), d)).collect();
 
         for (name, _) in plugins {
-            visit(
+            // One path per root: a failed traversal must not leave entries
+            // that would look like a cycle to the next root. Dependencies
+            // the failed run already loaded stay loaded.
+            let mut current_path = HashSet::new();
+            if let Err(reason) = visit(
                 name,
                 &deps_map,
                 &plugin_names,
                 &mut visited,
                 &mut current_path,
                 &mut sorted,
-            )?;
+            ) {
+                skipped.push((name.clone(), reason));
+            }
         }
 
-        Ok(sorted)
+        (sorted, skipped)
     }
 
     /// Ask the server owner if they allow the permissions requested by a plugin
@@ -555,8 +838,9 @@ impl PluginManager {
     /// `rustyline` console handle is neither `Send` nor `Sync`. Calling it from a
     /// different thread (e.g. the hot-reload watcher task) will panic.
     ///
-    /// Returns `(allowed, wait_time, cacheable)`. Non-main-thread denials are not
-    /// cacheable so the user gets prompted again on the next cold load.
+    /// Returns `(allowed, wait_time, cacheable)`. Denials without a prompt (non-main
+    /// thread, no interactive console) are not cacheable so the user gets prompted
+    /// again on the next load with a console.
     #[expect(clippy::print_stdout)]
     fn ask_permission_confirmation(
         &self,
@@ -601,7 +885,7 @@ impl PluginManager {
             "Do you want to allow these permissions and load the plugin?".bold()
         );
 
-        let mut rl_taken = if let Some(logger_option) = crate::LOGGER_IMPL.get()
+        let rl_taken = if let Some(logger_option) = crate::LOGGER_IMPL.get()
             && let Some((wrapper, _, _)) = logger_option
             && let Some(rl) = wrapper.take_readline()
         {
@@ -610,24 +894,22 @@ impl PluginManager {
             None
         };
 
-        let result = if let Some((_, ref mut rl)) = rl_taken {
-            rl.readline(&prompt).is_ok_and(|line| {
-                let input = line.trim().to_lowercase();
-                input == "y" || input == "yes"
-            })
-        } else {
+        let Some((wrapper, mut rl)) = rl_taken else {
             warn!(
-                "Console readline is not available; cannot prompt for plugin \"{}\" permissions",
-                metadata.name
+                "No interactive console to confirm permissions for plugin \"{}\"; pre-approve them with `allowed_permissions` in `[plugins.overrides.\"{}\"]`",
+                metadata.name, metadata.name
             );
-            false
+            return (false, start_time.elapsed(), false);
         };
 
-        if let Some((wrapper, rl)) = rl_taken {
-            wrapper.return_readline(rl);
-        }
+        // Only an answer is a decision; EOF or an interrupt leaves nothing to remember
+        let (result, cacheable) = rl.readline(&prompt).map_or((false, false), |line| {
+            let input = line.trim().to_lowercase();
+            (input == "y" || input == "yes", true)
+        });
+        wrapper.return_readline(rl);
 
-        (result, start_time.elapsed(), true)
+        (result, start_time.elapsed(), cacheable)
     }
 
     /// Spawn initialization for a single plugin
@@ -635,18 +917,14 @@ impl PluginManager {
     async fn spawn_plugin_initialization(
         self: &Arc<Self>,
         server: Arc<Server>,
+        // Before `instance`: a cancelled call drops parameters last to first, the instance's
+        // code must still be mapped when it drops
+        library: PendingLibrary,
         instance: Arc<dyn Plugin>,
         metadata: PluginMetadata,
-        loader_data: Box<dyn Any + Send + Sync>,
-        loader: Arc<dyn PluginLoader>,
         path: PathBuf,
-    ) -> Result<tokio::task::JoinHandle<()>, ManagerError> {
-        // Mark plugin as loading
-        self.plugin_states
-            .write()
-            .await
-            .insert(metadata.name.clone(), PluginState::Loading);
-
+    ) -> Result<LoadStart, ManagerError> {
+        let loader = Arc::clone(&library.loader);
         let context = Arc::new(Context::new(
             metadata.clone(),
             server.clone(),
@@ -654,52 +932,173 @@ impl PluginManager {
             Arc::clone(&LOGGER_IMPL),
         ));
 
-        // Create the plugin structure first
-        let plugin = LoadedPlugin {
-            metadata: metadata.clone(),
-            instance: None, // Will be set after successful initialization
-            loader: loader.clone(),
-            loader_data: Some(loader_data),
-            is_active: false, // Will be set to true after successful initialization
-            context: context.clone(),
-            path,
-        };
+        let plugin_path = path.clone();
 
-        let plugin_index = {
+        // Unload drops every node under `{name}:`: no server namespace, no other plugin's
+        let invalid = if RESERVED_NAMESPACES.contains(&metadata.name.as_str()) {
+            Some("is reserved by the server")
+        } else if metadata.name.contains(':') {
+            Some("contains ':'")
+        } else {
+            None
+        };
+        if let Some(invalid) = invalid {
+            let reason = format!("name {} {invalid}", metadata.name);
+            self.mark_inactive(&path, Some(&metadata), PluginStatus::Failed(reason.clone()));
+            library.discard(instance).await;
+            return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
+                format!("Plugin \"{}\": {reason}", metadata.name),
+            )));
+        }
+
+        // Claiming the name and inserting the record: two loads of
+        // the same plugin would otherwise both initialize and register handlers
+        let token = self
+            .next_plugin_token
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        // `None`: taken off already, or its owner is closed. The owner goes by token, a
+        // same-named replacement must not vouch for a retired loader. Looked up under the
+        // loaders lock: the owner's record keeps its name until its loader is off
+        let owner = {
+            let loaders = self.loaders.read().await;
+            match loaders
+                .iter()
+                .find(|registered| Arc::ptr_eq(&registered.loader, &loader))
+                .map(|registered| registered.owner.as_deref())
+            {
+                None => None,
+                Some(None) => Some(None),
+                Some(Some(owner)) => self
+                    .plugins
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .find(|p| p.metadata.name == owner && !p.context.is_closed())
+                    .map(|p| Some(p.token)),
+            }
+        };
+        // States first, then plugins, like `plugin_entries`; the Loading state is set in the same
+        // section so an unload in between cannot leave it stuck
+        let mut states = self.plugin_states.write().await;
+        let reserved = {
             let mut plugins = self
                 .plugins
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            plugins.push(plugin);
-            plugins.len() - 1
+            // Same lock as the owner's children snapshot, which comes after it closes: a child
+            // either shows up in it or sees the owner closed
+            let owner_gone = match owner {
+                None => true,
+                Some(None) => false,
+                Some(Some(owner)) => !plugins
+                    .iter()
+                    .any(|p| p.token == owner && !p.context.is_closed()),
+            };
+            if owner_gone {
+                Err((library, true))
+            } else if plugins.iter().any(|p| p.metadata.name == metadata.name) {
+                Err((library, false))
+            } else {
+                plugins.push(LoadedPlugin {
+                    token,
+                    metadata: metadata.clone(),
+                    instance: None, // Will be set after successful initialization
+                    loader: loader.clone(),
+                    loader_data: library.claim(),
+                    is_active: false, // Will be set to true after successful initialization
+                    unloading: false,
+                    context: context.clone(),
+                    path,
+                });
+                states.insert(metadata.name.clone(), PluginState::Loading);
+                Ok(())
+            }
         };
+        drop(states);
+
+        if let Err((library, owner_gone)) = reserved {
+            // Nothing owns the runtime the loader built -> release it again
+            library.discard(instance).await;
+            let reason = if owner_gone {
+                // Tried again once a loader for it is added. One added before the insert
+                // may have retried already, so it loads again here then, for this caller
+                self.unloaded_files
+                    .write()
+                    .await
+                    .insert(plugin_path.clone());
+                let usable = self.usable_loaders().await;
+                if usable.iter().any(|loader| loader.can_load(&plugin_path)) {
+                    return self.start_loading_boxed(&server, &plugin_path).await;
+                }
+                "lost its loader to an unload"
+            } else {
+                "is already loaded"
+            };
+            return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
+                format!("Plugin \"{}\" {reason}", metadata.name),
+            )));
+        }
 
         // Spawn async task for plugin initialization
         let self_ref_clone = Arc::clone(self);
         let state_notify = Arc::clone(&self.state_notify);
         let plugin_name = metadata.name.clone();
+        let manager_id = self.id;
+        let id = PluginId {
+            name: plugin_name.clone(),
+            token,
+            manager: manager_id,
+        };
         let loader_clone = loader.clone();
 
         let task = server.spawn_task(async move {
-            // Initialize the plugin
-            match instance.on_load(context.clone()).await {
+            // A panic must still reach the failure path, or the plugin stays Loading forever
+            let result = INITIALIZING_PLUGIN
+                .scope(
+                    (manager_id, plugin_name.clone()),
+                    // Called inside the block: a panic before the future exists is caught too
+                    AssertUnwindSafe(async { instance.on_load(context.clone()).await })
+                        .catch_unwind(),
+                )
+                .await
+                .unwrap_or_else(|_| Err("on_load panicked".to_string()));
+            match result {
                 Ok(()) => {
                     // Update plugin state to loaded
-                    {
+                    let still_reserved = {
                         let mut plugins = self_ref_clone
                             .plugins
                             .write()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(plugin) = plugins.get_mut(plugin_index) {
+                        if let Some(plugin) = plugins.iter_mut().find(|p| p.token == token) {
                             plugin.instance = Some(instance);
                             plugin.is_active = true;
+                            true
+                        } else {
+                            false
                         }
+                    };
+
+                    // Unloaded while it was still initializing, so this load owns nothing
+                    // any more
+                    if !still_reserved {
+                        warn!(
+                            "Plugin {plugin_name} was unloaded while it was initializing, dropping the load"
+                        );
+                        state_notify.notify_waiters();
+                        return Err("Unloaded while it was initializing".to_string());
                     }
+
                     self_ref_clone
                         .plugin_states
                         .write()
                         .await
                         .insert(plugin_name.clone(), PluginState::Loaded);
+                    self_ref_clone
+                        .inactive
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .remove(&plugin_path);
                     state_notify.notify_waiters();
 
                     info!("Loaded {} ({})", metadata.name, metadata.version);
@@ -710,11 +1109,73 @@ impl PluginManager {
                             metadata.name, metadata.permissions
                         );
                     }
+                    Ok(())
                 }
                 Err(e) => {
                     // Handle initialization failure
                     let error_msg = format!("Initialization failed: {e}");
-                    let _ = instance.on_unload(context).await;
+
+                    // Failed before the cleanup: a child's on_load waiting on this plugin must
+                    // go on, unloading that child below waits for it. The record keeps the name.
+                    // Marked unloading, so an owner's unload still waits for this cleanup
+                    let held = {
+                        let mut states = self_ref_clone.plugin_states.write().await;
+                        let held = self_ref_clone
+                            .plugins
+                            .write()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .iter_mut()
+                            .find(|p| p.token == token)
+                            .map(|p| p.unloading = true)
+                            .is_some();
+                        if held {
+                            states.insert(
+                                plugin_name.clone(),
+                                PluginState::Failed(error_msg.clone()),
+                            );
+                        }
+                        held
+                    };
+                    state_notify.notify_waiters();
+                    if !held {
+                        error!("Failed to initialize plugin {plugin_name}: {error_msg}");
+                        return Err(e);
+                    }
+                    let _unloading = UnloadGuard {
+                        manager: &self_ref_clone,
+                        token,
+                    };
+
+                    // on_load may have registered handlers, commands or permissions before
+                    // failing partway through, leaving them would block every future load.
+                    // Closed first: it can't add a loader the children snapshot misses
+                    context.close();
+                    let children_unloading =
+                        !self_ref_clone.unload_children(&plugin_name).await;
+                    let owner = self_ref_clone.loader_owner(&loader_clone).await;
+                    let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
+                    context.unregister_commands();
+                    context.unregister_permissions();
+                    // Unloading too: an owner unload its on_unload waits on gives up right away
+                    let mut unloading =
+                        UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
+                    unloading.push((manager_id, token));
+                    let _ = UNLOADING_PLUGINS
+                        .scope(
+                            unloading,
+                            AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
+                                .catch_unwind(),
+                        )
+                        .await;
+                    // on_unload can register again, that must not outlive the library
+                    registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
+                    // Last sweep: the plugin's own tasks can't register past it
+                    context.seal();
+                    context.unregister_commands();
+                    context.unregister_permissions();
+                    self_ref_clone.pin_owner(&context, owner.as_deref());
+                    // The instance's code lives in the library, so drop it before unloading
+                    drop(instance);
 
                     // Get the loader data before removing the plugin
                     let loader_data: Option<Box<dyn Any + Send + Sync>> = {
@@ -722,40 +1183,72 @@ impl PluginManager {
                             .plugins
                             .write()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if let Some(plugin) = plugins.get_mut(plugin_index) {
-                            plugin.loader_data.take()
-                        } else {
-                            None
-                        }
+                        plugins
+                            .iter_mut()
+                            .find(|p| p.token == token)
+                            .and_then(|plugin| plugin.loader_data.take())
                     };
 
-                    // Try to unload the plugin data
+                    // Library still in use: stays leaked, the name is free again anyway
                     if let Some(data) = loader_data {
-                        loader_clone.unload(data).await.ok();
+                        release_library(
+                            &plugin_name,
+                            registrations,
+                            None,
+                            &loader_clone,
+                            data,
+                            context.has_commands(),
+                            children_unloading,
+                        )
+                        .await
+                        .ok();
                     }
 
-                    {
-                        let mut plugins = self_ref_clone
-                            .plugins
-                            .write()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        if plugin_index < plugins.len() {
-                            plugins.remove(plugin_index);
+                    // Same states-then-plugins section as the reservation, so a new load of
+                    // this name cannot reserve in between and get its state overwritten
+                    let owned = {
+                        let mut states = self_ref_clone.plugin_states.write().await;
+                        let owned = {
+                            let mut plugins = self_ref_clone
+                                .plugins
+                                .write()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner);
+                            let index = plugins.iter().position(|p| p.token == token);
+                            if let Some(index) = index {
+                                plugins.remove(index);
+                            }
+                            index.is_some()
+                        };
+                        if owned {
+                            states.insert(
+                                plugin_name.clone(),
+                                PluginState::Failed(error_msg.clone()),
+                            );
+                            // Keep it listed with its error, so it can be tried again. In this
+                            // section: a load reserving the name next clears the entry after it
+                            self_ref_clone.mark_inactive(
+                                &plugin_path,
+                                Some(&metadata),
+                                PluginStatus::Failed(error_msg.clone()),
+                            );
                         }
+                        owned
                     };
-                    self_ref_clone
-                        .plugin_states
-                        .write()
-                        .await
-                        .insert(plugin_name.clone(), PluginState::Failed(error_msg.clone()));
                     state_notify.notify_waiters();
 
-                    error!("Failed to initialize plugin {plugin_name}: {error_msg}",);
+                    // Unloaded during on_unload
+                    if !owned {
+                        error!("Failed to initialize plugin {plugin_name}: {error_msg}");
+                        return Err(e);
+                    }
+
+                    error!("Failed to initialize plugin {plugin_name}: {error_msg}");
+                    Err(e)
                 }
             }
         });
 
-        Ok(task)
+        Ok((id, task))
     }
 
     /// Load all plugins from the plugin directory
@@ -775,10 +1268,17 @@ impl PluginManager {
         let mut cache = cache::PermissionCache::load(&cache_path).await;
 
         let mut prepared_plugins = Vec::new();
-        let loaders = self.loaders.read().await.clone();
+        let loaders = self.usable_loaders().await;
 
         for entry in std::fs::read_dir(path)? {
-            let entry = entry?;
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(e) => {
+                    self.discard_prepared(prepared_plugins, &e.to_string())
+                        .await;
+                    return Err(e.into());
+                }
+            };
             let path = entry.path();
 
             if path.is_dir() {
@@ -792,12 +1292,26 @@ impl PluginManager {
                 continue;
             }
 
+            // Loading a resident file again would build a second instance and loader handle
+            if self.is_path_resident(&path) {
+                continue;
+            }
+
             // Find a loader that can handle this file
             let mut loader_found = false;
             for loader in &loaders {
                 if loader.can_load(&path) {
                     match loader.load(&path).await {
                         Ok((instance, metadata, loader_data)) => {
+                            let library = PendingLibrary::new(loader, loader_data);
+                            let instance = instance;
+                            // A rescan must not register a second copy of something still resident
+                            if self.is_plugin_loaded(&metadata.name) {
+                                library.discard(instance).await;
+                                loader_found = true;
+                                break;
+                            }
+
                             let plugin_override =
                                 server.advanced_config.plugins.overrides.get(&metadata.name);
 
@@ -806,6 +1320,8 @@ impl PluginManager {
                                     "Plugin \"{}\" is disabled in configuration, skipping.",
                                     metadata.name
                                 );
+                                self.mark_inactive(&path, Some(&metadata), PluginStatus::Disabled);
+                                library.discard(instance).await;
                                 loader_found = true;
                                 break;
                             }
@@ -819,20 +1335,20 @@ impl PluginManager {
                                     "Plugin \"{}\" ({:?}) is unsigned or invalid and allow_unsigned is disabled in configuration, skipping.",
                                     metadata.name, path
                                 );
+                                self.mark_inactive(&path, Some(&metadata), PluginStatus::Unsigned);
+                                library.discard(instance).await;
                                 loader_found = true;
                                 break;
                             }
 
-                            prepared_plugins.push((
-                                instance,
-                                metadata,
-                                loader_data,
-                                loader.clone(),
-                                path.clone(),
-                            ));
+                            prepared_plugins.push((instance, metadata, library, path.clone()));
                             loader_found = true;
                         }
-                        Err(err) => error!("Failed to load plugin from {:?}: {}", path, err),
+                        Err(err) => {
+                            error!("Failed to load plugin from {:?}: {}", path, err);
+                            self.mark_load_failed(&path, &err);
+                            loader_found = true;
+                        }
                     }
                     break;
                 }
@@ -843,36 +1359,106 @@ impl PluginManager {
             }
         }
 
-        // Resolve dependencies
-        let metadata_list: Vec<(String, Vec<String>)> = prepared_plugins
-            .iter()
-            .map(|(_, m, _, _, _)| (m.name.clone(), m.dependencies.clone()))
-            .collect();
+        // Files declaring a name another file of this scan declared: released through their
+        // loader, the first one scanned loads
+        let (prepared_plugins, duplicates): (Vec<Prepared>, Vec<Prepared>) = {
+            let mut names = HashSet::new();
+            prepared_plugins
+                .into_iter()
+                .partition(|(_, metadata, _, _)| names.insert(metadata.name.clone()))
+        };
+        if !duplicates.is_empty() {
+            for (_, metadata, _, path) in &duplicates {
+                warn!(
+                    "Skipping plugin {path:?}: another file declares the name \"{}\"",
+                    metadata.name
+                );
+            }
+            self.discard_prepared(duplicates, "another file declares the same name")
+                .await;
+        }
 
-        let sorted_names =
-            Self::topological_sort(&metadata_list).map_err(ManagerError::DependencyError)?;
+        // Resolve dependencies
+        let mut metadata_list: Vec<(String, Vec<String>)> = prepared_plugins
+            .iter()
+            .map(|(_, m, _, _)| (m.name.clone(), m.dependencies.clone()))
+            .collect();
+        // A needed dependency that is still loading must finish (or fail) before it counts. The
+        // plugin calling this from its own on_load is never waited for, it would wait on itself
+        let caller = self.initializing_caller();
+        let needed: HashSet<&String> = metadata_list.iter().flat_map(|(_, deps)| deps).collect();
+        let loading: Vec<String> = self
+            .plugin_states
+            .read()
+            .await
+            .iter()
+            .filter(|(name, state)| {
+                matches!(state, PluginState::Loading)
+                    && needed.contains(name)
+                    && caller.as_ref() != Some(*name)
+            })
+            .map(|(name, _)| name.clone())
+            .collect();
+        // One that can't be waited on counts as missing, failing only its dependents below
+        for name in loading {
+            if let Err(e) = self.wait_for_initialization(&name).await {
+                warn!("Not waiting on plugin {name}: {e}");
+            }
+        }
+        // Active plugins satisfy dependencies, they are already initialized, so they have none left
+        // to resolve. Records still loading or kept after an unload are not active
+        let resident: Vec<(String, Vec<String>)> = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .filter(|p| p.is_active)
+            .map(|p| (p.metadata.name.clone(), Vec::new()))
+            .collect();
+        metadata_list.extend(resident);
+        // A dependency that is neither prepared nor active fails only its dependents, in the
+        // activity check below, not the whole pass
+        let known: HashSet<String> = metadata_list.iter().map(|(name, _)| name.clone()).collect();
+        for (_, deps) in &mut metadata_list {
+            deps.retain(|dep| known.contains(dep));
+        }
+
+        let (sorted_names, skipped) = Self::topological_sort(&metadata_list);
 
         // Map names back to prepared plugins
-        #[expect(clippy::type_complexity)]
-        let mut plugins_map: HashMap<
-            String,
-            (
-                Arc<dyn Plugin>,
-                PluginMetadata,
-                Box<dyn Any + Send + Sync>,
-                Arc<dyn PluginLoader>,
-                PathBuf,
-            ),
-        > = prepared_plugins
+        let mut plugins_map: HashMap<String, Prepared> = prepared_plugins
             .into_iter()
-            .map(|(i, m, d, l, p)| (m.name.clone(), (i, m, d, l, p)))
+            .map(|(i, m, l, p)| (m.name.clone(), (i, m, l, p)))
             .collect();
+        // Missing dependencies were dropped above, a cycle is what is left to skip one here
+        for (name, reason) in skipped {
+            error!("Skipping plugin {name}: {reason}");
+            if let Some(prepared) = plugins_map.remove(&name) {
+                self.discard_prepared(vec![prepared], &reason).await;
+            }
+        }
 
         let mut total_wait_time = std::time::Duration::ZERO;
 
         for name in sorted_names {
-            if let Some((instance, metadata, loader_data, loader, path)) = plugins_map.remove(&name)
-            {
+            if let Some((instance, metadata, library, path)) = plugins_map.remove(&name) {
+                // Declared after `library`, so a cancelled load drops it before its library
+                let instance = instance;
+                // A dependency that failed or was skipped earlier in this pass is not active
+                let missing = metadata
+                    .dependencies
+                    .iter()
+                    .find(|dep| !self.is_plugin_active(dep));
+                if let Some(dep) = missing {
+                    // TODO: retry it once a dependency this pass could not wait on finishes
+                    // initializing
+                    let reason = format!("dependency {dep} is not active");
+                    warn!("Skipping plugin \"{}\": {reason}", metadata.name);
+                    self.mark_inactive(&path, Some(&metadata), PluginStatus::Failed(reason));
+                    library.discard(instance).await;
+                    continue;
+                }
+
                 let (allowed, wait_time) = self
                     .clone()
                     .check_permissions_cached(&path, &metadata, &mut cache, &cache_path, server)
@@ -885,32 +1471,44 @@ impl PluginManager {
                         "Permission denied for plugin \"{}\", skipping loading.",
                         metadata.name
                     );
+                    self.mark_inactive(&path, Some(&metadata), PluginStatus::PermissionDenied);
+                    library.discard(instance).await;
                     continue;
                 }
 
                 match self
-                    .spawn_plugin_initialization(
-                        server.clone(),
-                        instance,
-                        metadata,
-                        loader_data,
-                        loader,
-                        path,
-                    )
+                    .spawn_plugin_initialization(server.clone(), library, instance, metadata, path)
                     .await
                 {
-                    Ok(task) => {
-                        // We must await each initialization to ensure dependencies are ready
-                        if let Err(err) = task.await {
-                            error!("Plugin initialization task panicked: {}", err);
+                    // Its on_load waiting on this caller is refused instead of deadlocking. It
+                    // keeps initializing, the rest of the pass goes on without it
+                    Ok((id, task)) => match self.enter_init_wait(&id.name) {
+                        Ok(_wait) => {
+                            // We must await each initialization to ensure dependencies are ready
+                            if let Err(err) = task.await {
+                                error!("Plugin initialization task panicked: {}", err);
+                            }
                         }
-                    }
+                        Err(e) => error!("Not waiting on plugin {name}: {e}"),
+                    },
                     Err(err) => error!("{}", err),
                 }
             }
         }
 
         Ok(total_wait_time)
+    }
+
+    /// Releases plugins a scan loaded but will not start, listing them with `reason`.
+    async fn discard_prepared(&self, prepared: Vec<Prepared>, reason: &str) {
+        for (instance, metadata, library, path) in prepared {
+            self.mark_inactive(
+                &path,
+                Some(&metadata),
+                PluginStatus::Failed(reason.to_string()),
+            );
+            library.discard(instance).await;
+        }
     }
 
     async fn check_permissions_cached(
@@ -988,26 +1586,51 @@ impl PluginManager {
         (allowed, wait_time)
     }
 
+    // Boxed: a load turned away from a retired loader loads again through it
+    fn start_loading_boxed<'a>(
+        self: &'a Arc<Self>,
+        server: &'a Arc<Server>,
+        path: &'a Path,
+    ) -> BoxFuture<'a, Result<LoadStart, ManagerError>> {
+        Box::pin(self.start_loading_plugin(server, path))
+    }
+
     /// Start loading a plugin asynchronously
     async fn start_loading_plugin(
         self: &Arc<Self>,
         server: &Arc<Server>,
         path: &Path,
-    ) -> Result<tokio::task::JoinHandle<()>, ManagerError> {
+    ) -> Result<LoadStart, ManagerError> {
         if !server.advanced_config.plugins.enabled {
             return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                 "Plugin system is disabled in configuration".to_string(),
             )));
         }
 
-        let loaders = self.loaders.read().await.clone();
+        let loaders = self.usable_loaders().await;
         for loader in &loaders {
             if loader.can_load(path) {
-                let (instance, metadata, loader_data) = loader.load(path).await?;
+                // A loader took it, so it is no longer waiting for one
+                self.unloaded_files.write().await.remove(path);
+
+                let (instance, metadata, loader_data) = match loader.load(path).await {
+                    Ok(loaded) => loaded,
+                    Err(err) => {
+                        error!("Failed to load plugin from {:?}: {}", path, err);
+                        self.mark_load_failed(path, &err);
+                        return Err(err.into());
+                    }
+                };
+                // A cancelled load keeps the library, the waits below can take long
+                let library = PendingLibrary::new(loader, loader_data);
+                // Declared after `library`, so a cancelled load drops it before its library
+                let instance = instance;
 
                 let plugin_override = server.advanced_config.plugins.overrides.get(&metadata.name);
 
                 if plugin_override.is_some_and(|o| !o.enabled) {
+                    self.mark_inactive(path, Some(&metadata), PluginStatus::Disabled);
+                    library.discard(instance).await;
                     return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                         format!("Plugin \"{}\" is disabled in configuration", metadata.name),
                     )));
@@ -1018,11 +1641,36 @@ impl PluginManager {
                     .unwrap_or(server.advanced_config.plugins.allow_unsigned);
 
                 if !allow_unsigned && !loader.is_signed(path) {
+                    self.mark_inactive(path, Some(&metadata), PluginStatus::Unsigned);
+                    library.discard(instance).await;
                     return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                         format!(
                             "Plugin \"{}\" is unsigned or invalid and allow_unsigned is disabled",
                             metadata.name
                         ),
+                    )));
+                }
+
+                // A dependency still initializing must finish first, one that can't be waited on
+                // counts as missing
+                let mut missing = None;
+                for dep in &metadata.dependencies {
+                    if self.wait_for_initialization(dep).await.is_err()
+                        || !self.is_plugin_active(dep)
+                    {
+                        missing = Some(dep.clone());
+                        break;
+                    }
+                }
+                if let Some(dep) = missing {
+                    let reason = format!("dependency {dep} is not active");
+                    self.mark_inactive(path, Some(&metadata), PluginStatus::Failed(reason.clone()));
+                    library.discard(instance).await;
+                    // Tried again when a loader is added: the dependency may come with it
+                    self.unloaded_files.write().await.insert(path.to_path_buf());
+                    return Err(ManagerError::DependencyError(format!(
+                        "Plugin \"{}\": {reason}",
+                        metadata.name
                     )));
                 }
 
@@ -1038,6 +1686,8 @@ impl PluginManager {
                         "Permission denied for plugin \"{}\", skipping loading.",
                         metadata.name
                     );
+                    self.mark_inactive(path, Some(&metadata), PluginStatus::PermissionDenied);
+                    library.discard(instance).await;
                     return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                         "Permission denied".to_string(),
                     )));
@@ -1046,10 +1696,9 @@ impl PluginManager {
                 return self
                     .spawn_plugin_initialization(
                         server.clone(),
+                        library,
                         instance,
                         metadata,
-                        loader_data,
-                        loader.clone(),
                         path.to_path_buf(),
                     )
                     .await;
@@ -1064,42 +1713,129 @@ impl PluginManager {
         ))
     }
 
-    /// Attempt to load a single plugin file
+    /// Attempt to load a single plugin file, returns the plugin the file declares
     pub async fn try_load_plugin(
         self: &Arc<Self>,
         server: &Arc<Server>,
         path: &Path,
-    ) -> Result<(), ManagerError> {
-        self.start_loading_plugin(server, path)
-            .await?
-            .await
+    ) -> Result<PluginId, ManagerError> {
+        let (id, task) = self.start_loading_plugin(server, path).await?;
+        // Its on_load waiting on this caller is refused instead of deadlocking
+        let _wait = self.enter_init_wait(&id.name)?;
+        task.await
             .map_err(|e| {
                 ManagerError::LoaderError(LoaderError::InitializationFailed(format!(
                     "Task join error: {e}"
                 )))
-            })
+            })?
+            .map_err(|e| ManagerError::LoaderError(LoaderError::InitializationFailed(e)))?;
+        Ok(id)
+    }
+
+    /// Wait until a plugin is no longer initializing, whether it succeeded or failed.
+    ///
+    /// From an `on_load`, waiting on a plugin whose initialization waits on the caller (or on the
+    /// caller itself) fails instead of deadlocking.
+    pub async fn wait_for_initialization(&self, plugin_name: &str) -> Result<(), ManagerError> {
+        let _wait = self.enter_init_wait(plugin_name)?;
+        loop {
+            // Create the waiter before checking, so a notify in between is not missed
+            let notified = self.state_notify.notified();
+            if !matches!(
+                self.plugin_states.read().await.get(plugin_name),
+                Some(PluginState::Loading)
+            ) {
+                return Ok(());
+            }
+            notified.await;
+        }
+    }
+
+    /// `wait_for_initialization`, for the load `token` of `name` only.
+    async fn wait_for_load(&self, name: &str, token: u64) -> Result<(), ManagerError> {
+        // Gone already: a later load of the name is not this one, waiting on it is no cycle
+        if !self.holds_load(token) {
+            return Err(ManagerError::PluginNotFound(name.to_string()));
+        }
+        let _wait = self.enter_init_wait(name)?;
+        loop {
+            let notified = self.state_notify.notified();
+            // One record per name, so a Loading state with this record is this load's
+            let loading = matches!(
+                self.plugin_states.read().await.get(name),
+                Some(PluginState::Loading)
+            ) && self.holds_load(token);
+            if !loading {
+                return Ok(());
+            }
+            notified.await;
+        }
+    }
+
+    /// Whether the record of load `token` is still there.
+    fn holds_load(&self, token: u64) -> bool {
+        self.plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .any(|p| p.token == token)
+    }
+
+    /// The plugin of this manager whose `on_load` runs on this task, if any.
+    fn initializing_caller(&self) -> Option<String> {
+        INITIALIZING_PLUGIN
+            .try_with(|(manager, name)| (*manager == self.id).then(|| name.clone()))
+            .ok()
+            .flatten()
+    }
+
+    /// Records that the calling `on_load` waits on `plugin_name`, unless that closes a cycle.
+    ///
+    /// `None` outside an `on_load`, nothing waits on such a caller.
+    fn enter_init_wait(&self, plugin_name: &str) -> Result<Option<InitWait>, ManagerError> {
+        let Ok(caller) = INITIALIZING_PLUGIN.try_with(Clone::clone) else {
+            return Ok(None);
+        };
+        let awaited = (self.id, plugin_name.to_string());
+        let mut waits = INIT_WAITS.lock().unwrap_or_else(PoisonError::into_inner);
+        // Follow what `plugin_name` waits on, reaching the caller means it waits on the caller
+        let mut pending = vec![awaited.clone()];
+        let mut seen = HashSet::new();
+        while let Some(name) = pending.pop() {
+            if name == caller {
+                return Err(ManagerError::InitializationDeadlock(
+                    plugin_name.to_string(),
+                ));
+            }
+            pending.extend(
+                waits
+                    .iter()
+                    .filter(|(waiter, _)| *waiter == name)
+                    .map(|(_, next)| next.clone()),
+            );
+            seen.insert(name);
+            pending.retain(|name| !seen.contains(name));
+        }
+        let edge = (caller, awaited);
+        waits.push(edge.clone());
+        Ok(Some(InitWait { edge }))
     }
 
     /// Wait for a plugin to finish loading
     pub async fn wait_for_plugin(&self, plugin_name: &str) -> Result<(), ManagerError> {
         loop {
-            let state = self.plugin_states.read().await.get(plugin_name).cloned();
-            if let Some(state) = state {
-                match state {
-                    PluginState::Loaded => return Ok(()),
-                    PluginState::Failed(error) => {
-                        return Err(ManagerError::LoaderError(
-                            LoaderError::InitializationFailed(error),
-                        ));
-                    }
-                    PluginState::Loading => {
-                        // Wait for state change notification
-                        self.state_notify.notified().await;
-                        continue;
-                    }
+            self.wait_for_initialization(plugin_name).await?;
+            match self.plugin_states.read().await.get(plugin_name).cloned() {
+                Some(PluginState::Loaded) => return Ok(()),
+                Some(PluginState::Failed(error)) => {
+                    return Err(ManagerError::LoaderError(
+                        LoaderError::InitializationFailed(error),
+                    ));
                 }
+                // A new load reserved the name after the wait
+                Some(PluginState::Loading) => {}
+                None => return Err(ManagerError::PluginNotFound(plugin_name.to_string())),
             }
-            return Err(ManagerError::PluginNotFound(plugin_name.to_string()));
         }
     }
 
@@ -1132,6 +1868,15 @@ impl PluginManager {
             .filter(|p| p.is_active && p.instance.is_some())
             .map(|p| p.metadata.clone())
             .collect()
+    }
+
+    /// Whether a loaded plugin came from this file.
+    fn is_path_resident(&self, path: &Path) -> bool {
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plugins.iter().any(|p| p.path == path)
     }
 
     /// Get telemetry information for all active plugins.
@@ -1175,56 +1920,186 @@ impl PluginManager {
         plugins.iter().map(|p| p.metadata.clone()).collect()
     }
 
-    /// Unload a plugin by name
-    pub async fn unload_plugin(&self, name: &str) -> Result<(), ManagerError> {
-        let mut plugin = {
-            let mut plugins = self
+    /// Every plugin file the manager knows about: running, unloaded, failed or without a loader.
+    ///
+    /// Sorted by name; the first, richer record wins when a file is listed more than once.
+    pub async fn plugin_entries(&self) -> Vec<PluginEntry> {
+        let states = self.plugin_states.read().await;
+
+        let mut entries: Vec<PluginEntry> = {
+            let plugins = self
                 .plugins
-                .write()
+                .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let index = plugins
+            plugins
                 .iter()
-                .position(|p| p.metadata.name == name)
-                .ok_or_else(|| ManagerError::PluginNotFound(name.to_string()))?;
-            plugins.remove(index)
+                .map(|p| PluginEntry {
+                    status: if p.is_active && p.instance.is_some() {
+                        PluginStatus::Active
+                    } else {
+                        match states.get(&p.metadata.name) {
+                            Some(PluginState::Loading) => PluginStatus::Loading,
+                            Some(PluginState::Failed(error)) => PluginStatus::Failed(error.clone()),
+                            _ => PluginStatus::Unloaded,
+                        }
+                    },
+                    metadata: Some(p.metadata.clone()),
+                    path: p.path.clone(),
+                    can_unload: p.loader.can_unload(),
+                })
+                .collect()
         };
+        drop(states);
 
-        self.unregister_handlers(name);
-        self.java_versions.unregister(name);
-        self.bedrock_versions.unregister(name);
-        plugin.context.unregister_commands();
-
-        if let Some(instance) = plugin.instance.take() {
-            instance.on_unload(plugin.context.clone()).await.ok();
-        }
-
-        if plugin.loader.can_unload() {
-            if let Some(data) = plugin.loader_data {
-                plugin.loader.unload(data).await?;
+        {
+            let inactive = self
+                .inactive
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for entry in inactive.values() {
+                push_unless_known(&mut entries, entry.clone());
             }
-        } else {
-            plugin.is_active = false;
-            self.plugins
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(plugin);
         }
 
-        // Remove from plugin states
-        self.plugin_states.write().await.remove(name);
+        for path in self.unloaded_files.read().await.iter() {
+            // Only files that claim to be a plugin, not a readme or a config next to them
+            if !is_plugin_file(path) {
+                continue;
+            }
+            push_unless_known(
+                &mut entries,
+                PluginEntry {
+                    metadata: None,
+                    path: path.clone(),
+                    status: PluginStatus::NoLoader,
+                    can_unload: true,
+                },
+            );
+        }
 
-        Ok(())
+        entries.sort_by(|a, b| a.name().cmp(&b.name()));
+        entries
     }
 
-    pub(crate) fn unregister_handlers(&self, source: &str) {
+    /// The plugin with this name, running or not.
+    ///
+    /// Reloading needs it: `unload_plugin` takes a name but `try_load_plugin` takes a file.
+    pub async fn plugin_entry(&self, name: &str) -> Option<PluginEntry> {
+        self.plugin_entries()
+            .await
+            .into_iter()
+            .find(|entry| entry.name() == name)
+    }
+
+    /// Record a failed load, keeping the metadata an earlier record of the file already had.
+    fn mark_load_failed(&self, path: &Path, err: &LoaderError) {
+        let metadata = self
+            .inactive
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(path)
+            .and_then(|entry| entry.metadata.clone());
+        self.mark_inactive(
+            path,
+            metadata.as_ref(),
+            PluginStatus::Failed(err.to_string()),
+        );
+    }
+
+    /// Records why a plugin file is not running, so it can be reported and not only logged.
+    fn mark_inactive(&self, path: &Path, metadata: Option<&PluginMetadata>, status: PluginStatus) {
+        self.inactive
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                path.to_path_buf(),
+                PluginEntry {
+                    metadata: metadata.cloned(),
+                    path: path.to_path_buf(),
+                    status,
+                    // Nothing is resident, so there is nothing that could block a load
+                    can_unload: true,
+                },
+            );
+    }
+
+    /// Names of every plugin the manager knows, running or not, for command completion.
+    #[must_use]
+    pub fn plugin_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = {
+            let plugins = self
+                .plugins
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            plugins.iter().map(|p| p.metadata.name.clone()).collect()
+        };
+
+        let inactive_names: Vec<String> = {
+            let inactive = self
+                .inactive
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inactive
+                .values()
+                .map(|entry| entry.name().into_owned())
+                .collect()
+        };
+        names.extend(inactive_names);
+
+        // Files without a loader are listed by file name, skip the lock if it is busy
+        if let Ok(files) = self.unloaded_files.try_read() {
+            names.extend(
+                files
+                    .iter()
+                    .filter(|path| is_plugin_file(path))
+                    .filter_map(|path| path.file_name())
+                    .map(|name| name.to_string_lossy().into_owned()),
+            );
+        }
+
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Names of plugins that are known but not running, for completing `load`.
+    #[must_use]
+    pub fn inactive_names(&self) -> Vec<String> {
+        let mut names: Vec<String> = {
+            let inactive = self
+                .inactive
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            inactive
+                .values()
+                .map(|entry| entry.name().into_owned())
+                .collect()
+        };
+
+        names.sort();
+        names
+    }
+
+    /// Takes a plugin's handlers off the map and returns them.
+    pub(crate) fn unregister_handlers(&self, source: &str) -> Vec<Arc<dyn DynEventHandler>> {
+        let mut removed = Vec::new();
         self.handlers.rcu(|handlers| {
+            // rcu retries on a concurrent change, only the last attempt counts
+            removed.clear();
             let mut new_handlers = (**handlers).clone();
             new_handlers.retain(|_, handlers| {
-                handlers.retain(|handler| handler.source() != Some(source));
+                handlers.retain(|handler| {
+                    let keep = handler.source() != Some(source);
+                    if !keep {
+                        removed.push(Arc::clone(handler));
+                    }
+                    keep
+                });
                 !handlers.is_empty()
             });
             Arc::new(new_handlers)
         });
+        removed
     }
 
     /// Get all plugins that are currently loading
@@ -1260,10 +2135,24 @@ impl PluginManager {
             .any(|state| matches!(state, PluginState::Loading))
     }
 
-    /// Wait for all plugins to finish loading
-    pub async fn wait_for_all_plugins(&self) {
-        while !self.all_plugins_loaded().await {
-            self.state_notify.notified().await;
+    /// Wait for all plugins to finish loading.
+    ///
+    /// Fails from an `on_load`, the caller itself is still loading.
+    pub async fn wait_for_all_plugins(&self) -> Result<(), ManagerError> {
+        loop {
+            let loading = self.get_loading_plugins().await;
+            if loading.is_empty() {
+                return Ok(());
+            }
+            // The caller is still loading, so waiting for everything would wait on itself
+            if let Some(caller) = self.initializing_caller()
+                && loading.contains(&caller)
+            {
+                return Err(ManagerError::InitializationDeadlock(caller));
+            }
+            for name in loading {
+                self.wait_for_initialization(&name).await?;
+            }
         }
     }
 
@@ -1312,7 +2201,21 @@ impl PluginManager {
     /// Register a dynamic event handler, that may be either blocking or
     /// unblocking, and that consumes a raw `QueuedEvent` handle.
     pub fn register_dyn(&self, event_type: &'static str, handler: &Arc<dyn DynEventHandler>) {
+        self.register_dyn_if(event_type, handler, || true);
+    }
+
+    /// Like [`Self::register_dyn`], but skipped once `accept` returns `false`.
+    pub(crate) fn register_dyn_if(
+        &self,
+        event_type: &'static str,
+        handler: &Arc<dyn DynEventHandler>,
+        accept: impl Fn() -> bool,
+    ) {
         self.handlers.rcu(|handlers| {
+            // Checked per attempt: an rcu that lost to the unload sweep sees the change on retry
+            if !accept() {
+                return Arc::clone(handlers);
+            }
             let mut new_handlers = (**handlers).clone();
             new_handlers
                 .entry(event_type)
@@ -1451,143 +2354,4 @@ impl PluginManager {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    use crate::plugin::events::server::ServerTickStartEvent;
-
-    #[tokio::test]
-    async fn queued_event_survives_caller_cancellation() {
-        let (submitted, queued) = tokio::sync::oneshot::channel();
-        let caller = tokio::spawn(async move {
-            let slot = Arc::new(RwLock::new(Some(ServerTickStartEvent::new(3))));
-            let slot_clone: Arc<RwLock<dyn EventSlot>> = slot.clone();
-            let handle = QueuedEvent(QueuedEventInner::ReadWrite(
-                slot_clone.try_write_owned().unwrap(),
-            ));
-            assert!(submitted.send(handle).is_ok());
-            std::future::pending::<()>().await;
-            drop(slot);
-        });
-
-        let mut handle = queued.await.unwrap();
-        caller.abort();
-        assert!(caller.await.unwrap_err().is_cancelled());
-        handle.write::<ServerTickStartEvent>().unwrap().tick = 4;
-        assert_eq!(handle.read::<ServerTickStartEvent>().unwrap().tick, 4);
-    }
-
-    #[tokio::test]
-    async fn queued_event_shares_edits_and_expires_after_dispatch() {
-        let slot = Arc::new(RwLock::new(Some(ServerTickStartEvent::new(1))));
-
-        {
-            let mut blocking = QueuedEvent(QueuedEventInner::ReadWrite(
-                (slot.clone() as Arc<RwLock<dyn EventSlot>>)
-                    .write_owned()
-                    .await,
-            ));
-
-            blocking.write::<ServerTickStartEvent>().unwrap().tick = 2;
-        };
-
-        {
-            let mut notification = QueuedEvent(QueuedEventInner::ReadOnly(
-                (slot.clone() as Arc<RwLock<dyn EventSlot>>)
-                    .read_owned()
-                    .await,
-            ));
-
-            assert!(notification.write::<ServerTickStartEvent>().is_none());
-            assert_eq!(notification.read::<ServerTickStartEvent>().unwrap().tick, 2);
-        };
-
-        {
-            let mut guard = slot.write().await;
-            let event = guard.payload_mut().unwrap();
-            event
-                .as_any_mut()
-                .downcast_mut::<ServerTickStartEvent>()
-                .unwrap()
-                .tick = 3;
-        };
-
-        {
-            let guard = slot.read().await;
-            let event = guard.payload().unwrap();
-            assert_eq!(
-                event
-                    .as_any()
-                    .downcast_ref::<ServerTickStartEvent>()
-                    .unwrap()
-                    .tick,
-                3
-            );
-        };
-
-        {
-            let notification = QueuedEvent(QueuedEventInner::ReadOnly(
-                (slot.clone() as Arc<RwLock<dyn EventSlot>>)
-                    .read_owned()
-                    .await,
-            ));
-
-            assert_eq!(notification.read::<ServerTickStartEvent>().unwrap().tick, 3);
-        };
-
-        assert_eq!(slot.write().await.take().unwrap().tick, 3);
-
-        {
-            let notification = QueuedEvent(QueuedEventInner::ReadOnly(
-                (slot.clone() as Arc<RwLock<dyn EventSlot>>)
-                    .read_owned()
-                    .await,
-            ));
-            assert!(notification.read::<ServerTickStartEvent>().is_none());
-        };
-
-        {
-            let mut blocking = QueuedEvent(QueuedEventInner::ReadWrite(
-                (slot.clone() as Arc<RwLock<dyn EventSlot>>)
-                    .write_owned()
-                    .await,
-            ));
-
-            assert!(blocking.write::<ServerTickStartEvent>().is_none());
-        };
-        assert!(slot.read().await.payload().is_none());
-    }
-
-    #[tokio::test]
-    async fn topological_sort() {
-        let plugins = vec![
-            ("A".to_string(), vec!["B".to_string()]),
-            ("B".to_string(), vec!["C".to_string()]),
-            ("C".to_string(), vec![]),
-        ];
-        let sorted = PluginManager::topological_sort(&plugins).unwrap();
-        assert_eq!(sorted, vec!["C", "B", "A"]);
-
-        let plugins_complex = vec![
-            ("A".to_string(), vec!["B".to_string(), "C".to_string()]),
-            ("B".to_string(), vec!["D".to_string()]),
-            ("C".to_string(), vec!["D".to_string()]),
-            ("D".to_string(), vec![]),
-        ];
-        let sorted = PluginManager::topological_sort(&plugins_complex).unwrap();
-        // Multiple valid sorts possible, but D must be before B and C, and B, C must be before A.
-        assert_eq!(sorted[0], "D");
-        assert!(sorted[1] == "B" || sorted[1] == "C");
-        assert!(sorted[2] == "B" || sorted[2] == "C");
-        assert_eq!(sorted[3], "A");
-
-        let plugins_circular = vec![
-            ("A".to_string(), vec!["B".to_string()]),
-            ("B".to_string(), vec!["A".to_string()]),
-        ];
-        assert!(PluginManager::topological_sort(&plugins_circular).is_err());
-
-        let plugins_missing = vec![("A".to_string(), vec!["B".to_string()])];
-        assert!(PluginManager::topological_sort(&plugins_missing).is_err());
-    }
-}
+mod tests;

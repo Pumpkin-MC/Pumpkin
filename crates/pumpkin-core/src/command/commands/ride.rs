@@ -80,11 +80,10 @@ impl CommandExecutor for RideMountExecutor {
             return Err(ERROR_WRONG_DIMENSION.create_without_context());
         }
 
-        if !vehicle.get_entity().add_passenger_with_capacity(
-            vehicle.clone(),
-            target.clone(),
-            usize::MAX,
-        ) {
+        if !vehicle
+            .get_entity()
+            .add_passenger_forced(vehicle.clone(), target.clone())
+        {
             return Err(ERROR_MOUNT_FAILED
                 .create_without_context(target.get_display_name(), vehicle.get_display_name()));
         }

@@ -256,6 +256,10 @@ pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'st
 }
 
 pub trait EntityBase: Send + Sync + std::any::Any {
+    fn dismount_location_for_passenger(&self, _passenger: &dyn EntityBase) -> Option<Vector3<f64>> {
+        None
+    }
+
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         self.get_entity().write_nbt(nbt);
         if let Some(living) = self.get_living_entity() {
@@ -584,6 +588,33 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Notifies this leash holder that an entity leashed to it experienced an elastic interaction.
+    fn notify_leash_holder(&self, _leashed: &dyn EntityBase) {}
+
+    /// Checks whether this entity can accept the given passenger.
+    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        let passengers = self
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        passengers.len() < self.max_passengers()
+            && !passengers
+                .iter()
+                .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
+    }
+
+    /// Maximum number of passengers this entity can carry.
+    fn max_passengers(&self) -> usize {
+        1
+    }
+
+    /// Called after a passenger has been added to this entity.
+    fn on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
+
+    /// Called after a passenger has been removed from this entity.
+    fn on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
+
     fn leash_snap_distance(&self) -> f64 {
         Entity::LEASH_SNAP_DISTANCE
     }
@@ -591,7 +622,6 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     fn leash_elastic_distance(&self) -> f64 {
         Entity::LEASH_ELASTIC_DISTANCE
     }
-
     fn is_spectator(&self) -> bool {
         false
     }
@@ -629,7 +659,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
-    fn is_collidable(&self, _entity: Option<Box<dyn EntityBase>>) -> bool {
+    fn is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
         false
     }
 
@@ -1344,6 +1374,7 @@ enum PassengerMount {
 #[derive(Clone, Copy)]
 struct CommittedPassengerMount {
     revision: u64,
+    first_passenger: bool,
     stood: bool,
     displaced_driver: Option<i32>,
     switch_placement_baseline: Option<(Vector3<f64>, i32)>,
@@ -1726,6 +1757,8 @@ pub struct Entity {
     pub movement_multiplier: AtomicCell<Vector3<f64>>,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
+    /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
+    pub requires_precise_position: AtomicBool,
     /// velocity goes to the own client
     pub sync_velocity: AtomicBool,
     pub(crate) sync_position: AtomicBool,
@@ -2008,6 +2041,7 @@ impl Entity {
             synched_data: synched_entity_data::SynchedEntityData::new(),
             movement_multiplier: AtomicCell::new(Vector3::default()),
             velocity_dirty: AtomicBool::new(true),
+            requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
             sync_position: AtomicBool::new(false),
             push_impulse: AtomicCell::new(Vector3::default()),
@@ -2629,10 +2663,16 @@ impl Entity {
         }
         let was_on_ground = self.on_ground.load(Ordering::SeqCst);
         let bounding_box = self.bounding_box.load();
-        let collision = self.collide(movement, caller);
+        let max_up_step = Self::max_up_step(caller);
+        let obstacles = self.movement_obstacles(
+            bounding_box
+                .stretch(movement)
+                .expand_towards(0.0, f64::from(max_up_step), 0.0),
+            caller,
+        );
+        let collision = self.collide_with_obstacles(movement, caller, &obstacles);
         let movement_step = collision.movement;
 
-        let max_up_step = Self::max_up_step(caller);
         let horizontal_collision = movement.x != movement_step.x || movement.z != movement_step.z;
         let on_ground_after_collision = movement.y != movement_step.y && movement.y < 0.0;
         if max_up_step <= 0.0
@@ -2652,7 +2692,8 @@ impl Entity {
         if !on_ground_after_collision {
             step_up_box = step_up_box.expand_towards(0.0, f64::from(-1.0E-5f32), 0.0);
         }
-        let (colliders, _) = self.world.load().get_block_collisions(step_up_box, caller);
+        let (mut colliders, _) = self.world.load().get_block_collisions(step_up_box, caller);
+        colliders.extend(obstacles.iter().copied());
 
         for step_height in Self::candidate_step_up_heights(
             &grounded_box,
@@ -2795,18 +2836,53 @@ impl Entity {
     }
 
     /// Vanilla `collide` without writing state.
-    #[expect(clippy::float_cmp)]
     pub(crate) fn collide(&self, movement: Vector3<f64>, caller: &dyn EntityBase) -> Collision {
+        let test_area = self.bounding_box.load().stretch(movement);
+        let obstacles = self.movement_obstacles(test_area, caller);
+        self.collide_with_obstacles(movement, caller, &obstacles)
+    }
+
+    fn movement_obstacles(&self, bounds: BoundingBox, caller: &dyn EntityBase) -> Vec<BoundingBox> {
+        let world = self.world.load();
+        if self.uses_vehicle_collisions() {
+            let mut obstacles = Vec::new();
+            world.add_vehicle_collision_shapes(caller, bounds, &mut obstacles);
+            return obstacles;
+        }
+        if caller
+            .get_controlling_passenger()
+            .is_some_and(|passenger| passenger.get_player().is_some())
+        {
+            return world.vehicle_entity_colliders(caller, bounds).collect();
+        }
+        world
+            .get_all_at_box(&bounds.expand_all(1.0e-7))
+            .iter()
+            .filter(|entity| {
+                let other = entity.get_entity();
+                !other.is_removed()
+                    && !entity.is_spectator()
+                    && !self.is_passenger_of_same_vehicle(other)
+                    && entity.is_collidable(Some(caller))
+            })
+            .map(|entity| entity.get_entity().bounding_box.load())
+            .collect()
+    }
+
+    #[expect(clippy::float_cmp)]
+    fn collide_with_obstacles(
+        &self,
+        movement: Vector3<f64>,
+        caller: &dyn EntityBase,
+        obstacles: &[BoundingBox],
+    ) -> Collision {
         let bounding_box = self.bounding_box.load();
 
         let world = self.world.load();
         let swept_box = bounding_box.stretch(movement);
         let (mut collisions, block_positions) = world.get_block_collisions(swept_box, caller);
-        if self.uses_vehicle_collisions() {
-            // Entity and border shapes stop motion, but cannot supply a supporting block.
-            // Block indices still refer to the initial span of this list.
-            world.add_vehicle_collision_shapes(caller, swept_box, &mut collisions);
-        }
+        // The block indices refer only to the initial span of this list.
+        collisions.extend(obstacles.iter().copied());
 
         if collisions.is_empty() {
             return Collision::free(movement);
@@ -4429,6 +4505,19 @@ impl Entity {
     }
 
     #[must_use]
+    pub fn is_submerged_in(&self, fluid_to_match: &Fluid) -> bool {
+        let pos = self.pos.load();
+        let eye_y = pos.y + self.get_eye_height();
+        let eye_pos = BlockPos::floored(pos.x, eye_y, pos.z);
+        let world = self.world.load();
+        let (fluid, state) = world.get_fluid_and_fluid_state(&eye_pos);
+        fluid.matches_type(fluid_to_match)
+            && eye_y
+                <= f64::from(eye_pos.0.y)
+                    + f64::from(world.get_fluid_height(&eye_pos, fluid, &state))
+    }
+
+    #[must_use]
     pub fn is_submerged_in_water(&self) -> bool {
         let pos = self.pos.load();
         let eye_y = pos.y + self.get_eye_height();
@@ -4451,6 +4540,30 @@ impl Entity {
             }
         }
         false
+    }
+
+    pub fn is_in_clouds(&self) -> bool {
+        let world = self.world.load();
+        // Fully transparent clouds disable cloud effects (vanilla CLOUD_COLOR.w() == 0.0).
+        // Biome-specific cloud height/color overrides remain a parity gap.
+        if world
+            .dimension
+            .cloud_color
+            .is_some_and(|color| ((color as u32) >> 24) == 0)
+        {
+            return false;
+        }
+        world.dimension.cloud_height.is_some_and(|cloud_height| {
+            let y = self.pos.load().y;
+            let height = f64::from(self.height());
+            let cloud_height = f64::from(cloud_height);
+            y + height >= cloud_height && y <= cloud_height + 4.0
+        })
+    }
+
+    #[must_use]
+    pub fn is_above_shape(&self, shape: &BoundingBox, pos: &BlockPos) -> bool {
+        self.bounding_box.load().min.y > f64::from(pos.0.y) + shape.max.y - f64::from(1.0e-5f32)
     }
 
     #[must_use]
@@ -4523,7 +4636,9 @@ impl Entity {
 
     #[must_use]
     pub fn is_on_fire(&self) -> bool {
-        self.fire_ticks.load(Ordering::Relaxed) > 0 || self.has_visual_fire.load(Ordering::Relaxed)
+        !self.is_fire_immune()
+            && (self.fire_ticks.load(Ordering::Relaxed) > 0
+                || self.has_visual_fire.load(Ordering::Relaxed))
     }
 
     pub fn get_horizontal_facing(&self) -> HorizontalFacing {
@@ -6078,6 +6193,7 @@ impl Entity {
         }
 
         let distance = self.leash_distance_to(holder_entity);
+        holder.notify_leash_holder(caller);
         if distance > caller.leash_snap_distance() {
             let holder_pos = holder_entity.pos.load();
             self.world
@@ -6303,10 +6419,63 @@ impl Entity {
             .and_then(Weak::upgrade)
     }
 
-    pub fn add_passenger(&self, vehicle: Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>) {
-        self.add_passenger_with_capacity(vehicle, passenger, usize::MAX);
+    pub fn try_add_passenger(&self, vehicle: Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>) {
+        self.add_passenger(vehicle, passenger);
     }
 
+    pub fn add_passenger(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.add_passenger_with_force(vehicle, passenger, false)
+    }
+
+    pub fn add_passenger_forced(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+    ) -> bool {
+        self.add_passenger_with_force(vehicle, passenger, true)
+    }
+
+    pub fn add_passenger_with_force(
+        &self,
+        vehicle: Arc<dyn EntityBase>,
+        passenger: Arc<dyn EntityBase>,
+        force: bool,
+    ) -> bool {
+        if !force && !vehicle.can_add_passenger(passenger.as_ref()) {
+            return false;
+        }
+        let rider = passenger.get_entity();
+        let revision = rider.riding_revision();
+        let previous = rider.get_vehicle();
+        let source = previous.as_ref().map(|source| source.get_entity());
+        if let Some(source) = source
+            && (std::ptr::eq(source, self)
+                || !source.allow_dismount(rider.entity_id, PassengerRemoval::Teleport))
+        {
+            return false;
+        }
+        let capacity = if force {
+            usize::MAX
+        } else {
+            vehicle.max_passengers()
+        };
+        let checked_vehicle = vehicle.clone();
+        let checked_passenger = passenger.clone();
+        self.attach_passenger(
+            vehicle,
+            passenger,
+            capacity,
+            PassengerMount::Gameplay,
+            source.map(|source| (source, revision)),
+            || force || checked_vehicle.can_add_passenger(checked_passenger.as_ref()),
+        )
+    }
+
+    #[cfg(test)]
     pub(crate) fn add_passenger_with_capacity(
         &self,
         vehicle: Arc<dyn EntityBase>,
@@ -6536,14 +6705,11 @@ impl Entity {
         passenger_entity
             .bedrock_flags
             .fetch_or(1i64 << entity_data_flag::RIDING, Ordering::Relaxed);
-        // A player takes the first vehicle seat when a non-player occupies it.
+        let first_passenger = passengers.is_empty();
+        // A player takes the first seat when a non-player occupies it.
         let displaced_driver = passengers
             .first()
-            .filter(|first| {
-                self.uses_vehicle_collisions()
-                    && passenger.get_player().is_some()
-                    && first.get_player().is_none()
-            })
+            .filter(|first| passenger.get_player().is_some() && first.get_player().is_none())
             .map(|first| first.get_entity().entity_id);
         if displaced_driver.is_some() {
             passengers.insert(0, passenger.clone());
@@ -6563,6 +6729,11 @@ impl Entity {
         drop(riding_links);
 
         if let (Some((source, _)), Some((ids, previous_first))) = (switch, source_update) {
+            if let Some(source_vehicle) = world.get_entity_by_id(source.entity_id)
+                && std::ptr::eq(source_vehicle.get_entity(), source)
+            {
+                source_vehicle.on_passenger_removed(passenger.as_ref(), ids.is_empty());
+            }
             source.finish_passenger_switch_exit(&world, passenger.as_ref(), &ids, previous_first);
         }
 
@@ -6572,6 +6743,7 @@ impl Entity {
             &world,
             CommittedPassengerMount {
                 revision: riding_revision,
+                first_passenger,
                 stood: stand,
                 displaced_driver,
                 switch_placement_baseline,
@@ -6582,6 +6754,10 @@ impl Entity {
     }
 
     /// Complete the mount before publishing its passenger list. Callbacks may replace the link.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Keep seat placement and packet publication in order around the mount callbacks."
+    )]
     fn finish_passenger_mount(
         &self,
         vehicle: &dyn EntityBase,
@@ -6592,6 +6768,7 @@ impl Entity {
     ) {
         let CommittedPassengerMount {
             revision,
+            first_passenger,
             stood,
             displaced_driver,
             switch_placement_baseline,
@@ -6626,12 +6803,17 @@ impl Entity {
         let vehicle_mount = self.uses_vehicle_collisions();
         let java_rider = passenger
             .get_player()
-            .filter(|player| vehicle_mount && player.client.java().is_some());
+            .filter(|player| player.client.java().is_some());
         let java_placement = java_rider.map(|player| {
             let (position, teleport_count) = switch_placement_baseline
                 .unwrap_or_else(|| Self::java_rider_placement_baseline(player));
             (player, position, teleport_count)
         });
+        vehicle.on_passenger_added(passenger, first_passenger);
+        if !still_boarded() {
+            publish_pose();
+            return;
+        }
         // Java restores a player's saved attachment with seat and link updates, while
         // suppressing the mount game event and riding advancement triggers.
         if vehicle_mount && mount == PassengerMount::Gameplay {
@@ -6655,6 +6837,9 @@ impl Entity {
             && let Some(mob) = passenger.get_mob()
         {
             mob.on_start_riding();
+        }
+        if !vehicle_mount && java_rider.is_none() && still_boarded() {
+            position_rider(vehicle, passenger);
         }
         rider.send_bedrock_riding_flags(passenger, revision);
         if let Some((player, before_mount, teleport_count)) = java_placement {
@@ -6914,7 +7099,15 @@ impl Entity {
             .riding_revision
             .fetch_add(1, Ordering::Release)
             .wrapping_add(1);
-        passengers.push(passenger.clone());
+        if passenger.get_player().is_some()
+            && passengers
+                .first()
+                .is_some_and(|first| first.get_player().is_none())
+        {
+            passengers.insert(0, passenger.clone());
+        } else {
+            passengers.push(passenger.clone());
+        }
         drop(rider_vehicle);
         drop(passengers);
         drop(riding_links);
@@ -6953,28 +7146,28 @@ impl Entity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let previous_first = passengers.first().map(|p| p.get_entity().entity_id);
-        if let Some(index) = passengers
+        let detached = passengers
             .iter()
             .position(|passenger| passenger.get_entity().entity_id == passenger_id)
-        {
-            let passenger = passengers.remove(index);
-            let rider = passenger.get_entity();
-            let mut vehicle = rider
-                .vehicle
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if vehicle
-                .as_ref()
-                .and_then(Weak::upgrade)
-                .is_some_and(|current| std::ptr::eq(current.get_entity(), self))
-            {
+            .and_then(|index| {
+                let passenger = passengers.remove(index);
+                let rider = passenger.get_entity();
+                let mut vehicle = rider
+                    .vehicle
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let carrier = vehicle
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .filter(|current| std::ptr::eq(current.get_entity(), self))?;
                 *vehicle = None;
                 rider
                     .bedrock_flags
                     .fetch_and(!(1i64 << entity_data_flag::RIDING), Relaxed);
                 rider.riding_revision.fetch_add(1, Ordering::Release);
-            }
-        }
+                drop(vehicle);
+                Some((passenger, carrier))
+            });
 
         let passenger_ids: Vec<VarInt> = passengers
             .iter()
@@ -6982,6 +7175,9 @@ impl Entity {
             .collect();
         drop(passengers);
 
+        if let Some((passenger, carrier)) = detached {
+            carrier.on_passenger_removed(passenger.as_ref(), passenger_ids.is_empty());
+        }
         let links = self.bedrock_links_after_removal(passenger_id, previous_first, &passenger_ids);
         self.send_passenger_update(&self.world.load(), None, &passenger_ids, &links);
     }
@@ -7476,7 +7672,6 @@ impl Entity {
                     drop(vehicle);
                     Some((passenger, revision, carrier))
                 });
-
             let passenger_ids: Vec<VarInt> = passengers
                 .iter()
                 .map(|p| VarInt(p.get_entity().entity_id))
@@ -7485,6 +7680,7 @@ impl Entity {
         };
 
         if let Some((passenger, riding_revision, carrier)) = removed_passenger {
+            carrier.on_passenger_removed(passenger.as_ref(), passenger_ids.is_empty());
             let vehicle_box = self.bounding_box.load();
             let exit_position = self.pos.load();
             let passenger_entity = passenger.get_entity();
@@ -7572,7 +7768,13 @@ impl Entity {
             } else if vehicle_exit {
                 carrier.vehicle_dismount_position(passenger.as_ref(), &still_owns_placement)
             } else {
-                Some(self.legacy_dismount_position(&world, passenger_entity, vehicle_box))
+                Some(
+                    carrier
+                        .dismount_location_for_passenger(passenger.as_ref())
+                        .unwrap_or_else(|| {
+                            self.legacy_dismount_position(&world, passenger_entity, vehicle_box)
+                        }),
+                )
             };
 
             let dismount_pos = dismount_pos.filter(|_| !guard_placement || still_owns_placement());
@@ -8220,6 +8422,7 @@ mod tests {
             &world,
             CommittedPassengerMount {
                 revision,
+                first_passenger: true,
                 stood: true,
                 displaced_driver: None,
                 switch_placement_baseline: None,

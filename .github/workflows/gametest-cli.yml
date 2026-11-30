@@ -35,8 +35,8 @@ jobs:
       - name: Build GameTest server
         run: cargo build --locked -p pumpkin
       - name: Run GameTests
-        run: target/debug/pumpkin --tests --universe gametestserver --report
-      - uses: actions/setup-node@v4
+        run: target/debug/pumpkin --tests --universe gametestserver --report --packs assets/tests/worldgen-datapacks
+      - uses: actions/setup-node@v7
         if: always()
         with:
           node-version: lts/*

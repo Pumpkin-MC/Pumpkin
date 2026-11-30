@@ -400,8 +400,13 @@ impl MobEntity {
         if position_target_range == -1 {
             true
         } else {
-            self.position_target.load().squared_distance(block_pos)
-                < position_target_range * position_target_range
+            let target = self.position_target.load();
+            let dx = i64::from(target.0.x) - i64::from(block_pos.0.x);
+            let dy = i64::from(target.0.y) - i64::from(block_pos.0.y);
+            let dz = i64::from(target.0.z) - i64::from(block_pos.0.z);
+            let dist_sq = dx * dx + dy * dy + dz * dz;
+            let range = i64::from(position_target_range);
+            dist_sq < range * range
         }
     }
 
@@ -522,6 +527,10 @@ impl MobEntity {
             );
         }
 
+        // Vanilla `Animal.customServerAiStep`: love mode only lasts while adult and off cooldown.
+        if mob.as_animal().is_some() && mob.as_ageable().is_some_and(|a| a.get_age() != 0) {
+            self.reset_love_ticks();
+        }
         mob.custom_server_ai_step(caller);
 
         {
@@ -1034,7 +1043,7 @@ impl MobEntity {
     }
 
     pub fn is_bright_enough_to_spawn(world: &World, pos: &BlockPos) -> bool {
-        world.get_max_local_raw_brightness(pos) > 8
+        world.get_raw_brightness(pos, 0) > 8
     }
 
     pub fn check_surface_water_animal_spawn_rules(world: &World, pos: &BlockPos) -> bool {
@@ -1642,7 +1651,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        false
+        let entity = self.get_entity();
+        entity.has_vehicle() || entity.is_leashed()
     }
 
     /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
@@ -1673,6 +1683,24 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    fn mob_can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        let passengers = self
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        passengers.len() < self.mob_max_passengers()
+            && !passengers
+                .iter()
+                .any(|p| p.get_entity().entity_id == passenger.get_entity().entity_id)
+    }
+
+    fn mob_on_passenger_added(&self, _passenger: &dyn EntityBase, _is_first_passenger: bool) {}
+
+    fn mob_on_passenger_removed(&self, _passenger: &dyn EntityBase, _is_last_passenger: bool) {}
+
+    fn mob_notify_leash_holder(&self, _leashed: &dyn EntityBase) {}
+
     fn mob_leash_snap_distance(&self) -> f64 {
         Entity::LEASH_SNAP_DISTANCE
     }
@@ -1685,6 +1713,13 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn follow_leash_speed(&self) -> f64 {
         1.0
+    }
+
+    fn mob_dismount_location_for_passenger(
+        &self,
+        _passenger: &dyn EntityBase,
+    ) -> Option<Vector3<f64>> {
+        None
     }
 
     fn mob_is_stepping_carefully(&self) -> bool {
@@ -1713,6 +1748,18 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn ticks_body_rotation(&self) -> bool {
         true
+    }
+
+    fn tick_body_rotation(&self, mob: &dyn Mob) {
+        self.get_mob_entity()
+            .body_rotation_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .client_tick(mob);
+    }
+
+    fn sanitize_scale(&self, scale: f32) -> f32 {
+        scale
     }
 
     /// Vanilla `LookControl.resetXRotOnTick`: the look control levels the pitch each tick.
@@ -1967,9 +2014,8 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn check_spawn_obstruction(&self, world: &World) -> bool {
-        let bounding_box = self.get_entity().bounding_box.load();
-        !world.contains_any_liquid(bounding_box)
-            && world.get_entities_at_box(&bounding_box).is_empty()
+        let entity = self.get_entity();
+        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
     }
 
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
@@ -2005,6 +2051,14 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_is_pushed_by_fluids(&self) -> bool {
         true
+    }
+
+    fn can_stand_on_fluid(&self, _fluid: &pumpkin_data::fluid::Fluid) -> bool {
+        false
+    }
+
+    fn liquid_collision_shape(&self) -> Option<BoundingBox> {
+        None
     }
 
     fn pushes_entities(&self) -> bool {
@@ -2326,7 +2380,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn spawn_as_baby(&self) -> bool {
         self.as_ageable().is_some_and(|ageable| {
             ageable.set_baby(true);
-            true
+            ageable.is_baby()
         })
     }
 
@@ -2442,6 +2496,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn as_zombie(&self) -> Option<&zombie::ZombieEntityBase> {
+        None
+    }
+
+    fn as_strider(&self) -> Option<&crate::entity::passive::strider::StriderEntity> {
         None
     }
 
@@ -2951,6 +3009,14 @@ pub trait Mob: EntityBase + Send + Sync {
             .can_be_pushed(Mob::on_climbable(self))
     }
 
+    fn mob_is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
+        false
+    }
+
+    fn mob_max_passengers(&self) -> usize {
+        1
+    }
+
     fn can_push_entity(&self, _other: &dyn EntityBase) -> bool {
         true
     }
@@ -2970,6 +3036,10 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Option<Vector3<f64>> {
+        self.mob_dismount_location_for_passenger(passenger)
+    }
+
     fn is_stepping_carefully(&self) -> bool {
         self.mob_is_stepping_carefully()
     }
@@ -3018,6 +3088,14 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.mob_is_pushable()
     }
 
+    fn is_collidable(&self, entity: Option<&dyn EntityBase>) -> bool {
+        self.mob_is_collidable(entity)
+    }
+
+    fn max_passengers(&self) -> usize {
+        self.mob_max_passengers()
+    }
+
     fn on_climbable(&self) -> bool {
         Mob::on_climbable(self)
     }
@@ -3028,6 +3106,22 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn support_quad_leash_as_holder(&self) -> bool {
         self.mob_support_quad_leash_as_holder()
+    }
+
+    fn can_add_passenger(&self, passenger: &dyn EntityBase) -> bool {
+        self.mob_can_add_passenger(passenger)
+    }
+
+    fn on_passenger_added(&self, passenger: &dyn EntityBase, is_first_passenger: bool) {
+        self.mob_on_passenger_added(passenger, is_first_passenger);
+    }
+
+    fn on_passenger_removed(&self, passenger: &dyn EntityBase, is_last_passenger: bool) {
+        self.mob_on_passenger_removed(passenger, is_last_passenger);
+    }
+
+    fn notify_leash_holder(&self, leashed: &dyn EntityBase) {
+        self.mob_notify_leash_holder(leashed);
     }
 
     fn leash_snap_distance(&self) -> f64 {
@@ -3088,6 +3182,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
         if mob_entity.breeding_cooldown.load(Relaxed) > 0 {
             mob_entity.breeding_cooldown.fetch_sub(1, Relaxed);
+        }
+
+        if self.as_animal().is_some() && self.as_ageable().is_some_and(|a| a.get_age() != 0) {
+            mob_entity.reset_love_ticks();
         }
 
         if mob_entity.love_ticks.load(Relaxed) > 0 {
@@ -3999,6 +4097,46 @@ mod lifecycle_tests {
         assert!(cow_navigating);
         assert!(!rider_navigating);
         assert!(steers_itself);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn animal_server_ai_step_clears_love_when_age_is_nonzero()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ageable::AgeableMob;
+        use crate::entity::passive::armadillo::ArmadilloEntity;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let armadillo = ArmadilloEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ARMADILLO,
+        ));
+
+        armadillo.mob_entity.set_love_ticks(600, None);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let adult_in_love = armadillo.mob_entity.is_in_love();
+
+        armadillo.set_age(6000);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let cooldown_in_love = armadillo.mob_entity.is_in_love();
+
+        armadillo.set_baby(true);
+        armadillo.mob_entity.set_love_ticks(600, None);
+        armadillo
+            .mob_entity
+            .server_ai_step(armadillo.as_ref(), armadillo.as_ref());
+        let baby_in_love = armadillo.mob_entity.is_in_love();
+
+        world.level.shutdown().await;
+        assert!(adult_in_love);
+        assert!(!cooldown_in_love);
+        assert!(!baby_in_love);
         Ok(())
     }
 }

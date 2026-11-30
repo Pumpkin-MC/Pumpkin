@@ -209,6 +209,7 @@ impl VehicleBlockClick<'_> {
                     &request,
                     data.block_position,
                     face,
+                    Some(&self.source),
                     || self.source_is_current()
                         && (!changed
                             || inventory.replace_slot_if_same(
@@ -707,6 +708,7 @@ impl BedrockClient {
                                     &dummy_use_item_on,
                                     data.block_position,
                                     face,
+                                    physical_source.as_ref().map(|(_, _, source, _)| source),
                                     || {
                                         physical_source.as_ref().is_none_or(
                                             |(slot, equipment_slot, source, mode)| {

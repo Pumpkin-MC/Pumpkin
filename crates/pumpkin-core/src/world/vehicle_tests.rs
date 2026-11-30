@@ -905,6 +905,7 @@ async fn java_vehicle_movement_preserves_a_saddled_horses_cart_collision_rule() 
         java::{
             client::play::{CKeepAlive, CMoveVehicle},
             packet_decoder::TCPNetworkDecoder,
+            server::play::SConfirmTeleport,
         },
         packet::MultiVersionJavaPacket,
     };
@@ -921,6 +922,20 @@ async fn java_vehicle_movement_preserves_a_saddled_horses_cart_collision_rule() 
         .add_passenger(horse.clone(), rider.clone());
     assert_mounted(horse.get_entity(), rider.get_entity());
     assert!(horse.get_controlling_passenger().is_some());
+    let (teleport_id, position) = rider
+        .awaiting_teleport
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .ok_or("Missing initial seat correction")?;
+    client.handle_confirm_teleport(
+        &rider,
+        &SConfirmTeleport {
+            teleport_id,
+            position,
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+    );
 
     let target = CENTER.add_raw(1.5, 0.0, 0.0);
     let cart = Arc::new(MinecartEntity::new(Entity::new(

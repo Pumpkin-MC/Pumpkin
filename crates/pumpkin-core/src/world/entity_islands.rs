@@ -33,6 +33,7 @@ use crate::plugin::api::events::entity::{
     entity_mount::EntityMountEvent, entity_pose_change::EntityPoseChangeEvent,
     entity_target::EntityTargetEvent, entity_toggle_sit::EntityToggleSitEvent,
     pig_zombie_anger::PigZombieAngerEvent,
+    strider_temperature_change::StriderTemperatureChangeEvent,
 };
 use crate::plugin::{
     api::events::{
@@ -158,6 +159,7 @@ pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<EntityDismountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()

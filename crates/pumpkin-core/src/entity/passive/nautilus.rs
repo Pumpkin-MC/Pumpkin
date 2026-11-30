@@ -27,6 +27,7 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
+use crate::world::World;
 
 pub struct NautilusEntity {
     pub mob_entity: MobEntity,
@@ -207,6 +208,10 @@ impl crate::entity::ageable::AgeableMob for NautilusEntity {
 }
 
 impl Mob for NautilusEntity {
+    fn check_spawn_obstruction(&self, world: &World) -> bool {
+        world.is_unobstructed(self.get_entity())
+    }
+
     fn as_ageable(&self) -> Option<&dyn crate::entity::ageable::AgeableMob> {
         Some(self)
     }
@@ -465,7 +470,7 @@ pub(super) fn interact_abstract_nautilus<M: Animal>(
             if let Some(vehicle) = world.get_entity_by_id(entity.entity_id)
                 && let Some(passenger) = world.get_player_by_id(player.entity_id())
             {
-                entity.add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
+                entity.try_add_passenger(vehicle, passenger as Arc<dyn EntityBase>);
                 return true;
             }
         }
