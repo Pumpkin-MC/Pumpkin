@@ -39,6 +39,7 @@ libc.workspace = true
 
 [features]
 console-subscriber = ["dep:console-subscriber"]
+monitoring = ["pumpkin-core/monitoring"]
 
 [lints]
 workspace = true

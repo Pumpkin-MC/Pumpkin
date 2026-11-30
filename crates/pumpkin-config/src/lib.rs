@@ -219,6 +219,27 @@ pub struct AdvancedConfiguration {
     /// Update checker configuration.
     #[toml(default = Self::default().update_checker)]
     pub update_checker: UpdateCheckerConfig,
+    /// Prometheus scrape endpoint configuration.
+    #[cfg(feature = "monitoring")]
+    pub monitoring: MonitoringConfig,
+}
+
+/// Configuration for the Prometheus scrape endpoint.
+#[cfg(feature = "monitoring")]
+#[derive(Deserialize, Serialize)]
+#[serde(default)]
+pub struct MonitoringConfig {
+    /// The socket address serving `/metrics`.
+    pub address: String,
+}
+
+#[cfg(feature = "monitoring")]
+impl Default for MonitoringConfig {
+    fn default() -> Self {
+        Self {
+            address: "0.0.0.0:9090".into(),
+        }
+    }
 }
 
 /// Basic configuration for core server settings.

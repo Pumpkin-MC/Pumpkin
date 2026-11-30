@@ -224,6 +224,8 @@ pub struct Server {
     // world stuff which maybe should be put into a struct
     pub level_info: Arc<ArcSwap<LevelData>>,
     world_info_writer: Arc<dyn WorldInfoWriter>,
+    #[cfg(feature = "monitoring")]
+    pub(crate) monitoring: std::sync::OnceLock<crate::monitoring::Monitoring>,
 }
 
 fn worker_pool(
@@ -408,6 +410,8 @@ impl Server {
         let tracked_criteria = scoreboard.track_criteria();
 
         let server = Self {
+            #[cfg(feature = "monitoring")]
+            monitoring: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,
             telemetry_config,

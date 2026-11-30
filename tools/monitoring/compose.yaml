@@ -1,0 +1,35 @@
+name: pumpkin-monitoring
+
+services:
+  prometheus:
+    image: prom/prometheus:v3.13.5
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --storage.tsdb.retention.time=7d
+    extra_hosts:
+      - host.docker.internal:host-gateway
+    ports:
+      - "0.0.0.0:9091:9090"
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus-data:/prometheus
+
+  grafana:
+    image: grafana/grafana:13.3.2
+    depends_on:
+      - prometheus
+    environment:
+      GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?Run tools/monitoring/up.sh to generate a Grafana admin password}"
+      GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/pumpkin/dashboards/overview.json
+    ports:
+      - "0.0.0.0:3000:3000"
+    volumes:
+      - ./grafana-datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
+      - ./grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/pumpkin.yml:ro
+      - ./dashboards:/etc/pumpkin/dashboards:ro
+      - grafana-data:/var/lib/grafana
+
+volumes:
+  prometheus-data:
+  grafana-data:
