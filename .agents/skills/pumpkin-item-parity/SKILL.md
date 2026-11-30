@@ -28,7 +28,7 @@ Read `AGENTS.md` and the `pumpkin-contributing` skill first. This skill adds wha
 
 ## Using up and damaging items
 
-- Follow vanilla for when an item is consumed, when durability is used, and what happens in creative mode. Use Pumpkin's shared helpers (`player.damage_held_stack(...)`, not low-level `item_stack.damage_item(...)`) so unbreaking, break effects, hand sync and stats stay consistent.
+- Follow vanilla for when an item is consumed, when durability is used, and what happens in creative mode. Use Pumpkin's shared helpers (`player.damage_held_stack(...)`, not low-level `item_stack.damage_item(...)`) so unbreaking, break effects and stats stay consistent. `damage_held_stack` does not write or sync the hand slot, so write the changed stack back and sync it, or use `damage_item_in_slot` when you want slot sync handled for you.
 - When dropping or spawning an item from an entity, use `entity.spawn_at_location(...)` / `spawn_at_location_with_offset(...)` rather than constructing `ItemEntity::new(...)` manually so `ItemSpawnEvent` fires.
 - Check the order: vanilla often uses the item before applying the effect, and keeps it used even when a later step is refused.
 - Partial results (a stack that only partly fits, a bucket filled while others remain) follow vanilla's exact rules for what is kept, given back or dropped.

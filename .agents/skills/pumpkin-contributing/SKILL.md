@@ -43,7 +43,7 @@ Pumpkin helpers do not always match the assumptions their names suggest. Check t
 - **Trait defaults can be silent no-ops.** Before calling a trait method that has a default implementation (for example `EntityBase::get_gravity`), grep all implementations to confirm the concrete types in scope actually override it instead of silently returning `0.0` or `false`.
 - **Unloaded chunks read as air.** `World::get_block_state` returns air for unloaded chunks instead of loading them. Guard with `has_chunks_at` whenever an air result triggers breaking, falling, floating kicks, or spawning.
 - **Entity vs LivingEntity methods.** `Entity::is_alive` only checks `!is_removed()` (use `LivingEntity::is_alive` and `death_time == 0` when health or death animation matters). `Entity::set_sprinting` only toggles the synced flag; `LivingEntity::set_sprinting` also applies and removes the sprint speed attribute modifier.
-- **High-level wrappers vs low-level calls.** Low-level methods often bypass plugin events, stats, or client sync. Prefer the high-level wrapper: `Player::kick` over `JavaClient::try_kick` (`PlayerKickEvent`), `player.damage_held_stack(...)` over `item_stack.damage_item(...)` (break effects, stats, hand sync), and `entity.spawn_at_location(...)` over constructing `ItemEntity::new(...)` manually (`ItemSpawnEvent`).
+- **High-level wrappers vs low-level calls.** Low-level methods often bypass plugin events, stats, or client sync. Prefer the high-level wrapper: `Player::kick` over `JavaClient::try_kick` (`PlayerKickEvent`), `player.damage_held_stack(...)` (or `damage_item_in_slot(...)` when you also want slot sync) over `item_stack.damage_item(...)` (unbreaking, break effects, stats), and `entity.spawn_at_location(...)` over constructing `ItemEntity::new(...)` manually (`ItemSpawnEvent`).
 - **Outgoing packets can re-enter plugins.** `PacketSentEvent` runs synchronously (`fire_blocking`) on outgoing play packets when a plugin listens to it. Even sending a sound, swing or velocity packet can invoke plugin code, so never hold a Brain or entity lock across packet sends.
 - **SimulatedPlayer paths can be no-ops.** `Player::spawn_task` silently drops futures for `SimulatedPlayer`, so async player paths (such as cross-world teleports) do not run in GameTests unless explicitly handled.
 - **Post-attack and mid-iteration hooks.** Check the return value of `damage_with_context` and invoke `EnchantmentHelper::on_post_attack` where vanilla runs post-attack hooks (Thorns, etc.). When iterating over active effects or entities whose callbacks can kill an entity or trigger a Totem of Undying, handle mid-iteration state clearing safely.
@@ -75,12 +75,12 @@ Search `pumpkin-core` and `pumpkin-data` before writing any enum, helper, math r
 ## Data, tags and properties
 
 - Gameplay values come from `pumpkin-data`, generated from the extracted vanilla data in `assets/`. If a value is there but not generated, extend the codegen.
-- If it is not in `assets/`, the fix is a PR to the [Extractor](https://github.com/Pumpkin-MC/Extractor), not a hardcoded copy or a hand-written mapping table. Values that vanilla keeps in private fields or registries can still be extracted: use an access widener, or reflection when an access widener does not fit. Open the Extractor PR alongside the Pumpkin one.
+- If it is not in `assets/`, the fix belongs in the [Extractor](https://github.com/Pumpkin-MC/Extractor), not a hardcoded copy or a hand-written mapping table. Values that vanilla keeps in private fields or registries can still be extracted: use an access widener, or reflection when an access widener does not fit. Prepare the Extractor change and hand it over so the human can open the Extractor PR alongside the Pumpkin one.
 - The one exception is a value that has not changed across many years of versions, belongs to a small closed set, and that vanilla writes as a literal (not something datapacks can change). That can stay a named constant. Say in the PR why it was not extracted.
 - Use the tag or property vanilla checks, never a hand-written list. Hand lists miss members and go stale on the next update.
 - A list built from which Java classes override a method (shapes, sounds per block set, which entities ignore an effect) is per-type data too. Extract it, or put the override on the matching Pumpkin type. Never match on ids or name suffixes.
 - If you are about to write a comment saying the generated data lacks something, fix the generator or the Extractor instead of hardcoding the missing part.
-- Values vanilla hardcodes in Java stay as named Rust constants with the Java name. Name every literal that repeats or has a vanilla name.
+- Java `static final` behaviour constants (not data-driven properties that belong in `assets/` or the Extractor, or values meeting the exception above) stay as named Rust constants with the Java name. Name every literal that repeats or has a vanilla name.
 - No fallbacks that invent data when a lookup fails. Codegen should fail loudly on missing required data.
 - Never edit generated files; fix the generator.
 
@@ -173,7 +173,7 @@ If a test fails any of these, delete it. Scratch checks written while working ar
 
 One job per pass:
 
-1. **Additions:** every added line against decompiled vanilla, naming the Java class and method behind each claim.
+1. **Additions:** for gameplay and protocol changes, check every added line against decompiled vanilla, naming the Java class and method behind each claim (mark changes with no vanilla counterpart, such as docs, tooling or internal refactors, as N/A).
 2. **Deletions:** every removed line (`git diff upstream/master -- <paths> | grep -E '^-' | grep -vE '^---'`). Where did that behaviour go: kept elsewhere, dropped on purpose, or lost?
 3. **Blast radius:** for every shared function, field or trait method you touched, find the other callers and say what changes for them. Test those too and mention the change in the description.
 4. **Maintainer read:** duplicates, hand lists, special cases, dead code, comments, test size.
