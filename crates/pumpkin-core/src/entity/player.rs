@@ -5269,6 +5269,7 @@ impl Player {
         }
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
+                client.reset_flying_ticks();
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
                     position,

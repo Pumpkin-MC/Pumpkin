@@ -216,6 +216,15 @@ impl JavaClient {
         self.suspend_flushing.store(true, Ordering::Release);
     }
 
+    pub fn reset_flying_ticks(&self) {
+        self.client_is_floating.store(false, Ordering::Relaxed);
+        self.above_ground_tick_count.store(0, Ordering::Relaxed);
+        self.client_vehicle_is_floating
+            .store(false, Ordering::Relaxed);
+        self.above_ground_vehicle_tick_count
+            .store(0, Ordering::Relaxed);
+    }
+
     /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.
     pub fn resume_flushing(&self) {
         self.flush_channel();
