@@ -12,7 +12,7 @@ pub fn create(
     can_attack: impl Fn(&BrainTick<'_>) -> bool + Send + Sync + 'static,
     target_finder: impl Fn(&BrainTick<'_>) -> Option<Arc<dyn EntityBase>> + Send + Sync + 'static,
 ) -> OneShot {
-    create_with(can_attack, target_finder, None)
+    create_with(can_attack, move |tick| target_finder(tick), None)
 }
 
 /// Starts an attack through the plugin event for mobs whose target is owned by the brain.
@@ -23,12 +23,22 @@ pub fn create_with_reason(
     target_finder: impl Fn(&BrainTick<'_>) -> Option<Arc<dyn EntityBase>> + Send + Sync + 'static,
     reason: fn(&dyn EntityBase) -> TargetReason,
 ) -> OneShot {
+    create_with(can_attack, move |tick| target_finder(tick), Some(reason))
+}
+
+/// Variant of [`create_with_reason`] for finders that update Brain state (such as cooldowns).
+#[must_use]
+pub fn create_with_mut_finder_and_reason(
+    can_attack: impl Fn(&BrainTick<'_>) -> bool + Send + Sync + 'static,
+    target_finder: impl Fn(&mut BrainTick<'_>) -> Option<Arc<dyn EntityBase>> + Send + Sync + 'static,
+    reason: fn(&dyn EntityBase) -> TargetReason,
+) -> OneShot {
     create_with(can_attack, target_finder, Some(reason))
 }
 
 fn create_with(
     can_attack: impl Fn(&BrainTick<'_>) -> bool + Send + Sync + 'static,
-    target_finder: impl Fn(&BrainTick<'_>) -> Option<Arc<dyn EntityBase>> + Send + Sync + 'static,
+    target_finder: impl Fn(&mut BrainTick<'_>) -> Option<Arc<dyn EntityBase>> + Send + Sync + 'static,
     reason: Option<fn(&dyn EntityBase) -> TargetReason>,
 ) -> OneShot {
     OneShot::new(

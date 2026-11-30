@@ -386,7 +386,7 @@ impl MobEntity {
             LeashTick::Snapped => self.goals_selector.disable_control(Controls::MOVE),
             LeashTick::Elastic(holder) => {
                 self.when_leashed_to(mob, &*holder);
-                entity.check_fall_distance_accumulation(&self.living_entity);
+                entity.check_fall_distance_accumulation();
                 mob.on_elastic_leash_pull();
             }
             LeashTick::CloseRange(holder) => {
@@ -1825,13 +1825,6 @@ pub trait Mob: EntityBase + Send + Sync {
         1.0
     }
 
-    fn mob_dismount_location_for_passenger(
-        &self,
-        _passenger: &dyn EntityBase,
-    ) -> Option<Vector3<f64>> {
-        None
-    }
-
     fn mob_is_stepping_carefully(&self) -> bool {
         self.get_entity().is_sneaking()
     }
@@ -1881,6 +1874,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn is_mob_immobile(&self) -> bool {
         self.get_mob_entity().living_entity.is_dead_or_dying()
+    }
+
+    /// See [`EntityBase::dismount_location_for_passenger`]: the `Animal` and `AbstractHorse`
+    /// rules for those, on top for other mobs.
+    fn mob_dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        let entity = self.get_entity();
+        if self.as_abstract_horse().is_some() {
+            crate::entity::dismount_helper::horse_dismount_location(entity, passenger)
+        } else if self.as_animal().is_some() {
+            crate::entity::dismount_helper::animal_dismount_location(entity, passenger)
+        } else {
+            crate::entity::dismount_helper::vehicle_top(entity)
+        }
     }
 
     /// See [`EntityBase::passenger_attachment_point`].
@@ -2315,7 +2321,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
         self.get_mob_entity().living_entity.cause_fall_damage(
@@ -2325,7 +2331,7 @@ pub trait Mob: EntityBase + Send + Sync {
         )
     }
 
-    fn calculate_fall_damage(&self, fall_distance: f32, damage_modifier: f32) -> i32 {
+    fn calculate_fall_damage(&self, fall_distance: f64, damage_modifier: f32) -> i32 {
         self.get_mob_entity()
             .living_entity
             .base_fall_damage(fall_distance, damage_modifier)
@@ -2617,6 +2623,28 @@ pub trait Mob: EntityBase + Send + Sync {
 
     /// Runs after this mob was positioned on its vehicle.
     fn mob_ride_tick(&self) {}
+
+    /// Whether a riding player can trigger a mount jump or dash (`PlayerRideableJumping.canJump`).
+    fn mob_can_jump(&self) -> bool {
+        self.as_abstract_horse()
+            .is_some_and(crate::entity::passive::abstract_horse::AbstractHorse::can_jump)
+    }
+
+    /// Server side of `PlayerRideableJumping.handleStartJump`.
+    fn mob_handle_start_jump(&self, jump_scale: i32) {
+        if let Some(horse) = self.as_abstract_horse() {
+            horse.handle_start_jump(jump_scale);
+        }
+    }
+
+    /// Opens the mob's mount inventory screen (`HasCustomInventoryScreen`).
+    fn mob_open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {
+        if let Some(horse) = self.as_abstract_horse() {
+            horse.open_custom_inventory_screen(player);
+            return true;
+        }
+        false
+    }
 
     /// How much faster a spear rider charges on this mount.
     fn charge_speed_modifier(&self) -> f32 {
@@ -3133,10 +3161,6 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
-    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Option<Vector3<f64>> {
-        self.mob_dismount_location_for_passenger(passenger)
-    }
-
     fn is_stepping_carefully(&self) -> bool {
         self.mob_is_stepping_carefully()
     }
@@ -3545,6 +3569,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn get_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {
         self.mob_controlling_passenger()
+    }
+
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        self.mob_dismount_location_for_passenger(passenger)
     }
 
     fn passenger_attachment_point(

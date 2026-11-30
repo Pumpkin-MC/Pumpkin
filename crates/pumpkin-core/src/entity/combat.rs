@@ -35,7 +35,7 @@ impl AttackType {
 
         let sprinting = entity.is_sprinting();
         let on_ground = entity.on_ground.load(Ordering::Relaxed);
-        let fall_distance = player.living_entity.fall_distance.load();
+        let fall_distance = player.living_entity.entity.fall_distance.load();
         let held_item = player.inventory().held_item();
 
         let sword = held_item.is_sword();
@@ -60,7 +60,7 @@ impl AttackType {
 
 /// Checks smash eligibility, rejecting stale fall distance after a ground-only packet.
 pub fn can_smash_attack(attacker: &LivingEntity) -> bool {
-    attacker.fall_distance.load() > 1.5
+    attacker.entity.fall_distance.load() > 1.5
         && !attacker.entity.on_ground.load(Ordering::Relaxed)
         && !attacker.entity.is_fall_flying()
 }
@@ -86,9 +86,7 @@ pub fn mace_smash_knockback(world: &World, attacker: &dyn EntityBase, victim: &d
     );
 
     let victim_pos = victim_entity.pos.load();
-    let heavy = attacker
-        .get_living_entity()
-        .is_some_and(|living| living.fall_distance.load() > 5.0);
+    let heavy = attacker.get_entity().fall_distance.load() > 5.0;
     let search_box = victim_entity.bounding_box.load().expand(3.5, 3.5, 3.5);
     let nearby_entities = world.get_entities_at_box(&search_box).into_iter().chain(
         world
@@ -198,6 +196,38 @@ pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f6
         }
     }
 
+    let velocity = attacker.velocity.load();
+    attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
+}
+
+/// Vanilla `LivingEntity.causeExtraKnockback`: passes `strength` directly and damps the
+/// attacker's horizontal velocity only when `strength > 0`.
+pub fn cause_extra_knockback(
+    attacker: &Entity,
+    victim: &dyn EntityBase,
+    strength: f64,
+    damage: f32,
+) {
+    if strength <= 0.0 || victim.get_living_entity().is_none() {
+        return;
+    }
+    let resistance = victim.get_living_entity().map_or(0.0, |living| {
+        living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
+    });
+    let yaw = attacker.yaw.load();
+    let x = f64::from(yaw.to_radians().sin());
+    let z = f64::from(-yaw.to_radians().cos());
+    let handled = victim
+        .get_mob()
+        .is_some_and(|mob| mob.mob_knockback(strength, x, z, Some(attacker), damage, false));
+    if !handled {
+        victim.get_entity().apply_knockback(
+            knockback_after_resistance(strength, resistance),
+            x,
+            z,
+            Some(attacker),
+        );
+    }
     let velocity = attacker.velocity.load();
     attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
 }
@@ -371,7 +401,7 @@ pub struct CombatEntry {
     pub damage_type: pumpkin_data::damage::DamageType,
     pub damage: f32,
     pub fall_location: Option<FallLocation>,
-    pub fall_distance: f32,
+    pub fall_distance: f64,
     pub timestamp: i64,
     pub source_id: Option<i32>,
     pub attacker_id: Option<i32>,
@@ -402,7 +432,7 @@ impl CombatTracker {
         &mut self,
         current_tick: i64,
         is_alive: bool,
-        fall_distance: f32,
+        fall_distance: f64,
         fall_location: FallLocation,
         damage_type: pumpkin_data::damage::DamageType,
         damage: f32,
@@ -598,7 +628,7 @@ impl CombatTracker {
         let mut result = None;
         let mut alternative = None;
         let mut alt_damage = 0.0f32;
-        let mut best_fall = 0.0f32;
+        let mut best_fall = 0.0;
 
         for i in 0..self.entries.len() {
             let entry = &self.entries[i];
@@ -607,7 +637,7 @@ impl CombatTracker {
             let is_fake_fall = damage_type
                 .has_tag(&pumpkin_data::tag::DamageType::MINECRAFT_ALWAYS_MOST_SIGNIFICANT_FALL);
             let fall_distance = if is_fake_fall {
-                f32::MAX
+                f64::MAX
             } else {
                 entry.fall_distance
             };
