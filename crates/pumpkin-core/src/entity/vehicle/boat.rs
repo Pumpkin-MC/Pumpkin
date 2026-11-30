@@ -121,11 +121,7 @@ impl BoatEntity {
 
 impl EntityBase for BoatEntity {
     fn get_gravity(&self) -> f64 {
-        if self.vehicle.entity.has_no_gravity() {
-            0.0
-        } else {
-            0.04
-        }
+        super::DEFAULT_GRAVITY
     }
 
     fn passenger_attachment_point(

@@ -162,8 +162,7 @@ impl Player {
                 Some((teleport_id.into(), position));
         }
         match self.client.as_ref() {
-            ClientPlatform::Java(client) => {
-                client.reset_flying_ticks();
+            ClientPlatform::Java(_) => {
                 self.try_send_client_packet(&CPlayerPosition::new(
                     teleport_id.into(),
                     position,
@@ -314,8 +313,7 @@ impl Player {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
-            let floating = delta.y >= -0.03125
-                && !self.is_spectator()
+            let floating = !self.is_spectator()
                 && !allow_flight
                 && !may_fly
                 && !self

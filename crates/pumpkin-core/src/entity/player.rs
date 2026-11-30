@@ -3404,16 +3404,21 @@ impl Player {
                     .fetch_add(1, Ordering::Relaxed)
                     + 1;
                 if ticks > Self::get_maximum_flying_ticks(self) {
-                    warn!(
-                        "{} was kicked for floating too long!",
-                        self.gameprofile.name
+                    self.kick(
+                        DisconnectReason::Kicked,
+                        &TextComponent::translate(
+                            pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                            [],
+                        ),
                     );
-                    client.try_kick(&TextComponent::translate(
-                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
-                        [],
-                    ));
                     client.reset_flying_ticks();
-                    return;
+                    if client.is_closed() {
+                        warn!(
+                            "{} was kicked for floating too long!",
+                            self.gameprofile.name
+                        );
+                        return;
+                    }
                 }
             } else {
                 client.client_is_floating.store(false, Ordering::Relaxed);
@@ -3445,16 +3450,21 @@ impl Player {
                     .fetch_add(1, Ordering::Relaxed)
                     + 1;
                 if ticks > Self::get_maximum_flying_ticks(vehicle.as_ref()) {
-                    warn!(
-                        "{} was kicked for floating a vehicle too long!",
-                        self.gameprofile.name
+                    self.kick(
+                        DisconnectReason::Kicked,
+                        &TextComponent::translate(
+                            pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                            [],
+                        ),
                     );
-                    client.try_kick(&TextComponent::translate(
-                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
-                        [],
-                    ));
                     client.reset_flying_ticks();
-                    return;
+                    if client.is_closed() {
+                        warn!(
+                            "{} was kicked for floating a vehicle too long!",
+                            self.gameprofile.name
+                        );
+                        return;
+                    }
                 }
             } else {
                 client
@@ -8314,11 +8324,7 @@ impl NBTStorageInit for EnderChestInventory {}
 
 impl EntityBase for Player {
     fn get_gravity(&self) -> f64 {
-        if self.living_entity.entity.has_no_gravity() {
-            0.0
-        } else {
-            self.living_entity.get_gravity()
-        }
+        self.living_entity.get_gravity()
     }
 
     fn can_hit(&self) -> bool {

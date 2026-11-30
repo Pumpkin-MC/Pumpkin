@@ -59,7 +59,8 @@ const fn get_exits(
     }
 }
 
-const GRAVITY: f64 = 0.04;
+const GRAVITY: f64 = super::DEFAULT_GRAVITY;
+const WATER_GRAVITY: f64 = 0.005;
 const RAIL_HEIGHT_OFFSET: f64 = 0.0625;
 
 pub struct MinecartEntity {
@@ -139,10 +140,8 @@ const LOWERED_PASSENGER_ATTACHMENT: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
 
 impl EntityBase for MinecartEntity {
     fn get_gravity(&self) -> f64 {
-        if self.vehicle.entity.has_no_gravity() {
-            0.0
-        } else if self.vehicle.entity.is_in_water() {
-            0.005
+        if self.vehicle.entity.is_in_water() {
+            WATER_GRAVITY
         } else {
             GRAVITY
         }

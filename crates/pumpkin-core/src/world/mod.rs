@@ -3261,9 +3261,10 @@ impl World {
         self.can_see_sky(pos) && self.get_biome(pos).weather.has_precipitation()
     }
 
-    /// Vanilla `ServerGamePacketListenerImpl.noBlocksAround`: checks whether every block
-    /// intersecting `bb` inflated by 0.0625 and expanded downward by 0.55 is air, and no
-    /// collidable entity supports `subject` inside that box.
+    /// Block check matches vanilla `ServerGamePacketListenerImpl.noBlocksAround` (inflated by
+    /// `0.0625`, expanded `0.55` downward). The entity scan below the subject's feet stands in
+    /// for vanilla's server-side `verticalCollisionBelow` on collidable entities (boats, shulkers,
+    /// happy ghasts).
     #[must_use]
     pub fn no_blocks_around(&self, subject: &dyn EntityBase, bb: BoundingBox) -> bool {
         let inflated = bb.expand_all(0.0625);
@@ -3281,20 +3282,21 @@ impl World {
                 return false;
             }
         }
+        let support_top = bb.min.y + 0.0625;
+        let support_box = BoundingBox::new(
+            check_box.min,
+            Vector3::new(inflated.max.x, support_top, inflated.max.z),
+        );
         let subject_id = subject.get_entity().entity_id;
         for other in self
             .entity_index
-            .query(self.entities.load_full(), check_box)
+            .query(self.entities.load_full(), support_box)
         {
-            if other.get_entity().entity_id != subject_id
-                && other.is_collidable(Some(subject))
-                && other
-                    .get_entity()
-                    .bounding_box
-                    .load()
-                    .intersects(&check_box)
-            {
-                return false;
+            if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
+                let other_bb = other.get_entity().bounding_box.load();
+                if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
+                    return false;
+                }
             }
         }
         true
