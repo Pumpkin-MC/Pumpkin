@@ -359,7 +359,7 @@ impl Mob for ZombieNautilusEntity {
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         tick_abstract_nautilus(
-            &self.mob_entity,
+            self,
             &self.dash_cooldown,
             self.is_dashing(),
             |dashing| self.set_dashing(dashing),
@@ -386,7 +386,7 @@ impl Mob for ZombieNautilusEntity {
             item_stack,
             self.is_tame(),
             |owner| self.tame(owner),
-            || Sound::EntityZombieNautilusEat,
+            |_| false,
         )
     }
 }
