@@ -3442,6 +3442,7 @@ dependencies = [
  "dashmap",
  "flate2",
  "futures",
+ "libc",
  "lz4-java-wrc",
  "md5",
  "pumpkin-config",

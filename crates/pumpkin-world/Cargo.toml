@@ -51,6 +51,9 @@ rand.workspace = true
 rustc-hash.workspace = true
 slotmap.workspace = true
 
+[target.'cfg(target_os = "linux")'.dependencies]
+libc = { workspace = true }
+
 [dev-dependencies]
 tempfile.workspace = true
 criterion = { workspace = true, features = ["html_reports", "async_tokio"] }
