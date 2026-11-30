@@ -282,14 +282,14 @@ use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
     Animation, CAcknowledgeBlockChange, CActionBar, CAwardStats, CBlockEntityData, CBlockUpdate,
     CChangeDifficulty, CCloseContainer, CCombatDeath, CCustomPayload, CDisguisedChatMessage,
-    CEntityAnimation, CEntityPositionSync, CEntityVelocity, CGameEvent, CHurtAnimation,
-    CItemCooldown, CMapItemData, COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor,
-    CParticle, CPlayServerLinks, CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition,
-    CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
-    CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
-    CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
-    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
+    CEntityAnimation, CEntityVelocity, CGameEvent, CHurtAnimation, CItemCooldown, CMapItemData,
+    COpenBook, COpenMountScreen, COpenScreen, COpenSignEditor, CParticle, CPlayServerLinks,
+    CPlayerAbilities, CPlayerInfoUpdate, CPlayerPosition, CPlayerSpawnPosition, CRespawn,
+    CSetCamera, CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
+    CSetExperience, CSetHealth, CSetPlayerInventory, CSetSelectedSlot, CSoundEffect, CStopSound,
+    CSubtitle, CSystemChatMessage, CTabList, CTitleAnimation, CTitleText, CUnloadChunk,
+    CUpdateTime, GameEvent, MapIcon, MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData,
+    PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -1104,7 +1104,7 @@ impl Player {
         let delta = target.get_eye_pos() - entity.get_eye_pos();
         let yaw = (delta.z.atan2(delta.x) - std::f64::consts::FRAC_PI_2).to_degrees() as f32;
         let pitch = -delta.y.atan2(delta.x.hypot(delta.z)).to_degrees() as f32;
-        self.apply_and_broadcast_look(ClientMove {
+        self.apply_look(ClientMove {
             position: None,
             yaw: Some(yaw),
             pitch: Some(pitch),
@@ -1352,22 +1352,6 @@ impl Player {
             Some(server.spawn_task(task))
         } else {
             self.client.spawn_task(task)
-        }
-    }
-
-    /// Pairs tracked entities in chunks that were just queued for a player.
-    fn pair_entities_in_chunks(
-        &self,
-        world: &crate::world::World,
-        chunks: &[pumpkin_util::math::vector2::Vector2<i32>],
-    ) {
-        if chunks.is_empty() {
-            return;
-        }
-        if let Some(player) = world.get_player_by_uuid(self.gameprofile.id) {
-            world
-                .entity_tracker
-                .update_player_chunks(&player, world, chunks);
         }
     }
 
@@ -3504,7 +3488,10 @@ impl Player {
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
-                    self.pair_entities_in_chunks(&world, &sent);
+                    if !sent.is_empty() {
+                        // The tracker pass of this tick pairs the entities in them.
+                        world.entity_tracker.update_player_position(self, &world);
+                    }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
@@ -3538,7 +3525,9 @@ impl Player {
                                 let mut ready = sender.fail_delivery(&dropped);
                                 ready.extend(sender.mark_delivered(&deliveries));
                                 drop(sender);
-                                player.pair_entities_in_chunks(&world, &ready);
+                                if !ready.is_empty() {
+                                    world.entity_tracker.update_player_position(&player, &world);
+                                }
                                 player.try_bedrock_spawn();
                             }
                         });
@@ -3817,6 +3806,12 @@ impl Player {
     }
 
     pub fn jump(&self) {
+        // Vanilla `LivingEntity.jumpFromGround` sets `needsSync`: the next tracker pass sends
+        // the take off, between two updates too.
+        self.living_entity
+            .entity
+            .velocity_dirty
+            .store(true, Ordering::SeqCst);
         self.stats
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -5191,6 +5186,9 @@ impl Player {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = i + 1;
         self.living_entity.entity.set_pos(position);
+        // A teleport inside a section changes who is in range as well.
+        let world = self.world();
+        world.entity_tracker.update_player_position(self, &world);
         let entity = &self.living_entity.entity;
         entity.set_rotation(yaw, pitch);
         // Moves are ignored until the client confirms (teleport confirmation was added in 1.9).
@@ -6071,6 +6069,11 @@ impl Player {
 
         let gamemode = event.new_gamemode;
         self.gamemode.store(gamemode);
+        // Vanilla pairs a player again with its next move packet, `ChunkMap.move`. Here
+        // only a change of position does that, so a player standing still would stay as
+        // visible as it was.
+        let world = self.world();
+        world.entity_tracker.update_player_position(self, &world);
         // TODO: Fix this when mojang fixes it
         // This is intentional to keep the pure vanilla mojang experience
         // self.previous_gamemode.store(self.previous_gamemode.load());
@@ -8316,21 +8319,8 @@ impl EntityBase for Player {
             // Same world
             let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
+            // Watchers get the new position from the entity tracker, like vanilla.
             self.request_teleport(position, yaw, pitch);
-            let entity = self.get_entity();
-            let chunk_pos = entity.chunk_pos.load();
-            entity.world.load().broadcast_to_chunk_except(
-                chunk_pos,
-                &[self.living_entity.entity.entity_uuid],
-                &CEntityPositionSync::new(
-                    self.living_entity.entity.entity_id.into(),
-                    position,
-                    Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    entity.on_ground.load(Ordering::SeqCst),
-                ),
-            );
         } else if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             self.spawn_task(async move {
                 player_arc.teleport_world(world, position, yaw, pitch).await;
