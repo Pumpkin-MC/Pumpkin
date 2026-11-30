@@ -16,6 +16,7 @@ use crate::entity::EntityBase;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::mob::Mob;
 use crate::entity::passive::villager::VillagerEntity;
+use crate::world::World;
 
 const DURATION: i32 = 350;
 const BIRTH_DELAY: i32 = 275;
@@ -77,54 +78,76 @@ fn is_breeding_possible(tick: &BrainTick<'_>) -> bool {
         && target_can_breed
 }
 
-fn try_to_give_birth(tick: &BrainTick<'_>, target: &Arc<dyn EntityBase>) {
-    let Some(child_bed) = take_vacant_bed(tick) else {
-        broadcast_angry(tick, target.get_entity());
-        broadcast_angry(tick, tick.mob.get_entity());
-        return;
+/// Returns true when the parents could not find a free, reachable bed.
+fn try_to_give_birth(world: &Arc<World>, mob: &dyn Mob, target: &dyn EntityBase) -> bool {
+    let Some(body) = mob.cast_any().downcast_ref::<VillagerEntity>() else {
+        return false;
     };
-    let Some(body) = tick.mob.cast_any().downcast_ref::<VillagerEntity>() else {
-        release_bed(tick, &child_bed);
-        return;
+    let Some(partner) = target.cast_any().downcast_ref::<VillagerEntity>() else {
+        return false;
     };
-    let Some(target_villager) = target.cast_any().downcast_ref::<VillagerEntity>() else {
-        release_bed(tick, &child_bed);
-        return;
+    if !is_present_in(world, body) || !is_present_in(world, partner) {
+        return false;
+    }
+
+    body.eat_and_digest_food();
+    partner.eat_and_digest_food();
+    let Some(bed) = take_vacant_bed(world, body) else {
+        return true;
     };
-    let Some(child) = body.get_breed_offspring(tick.world, target_villager) else {
-        release_bed(tick, &child_bed);
-        return;
+    if !spawn_child(world, body, partner, bed) {
+        world
+            .portal_poi
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .release(&bed);
+    }
+    false
+}
+
+fn spawn_child(
+    world: &Arc<World>,
+    body: &VillagerEntity,
+    partner: &VillagerEntity,
+    bed: BlockPos,
+) -> bool {
+    let Some(child) = body.get_breed_offspring(world, partner) else {
+        return false;
     };
     body.set_age(6000);
-    target_villager.set_age(6000);
+    partner.set_age(6000);
     child.set_age(-24000);
-    let pos = body.get_entity().pos.load();
-    child.get_entity().set_pos(pos);
+    child.get_entity().set_pos(body.get_entity().pos.load());
     child.get_entity().yaw.store(0.0);
     child.get_entity().pitch.store(0.0);
-    tick.world.spawn_entity(child.clone());
-    broadcast_hearts(tick, child.get_entity());
-    give_bed_to_child(tick, &child, child_bed);
+    if !world.spawn_entity(child.clone()) || !is_present_in(world, child.as_ref()) {
+        return false;
+    }
+    world.send_entity_status(
+        child.get_entity(),
+        EntityStatus::LoveHearts,
+        ActorEventID::LoveHearts,
+    );
+    // Settle the reservation even if a spawn or packet listener replaced a parent's Brain.
+    let child_mob = child.get_mob_entity();
+    if !is_present_in(world, child.as_ref()) || !child_mob.living_entity.is_alive() {
+        return false;
+    }
+    let Some(dimension) = Dimension::from_name(world.dimension.minecraft_name) else {
+        return false;
+    };
+    let home = GlobalPos::new(dimension, bed);
+    child_mob.with_brain(child.as_ref(), |brain| {
+        if brain.get(types::HOME).is_none() {
+            brain.set(types::HOME, home);
+        }
+        brain.get(types::HOME) == Some(&home)
+    })
 }
 
-fn release_bed(tick: &BrainTick<'_>, bed: &BlockPos) {
-    tick.world
-        .portal_poi
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .release(bed);
-}
-
-fn give_bed_to_child(tick: &BrainTick<'_>, child: &Arc<VillagerEntity>, bed: BlockPos) {
-    let Some(child_mob) = child.get_mob() else {
-        return;
-    };
-    let Some(dimension) = Dimension::from_name(tick.world.dimension.minecraft_name) else {
-        return;
-    };
-    child_mob.get_mob_entity().with_brain(child_mob, |brain| {
-        brain.set(types::HOME, GlobalPos::new(dimension, bed));
-    });
+fn is_present_in(world: &Arc<World>, villager: &dyn EntityBase) -> bool {
+    let entity = villager.get_entity();
+    !entity.is_removed() && Arc::ptr_eq(&entity.world.load(), world)
 }
 
 impl Behavior for VillagerMakeLove {
@@ -158,8 +181,9 @@ impl Behavior for VillagerMakeLove {
             SPEED_MODIFIER,
             CLOSE_ENOUGH_DISTANCE,
         );
-        broadcast_love_hearts(tick, target.get_entity());
-        broadcast_love_hearts(tick, tick.mob.get_entity());
+        defer_parent_status(tick, target, || {
+            (EntityStatus::InLoveHearts, ActorEventID::InLoveHearts)
+        });
         let duration = BIRTH_DELAY + tick.mob.get_random().random_range(0..BIRTH_DELAY_SPREAD);
         self.birth_timestamp = tick.time + i64::from(duration);
     }
@@ -185,16 +209,22 @@ impl Behavior for VillagerMakeLove {
             CLOSE_ENOUGH_DISTANCE,
         );
         if tick.time >= self.birth_timestamp {
-            if let Some(body) = tick.mob.cast_any().downcast_ref::<VillagerEntity>() {
-                body.eat_and_digest_food();
-            }
-            if let Some(target_villager) = target.cast_any().downcast_ref::<VillagerEntity>() {
-                target_villager.eat_and_digest_food();
-            }
-            try_to_give_birth(tick, &target);
+            let world = tick.world.clone();
+            let partner = target.clone();
+            tick.defer_with_update(
+                move |mob| try_to_give_birth(&world, mob, partner.as_ref()),
+                move |tick, no_bed| {
+                    if no_bed {
+                        defer_parent_status(tick, target, || {
+                            (EntityStatus::VillagerAngry, ActorEventID::VillagerAngry)
+                        });
+                    }
+                },
+            );
         } else if tick.mob.get_random().random_range(0..HEART_CHANCE) == 0 {
-            broadcast_hearts(tick, target.get_entity());
-            broadcast_hearts(tick, tick.mob.get_entity());
+            defer_parent_status(tick, target, || {
+                (EntityStatus::LoveHearts, ActorEventID::LoveHearts)
+            });
         }
     }
 
@@ -207,10 +237,9 @@ impl Behavior for VillagerMakeLove {
     }
 }
 
-fn take_vacant_bed(tick: &BrainTick<'_>) -> Option<BlockPos> {
-    let center = tick.mob.get_entity().block_pos.load();
-    let candidates = tick
-        .world
+fn take_vacant_bed(world: &World, mob: &dyn Mob) -> Option<BlockPos> {
+    let center = mob.get_entity().block_pos.load();
+    let candidates = world
         .portal_poi
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -222,8 +251,8 @@ fn take_vacant_bed(tick: &BrainTick<'_>) -> Option<BlockPos> {
         );
     let bed = candidates
         .into_iter()
-        .find(|record| can_reach(tick.mob, record.pos, record.poi_type))?;
-    tick.world
+        .find(|record| can_reach(mob, record.pos, record.poi_type))?;
+    world
         .portal_poi
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -246,23 +275,21 @@ fn can_reach(mob: &dyn Mob, poi_pos: BlockPos, poi_type: PoiType) -> bool {
         .is_some_and(|path| path.can_reach())
 }
 
-fn broadcast_love_hearts(tick: &BrainTick<'_>, entity: &crate::entity::Entity) {
-    tick.world.send_entity_status(
-        entity,
-        EntityStatus::InLoveHearts,
-        ActorEventID::InLoveHearts,
-    );
-}
-
-fn broadcast_hearts(tick: &BrainTick<'_>, entity: &crate::entity::Entity) {
-    tick.world
-        .send_entity_status(entity, EntityStatus::LoveHearts, ActorEventID::LoveHearts);
-}
-
-fn broadcast_angry(tick: &BrainTick<'_>, entity: &crate::entity::Entity) {
-    tick.world.send_entity_status(
-        entity,
-        EntityStatus::VillagerAngry,
-        ActorEventID::VillagerAngry,
-    );
+fn defer_parent_status(
+    tick: &mut BrainTick<'_>,
+    partner: Arc<dyn EntityBase>,
+    status: fn() -> (EntityStatus, ActorEventID),
+) {
+    let world = tick.world.clone();
+    tick.defer(move |_| {
+        if is_present_in(&world, partner.as_ref()) {
+            let (java, bedrock) = status();
+            world.send_entity_status(partner.get_entity(), java, bedrock);
+        }
+    });
+    let world = tick.world.clone();
+    tick.defer(move |mob| {
+        let (java, bedrock) = status();
+        world.send_entity_status(mob.get_entity(), java, bedrock);
+    });
 }

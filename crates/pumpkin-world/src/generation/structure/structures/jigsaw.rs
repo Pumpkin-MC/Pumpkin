@@ -5,8 +5,9 @@ use crate::generation::structure::structures::{
     StructureGenerator, StructureGeneratorContext, StructurePieceBase, StructurePosition,
 };
 use crate::generation::structure::template::{
-    BlockMirror, BlockPlacer, BlockRotation, PaletteEntry, StructureTemplate,
+    BlockMirror, BlockPlacer, BlockRotation, PaletteEntry, StructureProcessor, StructureTemplate,
 };
+use pumpkin_util::HeightMap;
 use pumpkin_util::math::block_box::BlockBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -18,6 +19,20 @@ use std::sync::{Arc, OnceLock};
 pub enum JigsawProjection {
     Rigid,
     TerrainMatching,
+}
+
+impl JigsawProjection {
+    /// Mirrors `StructureTemplatePool.Projection.getProcessors`.
+    const fn processors(self) -> &'static [StructureProcessor] {
+        const TERRAIN_MATCHING: &[StructureProcessor] = &[StructureProcessor::Gravity {
+            heightmap: HeightMap::WorldSurfaceWg,
+            offset: -1,
+        }];
+        match self {
+            Self::Rigid => &[],
+            Self::TerrainMatching => TERRAIN_MATCHING,
+        }
+    }
 }
 
 static DYNAMIC_POOLS: std::sync::LazyLock<dashmap::DashMap<String, Arc<TemplatePool>>> =
@@ -120,26 +135,35 @@ struct RawWeightedPoolElement {
 #[derive(Deserialize)]
 #[serde(tag = "element_type")]
 enum RawPoolElement {
-    #[serde(rename = "minecraft:empty_pool_element")]
+    #[serde(rename = "minecraft:empty_pool_element", alias = "empty_pool_element")]
     Empty,
-    #[serde(rename = "minecraft:single_pool_element")]
+    #[serde(
+        rename = "minecraft:single_pool_element",
+        alias = "single_pool_element"
+    )]
     Single {
         location: String,
         processors: RawProcessorList,
         projection: RawProjection,
     },
-    #[serde(rename = "minecraft:legacy_single_pool_element")]
+    #[serde(
+        rename = "minecraft:legacy_single_pool_element",
+        alias = "legacy_single_pool_element"
+    )]
     LegacySingle {
         location: String,
         processors: RawProcessorList,
         projection: RawProjection,
     },
-    #[serde(rename = "minecraft:list_pool_element")]
+    #[serde(rename = "minecraft:list_pool_element", alias = "list_pool_element")]
     List {
         elements: Vec<Self>,
         projection: RawProjection,
     },
-    #[serde(rename = "minecraft:feature_pool_element")]
+    #[serde(
+        rename = "minecraft:feature_pool_element",
+        alias = "feature_pool_element"
+    )]
     Feature {
         feature: String,
         projection: RawProjection,
@@ -451,6 +475,26 @@ impl PoolElementKind {
 }
 
 impl PoolElement {
+    /// The template's processor list followed by the projection's processors, like
+    /// `SinglePoolElement.getSettings`.
+    fn template_processors(&self, processor_list: &ProcessorListRef) -> Arc<[StructureProcessor]> {
+        let processors = match processor_list {
+            ProcessorListRef::Named(name) => {
+                crate::generation::structure::template::processor::load_processor_list(name)
+            }
+            ProcessorListRef::Empty => Arc::from([]),
+        };
+        let projection_processors = self.projection.processors();
+        if projection_processors.is_empty() {
+            return processors;
+        }
+        processors
+            .iter()
+            .chain(projection_processors)
+            .cloned()
+            .collect()
+    }
+
     #[must_use]
     pub const fn feature(&self) -> Option<pumpkin_data::placed_feature::PlacedFeature> {
         match self.kind {
@@ -843,12 +887,7 @@ impl StructurePieceBase for PoolElementStructurePiece {
                     origin.y,
                     origin.z + corner.1.min(0),
                 );
-                let processors = match processor_list {
-                    ProcessorListRef::Named(name) => {
-                        crate::generation::structure::template::processor::load_processor_list(name)
-                    }
-                    ProcessorListRef::Empty => Arc::from([]),
-                };
+                let processors = self.element.template_processors(processor_list);
                 crate::generation::structure::template::place_template(
                     chunk,
                     &template,
@@ -904,12 +943,7 @@ pub fn place_pool_element_templates(
                 origin.y,
                 origin.z + corner.1.min(0),
             );
-            let processors = match processor_list {
-                ProcessorListRef::Named(name) => {
-                    crate::generation::structure::template::processor::load_processor_list(name)
-                }
-                ProcessorListRef::Empty => Arc::from([]),
-            };
+            let processors = piece.element.template_processors(processor_list);
             crate::generation::structure::template::place_template_with_options(
                 placer,
                 &template,
@@ -1092,6 +1126,35 @@ impl StructureGenerator for JigsawGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pool_element_type_defaults_to_minecraft() {
+        for name in [
+            "empty_pool_element",
+            "single_pool_element",
+            "legacy_single_pool_element",
+            "list_pool_element",
+            "feature_pool_element",
+        ] {
+            let parse = |id: &str| {
+                serde_json::from_value::<RawPoolElement>(serde_json::json!({
+                    "element_type": id,
+                    "location": "test:house",
+                    "processors": "minecraft:empty",
+                    "elements": [],
+                    "feature": "minecraft:oak",
+                    "projection": "rigid"
+                }))
+            };
+            let qualified = parse(&format!("minecraft:{name}")).unwrap();
+            let short = parse(name).unwrap();
+            assert_eq!(
+                std::mem::discriminant(&short),
+                std::mem::discriminant(&qualified)
+            );
+            assert!(parse(&format!("other:{name}")).is_err());
+        }
+    }
 
     #[test]
     fn ancient_city_pools_match_vanilla_weights() {

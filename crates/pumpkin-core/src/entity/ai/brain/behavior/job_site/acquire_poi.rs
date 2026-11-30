@@ -108,8 +108,10 @@ pub fn create(
                 }
                 if let Some(event) = on_poi_acquisition_event {
                     let (status, bedrock_status) = event();
-                    tick.world
-                        .send_entity_status(tick.mob.get_entity(), status, bedrock_status);
+                    let world = tick.world.clone();
+                    tick.defer(move |mob| {
+                        world.send_entity_status(mob.get_entity(), status, bedrock_status);
+                    });
                 }
                 batch_cache.clear();
             }

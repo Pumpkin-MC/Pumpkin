@@ -127,7 +127,8 @@ impl HungerManager {
     /// Add hunger manually
     pub fn add_hunger(&self, hunger: u8) {
         let current = self.level.load();
-        self.level.store((current + hunger).min(MAX_FOOD));
+        self.level
+            .store(current.saturating_add(hunger).min(MAX_FOOD));
     }
 
     /// Add saturation manually
@@ -182,3 +183,16 @@ impl NBTStorage for HungerManager {
 }
 
 impl NBTStorageInit for HungerManager {}
+
+#[cfg(test)]
+mod tests {
+    use super::{HungerManager, MAX_FOOD};
+
+    #[test]
+    fn saturation_amplifier_255_at_full_food_stays_at_max() {
+        // Vanilla `FoodData.add` clamps `food + foodLevel` in int, so it cannot wrap.
+        let hunger = HungerManager::default();
+        hunger.add_hunger(u8::MAX);
+        assert_eq!(hunger.level.load(), MAX_FOOD);
+    }
+}

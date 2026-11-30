@@ -12,6 +12,7 @@ use pumpkin_protocol::bedrock::client::{
 };
 use pumpkin_protocol::bedrock::network_item::NetworkItemDescriptor;
 use pumpkin_protocol::codec::data_component::data_to_proto_sound;
+use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use rayon::prelude::*;
@@ -85,7 +86,6 @@ use pumpkin_data::entity::MobCategory;
 use pumpkin_data::fluid::FluidState;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::noise_settings::NoiseSettings;
-use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{
     Block, BlockStateId,
     entity::{EntityStatus, EntityType},
@@ -185,6 +185,8 @@ pub mod entity_tracker;
 pub mod environment;
 pub mod natural_spawner;
 mod player_touch;
+#[cfg(test)]
+mod tnt_bench;
 pub(crate) use player_touch::pickup_area;
 pub mod scoreboard;
 pub mod weather;
@@ -329,11 +331,27 @@ impl World {
     #[must_use]
     pub fn is_flat(&self) -> bool {
         // Vanilla ServerLevel.isFlat uses the Overworld generator for every dimension.
+        let overworld_id = Dimension::OVERWORLD.minecraft_name;
+        if let Some(server) = self.server.upgrade()
+            && let Some(overworld) = server
+                .worlds
+                .load()
+                .iter()
+                .find(|world| world.dimension.minecraft_name == overworld_id)
+        {
+            return matches!(
+                overworld.level.world_gen().as_ref(),
+                WorldGenerator::Flat(_)
+            );
+        }
+        if self.dimension.minecraft_name == overworld_id {
+            return matches!(self.level.world_gen().as_ref(), WorldGenerator::Flat(_));
+        }
         self.level_info
             .load()
             .world_gen_settings
             .dimensions
-            .get(Dimension::OVERWORLD.minecraft_name)
+            .get(overworld_id)
             .is_some_and(|dimension| dimension.generator.generator_type == "minecraft:flat")
     }
 
@@ -916,6 +934,7 @@ impl World {
         self.send_to_tracking_players_and_self_editioned(entity, &je_packet, &be_packet);
     }
 
+    // TODO: unused; use `effect::effect_update_packets` or remove it.
     pub fn send_add_mob_effect(&self, entity: &Entity, effect: &pumpkin_data::potion::Effect) {
         let mut flags: i8 = 0;
         if effect.ambient {
@@ -1051,17 +1070,29 @@ impl World {
         }
     }
 
-    pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) {
+    /// Vanilla `GameRules.set`. Returns whether `value` was applied.
+    pub fn set_game_rule(&self, rule: &GameRule, value: GameRuleValue<i64, bool>) -> bool {
         let current_info = self.level_info.load();
+        if !current_info.is_game_rule_enabled(rule) {
+            warn!("Tried to set invalid game rule '{rule}' to value '{value}'");
+            return false;
+        }
         let mut new_info = (**current_info).clone();
         match (new_info.game_rules.get_mut(rule), value) {
             (GameRuleValue::Int(target), GameRuleValue::Int(val)) => {
+                if rule
+                    .int_bounds()
+                    .is_some_and(|(min, max)| !(i64::from(min)..=i64::from(max)).contains(&val))
+                {
+                    warn!("Game rule {rule} value {val} is out of range");
+                    return false;
+                }
                 *target = val;
             }
             (GameRuleValue::Bool(target), GameRuleValue::Bool(val)) => {
                 *target = val;
             }
-            _ => {}
+            _ => return false,
         }
         self.level_info.store(Arc::new(new_info));
         if *rule == GameRule::AdvanceTime {
@@ -1072,6 +1103,7 @@ impl World {
                 .clone();
             level_time.send_time(self);
         }
+        true
     }
 
     pub fn add_synced_block_event(&self, pos: BlockPos, r#type: u8, data: u8) {
@@ -1739,8 +1771,16 @@ impl World {
 
         self.flush_block_updates();
         self.flush_synced_block_events();
-        self.update_active_chunks();
+        // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.
         self.process_poi_chunks();
+        // Vanilla `processPacketsAndTick` handles every player's queued packets before the level
+        // tick advances time and runs scheduled ticks, and so before any player ticks.
+        let t_packets = std::time::Instant::now();
+        self.players.load().par_iter().for_each(|player| {
+            player.process_inbound_packets();
+        });
+        let packet_elapsed = t_packets.elapsed();
+        self.update_active_chunks();
         self.tick_environment();
         let mut raids = {
             let mut guard = self
@@ -1770,10 +1810,6 @@ impl World {
         let player_count = players.len();
 
         let t_players = std::time::Instant::now();
-        // Vanilla handles all packets before any player ticks
-        players.par_iter().for_each(|player| {
-            player.process_inbound_packets();
-        });
         players.par_iter().for_each(|player| {
             player.tick(server);
         });
@@ -2019,8 +2055,9 @@ impl World {
         let total_elapsed = start.elapsed();
         if total_elapsed.as_millis() > 50 {
             debug!(
-                "Slow Tick [{}ms]: Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
+                "Slow Tick [{}ms]: Packets: {:?} | Chunks: {:?} | Players({}): {:?} | Entities({}): {:?} | Block Entities({}): {:?}",
                 total_elapsed.as_millis(),
+                packet_elapsed,
                 chunk_elapsed,
                 player_count,
                 player_elapsed,
@@ -2690,6 +2727,16 @@ impl World {
                         collisions.push(shape);
                     }
                 }
+            } else if block == &Block::LAVA || block == &Block::WATER {
+                if let Some(shape) =
+                    Self::liquid_collision_shape_for_entity(entity, self, &pos, state.id)
+                {
+                    let shape = shape.at_pos(pos);
+                    if shape.intersects(&bounding_box) {
+                        collided = true;
+                        collisions.push(shape);
+                    }
+                }
             } else {
                 for shape in state.get_block_collision_shapes_at(&pos) {
                     let shape = shape.at_pos(pos);
@@ -2706,6 +2753,24 @@ impl World {
         }
 
         (collisions, positions)
+    }
+
+    fn liquid_collision_shape_for_entity(
+        entity: &dyn EntityBase,
+        world: &Self,
+        position: &BlockPos,
+        state_id: BlockStateId,
+    ) -> Option<BoundingBox> {
+        if pumpkin_data::block_properties::WaterLikeProperties::from_state_id(state_id).level != 0 {
+            return None;
+        }
+        let mob = entity.get_mob()?;
+        let shape = mob.liquid_collision_shape()?;
+        let fluid = pumpkin_data::fluid::Fluid::from_state_id(state_id)?;
+        (entity.get_entity().is_above_shape(&shape, position)
+            && mob.can_stand_on_fluid(fluid)
+            && !world.get_fluid(&position.up()).matches_type(fluid))
+        .then_some(shape)
     }
 
     /// Vanilla `findFreePosition`: the point in `allowed_centers` closest to `preferred_center`
@@ -2827,9 +2892,8 @@ impl World {
         !self.get_all_at_box(&area).iter().any(|entity| {
             let other = entity.get_entity();
             !entity.is_spectator()
-                && (other.entity_type == &EntityType::SHULKER
-                    || other.entity_type == &EntityType::HAPPY_GHAST
-                    || other.entity_type.has_tag(&tag::EntityType::C_BOATS))
+                && source.is_none_or(|source| other.entity_id != source.get_entity().entity_id)
+                && entity.is_collidable(source)
                 && source
                     .is_none_or(|source| !source.get_entity().is_passenger_of_same_vehicle(other))
         })
@@ -3240,6 +3304,57 @@ impl World {
                 .get_biome(pos)
                 .weather
                 .is_rain_at(pos.0.x, pos.0.y, pos.0.z, self.sea_level)
+    }
+
+    pub fn has_precipitation_at(&self, pos: &BlockPos) -> bool {
+        if !self.is_raining() {
+            return false;
+        }
+        if self.get_heightmap_height(MotionBlocking, pos.0.x, pos.0.z) + 1 > pos.0.y {
+            return false;
+        }
+        self.can_see_sky(pos) && self.get_biome(pos).weather.has_precipitation()
+    }
+
+    /// Block check matches vanilla `ServerGamePacketListenerImpl.noBlocksAround` (inflated by
+    /// `0.0625`, expanded `0.55` downward). The entity scan below the subject's feet stands in
+    /// for vanilla's server-side `verticalCollisionBelow` on collidable entities (boats, shulkers,
+    /// happy ghasts).
+    #[must_use]
+    pub fn no_blocks_around(&self, subject: &dyn EntityBase, bb: BoundingBox) -> bool {
+        let inflated = bb.expand_all(0.0625);
+        let check_box = BoundingBox::new(
+            Vector3::new(inflated.min.x, inflated.min.y - 0.55, inflated.min.z),
+            inflated.max,
+        );
+        let min = BlockPos::floored_v(check_box.min);
+        let max = BlockPos::floored_v(check_box.max);
+        if !self.has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z) {
+            return false;
+        }
+        for pos in BlockPos::iterate(min, max) {
+            if !self.get_block_state(&pos).is_air() {
+                return false;
+            }
+        }
+        let support_top = bb.min.y + 0.0625;
+        let support_box = BoundingBox::new(
+            Vector3::new(bb.min.x, check_box.min.y, bb.min.z),
+            Vector3::new(bb.max.x, support_top, bb.max.z),
+        );
+        let subject_id = subject.get_entity().entity_id;
+        for other in self
+            .entity_index
+            .query(self.entities.load_full(), support_box)
+        {
+            if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
+                let other_bb = other.get_entity().bounding_box.load();
+                if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
+                    return false;
+                }
+            }
+        }
+        true
     }
 
     pub fn set_raining(&self, raining: bool) {
@@ -6133,6 +6248,30 @@ impl World {
         cause: Option<&Arc<Player>>,
         flags: BlockFlags,
     ) -> Option<BlockStateId> {
+        self.break_block_inner(position, cause, flags, None)
+    }
+
+    /// Breaks a block on behalf of a non-player only if it still matches the
+    /// expected state after the break event. Loot requires a successful write.
+    pub(crate) fn break_block_if_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        flags: BlockFlags,
+    ) -> Option<BlockStateId> {
+        if !self.is_in_build_limit(*position) {
+            return None;
+        }
+        self.break_block_inner(position, None, flags, Some(expected))
+    }
+
+    fn break_block_inner(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        cause: Option<&Arc<Player>>,
+        flags: BlockFlags,
+        expected: Option<BlockStateId>,
+    ) -> Option<BlockStateId> {
         if let Some(player) = cause
             && self.is_in_spawn_protection(player, position)
         {
@@ -6145,7 +6284,7 @@ impl World {
         }
 
         let (broken_block, broken_block_state) = self.get_block_and_state(position);
-        if broken_block_state.is_air() {
+        if broken_block_state.is_air() || expected.is_some_and(|id| id != broken_block_state.id) {
             return None;
         }
 
@@ -6188,6 +6327,14 @@ impl World {
                 cause,
             );
 
+        let committed = if let Some(expected) = expected {
+            let replacement = Fluid::fluid_state_of(expected).1.block_state_id;
+            let previous = self.write_block_state_if(position, replacement, |id| id == expected)?;
+            Some((previous, replacement))
+        } else {
+            None
+        };
+
         let tool = cause.map(|player| player.inventory().held_item());
         if !flags.contains(BlockFlags::SKIP_DROPS) {
             let params = crate::world::loot::LootContextParameters {
@@ -6201,11 +6348,6 @@ impl World {
             crate::block::drop_loot(self, broken_block, position, true, &params);
         }
 
-        // Level.destroyBlock: the fluid's legacy block, air when empty
-        let new_state_id = Fluid::fluid_state_of(self.get_block_state_id(position))
-            .1
-            .block_state_id;
-
         let block_entity = cause
             .filter(|player| player.gamemode.load() != pumpkin_util::GameMode::Creative)
             .filter(|_| broken_block_state.block_entity_type != u16::MAX)
@@ -6213,7 +6355,21 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
-        let broken_state_id = self.set_block_state(position, new_state_id, flags);
+        let (broken_state_id, new_state_id) = if let Some((previous, replacement)) = committed {
+            (
+                self.on_block_state_set(position, previous, replacement, flags),
+                replacement,
+            )
+        } else {
+            // Level.destroyBlock: the fluid's legacy block, air when empty.
+            let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
+                .1
+                .block_state_id;
+            (
+                self.set_block_state(position, replacement, flags),
+                replacement,
+            )
+        };
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {
@@ -7265,6 +7421,11 @@ impl World {
                 self.set_block_state(block_pos, new_state_id, flags);
             }
         }
+    }
+
+    pub fn is_spawning_monsters(&self) -> bool {
+        let level_data = self.level_info.load();
+        level_data.game_rules.spawn_mobs && level_data.game_rules.spawn_monsters
     }
 
     /// Returns whether monsters can be spawned in the world

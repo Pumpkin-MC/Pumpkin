@@ -8,29 +8,27 @@ impl MobEffect for RaidOmenMobEffect {
         duration == 1
     }
 
-    fn apply_effect_tick(&self, living: &LivingEntity, _amplifier: u8) {
+    fn apply_effect_tick(&self, living: &LivingEntity, amplifier: u8) -> bool {
         let world = living.entity.world.load();
-        if !world.dimension.can_start_raid {
-            return;
+        let Some(player) = world.get_player_by_id(living.entity.entity_id) else {
+            return true;
+        };
+        if player.is_spectator() {
+            return true;
         }
-        if let Some(entity) = world.get_entity_by_id(living.entity.entity_id)
-            && let Some(player) = entity.get_player()
-            && !player.is_spectator()
-        {
-            let raid_pos = player
-                .get_raid_omen_position()
-                .unwrap_or_else(|| living.entity.block_pos.load());
-            let mut raids = world
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            raids.create_or_extend_raid(raid_pos, &world);
-            player.increment_stat(
-                pumpkin_data::statistic::StatisticCategory::Custom,
-                pumpkin_data::statistic::CustomStatistic::RaidTrigger as i32,
-                1,
-            );
-            player.clear_raid_omen_position();
+        let Some(raid_pos) = player.get_raid_omen_position() else {
+            return true;
+        };
+        let triggered = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .create_or_extend_raid(&player, raid_pos, &world, Some(amplifier))
+            .is_some_and(|(_, triggered)| triggered);
+        if triggered {
+            player.increment_custom_stat(pumpkin_data::statistic::CustomStatistic::RaidTrigger, 1);
         }
+        player.clear_raid_omen_position();
+        false
     }
 }
