@@ -583,6 +583,13 @@ struct LoadedPlugin {
     path: PathBuf,
 }
 
+impl LoadedPlugin {
+    /// Initialized and not torn down yet.
+    const fn is_running(&self) -> bool {
+        self.is_active && self.instance.is_some()
+    }
+}
+
 /// Error types for plugin management
 #[derive(Error, Debug)]
 pub enum ManagerError {
@@ -1856,7 +1863,7 @@ impl PluginManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .any(|p| p.metadata.name == name && p.is_active && p.instance.is_some())
+            .any(|p| p.metadata.name == name && p.is_running())
     }
 
     /// Get list of active plugins
@@ -1868,7 +1875,7 @@ impl PluginManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .filter(|p| p.is_active && p.instance.is_some())
+            .filter(|p| p.is_running())
             .map(|p| p.metadata.clone())
             .collect()
     }
@@ -1891,7 +1898,7 @@ impl PluginManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .filter(|p| p.is_active && p.instance.is_some())
+            .filter(|p| p.is_running())
             .map(|p| crate::telemetry::PluginInfo {
                 name: p.metadata.name.clone(),
                 version: p.metadata.version.clone(),
@@ -1922,7 +1929,7 @@ impl PluginManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .find(|p| p.is_active && p.metadata.name == name)
+            .find(|p| p.is_running() && p.metadata.name == name)
             .map(|p| {
                 let id = PluginId {
                     name: name.to_string(),
@@ -1957,7 +1964,7 @@ impl PluginManager {
             plugins
                 .iter()
                 .map(|p| PluginEntry {
-                    status: if p.is_active && p.instance.is_some() {
+                    status: if p.is_running() {
                         PluginStatus::Active
                     } else {
                         match states.get(&p.metadata.name) {
