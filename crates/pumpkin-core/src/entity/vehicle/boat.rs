@@ -120,6 +120,10 @@ impl BoatEntity {
 }
 
 impl EntityBase for BoatEntity {
+    fn get_gravity(&self) -> f64 {
+        super::DEFAULT_GRAVITY
+    }
+
     fn passenger_attachment_point(
         &self,
         passenger: &dyn EntityBase,
