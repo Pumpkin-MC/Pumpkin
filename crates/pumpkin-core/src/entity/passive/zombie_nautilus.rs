@@ -35,9 +35,9 @@ use crate::{
                 AbstractNautilusData, ai, check_nautilus_restriction, consume_nautilus_food,
                 handle_nautilus_start_jump, init_abstract_nautilus_mob, interact_abstract_nautilus,
                 nautilus_can_use_slot, nautilus_equip_sound, nautilus_is_aggravated,
-                nautilus_is_food, nautilus_is_mob_controlled, on_nautilus_damaged,
-                open_nautilus_inventory_screen, set_nautilus_dashing, tick_abstract_nautilus,
-                travel_in_water_abstract_nautilus,
+                nautilus_is_food, nautilus_is_mob_controlled, nautilus_requires_custom_persistence,
+                on_nautilus_damaged, open_nautilus_inventory_screen, set_nautilus_dashing,
+                tick_abstract_nautilus, travel_in_water_abstract_nautilus,
             },
             tamable::{TamableAnimal, TamableData},
         },
@@ -231,7 +231,7 @@ impl Mob for ZombieNautilusEntity {
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        self.get_entity().has_vehicle() || self.is_tame()
+        nautilus_requires_custom_persistence(self)
     }
 
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {

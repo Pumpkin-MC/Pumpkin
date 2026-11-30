@@ -405,6 +405,11 @@ pub(super) fn interact_abstract_nautilus<M: Animal>(
     mob.animal_interact(player, item_stack)
 }
 
+pub(super) fn nautilus_requires_custom_persistence(mob: &dyn Mob) -> bool {
+    let entity = mob.get_entity();
+    entity.has_vehicle() || entity.is_leashed() || mob.is_tamed()
+}
+
 pub(super) fn nautilus_can_use_slot(mob: &dyn Mob, slot: &EquipmentSlot) -> bool {
     (*slot != EquipmentSlot::SADDLE && *slot != EquipmentSlot::BODY)
         || (mob.get_mob_entity().living_entity.is_alive()
@@ -631,7 +636,7 @@ impl Mob for NautilusEntity {
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        self.get_entity().has_vehicle() || self.is_tame()
+        nautilus_requires_custom_persistence(self)
     }
 
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
