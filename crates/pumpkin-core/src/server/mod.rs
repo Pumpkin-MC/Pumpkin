@@ -1066,7 +1066,6 @@ impl Server {
         }
         admitted
     }
-    }
 
     /// Refuses all later joins. Returns once every join in progress is in a world
     pub fn close_admission(&self) {
