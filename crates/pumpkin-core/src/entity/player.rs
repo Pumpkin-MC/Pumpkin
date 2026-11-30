@@ -3406,7 +3406,15 @@ impl Player {
 
             let root_vehicle = self.living_entity.entity.get_root_vehicle();
             let root_id = root_vehicle.as_ref().map(|v| v.get_entity().entity_id);
-            client.last_vehicle_id.store(root_id);
+            let previous_vehicle_id = client.last_vehicle_id.swap(root_id);
+            if previous_vehicle_id != root_id {
+                client
+                    .client_vehicle_is_floating
+                    .store(false, Ordering::Relaxed);
+                client
+                    .above_ground_vehicle_tick_count
+                    .store(0, Ordering::Relaxed);
+            }
 
             if let Some(vehicle) = root_vehicle
                 && client.client_vehicle_is_floating.load(Ordering::Relaxed)
@@ -8288,6 +8296,10 @@ impl NBTStorage for EnderChestInventory {
 impl NBTStorageInit for EnderChestInventory {}
 
 impl EntityBase for Player {
+    fn get_gravity(&self) -> f64 {
+        self.living_entity.get_gravity()
+    }
+
     fn can_hit(&self) -> bool {
         !self.is_spectator() && !self.get_entity().is_removed()
     }

@@ -138,6 +138,16 @@ impl MinecartEntity {
 const LOWERED_PASSENGER_ATTACHMENT: Vector3<f64> = Vector3::new(0.0, 0.0, 0.0);
 
 impl EntityBase for MinecartEntity {
+    fn get_gravity(&self) -> f64 {
+        if self.vehicle.entity.has_no_gravity() {
+            0.0
+        } else if self.vehicle.entity.is_in_water() {
+            0.005
+        } else {
+            GRAVITY
+        }
+    }
+
     fn passenger_attachment_point(
         &self,
         passenger: &dyn EntityBase,
