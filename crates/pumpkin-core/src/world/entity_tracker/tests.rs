@@ -1333,6 +1333,17 @@ async fn watchers_get_the_velocity_of_every_pushed_player_once() -> TestResult {
 
 #[tokio::test]
 async fn a_new_watcher_is_shown_what_a_player_holds() -> TestResult {
+    shown_what_a_player_holds(false).await
+}
+
+#[tokio::test]
+async fn a_new_watcher_is_shown_what_a_player_holds_while_its_equipment_is_locked() -> TestResult {
+    shown_what_a_player_holds(true).await
+}
+
+/// `equipment_locked` stands in for a command or a plugin that holds the holder's equipment
+/// while the pass pairs the watcher.
+async fn shown_what_a_player_holds(equipment_locked: bool) -> TestResult {
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
 
@@ -1343,7 +1354,9 @@ async fn a_new_watcher_is_shown_what_a_player_holds() -> TestResult {
         .inventory
         .set_held_item(ItemStack::new(1, &Item::DIAMOND_SWORD));
     let mut watcher = Client::join(&server, 2, Vector3::new(3.5, 100.0, 0.5));
+    let held = equipment_locked.then(|| holder.player.inventory.entity_equipment.lock());
     world.entity_tracker.update_all(&world);
+    drop(held);
 
     let packets = watcher.received().await?;
     let spawned = packets
@@ -1357,7 +1370,8 @@ async fn a_new_watcher_is_shown_what_a_player_holds() -> TestResult {
             && CSetEquipment::read(&mut payload, &CURRENT_MC_VERSION).is_ok_and(|packet| {
                 packet.entity_id.0 == holder.entity_id()
                     && packet.equipment.iter().any(|(slot, item)| {
-                        *slot == EquipmentSlot::MAIN_HAND.discriminant() && !item.0.is_empty()
+                        *slot == EquipmentSlot::MAIN_HAND.discriminant()
+                            && item.0.item.id == Item::DIAMOND_SWORD.id
                     })
             })
     });

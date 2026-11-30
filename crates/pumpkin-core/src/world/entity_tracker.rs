@@ -1029,6 +1029,21 @@ impl TrackedEntity {
                         ClientPlatform::SimulatedPlayer(_) => {}
                     }
                 }
+            } else if let (Some(held_item), ClientPlatform::Java(client)) =
+                (held_item, player.client.as_ref())
+            {
+                // Another thread holds the equipment: the held item still goes out, the rest
+                // with its next change.
+                let packet = CSetEquipment::new(
+                    self.entity_id.into(),
+                    vec![(
+                        EquipmentSlot::MAIN_HAND.discriminant(),
+                        ItemStackSerializer::from(held_item),
+                    )],
+                );
+                if let Ok(data) = client.serialize_packet(&packet) {
+                    client.try_enqueue_packet(data);
+                }
             }
 
             if let Ok(effects_guard) = living.active_effects.try_lock() {
