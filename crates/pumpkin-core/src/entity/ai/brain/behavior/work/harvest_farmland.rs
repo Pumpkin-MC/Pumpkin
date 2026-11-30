@@ -13,6 +13,7 @@ use super::super::super::memory::position_tracker::{BlockPosTracker, PositionTra
 use super::super::super::memory::walk_target::WalkTarget;
 use super::super::super::memory::{MemoryModuleId, MemoryStatus, types};
 use super::super::timed::Behavior;
+use crate::entity::EntityBase;
 use crate::entity::passive::villager::{VillagerEntity, VillagerProfession};
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
@@ -132,64 +133,24 @@ impl Behavior for HarvestFarmland {
             };
             let (block, state) = tick.world.get_block_and_state(&farmland_pos);
             let block_below = tick.world.get_block(&farmland_pos.down());
-            let source: &dyn crate::entity::EntityBase = villager;
+            let world = tick.world.clone();
 
-            if is_crop_block(block)
-                && is_max_age(block, state.id)
-                && tick
-                    .world
-                    .break_block(&farmland_pos, None, BlockFlags::NOTIFY_ALL)
-                    .is_some()
-            {
-                tick.world.emit_game_event_with_context(
-                    GameEvent::BlockDestroy.name(),
-                    farmland_pos.to_centered_f64(),
-                    &GameEventContext {
-                        source_entity: Some(source),
-                    },
-                );
-            }
-
-            if state.is_air() && block_below == &Block::FARMLAND && villager.has_farm_seeds() {
-                let mut inventory = villager
-                    .inventory
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                for slot in inventory.iter_mut() {
-                    let ok = if !slot.is_empty()
-                        && slot
-                            .item
-                            .has_tag(&tag::Item::MINECRAFT_VILLAGER_PLANTABLE_SEEDS)
-                        && let Some(place_block) = Block::from_item_id(slot.item.id)
+            if is_crop_block(block) && is_max_age(block, state.id) {
+                tick.defer(move |mob| {
+                    if world
+                        .break_block_if_state(&farmland_pos, state.id, BlockFlags::NOTIFY_ALL)
+                        .is_some()
                     {
-                        let place = place_block.default_state;
-                        tick.world
-                            .set_block_state(&farmland_pos, place.id, BlockFlags::NOTIFY_ALL);
-                        tick.world.emit_game_event_with_context(
-                            GameEvent::BlockPlace.name(),
-                            farmland_pos.to_centered_f64(),
-                            &GameEventContext {
-                                source_entity: Some(source),
-                            },
-                        );
-                        true
-                    } else {
-                        false
-                    };
-
-                    if ok {
-                        tick.world.play_sound(
-                            Sound::ItemCropPlant,
-                            SoundCategory::Blocks,
-                            &farmland_pos.to_f64(),
-                        );
-                        slot.decrement(1);
-                        if slot.item_count == 0 {
-                            slot.clear();
-                        }
-                        break;
+                        emit_crop_event(&world, farmland_pos, mob, GameEvent::BlockDestroy);
                     }
-                }
+                });
+            } else if state.is_air() && block_below == &Block::FARMLAND && villager.has_farm_seeds()
+            {
+                tick.defer(move |mob| {
+                    if let Some(villager) = mob.cast_any().downcast_ref::<VillagerEntity>() {
+                        plant_seed(&world, farmland_pos, villager);
+                    }
+                });
             }
 
             if is_crop_block(block) && !is_max_age(block, state.id) {
@@ -212,6 +173,65 @@ impl Behavior for HarvestFarmland {
 
     fn debug_name(&self) -> &'static str {
         "HarvestFarmland"
+    }
+}
+
+fn emit_crop_event(world: &World, pos: BlockPos, source: &dyn EntityBase, event: GameEvent) {
+    world.emit_game_event_with_context(
+        event.name(),
+        pos.to_centered_f64(),
+        &GameEventContext {
+            source_entity: Some(source),
+        },
+    );
+}
+
+fn plant_seed(world: &Arc<World>, pos: BlockPos, villager: &VillagerEntity) {
+    let seed = villager
+        .inventory
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .iter()
+        .enumerate()
+        .find_map(|(index, slot)| {
+            if slot.is_empty()
+                || !slot
+                    .item
+                    .has_tag(&tag::Item::MINECRAFT_VILLAGER_PLANTABLE_SEEDS)
+            {
+                return None;
+            }
+            Block::from_item_id(slot.item.id).map(|block| (index, slot.uid, slot.item.id, block))
+        });
+    let Some((index, uid, item_id, block)) = seed else {
+        return;
+    };
+
+    if world.get_block(&pos.down()) != &Block::FARMLAND
+        || world
+            .set_block_state_if(&pos, block.default_state.id, BlockFlags::NOTIFY_ALL, |id| {
+                Block::from_state_id(id).is_air()
+            })
+            .is_none()
+    {
+        return;
+    }
+    emit_crop_event(world, pos, villager, GameEvent::BlockPlace);
+    world.play_sound(Sound::ItemCropPlant, SoundCategory::Blocks, &pos.to_f64());
+
+    let mut inventory = villager
+        .inventory
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(slot) = inventory.get_mut(index)
+        && !slot.is_empty()
+        && slot.uid == uid
+        && slot.item.id == item_id
+    {
+        slot.decrement(1);
+        if slot.item_count == 0 {
+            slot.clear();
+        }
     }
 }
 
