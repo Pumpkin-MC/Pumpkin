@@ -3360,6 +3360,9 @@ impl Player {
     }
 
     fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
+        if entity.get_entity().has_no_gravity() {
+            return i32::MAX;
+        }
         let gravity = entity.get_gravity();
         if gravity < f64::from(1.0e-5f32) {
             return i32::MAX;
@@ -3392,11 +3395,11 @@ impl Player {
                         "{} was kicked for floating too long!",
                         self.gameprofile.name
                     );
-                    client.try_kick(&TextComponent::translate_cross(
-                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                    client.try_kick(&TextComponent::translate(
                         pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
                         [],
                     ));
+                    client.reset_flying_ticks();
                     return;
                 }
             } else {
@@ -3432,11 +3435,11 @@ impl Player {
                         "{} was kicked for floating a vehicle too long!",
                         self.gameprofile.name
                     );
-                    client.try_kick(&TextComponent::translate_cross(
-                        pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                    client.try_kick(&TextComponent::translate(
                         pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
                         [],
                     ));
+                    client.reset_flying_ticks();
                     return;
                 }
             } else {
@@ -8297,7 +8300,11 @@ impl NBTStorageInit for EnderChestInventory {}
 
 impl EntityBase for Player {
     fn get_gravity(&self) -> f64 {
-        self.living_entity.get_gravity()
+        if self.living_entity.entity.has_no_gravity() {
+            0.0
+        } else {
+            self.living_entity.get_gravity()
+        }
     }
 
     fn can_hit(&self) -> bool {

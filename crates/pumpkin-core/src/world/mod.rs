@@ -3272,6 +3272,9 @@ impl World {
         );
         let min = BlockPos::floored_v(check_box.min);
         let max = BlockPos::floored_v(check_box.max);
+        if !self.has_chunks_at(min.0.x, min.0.z, max.0.x, max.0.z) {
+            return false;
+        }
         for pos in BlockPos::iterate(min, max) {
             if !self.get_block_state(&pos).is_air() {
                 return false;
