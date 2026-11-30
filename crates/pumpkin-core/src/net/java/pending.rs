@@ -59,6 +59,10 @@ const BRAND_CHANNEL_PREFIX: &str = "minecraft:brand";
 const HANDSHAKE_IDLE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
 pub struct PendingConnection {
+    #[cfg(all(feature = "monitoring", target_os = "linux"))]
+    pub(crate) tcp_probe: Option<Arc<crate::monitoring::tcp::Probe>>,
+    #[cfg(feature = "monitoring")]
+    pub(crate) network_metrics: Option<Arc<crate::monitoring::network::NetworkProtocol>>,
     pub id: u64,
     pub address: SocketAddr,
     pub server_address: String,
@@ -93,15 +97,25 @@ impl PendingConnection {
         packet_limiter: PacketRateLimiter,
         server: Weak<Server>,
     ) -> Self {
+        #[cfg(all(feature = "monitoring", target_os = "linux"))]
+        let probe = server
+            .upgrade()
+            .and_then(|server| server.monitoring.get()?.network.tcp.track(&tcp_stream));
         let (read, write) = tcp_stream.into_split();
-        Self::from_transport(
+        let pending = Self::from_transport(
             Box::new(read),
             Box::new(write),
             address,
             id,
             packet_limiter,
             server,
-        )
+        );
+        #[cfg(all(feature = "monitoring", target_os = "linux"))]
+        let pending = Self {
+            tcp_probe: probe,
+            ..pending
+        };
+        pending
     }
 
     /// A connection over any byte stream, such as the in-memory pipe of an integrated server.
@@ -114,15 +128,34 @@ impl PendingConnection {
         packet_limiter: PacketRateLimiter,
         server: Weak<Server>,
     ) -> Self {
+        let network_writer = TCPNetworkEncoder::new(BufWriter::new(write));
+        let network_reader = TCPNetworkDecoder::new(BufReader::new(read));
+        #[cfg(feature = "monitoring")]
+        let network_metrics = server
+            .upgrade()
+            .and_then(|server| Some(server.monitoring.get()?.network.java.clone()));
+        #[cfg(feature = "monitoring")]
+        let (network_writer, network_reader) = {
+            let (mut writer, mut reader) = (network_writer, network_reader);
+            if let Some(metrics) = &network_metrics {
+                writer.set_observer(metrics.clone());
+                reader.set_observer(metrics.clone());
+            }
+            (writer, reader)
+        };
         Self {
+            #[cfg(all(feature = "monitoring", target_os = "linux"))]
+            tcp_probe: None,
+            #[cfg(feature = "monitoring")]
+            network_metrics,
             id,
             address,
             server_address: String::new(),
             version: AtomicCell::new(CURRENT_MC_VERSION),
             connection_state: AtomicCell::new(ConnectionState::HandShake),
             close_token: CancellationToken::new(),
-            network_writer: TCPNetworkEncoder::new(BufWriter::new(write)),
-            network_reader: TCPNetworkDecoder::new(BufReader::new(read)),
+            network_writer,
+            network_reader,
             gameprofile: None,
             config: None,
             brand: None,
@@ -201,6 +234,10 @@ impl PendingConnection {
             Ok(packet) => Some(packet),
             Err(err) => {
                 if !matches!(err, PacketDecodeError::ConnectionClosed) {
+                    #[cfg(feature = "monitoring")]
+                    if let Some(metrics) = &self.network_metrics {
+                        metrics.invalid.increment(1);
+                    }
                     debug!("Failed to decode packet from client {}: {}", self.id, err);
                     let text = format!("Error while reading incoming packet {err}");
                     self.kick(TextComponent::text(text)).await;
@@ -423,6 +460,10 @@ impl PendingConnection {
                 }
                 Err(error) => {
                     let text = format!("Error while reading incoming packet {error}");
+                    #[cfg(feature = "monitoring")]
+                    if let Some(metrics) = &self.network_metrics {
+                        metrics.invalid.increment(1);
+                    }
                     debug!(
                         "Failed to read incoming packet with id {}: {}",
                         packet.id, error

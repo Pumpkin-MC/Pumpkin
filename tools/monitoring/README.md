@@ -92,3 +92,5 @@ rate(pumpkin_tick_overruns_total[5m]) / rate(pumpkin_ticks_total[5m])
 ```
 
 ## Dashboard measurement scope
+
+- **Networking** measures Java protocol frames and Bedrock NetherNet game traffic, excluding transport headers. Java outbound counters cover frames accepted by the buffered writer. Successful login timing ends when the transport is ready for play. Unexpected disconnects count timeouts and detected abnormal failures. The authentication ratio uses completed checks as its denominator. Encryption and decryption timings cover the Java stream cipher. TCP retransmissions and utilization come from periodically sampled Java sockets on Linux, so very short connections can fall between samples.

@@ -37,6 +37,20 @@ impl BedrockClient {
         raw_token: &[u8],
         server: &Arc<Server>,
     ) -> Result<(GameProfile, ClientData), LoginError> {
+        let result = self.authenticate_request(jwt, raw_token, server).await;
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = &self.network_metrics {
+            metrics.authentication(result.is_err());
+        }
+        result
+    }
+
+    async fn authenticate_request(
+        self: &Arc<Self>,
+        jwt: &[u8],
+        raw_token: &[u8],
+        server: &Arc<Server>,
+    ) -> Result<(GameProfile, ClientData), LoginError> {
         let auth_payload: AuthPayload = serde_json::from_slice(jwt)?;
         let player_data = if server.advanced_config.networking.bedrock.online_mode {
             match auth_payload.authentication_type {

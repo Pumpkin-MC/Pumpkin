@@ -116,9 +116,14 @@ pub struct SoundEvent {
 
 type Aes128Cfb8Dec = cfb8::Decryptor<aes::Aes128>;
 
+#[cfg(feature = "monitoring")]
+pub mod monitoring;
+
 pub struct StreamDecryptor<R: AsyncRead + Unpin> {
     cipher: Aes128Cfb8Dec,
     read: R,
+    #[cfg(feature = "monitoring")]
+    observer: Option<std::sync::Arc<dyn monitoring::CodecObserver>>,
 }
 
 impl<R: AsyncRead + Unpin> StreamDecryptor<R> {
@@ -126,6 +131,8 @@ impl<R: AsyncRead + Unpin> StreamDecryptor<R> {
         Self {
             cipher,
             read: stream,
+            #[cfg(feature = "monitoring")]
+            observer: None,
         }
     }
 }
@@ -146,6 +153,15 @@ impl<R: AsyncRead + Unpin> AsyncRead for StreamDecryptor<R> {
         let internal_poll = read.poll_read(cx, buf);
 
         if matches!(internal_poll, Poll::Ready(Ok(()))) {
+            #[cfg(feature = "monitoring")]
+            let _timer = if original_fill < buf.filled().len() {
+                monitoring::Timer::start(
+                    ref_self.observer.as_deref(),
+                    monitoring::Stage::Decryption,
+                )
+            } else {
+                None
+            };
             // Decrypt the raw data in-place, note that our block size is 1 byte, so this is always safe
             for block in buf.filled_mut()[original_fill..].chunks_mut(Aes128Cfb8Dec::block_size()) {
                 cipher.decrypt(block);

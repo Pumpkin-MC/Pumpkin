@@ -1,5 +1,8 @@
 use std::io::{Cursor, Read};
 
+#[cfg(feature = "monitoring")]
+use crate::monitoring::{CodecObserver, Stage, Timer};
+
 use crate::{
     CompressionThreshold, MAX_PACKET_DATA_SIZE, PacketDecodeError, RawPacket,
     bedrock::{BEDROCK_GAME_PACKET, SubClient},
@@ -21,6 +24,8 @@ pub struct BedrockGamePacket {
 pub struct BedrockBatchDecoder {
     compression: Option<CompressionThreshold>,
     prefixed_compression: bool,
+    #[cfg(feature = "monitoring")]
+    observer: Option<std::sync::Arc<dyn CodecObserver>>,
 }
 
 impl Default for BedrockBatchDecoder {
@@ -36,7 +41,15 @@ impl BedrockBatchDecoder {
         Self {
             compression: None,
             prefixed_compression: true,
+            #[cfg(feature = "monitoring")]
+            observer: None,
         }
+    }
+
+    /// Installs an observer for this connection.
+    #[cfg(feature = "monitoring")]
+    pub fn set_observer(&mut self, observer: std::sync::Arc<dyn CodecObserver>) {
+        self.observer = Some(observer);
     }
 
     /// Sets the decompression threshold for incoming batch frames.
@@ -83,6 +96,8 @@ impl BedrockBatchDecoder {
         }
 
         if !self.prefixed_compression {
+            #[cfg(feature = "monitoring")]
+            let _timer = Timer::start(self.observer.as_deref(), Stage::Decompression);
             let mut decoder = flate2::read::DeflateDecoder::new(full_packet_payload)
                 .take(MAX_PACKET_DATA_SIZE as u64 + 1);
             let mut decompressed = Vec::new();
@@ -103,6 +118,8 @@ impl BedrockBatchDecoder {
 
         match compression_method {
             0x00 => {
+                #[cfg(feature = "monitoring")]
+                let _timer = Timer::start(self.observer.as_deref(), Stage::Decompression);
                 let compressed_payload = &full_packet_payload[data_start..];
                 let mut decoder = flate2::read::DeflateDecoder::new(compressed_payload)
                     .take(MAX_PACKET_DATA_SIZE as u64 + 1);
@@ -134,6 +151,8 @@ impl BedrockBatchDecoder {
         &mut self,
         decompressed_reader: &mut Cursor<Vec<u8>>,
     ) -> Result<BedrockGamePacket, PacketDecodeError> {
+        #[cfg(feature = "monitoring")]
+        let _timer = Timer::start(self.observer.as_deref(), Stage::Decoding);
         let packet_len = VarUInt::decode(decompressed_reader).map_err(|err| match err {
             ReadingError::CleanEOF(_) => PacketDecodeError::ConnectionClosed,
             err => PacketDecodeError::MalformedLength(err.to_string()),

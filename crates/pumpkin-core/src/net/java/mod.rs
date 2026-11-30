@@ -95,6 +95,8 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
 
 #[repr(C)]
 pub struct JavaClient {
+    #[cfg(feature = "monitoring")]
+    pub(crate) network_metrics: Option<Arc<crate::monitoring::network::NetworkProtocol>>,
     pub id: u64,
     /// The protocol the client speaks. Play packets are always encoded/decoded as
     /// `CURRENT_MC_VERSION`. Older clients are not admitted; the packet events are the hook
@@ -176,6 +178,8 @@ impl JavaClient {
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
 
         Self {
+            #[cfg(feature = "monitoring")]
+            network_metrics: pending.network_metrics,
             id: pending.id,
             gameprofile,
             config: ArcSwap::from_pointee(config),
@@ -290,6 +294,10 @@ impl JavaClient {
                       || (self.last_packet_time.load().elapsed() > timeout_duration);
 
                     if has_timed_out {
+                        #[cfg(feature = "monitoring")]
+                        if let Some(metrics) = &self.network_metrics {
+                            metrics.unexpected.increment(1);
+                        }
                         self.kick(pumpkin_macros::translate_cross!(translation::java::DISCONNECT_TIMEOUT, translation::bedrock::DISCONNECT_TIMEOUT)).await;
                         break;
                     }
@@ -349,7 +357,7 @@ impl JavaClient {
                         break;
                     }
 
-                    player.inbound_packets.push(packet);
+                    player.queue_inbound_packet(packet);
                 }
             }
         }
@@ -499,6 +507,10 @@ impl JavaClient {
         if new_bytes > MAX_PENDING_BYTES {
             decrement_pending_bytes(&self.pending_bytes, packet_len);
             if !self.close_token.is_cancelled() {
+                #[cfg(feature = "monitoring")]
+                if let Some(metrics) = &self.network_metrics {
+                    metrics.pressure.increment(1);
+                }
                 warn!(
                     "Client {} outbound packet buffer overflow ({} bytes > {} bytes). Closing connection.",
                     self.id, new_bytes, MAX_PENDING_BYTES
@@ -619,6 +631,12 @@ impl JavaClient {
 
     /// `false` once the writer is gone. Then the connection is closed.
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
+        #[cfg(feature = "monitoring")]
+        let packet = if self.network_metrics.is_some() {
+            packet.mark_queued()
+        } else {
+            packet
+        };
         if self.outgoing_packet_queue_send.send(packet).is_ok() {
             return true;
         }
@@ -653,6 +671,11 @@ impl JavaClient {
                     Ok(packet) => Some(packet),
                     Err(err) => {
                         if !matches!(err, PacketDecodeError::ConnectionClosed) {
+                            #[cfg(feature = "monitoring")]
+                            if let Some(metrics) = &self.network_metrics {
+                                metrics.invalid.increment(1);
+                                metrics.unexpected.increment(1);
+                            }
                             debug!("Failed to decode packet from client {}: {}", self.id, err);
                             let text = format!("Error while reading incoming packet {err}");
                             self.kick(TextComponent::text(text)).await;

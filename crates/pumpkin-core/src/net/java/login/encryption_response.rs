@@ -61,10 +61,14 @@ impl PendingConnection {
         };
 
         if server.advanced_config.networking.java.online_mode {
-            match self
+            let result = self
                 .authenticate(server, &shared_secret, &profile_name)
-                .await
-            {
+                .await;
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = &self.network_metrics {
+                metrics.authentication(result.is_err());
+            }
+            match result {
                 Ok(new_profile) => self.gameprofile = Some(new_profile),
                 Err(error) => {
                     self.kick(match error {

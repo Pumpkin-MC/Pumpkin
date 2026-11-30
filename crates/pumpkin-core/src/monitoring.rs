@@ -17,6 +17,9 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::{net::TcpListener, time::MissedTickBehavior};
 use tracing::{info, warn};
 
+pub mod network;
+#[cfg(target_os = "linux")]
+pub mod tcp;
 mod ticks;
 pub use ticks::{PreviousTick, TickSample};
 use ticks::{TICK_SAMPLE_CAPACITY, TickCollector, TickMetrics};
@@ -33,12 +36,14 @@ const RTT_BUCKETS: &[f64] = &[
 
 pub struct Monitoring {
     pub(crate) tick: TickMetrics,
+    pub(crate) network: network::NetworkMetrics,
 }
 
 impl Monitoring {
     fn register() -> Self {
         Self {
             tick: TickMetrics::register(TICK_SAMPLE_CAPACITY),
+            network: network::NetworkMetrics::register(),
         }
     }
 }
@@ -194,6 +199,7 @@ async fn collect_ticks(
                 metrics::with_local_recorder(recorder.as_ref(), || {
                     collector.collect(&monitoring.tick, server.tick_rate_manager.nanoseconds_per_tick());
                 });
+                monitoring.network.collect();
                 handle.run_upkeep();
             }
         }
@@ -219,6 +225,14 @@ async fn collect_background(server: Arc<Server>, metrics: BackgroundMetrics) {
             _ = interval.tick() => {}
         }
         metrics.collect_players(&server);
+        if let Some(monitoring) = server.monitoring.get() {
+            monitoring.network.sample_queues(&server);
+            #[cfg(target_os = "linux")]
+            {
+                let tcp = monitoring.network.tcp.clone();
+                let _ = tokio::task::spawn_blocking(move || tcp.sample()).await;
+            }
+        }
         if let Some((pid, mut system)) = sampler.take() {
             let refresh = tokio::task::spawn_blocking(move || {
                 system.refresh_processes_specifics(

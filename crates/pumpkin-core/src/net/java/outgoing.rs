@@ -70,6 +70,8 @@ pub enum OutgoingPacket {
     Data {
         data: Bytes,
         completion: Option<Completion>,
+        #[cfg(feature = "monitoring")]
+        queued_at: Option<Instant>,
     },
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
@@ -78,6 +80,8 @@ pub enum OutgoingPacket {
 struct FramePacket {
     data: Bytes,
     completion: Option<Completion>,
+    #[cfg(feature = "monitoring")]
+    queued_at: Option<Instant>,
 }
 
 impl OutgoingPacket {
@@ -85,6 +89,8 @@ impl OutgoingPacket {
         Self::Data {
             data,
             completion: None,
+            #[cfg(feature = "monitoring")]
+            queued_at: None,
         }
     }
 
@@ -92,6 +98,8 @@ impl OutgoingPacket {
         Self::Data {
             data,
             completion: Some(Completion::Framed(completion)),
+            #[cfg(feature = "monitoring")]
+            queued_at: None,
         }
     }
 
@@ -99,19 +107,39 @@ impl OutgoingPacket {
         Self::Data {
             data,
             completion: Some(Completion::Flushed(completion)),
+            #[cfg(feature = "monitoring")]
+            queued_at: None,
         }
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn mark_queued(mut self) -> Self {
+        if let Self::Data { queued_at, .. } = &mut self {
+            *queued_at = Some(Instant::now());
+        }
+        self
     }
 
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
-            Self::Data { data, completion } => {
+            Self::Data {
+                data,
+                completion,
+                #[cfg(feature = "monitoring")]
+                queued_at,
+            } => {
                 *flush_request = flush_request.merge(match completion {
                     Some(Completion::Flushed(_)) => FlushRequest::Always,
                     // off-tick sends flush at once -> mid-tick ones wait for `Flush`.
                     Some(Completion::Framed(_)) | None => FlushRequest::IfNotSuspended,
                 });
-                packets.push_back(FramePacket { data, completion });
+                packets.push_back(FramePacket {
+                    data,
+                    completion,
+                    #[cfg(feature = "monitoring")]
+                    queued_at,
+                });
             }
         }
     }
@@ -143,6 +171,10 @@ fn frame_packet_batch<W: AsyncWrite + Unpin>(
     let mut frame = Vec::new();
     let mut frame_err = None;
     for packet in batch {
+        #[cfg(feature = "monitoring")]
+        if let Some(queued) = packet.queued_at {
+            writer.note_queue_wait(queued.elapsed());
+        }
         if let Err(err) = writer.frame_packet(&packet.data, &mut frame) {
             frame_err = Some(err);
             break;
@@ -373,6 +405,8 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
             return None;
         }
 
+        #[cfg(feature = "monitoring")]
+        writer.note_sent(returned_batch.len(), frame.len());
         let written_bytes: usize = returned_batch.iter().map(|packet| packet.data.len()).sum();
         decrement_pending_bytes(&ctx.pending_bytes, written_bytes);
 

@@ -5,6 +5,9 @@ use pumpkin_util::version::JavaMinecraftVersion;
 use thiserror::Error;
 use tokio::io::{AsyncWrite, AsyncWriteExt};
 
+#[cfg(feature = "monitoring")]
+use crate::monitoring::{CodecObserver, Stage, Timer};
+
 use crate::{
     Aes128Cfb8Enc, ClientPacket, CompressionLevel, CompressionThreshold, MAX_PACKET_DATA_SIZE,
     MAX_PACKET_SIZE, PacketEncodeError, VarInt, WritingError, ser::NetworkWriteExt,
@@ -17,6 +20,8 @@ use crate::{
 /// Supports Aes128 Encryption
 pub struct TCPNetworkEncoder<W: AsyncWrite + Unpin> {
     writer: W,
+    #[cfg(feature = "monitoring")]
+    observer: Option<std::sync::Arc<dyn CodecObserver>>,
     cipher: Option<Aes128Cfb8Enc>,
     // compression and compression threshold
     compression: Option<(CompressionThreshold, CompressionLevel)>,
@@ -31,12 +36,20 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     pub const fn new(writer: W) -> Self {
         Self {
             writer,
+            #[cfg(feature = "monitoring")]
+            observer: None,
             cipher: None,
             compression: None,
             compressor: None,
             compression_scratch: Vec::new(),
             frame_scratch: Vec::new(),
         }
+    }
+
+    /// Installs an observer for this connection.
+    #[cfg(feature = "monitoring")]
+    pub fn set_observer(&mut self, observer: std::sync::Arc<dyn CodecObserver>) {
+        self.observer = Some(observer);
     }
 
     pub const fn set_compression(
@@ -64,6 +77,8 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         packet_data: &[u8],
         compression_level: CompressionLevel,
     ) -> Result<(), PacketEncodeError> {
+        #[cfg(feature = "monitoring")]
+        let _timer = Timer::start(self.observer.as_deref(), Stage::Compression);
         self.compression_scratch.clear();
         let reserve_hint = packet_data
             .len()
@@ -102,6 +117,10 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             return Err(PacketEncodeError::CompressionFailed(format!(
                 "Unexpected compressor status: {status:?}"
             )));
+        }
+        #[cfg(feature = "monitoring")]
+        if let Some(observer) = &self.observer {
+            observer.compression(packet_data.len(), self.compression_scratch.len());
         }
         Ok(())
     }
@@ -146,6 +165,10 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
             Ok(()) => self.write_frame(&mut frame).await,
             Err(err) => Err(err),
         };
+        #[cfg(feature = "monitoring")]
+        if result.is_ok() {
+            self.note_sent(1, frame.len());
+        }
         self.frame_scratch = frame;
         result
     }
@@ -155,12 +178,32 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     /// the cipher has already advanced and the frame cannot be retried.
     pub async fn write_frame(&mut self, frame: &mut [u8]) -> Result<(), PacketEncodeError> {
         if let Some(cipher) = &mut self.cipher {
+            #[cfg(feature = "monitoring")]
+            let _timer = Timer::start(self.observer.as_deref(), Stage::Encryption);
             cipher.encrypt(frame);
         }
+        #[cfg(feature = "monitoring")]
+        let _timer = Timer::start(self.observer.as_deref(), Stage::Write);
         self.writer
             .write_all(frame)
             .await
             .map_err(|err| PacketEncodeError::Message(err.to_string()))
+    }
+
+    /// Counts frames submitted to the buffered socket writer.
+    #[cfg(feature = "monitoring")]
+    pub fn note_sent(&self, packets: usize, wire_bytes: usize) {
+        if let Some(observer) = &self.observer {
+            observer.sent(packets, wire_bytes);
+        }
+    }
+
+    /// Reports time spent waiting for the outgoing frame worker.
+    #[cfg(feature = "monitoring")]
+    pub fn note_queue_wait(&self, duration: std::time::Duration) {
+        if let Some(observer) = &self.observer {
+            observer.duration(Stage::OutboundWait, duration);
+        }
     }
 
     #[must_use]
@@ -175,6 +218,10 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
         packet_data: &Bytes,
         out: &mut Vec<u8>,
     ) -> Result<(), PacketEncodeError> {
+        #[cfg(feature = "monitoring")]
+        let observer = self.observer.clone();
+        #[cfg(feature = "monitoring")]
+        let _timer = Timer::start(observer.as_deref(), Stage::Encoding);
         let data_len = packet_data.len();
         if data_len > MAX_PACKET_DATA_SIZE {
             return Err(PacketEncodeError::TooLong(data_len));
@@ -271,6 +318,8 @@ impl<W: AsyncWrite + Unpin> TCPNetworkEncoder<W> {
     }
 
     pub async fn flush(&mut self) -> Result<(), PacketEncodeError> {
+        #[cfg(feature = "monitoring")]
+        let _timer = Timer::start(self.observer.as_deref(), Stage::Write);
         self.writer
             .flush()
             .await

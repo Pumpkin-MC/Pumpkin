@@ -10,6 +10,7 @@ default = ["query"]
 serverbound = []
 clientbound = []
 query = []
+monitoring = []
 
 [dependencies]
 pumpkin-nbt.workspace = true

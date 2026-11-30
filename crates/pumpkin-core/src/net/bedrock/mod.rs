@@ -101,6 +101,8 @@ pub struct OutgoingPacket {
     pub target_sub_client: SubClient,
     pub sender_client_id: u64,
     pub completion: Option<oneshot::Sender<()>>,
+    #[cfg(feature = "monitoring")]
+    queued_at: Option<Instant>,
 }
 
 impl OutgoingPacket {
@@ -110,6 +112,8 @@ impl OutgoingPacket {
             target_sub_client,
             sender_client_id,
             completion: None,
+            #[cfg(feature = "monitoring")]
+            queued_at: None,
         }
     }
 
@@ -124,6 +128,8 @@ impl OutgoingPacket {
             target_sub_client,
             sender_client_id,
             completion: Some(completion),
+            #[cfg(feature = "monitoring")]
+            queued_at: None,
         }
     }
 }
@@ -162,6 +168,8 @@ pub fn split_raw_packet(packet_data: &Bytes) -> Option<(u16, Bytes)> {
 }
 
 pub struct BedrockClient {
+    #[cfg(feature = "monitoring")]
+    pub(crate) network_metrics: Option<Arc<crate::monitoring::network::NetworkProtocol>>,
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
     pub sub_client_id: SubClient,
@@ -247,7 +255,23 @@ impl BedrockClient {
         let (send, recv) = tokio::sync::mpsc::unbounded_channel();
         let (incoming_send, incoming_recv) = tokio::sync::mpsc::channel(4096);
         let rt_handle = tokio::runtime::Handle::current();
+        let (writer, reader) = (BedrockBatchEncoder::new(), BedrockBatchDecoder::new());
+        #[cfg(feature = "monitoring")]
+        let network_metrics = server
+            .upgrade()
+            .and_then(|server| Some(server.monitoring.get()?.network.bedrock.clone()));
+        #[cfg(feature = "monitoring")]
+        let (writer, reader) = {
+            let (mut writer, mut reader) = (writer, reader);
+            if let Some(metrics) = &network_metrics {
+                writer.set_observer(metrics.clone());
+                reader.set_observer(metrics.clone());
+            }
+            (writer, reader)
+        };
         Self {
+            #[cfg(feature = "monitoring")]
+            network_metrics,
             id,
             sub_client_id: SubClient::Main,
             parent: None,
@@ -262,8 +286,8 @@ impl BedrockClient {
             client_data: ArcSwap::new(Arc::new(None)),
             server,
             be_clients,
-            network_writer: Arc::new(RwLock::new(BedrockBatchEncoder::new())),
-            network_reader: Mutex::new(BedrockBatchDecoder::new()),
+            network_writer: Arc::new(RwLock::new(writer)),
+            network_reader: Mutex::new(reader),
             tasks: TaskTracker::new(),
             rt_handle,
             outgoing_packet_queue_send: send,
@@ -311,6 +335,8 @@ impl BedrockClient {
             &server.advanced_config.networking.bedrock.packet_limiter,
         );
         Arc::new(Self {
+            #[cfg(feature = "monitoring")]
+            network_metrics: self.network_metrics.clone(),
             id,
             sub_client_id,
             parent: Some(Arc::downgrade(self)),
@@ -365,6 +391,13 @@ impl BedrockClient {
         }
     }
 
+    #[cfg_attr(
+        feature = "monitoring",
+        expect(
+            clippy::too_many_lines,
+            reason = "The outgoing task owns packet batching and its measurement."
+        )
+    )]
     pub fn start_outgoing_packet_task(self: &Arc<Self>) {
         const MAX_BATCH_SIZE: usize = 64;
 
@@ -407,6 +440,13 @@ impl BedrockClient {
 
                 let mut wire_buf = Vec::new();
                 for packet in packet_batch {
+                    #[cfg(feature = "monitoring")]
+                    if let (Some(metrics), Some(queued)) =
+                        (&client.network_metrics, packet.queued_at)
+                    {
+                        use pumpkin_protocol::monitoring::{CodecObserver, Stage};
+                        metrics.duration(Stage::OutboundWait, queued.elapsed());
+                    }
                     let packet_len = packet.data.len();
                     let Some((packet_id, payload)) = split_raw_packet(&packet.data) else {
                         warn!(
@@ -446,7 +486,20 @@ impl BedrockClient {
                         decrement_pending_bytes(&client.pending_bytes, packet_len);
                         continue;
                     };
-                    if let Err(error) = client.session.send(Bytes::copy_from_slice(data)).await {
+                    #[cfg(feature = "monitoring")]
+                    let timer = client.network_metrics.as_ref().and_then(|metrics| {
+                        metrics.timer(pumpkin_protocol::monitoring::Stage::Write)
+                    });
+                    let send = client.session.send(Bytes::copy_from_slice(data)).await;
+                    #[cfg(feature = "monitoring")]
+                    drop(timer);
+                    if let Err(error) = send {
+                        #[cfg(feature = "monitoring")]
+                        if !client.is_closed()
+                            && let Some(metrics) = &client.network_metrics
+                        {
+                            metrics.unexpected.increment(1);
+                        }
                         warn!(
                             "Failed to send NetherNet packet to {}: {error}",
                             client.address
@@ -456,6 +509,11 @@ impl BedrockClient {
                         return;
                     }
 
+                    #[cfg(feature = "monitoring")]
+                    if let Some(metrics) = &client.network_metrics {
+                        use pumpkin_protocol::monitoring::CodecObserver;
+                        metrics.sent(1, data.len());
+                    }
                     decrement_pending_bytes(&client.pending_bytes, packet_len);
 
                     if let Some(completion) = packet.completion {
@@ -482,6 +540,10 @@ impl BedrockClient {
 
     async fn tick_connection(&self) -> bool {
         if self.last_seen.load().elapsed() > std::time::Duration::from_secs(10) {
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = &self.network_metrics {
+                metrics.unexpected.increment(1);
+            }
             debug!("Bedrock client {} timed out", self.address);
             self.close().await;
             return false;
@@ -490,11 +552,20 @@ impl BedrockClient {
     }
 
     pub async fn process_nethernet_packet(self: &Arc<Self>, server: &Arc<Server>, packet: Bytes) {
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = &self.network_metrics {
+            use pumpkin_protocol::monitoring::CodecObserver;
+            metrics.received(0, packet.len() as u64);
+        }
         self.last_seen.store(std::time::Instant::now());
         let mut batch = Vec::with_capacity(packet.len() + 1);
         batch.push(BEDROCK_GAME_PACKET);
         batch.extend_from_slice(&packet);
         if let Err(error) = self.process_batch(server, batch).await {
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = &self.network_metrics {
+                metrics.invalid.increment(1);
+            }
             error!(
                 "Failed to handle NetherNet payload for {}: {error}",
                 self.address
@@ -870,6 +941,10 @@ impl BedrockClient {
         if new_bytes > MAX_PENDING_BYTES {
             decrement_pending_bytes(&self.pending_bytes, packet_len);
             if !self.is_closed() {
+                #[cfg(feature = "monitoring")]
+                if let Some(metrics) = &self.network_metrics {
+                    metrics.pressure.increment(1);
+                }
                 warn!(
                     "Bedrock client {} outbound packet buffer overflow ({} bytes > {} bytes). Closing connection.",
                     self.address, new_bytes, MAX_PENDING_BYTES
@@ -882,6 +957,11 @@ impl BedrockClient {
     }
 
     fn queue_outgoing(&self, packet: OutgoingPacket, packet_len: usize) -> bool {
+        #[cfg(feature = "monitoring")]
+        let packet = OutgoingPacket {
+            queued_at: self.network_metrics.as_ref().map(|_| Instant::now()),
+            ..packet
+        };
         if let Err(err) = self.outgoing_packet_queue_send.send(packet) {
             decrement_pending_bytes(&self.pending_bytes, packet_len);
             if !self.is_closed() {
@@ -1181,6 +1261,11 @@ impl BedrockClient {
                 .get_game_packet_with_subclient(&mut cursor)
                 .map_err(|e| Error::other(e.to_string()))?;
 
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = &self.network_metrics {
+                use pumpkin_protocol::monitoring::CodecObserver;
+                metrics.received(1, 0);
+            }
             // Apply the connection-wide rate limit before slot dispatch so SubClientLogin
             // floods and inactive-slot packets cannot bypass the limiter.
             if !self.packet_limiter.check_packet() {
@@ -1276,6 +1361,10 @@ impl BedrockClient {
         match sub_client.incoming_game_packet_send.try_send(packet) {
             Ok(()) => {}
             Err(TrySendError::Full(_)) => {
+                #[cfg(feature = "monitoring")]
+                if let Some(metrics) = &self.network_metrics {
+                    metrics.pressure.increment(1);
+                }
                 warn!(
                     "Bedrock sub-client {:?} on {} overflowed incoming packet queue",
                     sub_client_id, self.address
@@ -1588,7 +1677,7 @@ impl BedrockClient {
 
     pub async fn progress_player_packets(self: &Arc<Self>, player: &Arc<Player>) {
         while let Some(packet) = self.get_packet().await {
-            player.inbound_packets.push(packet);
+            player.queue_inbound_packet(packet);
         }
     }
 
