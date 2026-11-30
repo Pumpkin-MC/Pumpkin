@@ -396,6 +396,8 @@ impl CommandExecutor for ReloadExecutor {
                         format!(
                             "Plugin {plugin_name} was loaded again in the meantime, not reloaded"
                         )
+                    } else if in_use {
+                        format!("Plugin {plugin_name} unloaded. {e}")
                     } else {
                         format!("Failed to unload plugin {plugin_name}: {e}")
                     };
