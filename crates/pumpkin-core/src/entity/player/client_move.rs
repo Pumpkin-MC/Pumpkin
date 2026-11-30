@@ -62,9 +62,7 @@ impl Player {
             return;
         };
         let mut input_event = PlayerInputEvent::new(player.clone(), format!("{input:b}"));
-        server
-            .plugin_manager
-            .fire_blocking(server, &mut input_event);
+        input_event = server.plugin_manager.fire_blocking(server, input_event);
         if input_event.cancelled {
             return;
         }
@@ -176,6 +174,12 @@ impl Player {
             }
             ClientPlatform::Bedrock(client) => {
                 self.send_bedrock_teleport(client);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {
+                *self
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
     }
@@ -298,6 +302,31 @@ impl Player {
             entity.set_fall_flying(false);
         }
 
+        if let ClientPlatform::Java(client) = self.client.as_ref() {
+            let allow_flight = server
+                .management_hub
+                .settings
+                .allow_flight
+                .load(Ordering::Relaxed);
+            let may_fly = self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .allow_flying;
+            let floating = !self.is_spectator()
+                && !allow_flight
+                && !may_fly
+                && !self
+                    .living_entity
+                    .has_effect(&pumpkin_data::effect::StatusEffect::LEVITATION)
+                && !entity.is_fall_flying()
+                && !self.living_entity.is_auto_spin_attack()
+                && self
+                    .world()
+                    .no_blocks_around(self, entity.bounding_box.load());
+            client.client_is_floating.store(floating, Ordering::Relaxed);
+        }
+
         let pos_changed = delta.length_squared() > 0.0;
         let rot_changed = self.look_changed(requested);
         self.apply_look(requested);
@@ -353,7 +382,7 @@ impl Player {
     }
 
     /// Look without position: teleport pending, movement locked or riding.
-    fn apply_and_broadcast_look(&self, requested: ClientMove) {
+    pub(super) fn apply_and_broadcast_look(&self, requested: ClientMove) {
         let rot_changed = self.look_changed(requested);
         self.apply_look(requested);
         if rot_changed {

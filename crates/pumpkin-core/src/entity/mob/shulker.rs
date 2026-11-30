@@ -485,7 +485,7 @@ impl ShulkerEntity {
                         entity.pos.load(),
                         new_pos,
                     );
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
                     return false;
                 }
@@ -577,7 +577,7 @@ impl ShulkerEntity {
 }
 
 impl Mob for ShulkerEntity {
-    fn mob_is_collidable(&self) -> bool {
+    fn mob_is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
         self.mob_entity.living_entity.is_alive()
     }
 
@@ -912,9 +912,7 @@ impl Goal for ShulkerAttackGoal {
                     Some(entity.entity_id),
                 );
             if let Some(server) = world.server.upgrade() {
-                server
-                    .plugin_manager
-                    .fire_blocking(&server, &mut launch_event);
+                launch_event = server.plugin_manager.fire_blocking(&server, launch_event);
             }
             if !launch_event.cancelled {
                 world.spawn_entity_non_save(Arc::new(bullet));

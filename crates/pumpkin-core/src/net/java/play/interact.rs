@@ -96,7 +96,7 @@ impl JavaClient {
                                     pos.z,
                                     u8::from(interact.hand.map_or(0, |h| h.0) != 0),
                                 );
-                                server.plugin_manager.fire_blocking(server, &mut at_event);
+                                at_event = server.plugin_manager.fire_blocking(server, at_event);
                                 if at_event.cancelled {
                                     return;
                                 }
@@ -109,11 +109,11 @@ impl JavaClient {
                             let before = stack.clone();
                             let native_interaction =
                                 event.target.interact_with_hand(player, &mut stack, hand);
-                            let interacted = native_interaction
+                            let mut interacted = native_interaction
                                 .unwrap_or_else(|| event.target.interact(player, &mut stack));
                             let item_id = before.item.id;
                             if !interacted {
-                                server
+                                interacted = server
                                     .item_registry
                                     .use_on_entity(&mut stack, player, event.target.clone());
                             }
