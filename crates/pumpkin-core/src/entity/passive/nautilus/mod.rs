@@ -284,9 +284,13 @@ pub(super) fn open_nautilus_inventory_screen(
 
 pub(super) fn handle_nautilus_start_jump(
     mob: &dyn Mob,
+    dash_cooldown: &AtomicI32,
     dash_sound: Sound,
     set_dashing: impl FnOnce(bool),
 ) {
+    if dash_cooldown.load(Ordering::Relaxed) > 0 {
+        return;
+    }
     mob.make_sound(dash_sound);
     let entity = mob.get_entity();
     entity
@@ -655,9 +659,14 @@ impl Mob for NautilusEntity {
     }
 
     fn mob_handle_start_jump(&self, _jump_scale: i32) {
-        handle_nautilus_start_jump(self, self.get_dash_sound(), |dashing| {
-            self.set_dashing(dashing);
-        });
+        handle_nautilus_start_jump(
+            self,
+            &self.data.dash_cooldown,
+            self.get_dash_sound(),
+            |dashing| {
+                self.set_dashing(dashing);
+            },
+        );
     }
 
     fn mob_open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {

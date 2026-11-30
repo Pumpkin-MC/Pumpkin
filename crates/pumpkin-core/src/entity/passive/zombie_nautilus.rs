@@ -255,9 +255,14 @@ impl Mob for ZombieNautilusEntity {
     }
 
     fn mob_handle_start_jump(&self, _jump_scale: i32) {
-        handle_nautilus_start_jump(self, self.get_dash_sound(), |dashing| {
-            self.set_dashing(dashing);
-        });
+        handle_nautilus_start_jump(
+            self,
+            &self.data.dash_cooldown,
+            self.get_dash_sound(),
+            |dashing| {
+                self.set_dashing(dashing);
+            },
+        );
     }
 
     fn mob_open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {
