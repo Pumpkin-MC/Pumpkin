@@ -89,8 +89,30 @@ fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> C
     }
 }
 
-pub async fn io_read_work(
-    recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<Vec<ChunkPos>>>>,
+#[cfg(feature = "monitoring")]
+pub(super) struct IoBatch<T> {
+    items: Vec<T>,
+    queued_at: Option<Instant>,
+}
+
+#[cfg(not(feature = "monitoring"))]
+pub(super) type IoBatch<T> = Vec<T>;
+
+#[cfg_attr(not(feature = "monitoring"), inline(always))]
+pub(super) fn queue_batch<T>(
+    items: Vec<T>,
+    #[cfg(feature = "monitoring")] monitor: bool,
+) -> IoBatch<T> {
+    #[cfg(feature = "monitoring")]
+    let items = IoBatch {
+        items,
+        queued_at: monitor.then(Instant::now),
+    };
+    items
+}
+
+pub(super) async fn io_read_work(
+    recv: Arc<tokio::sync::Mutex<tokio::sync::mpsc::Receiver<IoBatch<ChunkPos>>>>,
     send: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     level: Arc<Level>,
     lock: IOLock,
@@ -105,6 +127,19 @@ pub async fn io_read_work(
         };
         let Some(batch) = batch else {
             break;
+        };
+        #[cfg(feature = "monitoring")]
+        let _timer = level
+            .monitoring
+            .get()
+            .map(|m| m.start(crate::monitoring::Work::Loading));
+        #[cfg(feature = "monitoring")]
+        let batch = {
+            if let (Some(metrics), Some(queued)) = (level.monitoring.get(), batch.queued_at) {
+                use crate::monitoring::{Timing, Work};
+                metrics.record(Timing::Work(Work::LoadingWait, queued.elapsed()));
+            }
+            batch.items
         };
         for pos in &batch {
             // Lock handling
@@ -181,8 +216,8 @@ pub async fn io_read_work(
 /// How often the writer checks for region files with chunks waiting to be written.
 const REGION_FLUSH_INTERVAL: Duration = Duration::from_secs(1);
 
-pub async fn io_write_work(
-    mut recv: tokio::sync::mpsc::Receiver<Vec<(ChunkPos, Chunk)>>,
+pub(super) async fn io_write_work(
+    mut recv: tokio::sync::mpsc::Receiver<IoBatch<(ChunkPos, Chunk)>>,
     level: Arc<Level>,
     lock: IOLock,
 ) {
@@ -198,6 +233,19 @@ pub async fn io_write_work(
             Ok(Some(data)) => data,
             Ok(None) => break,
             Err(_) => continue,
+        };
+        #[cfg(feature = "monitoring")]
+        let _timer = level
+            .monitoring
+            .get()
+            .map(|m| m.start(crate::monitoring::Work::Saving));
+        #[cfg(feature = "monitoring")]
+        let data = {
+            if let (Some(metrics), Some(queued)) = (level.monitoring.get(), data.queued_at) {
+                use crate::monitoring::{Timing, Work};
+                metrics.record(Timing::Work(Work::SavingWait, queued.elapsed()));
+            }
+            data.items
         };
         // debug!("io write thread receive chunks size {}", data.len());
         let positions = data.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
@@ -283,6 +331,8 @@ pub fn run_generation(
             error: "World portal is not initialized".to_string(),
         };
     };
+    #[cfg(feature = "monitoring")]
+    let started = level.monitoring.get().map(|_| Instant::now());
     // Run generation with panic catching
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         cache.advance(
@@ -294,6 +344,13 @@ pub fn run_generation(
         cache // Return cache on success
     }));
 
+    #[cfg(feature = "monitoring")]
+    if let (Some(metrics), Some(started)) = (level.monitoring.get(), started) {
+        metrics.record(crate::monitoring::Timing::GenerationStage(
+            stage as usize,
+            started.elapsed(),
+        ));
+    }
     match result {
         Ok(cache) => RecvChunk::Generation(cache),
         Err(payload) => {

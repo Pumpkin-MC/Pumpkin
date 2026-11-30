@@ -69,6 +69,10 @@ pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 ///
 /// For more details on world generation, refer to the `WorldGenerator` module.
 pub struct Level {
+    #[cfg(feature = "monitoring")]
+    pub monitoring: Arc<OnceLock<Arc<crate::monitoring::WorldMetrics>>>,
+    #[cfg(feature = "monitoring")]
+    pub monitoring_chunk_queues: [std::sync::atomic::AtomicUsize; 4],
     pub seed: Seed,
     pub world_portal: ArcSwap<Option<Arc<dyn WorldPortalExt>>>,
     pub level_folder: Arc<LevelFolder>,
@@ -306,6 +310,12 @@ impl Level {
         }
 
         let level_ref = Arc::new(Self {
+            #[cfg(feature = "monitoring")]
+            monitoring: Arc::new(OnceLock::new()),
+            #[cfg(feature = "monitoring")]
+            monitoring_chunk_queues: std::array::from_fn(|_| {
+                std::sync::atomic::AtomicUsize::new(0)
+            }),
             seed,
             world_portal: ArcSwap::new(Arc::new(None)),
             world_gen: ArcSwap::new(world_gen),
@@ -472,6 +482,16 @@ impl Level {
     pub async fn flush_due_regions(&self) {
         self.chunk_saver.flush_due().await;
         self.entity_saver.flush_due().await;
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub fn attach_monitoring(&self, monitoring: &Arc<crate::monitoring::WorldMetrics>) {
+        let _ = self.monitoring.set(monitoring.clone());
+        match self.chunk_saver.as_ref() {
+            ChunkSaver::Anvil(io) => io.attach_monitoring(monitoring),
+            ChunkSaver::Linear(io) => io.attach_monitoring(monitoring),
+            ChunkSaver::Pump(io) => io.attach_monitoring(monitoring),
+        }
     }
 
     pub fn loaded_chunk_count(&self) -> usize {
@@ -745,10 +765,22 @@ impl Level {
     ) -> R {
         // Check if already in memory
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = self.monitoring.get() {
+                metrics.count(crate::monitoring::Event::CacheHit, 1);
+            }
             return res;
+        }
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = self.monitoring.get() {
+            metrics.count(crate::monitoring::Event::CacheMiss, 1);
         }
         let chunk = self.fetch_chunk(pos).await;
         if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = self.monitoring.get() {
+                metrics.count(crate::monitoring::Event::Loaded, 1);
+            }
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }

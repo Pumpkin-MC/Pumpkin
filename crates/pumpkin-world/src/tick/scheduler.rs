@@ -112,6 +112,15 @@ impl<'a, T: std::hash::Hash + Eq> ChunkTickScheduler<&'a T> {
         }
     }
 
+    #[cfg(feature = "monitoring")]
+    pub fn pending_count(&self) -> usize {
+        self.inner
+            .try_lock()
+            .ok()
+            .and_then(|inner| inner.as_ref().map(|inner| inner.queued_ticks.len()))
+            .unwrap_or_default()
+    }
+
     pub fn has_ticks(&self) -> bool {
         self.inner
             .lock()

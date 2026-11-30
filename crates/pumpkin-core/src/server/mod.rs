@@ -586,6 +586,10 @@ impl Server {
             .with_dimension_type_attributes(dimension);
         let level =
             pumpkin_world::dimension::into_level(dimension.clone(), &config, world_path, seed);
+        #[cfg(feature = "monitoring")]
+        if let Some(monitoring) = self.monitoring.get() {
+            level.attach_monitoring(&monitoring.world.metrics);
+        }
         let world: World = World::load(level.clone(), l_info, dimension, registry, weak);
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));

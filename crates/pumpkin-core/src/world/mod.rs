@@ -2063,6 +2063,13 @@ impl World {
         }
     }
 
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn pending_block_updates(&self) -> usize {
+        self.unsent_block_changes
+            .try_lock()
+            .map_or(0, |pending| pending.len())
+    }
+
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
         self.unsent_block_changes
             .lock()
