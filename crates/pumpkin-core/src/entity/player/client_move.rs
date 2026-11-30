@@ -302,6 +302,31 @@ impl Player {
             entity.set_fall_flying(false);
         }
 
+        if let ClientPlatform::Java(client) = self.client.as_ref() {
+            let allow_flight = server
+                .management_hub
+                .settings
+                .allow_flight
+                .load(Ordering::Relaxed);
+            let may_fly = self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .allow_flying;
+            let floating = !self.is_spectator()
+                && !allow_flight
+                && !may_fly
+                && !self
+                    .living_entity
+                    .has_effect(&pumpkin_data::effect::StatusEffect::LEVITATION)
+                && !entity.is_fall_flying()
+                && !self.living_entity.is_auto_spin_attack()
+                && self
+                    .world()
+                    .no_blocks_around(self, entity.bounding_box.load());
+            client.client_is_floating.store(floating, Ordering::Relaxed);
+        }
+
         let pos_changed = delta.length_squared() > 0.0;
         let rot_changed = self.look_changed(requested);
         self.apply_look(requested);
