@@ -672,6 +672,16 @@ pub struct Player {
     pub teleport_id_count: AtomicI32,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
+    #[cfg(feature = "monitoring")]
+    monitoring_activity: Option<Arc<crate::monitoring::activity::Activity>>,
+    #[cfg(feature = "monitoring")]
+    monitoring_join_started: std::time::Instant,
+    #[cfg(feature = "monitoring")]
+    monitoring_joined: AtomicBool,
+    #[cfg(feature = "monitoring")]
+    monitoring_initial_chunk_sent: AtomicBool,
+    #[cfg(feature = "monitoring")]
+    monitoring_teleport_started: std::sync::atomic::AtomicU64,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
     /// The last time the player performed an action (for idle timeout).
@@ -890,6 +900,8 @@ impl Player {
         world: &Arc<World>,
         gamemode: GameMode,
     ) -> Self {
+        #[cfg(feature = "monitoring")]
+        let monitoring_join_started = std::time::Instant::now();
         let inventory_changed = Arc::new(AtomicBool::new(true));
 
         struct ScreenListener(Arc<AtomicBool>);
@@ -979,8 +991,20 @@ impl Player {
                     .new_player_advancement(gameprofile.id),
             )),
             gameprofile,
-            client,
             awaiting_teleport: Mutex::new(None),
+            #[cfg(feature = "monitoring")]
+            monitoring_activity: (!matches!(client.as_ref(), ClientPlatform::SimulatedPlayer(_)))
+                .then(|| world.monitoring_activity.get().cloned())
+                .flatten(),
+            #[cfg(feature = "monitoring")]
+            monitoring_join_started,
+            #[cfg(feature = "monitoring")]
+            monitoring_joined: AtomicBool::new(false),
+            #[cfg(feature = "monitoring")]
+            monitoring_initial_chunk_sent: AtomicBool::new(false),
+            #[cfg(feature = "monitoring")]
+            monitoring_teleport_started: std::sync::atomic::AtomicU64::new(0),
+            client,
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
@@ -1642,6 +1666,8 @@ impl Player {
 
     #[expect(clippy::too_many_lines)]
     pub fn attack(&self, victim: &Arc<dyn EntityBase>) {
+        #[cfg(feature = "monitoring")]
+        let _timer = self.monitoring_timer(crate::monitoring::activity::Stage::Combat);
         let world = self.world();
         let Some(server) = world.server.upgrade() else {
             return;
@@ -3656,6 +3682,10 @@ impl Player {
                     );
                     #[cfg(feature = "monitoring")]
                     drop(transmission);
+                    #[cfg(feature = "monitoring")]
+                    if !sent.is_empty() {
+                        self.observe_initial_chunk_delivery();
+                    }
                     self.pair_entities_in_chunks(&world, &sent);
                 }
                 ClientPlatform::Bedrock(bedrock) => {
@@ -3693,7 +3723,12 @@ impl Player {
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                                 let mut ready = sender.fail_delivery(&dropped);
-                                ready.extend(sender.mark_delivered(&deliveries));
+                                let delivered = sender.mark_delivered(&deliveries);
+                                #[cfg(feature = "monitoring")]
+                                if !delivered.is_empty() {
+                                    player.observe_initial_chunk_delivery();
+                                }
+                                ready.extend(delivered);
                                 drop(sender);
                                 player.pair_entities_in_chunks(&world, &ready);
                                 player.try_bedrock_spawn();
@@ -4317,6 +4352,53 @@ impl Player {
         self.camera_target_id
             .load()
             .unwrap_or_else(|| self.entity_id())
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn monitoring_timer(
+        &self,
+        stage: crate::monitoring::activity::Stage,
+    ) -> Option<crate::monitoring::activity::Timer<'_>> {
+        self.monitoring_activity.as_ref().map(|m| m.timer(stage))
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn observe_player_join(&self) {
+        if let Some(m) = &self.monitoring_activity
+            && !self.monitoring_joined.swap(true, Ordering::Relaxed)
+        {
+            m.record(
+                crate::monitoring::activity::Stage::PlayerJoin,
+                self.monitoring_join_started.elapsed(),
+            );
+        }
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn observe_initial_chunk_delivery(&self) {
+        if let Some(m) = &self.monitoring_activity
+            && !self
+                .monitoring_initial_chunk_sent
+                .swap(true, Ordering::Relaxed)
+        {
+            m.record(
+                crate::monitoring::activity::Stage::InitialChunk,
+                self.monitoring_join_started.elapsed(),
+            );
+        }
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn observe_teleport_completion(&self) {
+        let start = self.monitoring_teleport_started.swap(0, Ordering::Relaxed);
+        if start != 0
+            && let Some(m) = &self.monitoring_activity
+        {
+            m.record(
+                crate::monitoring::activity::Stage::Teleport,
+                std::time::Duration::from_nanos(m.timestamp().saturating_sub(start)),
+            );
+        }
     }
 
     pub fn world(&self) -> Arc<World> {
@@ -5355,11 +5437,16 @@ impl Player {
             self.client.as_ref(),
             ClientPlatform::Java(c) if c.version.load() < JavaMinecraftVersion::V_1_9
         ) {
-            *self
+            let mut awaiting = self
                 .awaiting_teleport
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) =
-                Some((teleport_id.into(), position));
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(feature = "monitoring")]
+            if let Some(m) = &self.monitoring_activity {
+                self.monitoring_teleport_started
+                    .store(m.timestamp(), Ordering::Relaxed);
+            }
+            *awaiting = Some((teleport_id.into(), position));
         }
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
@@ -6323,6 +6410,8 @@ impl Player {
     }
 
     pub fn break_block(self: &Arc<Self>, position: &BlockPos) -> bool {
+        #[cfg(feature = "monitoring")]
+        let _timer = self.monitoring_timer(crate::monitoring::activity::Stage::BlockBreaking);
         let world = self.world();
         let (block, state) = world.get_block_and_state(position);
         if state.is_air() {
@@ -7517,6 +7606,8 @@ impl Player {
 
     #[allow(clippy::too_many_lines)]
     pub fn on_slot_click(self: &Arc<Self>, packet: SClickSlot, server: &Arc<Server>) {
+        #[cfg(feature = "monitoring")]
+        let _timer = self.monitoring_timer(crate::monitoring::activity::Stage::Inventory);
         self.update_last_action_time();
 
         let (

@@ -1050,7 +1050,22 @@ impl Server {
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        let admitted = !*closed && world.add_player(player).is_ok();
+        #[cfg(feature = "monitoring")]
+        if admitted
+            && !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+            && let Some(metrics) = self.monitoring.get()
+        {
+            let mut online = 0;
+            self.for_each_player(|player| {
+                if !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+                    online += 1;
+                }
+            });
+            metrics.activity.observe_players(online);
+        }
+        admitted
+    }
     }
 
     /// Refuses all later joins. Returns once every join in progress is in a world

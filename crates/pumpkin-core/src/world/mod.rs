@@ -4033,6 +4033,8 @@ impl World {
             info!("{}", event.join_message.to_pretty_console());
         }
         server.notify_update_if_op(player);
+        #[cfg(feature = "monitoring")]
+        player.observe_player_join();
     }
 
     #[expect(clippy::too_many_lines)]
@@ -5664,6 +5666,8 @@ impl World {
             .sent
             .contains(&center_chunk)
         {
+            #[cfg(feature = "monitoring")]
+            player.observe_initial_chunk_delivery();
             let mut sender = player
                 .chunk_sender
                 .lock()

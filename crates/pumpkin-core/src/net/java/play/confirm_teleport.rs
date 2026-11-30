@@ -13,6 +13,8 @@ impl JavaClient {
                 Some((id, position)) if id == confirm_id => {
                     player.get_entity().set_pos(position);
                     *awaiting_teleport = None;
+                    #[cfg(feature = "monitoring")]
+                    player.observe_teleport_completion();
                     drop(awaiting_teleport);
                     // Vanilla `handleAcceptTeleportPacket` -> `getChunkSource().move(player)`.
                     // Without it the view only follows the next client move, which never comes

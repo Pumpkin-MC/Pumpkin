@@ -25,6 +25,9 @@ impl BedrockClient {
         };
         use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Inventory);
+
         let (responses, inventory_updated) = {
             let current_screen_handler = player
                 .current_screen_handler

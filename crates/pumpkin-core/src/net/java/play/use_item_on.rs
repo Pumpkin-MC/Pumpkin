@@ -11,6 +11,8 @@ impl JavaClient {
         use_item_on: &SUseItemOn,
         server: &Arc<Server>,
     ) -> Result<(), BlockPlacingError> {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Interaction);
         if !player.has_client_loaded() {
             return Ok(());
         }

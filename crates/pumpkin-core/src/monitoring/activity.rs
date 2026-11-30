@@ -1,4 +1,4 @@
-use crate::server::Server;
+use crate::{net::ClientPlatform, server::Server, world::World};
 use crossbeam::queue::ArrayQueue;
 use metrics::{
     Counter, Gauge, Histogram, counter, describe_counter, describe_gauge, describe_histogram,
@@ -7,11 +7,12 @@ use metrics::{
 use std::{
     cell::Cell,
     collections::HashMap,
-    sync::atomic::Ordering::Relaxed,
+    sync::atomic::{AtomicUsize, Ordering::Relaxed},
     time::{Duration, Instant},
 };
 
 const SAMPLE_CAPACITY: usize = 32_768;
+const MAX_WORLD_SERIES: usize = 32;
 
 macro_rules! stages {
     ($name:ident, $($stage:ident => $label:literal),+ $(,)?) => {
@@ -32,6 +33,16 @@ stages!(Stage,
     MobSpawning => "mob_spawning",
     EntitySerialization => "entity_serialization",
     Island => "entity_island",
+    PlayerJoin => "player_join",
+    InitialChunk => "initial_chunk",
+    Movement => "movement",
+    Interaction => "interaction",
+    BlockPlacement => "block_placement",
+    BlockBreaking => "block_breaking",
+    Combat => "combat",
+    Inventory => "inventory",
+    Teleport => "teleport",
+    PlayerTracking => "player_tracking",
 
 );
 
@@ -49,19 +60,22 @@ enum Sample {
 
 pub struct Activity {
     samples: ArrayQueue<Sample>,
+    started_at: Instant,
     durations: Vec<Histogram>,
     island_size: Histogram,
     path_queue: Histogram,
     dropped: Counter,
     pub(crate) spawned: Counter,
     pub(crate) despawned: Counter,
+    players_peak: AtomicUsize,
+    player_peak_gauge: Gauge,
 }
 
 impl Activity {
     pub(super) fn register() -> Self {
         describe_histogram!(
             "pumpkin_activity_duration_seconds",
-            "Elapsed time of entity operations."
+            "Elapsed time of entity and player operations."
         );
         describe_histogram!(
             "pumpkin_entity_island_size",
@@ -83,8 +97,13 @@ impl Activity {
             "pumpkin_entities_despawned_total",
             "Live non-player entities removed by the world, excluding chunk unloads."
         );
+        describe_gauge!(
+            "pumpkin_players_peak",
+            "Highest observed concurrently admitted network players since startup."
+        );
         Self {
             samples: ArrayQueue::new(SAMPLE_CAPACITY),
+            started_at: Instant::now(),
             durations: Stage::LABELS
                 .iter()
                 .map(|&stage| histogram!("pumpkin_activity_duration_seconds", "stage" => stage))
@@ -94,7 +113,13 @@ impl Activity {
             dropped: counter!("pumpkin_activity_samples_dropped_total"),
             spawned: counter!("pumpkin_entities_spawned_total"),
             despawned: counter!("pumpkin_entities_despawned_total"),
+            players_peak: AtomicUsize::new(0),
+            player_peak_gauge: gauge!("pumpkin_players_peak"),
         }
+    }
+
+    pub(crate) fn timestamp(&self) -> u64 {
+        (self.started_at.elapsed().as_nanos() as u64).saturating_add(1)
     }
 
     pub(crate) fn timer(&self, stage: Stage) -> Timer<'_> {
@@ -127,6 +152,10 @@ impl Activity {
         self.push(Sample::PathQueue(size));
     }
 
+    pub(crate) fn observe_players(&self, players: usize) {
+        self.players_peak.fetch_max(players, Relaxed);
+    }
+
     fn push(&self, sample: Sample) {
         if self.samples.push(sample).is_err() {
             self.dropped.increment(1);
@@ -134,6 +163,8 @@ impl Activity {
     }
 
     pub(super) fn collect(&self) {
+        self.player_peak_gauge
+            .set(self.players_peak.load(Relaxed) as f64);
         for _ in 0..self.samples.len() {
             match self.samples.pop() {
                 Some(Sample::Duration(stage, elapsed)) => {
@@ -162,6 +193,8 @@ impl Drop for Timer<'_> {
 
 pub(super) struct Population {
     entity_types: HashMap<&'static str, Gauge>,
+    worlds: HashMap<uuid::Uuid, Gauge>,
+    other_worlds: Gauge,
     entities: Gauge,
     active_entities: Gauge,
     block_entities: Gauge,
@@ -184,8 +217,14 @@ impl Population {
             "pumpkin_entity_islands",
             "Parallel islands used in the latest tick of each world."
         );
+        describe_gauge!(
+            "pumpkin_players_by_world",
+            "Connected network players by world."
+        );
         Self {
             entity_types: HashMap::new(),
+            worlds: HashMap::new(),
+            other_worlds: gauge!("pumpkin_players_by_world", "world" => "other", "dimension" => ""),
             entities: gauge!("pumpkin_entities"),
             active_entities: gauge!("pumpkin_active_entities"),
             block_entities: gauge!("pumpkin_block_entities"),
@@ -199,6 +238,11 @@ impl Population {
         let mut active = 0;
         let mut blocks = 0;
         let mut islands = 0;
+        let mut other_players = 0;
+        let mut online = 0;
+        for gauge in self.worlds.values() {
+            gauge.set(0);
+        }
         for world in server.worlds.load().iter() {
             let snapshot = world.entities.load_full();
             entities += snapshot.len();
@@ -214,6 +258,24 @@ impl Population {
                 .iter()
                 .map(|chunk| chunk.len())
                 .sum::<usize>();
+            let count = world
+                .players
+                .load()
+                .iter()
+                .filter(|player| {
+                    !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                })
+                .count();
+            online += count;
+            if self.worlds.len() < MAX_WORLD_SERIES || self.worlds.contains_key(&world.uuid) {
+                let gauge = self
+                    .worlds
+                    .entry(world.uuid)
+                    .or_insert_with(|| player_world_gauge(world));
+                gauge.set(count as f64);
+            } else {
+                other_players += count;
+            }
         }
         for (&name, handle) in &self.entity_types {
             handle.set(f64::from(counts.remove(name).unwrap_or(0)));
@@ -227,5 +289,13 @@ impl Population {
         self.active_entities.set(active as f64);
         self.block_entities.set(blocks as f64);
         self.islands.set(islands as f64);
+        self.other_worlds.set(other_players as f64);
+        if let Some(metrics) = server.monitoring.get() {
+            metrics.activity.observe_players(online);
+        }
     }
+}
+
+fn player_world_gauge(world: &World) -> Gauge {
+    gauge!("pumpkin_players_by_world", "world" => world.get_world_name().to_owned(), "dimension" => world.dimension.minecraft_name)
 }
