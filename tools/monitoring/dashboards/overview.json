@@ -1174,6 +1174,18 @@
         "targetBlank": false,
         "includeVars": false,
         "keepTime": true
+      },
+      {
+        "title": "World simulation",
+        "type": "link",
+        "icon": "",
+        "tooltip": "",
+        "url": "/d/pumpkin-world-simulation",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": false,
+        "includeVars": false,
+        "keepTime": true
       }
     ],
     "liveNow": false,
