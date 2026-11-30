@@ -7299,13 +7299,14 @@ impl Player {
         }
     }
 
-    /// Opens the inventory of the vehicle this player rides (horses, chest boats, etc.).
+    /// Opens the inventory of the vehicle this player rides (horses, nautiluses, chest boats, etc.).
     pub fn open_vehicle_inventory(self: &Arc<Self>) -> bool {
         let Some(vehicle) = self.get_entity().get_vehicle() else {
             return false;
         };
-        if let Some(horse) = vehicle.get_mob().and_then(|mob| mob.as_abstract_horse()) {
-            horse.open_custom_inventory_screen(self);
+        if let Some(mob) = vehicle.get_mob()
+            && mob.mob_open_custom_inventory_screen(self)
+        {
             return true;
         }
         if let Some(boat) = vehicle
@@ -7317,7 +7318,7 @@ impl Player {
         false
     }
 
-    /// Only rears and plays the sound; the rider's client simulates the jump itself.
+    /// Only rears/dashes and plays the sound; the rider's client simulates the jump itself.
     pub fn start_riding_jump(&self, server: &Arc<Server>, jump_scale: i32) {
         let Some(vehicle) = self.get_entity().get_vehicle() else {
             return;
@@ -7328,20 +7329,23 @@ impl Player {
         {
             return;
         }
-        let Some(horse) = vehicle.get_mob().and_then(|mob| mob.as_abstract_horse()) else {
+        let Some(mob) = vehicle.get_mob() else {
             return;
         };
-        if !horse.can_jump() || jump_scale <= 0 {
+        if !mob.mob_can_jump() || jump_scale <= 0 {
             return;
         }
-        let mut event = HorseJumpEvent::new(
-            vehicle.get_entity().entity_id,
-            player_jump_pending_scale(jump_scale),
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if !event.cancelled {
-            horse.handle_start_jump(jump_scale);
+        if mob.as_abstract_horse().is_some() {
+            let mut event = HorseJumpEvent::new(
+                vehicle.get_entity().entity_id,
+                player_jump_pending_scale(jump_scale),
+            );
+            event = server.plugin_manager.fire_blocking(server, event);
+            if event.cancelled {
+                return;
+            }
         }
+        mob.mob_handle_start_jump(jump_scale);
     }
 
     pub fn open_mount_screen(
