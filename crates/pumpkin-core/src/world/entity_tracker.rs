@@ -1257,6 +1257,11 @@ impl EntityTracker {
     }
 
     pub fn update_all(&self, world: &World) {
+        #[cfg(feature = "monitoring")]
+        let _activity_timer = world
+            .monitoring_activity
+            .get()
+            .map(|m| m.timer(crate::monitoring::activity::Stage::EntityTracking));
         let players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
