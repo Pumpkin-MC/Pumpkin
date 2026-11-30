@@ -379,6 +379,51 @@ async fn a_player_teleported_out_of_range_inside_its_section_is_removed() -> Tes
     Ok(())
 }
 
+/// A teleport from a command task while a pass runs. The guard on the traveller's entry stops
+/// the pass at the entity map, and the sleep gives it the time to get there.
+#[tokio::test]
+async fn a_teleport_while_a_pass_runs_is_not_lost() -> TestResult {
+    let (_folder, server, world) = world().await?;
+    let mut traveller = Client::join(&server, 1, Vector3::new(5.0, 100.0, 0.5));
+    let range = f64::from(get_view_distance(&traveller.player).get()) * 16.0;
+    let neighbour = Client::join(&server, 2, Vector3::new(5.0 + range - 2.0, 100.0, 0.5));
+    send_chunk_of(neighbour.player.get_entity(), &traveller);
+    world
+        .entity_tracker
+        .update_player_position(&traveller.player, &world);
+    world.entity_tracker.update_all(&world);
+    assert_eq!(
+        spawns(&traveller.received().await?, neighbour.entity_id()),
+        1
+    );
+
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(traveller.entity_id())
+        .ok_or("a tracked traveller")?;
+    let guard = world
+        .entity_tracker
+        .entity_map
+        .get_mut(&traveller.entity_id());
+    std::thread::scope(|scope| {
+        let pass = scope.spawn(|| world.entity_tracker.update_all(&world));
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        // Like `request_teleport`: the position, then the mark. Out of range, same section.
+        let target = Vector3::new(1.0, 100.0, 0.5);
+        traveller.player.get_entity().set_pos(target);
+        tracked.pos_dirty.store(true, Ordering::Release);
+        drop(guard);
+        pass.join().expect("the pass");
+    });
+    world.entity_tracker.update_all(&world);
+    assert_eq!(
+        removals(&traveller.received().await?, neighbour.entity_id()),
+        1
+    );
+    shutdown(&server).await;
+    Ok(())
+}
+
 #[tokio::test]
 async fn a_spectator_is_hidden_and_its_moves_stay_private() -> TestResult {
     let (_folder, server, world) = world().await?;

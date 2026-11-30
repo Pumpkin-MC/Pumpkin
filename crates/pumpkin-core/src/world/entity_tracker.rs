@@ -1474,7 +1474,8 @@ impl EntityTracker {
     pub fn update_player_position(&self, player: &Player, _world: &World) {
         let player_id = player.get_entity().entity_id;
         if let Some(tracked) = self.entity_map.get(&player_id) {
-            tracked.pos_dirty.store(true, Relaxed);
+            // After the position, so the pass that takes the mark reads it.
+            tracked.pos_dirty.store(true, Ordering::Release);
         }
     }
 
@@ -1497,6 +1498,17 @@ impl EntityTracker {
     }
 
     pub fn update_all(&self, world: &World) {
+        let tracked_entities: Vec<Arc<TrackedEntity>> = self
+            .entity_map
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect();
+        // Taken before the players are read: a player marked after this, as by a teleport
+        // from a command task, keeps its mark for the next pass, which reads where it went.
+        let marked: Vec<bool> = tracked_entities
+            .par_iter()
+            .map(|tracked| tracked.pos_dirty.swap(false, Ordering::Acquire))
+            .collect();
         let players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
@@ -1512,21 +1524,15 @@ impl EntityTracker {
             })
             .collect();
 
-        let tracked_entities: Vec<Arc<TrackedEntity>> = self
-            .entity_map
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect();
-
         let mut entity_moved = vec![false; tracked_entities.len()];
         let moved_player_ids: FxHashSet<i32> = tracked_entities
             .par_iter()
+            .zip(marked)
             .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
+            .filter_map(|((tracked, sub_section_moved), moved_slot)| {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
-                let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
                 if !section_changed && !sub_section_moved {
                     None
                 } else {
