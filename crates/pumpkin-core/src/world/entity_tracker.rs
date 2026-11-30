@@ -558,8 +558,11 @@ impl TrackedEntity {
         }
         if let Some(player) = self.entity.get_player() {
             let on_ground = entity.on_ground.load(Relaxed);
-            // Bedrock moves remote players with `MovePlayer`.
-            if (pos - last_pos).length_squared() >= BEDROCK_TELEPORT_DISTANCE_SQ {
+            // Bedrock moves remote players with `MovePlayer`. A rider's last position stays where
+            // it got on, and the way its vehicle carried it is no teleport.
+            if !self.entity.is_passenger()
+                && (pos - last_pos).length_squared() >= BEDROCK_TELEPORT_DISTANCE_SQ
+            {
                 self.send_to_tracking_players_bedrock(
                     &player.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),
                     world,
