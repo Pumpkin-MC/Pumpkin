@@ -19,6 +19,7 @@ use tracing::{info, warn};
 
 pub mod activity;
 mod cpu;
+pub mod memory;
 pub mod network;
 #[cfg(target_os = "linux")]
 pub mod tcp;
@@ -118,6 +119,20 @@ fn exporter_builder() -> Result<PrometheusBuilder, metrics_exporter_prometheus::
         .set_buckets_for_metric(
             Matcher::Full("pumpkin_pathfinding_open_set_size".into()),
             COUNT_BUCKETS,
+        )?
+        .set_buckets_for_metric(
+            Matcher::Full("pumpkin_allocator_allocation_duration_seconds".into()),
+            &[
+                0.000_000_1,
+                0.000_000_5,
+                0.000_001,
+                0.000_005,
+                0.000_01,
+                0.000_05,
+                0.000_1,
+                0.001,
+                0.01,
+            ],
         )
 }
 
@@ -147,7 +162,7 @@ pub async fn start(server: &Arc<Server>) {
 
     let recorder = Arc::new(builder.build_recorder());
     let handle = recorder.handle();
-    let (background, tick_collector, cpu, population) =
+    let (background, tick_collector, cpu, population, memory) =
         metrics::with_local_recorder(recorder.as_ref(), || {
             let _ = server.monitoring.set(Monitoring::register());
             (
@@ -155,6 +170,7 @@ pub async fn start(server: &Arc<Server>) {
                 TickCollector::register(),
                 cpu::CpuMetrics::register(),
                 activity::Population::register(),
+                memory::MemoryMetrics::register(),
             )
         });
 
@@ -192,6 +208,7 @@ pub async fn start(server: &Arc<Server>) {
         recorder,
         cpu,
         population,
+        memory,
     ));
 }
 
@@ -250,11 +267,12 @@ async fn collect_background(
     recorder: Arc<PrometheusRecorder>,
     cpu: cpu::CpuMetrics,
     mut population: activity::Population,
+    memory: memory::MemoryMetrics,
 ) {
     let mut sampler = match sysinfo::get_current_pid()
         .and_then(|pid| System::new().map(|system| (pid, system)))
     {
-        Ok((pid, system)) => Some((pid, system, cpu)),
+        Ok((pid, system)) => Some((pid, system, cpu, memory)),
         Err(err) => {
             warn!("Failed to initialize process resource sampling for Prometheus: {err}");
             None
@@ -295,7 +313,7 @@ async fn collect_background(
                 let _ = tokio::task::spawn_blocking(move || tcp.sample()).await;
             }
         }
-        if let Some((pid, mut system, mut cpu)) = sampler.take() {
+        if let Some((pid, mut system, mut cpu, mut memory)) = sampler.take() {
             let recorder = recorder.clone();
             let refresh = tokio::task::spawn_blocking(move || {
                 system.refresh_processes_specifics(
@@ -307,10 +325,11 @@ async fn collect_background(
                         .with_memory(),
                 );
                 cpu.sample(&mut system, recorder.as_ref());
-                (system, cpu)
+                metrics::with_local_recorder(recorder.as_ref(), || memory.sample(&mut system, pid));
+                (system, cpu, memory)
             });
             match refresh.await {
-                Ok((system, cpu)) => {
+                Ok((system, cpu, memory)) => {
                     if let Some(process) = system.process(pid) {
                         metrics.rss.set(process.memory() as f64);
                         if cpu_has_baseline {
@@ -318,7 +337,7 @@ async fn collect_background(
                         }
                         cpu_has_baseline = true;
                     }
-                    sampler = Some((pid, system, cpu));
+                    sampler = Some((pid, system, cpu, memory));
                 }
                 Err(err) => {
                     warn!("Failed to sample process resources for Prometheus: {err}");

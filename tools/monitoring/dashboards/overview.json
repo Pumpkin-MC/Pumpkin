@@ -1222,6 +1222,18 @@
         "targetBlank": false,
         "includeVars": false,
         "keepTime": true
+      },
+      {
+        "title": "Memory and Allocations",
+        "type": "link",
+        "icon": "",
+        "tooltip": "",
+        "url": "/d/pumpkin-memory-allocations",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": false,
+        "includeVars": false,
+        "keepTime": true
       }
     ],
     "liveNow": false,

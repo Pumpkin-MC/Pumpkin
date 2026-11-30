@@ -34,6 +34,10 @@ use pumpkin_util::text::{
 };
 use tracing::warn;
 
+#[cfg(feature = "monitoring")]
+#[global_allocator]
+static ALLOCATOR: pumpkin_core::MonitoringAllocator = pumpkin_core::MonitoringAllocator;
+
 mod dedicated_server;
 mod game_test_server;
 

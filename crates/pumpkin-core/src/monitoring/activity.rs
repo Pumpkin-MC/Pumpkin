@@ -199,6 +199,7 @@ pub(super) struct Population {
     active_entities: Gauge,
     block_entities: Gauge,
     islands: Gauge,
+    encoded_chunks: Gauge,
 }
 
 impl Population {
@@ -229,6 +230,7 @@ impl Population {
             active_entities: gauge!("pumpkin_active_entities"),
             block_entities: gauge!("pumpkin_block_entities"),
             islands: gauge!("pumpkin_entity_islands"),
+            encoded_chunks: gauge!("pumpkin_subsystem_memory_bytes", "subsystem" => "encoded_chunk_cache"),
         }
     }
 
@@ -238,6 +240,7 @@ impl Population {
         let mut active = 0;
         let mut blocks = 0;
         let mut islands = 0;
+        let mut encoded_chunk_bytes = 0;
         let mut other_players = 0;
         let mut online = 0;
         for gauge in self.worlds.values() {
@@ -253,6 +256,11 @@ impl Population {
             }
             active += world.monitoring_active_entities.load(Relaxed);
             islands += world.monitoring_islands.load(Relaxed);
+            encoded_chunk_bytes += world
+                .encoded_chunk_cache
+                .iter()
+                .map(|entry| entry.payload.len())
+                .sum::<usize>();
             blocks += world
                 .block_entities
                 .iter()
@@ -289,6 +297,7 @@ impl Population {
         self.active_entities.set(active as f64);
         self.block_entities.set(blocks as f64);
         self.islands.set(islands as f64);
+        self.encoded_chunks.set(encoded_chunk_bytes as f64);
         self.other_worlds.set(other_players as f64);
         if let Some(metrics) = server.monitoring.get() {
             metrics.activity.observe_players(online);
