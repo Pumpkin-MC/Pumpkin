@@ -2624,6 +2624,28 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Runs after this mob was positioned on its vehicle.
     fn mob_ride_tick(&self) {}
 
+    /// Whether a riding player can trigger a mount jump or dash (`PlayerRideableJumping.canJump`).
+    fn mob_can_jump(&self) -> bool {
+        self.as_abstract_horse()
+            .is_some_and(crate::entity::passive::abstract_horse::AbstractHorse::can_jump)
+    }
+
+    /// Server side of `PlayerRideableJumping.handleStartJump`.
+    fn mob_handle_start_jump(&self, jump_scale: i32) {
+        if let Some(horse) = self.as_abstract_horse() {
+            horse.handle_start_jump(jump_scale);
+        }
+    }
+
+    /// Opens the mob's mount inventory screen (`HasCustomInventoryScreen`).
+    fn mob_open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {
+        if let Some(horse) = self.as_abstract_horse() {
+            horse.open_custom_inventory_screen(player);
+            return true;
+        }
+        false
+    }
+
     /// How much faster a spear rider charges on this mount.
     fn charge_speed_modifier(&self) -> f32 {
         1.0

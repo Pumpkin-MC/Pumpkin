@@ -281,6 +281,23 @@ impl BrainState {
         self.default_activity = activity;
     }
 
+    #[must_use]
+    pub fn visibility<'a>(
+        &'a self,
+        world: &'a Arc<World>,
+        mob: &'a dyn Mob,
+    ) -> VisibilityContext<'a> {
+        VisibilityContext {
+            state: self,
+            world,
+            mob,
+            follow_range: mob
+                .get_mob_entity()
+                .living_entity
+                .get_attribute_value(&Attributes::FOLLOW_RANGE),
+        }
+    }
+
     pub const fn set_schedule(&mut self, schedule: Option<Schedule>) {
         self.schedule = schedule;
     }

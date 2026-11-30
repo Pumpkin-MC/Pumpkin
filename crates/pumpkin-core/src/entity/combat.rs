@@ -200,6 +200,38 @@ pub fn handle_knockback(attacker: &Entity, victim: &dyn EntityBase, strength: f6
     attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
 }
 
+/// Vanilla `LivingEntity.causeExtraKnockback`: passes `strength` directly and damps the
+/// attacker's horizontal velocity only when `strength > 0`.
+pub fn cause_extra_knockback(
+    attacker: &Entity,
+    victim: &dyn EntityBase,
+    strength: f64,
+    damage: f32,
+) {
+    if strength <= 0.0 || victim.get_living_entity().is_none() {
+        return;
+    }
+    let resistance = victim.get_living_entity().map_or(0.0, |living| {
+        living.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE)
+    });
+    let yaw = attacker.yaw.load();
+    let x = f64::from(yaw.to_radians().sin());
+    let z = f64::from(-yaw.to_radians().cos());
+    let handled = victim
+        .get_mob()
+        .is_some_and(|mob| mob.mob_knockback(strength, x, z, Some(attacker), damage, false));
+    if !handled {
+        victim.get_entity().apply_knockback(
+            knockback_after_resistance(strength, resistance),
+            x,
+            z,
+            Some(attacker),
+        );
+    }
+    let velocity = attacker.velocity.load();
+    attacker.velocity.store(velocity.multiply(0.6, 1.0, 0.6));
+}
+
 /// End of vanilla `Player.causeExtraKnockback`: a hit player gets its knockback only for
 /// itself, and the server keeps the old movement.
 pub fn sync_hit_player_velocity(victim: &dyn EntityBase, old_movement: Vector3<f64>) {
