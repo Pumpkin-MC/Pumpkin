@@ -3381,7 +3381,20 @@ impl Player {
 
         // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
+            let allow_flight = server
+                .management_hub
+                .settings
+                .allow_flight
+                .load(Ordering::Relaxed);
+            let may_fly = self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .allow_flying;
             if client.client_is_floating.load(Ordering::Relaxed)
+                && !allow_flight
+                && !may_fly
+                && !self.is_spectator()
                 && !self.is_sleeping()
                 && !self.living_entity.entity.has_vehicle()
                 && !self.living_entity.is_dead_or_dying()
@@ -3420,6 +3433,7 @@ impl Player {
             }
 
             if let Some(vehicle) = root_vehicle
+                && !allow_flight
                 && client.client_vehicle_is_floating.load(Ordering::Relaxed)
                 && vehicle
                     .get_controlling_passenger()

@@ -66,13 +66,7 @@ impl JavaClient {
         }
 
         let world = player.world();
-        self.update_vehicle_floating(
-            server,
-            &world,
-            vehicle.as_ref(),
-            pos.y - old_y,
-            packet.on_ground,
-        );
+        self.update_vehicle_floating(server, &world, vehicle.as_ref(), pos.y - old_y);
 
         let vehicle_pos = pos.to_block_pos();
         let check_below = BlockPos::new(vehicle_pos.0.x, vehicle_pos.0.y - 1, vehicle_pos.0.z);
@@ -122,7 +116,6 @@ impl JavaClient {
         world: &World,
         vehicle: &dyn crate::entity::EntityBase,
         delta_y: f64,
-        on_ground: bool,
     ) {
         let allow_flight = server
             .management_hub
@@ -131,11 +124,10 @@ impl JavaClient {
             .load(Ordering::Relaxed);
         let vehicle_entity = vehicle.get_entity();
         let floating = delta_y >= -0.03125
-            && !on_ground
             && !allow_flight
             && !vehicle.is_flying_vehicle()
             && !vehicle_entity.has_no_gravity()
-            && world.no_blocks_around(vehicle_entity.bounding_box.load());
+            && world.no_blocks_around(vehicle, vehicle_entity.bounding_box.load());
         self.client_vehicle_is_floating
             .store(floating, Ordering::Relaxed);
     }

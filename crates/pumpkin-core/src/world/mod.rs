@@ -3262,9 +3262,10 @@ impl World {
     }
 
     /// Vanilla `ServerGamePacketListenerImpl.noBlocksAround`: checks whether every block
-    /// intersecting `bb` inflated by 0.0625 and expanded downward by 0.55 is air.
+    /// intersecting `bb` inflated by 0.0625 and expanded downward by 0.55 is air, and no
+    /// collidable entity supports `subject` inside that box.
     #[must_use]
-    pub fn no_blocks_around(&self, bb: BoundingBox) -> bool {
+    pub fn no_blocks_around(&self, subject: &dyn EntityBase, bb: BoundingBox) -> bool {
         let inflated = bb.expand_all(0.0625);
         let check_box = BoundingBox::new(
             Vector3::new(inflated.min.x, inflated.min.y - 0.55, inflated.min.z),
@@ -3277,6 +3278,22 @@ impl World {
         }
         for pos in BlockPos::iterate(min, max) {
             if !self.get_block_state(&pos).is_air() {
+                return false;
+            }
+        }
+        let subject_id = subject.get_entity().entity_id;
+        for other in self
+            .entity_index
+            .query(self.entities.load_full(), check_box)
+        {
+            if other.get_entity().entity_id != subject_id
+                && other.is_collidable(Some(subject))
+                && other
+                    .get_entity()
+                    .bounding_box
+                    .load()
+                    .intersects(&check_box)
+            {
                 return false;
             }
         }

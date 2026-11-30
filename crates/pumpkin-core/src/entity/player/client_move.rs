@@ -315,7 +315,6 @@ impl Player {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .allow_flying;
             let floating = delta.y >= -0.03125
-                && !requested.on_ground
                 && !self.is_spectator()
                 && !allow_flight
                 && !may_fly
@@ -324,7 +323,9 @@ impl Player {
                     .has_effect(&pumpkin_data::effect::StatusEffect::LEVITATION)
                 && !entity.is_fall_flying()
                 && !self.living_entity.is_auto_spin_attack()
-                && self.world().no_blocks_around(entity.bounding_box.load());
+                && self
+                    .world()
+                    .no_blocks_around(self, entity.bounding_box.load());
             client.client_is_floating.store(floating, Ordering::Relaxed);
         }
 
