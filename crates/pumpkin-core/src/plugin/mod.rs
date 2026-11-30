@@ -63,7 +63,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-pub const PLUGIN_API_VERSION: u32 = 10;
+pub const PLUGIN_API_VERSION: u32 = 11;
 
 const PLUGIN_DIR: &str = "./plugins";
 
@@ -564,6 +564,14 @@ pub struct PluginManager {
     main_thread_id: ThreadId,
     /// Tells this manager's plugins from same-named ones of another manager
     id: u64,
+    /// Whether a handler of `PacketSentEvent` is registered. Every outgoing play packet
+    /// asks, so the answer is kept here instead of being looked up in `handlers` each time.
+    /// It follows `register_dyn_if` and `unregister_handlers`. Whoever stores a map into
+    /// `handlers` directly calls [`Self::refresh_packet_sent_observed`] afterwards.
+    pub(crate) packet_sent_observed: Arc<AtomicBool>,
+    /// Held while `packet_sent_observed` is set, so an older answer never overwrites a
+    /// newer one.
+    refreshing_packet_sent_observed: std::sync::Mutex<()>,
 }
 
 /// Represents a successfully loaded plugin
@@ -642,6 +650,8 @@ impl PluginManager {
             hot_reload_enabled: AtomicBool::new(false),
             main_thread_id: std::thread::current().id(),
             id: NEXT_MANAGER_ID.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            packet_sent_observed: Arc::new(AtomicBool::new(false)),
+            refreshing_packet_sent_observed: std::sync::Mutex::new(()),
         }
     }
 
@@ -2099,6 +2109,7 @@ impl PluginManager {
             });
             Arc::new(new_handlers)
         });
+        self.refresh_packet_sent_observed();
         removed
     }
 
@@ -2223,6 +2234,18 @@ impl PluginManager {
                 .push(handler.clone());
             Arc::new(new_handlers)
         });
+        self.refresh_packet_sent_observed();
+    }
+
+    /// Sets `packet_sent_observed` from the handler map, after the map changed.
+    pub fn refresh_packet_sent_observed(&self) {
+        let _refreshing = self
+            .refreshing_packet_sent_observed
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let observed = self.has_handlers::<api::events::server::packet::PacketSentEvent>();
+        self.packet_sent_observed
+            .store(observed, std::sync::atomic::Ordering::Relaxed);
     }
 
     #[must_use]

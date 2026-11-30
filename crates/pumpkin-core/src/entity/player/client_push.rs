@@ -85,18 +85,18 @@ impl Player {
 
     /// Velocity part of vanilla `ServerEntity.sendChanges`. Runs after the entity pass,
     /// so this tick's knockback goes out before the next packets and friction.
+    ///
+    /// `velocity_dirty` stays set until the tracker pass that follows clears it. Like vanilla
+    /// `needsSync`, it makes that pass send the player between two updates too.
     pub fn send_velocity_changes(&self) {
         let entity = self.get_entity();
         if entity.sync_velocity.swap(false, Ordering::SeqCst) {
             // The server velocity already holds the pushes
             entity.push_impulse.store(Vector3::default());
-            entity.velocity_dirty.store(false, Ordering::SeqCst);
             self.send_hurt_velocity();
             return;
         }
-        if entity.velocity_dirty.swap(false, Ordering::SeqCst)
-            && entity.velocity_changed_since_sent()
-        {
+        if entity.velocity_dirty.load(Ordering::SeqCst) && entity.velocity_changed_since_sent() {
             // Vanilla `needsSync`: watchers only, Java clients predict their own pushes
             entity.send_velocity_to_watchers();
         }
