@@ -3,7 +3,7 @@ use std::sync::{Arc, Weak};
 
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::entity::{EntityPose, EntityType};
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::fluid::Fluid;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -410,107 +410,13 @@ impl Mob for StriderEntity {
         !self.get_entity().has_passengers() && !self.get_entity().is_submerged_in(&Fluid::LAVA)
     }
 
-    fn mob_dismount_location_for_passenger(
-        &self,
-        passenger: &dyn EntityBase,
-    ) -> Option<Vector3<f64>> {
-        let base = self.get_entity();
-        let passenger_base = passenger.get_entity();
-        let world = base.world.load();
-        let pos = base.pos.load();
-        let bounding_box = base.bounding_box.load();
-
-        let strider_width = bounding_box.max.x - bounding_box.min.x;
-        let passenger_box = passenger_base.bounding_box.load();
-        let passenger_width = passenger_box.max.x - passenger_box.min.x;
-        let passenger_yaw = passenger_base.yaw.load();
-
-        let directions = [
-            dismount_helper::get_collision_horizontal_escape_vector(
-                strider_width,
-                passenger_width,
-                passenger_yaw,
-            ),
-            dismount_helper::get_collision_horizontal_escape_vector(
-                strider_width,
-                passenger_width,
-                passenger_yaw - 22.5,
-            ),
-            dismount_helper::get_collision_horizontal_escape_vector(
-                strider_width,
-                passenger_width,
-                passenger_yaw + 22.5,
-            ),
-            dismount_helper::get_collision_horizontal_escape_vector(
-                strider_width,
-                passenger_width,
-                passenger_yaw - 45.0,
-            ),
-            dismount_helper::get_collision_horizontal_escape_vector(
-                strider_width,
-                passenger_width,
-                passenger_yaw + 45.0,
-            ),
-        ];
-
-        let collider_top = bounding_box.max.y;
-        let collider_bottom = bounding_box.min.y - 0.5;
-
-        let mut target_block_positions = Vec::new();
-        for direction in directions {
-            let x = (pos.x + direction.x).floor() as i32;
-            let z = (pos.z + direction.z).floor() as i32;
-            let mut y = collider_top;
-            while y > collider_bottom {
-                let bp = BlockPos(Vector3::new(x, y.floor() as i32, z));
-                if !target_block_positions.contains(&bp) {
-                    target_block_positions.push(bp);
-                }
-                y -= 1.0;
-            }
-        }
-
-        let poses: &[EntityPose] = if passenger.get_player().is_some() {
-            &[
-                EntityPose::Standing,
-                EntityPose::Crouching,
-                EntityPose::Swimming,
-            ]
-        } else {
-            &[EntityPose::Standing]
-        };
-
-        for target_pos in target_block_positions {
-            let (fluid, _) = world.get_fluid_and_fluid_state(&target_pos);
-            if fluid.matches_type(&Fluid::LAVA) {
-                continue;
-            }
-
-            let block_floor_height = dismount_helper::block_floor_height(&world, &target_pos);
-            if dismount_helper::is_block_floor_valid(block_floor_height) {
-                let location = Vector3::new(
-                    f64::from(target_pos.0.x) + 0.5,
-                    f64::from(target_pos.0.y) + block_floor_height,
-                    f64::from(target_pos.0.z) + 0.5,
-                );
-
-                for &pose in poses {
-                    let dims = passenger_base.get_dimensions(pose);
-                    let bbox = BoundingBox::new_from_pos(location.x, location.y, location.z, &dims);
-                    if dismount_helper::can_dismount_to(&world, &bbox) {
-                        passenger_base.set_pose(pose);
-                        return Some(location);
-                    }
-                }
-            }
-        }
-
-        Some(Vector3::new(pos.x, collider_top, pos.z))
+    fn mob_dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        dismount_helper::strider_dismount_location(self.get_entity(), passenger)
     }
 
     fn should_check_fall_damage(&self) -> bool {
         if self.get_entity().touching_lava.load(Ordering::Relaxed) {
-            self.mob_entity.living_entity.fall_distance.store(0.0);
+            self.get_entity().fall_distance.store(0.0);
             return false;
         }
         true

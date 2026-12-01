@@ -19,9 +19,13 @@ use pumpkin_world::chunk::CHUNK_WIDTH;
 
 use crate::block::blocks::redstone::SIGNAL_MAX;
 use crate::entity::{
-    DelayedLeash, Entity, EntityBase, PUSH_STRENGTH,
+    DelayedLeash, Entity, EntityBase,
     tnt::TNTEntity,
-    vehicle::boat::{BoatEntity, PICKUP_RANGE},
+    vehicle::{
+        boat::{BoatEntity, PICKUP_RANGE},
+        minecart::AbstractMinecart,
+    },
+    velocity_transfer::PUSH_STRENGTH,
 };
 use crate::plugin::api::events::block::{
     block_break::BlockBreakEvent, block_drop_item::BlockDropItemEvent,
@@ -35,16 +39,14 @@ use crate::plugin::api::events::entity::{
     pig_zombie_anger::PigZombieAngerEvent,
     strider_temperature_change::StriderTemperatureChangeEvent,
 };
-use crate::plugin::{
-    api::events::{
-        vehicle::{
-            vehicle_enter::VehicleEnterEvent, vehicle_exit::VehicleExitEvent,
-            vehicle_move::VehicleMoveEvent, vehicle_update::VehicleUpdateEvent,
-        },
-        world::generic_game::GenericGameEvent,
+use crate::plugin::api::events::{
+    vehicle::{
+        vehicle_enter::VehicleEnterEvent, vehicle_exit::VehicleExitEvent,
+        vehicle_move::VehicleMoveEvent, vehicle_update::VehicleUpdateEvent,
     },
-    server::packet::PacketSentEvent,
+    world::generic_game::GenericGameEvent,
 };
+use crate::plugin::server::packet::PacketSentEvent;
 use crate::server::Server;
 use crate::world::World;
 
@@ -151,6 +153,8 @@ impl Schedule {
 
 /// A plugin listens to an event an entity tick can fire. Its handler may touch anything,
 /// so the tick runs in list order.
+// TODO: more events fire during entity ticks, e.g. `GenericGameEvent` from movement emission
+// and the damage and explosion events.
 #[must_use]
 pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
     let plugins = &server.plugin_manager;
@@ -279,6 +283,8 @@ impl AuditedReach {
 }
 
 /// Blocks whose contact, step or landing callbacks change blocks or change dimension.
+// TODO: a touched tripwire updates hooks about 40 blocks along the wire, past the
+// `BLOCK_UPDATE_REACH` that the writer's reach adds.
 fn changes_on_contact(block: &Block) -> bool {
     block.has_tag(&tag::Block::MINECRAFT_PRESSURE_PLATES)
         || [
@@ -311,6 +317,54 @@ pub enum EntityReach {
         start: BoundingBox,
         world: Arc<World>,
     },
+}
+
+pub(super) fn boat_may_pick_up_ticking_mob(
+    tickable: &[(&Arc<dyn EntityBase>, Vector2<i32>)],
+    nodes: &[(i32, TickReach)],
+) -> Option<bool> {
+    let mut boats = tickable
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (entity, _))| {
+            entity
+                .cast_any()
+                .downcast_ref::<BoatEntity>()
+                .filter(|boat| boat.has_space_without_a_driver())
+                .map(|_| index)
+        })
+        .peekable();
+    if boats.peek().is_none() {
+        return Some(false);
+    }
+
+    let mut budget = PlanningBudget::default();
+    budget.spend(tickable.len())?;
+    let mut riders = Grid::default();
+    for ((entity, _), (_, reach)) in tickable.iter().zip(nodes) {
+        if entity.get_living_entity().is_some()
+            && entity.get_player().is_none()
+            && !entity
+                .get_entity()
+                .entity_type
+                .has_tag(&tag::EntityType::MINECRAFT_CANNOT_BE_PUSHED_ONTO_BOATS)
+        {
+            riders.insert(riders.boxes.len(), reach.body, &mut budget)?;
+        }
+    }
+    let mut query = Query::new(riders.boxes.len());
+    for boat in boats {
+        // The hull reach includes the pickup margin, and the rider may move or resize
+        // during its own earlier turn. Use the predicted bodies for both participants.
+        let mut overlaps = false;
+        riders.for_each_overlapping(&mut query, &nodes[boat].1.body, &mut budget, |_| {
+            overlaps = true;
+        })?;
+        if overlaps {
+            return Some(true);
+        }
+    }
+    Some(false)
 }
 
 fn vehicle_can_drop_leash(world: &World, area: &BoundingBox) -> bool {
@@ -413,8 +467,12 @@ pub(crate) fn include_moving_vehicle_event_listeners<'a>(
 #[derive(Clone, Copy)]
 pub(crate) enum BlockWriteCheck {
     Unconditional,
+    /// Contact callbacks anywhere in the reach body.
     Contact,
-    VehicleContact(BoundingBox),
+    VehicleContact {
+        bounds: BoundingBox,
+        can_prune: bool,
+    },
 }
 
 impl EntityReach {
@@ -430,7 +488,13 @@ impl EntityReach {
                     .bounding_box
                     .load()
                     .expand_all(base.vehicle_block_effect_reach());
-                BlockWriteCheck::VehicleContact(union(&reach.body, &history))
+                BlockWriteCheck::VehicleContact {
+                    bounds: union(&reach.body, &history),
+                    // Cart variant ticks can depend on writes beyond movement contacts.
+                    can_prune: !entity.cast_any().is::<AbstractMinecart>()
+                        || [EntityType::MINECART, EntityType::CHEST_MINECART]
+                            .contains(base.entity_type),
+                }
             }
             _ => BlockWriteCheck::Unconditional,
         }
@@ -447,14 +511,23 @@ impl EntityReach {
         }
         let base = entity.get_entity();
         let boat = entity.cast_any().downcast_ref::<BoatEntity>();
+        let minecart = entity.cast_any().downcast_ref::<AbstractMinecart>();
         let vehicle_contact_reach = entity.vehicle_contact_tick_reach();
-        let movement = base.velocity.load().length()
-            + entity
-                .get_mob()
-                .map_or(0.0, crate::entity::mob::Mob::additional_tick_movement)
-            + vehicle_contact_reach.unwrap_or(0.0);
+        let speed = base.velocity.load().length();
+        // Cart track traversal and horizontal speed are bounded even after a push.
+        let movement = minecart.map_or_else(
+            || speed + vehicle_contact_reach.unwrap_or(0.0),
+            |cart| speed.max(cart.max_tick_travel()),
+        ) + entity
+            .get_mob()
+            .map_or(0.0, crate::entity::mob::Mob::additional_tick_movement);
+        let margin = config.unaudited_reach.max(
+            minecart
+                .and_then(AbstractMinecart::explosion_reach)
+                .unwrap_or(0.0),
+        );
         let radius = movement
-            + config.unaudited_reach
+            + margin
             + entity.get_living_entity().map_or(0.0, |living| {
                 living
                     .get_attribute_value(&Attributes::FOLLOW_RANGE)
@@ -503,6 +576,7 @@ impl EntityReach {
                 .cast_any()
                 .downcast_ref::<TNTEntity>()
                 .is_some_and(TNTEntity::is_about_to_explode)
+            || minecart.is_some_and(AbstractMinecart::may_explode_next_tick)
             || entity.vehicle_requires_serial_tick()
             || (base.uses_vehicle_collisions()
                 && base.world.load().server.upgrade().is_some_and(|server| {
@@ -722,32 +796,29 @@ pub(crate) fn prune_block_writes(
         if !active[slot] {
             continue;
         }
-        let contact = match checks[slot] {
+        let (area, vehicle, can_prune) = match checks[slot] {
             BlockWriteCheck::Unconditional => continue,
-            BlockWriteCheck::Contact | BlockWriteCheck::VehicleContact(_) => {
-                let area = match checks[slot] {
-                    BlockWriteCheck::VehicleContact(bounds) => union(&bounds, &reach.body),
-                    _ => reach.body,
-                }
-                .expand_towards(0.0, -1.0, 0.0);
-                let contact = BoundingBox::new(
-                    area.min_block_pos().0.to_f64(),
-                    area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
-                );
-                let effects = contact_effects(world, &contact, &mut sections);
-                if matches!(checks[slot], BlockWriteCheck::VehicleContact(_))
-                    && (effects == ContactEffects::Global
-                        || (observes_contact_writes && effects == ContactEffects::Local))
-                {
-                    reach.global = true;
-                    return Some(());
-                }
-                if effects != ContactEffects::None {
-                    continue;
-                }
-                contact
+            BlockWriteCheck::Contact => (reach.body, false, true),
+            BlockWriteCheck::VehicleContact { bounds, can_prune } => {
+                (union(&bounds, &reach.body), true, can_prune)
             }
         };
+        let area = area.expand_towards(0.0, -1.0, 0.0);
+        let contact = BoundingBox::new(
+            area.min_block_pos().0.to_f64(),
+            area.max_block_pos().0.to_f64() + Vector3::new(1.0, 1.0, 1.0),
+        );
+        let effects = contact_effects(world, &contact, &mut sections);
+        if vehicle
+            && (effects == ContactEffects::Global
+                || (observes_contact_writes && effects == ContactEffects::Local))
+        {
+            reach.global = true;
+            return Some(());
+        }
+        if !can_prune || effects != ContactEffects::None {
+            continue;
+        }
         active[slot] = false;
         contacts.insert(candidates.len(), contact, &mut budget)?;
         candidates.push(slot);
@@ -777,7 +848,7 @@ pub(crate) fn prune_block_writes(
         if !active[slot] {
             reaches[slot].block_writes = None;
         } else if observes_contact_writes
-            && matches!(checks[slot], BlockWriteCheck::VehicleContact(_))
+            && matches!(checks[slot], BlockWriteCheck::VehicleContact { .. })
         {
             // Another writer can make a contact block active before the vehicle ticks.
             reaches[slot].global = true;
@@ -1676,12 +1747,12 @@ mod tests {
     async fn cart_links_game_event_listeners_outside_its_contact_area()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::entity::{
-            Entity, passive::allay::AllayEntity, vehicle::minecart::MinecartEntity,
+            Entity, passive::allay::AllayEntity, vehicle::minecart::AbstractMinecart,
         };
 
         let directory = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&directory);
-        let cart = MinecartEntity::new(Entity::new(
+        let cart = AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             Vector3::new(14.0, 64.0, 0.0),
             &EntityType::MINECART,
@@ -1709,11 +1780,11 @@ mod tests {
     #[tokio::test]
     async fn vehicle_links_a_listener_that_can_move_into_event_range()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{passive::allay::AllayEntity, vehicle::minecart::MinecartEntity};
+        use crate::entity::{passive::allay::AllayEntity, vehicle::minecart::AbstractMinecart};
 
         let directory = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&directory);
-        let cart = MinecartEntity::new(Entity::new(
+        let cart = AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             Vector3::new(14.0, 64.0, 0.0),
             &EntityType::MINECART,
@@ -1748,7 +1819,7 @@ mod tests {
 
     #[cfg(debug_assertions)]
     fn tick_and_check_splash_dispatch(
-        cart: &crate::entity::vehicle::minecart::MinecartEntity,
+        cart: &crate::entity::vehicle::minecart::AbstractMinecart,
         server: &crate::server::Server,
         islands: &Islands,
         listener_id: i32,
@@ -1787,7 +1858,7 @@ mod tests {
     #[tokio::test]
     async fn cart_splash_dispatch_reaches_a_loaded_idle_listener()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::entity::{passive::allay::AllayEntity, vehicle::minecart::MinecartEntity};
+        use crate::entity::{passive::allay::AllayEntity, vehicle::minecart::AbstractMinecart};
         use pumpkin_world::chunk::ChunkData;
         use std::sync::atomic::Ordering;
 
@@ -1801,10 +1872,12 @@ mod tests {
                 .loaded_chunks
                 .insert(Vector2::new(chunk_x, 0), chunk);
         }
-        world
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(1, 0), ChunkData::empty_sync(1, 0));
+        for x in [1, 3] {
+            world
+                .level
+                .loaded_chunks
+                .insert(Vector2::new(x, 0), ChunkData::empty_sync(x, 0));
+        }
 
         let listener = AllayEntity::new(Entity::new(
             world.clone(),
@@ -1817,7 +1890,7 @@ mod tests {
         let idle = [(listener_id, listener_base.bounding_box.load())];
         let mut carts = [14.5, 44.5].map(|x| {
             let start = Vector3::new(x, 65.25, 8.5);
-            let cart = Arc::new(MinecartEntity::new(Entity::new(
+            let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
                 world.clone(),
                 start,
                 &EntityType::MINECART,
@@ -1854,6 +1927,7 @@ mod tests {
                 for reach in &reaches {
                     assert!(!overlaps(&reach.entities, &idle[0].1));
                     assert!(reach.links.contains(&listener_id));
+                    assert!(reach.block_writes.is_none());
                 }
                 if !use_event_link {
                     reaches[0].links.retain(|id| *id != listener_id);
@@ -1892,7 +1966,7 @@ mod tests {
             Entity,
             decoration::leash_knot::LeashKnotEntity,
             passive::pig::PigEntity,
-            vehicle::{boat::BoatEntity, minecart::MinecartEntity},
+            vehicle::{boat::BoatEntity, minecart::AbstractMinecart},
         };
 
         let folder = tempfile::tempdir()?;
@@ -1902,7 +1976,7 @@ mod tests {
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::OAK_BOAT,
         )));
-        let cart = MinecartEntity::new(Entity::new(
+        let cart = AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             Vector3::new(0.0, 64.0, 0.0),
             &EntityType::MINECART,
@@ -1979,6 +2053,131 @@ mod tests {
             assert!(!boat.get_entity().has_passenger(entity.entity_id));
         }
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn boat_pickup_fallback_requires_a_potential_contact_and_an_available_seat()
+    -> super::super::vehicle_tests::TestResult {
+        use crate::entity::passive::pig::PigEntity;
+        use crate::world::vehicle_tests::{CENTER, java_rider, vehicle_world};
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        let pig: Arc<dyn EntityBase> = PigEntity::new(Entity::new(
+            world.clone(),
+            CENTER.add_raw(128.0, 0.0, 0.0),
+            &EntityType::PIG,
+        ));
+        let config = EntityIslandsConfig {
+            unaudited_reach: 0.0,
+            knockback_reach: 0.0,
+        };
+        let needs_order = || {
+            let tickable = [
+                (&boat, Vector2::new(0, 0)),
+                (&pig, pig.get_entity().chunk_pos.load()),
+            ];
+            let reports = [&boat, &pig]
+                .map(|actor| EntityReach::of(actor.as_ref(), &config))
+                .into();
+            let reaches = resolve(reports, &config)?;
+            let hull = boat.get_entity().bounding_box.load();
+            assert!(reaches[0].body.max.x >= hull.max.x + PICKUP_RANGE);
+            let nodes: Vec<_> = [&boat, &pig]
+                .map(|actor| actor.get_entity().entity_id)
+                .into_iter()
+                .zip(reaches)
+                .collect();
+            boat_may_pick_up_ticking_mob(&tickable, &nodes)
+        };
+
+        assert_eq!(needs_order(), Some(false));
+        let hull = boat.get_entity().bounding_box.load();
+        let pig_x = hull.max.x + f64::from(pig.get_entity().width()) * 0.5 + PICKUP_RANGE * 0.5;
+        pig.get_entity()
+            .set_pos(Vector3::new(pig_x, CENTER.y, CENTER.z));
+        assert!(!hull.intersects(&pig.get_entity().bounding_box.load()));
+        assert_eq!(needs_order(), Some(true));
+
+        let passengers = [0, 1].map(|_| {
+            let occupant = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+            let id = occupant.get_entity().entity_id;
+            assert!(boat.get_entity().add_passenger(boat.clone(), occupant));
+            id
+        });
+        assert_eq!(needs_order(), Some(false));
+        for id in passengers {
+            boat.get_entity().remove_passenger(id);
+        }
+        assert_eq!(needs_order(), Some(true));
+        let (player, _peer) = java_rider(&server, &world, "Notch")?;
+        player.get_entity().set_pos(CENTER);
+        assert!(boat.get_entity().add_passenger(boat.clone(), player));
+        assert_eq!(needs_order(), Some(false));
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn boat_pickup_follows_the_entity_list_for_its_first_ride_tick()
+    -> super::super::vehicle_tests::TestResult {
+        use crate::entity::passive::pig::PigEntity;
+        use std::sync::atomic::Ordering::Relaxed;
+
+        for boat_first in [true, false] {
+            let folder = tempfile::tempdir()?;
+            let server = low_margin_ejection_server(&folder).await?;
+            let world = server.worlds.load().first().cloned().ok_or("No world")?;
+            world.level.loaded_chunks.insert(
+                Vector2::new(0, 0),
+                pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+            );
+            let at = Vector3::new(8.5, 64.0, 8.5);
+            let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+                world.clone(),
+                at,
+                &EntityType::OAK_BOAT,
+            )));
+            let pig: Arc<dyn EntityBase> =
+                PigEntity::new(Entity::new(world.clone(), at, &EntityType::PIG));
+            let roots = if boat_first {
+                [&boat, &pig]
+            } else {
+                [&pig, &boat]
+            };
+            for root in roots {
+                root.get_entity().set_has_no_gravity(true);
+                world.add_entity_silent(root.clone());
+            }
+            let population = add_ejection_planner_population(&world);
+            assert!(!pig.get_entity().has_vehicle());
+            assert_eq!(pig.get_entity().tick_count.load(Relaxed), 0);
+
+            world.tick(&server);
+
+            assert!(boat.get_entity().has_passenger(pig.get_entity().entity_id));
+            // Vanilla revisits a mob that already had its own turn when its boat gets a rider.
+            assert_eq!(
+                pig.get_entity().tick_count.load(Relaxed),
+                if boat_first { 1 } else { 2 }
+            );
+            let (entity_count, ticks_until_probe) = {
+                let schedule = world
+                    .island_schedule
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (schedule.entity_count, schedule.ticks_until_probe)
+            };
+            assert_eq!(entity_count, population);
+            assert_eq!(ticks_until_probe, SERIAL_PROBE_INTERVAL - 1);
+            server.shutdown().await;
+        }
         Ok(())
     }
 
@@ -2641,7 +2840,10 @@ mod tests {
     #[tokio::test]
     async fn vehicle_contact_writes_only_bridge_elevated_readers_when_blocks_can_react()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::{entity::Entity, world::vehicle_tests::TestContactVehicle};
+        use crate::entity::{
+            Entity,
+            vehicle::minecart::{AbstractMinecart, MinecartType},
+        };
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
@@ -2659,11 +2861,11 @@ mod tests {
                 pumpkin_world::chunk::ChunkData::empty_sync(x, z),
             );
         }
-        let vehicle = TestContactVehicle(Entity::new(
+        let vehicle = AbstractMinecart::new(
             world.clone(),
             Vector3::new(8.5, 40.0, 8.5),
-            &EntityType::CHEST_MINECART,
-        ));
+            MinecartType::Chest,
+        );
         let config = EntityIslandsConfig::default();
         let custom = Entity::new(
             world.clone(),

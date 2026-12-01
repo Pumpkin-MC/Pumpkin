@@ -6,6 +6,7 @@ use uuid::Uuid;
 
 use crate::block::blocks::carved_pumpkin::can_spawn_golem;
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::redstone::rails::rails_tag_shape;
 use crate::block::blocks::tnt::TNTBlock;
 use crate::block::blocks::wither_skull::find_wither_pattern;
 use crate::block::registry::BlockActionResult;
@@ -32,7 +33,7 @@ use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEnti
 use crate::entity::tnt::TNTEntity;
 use crate::entity::r#type::from_type;
 use crate::entity::vehicle::boat::BoatEntity;
-use crate::entity::vehicle::minecart::MinecartEntity;
+use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase};
 use crate::item::ItemMetadata;
 use crate::item::items::boat::BoatItem;
@@ -42,7 +43,6 @@ use crate::item::items::bucket::{
 };
 use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
-use crate::item::items::minecart::MinecartItem;
 use crate::item::items::spawn_egg::prepare_egg_mob;
 use crate::plugin::api::events::block::block_shear_entity::BlockShearEntityEvent;
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
@@ -50,8 +50,7 @@ use crate::world::{VehiclePlacementError, World};
 
 use crate::block::entities::dispenser::DispenserBlockEntity;
 use pumpkin_data::block_properties::{
-    BeeNestLikeProperties, BlockProperties, EndRodLikeProperties, Facing,
-    PoweredRailLikeProperties, RailLikeProperties, RespawnAnchorLikeProperties,
+    BeeNestLikeProperties, EndRodLikeProperties, Facing, RespawnAnchorLikeProperties,
     SkeletonSkullLikeProperties,
 };
 use pumpkin_data::data_component::DataComponent;
@@ -270,7 +269,7 @@ impl BlockBehaviour for DispenserBlock {
                     facing: props.facing,
                 };
                 let is_boat = BoatItem::ids().contains(&item.item.id);
-                if is_boat || MinecartItem::ids().contains(&item.item.id) {
+                if is_boat || MinecartType::from_item(item.item).is_some() {
                     Self::dispense_vehicle(&ctx, dispenser, slot_index, &item, is_boat);
                 } else {
                     Self::dispense(&ctx, dispenser, &mut item);
@@ -1116,33 +1115,24 @@ impl DispenserBlock {
         }
     }
 
+    /// Vanilla `MinecartDispenseItemBehavior.execute` placement.
     fn create_dispensed_minecart(
         ctx: &DispenseContext<'_>,
         item: &ItemStack,
     ) -> Option<Arc<dyn EntityBase>> {
-        fn rail_is_ascending(world: &Arc<World>, pos: &BlockPos) -> Option<bool> {
-            let (block, state_id) = world.get_block_and_state_id(pos);
-            if !block.has_tag(&tag::Block::MINECRAFT_RAILS) {
-                return None;
-            }
-            Some(if PoweredRailLikeProperties::handles_block_id(block.id) {
-                PoweredRailLikeProperties::from_state_id(state_id)
-                    .shape
-                    .is_ascending()
-            } else {
-                RailLikeProperties::from_state_id(state_id)
-                    .shape
-                    .is_ascending()
-            })
-        }
+        let kind = MinecartType::from_item(item.item)?;
+        let shape_at = |pos: &BlockPos| {
+            let (block, state_id) = ctx.world.get_block_and_state_id(pos);
+            rails_tag_shape(block, state_id)
+        };
 
         let target = Self::target_position(ctx);
-        let height = if let Some(ascending) = rail_is_ascending(ctx.world, &target) {
-            if ascending { 0.6 } else { 0.1 }
+        let height = if let Some(shape) = shape_at(&target) {
+            if shape.is_ascending() { 0.6 } else { 0.1 }
         } else if ctx.world.get_block_state(&target).is_air()
-            && let Some(ascending) = rail_is_ascending(ctx.world, &target.down())
+            && let Some(shape) = shape_at(&target.down())
         {
-            if ascending && ctx.facing != Facing::Down {
+            if shape.is_ascending() && ctx.facing != Facing::Down {
                 -0.4
             } else {
                 -0.9
@@ -1150,8 +1140,6 @@ impl DispenserBlock {
         } else {
             return None;
         };
-
-        let entity_type = MinecartItem::item_to_entity(item.item);
 
         let normal = to_normal(ctx.facing);
         let center = ctx.position.to_centered_f64();
@@ -1161,10 +1149,13 @@ impl DispenserBlock {
             normal.z.mul_add(1.125, center.z),
         );
 
-        let entity = Entity::new(ctx.world.clone(), spawn_pos, entity_type);
-        let minecart = Arc::new(MinecartEntity::new(entity));
-        crate::item::items::spawn_egg::apply_entity_variant(item, minecart.as_ref(), None);
-        Some(minecart)
+        Some(Arc::new(AbstractMinecart::create(
+            ctx.world.clone(),
+            spawn_pos,
+            kind,
+            item,
+            None,
+        )))
     }
 
     fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) {

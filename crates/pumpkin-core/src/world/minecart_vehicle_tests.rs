@@ -25,7 +25,7 @@ use pumpkin_world::{chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical};
 
 use crate::{
     block::{BlockBehaviour, BlockMetadata, OnEntityCollisionArgs, registry::BlockRegistry},
-    entity::{Entity, EntityBase, passive::pig::PigEntity, vehicle::minecart::MinecartEntity},
+    entity::{Entity, EntityBase, passive::pig::PigEntity, vehicle::minecart::AbstractMinecart},
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         api::events::{
@@ -60,6 +60,81 @@ async fn dispensed_classic_minecart_commits_source_and_remains_removed() -> Test
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_classic_minecart_placement_commits_the_addressed_source() -> TestResult {
     assert_classic_minecart_placement_publication(CartPlacement::Bedrock).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn experimental_minecart_placement_rechecks_occupancy_after_spawn_callback() -> TestResult {
+    use pumpkin_data::{item::Item, statistic::StatisticCategory};
+    use pumpkin_world::world_info::feature_flags::MINECART_IMPROVEMENTS;
+
+    struct FillRail {
+        world: Arc<World>,
+        cart: Arc<dyn EntityBase>,
+    }
+
+    impl EventRwHandler<EntitySpawnEvent> for FillRail {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut EntitySpawnEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.world.add_entity_silent(self.cart.clone());
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    server.level_info.rcu(|current| {
+        let mut next = (**current).clone();
+        next.enabled_features.push(MINECART_IMPROVEMENTS.to_owned());
+        next
+    });
+    let (player, _peer) = java_rider(&server, &world, "Notch")?;
+    let client = player.client.java().ok_or("Java player")?;
+    player.get_entity().set_pos(Vector3::new(8.5, 65.0, 6.5));
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 64, 8, Block::STONE.default_state.id);
+    chunk.set_block_absolute_y(8, 65, 8, Block::RAIL.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+
+    let position = Vector3::new(8.5, 65.0 + 0.0625, 8.5);
+    let cart =
+        AbstractMinecart::from_entity(Entity::new(world.clone(), position, &EntityType::MINECART));
+    assert!(cart.uses_experimental_movement());
+    let cart: Arc<dyn EntityBase> = Arc::new(cart);
+    let blocker = cart.get_entity().entity_id;
+    server
+        .plugin_manager
+        .register_blocking::<EntitySpawnEvent, _>(
+            Arc::new(FillRail {
+                world: world.clone(),
+                cart,
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+    let stack = ItemStack::new(1, &Item::MINECART);
+    player.inventory().set_held_item(stack.clone());
+    assert_eq!(placed_minecarts(&world), 0);
+    client.handle_use_item_on(
+        &player,
+        &cart_rail_click(BlockPos::new(8, 65, 8), 1),
+        &server,
+    )?;
+
+    assert!(world.get_entity_by_id(blocker).is_some());
+    assert_eq!(placed_minecarts(&world), 1);
+    assert_eq!(player.inventory().held_item().uid, stack.uid);
+    assert_eq!(player.inventory().held_item().item_count, 1);
+    assert_eq!(
+        player.get_stat(StatisticCategory::Used, i32::from(Item::MINECART.id)),
+        0
+    );
+    world.level.shutdown().await;
+    Ok(())
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -126,7 +201,7 @@ async fn classic_minecart_placement_awards_only_an_allowed_committed_use() -> Te
     server
         .plugin_manager
         .register_blocking::<GenericGameEvent, _>(observer.clone(), EventPriority::Normal, None);
-    let carts = || placed_classic_minecarts(&world);
+    let carts = || placed_minecarts(&world);
     let uses = || player.get_stat(StatisticCategory::Used, i32::from(Item::MINECART.id));
     let place = |position, sequence| {
         client.handle_use_item_on(&player, &cart_rail_click(position, sequence), &server)
@@ -242,11 +317,11 @@ async fn classic_minecart_adventure_permission_uses_rail_state_and_build_ability
     let uses = || player.get_stat(StatisticCategory::Used, i32::from(Item::MINECART.id));
 
     place(1)?;
-    assert_eq!((placed_classic_minecarts(&world), uses()), (0, 0));
+    assert_eq!((placed_minecarts(&world), uses()), (0, 0));
     assert_eq!(player.inventory().held_item().uid, exact.uid);
     set_powered(true);
     place(2)?;
-    assert_eq!((placed_classic_minecarts(&world), uses()), (1, 1));
+    assert_eq!((placed_minecarts(&world), uses()), (1, 1));
     assert!(player.inventory().held_item().is_empty());
 
     set_powered(false);
@@ -255,11 +330,11 @@ async fn classic_minecart_adventure_permission_uses_rail_state_and_build_ability
     let ranged = round_trip(restricted_cart(NbtTag::Compound(bounds)))?;
     player.inventory().set_held_item(ranged.clone());
     place(3)?;
-    assert_eq!((placed_classic_minecarts(&world), uses()), (1, 1));
+    assert_eq!((placed_minecarts(&world), uses()), (1, 1));
     assert_eq!(player.inventory().held_item().uid, ranged.uid);
     set_powered(true);
     place(4)?;
-    assert_eq!((placed_classic_minecarts(&world), uses()), (2, 2));
+    assert_eq!((placed_minecarts(&world), uses()), (2, 2));
     assert!(player.inventory().held_item().is_empty());
 
     set_may_build(true);
@@ -268,7 +343,7 @@ async fn classic_minecart_adventure_permission_uses_rail_state_and_build_ability
         .inventory()
         .set_held_item(ItemStack::new(1, &Item::MINECART));
     place(5)?;
-    assert_eq!((placed_classic_minecarts(&world), uses()), (3, 3));
+    assert_eq!((placed_minecarts(&world), uses()), (3, 3));
     assert!(player.inventory().held_item().is_empty());
     world.level.shutdown().await;
     Ok(())
@@ -347,7 +422,7 @@ async fn public_classic_minecart_use_rechecks_rail_and_cooldown_at_commit() -> T
     let uses = || player.get_stat(StatisticCategory::Used, i32::from(Item::MINECART.id));
     assert!(matches!(place(&mut supplied), BlockActionResult::Fail));
     assert_eq!(world.get_block_state_id(&rail), Block::AIR.default_state.id);
-    assert_eq!(placed_classic_minecarts(&world), 0);
+    assert_eq!(placed_minecarts(&world), 0);
     assert_eq!(supplied.uid, uid);
     assert_eq!(supplied.item_count, 1);
     assert_eq!(uses(), 0);
@@ -357,7 +432,7 @@ async fn public_classic_minecart_use_rechecks_rail_and_cooldown_at_commit() -> T
     restore_rail();
     remove.set_cooldown.store(true, Ordering::Relaxed);
     assert!(matches!(place(&mut supplied), BlockActionResult::Fail));
-    assert_eq!(placed_classic_minecarts(&world), 0);
+    assert_eq!(placed_minecarts(&world), 0);
     assert_eq!(supplied.uid, uid);
     assert_eq!(supplied.item_count, 1);
     assert_eq!(uses(), 0);
@@ -368,7 +443,7 @@ async fn public_classic_minecart_use_rechecks_rail_and_cooldown_at_commit() -> T
     remove.set_cooldown.store(false, Ordering::Relaxed);
     assert!(place(&mut supplied).consumes_action());
     assert!(player.is_on_cooldown(GROUP));
-    assert_eq!(placed_classic_minecarts(&world), 1);
+    assert_eq!(placed_minecarts(&world), 1);
     assert_eq!(uses(), 1);
     assert_eq!(supplied.get_item(), &Item::STICK);
     assert_eq!(supplied.item_count, 1);
@@ -404,7 +479,7 @@ fn timed_rail_placement_stack(group: &str) -> ItemStack {
     stack
 }
 
-fn placed_classic_minecarts(world: &World) -> usize {
+fn placed_minecarts(world: &World) -> usize {
     world
         .entities
         .load()
@@ -602,7 +677,7 @@ async fn assert_classic_minecart_placement_publication(placement: CartPlacement)
         place(1)?;
         assert_eq!(actor.inventory().get_selected_slot(), 1);
         assert_eq!(observer.id.load(Ordering::Relaxed), -1);
-        assert_eq!(placed_classic_minecarts(&world), 0);
+        assert_eq!(placed_minecarts(&world), 0);
         let uses = || actor.get_stat(StatisticCategory::Used, i32::from(Item::MINECART.id));
         assert_eq!(uses(), 0);
         assert!(!actor.is_on_cooldown(GROUP));
@@ -667,7 +742,7 @@ async fn classic_minecart_speed_and_steps_use_the_rail_state() -> TestResult {
     }
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
     for z in [8.5, 11.5] {
-        let cart = MinecartEntity::new(Entity::new(
+        let cart = AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             Vector3::new(8.5, 64.0625, z),
             &EntityType::MINECART,
@@ -710,7 +785,7 @@ async fn off_track_cart_rebounds_only_when_it_falls_faster_than_gravity() -> Tes
         (8.5, 0.125, -0.2, 0.203_232_640_621_718_03),
         (10.5, 0.125, -0.2, 0.0),
     ] {
-        let cart = MinecartEntity::new(Entity::new(
+        let cart = AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             Vector3::new(x, 64.0 + height, 8.5),
             &EntityType::MINECART,
@@ -734,13 +809,13 @@ async fn classic_vehicle_contacts_push_stationary_carts_in_both_tick_orders() ->
         chunk.set_block_absolute_y(x, 63, 8, Block::STONE.default_state.id);
     }
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
-    let left = Arc::new(MinecartEntity::new(Entity::new(
+    let left = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
     )));
     let right_start = CENTER.add_raw(1.0, 0.0, 0.0);
-    let right = Arc::new(MinecartEntity::new(Entity::new(
+    let right = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         right_start,
         &EntityType::MINECART,
@@ -777,8 +852,8 @@ struct CartMotionTrace {
 }
 
 struct ReplaceCartMotionOnPacket {
-    first: Arc<MinecartEntity>,
-    other: Arc<MinecartEntity>,
+    first: Arc<AbstractMinecart>,
+    other: Arc<AbstractMinecart>,
     destination: Vector3<f64>,
     replacement: Vector3<f64>,
     trace: Mutex<CartMotionTrace>,
@@ -981,12 +1056,12 @@ async fn check_cart_collision_observer(
             .unwrap_or_else(PoisonError::into_inner)
             .mark_sent_out_of_band(chunk);
 
-        let left = Arc::new(MinecartEntity::new(Entity::new(
+        let left = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             left_type,
         )));
-        let right = Arc::new(MinecartEntity::new(Entity::new(
+        let right = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER.add_raw(0.875, 0.0, 0.0),
             &EntityType::MINECART,
@@ -999,7 +1074,7 @@ async fn check_cart_collision_observer(
         } else {
             (&left, &right, expected)
         };
-        let tracking = |cart: &MinecartEntity| {
+        let tracking = |cart: &AbstractMinecart| {
             world
                 .entity_tracker
                 .get_tracked_entity(cart.get_entity().entity_id)
@@ -1058,9 +1133,9 @@ async fn check_cart_collision_observer(
 }
 
 fn check_furnace_impulse(
-    left: &MinecartEntity,
-    receiver: &MinecartEntity,
-    contact: &MinecartEntity,
+    left: &AbstractMinecart,
+    receiver: &AbstractMinecart,
+    contact: &AbstractMinecart,
     replacement: Vector3<f64>,
 ) {
     let furnace = left.get_entity();
@@ -1113,7 +1188,7 @@ impl BlockBehaviour for ObserveActivatorContact {
 }
 
 struct ObserveActivatorAttachment {
-    cart: Arc<MinecartEntity>,
+    cart: Arc<AbstractMinecart>,
     trace: Arc<Mutex<Vec<ActivatorStep>>>,
 }
 
@@ -1199,7 +1274,7 @@ async fn moving_vehicle_activator_ejects_before_cart_pickup() -> TestResult {
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk_pos).collect());
 
     let start = Vector3::new(8.88, 64.0625, 8.5);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         start,
         &EntityType::MINECART,
@@ -1274,7 +1349,7 @@ async fn moving_vehicle_activator_ejects_before_cart_pickup() -> TestResult {
 async fn powered_activator_ejects_last_rider_first_and_keeps_replacement_attachment() -> TestResult
 {
     struct EjectionObserver {
-        cart: Arc<MinecartEntity>,
+        cart: Arc<AbstractMinecart>,
         first: Arc<PigEntity>,
         second_id: i32,
         reattach: bool,
@@ -1314,7 +1389,7 @@ async fn powered_activator_ejects_last_rider_first_and_keeps_replacement_attachm
         rail.shape = RailShapeStraight::EastWest;
         chunk.set_block_absolute_y(8, 64, 8, rail.to_state_id(&Block::ACTIVATOR_RAIL));
         world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -1367,7 +1442,7 @@ async fn powered_activator_ejects_last_rider_first_and_keeps_replacement_attachm
 }
 
 struct MountEffects {
-    cart: Arc<MinecartEntity>,
+    cart: Arc<AbstractMinecart>,
     destination: Vector3<f64>,
     veto: AtomicBool,
     mounts: AtomicUsize,
@@ -1417,7 +1492,7 @@ async fn fast_minecart_pickup_runs_mount_effects_only_on_success() -> TestResult
         .active_chunks
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
@@ -1496,14 +1571,201 @@ async fn fast_minecart_pickup_runs_mount_effects_only_on_success() -> TestResult
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn minecart_pickup_respects_the_collision_disabled_team() -> TestResult {
-    for speed in [0.02, 0.2] {
-        check_collision_disabled_team(speed).await?;
+async fn classic_minecart_does_not_push_a_contact_moved_by_first_mount_callback() -> TestResult {
+    struct MoveSecondContact {
+        first: i32,
+        second: Arc<PigEntity>,
+        destination: Vector3<f64>,
     }
+
+    impl EventRwHandler<EntityMountEvent> for MoveSecondContact {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntityMountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_id == self.first {
+                    let second = self.second.get_entity();
+                    second.teleport(self.destination, None, None, &second.world.load());
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = Vector2::new(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(0, 0));
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::MINECART,
+    )));
+    let pigs = [0.25, 0.4, 0.55].map(|offset| {
+        PigEntity::new(Entity::new(
+            world.clone(),
+            CENTER.add_raw(offset, 0.0, 0.0),
+            &EntityType::PIG,
+        ))
+    });
+    assert!(world.spawn_entity(cart.clone()));
+    let [first, second, third] = &pigs;
+    for pig in &pigs {
+        assert!(world.spawn_entity(pig.clone()));
+        assert!(
+            cart.get_entity()
+                .bounding_box
+                .load()
+                .intersects(&pig.get_entity().bounding_box.load())
+        );
+        assert_eq!(pig.get_entity().velocity.load(), Vector3::default());
+    }
+    let destination = CENTER.add_raw(2.0, 0.0, 0.0);
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(
+            Arc::new(MoveSecondContact {
+                first: first.get_entity().entity_id,
+                second: second.clone(),
+                destination,
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+    cart.get_entity().set_has_no_gravity(true);
+    cart.get_entity()
+        .velocity
+        .store(Vector3::new(0.2, 0.0, 0.0));
+    cart.tick(cart.as_ref(), &server);
+    assert_mounted(cart.get_entity(), first.get_entity());
+    assert_eq!(second.get_entity().pos.load(), destination);
+    assert_eq!(second.get_entity().velocity.load(), Vector3::default());
+    assert_ne!(third.get_entity().velocity.load(), Vector3::default());
+    world.level.shutdown().await;
     Ok(())
 }
 
-async fn check_collision_disabled_team(speed: f64) -> TestResult {
+struct VetoAndChangeTeam {
+    world: Arc<World>,
+    first: i32,
+    team: super::scoreboard::Team,
+}
+
+impl EventRwHandler<EntityMountEvent> for VetoAndChangeTeam {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut EntityMountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.first {
+                event.cancelled = true;
+                self.world
+                    .scoreboard
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .update_team(&self.world, self.team.clone());
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn experimental_minecart_reads_the_new_team_before_trying_another_passenger() -> TestResult {
+    use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
+    use pumpkin_util::text::{TextComponent, color::NamedColor};
+    use pumpkin_world::world_info::feature_flags::MINECART_IMPROVEMENTS;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    server.level_info.rcu(|current| {
+        let mut next = (**current).clone();
+        next.enabled_features.push(MINECART_IMPROVEMENTS.to_owned());
+        next
+    });
+    let chunk = Vector2::new(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(0, 0));
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::MINECART,
+    )));
+    let [first, second] = [0.25, 0.4].map(|offset| {
+        PigEntity::new(Entity::new(
+            world.clone(),
+            CENTER.add_raw(offset, 0.0, 0.0),
+            &EntityType::PIG,
+        ))
+    });
+    assert!(cart.uses_experimental_movement());
+    assert!(world.spawn_entity(cart.clone()));
+    assert!(world.spawn_entity(first.clone()));
+    assert!(world.spawn_entity(second.clone()));
+    let team = Team {
+        name: "pickup".into(),
+        display_name: TextComponent::text("Pickup"),
+        options: 0,
+        nametag_visibility: NameTagVisibility::Always,
+        collision_rule: CollisionRule::PushOtherTeams,
+        color: NamedColor::White,
+        player_prefix: TextComponent::empty(),
+        player_suffix: TextComponent::empty(),
+        players: vec![first.get_scoreboard_name(), cart.get_scoreboard_name()],
+    };
+    world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .add_team(&world, team.clone());
+    assert!(!crate::entity::living::is_allowed_by_team_rules(
+        cart.get_team().as_ref(),
+        second.get_team().as_ref()
+    ));
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(
+            Arc::new(VetoAndChangeTeam {
+                world: world.clone(),
+                first: first.get_entity().entity_id,
+                team: Team {
+                    players: vec![first.get_scoreboard_name()],
+                    ..team
+                },
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+    cart.get_entity().set_has_no_gravity(true);
+    cart.get_entity()
+        .velocity
+        .store(Vector3::new(0.2, 0.0, 0.0));
+    cart.tick(cart.as_ref(), &server);
+    assert!(cart.get_team().is_none());
+    assert!(!first.get_entity().has_vehicle());
+    assert_mounted(cart.get_entity(), second.get_entity());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn minecart_pickup_respects_the_collision_disabled_team() -> TestResult {
     use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
     use pumpkin_util::text::{TextComponent, color::NamedColor};
 
@@ -1518,7 +1780,7 @@ async fn check_collision_disabled_team(speed: f64) -> TestResult {
         .active_chunks
         .write()
         .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
@@ -1550,7 +1812,7 @@ async fn check_collision_disabled_team(speed: f64) -> TestResult {
     entity.set_has_no_gravity(true);
     let tick = || {
         entity.set_pos(CENTER);
-        entity.velocity.store(Vector3::new(speed, 0.0, 0.0));
+        entity.velocity.store(Vector3::new(0.2, 0.0, 0.0));
         cart.tick(cart.as_ref(), &server);
         assert!(entity.pos.load().x > CENTER.x);
     };
@@ -1571,7 +1833,7 @@ async fn check_collision_disabled_team(speed: f64) -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn slow_rideable_vehicle_retains_mob_pickup() -> TestResult {
+async fn classic_minecart_below_the_pickup_speed_leaves_mobs_unmounted() -> TestResult {
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     let chunk = ChunkData::empty_sync(0, 0);
@@ -1579,7 +1841,7 @@ async fn slow_rideable_vehicle_retains_mob_pickup() -> TestResult {
         chunk.set_block_absolute_y(x, 63, 8, Block::STONE.default_state.id);
     }
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
@@ -1599,7 +1861,9 @@ async fn slow_rideable_vehicle_retains_mob_pickup() -> TestResult {
 
     cart_entity.velocity.store(Vector3::new(0.02, 0.0, 0.0));
     cart.tick(cart.as_ref(), &server);
-    assert_mounted(cart_entity, pig.get_entity());
+    assert!(cart_entity.pos.load().x > CENTER.x);
+    assert!(!cart_entity.has_passengers());
+    assert!(!pig.get_entity().has_vehicle());
     world.level.shutdown().await;
     Ok(())
 }
@@ -1612,7 +1876,7 @@ async fn tnt_vehicle_impact_uses_speed_after_wall_clipping() -> TestResult {
     chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
     chunk.set_block_absolute_y(9, 64, 8, Block::STONE.default_state.id);
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::TNT_MINECART,
@@ -1656,7 +1920,7 @@ async fn minecart_vehicle_destination_effect_activates_a_detector_rail() -> Test
     let detector = BlockPos::new(8, 64, 8);
     let powered =
         || DetectorRailProperties::from_state_id(world.get_block_state(&detector).id).powered;
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
@@ -1685,7 +1949,7 @@ async fn classic_minecart_applies_both_vehicle_contact_passes() -> TestResult {
         &EntityType::MINECART,
     );
     entity.set_frozen_ticks(5);
-    let cart = Arc::new(MinecartEntity::new(entity));
+    let cart = Arc::new(AbstractMinecart::from_entity(entity));
     world.spawn_entity(cart.clone());
 
     for expected in [7, 9] {
@@ -1714,7 +1978,7 @@ async fn minecart_dismount_uses_the_next_open_exit() -> TestResult {
     }
 
     let center = Vector3::new(8.5, 64.0, 8.5);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         center,
         &EntityType::MINECART,
@@ -1750,7 +2014,7 @@ async fn classic_powered_rail_caps_displacement_before_the_airborne_tick() -> Te
         .insert(Vector2::new(0, 0), chunk.clone());
 
     let start = Vector3::new(8.25, 64.0625, 8.5);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         start,
         &EntityType::MINECART,
@@ -1788,7 +2052,7 @@ async fn off_track_cart_does_not_creep_when_vertical_clipping_leaves_tiny_motion
         .level
         .loaded_chunks
         .insert(Vector2::new(0, 0), chunk.clone());
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
@@ -1828,7 +2092,7 @@ async fn classic_cart_climbs_and_starts_downhill_from_rest() -> TestResult {
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
 
     let start = Vector3::new(8.5, 64.5625, 8.5);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         start,
         &EntityType::MINECART,
@@ -1868,7 +2132,7 @@ async fn a_player_force_mounted_after_a_pig_can_start_the_classic_cart() -> Test
     chunk.set_block_absolute_y(8, 64, 8, rail.to_state_id(&Block::RAIL));
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
     let start = CENTER.add_raw(0.0, 0.0625, 0.0);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         start,
         &EntityType::MINECART,
@@ -1938,7 +2202,7 @@ async fn classic_rail_input_only_overrides_braking_below_the_speed_threshold() -
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
 
     let start = CENTER.add_raw(0.0, 0.0625, 0.0);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         start,
         &EntityType::MINECART,
@@ -2026,7 +2290,7 @@ async fn classic_furnace_ignores_a_push_projection_below_the_java_cutoff() -> Te
         (0.000_001, 0.0, 0.0768),
         (0.000_02, 1.000_000_000_2, 1.036_800_000_192),
     ] {
-        let cart = MinecartEntity::new(Entity::new(
+        let cart = AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             start,
             &EntityType::FURNACE_MINECART,
@@ -2068,7 +2332,7 @@ async fn classic_furnace_uses_the_wet_off_track_limit_after_water_contact() -> T
     }
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
     let start = Vector3::new(8.5, 64.5, 8.5);
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         start,
         &EntityType::FURNACE_MINECART,
@@ -2102,7 +2366,8 @@ async fn stopped_minecart_dismount_keeps_the_reversal_side_after_loading() -> Te
         }
     }
     world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
-    let cart = MinecartEntity::new(Entity::new(world.clone(), CENTER, &EntityType::MINECART));
+    let cart =
+        AbstractMinecart::from_entity(Entity::new(world.clone(), CENTER, &EntityType::MINECART));
     cart.get_entity()
         .velocity
         .store(Vector3::new(0.2, 0.0, 0.0));
@@ -2111,7 +2376,8 @@ async fn stopped_minecart_dismount_keeps_the_reversal_side_after_loading() -> Te
     cart.write_custom_nbt(&mut saved);
     assert_eq!(saved.get_bool("FlippedRotation"), Some(true));
 
-    let restored = MinecartEntity::new(Entity::new(world.clone(), CENTER, &EntityType::MINECART));
+    let restored =
+        AbstractMinecart::from_entity(Entity::new(world.clone(), CENTER, &EntityType::MINECART));
     restored
         .get_entity()
         .set_rotation(cart.get_entity().yaw.load(), 0.0);
@@ -2172,7 +2438,7 @@ async fn rideable_minecart_interaction_rechecks_sneaking_after_mount_listener() 
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
     let (rider, _peer) = java_rider(&server, &world, "Notch")?;
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
@@ -2234,7 +2500,7 @@ async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> Test
         .inventory()
         .set_held_item(ItemStack::new(1, &Item::MINECART));
     click(1)?;
-    assert_eq!(placed_classic_minecarts(&world), 1);
+    assert_eq!(placed_minecarts(&world), 1);
     assert!(player.inventory().held_item().is_empty());
 
     let add_operator = |id, name: &str| {
@@ -2250,13 +2516,13 @@ async fn java_classic_minecart_spawn_protection_uses_the_operator_list() -> Test
     let next = ItemStack::new(1, &Item::MINECART);
     player.inventory().set_held_item(next.clone());
     click(2)?;
-    assert_eq!(placed_classic_minecarts(&world), 1);
+    assert_eq!(placed_minecarts(&world), 1);
     assert_eq!(player.inventory().held_item().uid, next.uid);
 
     add_operator(player.gameprofile.id, "Notch");
     player.permission_lvl.store(PermissionLvl::Two);
     click(3)?;
-    assert_eq!(placed_classic_minecarts(&world), 2);
+    assert_eq!(placed_minecarts(&world), 2);
     assert!(player.inventory().held_item().is_empty());
     world.level.shutdown().await;
     Ok(())

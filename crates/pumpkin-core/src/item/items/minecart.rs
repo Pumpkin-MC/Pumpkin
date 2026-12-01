@@ -1,22 +1,17 @@
 use std::sync::Arc;
 
+use crate::block::blocks::redstone::rails::rails_tag_shape;
 use crate::block::registry::BlockActionResult;
+use crate::entity::EntityBase;
 use crate::entity::player::Player;
-use crate::entity::vehicle::minecart::MinecartEntity;
-use crate::entity::{Entity, EntityBase};
+use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType, RAIL_HEIGHT, is_minecart};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::server::Server;
+use pumpkin_data::Block;
 use pumpkin_data::BlockDirection;
-use pumpkin_data::block_properties::{
-    BlockProperties, PoweredRailLikeProperties, RailLikeProperties,
-};
 use pumpkin_data::block_state::BlockStateId;
-use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
-use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Block, tag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
@@ -32,53 +27,40 @@ use super::vehicle_placement::{
 pub struct MinecartItem;
 
 impl MinecartItem {
-    pub(crate) fn item_to_entity(item: &Item) -> &'static EntityType {
-        match item.id {
-            val if val == Item::MINECART.id => &EntityType::MINECART,
-            val if val == Item::TNT_MINECART.id => &EntityType::TNT_MINECART,
-            val if val == Item::CHEST_MINECART.id => &EntityType::CHEST_MINECART,
-            val if val == Item::HOPPER_MINECART.id => &EntityType::HOPPER_MINECART,
-            val if val == Item::FURNACE_MINECART.id => &EntityType::FURNACE_MINECART,
-            val if val == Item::COMMAND_BLOCK_MINECART.id => &EntityType::COMMAND_BLOCK_MINECART,
-            _ => {
-                tracing::error!("Unknown minecart item ID: {}", item.id);
-                &EntityType::MINECART
-            }
-        }
-    }
-
     fn new_at_rail(
         stack: &ItemStack,
         player: &Player,
         world: &Arc<World>,
         location: BlockPos,
         state_id: BlockStateId,
-    ) -> Arc<dyn EntityBase> {
-        let block = Block::from_state_id(state_id);
-        let is_ascending = if PoweredRailLikeProperties::handles_block_id(block.id) {
-            PoweredRailLikeProperties::from_state_id(state_id)
-                .shape
-                .is_ascending()
+    ) -> Option<Arc<AbstractMinecart>> {
+        const SLOPE_HEIGHT: f64 = 0.5;
+        let shape = rails_tag_shape(Block::from_state_id(state_id), state_id)?;
+        let kind = MinecartType::from_item(stack.get_item())?;
+        let offset = if shape.is_ascending() {
+            SLOPE_HEIGHT
         } else {
-            RailLikeProperties::from_state_id(state_id)
-                .shape
-                .is_ascending()
+            0.0
         };
-        let height = if is_ascending { 0.5 } else { 0.0 };
-        let entity_type = Self::item_to_entity(stack.get_item());
-        let pos = location.to_f64();
-        let entity = Entity::new(
+        let corner = location.0.to_f64();
+        Some(Arc::new(AbstractMinecart::create(
             world.clone(),
-            Vector3::new(pos.x + 0.5, pos.y + 0.0625 + height, pos.z + 0.5),
-            entity_type,
-        );
-        let minecart_entity: Arc<dyn EntityBase> = Arc::new(MinecartEntity::new(entity));
-        crate::item::items::spawn_egg::apply_entity_variant(
+            Vector3::new(
+                corner.x + 0.5,
+                corner.y + RAIL_HEIGHT + offset,
+                corner.z + 0.5,
+            ),
+            kind,
             stack,
-            minecart_entity.as_ref(),
             Some(player),
-        );
-        minecart_entity
+        )))
+    }
+
+    fn placement_clear(world: &World, cart: &AbstractMinecart) -> bool {
+        !cart.uses_experimental_movement()
+            || world
+                .get_entities_of_type_at_box(&cart.get_entity().bounding_box.load(), is_minecart)
+                .is_empty()
     }
 
     fn placement_mode(
@@ -92,7 +74,7 @@ impl MinecartItem {
         (mode != GameMode::Spectator
             && !stack.is_empty()
             && Arc::ptr_eq(world, &player.world())
-            && Block::from_state_id(rail_state).has_tag(&tag::Block::MINECRAFT_RAILS)
+            && rails_tag_shape(Block::from_state_id(rail_state), rail_state).is_some()
             && world.get_block_state_id(&location) == rail_state
             && (player.may_build()
                 || stack
@@ -118,13 +100,20 @@ impl MinecartItem {
         {
             return BlockActionResult::Fail;
         }
-        let cart = Self::new_at_rail(stack, player, world, location, rail_state);
-        let Ok((consumed, mode, cooldown)) = world.spawn_placed_vehicle(&cart, || {
+        let Some(cart) = Self::new_at_rail(stack, player, world, location, rail_state) else {
+            return BlockActionResult::Fail;
+        };
+        if !Self::placement_clear(world, &cart) {
+            return BlockActionResult::Fail;
+        }
+        let spawned: Arc<dyn EntityBase> = cart.clone();
+        let Ok((consumed, mode, cooldown)) = world.spawn_placed_vehicle(&spawned, || {
             if player
                 .inventory()
                 .equipment_slot_index(&crate::entity::hand_equipment_slot(hand))
                 != Some(slot)
                 || !crate::net::vehicle_block_use_is_eligible(player, world, &location)
+                || !Self::placement_clear(world, &cart)
             {
                 return None;
             }
@@ -158,15 +147,11 @@ impl MinecartItem {
 
 impl ItemMetadata for MinecartItem {
     fn ids() -> Box<[u16]> {
-        [
-            Item::MINECART.id,
-            Item::TNT_MINECART.id,
-            Item::CHEST_MINECART.id,
-            Item::HOPPER_MINECART.id,
-            Item::FURNACE_MINECART.id,
-            Item::COMMAND_BLOCK_MINECART.id,
-        ]
-        .into()
+        MinecartType::ALL
+            .into_iter()
+            .filter_map(MinecartType::item)
+            .map(|item| item.id)
+            .collect()
     }
 }
 
@@ -191,8 +176,17 @@ impl ItemBehaviour for MinecartItem {
         if Self::placement_mode(player, item, &world, location, rail_state).is_none() {
             return BlockActionResult::Fail;
         }
-        let minecart = Self::new_at_rail(item, player, &world, location, rail_state);
-        let Ok((mode, cooldown)) = world.spawn_placed_vehicle(&minecart, || {
+        let Some(cart) = Self::new_at_rail(item, player, &world, location, rail_state) else {
+            return BlockActionResult::Fail;
+        };
+        if !Self::placement_clear(&world, &cart) {
+            return BlockActionResult::Fail;
+        }
+        let spawned: Arc<dyn EntityBase> = cart.clone();
+        let Ok((mode, cooldown)) = world.spawn_placed_vehicle(&spawned, || {
+            if !Self::placement_clear(&world, &cart) {
+                return None;
+            }
             let mode = Self::placement_mode(player, item, &world, location, rail_state)?;
             commit_item_use(player, group, duration, || {
                 item.decrement_unless_creative(mode, 1);

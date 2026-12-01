@@ -4,7 +4,6 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::{CommandErrorType, LiteralCommandErrorType};
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::entity::EntityBase;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -40,17 +39,6 @@ static ERROR_NOT_RIDING: CommandErrorType<1> = CommandErrorType::new(
 static ERROR_STILL_MOUNTED: LiteralCommandErrorType =
     LiteralCommandErrorType::new("The rider is still mounted");
 
-fn is_riding_recursive(entity: &dyn EntityBase, possible_vehicle: &dyn EntityBase) -> bool {
-    let mut current = possible_vehicle.get_entity().get_vehicle();
-    while let Some(vehicle) = current {
-        if vehicle.get_entity().entity_id == entity.get_entity().entity_id {
-            return true;
-        }
-        current = vehicle.get_entity().get_vehicle();
-    }
-    false
-}
-
 struct RideMountExecutor;
 
 impl CommandExecutor for RideMountExecutor {
@@ -69,7 +57,9 @@ impl CommandExecutor for RideMountExecutor {
         }
 
         if target.get_entity().entity_id == vehicle.get_entity().entity_id
-            || is_riding_recursive(target.as_ref(), vehicle.as_ref())
+            || vehicle
+                .get_entity()
+                .rides_through(target.get_entity().entity_id)
         {
             return Err(ERROR_LOOP.create_without_context());
         }
@@ -111,17 +101,13 @@ impl CommandExecutor for RideDismountExecutor {
             |vehicle| {
                 let target_id = target.get_entity().entity_id;
                 let carrier = vehicle.get_entity();
-                if carrier.uses_vehicle_collisions() {
-                    carrier.remove_passenger(target_id);
-                    if target
-                        .get_entity()
-                        .get_vehicle()
-                        .is_some_and(|current| std::ptr::eq(current.get_entity(), carrier))
-                    {
-                        return Err(ERROR_STILL_MOUNTED.create_without_context());
-                    }
-                } else {
-                    carrier.remove_passenger_sync(target_id);
+                carrier.remove_passenger(target_id);
+                if target.get_entity().has_vehicle() {
+                    return if carrier.uses_vehicle_collisions() {
+                        Err(ERROR_STILL_MOUNTED.create_without_context())
+                    } else {
+                        Ok(0)
+                    };
                 }
 
                 let msg = TextComponent::translate_cross(

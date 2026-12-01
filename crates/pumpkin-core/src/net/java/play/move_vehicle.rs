@@ -11,6 +11,7 @@ use pumpkin_util::math::{
 };
 use pumpkin_util::text::TextComponent;
 
+use crate::entity::living::LivingEntity;
 use crate::entity::player::Player;
 use crate::entity::player::advancement::trigger::AdvancementTrigger;
 use crate::entity::{EntityBase, position_rider, position_riders};
@@ -263,12 +264,13 @@ impl JavaClient {
         let no_physics = vehicle.no_physics.load(Ordering::Relaxed);
 
         let was_supported = vehicle.vertical_collision_below.load(Ordering::Relaxed);
-        if let Some(living) = root.get_living_entity()
-            && (living.on_climbable()
-                || (living.fall_distance.load() > 0.0
-                    && clips_fall_resetting_block(&world, old_pos, collision.movement)))
+        if root
+            .get_living_entity()
+            .is_some_and(LivingEntity::on_climbable)
+            || (vehicle.fall_distance.load() > 0.0
+                && clips_fall_resetting_block(&world, old_pos, collision.movement))
         {
-            living.fall_distance.store(0.0);
+            vehicle.fall_distance.store(0.0);
         }
         vehicle.apply_client_vehicle_collision(motion, &collision);
         if no_physics
@@ -313,14 +315,15 @@ impl JavaClient {
         let delta = target - old_pos;
         vehicle.set_pos(target);
         vehicle.set_vehicle_packet_ground(root, packet.on_ground, delta);
-        if let Some(boat) = root
-            .cast_any()
-            .downcast_ref::<crate::entity::vehicle::boat::BoatEntity>()
+        root.check_fall_damage(root, delta.y, packet.on_ground);
+        if vehicle.is_removed()
+            || vehicle.pos.load() != target
+            || vehicle.vehicle_motion_epoch() != epoch
+            || !Arc::ptr_eq(&world, &vehicle.world.load())
+            || !state.is_current(player, vehicle.entity_id)
+            || !controls(player, root)
         {
-            boat.update_last_vertical_speed();
-        }
-        if let Some(living) = root.get_living_entity() {
-            living.fall(root, delta.y, packet.on_ground);
+            return;
         }
         if !vehicle.uses_vehicle_collisions() {
             position_riders(root);

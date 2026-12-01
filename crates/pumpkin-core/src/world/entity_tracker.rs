@@ -30,8 +30,9 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::{var_uint::VarUInt, var_ulong::VarULong};
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CEntityVelocity, CHeadRot, CRemoveEntities, CSetEntityMetadata,
-    CSetEquipment, CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot, Metadata,
+    CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack, CRemoveEntities,
+    CSetEntityMetadata, CSetEquipment, CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot,
+    Metadata, MinecartStep,
 };
 use pumpkin_protocol::ser::{NetworkReadExt, WritingError};
 use pumpkin_protocol::serial::PacketRead;
@@ -94,6 +95,7 @@ struct TrackingUpdate<'a> {
     world: &'a World,
     position: Vector3<f64>,
     teleport_epoch: u64,
+    riding_revision: u64,
 }
 
 impl TrackingUpdate<'_> {
@@ -103,7 +105,8 @@ impl TrackingUpdate<'_> {
             .lock_vehicle_motion_if_current(self.teleport_epoch)?;
         (!self.entity.is_removed()
             && std::ptr::eq(self.entity.world.load().as_ref(), self.world)
-            && self.entity.pos.load() == self.position)
+            && self.entity.pos.load() == self.position
+            && self.entity.riding_revision() == self.riding_revision)
             .then_some(motion_guard)
     }
 }
@@ -355,6 +358,7 @@ impl TrackedEntity {
             entity,
             world,
             teleport_epoch: entity.vehicle_motion_epoch(),
+            riding_revision: entity.riding_revision(),
             position: entity.pos.load(),
         };
         self.send_bedrock_move(&update);
@@ -362,7 +366,8 @@ impl TrackedEntity {
             return;
         }
         let interval = self.update_interval.max(1);
-        let tick = if entity.sync_position.swap(false, Ordering::SeqCst) {
+        let force_position = entity.sync_position.swap(false, Ordering::SeqCst);
+        let tick = if force_position {
             // Java `UpdateInterval.nextInterval` advances even when this tick was due.
             let next_interval = |tick: u32| tick.wrapping_add(interval - tick % interval);
             let previous = self
@@ -380,6 +385,12 @@ impl TrackedEntity {
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
                 || pitch != entity.last_sent_pitch.load(Relaxed);
 
+            let steps = {
+                let Some(_motion_guard) = update.lock_if_current() else {
+                    return;
+                };
+                self.entity.take_minecart_lerp_steps(update.teleport_epoch)
+            };
             if self.entity.is_passenger() {
                 if rot_changed {
                     self.send_move(
@@ -403,41 +414,25 @@ impl TrackedEntity {
                 }
                 entity.last_sent_pos.store(update.position);
                 self.was_riding.store(true, Relaxed);
-            } else {
-                let on_ground = entity.on_ground.load(Relaxed);
-                let teleport_delay = self.teleport_delay.load(Relaxed).wrapping_add(1);
-                let sync = self.pick_move(&update, tick, rot_changed, on_ground, teleport_delay);
-                if needs_sync || self.track_deltas || entity.is_fall_flying() {
-                    self.send_motion(&update);
-                }
-                if let Some(sync) = sync {
-                    self.send_move(&update, sync, yaw, pitch, on_ground);
-                }
-                if update.lock_if_current().is_none() {
-                    self.recover_partial_move(&update, sync);
-                    return;
-                }
+            } else if let Some(steps) = steps {
                 entity.send_dirty_entity_data();
+                self.send_minecart_steps(
+                    &update,
+                    &steps,
+                    tick,
+                    rot_changed,
+                    force_position || self.was_riding.load(Relaxed),
+                );
                 let Some(_motion_guard) = update.lock_if_current() else {
-                    self.recover_partial_move(&update, sync);
+                    self.recover_partial_move(&update, Some(MoveSync::Absolute));
                     return;
                 };
-                if matches!(sync, Some(MoveSync::Absolute)) {
-                    self.was_on_ground.store(on_ground, Relaxed);
-                    self.teleport_delay.store(0, Relaxed);
-                } else {
-                    self.teleport_delay.store(teleport_delay, Relaxed);
-                }
-                if let Some(sync) = sync {
-                    if sync.sends_position() {
-                        entity.last_sent_pos.store(update.position);
-                    }
-                    if sync.sends_rotation() {
-                        entity.last_sent_yaw.store(yaw, Relaxed);
-                        entity.last_sent_pitch.store(pitch, Relaxed);
-                    }
-                }
+                entity.last_sent_pos.store(update.position);
+                entity.last_sent_yaw.store(yaw, Relaxed);
+                entity.last_sent_pitch.store(pitch, Relaxed);
                 self.was_riding.store(false, Relaxed);
+            } else if !self.send_regular_move(&update, tick, needs_sync, rot_changed, yaw, pitch) {
+                return;
             }
         }
 
@@ -456,6 +451,53 @@ impl TrackedEntity {
                 entity.last_sent_head_yaw.store(head_yaw, Relaxed);
             }
         }
+    }
+
+    fn send_regular_move(
+        &self,
+        update: &TrackingUpdate<'_>,
+        tick: u32,
+        needs_sync: bool,
+        rot_changed: bool,
+        yaw: u8,
+        pitch: u8,
+    ) -> bool {
+        let entity = update.entity;
+        let on_ground = entity.on_ground.load(Relaxed);
+        let teleport_delay = self.teleport_delay.load(Relaxed).wrapping_add(1);
+        let sync = self.pick_move(update, tick, rot_changed, on_ground, teleport_delay);
+        if needs_sync || self.track_deltas || entity.is_fall_flying() {
+            self.send_motion(update);
+        }
+        if let Some(sync) = sync {
+            self.send_move(update, sync, yaw, pitch, on_ground);
+        }
+        if update.lock_if_current().is_none() {
+            self.recover_partial_move(update, sync);
+            return false;
+        }
+        entity.send_dirty_entity_data();
+        let Some(_motion_guard) = update.lock_if_current() else {
+            self.recover_partial_move(update, sync);
+            return false;
+        };
+        if matches!(sync, Some(MoveSync::Absolute)) {
+            self.was_on_ground.store(on_ground, Relaxed);
+            self.teleport_delay.store(0, Relaxed);
+        } else {
+            self.teleport_delay.store(teleport_delay, Relaxed);
+        }
+        if let Some(sync) = sync {
+            if sync.sends_position() {
+                entity.last_sent_pos.store(update.position);
+            }
+            if sync.sends_rotation() {
+                entity.last_sent_yaw.store(yaw, Relaxed);
+                entity.last_sent_pitch.store(pitch, Relaxed);
+            }
+        }
+        self.was_riding.store(false, Relaxed);
+        true
     }
 
     fn recover_partial_move(&self, update: &TrackingUpdate<'_>, sync: Option<MoveSync>) {
@@ -512,6 +554,48 @@ impl TrackedEntity {
                 }
             }
             _ => Some(MoveSync::Absolute),
+        }
+    }
+
+    /// Vanilla `handleMinecartPosRot`: experimental carts move along their track steps.
+    fn send_minecart_steps(
+        &self,
+        update: &TrackingUpdate<'_>,
+        steps: &[MinecartStep],
+        tick: u32,
+        rot_changed: bool,
+        force_position: bool,
+    ) {
+        let entity = update.entity;
+        let id = VarInt(self.entity_id);
+        if steps
+            .last()
+            .is_some_and(|step| step.position == update.position)
+        {
+            self.send_java_update(&CMoveMinecartAlongTrack::new(id, steps), update);
+            return;
+        }
+        let velocity = entity.velocity.load();
+        // Vanilla never updates `lastSentMovement` here.
+        let velocity_changed =
+            velocity.squared_distance_to_vec(&entity.last_sent_velocity.load()) > 1.0e-7;
+        let pos_changed = (update.position - entity.last_sent_pos.load()).length_squared()
+            >= f64::from(7.629_394_5e-6f32);
+        if force_position
+            || !steps.is_empty()
+            || pos_changed
+            || tick.is_multiple_of(60)
+            || rot_changed
+            || velocity_changed
+        {
+            let step = MinecartStep {
+                position: update.position,
+                movement: velocity,
+                yaw: entity.yaw.load(),
+                pitch: entity.pitch.load(),
+                weight: 1.0,
+            };
+            self.send_java_update(&CMoveMinecartAlongTrack::new(id, &[step]), update);
         }
     }
 
@@ -3015,7 +3099,7 @@ mod tests {
     use tokio::io::{BufReader, DuplexStream};
 
     use super::*;
-    use crate::entity::vehicle::{boat::BoatEntity, minecart::MinecartEntity};
+    use crate::entity::vehicle::{boat::BoatEntity, minecart::AbstractMinecart};
     use crate::plugin::{
         BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
     };
@@ -3066,7 +3150,7 @@ mod tests {
     async fn duplicate_registration_preserves_the_last_sent_position() -> TestResult {
         let folder = tempfile::tempdir()?;
         let (_, world) = vehicle_world(&folder).await?;
-        let cart: Arc<dyn EntityBase> = Arc::new(MinecartEntity::new(Entity::new(
+        let cart: Arc<dyn EntityBase> = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -3706,9 +3790,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pairing_does_not_queue_a_passenger_removed_by_its_observer() -> TestResult {
-        use crate::entity::vehicle::minecart::MinecartEntity;
+        use crate::entity::vehicle::minecart::AbstractMinecart;
 
-        struct DismountOnLink(Arc<MinecartEntity>, i32, AtomicBool);
+        struct DismountOnLink(Arc<AbstractMinecart>, i32, AtomicBool);
         impl EventRwHandler<PacketSentEvent> for DismountOnLink {
             fn handle<'a>(
                 &'a self,
@@ -3737,7 +3821,7 @@ mod tests {
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -3784,7 +3868,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn passenger_pairing_filters_extras_for_the_removed_rider() -> TestResult {
-        use crate::entity::{passive::pig::PigEntity, vehicle::minecart::MinecartEntity};
+        use crate::entity::{passive::pig::PigEntity, vehicle::minecart::AbstractMinecart};
 
         const UNRELATED: VarInt = VarInt(98_765);
         struct RemoveRider(Arc<PigEntity>, i32, AtomicBool);
@@ -3829,7 +3913,7 @@ mod tests {
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let rider = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -3876,7 +3960,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn java_pairing_retries_a_contended_passenger_snapshot() -> TestResult {
-        use crate::entity::vehicle::minecart::MinecartEntity;
+        use crate::entity::vehicle::minecart::AbstractMinecart;
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
@@ -3885,7 +3969,7 @@ mod tests {
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let (rider, _rider_peer) = java_rider(&server, &world, "jeb_")?;
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -4009,11 +4093,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bedrock_pairing_resends_the_surviving_rider_in_the_front_seat() -> TestResult {
-        use crate::entity::vehicle::minecart::MinecartEntity;
+        use crate::entity::vehicle::minecart::AbstractMinecart;
         use crate::world::item_inventory_tests::bedrock_player;
         use pumpkin_protocol::bedrock::client::CSetActorLink;
 
-        struct DismountFront(Arc<MinecartEntity>, i32, AtomicBool);
+        struct DismountFront(Arc<AbstractMinecart>, i32, AtomicBool);
         impl EventRwHandler<PacketSentEvent> for DismountFront {
             fn handle<'a>(
                 &'a self,
@@ -4044,7 +4128,7 @@ mod tests {
         ));
         let (front, _front_peer) = java_rider(&server, &world, "jeb_")?;
         let (back, _back_peer) = java_rider(&server, &world, "deadmau5")?;
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -4349,7 +4433,7 @@ mod tests {
     }
 
     struct MoveCartFromVelocity {
-        cart: Arc<MinecartEntity>,
+        cart: Arc<AbstractMinecart>,
         action: CartObserverAction,
         ran: AtomicBool,
     }
@@ -4383,7 +4467,7 @@ mod tests {
     }
 
     struct SupersedeCartTeleport {
-        cart: Arc<MinecartEntity>,
+        cart: Arc<AbstractMinecart>,
         destination: Vector3<f64>,
         ran: AtomicBool,
     }
@@ -4412,7 +4496,7 @@ mod tests {
     }
 
     struct DismountCartFromPairing {
-        cart: Arc<MinecartEntity>,
+        cart: Arc<AbstractMinecart>,
         rider_id: i32,
         viewer_id: Uuid,
         ran: AtomicBool,
@@ -4447,8 +4531,8 @@ mod tests {
     fn watched_cart(
         world: &Arc<World>,
         viewer: &Arc<Player>,
-    ) -> Result<(Arc<MinecartEntity>, Arc<TrackedEntity>), Box<dyn std::error::Error>> {
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+    ) -> Result<(Arc<AbstractMinecart>, Arc<TrackedEntity>), Box<dyn std::error::Error>> {
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -4474,6 +4558,7 @@ mod tests {
                     world,
                     position: entity.pos.load(),
                     teleport_epoch: entity.vehicle_motion_epoch(),
+                    riding_revision: entity.riding_revision(),
                 },
                 0,
                 false,
@@ -4483,6 +4568,153 @@ mod tests {
             Some(MoveSync::Pos(_)),
         ));
         Ok((cart, tracked))
+    }
+
+    struct TeleportOnTrack(Arc<AbstractMinecart>, AtomicBool);
+    impl EventRwHandler<PacketSentEvent> for TeleportOnTrack {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let cart = self.0.get_entity();
+                if event.packet_id == CMoveMinecartAlongTrack::to_id(CURRENT_MC_VERSION)
+                    && event
+                        .payload
+                        .as_ref()
+                        .get_var_int()
+                        .is_ok_and(|id| id.0 == cart.entity_id)
+                    && !self.1.swap(true, Relaxed)
+                {
+                    cart.teleport(cart.pos.load(), None, None, &cart.world.load());
+                    event
+                        .extra_packets
+                        .push((event.packet_id, event.payload.clone()));
+                }
+            })
+        }
+    }
+
+    fn place_experimental_track_slope(world: &World) {
+        use pumpkin_data::{
+            Block,
+            block_properties::{RailLikeProperties, RailShape},
+        };
+        use pumpkin_world::chunk::ChunkData;
+
+        let chunk = ChunkData::empty_sync(0, 0);
+        for z in 8..=9 {
+            chunk.set_block_absolute_y(8, 63, z, Block::STONE.default_state.id);
+        }
+        let flat = Block::RAIL.default_state.id;
+        let mut slope = RailLikeProperties::from_state_id(flat);
+        slope.shape = RailShape::AscendingSouth;
+        chunk.set_block_absolute_y(8, 64, 8, flat);
+        chunk.set_block_absolute_y(8, 64, 9, slope.to_state_id(&Block::RAIL));
+        chunk.set_block_absolute_y(8, 64, 10, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(8, 65, 10, flat);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn experimental_track_steps_respect_same_position_teleports() -> TestResult {
+        use pumpkin_world::world_info::feature_flags::MINECART_IMPROVEMENTS;
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        server.level_info.rcu(|current| {
+            let mut next = (**current).clone();
+            next.enabled_features.push(MINECART_IMPROVEMENTS.to_owned());
+            next
+        });
+        place_experimental_track_slope(&world);
+        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let client = viewer.client.java().ok_or("Java viewer")?;
+        client.player.store(Arc::new(Some(viewer.clone())));
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let (cart, tracked) = watched_cart(&world, &viewer)?;
+        assert!(cart.uses_experimental_movement());
+        let entity = cart.get_entity();
+        entity.set_pos(CENTER.add_raw(0.0, 0.0, 0.35));
+        entity.velocity.store(Vector3::new(0.0, 0.0, 0.35));
+        let track_id = CMoveMinecartAlongTrack::to_id(CURRENT_MC_VERSION);
+
+        cart.tick(cart.as_ref(), &server);
+        assert!(entity.pos.load().z > 9.0);
+        assert!(entity.pos.load().y > CENTER.y + 0.1);
+        tracked.send_changes(&world);
+        let packets = queued_packets(client, &mut decoder).await?;
+        let step = packets
+            .iter()
+            .find(|packet| packet.id == track_id)
+            .ok_or("Initial track packet")?;
+        let mut track: &[u8] = step.payload.as_ref();
+        assert_eq!(track.get_var_int()?.0, entity.entity_id);
+        let steps = track.get_var_int()?.0;
+        assert!(
+            steps > 1,
+            "flat-to-slope travel should retain intermediate steps"
+        );
+        let position_bytes = 3 * size_of::<f64>();
+        let step_bytes = position_bytes * 2 + 2 + size_of::<f32>();
+        let last = (usize::try_from(steps)? - 1) * step_bytes;
+        let mut final_step = &track[last..];
+        let client_position = Vector3::new(
+            final_step.get_f64_be()?,
+            final_step.get_f64_be()?,
+            final_step.get_f64_be()?,
+        );
+        let vanilla = Vector3::new(8.5, 64.283_427_496_861_02, 9.183_437_496_860_773);
+        assert!(client_position.squared_distance_to_vec(&vanilla) < 1.0e-12);
+        let normal_weight = step
+            .payload
+            .as_ref()
+            .last_chunk::<4>()
+            .ok_or("Track weight")?;
+        assert_ne!(normal_weight, &1.0f32.to_be_bytes());
+
+        cart.tick(cart.as_ref(), &server);
+        let at = entity.pos.load();
+        let epoch = entity.vehicle_motion_epoch();
+        entity.teleport(at, None, None, &world);
+        assert_ne!(entity.vehicle_motion_epoch(), epoch);
+        entity.sync_position.store(true, Relaxed);
+        tracked.send_changes(&world);
+        let packets = queued_packets(client, &mut decoder).await?;
+        let step = packets
+            .iter()
+            .find(|packet| packet.id == track_id)
+            .ok_or("Post-teleport track snapshot")?;
+        let expected = MinecartStep {
+            position: at,
+            movement: entity.velocity.load(),
+            yaw: entity.yaw.load(),
+            pitch: entity.pitch.load(),
+            weight: 1.0,
+        };
+        let mut payload = Vec::new();
+        CMoveMinecartAlongTrack::new(entity.entity_id.into(), &[expected])
+            .write_packet_data(&mut payload, &CURRENT_MC_VERSION)?;
+        assert_eq!(step.payload.as_ref(), payload);
+
+        let listener = Arc::new(TeleportOnTrack(cart.clone(), AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
+        cart.tick(cart.as_ref(), &server);
+        entity.sync_position.store(true, Relaxed);
+        tracked.send_changes(&world);
+        assert!(listener.1.load(Relaxed));
+        let packets = queued_packets(client, &mut decoder).await?;
+        assert!(packets.iter().all(|packet| packet.id != track_id));
+        assert!(
+            packets
+                .iter()
+                .any(|packet| packet.id == CEntityPositionSync::to_id(CURRENT_MC_VERSION))
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -4598,7 +4830,7 @@ mod tests {
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let (rider, _rider_peer) = java_rider(&server, &world, "jeb_")?;
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,
@@ -4718,7 +4950,11 @@ mod tests {
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-        let cart = MinecartEntity::new(Entity::new(world.clone(), CENTER, &EntityType::MINECART));
+        let cart = AbstractMinecart::from_entity(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::MINECART,
+        ));
         let carrier_id = cart.get_entity().entity_id;
         let fake = VarInt(999_999);
         let mut payload = Vec::new();
@@ -4765,7 +5001,7 @@ mod tests {
             let client = viewer.client.java().ok_or("Java viewer")?;
             client.player.store(Arc::new(Some(viewer.clone())));
             let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-            let cart = Arc::new(MinecartEntity::new(Entity::new(
+            let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
                 world.clone(),
                 CENTER,
                 &EntityType::MINECART,
@@ -4902,7 +5138,7 @@ mod tests {
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let carrier: Arc<dyn EntityBase> = if rider_count > 2 {
-            Arc::new(MinecartEntity::new(Entity::new(
+            Arc::new(AbstractMinecart::from_entity(Entity::new(
                 world.clone(),
                 CENTER,
                 &EntityType::MINECART,
@@ -5061,7 +5297,7 @@ mod tests {
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
             world.clone(),
             CENTER,
             &EntityType::MINECART,

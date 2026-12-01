@@ -705,6 +705,106 @@ async fn vehicle_move_listener_can_replace_boat_movement_with_a_same_position_te
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_pickup_rechecks_collision_team_after_mount_callback() -> TestResult {
+    use crate::plugin::api::events::entity::entity_mount::EntityMountEvent;
+    use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
+    use pumpkin_util::text::{TextComponent, color::NamedColor};
+
+    struct DisableContact {
+        world: Arc<super::World>,
+        team: Team,
+        rider: i32,
+        seen: AtomicBool,
+    }
+
+    impl EventRwHandler<EntityMountEvent> for DisableContact {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut EntityMountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_id == self.rider && !self.seen.swap(true, Ordering::Relaxed) {
+                    let mut no_contact = self.team.clone();
+                    no_contact.collision_rule = CollisionRule::Never;
+                    self.world
+                        .scoreboard
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .update_team(&self.world, no_contact);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = Vector2::new(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(0, 0));
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let pig = PigEntity::new(Entity::new(
+        world.clone(),
+        CENTER.add_raw(0.5, 0.0, 0.0),
+        &EntityType::PIG,
+    ));
+    boat.get_entity().set_has_no_gravity(true);
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(world.spawn_entity(pig.clone()));
+
+    let team = Team {
+        name: "pickup".into(),
+        display_name: TextComponent::text("Pickup"),
+        options: 0,
+        nametag_visibility: NameTagVisibility::Always,
+        collision_rule: CollisionRule::Always,
+        color: NamedColor::White,
+        player_prefix: TextComponent::empty(),
+        player_suffix: TextComponent::empty(),
+        players: vec![pig.get_scoreboard_name()],
+    };
+    world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .add_team(&world, team.clone());
+    let listener = Arc::new(DisableContact {
+        world: world.clone(),
+        team: team.clone(),
+        rider: pig.get_entity().entity_id,
+        seen: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<EntityMountEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    boat.tick(boat.as_ref(), &server);
+    assert!(listener.seen.load(Ordering::Relaxed));
+    assert!(!boat.get_entity().has_passengers());
+    assert!(!pig.get_entity().has_vehicle());
+
+    world
+        .scoreboard
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .update_team(&world, team);
+    boat.tick(boat.as_ref(), &server);
+    assert_mounted(boat.get_entity(), pig.get_entity());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vehicle_enter_relocation_discards_the_old_boat_pickup_contacts() -> TestResult {
     use crate::plugin::api::events::vehicle::vehicle_enter::VehicleEnterEvent;
     use std::sync::atomic::AtomicUsize;
@@ -1834,7 +1934,7 @@ async fn a_baby_hoglin_uses_the_animal_seat_in_a_full_boat() -> TestResult {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn saved_vehicle_reattachment_sends_seat_without_mount_effects() -> TestResult {
-    use crate::entity::vehicle::minecart::MinecartEntity;
+    use crate::entity::vehicle::minecart::AbstractMinecart;
     use pumpkin_data::advancement::Advancement;
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
     use pumpkin_protocol::java::client::play::CKeepAlive;
@@ -1866,7 +1966,7 @@ async fn saved_vehicle_reattachment_sends_seat_without_mount_effects() -> TestRe
         CENTER,
         &EntityType::OAK_BOAT,
     )));
-    let cart = Arc::new(MinecartEntity::new(Entity::new(
+    let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
         world.clone(),
         CENTER,
         &EntityType::MINECART,
@@ -4192,21 +4292,21 @@ async fn assert_reentrant_boat_placement(second_platform: bool) -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn boat_placement_removed_during_initial_metadata_is_not_tracked() -> TestResult {
+async fn boat_placement_removed_during_initial_pairing_is_not_tracked() -> TestResult {
     use pumpkin_data::{item::Item, item_stack::ItemStack};
-    use pumpkin_protocol::java::client::play::CSetEntityMetadata;
+    use pumpkin_protocol::java::client::play::CSpawnEntity;
     use pumpkin_util::Hand;
     use std::sync::atomic::AtomicI32;
 
-    struct RemoveDuringMetadata(AtomicI32);
-    impl EventRwHandler<PacketSentEvent> for RemoveDuringMetadata {
+    struct RemoveDuringSpawn(AtomicI32);
+    impl EventRwHandler<PacketSentEvent> for RemoveDuringSpawn {
         fn handle<'a>(
             &'a self,
             _: &'a Arc<Server>,
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.packet_id != CSetEntityMetadata::to_id(CURRENT_MC_VERSION) {
+                if event.packet_id != CSpawnEntity::to_id(CURRENT_MC_VERSION) {
                     return;
                 }
                 let world = event.player.world();
@@ -4226,9 +4326,14 @@ async fn boat_placement_removed_during_initial_metadata_is_not_tracked() -> Test
     let (player, _peer) = java_equipment_watcher(&server, &world)?;
     boat_placement_platform(&world);
     player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+    player
+        .chunk_sender
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .mark_sent_out_of_band(Vector2::new(0, 0));
     let stack = ItemStack::new(1, &Item::OAK_BOAT);
     player.inventory().set_held_item(stack.clone());
-    let observer = Arc::new(RemoveDuringMetadata(AtomicI32::new(-1)));
+    let observer = Arc::new(RemoveDuringSpawn(AtomicI32::new(-1)));
     server
         .plugin_manager
         .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);

@@ -1,4 +1,3 @@
-mod dismount;
 mod physics;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -29,7 +28,6 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::Metadata;
-use pumpkin_util::GameMode;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
@@ -121,6 +119,18 @@ impl BoatEntity {
 
     pub(crate) fn has_enough_space_for(&self, passenger: &Entity) -> bool {
         passenger.width() < self.vehicle.entity.width()
+    }
+
+    pub(crate) fn has_space_without_a_driver(&self) -> bool {
+        let passengers = self
+            .get_entity()
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        passengers.len() < self.max_passengers()
+            && passengers
+                .first()
+                .is_none_or(|first| first.get_player().is_none())
     }
 
     fn is_client_controlled(&self) -> bool {
@@ -311,7 +321,6 @@ impl BoatEntity {
             .load()
             .expand(PICKUP_RANGE, -PICKUP_Y_INSET, PICKUP_RANGE);
         let add_new_passengers = self.get_controlling_passenger().is_none();
-        let own_team = self.get_team();
         for other in world.get_all_at_box(&bounds) {
             if !still_current() {
                 return;
@@ -319,22 +328,16 @@ impl BoatEntity {
             let passenger = other.get_entity();
             if passenger.entity_id == entity.entity_id
                 || other.is_spectator()
-                || passenger.is_removed()
+                || !world.has_vehicle_contact(passenger, &bounds)
                 || !world.is_pushable_by_vehicle(other.as_ref())
-                || !is_allowed_by_team_rules(own_team.as_ref(), other.get_team().as_ref())
+                || !is_allowed_by_team_rules(self.get_team().as_ref(), other.get_team().as_ref())
                 || other.has_passenger(self)
             {
                 continue;
             }
 
-            let has_room = entity
-                .passengers
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .len()
-                < self.max_passengers();
             if add_new_passengers
-                && has_room
+                && self.has_space_without_a_driver()
                 && !other.is_passenger()
                 && self.has_enough_space_for(passenger)
                 && other.get_living_entity().is_some()
@@ -362,7 +365,9 @@ impl BoatEntity {
                     self.max_passengers(),
                     &still_current,
                     || {
-                        bounds.intersects(&passenger.bounding_box.load())
+                        world.has_vehicle_contact(passenger, &bounds)
+                            && world.is_pushable_by_vehicle(other.as_ref())
+                            && world.vehicle_teams_allow_boarding(self, other.as_ref())
                             && self.has_enough_space_for(passenger)
                             && !entity.is_submerged_in_water()
                             && self.get_controlling_passenger().is_none()
@@ -372,10 +377,6 @@ impl BoatEntity {
                 self.push_contact(other.as_ref(), Entity::push_by);
             }
         }
-    }
-
-    fn send_wobble_metadata(&self) {
-        self.vehicle.send_wobble_metadata();
     }
 }
 
@@ -390,12 +391,21 @@ impl EntityBase for BoatEntity {
             && self.get_entity().has_passengers()
     }
 
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        self.vehicle_dismount_position(passenger, &|| true)
+            .unwrap_or_else(|| crate::entity::dismount_helper::vehicle_top(self.get_entity()))
+    }
+
     fn vehicle_dismount_position(
         &self,
         passenger: &dyn EntityBase,
         still_current: &dyn Fn() -> bool,
     ) -> Option<Vector3<f64>> {
-        Self::get_dismount_location_for_passenger(self.get_entity(), passenger, still_current)
+        crate::entity::dismount_helper::boat_dismount_location(
+            self.get_entity(),
+            passenger,
+            still_current,
+        )
     }
 
     fn passenger_attachment_point(
@@ -447,6 +457,28 @@ impl EntityBase for BoatEntity {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         if let Some(inventory) = &self.inventory {
             inventory.read_nbt(nbt);
+        }
+    }
+
+    /// Vanilla `AbstractBoat.checkFallDamage`: no `fallOn`, water below stops the fall.
+    fn check_fall_damage(&self, caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
+        self.update_last_vertical_speed();
+        let entity = &self.vehicle.entity;
+        if caller.is_passenger() {
+            return;
+        }
+        if on_ground {
+            entity.fall_distance.store(0.0);
+            return;
+        }
+        let water_below = entity.world.load().fluid_state_has_tag(
+            &entity.block_pos.load().down(),
+            &pumpkin_data::tag::Fluid::MINECRAFT_WATER,
+        );
+        if !water_below && y_motion < 0.0 {
+            entity
+                .fall_distance
+                .store(entity.fall_distance.load() - f64::from(y_motion as f32));
         }
     }
 
@@ -628,10 +660,6 @@ impl EntityBase for BoatEntity {
         }
     }
 
-    fn init_data_tracker(&self) {
-        self.send_wobble_metadata();
-    }
-
     fn can_hit(&self) -> bool {
         self.vehicle.entity.is_alive()
     }
@@ -648,29 +676,46 @@ impl EntityBase for BoatEntity {
         &self,
         _caller: &dyn EntityBase,
         amount: f32,
-        _damage_type: DamageType,
+        damage_type: DamageType,
         _position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
-        let creative = source
-            .and_then(EntityBase::get_player)
-            .is_some_and(|player| player.gamemode.load() == GameMode::Creative);
-        let will_break = self.vehicle.entity.is_alive()
-            && (creative || self.vehicle.get_damage() + amount * 10.0 > 40.0);
-
-        let damaged = self.vehicle.damage_with_context(amount, source);
-
-        if will_break && !creative && self.vehicle.entity.is_removed() {
-            let world = self.vehicle.entity.world.load();
+        let entity = self.get_entity();
+        if !entity.is_alive() {
+            return true;
+        }
+        let cause = cause.or(source);
+        let world = entity.world.load_full();
+        let still_current = || entity.is_alive() && Arc::ptr_eq(&world, &entity.world.load());
+        if entity.is_invulnerable_to(&damage_type, cause)
+            || !self.vehicle.damage_event_allows(amount, source)
+            || !still_current()
+        {
+            return false;
+        }
+        let destroys = self.vehicle.hurt(amount, cause, false);
+        let creative = super::vehicle::creative_attacker(cause);
+        if !destroys && !creative {
+            return true;
+        }
+        if !still_current() {
+            return false;
+        }
+        if !self.vehicle.destroy_event_allows(source) || !still_current() {
+            return false;
+        }
+        if destroys {
+            let location = entity.pos.load();
+            let position = entity.block_pos.load();
+            self.vehicle.kill();
             if world.level_info.load().game_rules.entity_drops {
-                let position = self.vehicle.entity.block_pos.load();
                 if let Some(container) = &self.inventory
                     && container.claim_drops()
                 {
                     container.unpack_loot(&crate::world::loot::LootContextParameters {
                         world: Some(&world),
-                        position: Some(self.vehicle.entity.pos.load()),
+                        position: Some(location),
                         ..Default::default()
                     });
                     let inventory: Arc<dyn Inventory> = container.clone();
@@ -688,9 +733,10 @@ impl EntityBase for BoatEntity {
                     world.drop_stack(&position, stack);
                 }
             }
+        } else {
+            entity.remove();
         }
-
-        damaged
+        true
     }
 
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {

@@ -38,6 +38,12 @@ pub trait Animal: Mob {
 
     /// Runs instead of spawning a baby when [`Self::spawns_offspring`] is `false`.
     /// `brain` is set when the animal's own brain behavior bred it.
+    /// Whether [`on_bred_without_offspring`] mutates `BrainState` and must run inside the Brain
+    /// lock rather than in the deferred effect phase.
+    fn bred_without_offspring_updates_brain(&self) -> bool {
+        false
+    }
+
     fn on_bred_without_offspring(&self, _brain: Option<&mut crate::entity::ai::brain::BrainState>) {
     }
 
