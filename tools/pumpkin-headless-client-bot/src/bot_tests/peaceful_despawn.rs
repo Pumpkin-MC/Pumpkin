@@ -6,7 +6,7 @@ use std::sync::{
 use pumpkin_core::{
     entity::{
         Entity, EntityBase, RemovalReason, boss::wither::WitherEntity, living::LivingEntity,
-        r#type::from_type, vehicle::minecart::MinecartEntity,
+        r#type::from_type, vehicle::minecart::AbstractMinecart,
     },
     server::Server,
     world::{BlockFlags, World},
@@ -199,8 +199,8 @@ fn check_mid_tick_transitions(
         );
         let command_block = cart
             .cast_any()
-            .downcast_ref::<MinecartEntity>()
-            .and_then(MinecartEntity::command_block)
+            .downcast_ref::<AbstractMinecart>()
+            .and_then(AbstractMinecart::command_block)
             .ok_or("Missing minecart command block")?;
         command_block.set_command(format!("difficulty {}", after.name()));
         if !world.spawn_entity(cart.clone()) {
