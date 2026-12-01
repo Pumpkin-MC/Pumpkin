@@ -206,11 +206,18 @@ mod tests {
                 true
             ),
         );
-        let admitted = server.get_all_players().len();
+        // Drain any disconnect queued by rejection before checking the surviving session.
         server.stop();
         server.shutdown().await;
+        let admitted = server.get_all_players().len();
         assert_eq!(usize::from(first.is_ok()) + usize::from(second.is_ok()), 1);
         assert_eq!(admitted, 1);
+        let winner = first
+            .as_ref()
+            .ok()
+            .or_else(|| second.as_ref().ok())
+            .ok_or("Expected one admitted session")?;
+        assert!(winner.is_connected());
         let error = first
             .err()
             .or_else(|| second.err())
