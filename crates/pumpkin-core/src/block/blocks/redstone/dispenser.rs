@@ -623,27 +623,24 @@ impl DispenserBlock {
             data: smoke_direction.into(),
         };
         // Level events use a spherical range for each edition's origin.
-        for player in ctx.world.players.load_full().iter() {
-            let bedrock = player.client.bedrock();
-            let origin = if bedrock.is_some() {
-                &center
-            } else {
-                &java_origin
-            };
-            if player
-                .get_entity()
-                .pos
-                .load()
-                .squared_distance_to_vec(origin)
-                < RANGE * RANGE
-            {
-                crate::world::entity_islands::check_reached(player.entity_id());
-                if let Some(client) = bedrock {
-                    World::broadcast_bedrock_grouped(&bedrock_sound, std::iter::once(client));
-                    World::broadcast_bedrock_grouped(&bedrock_smoke, std::iter::once(client));
+        for (java_packet, bedrock_packet) in [(&sound, &bedrock_sound), (&smoke, &bedrock_smoke)] {
+            for player in ctx.world.players.load_full().iter() {
+                let entity = player.get_entity();
+                let bedrock = player.client.bedrock();
+                let origin = if bedrock.is_some() {
+                    &center
                 } else {
-                    World::broadcast_java_players(&sound, std::iter::once(player));
-                    World::broadcast_java_players(&smoke, std::iter::once(player));
+                    &java_origin
+                };
+                if Arc::ptr_eq(ctx.world, &entity.world.load())
+                    && entity.pos.load().squared_distance_to_vec(origin) < RANGE * RANGE
+                {
+                    crate::world::entity_islands::check_reached(player.entity_id());
+                    if let Some(client) = bedrock {
+                        World::broadcast_bedrock_grouped(bedrock_packet, std::iter::once(client));
+                    } else {
+                        World::broadcast_java_players(java_packet, std::iter::once(player));
+                    }
                 }
             }
         }

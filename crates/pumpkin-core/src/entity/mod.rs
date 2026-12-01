@@ -1420,6 +1420,7 @@ enum PassengerRemoval {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PassengerMount {
     Gameplay,
+    Automatic,
     Restoration,
 }
 
@@ -6574,7 +6575,14 @@ impl Entity {
         passenger: Arc<dyn EntityBase>,
         capacity: usize,
     ) -> bool {
-        self.add_passenger_if(vehicle, passenger, capacity, || true)
+        self.attach_passenger(
+            vehicle,
+            passenger,
+            capacity,
+            PassengerMount::Gameplay,
+            None,
+            || true,
+        )
     }
 
     fn restore_player_passenger(&self, vehicle: Arc<dyn EntityBase>, player: Arc<Player>) {
@@ -6666,24 +6674,6 @@ impl Entity {
         )
     }
 
-    /// Recheck caller-specific eligibility after the mount and pose callbacks.
-    pub(crate) fn add_passenger_if(
-        &self,
-        vehicle: Arc<dyn EntityBase>,
-        passenger: Arc<dyn EntityBase>,
-        capacity: usize,
-        still_eligible: impl FnOnce() -> bool,
-    ) -> bool {
-        self.attach_passenger(
-            vehicle,
-            passenger,
-            capacity,
-            PassengerMount::Gameplay,
-            None,
-            still_eligible,
-        )
-    }
-
     #[expect(
         clippy::needless_pass_by_value,
         reason = "riding entry points pass owned Arc handles"
@@ -6702,6 +6692,9 @@ impl Entity {
         still_eligible: impl FnOnce() -> bool,
     ) -> bool {
         let passenger_entity = passenger.get_entity();
+        if let Some(mob) = passenger.get_mob() {
+            mob.on_start_riding();
+        }
         if self.removal_reason.load().is_some()
             || passenger_entity.is_removed()
             || (switch.is_none() && passenger_entity.has_vehicle())
@@ -6730,6 +6723,25 @@ impl Entity {
             && passenger_entity.allow_pose_change(EntityPose::Standing);
 
         let world = self.world.load_full();
+        // Scoreboard packet callbacks may take the riding lock. Automatic boarding
+        // reads the team rules first and retains the guard through the two-link commit.
+        let boarding_scoreboard = if mount == PassengerMount::Automatic {
+            let carrier_name = vehicle.get_scoreboard_name();
+            let rider_name = passenger.get_scoreboard_name();
+            let scoreboard = world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !living::is_allowed_by_team_rules(
+                scoreboard.get_entity_team(&carrier_name),
+                scoreboard.get_entity_team(&rider_name),
+            ) {
+                return false;
+            }
+            Some(scoreboard)
+        } else {
+            None
+        };
         let riding_links = world
             .riding_link_commits
             .lock()
@@ -6819,6 +6831,7 @@ impl Entity {
         drop(passengers);
         drop(source_passengers);
         drop(riding_links);
+        drop(boarding_scoreboard);
 
         if let (Some((source, _)), Some((ids, previous_first))) = (switch, source_update) {
             if let Some(source_vehicle) = world.get_entity_by_id(source.entity_id)
@@ -6908,7 +6921,7 @@ impl Entity {
         }
         // Java restores a player's saved attachment with seat and link updates, while
         // suppressing the mount game event and riding advancement triggers.
-        if vehicle_mount && mount == PassengerMount::Gameplay {
+        if vehicle_mount && mount != PassengerMount::Restoration {
             world.emit_game_event_with_context(
                 GameEvent::EntityMount.name(),
                 self.pos.load(),
@@ -6916,8 +6929,8 @@ impl Entity {
                     source_entity: Some(passenger),
                 },
             );
-            if !self.is_removed() && Arc::ptr_eq(world, &self.world.load()) {
-                self.notify_started_riding(world);
+            if still_boarded() {
+                self.notify_started_riding(world, &still_boarded);
             }
         }
         if vehicle_mount && still_boarded() && passenger.get_mob().is_some() && rider.is_leashed() {
@@ -6925,11 +6938,6 @@ impl Entity {
         }
         publish_pose();
 
-        if still_boarded()
-            && let Some(mob) = passenger.get_mob()
-        {
-            mob.on_start_riding();
-        }
         if !vehicle_mount && java_rider.is_none() && still_boarded() {
             position_rider(vehicle, passenger);
         }
@@ -6966,8 +6974,8 @@ impl Entity {
             &passenger_ids,
             &[Some(be_link), changed_role],
         );
-        if !vehicle_mount && mount == PassengerMount::Gameplay && still_boarded() {
-            self.notify_started_riding(world);
+        if !vehicle_mount && mount != PassengerMount::Restoration && still_boarded() {
+            self.notify_started_riding(world, &still_boarded);
         }
     }
 
@@ -7050,6 +7058,8 @@ impl Entity {
         }
     }
 
+    /// Commits a contact after synchronous mount callbacks. The contact predicate must not dispatch
+    /// callbacks or acquire the scoreboard or riding locks, which are held during its recheck.
     pub(crate) fn board_vehicle_contact(
         &self,
         vehicle: &Arc<dyn EntityBase>,
@@ -7057,10 +7067,15 @@ impl Entity {
         capacity: usize,
         still_current: &dyn Fn() -> bool,
         in_contact: impl FnOnce() -> bool,
-    ) {
-        self.add_passenger_if(vehicle.clone(), passenger.clone(), capacity, || {
-            still_current() && passenger.can_ride(vehicle.as_ref()) && in_contact()
-        });
+    ) -> bool {
+        self.attach_passenger(
+            vehicle.clone(),
+            passenger.clone(),
+            capacity,
+            PassengerMount::Automatic,
+            None,
+            || still_current() && passenger.can_ride(vehicle.as_ref()) && in_contact(),
+        )
     }
 
     // Called under the world's commit lock. Only additions can introduce a cycle.
@@ -7100,13 +7115,10 @@ impl Entity {
         !mount_event.cancelled && !vehicle_enter.cancelled
     }
 
-    fn notify_started_riding(&self, world: &Arc<World>) {
+    fn notify_started_riding(&self, world: &Arc<World>, still_boarded: &dyn Fn() -> bool) {
         use crate::entity::player::advancement::trigger::AdvancementTrigger;
 
-        fn collect_players(
-            vehicle: &Entity,
-            recipients: &mut Vec<(Arc<dyn EntityBase>, AdvancementTrigger)>,
-        ) {
+        fn collect_players(vehicle: &Entity, recipients: &mut Vec<(Arc<dyn EntityBase>, u64)>) {
             let passengers = vehicle
                 .passengers
                 .lock()
@@ -7115,24 +7127,7 @@ impl Entity {
             for passenger in &passengers {
                 let rider = passenger.get_entity();
                 if passenger.get_player().is_some() {
-                    recipients.push((
-                        passenger.clone(),
-                        AdvancementTrigger::StartedRiding {
-                            vehicle_type: Some(format!(
-                                "minecraft:{}",
-                                vehicle.entity_type.resource_name
-                            )),
-                            passenger_type: passengers
-                                .iter()
-                                .find(|other| !Arc::ptr_eq(other, passenger))
-                                .map(|other| {
-                                    format!(
-                                        "minecraft:{}",
-                                        other.get_entity().entity_type.resource_name
-                                    )
-                                }),
-                        },
-                    ));
+                    recipients.push((passenger.clone(), rider.riding_revision()));
                 }
                 collect_players(rider, recipients);
             }
@@ -7140,13 +7135,39 @@ impl Entity {
 
         let mut recipients = Vec::new();
         collect_players(self, &mut recipients);
-        for (rider, trigger) in recipients {
+        for (rider, revision) in recipients {
+            if !still_boarded() {
+                break;
+            }
             let entity = rider.get_entity();
             if !entity.is_removed()
                 && Arc::ptr_eq(world, &entity.world.load())
+                && entity.riding_revision() == revision
                 && let Some(player) = rider.get_player()
+                && let Some(vehicle) = entity.get_vehicle()
             {
-                player.trigger_advancement(trigger);
+                let carrier = vehicle.get_entity();
+                let passenger_types = carrier
+                    .passengers
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .iter()
+                    .map(|passenger| {
+                        format!(
+                            "minecraft:{}",
+                            passenger.get_entity().entity_type.resource_name
+                        )
+                    })
+                    .collect();
+                if entity.riding_revision() == revision && entity.rides_through(self.entity_id) {
+                    player.trigger_advancement(AdvancementTrigger::StartedRiding {
+                        vehicle_type: Some(format!(
+                            "minecraft:{}",
+                            carrier.entity_type.resource_name
+                        )),
+                        passenger_types,
+                    });
+                }
             }
         }
     }
@@ -7160,8 +7181,11 @@ impl Entity {
         vehicle: Arc<dyn EntityBase>,
         passenger: Arc<dyn EntityBase>,
     ) {
+        if let Some(mob) = passenger.get_mob() {
+            mob.on_start_riding();
+        }
         let world = self.world.load_full();
-        let riding_links = world
+        let _riding_links = world
             .riding_link_commits
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -7187,10 +7211,7 @@ impl Entity {
         rider
             .bedrock_flags
             .fetch_or(1i64 << entity_data_flag::RIDING, Relaxed);
-        let riding_revision = rider
-            .riding_revision
-            .fetch_add(1, Ordering::Release)
-            .wrapping_add(1);
+        rider.riding_revision.fetch_add(1, Ordering::Release);
         if passenger.get_player().is_some()
             && passengers
                 .first()
@@ -7199,14 +7220,6 @@ impl Entity {
             passengers.insert(0, passenger.clone());
         } else {
             passengers.push(passenger.clone());
-        }
-        drop(rider_vehicle);
-        drop(passengers);
-        drop(riding_links);
-        if rider.riding_revision() == riding_revision
-            && let Some(mob) = passenger.get_mob()
-        {
-            mob.on_start_riding();
         }
     }
 

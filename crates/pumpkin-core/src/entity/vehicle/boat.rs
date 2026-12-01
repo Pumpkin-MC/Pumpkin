@@ -367,7 +367,6 @@ impl BoatEntity {
                     || {
                         world.has_vehicle_contact(passenger, &bounds)
                             && world.is_pushable_by_vehicle(other.as_ref())
-                            && world.vehicle_teams_allow_boarding(self, other.as_ref())
                             && self.has_enough_space_for(passenger)
                             && !entity.is_submerged_in_water()
                             && self.get_controlling_passenger().is_none()

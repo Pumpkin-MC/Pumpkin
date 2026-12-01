@@ -705,6 +705,90 @@ async fn vehicle_move_listener_can_replace_boat_movement_with_a_same_position_te
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_pickup_resets_the_shulker_face_during_riding_cooldown() -> TestResult {
+    use crate::entity::mob::shulker::ShulkerEntity;
+    use pumpkin_data::BlockDirection;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = Vector2::new(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(0, 0));
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let shulker = ShulkerEntity::new(Entity::new(
+        world.clone(),
+        CENTER.add_raw(0.5, 0.0, 0.0),
+        &EntityType::SHULKER,
+    ));
+    boat.get_entity().set_has_no_gravity(true);
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(world.spawn_entity(shulker.clone()));
+    shulker.set_attach_face(BlockDirection::East);
+    shulker
+        .get_entity()
+        .riding_cooldown
+        .store(10, Ordering::Relaxed);
+    assert_eq!(shulker.get_attach_face(), BlockDirection::East);
+
+    boat.tick(boat.as_ref(), &server);
+
+    assert_eq!(shulker.get_attach_face(), BlockDirection::Down);
+    assert!(!boat.is_vehicle());
+    assert!(!shulker.is_passenger());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn loading_a_saved_boat_resets_the_shulker_passenger_face() -> TestResult {
+    use crate::entity::{mob::shulker::ShulkerEntity, r#type::load_entity};
+    use pumpkin_data::BlockDirection;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+
+    let folder = tempfile::tempdir()?;
+    let (_, world) = vehicle_world(&folder).await?;
+    let mut shulker_data = NbtCompound::new();
+    shulker_data.put_string("id", "minecraft:shulker".to_owned());
+    shulker_data.put_byte("AttachFace", BlockDirection::East as i8);
+    let unmounted = load_entity(&EntityType::SHULKER, CENTER, &shulker_data, &world);
+    let shulker = unmounted
+        .cast_any()
+        .downcast_ref::<ShulkerEntity>()
+        .ok_or("Missing standalone shulker")?;
+    assert_eq!(shulker.get_attach_face(), BlockDirection::East);
+
+    let mut boat_data = NbtCompound::new();
+    boat_data.put_list("Passengers", vec![NbtTag::Compound(shulker_data)]);
+    let boat = load_entity(&EntityType::OAK_BOAT, CENTER, &boat_data, &world);
+    let passenger = boat
+        .get_entity()
+        .passengers
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .first()
+        .cloned()
+        .ok_or("The saved shulker was not attached")?;
+    let shulker = passenger
+        .cast_any()
+        .downcast_ref::<ShulkerEntity>()
+        .ok_or("Missing restored shulker")?;
+    assert_eq!(shulker.get_attach_face(), BlockDirection::Down);
+    assert_mounted(boat.get_entity(), shulker.get_entity());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boat_pickup_rechecks_collision_team_after_mount_callback() -> TestResult {
     use crate::plugin::api::events::entity::entity_mount::EntityMountEvent;
     use crate::world::scoreboard::{CollisionRule, NameTagVisibility, Team};
@@ -3731,6 +3815,229 @@ async fn second_boat_mount_evaluates_riding_criteria_for_both_players() -> TestR
     Ok(())
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forced_third_boat_passenger_can_grant_the_goat_advancement() -> TestResult {
+    use crate::entity::player::advancement::{
+        ActiveCriterionListener, AdvancementProgress, predicate::CriterionConditions,
+    };
+    use pumpkin_data::{advancement::Advancement, item_stack::ItemStack};
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (player, _peer) = java_rider(&server, &world, "Notch")?;
+    player.get_entity().set_pos(CENTER);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(boat.interact(&player, &mut ItemStack::EMPTY.clone()));
+    let advancement = Advancement::HUSBANDRY_RIDE_A_BOAT_WITH_A_GOAT;
+    let already_awarded = {
+        let mut advancements = player
+            .advancements
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        advancements.set_player(&player);
+        let criterion = &advancement.criteria_definitions[0];
+        advancements.active_listeners.insert(
+            "minecraft:started_riding",
+            vec![ActiveCriterionListener {
+                advancement,
+                criterion: criterion.name,
+                conditions: Arc::new(CriterionConditions::from(criterion.conditions)),
+            }],
+        );
+        advancements
+            .progress
+            .map
+            .get(advancement)
+            .is_some_and(AdvancementProgress::is_done)
+    };
+    assert!(!already_awarded);
+    let has_advancement = || {
+        player
+            .advancements
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .progress
+            .map
+            .get(advancement)
+            .is_some_and(AdvancementProgress::is_done)
+    };
+    let carrier = boat.get_entity();
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    assert!(world.spawn_entity(pig.clone()));
+    assert!(carrier.add_passenger_forced(boat.clone(), pig));
+    assert!(!has_advancement());
+
+    let goat =
+        crate::entity::r#type::from_type(&EntityType::GOAT, CENTER, &world, uuid::Uuid::new_v4());
+    assert!(world.spawn_entity(goat.clone()));
+    assert!(carrier.add_passenger_forced(boat.clone(), goat.clone()));
+    assert_mounted(carrier, goat.get_entity());
+    assert!(has_advancement());
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn invalidated_boat_mount_does_not_grant_an_advancement_to_another_rider() -> TestResult {
+    use pumpkin_data::{advancement::Advancement, item_stack::ItemStack};
+
+    struct DismountDuringMount {
+        boat: Arc<BoatEntity>,
+        rider_id: i32,
+    }
+
+    impl EventRwHandler<GenericGameEvent> for DismountDuringMount {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.event_key == GameEvent::EntityMount.name() {
+                    self.boat.get_entity().remove_passenger(self.rider_id);
+                }
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (player, _peer) = java_rider(&server, &world, "Notch")?;
+    player.get_entity().set_pos(CENTER);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    assert!(boat.interact(&player, &mut ItemStack::EMPTY.clone()));
+    let advancement = Advancement::HUSBANDRY_RIDE_A_BOAT_WITH_A_GOAT;
+    listen_for_saved_riding_criterion(&player, advancement);
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    assert!(world.spawn_entity(pig.clone()));
+    let pig_id = pig.get_entity().entity_id;
+    server
+        .plugin_manager
+        .register_blocking::<GenericGameEvent, _>(
+            Arc::new(DismountDuringMount {
+                boat: boat.clone(),
+                rider_id: pig_id,
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+    let carrier = boat.get_entity();
+    assert!(carrier.add_passenger_forced(boat.clone(), pig.clone()));
+    assert!(!carrier.has_passenger(pig_id));
+    assert!(!pig.get_entity().has_vehicle());
+    assert_mounted(carrier, player.get_entity());
+    assert!(
+        !player
+            .advancements
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .progress
+            .map
+            .contains_key(advancement)
+    );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+struct DetachBranchOnAdvancement {
+    root: Arc<BoatEntity>,
+    branch_id: i32,
+    player_id: i32,
+}
+
+impl
+    EventRwHandler<
+        crate::plugin::api::events::player::player_advancement_done::PlayerAdvancementDoneEvent,
+    > for DetachBranchOnAdvancement
+{
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut crate::plugin::api::events::player::player_advancement_done::PlayerAdvancementDoneEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.player.entity_id() == self.player_id {
+                self.root.get_entity().remove_passenger(self.branch_id);
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn riding_advancement_skips_a_branch_detached_by_an_earlier_award() -> TestResult {
+    use pumpkin_data::advancement::Advancement;
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (first, _first_peer) = java_rider(&server, &world, "Notch")?;
+    let (second, _second_peer) = java_rider(&server, &world, "jeb_")?;
+    let root = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let branch = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    assert!(world.spawn_entity(root.clone()));
+    assert!(world.spawn_entity(branch.clone()));
+    let carrier = root.get_entity();
+    carrier.add_passenger_silently(root.clone(), first.clone());
+    carrier.add_passenger_silently(root.clone(), branch.clone());
+    branch
+        .get_entity()
+        .add_passenger_silently(branch.clone(), second.clone());
+    assert_mounted(carrier, first.get_entity());
+    assert_mounted(carrier, branch.get_entity());
+    assert_mounted(branch.get_entity(), second.get_entity());
+
+    let advancement = Advancement::HUSBANDRY_RIDE_A_BOAT_WITH_A_GOAT;
+    for player in [&first, &second] {
+        listen_for_saved_riding_criterion(player, advancement);
+    }
+    server.plugin_manager.register_blocking(
+        Arc::new(DetachBranchOnAdvancement {
+            root: root.clone(),
+            branch_id: branch.get_entity().entity_id,
+            player_id: first.entity_id(),
+        }),
+        EventPriority::Normal,
+        None,
+    );
+
+    let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+    assert!(world.spawn_entity(pig.clone()));
+    assert!(carrier.add_passenger_forced(root.clone(), pig.clone()));
+    assert_mounted(carrier, pig.get_entity());
+    assert!(!branch.get_entity().has_vehicle());
+    assert_mounted(branch.get_entity(), second.get_entity());
+    for (player, expected) in [(first, true), (second, false)] {
+        let advancements = player
+            .advancements
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(
+            advancements.progress.map.contains_key(advancement),
+            expected
+        );
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
 struct PreventVehicleDamage;
 
 impl EventRwHandler<crate::plugin::api::events::vehicle::vehicle_damage::VehicleDamageEvent>
@@ -4501,6 +4808,8 @@ struct ObserveDispenserEffects {
     effects: Mutex<Vec<(i32, i32)>>,
     excluded_player: i32,
     excluded_packets: std::sync::atomic::AtomicUsize,
+    leave_range_after_sound: AtomicBool,
+    world_after_sound: Mutex<Option<Arc<World>>>,
 }
 impl EventRwHandler<PacketSentEvent> for ObserveDispenserEffects {
     fn handle<'a>(
@@ -4526,6 +4835,21 @@ impl EventRwHandler<PacketSentEvent> for ObserveDispenserEffects {
                         .lock()
                         .unwrap_or_else(PoisonError::into_inner)
                         .push((code, data));
+                    if code == 1000 {
+                        if let Some(destination) = self
+                            .world_after_sound
+                            .lock()
+                            .unwrap_or_else(PoisonError::into_inner)
+                            .take()
+                        {
+                            event.player.get_entity().world.store(destination);
+                        } else if self.leave_range_after_sound.load(Ordering::Relaxed) {
+                            event
+                                .player
+                                .get_entity()
+                                .set_pos(Vector3::new(73.0, 65.0, 9.0));
+                        }
+                    }
                 }
             }
         })
@@ -4583,6 +4907,8 @@ async fn dispensed_boat_preserves_stack_pitch_and_plays_java_effects() -> TestRe
         effects: Mutex::new(Vec::new()),
         excluded_player: far_watcher.entity_id(),
         excluded_packets: std::sync::atomic::AtomicUsize::new(0),
+        leave_range_after_sound: AtomicBool::new(false),
+        world_after_sound: Mutex::new(None),
     });
     server
         .plugin_manager
@@ -4673,6 +4999,33 @@ async fn dispensed_boat_preserves_stack_pitch_and_plays_java_effects() -> TestRe
             (2000, 1)
         ]
     );
+    observer
+        .leave_range_after_sound
+        .store(true, Ordering::Relaxed);
+    assert_eq!(dispense(Facing::East), [(1000, 0)]);
+    assert_eq!(
+        watcher.get_entity().pos.load(),
+        Vector3::new(73.0, 65.0, 9.0)
+    );
+    let destination_dir = tempfile::tempdir()?;
+    let (_destination_server, destination) = vehicle_world(&destination_dir).await?;
+    observer
+        .leave_range_after_sound
+        .store(false, Ordering::Relaxed);
+    *observer
+        .world_after_sound
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner) = Some(destination.clone());
+    let in_range = Vector3::new(8.5, 65.0, 9.5);
+    watcher.get_entity().set_pos(in_range);
+    assert_eq!(dispense(Facing::East), [(1000, 0)]);
+    assert_eq!(watcher.get_entity().pos.load(), in_range);
+    assert!(Arc::ptr_eq(
+        &destination,
+        &watcher.get_entity().world.load()
+    ));
+    watcher.get_entity().world.store(world.clone());
+    destination.level.shutdown().await;
     let bedrock_client = bedrock.client.bedrock().ok_or("Bedrock watcher")?;
     bedrock_client.clear_player();
     bedrock_client.close().await;

@@ -1654,6 +1654,94 @@ async fn classic_minecart_does_not_push_a_contact_moved_by_first_mount_callback(
     Ok(())
 }
 
+struct VetoShulkerMount {
+    shulker: Arc<crate::entity::mob::shulker::ShulkerEntity>,
+    saw_reset_face: Arc<AtomicBool>,
+}
+
+impl EventRwHandler<EntityMountEvent> for VetoShulkerMount {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut EntityMountEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            if event.entity_id == self.shulker.get_entity().entity_id {
+                self.saw_reset_face.store(
+                    self.shulker.get_attach_face() == pumpkin_data::BlockDirection::Down,
+                    Ordering::Relaxed,
+                );
+                event.cancelled = true;
+            }
+        })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn classic_minecart_resets_the_shulker_face_before_mount_rejection() -> TestResult {
+    use crate::entity::mob::shulker::ShulkerEntity;
+    use pumpkin_data::BlockDirection;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let chunk = Vector2::new(0, 0);
+    world
+        .level
+        .loaded_chunks
+        .insert(chunk, ChunkData::empty_sync(0, 0));
+    *world
+        .active_chunks
+        .write()
+        .unwrap_or_else(PoisonError::into_inner) = Arc::new(std::iter::once(chunk).collect());
+    for (position, cooldown) in [(CENTER, 10), (CENTER.add_raw(4.0, 0.0, 0.0), 0)] {
+        let cart = Arc::new(AbstractMinecart::from_entity(Entity::new(
+            world.clone(),
+            position,
+            &EntityType::MINECART,
+        )));
+        let shulker = ShulkerEntity::new(Entity::new(
+            world.clone(),
+            position.add_raw(0.25, 0.0, 0.85),
+            &EntityType::SHULKER,
+        ));
+        assert!(world.spawn_entity(cart.clone()));
+        assert!(world.spawn_entity(shulker.clone()));
+        shulker.set_attach_face(BlockDirection::East);
+        shulker
+            .get_entity()
+            .riding_cooldown
+            .store(cooldown, Ordering::Relaxed);
+        assert_eq!(shulker.get_attach_face(), BlockDirection::East);
+
+        let saw_reset_face = Arc::new(AtomicBool::new(false));
+        if cooldown == 0 {
+            server
+                .plugin_manager
+                .register_blocking::<EntityMountEvent, _>(
+                    Arc::new(VetoShulkerMount {
+                        shulker: shulker.clone(),
+                        saw_reset_face: saw_reset_face.clone(),
+                    }),
+                    EventPriority::Normal,
+                    None,
+                );
+        }
+        cart.get_entity().set_has_no_gravity(true);
+        cart.get_entity()
+            .velocity
+            .store(Vector3::new(0.2, 0.0, 0.0));
+        cart.tick(cart.as_ref(), &server);
+        assert!(!shulker.is_passenger());
+        assert!(!cart.is_vehicle());
+        if cooldown == 0 {
+            assert!(saw_reset_face.load(Ordering::Relaxed));
+        }
+        assert_eq!(shulker.get_attach_face(), BlockDirection::Down);
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
 struct VetoAndChangeTeam {
     world: Arc<World>,
     first: i32,

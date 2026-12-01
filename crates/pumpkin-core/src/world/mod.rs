@@ -3199,28 +3199,6 @@ impl World {
             && bounds.intersects(&candidate.bounding_box.load())
     }
 
-    /// Rechecks team rules for automatic boarding and skips the attempt if the scoreboard is busy.
-    pub(crate) fn vehicle_teams_allow_boarding(
-        &self,
-        carrier: &dyn EntityBase,
-        rider: &dyn EntityBase,
-    ) -> bool {
-        debug_assert!(carrier.get_player().is_none() && rider.get_player().is_none());
-        // A scoreboard update can dispatch a packet callback that uses the riding commit lock.
-        let scoreboard = match self.scoreboard.try_lock() {
-            Ok(scoreboard) => scoreboard,
-            Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
-            Err(std::sync::TryLockError::WouldBlock) => return false,
-        };
-        if scoreboard.get_teams().is_empty() {
-            return true;
-        }
-        crate::entity::living::is_allowed_by_team_rules(
-            scoreboard.get_entity_team(&carrier.get_scoreboard_name()),
-            scoreboard.get_entity_team(&rider.get_scoreboard_name()),
-        )
-    }
-
     pub(crate) fn vehicle_entity_colliders<'a>(
         &'a self,
         source: &'a dyn EntityBase,

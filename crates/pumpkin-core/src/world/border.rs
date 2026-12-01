@@ -53,9 +53,9 @@ impl Worldborder {
         if let Ok(data) = client.serialize_packet(&CInitializeWorldBorder::new(
             self.center_x,
             self.center_z,
-            self.current_diameter(),
+            self.old_diameter,
             self.new_diameter,
-            (self.lerp_ticks_remaining * 50).into(),
+            self.speed.into(),
             self.portal_teleport_boundary.into(),
             self.warning_blocks.into(),
             self.warning_time.into(),
@@ -88,17 +88,13 @@ impl Worldborder {
     }
 
     pub fn add_diameter(&mut self, world: &World, offset: f64, speed: Option<i64>) {
-        self.set_diameter(world, self.current_diameter() + offset, speed);
+        self.set_diameter(world, self.new_diameter + offset, speed);
     }
 
     pub(super) const fn tick(&mut self) {
         if self.lerp_ticks_remaining > 0 {
             self.lerp_ticks_remaining -= 1;
         }
-    }
-
-    pub(crate) const fn remaining_lerp_ticks(&self) -> i64 {
-        self.lerp_ticks_remaining
     }
 
     #[must_use]

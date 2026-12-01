@@ -278,22 +278,23 @@ impl AbstractMinecart {
             return false;
         };
         let can_board = || {
-            still_current()
-                && world.has_vehicle_contact(rider, hitbox)
-                && !rider.is_sneaking()
-                && rider.riding_cooldown.load(Ordering::Relaxed) <= 0
+            world.has_vehicle_contact(rider, hitbox)
                 && can_be_picked_up(passenger.as_ref())
                 && world.is_pushable_by_vehicle(passenger.as_ref())
-                && passenger.can_ride(vehicle.as_ref())
         };
-        if !can_board()
-            || !is_allowed_by_team_rules(vehicle.get_team().as_ref(), passenger.get_team().as_ref())
-        {
+        // The contact loop has already checked team rules. The shared attach path reads them
+        // again after the callbacks that can change either team's collision eligibility.
+        if !still_current() || !can_board() {
             return false;
         }
-        entity.add_passenger_if(vehicle.clone(), passenger.clone(), 1, || {
-            can_board() && world.vehicle_teams_allow_boarding(vehicle.as_ref(), passenger.as_ref())
-        })
+        if !passenger.can_ride(vehicle.as_ref()) {
+            // Shulker.startRiding resets its face before checking the boarding cooldown.
+            if let Some(mob) = passenger.get_mob() {
+                mob.on_start_riding();
+            }
+            return false;
+        }
+        entity.board_vehicle_contact(&vehicle, passenger, 1, still_current, can_board)
     }
 
     /// Farthest the cart can move along one axis in its next tick, whatever pushes add to its
