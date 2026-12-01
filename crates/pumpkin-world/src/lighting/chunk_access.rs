@@ -1,6 +1,5 @@
 //! Runtime chunk cursor. Memoizes the last `DashMap` lookup.
 
-use super::stats::{Counter, LocalCounters};
 use crate::chunk::ChunkData;
 use crate::chunk::io::Dirtiable;
 use crate::chunk::palette::BlockPalette;
@@ -47,17 +46,15 @@ type ChunkMemo = Option<(Vector2<i32>, Option<Arc<ChunkData>>)>;
 /// Holds `Arc<ChunkData>`, not a `DashMap` guard (deadlock vs waiting writers).
 pub(super) struct ChunkCursor<'a> {
     pub(super) level: &'a Level,
-    pub(super) counters: &'a LocalCounters<'a>,
     /// Vanilla `LightEngine.getChunk` keeps the last two chunks: a flood along a border
     /// alternates between two, and a single slot would miss on every step. Most recent first.
     memo: [ChunkMemo; 2],
 }
 
 impl<'a> ChunkCursor<'a> {
-    pub(super) const fn new(level: &'a Level, counters: &'a LocalCounters<'a>) -> Self {
+    pub(super) const fn new(level: &'a Level) -> Self {
         Self {
             level,
-            counters,
             memo: [None, None],
         }
     }
@@ -68,7 +65,6 @@ impl<'a> ChunkCursor<'a> {
             if holds(&self.memo[1]) {
                 self.memo.swap(0, 1);
             } else {
-                self.counters.bump(Counter::ChunkLookup);
                 let chunk = self
                     .level
                     .loaded_chunks
@@ -93,19 +89,16 @@ impl<'a> ChunkCursor<'a> {
     }
 
     pub(super) fn sky_light(&mut self, pos: &BlockPos) -> u8 {
-        self.counters.bump(Counter::GetSky);
         self.resolve(pos)
             .map_or(0, |(chunk, cell)| Self::sky_light_at(chunk, cell))
     }
 
     pub(super) fn block_light(&mut self, pos: &BlockPos) -> Option<u8> {
-        self.counters.bump(Counter::GetBlockLight);
         self.resolve(pos)
             .and_then(|(chunk, cell)| Self::block_light_at(chunk, cell))
     }
 
     pub(super) fn block_state(&mut self, pos: &BlockPos) -> &'static pumpkin_data::BlockState {
-        self.counters.bump(Counter::BlockState);
         self.resolve(pos).map_or_else(
             || Block::VOID_AIR.default_state,
             |(chunk, cell)| Self::block_state_at(chunk, cell),
@@ -113,13 +106,11 @@ impl<'a> ChunkCursor<'a> {
     }
 
     pub(super) fn set_sky_light(&mut self, pos: &BlockPos, light_level: u8) -> bool {
-        self.counters.bump(Counter::SetSky);
         self.resolve(pos)
             .is_some_and(|(chunk, cell)| Self::write_light_at(chunk, cell, light_level, false))
     }
 
     pub(super) fn set_block_light(&mut self, pos: &BlockPos, light_level: u8) -> bool {
-        self.counters.bump(Counter::SetBlockLight);
         self.resolve(pos)
             .is_some_and(|(chunk, cell)| Self::write_light_at(chunk, cell, light_level, true))
     }

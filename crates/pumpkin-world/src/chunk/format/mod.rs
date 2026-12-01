@@ -860,7 +860,7 @@ impl ChunkData {
 
     #[allow(clippy::too_many_lines)]
     pub fn internal_to_pump_bytes(&self) -> Bytes {
-        const PUMP_CHUNK_VERSION: u8 = 1;
+        const PUMP_CHUNK_VERSION: u8 = 2;
 
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         let block_entities_nbt = {
@@ -1052,7 +1052,7 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if version != 1 {
+        if !matches!(version, 1 | 2) {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unsupported pump chunk version {version}"
             )));
@@ -1137,6 +1137,8 @@ impl ChunkData {
                 ));
             }
             let light_flags = buf.get_u8();
+            // v1 is read the same way: older writers never set the uniform flags, and v1
+            // files from before the bump that did set them mean the same thing.
             let block_light = read_pump_light(
                 &mut buf,
                 light_flags,
@@ -1981,6 +1983,29 @@ mod tests {
     }
 
     #[test]
+    fn pump_format_reads_v1_and_rejects_future_versions() {
+        // Uniform 15 is flagged, so a v1 file from before the bump depends on reading it.
+        let chunk = chunk_with_sky(|index| match index {
+            0 => LightContainer::new_filled(12),
+            1 => LightContainer::Empty(0),
+            _ => LightContainer::Empty(15),
+        });
+        let before = sky_levels(&chunk);
+        let v2_bytes = chunk.internal_to_pump_bytes();
+        assert_eq!(v2_bytes[4], 2);
+
+        let mut v1_bytes = v2_bytes.to_vec();
+        v1_bytes[4] = 1;
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&v1_bytes, Vector2::new(0, 0)).expect("reads v1");
+        assert_eq!(sky_levels(&reloaded), before);
+
+        let mut v3_bytes = v2_bytes.to_vec();
+        v3_bytes[4] = 3;
+        assert!(ChunkData::internal_from_pump_bytes(&v3_bytes, Vector2::new(0, 0)).is_err());
+    }
+
+    #[test]
     fn all_uniform_sky_sections_survive_the_disk_round_trip() {
         // Fully open sky
         assert_sky_round_trip(&chunk_with_sky(|_| LightContainer::Empty(15)));
@@ -1998,6 +2023,7 @@ mod tests {
             _ => LightContainer::Empty(0),
         }));
     }
+
     /// A vanilla chunk carries tags this server has no field for. Dropping them
     /// on save destroys map data: `structures` is what makes a village a
     /// village to every structure-aware feature, and the generation-phase tags

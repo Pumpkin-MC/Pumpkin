@@ -6,7 +6,6 @@ use crate::lighting::decayed;
 use crate::lighting::engine::{BlockLightProvider, LightProvider, SkyLightProvider};
 use crate::lighting::occlusion;
 use crate::lighting::sky_light_height::{SkyLightHeight, SkyLightHeightMigration, SkyLightTier};
-use crate::lighting::stats::{Counter, LightCounters, LightPassStats, LocalCounters};
 use crossbeam::queue::SegQueue;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::BlockDirection;
@@ -15,8 +14,6 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use rustc_hash::{FxBuildHasher, FxHashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
-use tracing::debug;
 
 /// One `drain_queued` slice per `ServerLevel.tick`. Vanilla `LightEngine.runLightUpdates`
 /// empties the queues; `ThreadedLevelLightEngine` does that on the light thread.
@@ -47,7 +44,6 @@ pub struct DynamicLightEngine {
     /// Holds [`Self::check_pending_nodes`]' set of seen positions, kept between drains so a
     /// drain does not allocate one.
     propagate_lock: Mutex<FxHashSet<BlockPos>>,
-    counters: LightCounters,
 }
 
 impl DynamicLightEngine {
@@ -60,7 +56,6 @@ impl DynamicLightEngine {
             sky_increase: SegQueue::new(),
             nodes_to_check: SegQueue::new(),
             propagate_lock: Mutex::new(FxHashSet::with_hasher(FxBuildHasher)),
-            counters: LightCounters::new(),
         }
     }
 }
@@ -72,7 +67,6 @@ impl Default for DynamicLightEngine {
 impl DynamicLightEngine {
     /// Open sky above `pos`, which holds `state`. Scan only to `WorldSurface` (air above it).
     fn has_open_sky_above(cursor: &mut ChunkCursor, pos: &BlockPos, state: BlockStateId) -> bool {
-        cursor.counters.bump(Counter::SkyColumnScan);
         if occlusion::face_occludes(state, BlockDirection::Up) {
             return false;
         }
@@ -101,10 +95,8 @@ impl DynamicLightEngine {
             return true;
         }
 
-        let (blocked, reads) = chunk.section.with_blocks(|sections| {
-            let mut reads = 0u64;
+        let blocked = chunk.section.with_blocks(|sections| {
             for y in (pos.0.y + 1)..=surface {
-                reads += 1;
                 let rel_y = (y - min_y) as usize;
                 let blocks = sections
                     .get(rel_y / BlockPalette::SIZE)
@@ -116,12 +108,11 @@ impl DynamicLightEngine {
                         .is_some()
                     });
                 if blocks {
-                    return (true, reads);
+                    return true;
                 }
             }
-            (false, reads)
+            false
         });
-        cursor.counters.bump_n(Counter::SkyColumnRead, reads);
 
         !blocked
     }
@@ -249,7 +240,7 @@ impl DynamicLightEngine {
 
     /// Vanilla `Level.setBlock` -> `LightEngine.checkBlock`: enqueue only, lock-free
     /// (see [`Self::propagate_lock`]). Flood is [`Self::drain_queued`].
-    pub fn update_lighting_at(&self, _level: &Arc<Level>, pos: BlockPos) {
+    pub fn update_lighting_at(&self, pos: BlockPos) {
         self.nodes_to_check.push(pos);
     }
 
@@ -286,9 +277,7 @@ impl DynamicLightEngine {
 
     /// Vanilla `LightEngine.runLightUpdates`. One budgeted slice per tick so a sky
     /// refill into newly loaded chunks cannot dump the leftover onto the first `setBlock`.
-    pub fn drain_queued(&self, level: &Arc<Level>) -> LightPassStats {
-        let start = Instant::now();
-        let mut updates = 0;
+    pub fn drain_queued(&self, level: &Arc<Level>) {
         if !self.queues_empty() {
             let mut seen = self
                 .propagate_lock
@@ -298,27 +287,14 @@ impl DynamicLightEngine {
             // One cursor for the whole pass: consecutive queue entries almost always
             // sit in the same chunk, so the hit rate climbs well beyond what a single
             // operation on its own could reach.
-            // Dropped at the end of this block, so the tally has folded itself into the
-            // shared counters before they are snapshotted below.
-            let tally = LocalCounters::new(&self.counters);
-            let mut cursor = ChunkCursor::new(level, &tally);
+            let mut cursor = ChunkCursor::new(level);
             self.check_pending_nodes(&mut cursor, &mut budget, &mut seen);
             // Vanilla trims `blockNodesToCheck` back to 512 after a burst.
             seen.clear();
             seen.shrink_to(SEEN_RETAINED_CAPACITY);
-            updates += self.perform_block_light_updates(&mut cursor, &mut budget);
-            updates += self.perform_sky_light_updates(&mut cursor, &mut budget);
+            self.perform_block_light_updates(&mut cursor, &mut budget);
+            self.perform_sky_light_updates(&mut cursor, &mut budget);
         }
-        let stats = LightPassStats::new(
-            start.elapsed(),
-            updates,
-            !self.queues_empty(),
-            self.counters.snapshot_and_reset(),
-        );
-        if stats.should_log() {
-            debug!("light {stats}");
-        }
-        stats
     }
 
     pub fn queue_block_light_decrease(&self, pos: BlockPos, level: u8) {
@@ -396,18 +372,13 @@ impl DynamicLightEngine {
     /// Offset, resolve and skip stood in all four propagation loops. Vanilla treats a
     /// missing chunk as `Blocks.BEDROCK` (opaque); skipping it here means a write that
     /// cannot land never re-queues, stay bright or dark until the neighbour loads.
-    ///
-    /// `counter` is bumped per neighbour before the resolve, so the two light kinds keep
-    /// counting under the names they always used.
     fn for_each_neighbor(
         cursor: &mut ChunkCursor,
         pos: &BlockPos,
-        counter: Counter,
         mut visit: impl FnMut(&ChunkData, VerticalInChunk, BlockPos, BlockDirection),
     ) {
         for dir in BlockDirection::all() {
             let neighbor_pos = pos.offset(dir.to_offset());
-            cursor.counters.bump(counter);
             let Some((chunk, cell)) = cursor.resolve(&neighbor_pos) else {
                 continue;
             };
@@ -417,14 +388,9 @@ impl DynamicLightEngine {
 
     /// Drains one queue until it runs dry or the budget is spent, and reports how many
     /// entries it processed.
-    ///
-    /// The four `perform_*_{in,de}crease_updates` differed only in the queue, the counter
-    /// and the propagation they drove. The budget and counting bookkeeping was the same in
-    /// all of them and lives here now.
     fn drain_queue<T>(
         &self,
         queue: &SegQueue<(BlockPos, T)>,
-        counter: Counter,
         cursor: &mut ChunkCursor,
         budget: &mut i32,
         propagate: fn(&Self, &mut ChunkCursor, &BlockPos, T),
@@ -435,7 +401,6 @@ impl DynamicLightEngine {
                 break;
             };
             *budget -= 1;
-            cursor.counters.bump(counter);
             propagate(self, cursor, &pos, entry);
             updates += 1;
         }
@@ -443,29 +408,24 @@ impl DynamicLightEngine {
     }
 
     /// Alternates the decrease and the increase queue until neither moves any more.
-    fn perform_block_light_updates(&self, cursor: &mut ChunkCursor, budget: &mut i32) -> i32 {
-        let mut updates = 0;
+    fn perform_block_light_updates(&self, cursor: &mut ChunkCursor, budget: &mut i32) {
         while *budget > 0 {
             let decreased = self.drain_queue(
                 &self.block_decrease,
-                Counter::BlockDecrease,
                 cursor,
                 budget,
                 Self::propagate_block_light_decrease,
             );
             let increased = self.drain_queue(
                 &self.block_increase,
-                Counter::BlockIncrease,
                 cursor,
                 budget,
                 Self::propagate_block_light_increase,
             );
-            updates += decreased + increased;
             if decreased == 0 && increased == 0 {
                 break;
             }
         }
-        updates
     }
 
     fn propagate_block_light_increase(
@@ -482,27 +442,18 @@ impl DynamicLightEngine {
             .map_or(BlockStateId::AIR, |(chunk, cell)| {
                 ChunkCursor::state_id_at(chunk, cell)
             });
-        let counters = cursor.counters;
-        Self::for_each_neighbor(
-            cursor,
-            pos,
-            Counter::GetBlockLight,
-            |chunk, cell, neighbor_pos, dir| {
-                counters.bump(Counter::BlockState);
-                if let Some(new_light) = ChunkCursor::raise_light::<BlockLightProvider>(
-                    chunk,
-                    cell,
-                    from_id,
-                    dir,
-                    light_level,
-                ) {
-                    counters.bump(Counter::SetBlockLight);
-                    if new_light > 1 {
-                        self.queue_block_light_increase(neighbor_pos, new_light);
-                    }
-                }
-            },
-        );
+        Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
+            if let Some(new_light) = ChunkCursor::raise_light::<BlockLightProvider>(
+                chunk,
+                cell,
+                from_id,
+                dir,
+                light_level,
+            ) && new_light > 1
+            {
+                self.queue_block_light_increase(neighbor_pos, new_light);
+            }
+        });
     }
 
     fn propagate_block_light_decrease(
@@ -521,42 +472,33 @@ impl DynamicLightEngine {
         // This prevents positions that were intentionally set to 0 from propagating light
         if current_level == 0 && removed_light_level > 0 {
             // This position was already darkened, so propagate the darkness to neighbors
-            let counters = cursor.counters;
-            Self::for_each_neighbor(
-                cursor,
-                pos,
-                Counter::GetBlockLight,
-                |chunk, cell, neighbor_pos, dir| {
-                    ChunkCursor::lower_light::<BlockLightProvider, _>(
-                        chunk,
-                        cell,
-                        |neighbor_light, state_id| {
-                            counters.bump(Counter::BlockState);
-                            if occlusion::face_occludes(state_id, dir.opposite()) {
-                                return (None, ());
-                            }
-                            let neighbor_state = state_id.to_state();
-                            if neighbor_light > decayed(removed_light_level, neighbor_state.opacity)
-                            {
-                                // Brighter light from another source, re-propagate from it
-                                self.queue_block_light_increase(neighbor_pos, neighbor_light);
-                                return (None, ());
-                            }
-                            // Vanilla: zero it even when it emits, or the removed light it
-                            // passed on would stay behind. Its own emission comes back after.
-                            counters.bump(Counter::SetBlockLight);
-                            let neighbor_luminance = neighbor_state.luminance;
-                            if neighbor_luminance < neighbor_light {
-                                self.queue_block_light_decrease(neighbor_pos, neighbor_light);
-                            }
-                            if neighbor_luminance > 0 {
-                                self.queue_block_light_emission(neighbor_pos, neighbor_luminance);
-                            }
-                            (Some(0), ())
-                        },
-                    );
-                },
-            );
+            Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
+                ChunkCursor::lower_light::<BlockLightProvider, _>(
+                    chunk,
+                    cell,
+                    |neighbor_light, state_id| {
+                        if occlusion::face_occludes(state_id, dir.opposite()) {
+                            return (None, ());
+                        }
+                        let neighbor_state = state_id.to_state();
+                        if neighbor_light > decayed(removed_light_level, neighbor_state.opacity) {
+                            // Brighter light from another source, re-propagate from it
+                            self.queue_block_light_increase(neighbor_pos, neighbor_light);
+                            return (None, ());
+                        }
+                        // Vanilla: zero it even when it emits, or the removed light it
+                        // passed on would stay behind. Its own emission comes back after.
+                        let neighbor_luminance = neighbor_state.luminance;
+                        if neighbor_luminance < neighbor_light {
+                            self.queue_block_light_decrease(neighbor_pos, neighbor_light);
+                        }
+                        if neighbor_luminance > 0 {
+                            self.queue_block_light_emission(neighbor_pos, neighbor_luminance);
+                        }
+                        (Some(0), ())
+                    },
+                );
+            });
         }
     }
 
@@ -566,7 +508,6 @@ impl DynamicLightEngine {
         pos: BlockPos,
         state: &'static pumpkin_data::BlockState,
     ) {
-        cursor.counters.bump(Counter::CheckBlock);
         match cursor.level.lighting_config {
             // Pumpkin config, not vanilla: whole world fullbright / pitch black.
             LightingEngineConfig::Full => {
@@ -582,7 +523,6 @@ impl DynamicLightEngine {
 
         // An unloaded chunk keeps the previous behaviour on purpose: it reads as void air,
         // so nothing is written and the neighbour pass below still runs.
-        cursor.counters.bump(Counter::GetBlockLight);
         let current_light = cursor
             .resolve(&pos)
             .and_then(|(chunk, cell)| ChunkCursor::block_light_at(chunk, cell))
@@ -619,29 +559,24 @@ impl DynamicLightEngine {
     }
 
     /// Alternates the decrease and the increase queue until neither moves any more.
-    fn perform_sky_light_updates(&self, cursor: &mut ChunkCursor, budget: &mut i32) -> i32 {
-        let mut updates = 0;
+    fn perform_sky_light_updates(&self, cursor: &mut ChunkCursor, budget: &mut i32) {
         while *budget > 0 {
             let decreased = self.drain_queue(
                 &self.sky_decrease,
-                Counter::SkyDecrease,
                 cursor,
                 budget,
                 Self::propagate_sky_light_decrease,
             );
             let increased = self.drain_queue(
                 &self.sky_increase,
-                Counter::SkyIncrease,
                 cursor,
                 budget,
                 Self::propagate_sky_light_increase,
             );
-            updates += decreased + increased;
             if decreased == 0 && increased == 0 {
                 break;
             }
         }
-        updates
     }
 
     fn propagate_sky_light_increase(
@@ -658,28 +593,14 @@ impl DynamicLightEngine {
             .map_or(BlockStateId::AIR, |(chunk, cell)| {
                 ChunkCursor::state_id_at(chunk, cell)
             });
-        let counters = cursor.counters;
-        Self::for_each_neighbor(
-            cursor,
-            pos,
-            Counter::ChunkLoaded,
-            |chunk, cell, neighbor_pos, dir| {
-                counters.bump(Counter::GetSky);
-                counters.bump(Counter::BlockState);
-                if let Some(new_light) = ChunkCursor::raise_light::<SkyLightProvider>(
-                    chunk,
-                    cell,
-                    from_id,
-                    dir,
-                    light_level,
-                ) {
-                    counters.bump(Counter::SetSky);
-                    if new_light > 0 {
-                        self.queue_sky_light_increase(neighbor_pos, new_light);
-                    }
-                }
-            },
-        );
+        Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
+            if let Some(new_light) =
+                ChunkCursor::raise_light::<SkyLightProvider>(chunk, cell, from_id, dir, light_level)
+                && new_light > 0
+            {
+                self.queue_sky_light_increase(neighbor_pos, new_light);
+            }
+        });
     }
 
     fn propagate_sky_light_decrease(
@@ -688,43 +609,34 @@ impl DynamicLightEngine {
         pos: &BlockPos,
         removed_light: u8,
     ) {
-        let counters = cursor.counters;
-        Self::for_each_neighbor(
-            cursor,
-            pos,
-            Counter::ChunkLoaded,
-            |chunk, cell, neighbor_pos, dir| {
-                counters.bump(Counter::GetSky);
-                let lowered = ChunkCursor::lower_light::<SkyLightProvider, _>(
-                    chunk,
-                    cell,
-                    |neighbor_light, state_id| {
-                        counters.bump(Counter::BlockState);
-                        if occlusion::face_occludes(state_id, dir.opposite()) {
-                            return (None, neighbor_light);
-                        }
-                        // What the removed source would have given this neighbour
-                        let expected = SkyLightProvider::propagate_level(
-                            removed_light,
-                            crate::lighting::opacity_of(state_id),
-                            dir,
-                        );
-                        if neighbor_light == expected || neighbor_light < removed_light {
-                            counters.bump(Counter::SetSky);
-                            return (Some(0), neighbor_light);
-                        }
-                        // At least as much light from another source: re-propagate from it
-                        // to fill in the gap we left.
-                        self.queue_sky_light_increase(neighbor_pos, neighbor_light);
-                        (None, neighbor_light)
-                    },
-                );
-                // Only once the darkening landed (below `min_y` used to stay at sky=15 and loop).
-                if let Some((neighbor_light, true)) = lowered {
-                    self.queue_sky_light_decrease(neighbor_pos, neighbor_light);
-                }
-            },
-        );
+        Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
+            let lowered = ChunkCursor::lower_light::<SkyLightProvider, _>(
+                chunk,
+                cell,
+                |neighbor_light, state_id| {
+                    if occlusion::face_occludes(state_id, dir.opposite()) {
+                        return (None, neighbor_light);
+                    }
+                    // What the removed source would have given this neighbour
+                    let expected = SkyLightProvider::propagate_level(
+                        removed_light,
+                        crate::lighting::opacity_of(state_id),
+                        dir,
+                    );
+                    if neighbor_light == expected || neighbor_light < removed_light {
+                        return (Some(0), neighbor_light);
+                    }
+                    // At least as much light from another source: re-propagate from it
+                    // to fill in the gap we left.
+                    self.queue_sky_light_increase(neighbor_pos, neighbor_light);
+                    (None, neighbor_light)
+                },
+            );
+            // Only once the darkening landed (below `min_y` used to stay at sky=15 and loop).
+            if let Some((neighbor_light, true)) = lowered {
+                self.queue_sky_light_decrease(neighbor_pos, neighbor_light);
+            }
+        });
     }
 
     fn check_sky_light_updates_with_cursor(
@@ -733,7 +645,6 @@ impl DynamicLightEngine {
         pos: BlockPos,
         state: &'static pumpkin_data::BlockState,
     ) {
-        cursor.counters.bump(Counter::CheckSky);
         match cursor.level.lighting_config {
             LightingEngineConfig::Full => {
                 cursor.set_sky_light(&pos, 15);
@@ -752,7 +663,6 @@ impl DynamicLightEngine {
 
         // An unloaded chunk keeps the previous behaviour on purpose: dark, and void air
         // for the opacity.
-        cursor.counters.bump(Counter::GetSky);
         let current_light = cursor
             .resolve(&pos)
             .map_or(0, |(chunk, cell)| ChunkCursor::sky_light_at(chunk, cell));
@@ -765,18 +675,9 @@ impl DynamicLightEngine {
         } else {
             // Check if there's open sky above, cheaply where the cut height can decide it
             let has_sky = match Self::sky_tier(cursor, &pos) {
-                SkyLightTier::NoOpenSky => {
-                    cursor.counters.bump(Counter::SkyTier1);
-                    false
-                }
-                SkyLightTier::OpenSky => {
-                    cursor.counters.bump(Counter::SkyTier2);
-                    true
-                }
-                SkyLightTier::Unknown => {
-                    cursor.counters.bump(Counter::SkyTier3);
-                    Self::has_open_sky_above(cursor, &pos, state.id)
-                }
+                SkyLightTier::NoOpenSky => false,
+                SkyLightTier::OpenSky => true,
+                SkyLightTier::Unknown => Self::has_open_sky_above(cursor, &pos, state.id),
             };
 
             if has_sky {
@@ -834,11 +735,11 @@ impl DynamicLightEngine {
     // chunk is not loaded.
 
     pub fn get_block_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> Option<u8> {
-        ChunkCursor::new(level, &LocalCounters::new(&self.counters)).block_light(position)
+        ChunkCursor::new(level).block_light(position)
     }
 
     pub fn get_sky_light_level(&self, level: &Arc<Level>, position: &BlockPos) -> u8 {
-        ChunkCursor::new(level, &LocalCounters::new(&self.counters)).sky_light(position)
+        ChunkCursor::new(level).sky_light(position)
     }
 
     /// `Err` if the write cannot land (chunk not loaded or Y outside the
@@ -849,9 +750,7 @@ impl DynamicLightEngine {
         position: &BlockPos,
         light_level: u8,
     ) -> Result<(), String> {
-        if ChunkCursor::new(level, &LocalCounters::new(&self.counters))
-            .set_block_light(position, light_level)
-        {
+        if ChunkCursor::new(level).set_block_light(position, light_level) {
             Ok(())
         } else {
             Err("chunk not loaded or Y outside chunk height".to_string())
@@ -864,9 +763,7 @@ impl DynamicLightEngine {
         position: &BlockPos,
         light_level: u8,
     ) -> Result<(), String> {
-        if ChunkCursor::new(level, &LocalCounters::new(&self.counters))
-            .set_sky_light(position, light_level)
-        {
+        if ChunkCursor::new(level).set_sky_light(position, light_level) {
             Ok(())
         } else {
             Err("chunk not loaded or Y outside chunk height".to_string())
@@ -878,7 +775,7 @@ impl DynamicLightEngine {
 mod tests {
     use super::{
         ChunkCursor, ChunkData, DynamicLightEngine, FxHashSet, LIGHT_UPDATES_PER_PASS,
-        LocalCounters, SkyLightHeightMigration, SkyLightTier,
+        SkyLightHeightMigration, SkyLightTier,
     };
     use crate::chunk::format::LightContainer;
     use crate::level::Level;
@@ -952,11 +849,9 @@ mod tests {
         // Deep below the cut, where the chunk-local answer is a fast one.
         let border = BlockPos::new(15, 20, 2);
         let inland = BlockPos::new(8, 20, 2);
-        let engine = DynamicLightEngine::new();
 
         let (level, _dir) = level_with(&[(0, 0), (1, 0)]);
-        let tally = LocalCounters::new(&engine.counters);
-        let mut cursor = ChunkCursor::new(&level, &tally);
+        let mut cursor = ChunkCursor::new(&level);
         assert_eq!(
             DynamicLightEngine::sky_tier(&mut cursor, &border),
             SkyLightTier::NoOpenSky,
@@ -986,8 +881,7 @@ mod tests {
 
         // The same column again, with nothing at all on the other side.
         let (lonely, _lonely_dir) = level_with(&[(0, 0)]);
-        let lonely_tally = LocalCounters::new(&engine.counters);
-        let mut cursor = ChunkCursor::new(&lonely, &lonely_tally);
+        let mut cursor = ChunkCursor::new(&lonely);
         assert_eq!(
             DynamicLightEngine::sky_tier(&mut cursor, &border),
             SkyLightTier::Unknown,
@@ -1078,10 +972,10 @@ mod tests {
                     Block::AIR.default_state.id
                 },
             );
-            many.update_lighting_at(&many_level, pos);
+            many.update_lighting_at(pos);
         }
         set(&many_chunk, Block::GLOWSTONE.default_state.id);
-        many.update_lighting_at(&many_level, pos);
+        many.update_lighting_at(pos);
         settle(&many, &many_level);
         let after_many = observe(&many, &many_level);
 
@@ -1096,7 +990,7 @@ mod tests {
         let (once_level, once_chunk, _once_dir) = fresh();
         let once = DynamicLightEngine::new();
         set(&once_chunk, Block::GLOWSTONE.default_state.id);
-        once.update_lighting_at(&once_level, pos);
+        once.update_lighting_at(pos);
         settle(&once, &once_level);
 
         assert_eq!(
@@ -1129,7 +1023,10 @@ mod tests {
 
     fn settle(engine: &DynamicLightEngine, level: &Arc<Level>) {
         assert!(
-            (0..64).any(|_| !engine.drain_queued(level).leftover),
+            (0..64).any(|_| {
+                engine.drain_queued(level);
+                engine.queues_empty()
+            }),
             "light updates did not converge"
         );
     }
@@ -1150,7 +1047,7 @@ mod tests {
         let engine = DynamicLightEngine::new();
         for &(at, id) in extra {
             chunk.set_block_absolute_y(at.0.x as usize, at.0.y, at.0.z as usize, id);
-            engine.update_lighting_at(&level, at);
+            engine.update_lighting_at(at);
         }
         settle(&engine, &level);
 
@@ -1159,7 +1056,7 @@ mod tests {
             .heightmap
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
-        engine.update_lighting_at(&level, pos);
+        engine.update_lighting_at(pos);
         settle(&engine, &level);
         (engine, level, dir)
     }
@@ -1268,7 +1165,7 @@ mod tests {
             .expect("loaded")
             .clone();
         chunk.set_block_absolute_y(pos.0.x as usize, pos.0.y, pos.0.z as usize, id);
-        engine.update_lighting_at(level, pos);
+        engine.update_lighting_at(pos);
         settle(engine, level);
     }
 
@@ -1286,15 +1183,14 @@ mod tests {
         let pos = BlockPos::new(8, SURFACE + 2, 8);
 
         chunk.set_block_absolute_y(8, pos.0.y, 8, Block::GLOWSTONE.default_state.id);
-        engine.update_lighting_at(&level, pos);
+        engine.update_lighting_at(pos);
         // Only the node checks, as when the budget runs out before the increases.
-        let tally = LocalCounters::new(&engine.counters);
-        let mut cursor = ChunkCursor::new(&level, &tally);
+        let mut cursor = ChunkCursor::new(&level);
         let mut budget = LIGHT_UPDATES_PER_PASS;
         engine.check_pending_nodes(&mut cursor, &mut budget, &mut FxHashSet::default());
 
         chunk.set_block_absolute_y(8, pos.0.y, 8, Block::AIR.default_state.id);
-        engine.update_lighting_at(&level, pos);
+        engine.update_lighting_at(pos);
         settle(&engine, &level);
 
         assert_eq!(engine.get_block_light_level(&level, &pos), Some(0));
@@ -1371,13 +1267,16 @@ mod tests {
         for y in [bottom - 1, bottom, top, top + 1] {
             let pos = BlockPos::new(8, y, 8);
             chunk.set_block_absolute_y(8, y, 8, Block::GLOWSTONE.default_state.id);
-            engine.update_lighting_at(&level, pos);
+            engine.update_lighting_at(pos);
             engine.queue_sky_light_decrease(pos, 15);
             engine.queue_sky_light_increase(pos, 15);
         }
 
         assert!(
-            (0..64).any(|_| !engine.drain_queued(&level).leftover),
+            (0..64).any(|_| {
+                engine.drain_queued(&level);
+                engine.queues_empty()
+            }),
             "light updates at the world edges did not converge"
         );
         for y in [bottom, top] {
@@ -1392,5 +1291,23 @@ mod tests {
             None,
             "below the world there is nothing to light"
         );
+    }
+
+    #[tokio::test]
+    async fn broken_emitter_does_not_restore_phantom_light_from_queued_emission() {
+        let (level, _dir) = level_with(&[(0, 0)]);
+        let chunk = level
+            .loaded_chunks
+            .get(&Vector2::new(0, 0))
+            .expect("loaded")
+            .clone();
+        let engine = DynamicLightEngine::new();
+        let pos = BlockPos::new(8, SURFACE + 2, 8);
+
+        engine.queue_block_light_emission(pos, Block::GLOWSTONE.default_state.luminance);
+        chunk.set_block_absolute_y(8, pos.0.y, 8, Block::AIR.default_state.id);
+        settle(&engine, &level);
+
+        assert_eq!(engine.get_block_light_level(&level, &pos), Some(0));
     }
 }

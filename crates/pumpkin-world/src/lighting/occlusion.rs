@@ -2,40 +2,11 @@
 //!
 //! Opacity stops most blocks. Stairs/slabs/farmland/… stop light on a covered face even at opacity 0.
 
-use pumpkin_data::{Block, BlockDirection, BlockId, BlockState, BlockStateId, tag};
+use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
 use std::sync::LazyLock;
 
-/// Vanilla classes with no covering tag.
-const SINGLETONS: [BlockId; 12] = [
-    Block::FARMLAND.id,
-    Block::DIRT_PATH.id,
-    Block::SNOW.id,
-    Block::LECTERN.id,
-    Block::DAYLIGHT_DETECTOR.id,
-    Block::STONECUTTER.id,
-    Block::ENCHANTING_TABLE.id,
-    Block::END_PORTAL_FRAME.id,
-    Block::SCULK_SENSOR.id,
-    Block::CALIBRATED_SCULK_SENSOR.id,
-    Block::SCULK_SHRIEKER.id,
-    Block::PISTON_HEAD.id,
-];
-
-/// `canOcclude` + `useShapeForLightOcclusion`.
-pub fn uses_shape_for_light_occlusion(state: &BlockState) -> bool {
-    if !state.can_occlude() {
-        return false;
-    }
-
-    let block = Block::from_state_id(state.id);
-    if block.id.has_tag(tag::Block::MINECRAFT_STAIRS)
-        || block.id.has_tag(tag::Block::MINECRAFT_SLABS)
-        || block.id.has_tag(tag::Block::MINECRAFT_WOODEN_SHELVES)
-    {
-        return true;
-    }
-
-    SINGLETONS.contains(&block.id)
+pub const fn uses_shape_for_light_occlusion(state: &BlockState) -> bool {
+    state.can_occlude() && state.use_shape_for_light_occlusion()
 }
 
 /// Bit per face, per state.

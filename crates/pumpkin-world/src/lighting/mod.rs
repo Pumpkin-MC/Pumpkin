@@ -49,9 +49,7 @@ pub use engine::LightEngine;
 
 mod chunk_access;
 pub mod runtime;
-mod stats;
 pub use runtime::DynamicLightEngine;
-pub use stats::LightPassStats;
 
 mod occlusion;
 pub mod section_flags;
