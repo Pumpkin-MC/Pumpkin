@@ -182,9 +182,8 @@ impl Behavior for PrepareRamNearestTarget {
             .get(types::NEAREST_VISIBLE_LIVING_ENTITIES)
             .and_then(|visible| {
                 visible.find_closest(&tick.visibility(), |entity| {
-                    entity.get_living_entity().is_some_and(|living| {
-                        self.ram_targeting.test(tick.world, Some(tick.mob), living)
-                    })
+                    self.ram_targeting
+                        .test(tick.world, Some(tick.mob), entity.as_ref())
                 })
             });
         if let Some(target) = target {

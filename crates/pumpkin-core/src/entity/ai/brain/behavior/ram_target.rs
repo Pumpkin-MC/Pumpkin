@@ -303,9 +303,8 @@ impl Behavior for RamTarget {
             .get_all_at_box(&bbox)
             .into_iter()
             .find(|candidate| {
-                candidate.get_living_entity().is_some_and(|living| {
-                    self.ram_targeting.test(tick.world, Some(tick.mob), living)
-                })
+                self.ram_targeting
+                    .test(tick.world, Some(tick.mob), candidate.as_ref())
             });
 
         if let Some(target) = ram_target
@@ -349,6 +348,7 @@ mod tests {
     use pumpkin_data::environment_attribute::Activity;
     use pumpkin_data::item::Item;
     use pumpkin_data::{Block, BlockState};
+    use pumpkin_util::Difficulty;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
 
@@ -358,7 +358,7 @@ mod tests {
     use crate::entity::ai::brain::Brain;
     use crate::entity::ai::brain::activity::ActivityData;
     use crate::entity::ai::brain::behavior::Timed;
-    use crate::entity::ai::test_support::server;
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
     use crate::entity::passive::cow::CowEntity;
     use crate::entity::passive::goat::GoatEntity;
     use crate::plugin::{
@@ -536,6 +536,34 @@ mod tests {
         goat.mob_entity.with_brain(goat.as_ref(), |brain| {
             assert!(!brain.has_memory_value(types::RAM_TARGET.id()));
             assert_eq!(brain.get(types::RAM_COOLDOWN_TICKS), Some(&100));
+        });
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ram_target_ignores_player_in_peaceful_difficulty() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        world.level_info.rcu(|info| {
+            let mut next = (**info).clone();
+            next.difficulty = Difficulty::Peaceful;
+            next
+        });
+        let (player, _peer) = java_sound_recipient(&server, &world, "PeacefulRamTest")?;
+        let pos = player.get_entity().pos.load();
+        let goat = GoatEntity::new(Entity::new(world.clone(), pos, &EntityType::GOAT));
+        world.add_entity_silent(goat.clone());
+
+        goat.mob_entity
+            .set_brain(ram_brain(pos + Vector3::new(2.0, 0.0, 0.0)));
+        goat.mob_entity.tick_brain(goat.as_ref());
+
+        goat.mob_entity.with_brain(goat.as_ref(), |brain| {
+            assert!(brain.has_memory_value(types::RAM_TARGET.id()));
+            assert!(!brain.has_memory_value(types::RAM_COOLDOWN_TICKS.id()));
         });
 
         server.shutdown().await;
