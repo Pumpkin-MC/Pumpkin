@@ -1,3 +1,4 @@
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::Taggable;
 use std::sync::Arc;
@@ -11,12 +12,21 @@ use pumpkin_util::math::position::BlockPos;
 use crate::entity::{
     Entity, EntityBase,
     ai::behavior::hunting::Hunt,
+    ai::pathfinder::node::PathType,
     ai::target_match::TargetMatch,
-    mob::{Mob, MobEntity, skeleton::SkeletonEntityBase},
+    mob::{
+        Mob, MobEntity,
+        skeleton::SkeletonEntityBase,
+        spawn::{EntitySpawnReason, SpawnGroupData},
+    },
     projectile::arrow::ArrowEntity,
 };
+use crate::world::World;
 
 const WITHER_SKELETON_HUNTS: &[Hunt] = &[Hunt::new(3, TargetMatch::PIGLIN_LIKE, true)];
+const LAVA_MALUS: f32 = 8.0;
+/// Vanilla sets this in `finalizeSpawn` only, so loaded and converted mobs keep their saved base.
+const SPAWN_ATTACK_DAMAGE: f64 = 4.0;
 
 pub struct WitherSkeletonEntity {
     entity: Arc<SkeletonEntityBase>,
@@ -25,6 +35,12 @@ pub struct WitherSkeletonEntity {
 impl WitherSkeletonEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
         let entity = SkeletonEntityBase::with_hunts(entity, WITHER_SKELETON_HUNTS);
+        entity
+            .mob_entity
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_pathfinding_malus(PathType::Lava, LAVA_MALUS);
         let skeleton = Self { entity };
         Arc::new(skeleton)
     }
@@ -55,6 +71,20 @@ impl Mob for WitherSkeletonEntity {
 
     fn get_mob_entity(&self) -> &MobEntity {
         &self.entity.mob_entity
+    }
+
+    fn finalize_spawn(
+        &self,
+        world: &Arc<World>,
+        _reason: EntitySpawnReason,
+        group_data: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        let group_data = self.default_finalize_spawn(world, group_data);
+        self.entity
+            .mob_entity
+            .living_entity
+            .set_attribute_base(&Attributes::ATTACK_DAMAGE, SPAWN_ATTACK_DAMAGE);
+        group_data
     }
 
     fn on_attack(&self, target: &dyn EntityBase) {

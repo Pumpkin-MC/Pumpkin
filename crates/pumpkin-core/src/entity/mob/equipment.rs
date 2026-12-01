@@ -300,7 +300,8 @@ pub static EQUIPMENT_REGISTRY: LazyLock<HashMap<&'static str, MobEquipmentDef>> 
                 weapon: WeaponConfig::Always(&Item::STONE_SWORD),
                 armor: ArmorConfig::None,
                 enchanted: false,
-                can_pick_up_loot: false,
+                // Rolled by the inherited `AbstractSkeleton.finalizeSpawn`.
+                can_pick_up_loot: true,
             },
         );
 
