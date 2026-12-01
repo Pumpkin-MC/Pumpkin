@@ -272,7 +272,7 @@
         "spec": {
           "id": 5,
           "title": "Tick duration percentiles",
-          "description": "Duration of tick work. The line marks the 50 ms tick budget.",
+          "description": "Duration of tick work. The line marks a fixed 50 ms threshold independent of the configured tick rate.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -775,8 +775,8 @@
         "kind": "Panel",
         "spec": {
           "id": 11,
-          "title": "Peak tick time today",
-          "description": "Estimated longest tick since midnight in the dashboard time zone. Click the value to see today’s history of the server’s running minimum and maximum tick durations.",
+          "title": "Peak tick time",
+          "description": "Estimated longest tick in the selected time range. The stat shows >5 s if any tick exceeds the highest finite histogram bucket. Click the value to view the server’s running minimum and maximum tick durations over the same range.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -793,9 +793,9 @@
                         "name": "prometheus"
                       },
                       "spec": {
-                        "expr": "1000 * histogram_quantile(1, increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\"}[$__range])) >= 0",
+                        "expr": "(-1 * ((increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\",le=\"+Inf\"}[$__range]) - ignoring(le) increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\",le=~\"5|5[.]0\"}[$__range])) > bool 0) < 0) or (1000 * histogram_quantile(1, increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\"}[$__range])) >= 0)",
                         "instant": true,
-                        "legendFormat": "Peak tick time today",
+                        "legendFormat": "Peak tick time",
                         "range": false
                       }
                     },
@@ -805,10 +805,7 @@
                 }
               ],
               "transformations": [],
-              "queryOptions": {
-                "timeFrom": "now/d",
-                "timeTo": "now"
-              }
+              "queryOptions": {}
             }
           },
           "vizConfig": {
@@ -820,10 +817,20 @@
               "fieldConfig": {
                 "defaults": {
                   "unit": "ms",
+                  "mappings": [
+                    {
+                      "type": "value",
+                      "options": {
+                        "-1": {
+                          "text": ">5 s"
+                        }
+                      }
+                    }
+                  ],
                   "links": [
                     {
                       "title": "Minimum and maximum tick duration since startup",
-                      "url": "/d/pumpkin-tick/pumpkin-tick?viewPanel=6&from=now%2Fd&to=now",
+                      "url": "/d/pumpkin-tick/pumpkin-tick?viewPanel=6&from=${__from}&to=${__to}",
                       "targetBlank": false
                     }
                   ]

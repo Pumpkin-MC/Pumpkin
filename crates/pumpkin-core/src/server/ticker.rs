@@ -48,7 +48,7 @@ impl Ticker {
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
         #[cfg(feature = "monitoring")]
-        let monitoring = server.monitoring.get();
+        let monitoring = server.monitoring();
         #[cfg(feature = "monitoring")]
         let mut previous_tick = None;
         server.game_test_driver.set_ticker_running(true);
@@ -63,8 +63,6 @@ impl Ticker {
         'ticker: loop {
             // Doubles as the tick-duration start, so the loop reads the clock twice.
             let tick_start_nanos = elapsed_nanos(base);
-            #[cfg(feature = "monitoring")]
-            let scheduled_tick_nanos = schedule.next_tick_nanos;
             let manager = &server.tick_rate_manager;
             let sprinting = manager.is_sprinting();
             let this_tick_nanos = if sprinting {
@@ -78,6 +76,8 @@ impl Ticker {
             let (updated, skipped) =
                 apply_overload_skip(schedule, tick_start_nanos, this_tick_nanos);
             schedule = updated;
+            #[cfg(feature = "monitoring")]
+            let scheduled_tick_nanos = schedule.next_tick_nanos;
             if let Some((behind_ms, ticks)) = skipped {
                 warn!(
                     "Can't keep up! Is the server overloaded? Running {behind_ms}ms or {ticks} ticks behind"
