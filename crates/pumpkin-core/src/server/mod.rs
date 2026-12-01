@@ -224,8 +224,8 @@ pub struct Server {
     // world stuff which maybe should be put into a struct
     pub level_info: Arc<ArcSwap<LevelData>>,
     world_info_writer: Arc<dyn WorldInfoWriter>,
-    #[cfg(feature = "monitoring")]
-    pub(crate) monitoring: std::sync::OnceLock<crate::monitoring::Monitoring>,
+    // Type erasure keeps layout and destruction compatible across monitoring feature settings.
+    monitoring: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 fn worker_pool(
@@ -241,6 +241,16 @@ fn worker_pool(
 }
 
 impl Server {
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn set_monitoring(&self, monitoring: crate::monitoring::Monitoring) {
+        let _ = self.monitoring.set(Box::new(monitoring));
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn monitoring(&self) -> Option<&crate::monitoring::Monitoring> {
+        self.monitoring.get()?.downcast_ref()
+    }
+
     #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -410,7 +420,6 @@ impl Server {
         let tracked_criteria = scoreboard.track_criteria();
 
         let server = Self {
-            #[cfg(feature = "monitoring")]
             monitoring: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,

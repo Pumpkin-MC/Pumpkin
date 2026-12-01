@@ -9,7 +9,7 @@ address = "0.0.0.0:9090"
 
 The exporter serves metrics at `/metrics` and also responds on other paths. It serves its health check at `/health`. The listener uses plain HTTP and has no authentication. If only a native scraper on the same host needs access, set the address to `127.0.0.1:9090`. An invalid address or bind failure is logged and the game server continues running.
 
-Build native Rust plugins with the same `pumpkin-core/monitoring` feature setting as the server, since that feature affects the native plugin ABI.
+Pumpkin loads and saves the monitoring configuration in every build. The listener starts when Pumpkin is built with the `monitoring` feature. Native plugins built for ABI version 11 can use either feature setting.
 
 ```yaml
 scrape_configs:
