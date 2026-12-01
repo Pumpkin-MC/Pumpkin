@@ -249,7 +249,7 @@
         "spec": {
           "id": 5,
           "title": "Tick duration percentiles",
-          "description": "Estimated from histogram buckets. The line marks 50 ms.",
+          "description": "Estimated from histogram buckets. The line marks a fixed 50 ms threshold independent of the configured tick rate.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
