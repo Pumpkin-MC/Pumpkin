@@ -1003,11 +1003,25 @@ impl BedrockClient {
         response: &CItemStackResponse,
         owner: Option<&ScreenOwner>,
     ) -> bool {
-        use pumpkin_protocol::{Packet, serial::PacketRead};
-
         let Ok(data) = self.serialize_packet(response) else {
             return false;
         };
+        let inventory = player.inventory();
+        let physical_inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
+            inventory.clone();
+        let protocol = self
+            .protocol_version
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let protocol = if protocol == 0 {
+            pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL
+        } else {
+            protocol
+        };
+        let request_ids: rustc_hash::FxHashSet<_> = response
+            .responses
+            .iter()
+            .map(|response| response.client_request_id.0)
+            .collect();
         let invalid = std::cell::RefCell::new(None);
         self.try_enqueue_packet_data_projecting(
             data,
@@ -1026,29 +1040,48 @@ impl BedrockClient {
                             .unwrap_or_else(std::sync::PoisonError::into_inner),
                     )
                 };
-                let superseded: Vec<_> = slots
-                    .iter()
-                    .map(|request| {
-                        request.iter().any(|(slot, expected)| {
+                let mut superseded = vec![false; slots.len()];
+                let mut physical = Vec::new();
+                for (request_index, request) in slots.iter().enumerate() {
+                    for (slot, expected) in request {
+                        let physical_slot = map_bedrock_container_slot(
+                            &*handler,
+                            slot.container_name.container_name,
+                            slot.slot_id,
+                        )
+                        .and_then(|index| handler.get_behaviour().slots.get(index))
+                        .filter(|slot| Arc::ptr_eq(&slot.get_inventory(), &physical_inventory));
+                        if let Some(slot) = physical_slot {
+                            physical.push((request_index, slot.get_index(), expected));
+                        } else {
                             let actual = get_slot_stack(&*handler, slot, None);
+                            superseded[request_index] |=
+                                actual.uid != expected.uid || !actual.are_equal(expected);
+                        }
+                    }
+                }
+                let inventory_delivery =
+                    (!physical.is_empty()).then(|| inventory.lock_for_delivery());
+                if let Some(delivery) = inventory_delivery.as_ref() {
+                    for (request_index, slot, expected) in physical {
+                        superseded[request_index] |= delivery.get(slot).is_none_or(|actual| {
                             actual.uid != expected.uid || !actual.are_equal(expected)
-                        })
-                    })
-                    .collect();
+                        });
+                    }
+                }
                 if superseded.iter().any(|changed| *changed) {
                     invalid.replace(Some(superseded));
                     return None;
                 }
-                Some((active, handler))
+                Some((active, handler, inventory_delivery))
             },
             |data, primary, keep| {
                 if keep.is_some() {
                     Some(data)
+                } else if primary {
+                    None
                 } else {
-                    (!primary
-                        && !VarUInt::read(&mut data.as_ref())
-                            .is_ok_and(|id| id.0 == CItemStackResponse::PACKET_ID as u32))
-                    .then_some(data)
+                    filter_stale_stack_response_extra(data, protocol, &request_ids)
                 }
             },
             |_, _, _| {},
@@ -1071,6 +1104,32 @@ impl BedrockClient {
                 .collect(),
         });
         false
+    }
+}
+
+fn filter_stale_stack_response_extra(
+    data: bytes::Bytes,
+    protocol: u32,
+    request_ids: &rustc_hash::FxHashSet<i32>,
+) -> Option<bytes::Bytes> {
+    use pumpkin_protocol::Packet;
+
+    let Some((id, payload)) = super::super::split_raw_packet(&data) else {
+        return Some(data);
+    };
+    if i32::from(id) != CItemStackResponse::PACKET_ID {
+        return Some(data);
+    }
+    match CItemStackResponse::without_requests(&payload, protocol, |request| {
+        request_ids.contains(&request.0)
+    }) {
+        Ok(Some(std::borrow::Cow::Owned(payload))) => {
+            super::super::frame_raw_packet(i32::from(id), &payload)
+        }
+        Ok(Some(std::borrow::Cow::Borrowed(_))) => Some(data),
+        // A malformed extra could overwrite the replacement acknowledgement.
+        // Only queue entries whose request IDs could be verified.
+        Ok(None) | Err(_) => None,
     }
 }
 
@@ -1961,6 +2020,15 @@ mod tests {
         entity_equipment::EntityEquipment,
     };
     use std::sync::Mutex;
+
+    #[test]
+    fn malformed_stack_response_extra_is_not_forwarded() {
+        let truncated = bytes::Bytes::from_static(&[0x94, 0x01, 1, 0]);
+        assert!(
+            filter_stale_stack_response_extra(truncated, 2225, &rustc_hash::FxHashSet::default())
+                .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn crafting_table_maps_bedrock_player_inventory_after_its_ten_slots() {

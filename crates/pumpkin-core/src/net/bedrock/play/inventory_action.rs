@@ -302,7 +302,10 @@ impl BedrockClient {
                     let mut stack = physical_source
                         .as_ref()
                         .map_or(held_item, |(_, _, before, _)| before.clone());
-                    if !stack.is_empty() && source_is_current() {
+                    'fallback: {
+                        if stack.is_empty() || !source_is_current() {
+                            break 'fallback;
+                        }
                         let item_id = stack.item.id;
                         let before = stack.clone();
                         player.increment_stat(
@@ -380,7 +383,7 @@ impl BedrockClient {
                                             slot,
                                             player.inventory().get_slot(slot),
                                         );
-                                        return;
+                                        break 'fallback;
                                     }
                                     if player.gamemode.load() != GameMode::Creative {
                                         stack.decrement(1);
@@ -389,14 +392,17 @@ impl BedrockClient {
                             }
                         }
                         if let Some((slot, _, source, _)) = &physical_source {
-                            if !source_is_current()
-                                || stack.are_equal(source)
-                                || !player.inventory().replace_slot_if_same(
-                                    *slot,
-                                    source,
-                                    stack.clone(),
-                                )
-                            {
+                            if !source_is_current() {
+                                return;
+                            }
+                            if stack.are_equal(source) {
+                                break 'fallback;
+                            }
+                            if !player.inventory().replace_slot_if_same(
+                                *slot,
+                                source,
+                                stack.clone(),
+                            ) {
                                 return;
                             }
                         }

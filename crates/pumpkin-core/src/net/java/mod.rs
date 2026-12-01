@@ -93,6 +93,78 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
     Some(framed.into())
 }
 
+fn skip_inventory_wire_stack(input: &mut &[u8], version: JavaMinecraftVersion) -> Option<()> {
+    use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
+
+    if version >= JavaMinecraftVersion::V_1_20_5 {
+        ItemStackSerializer::read_with_version(input, &version).ok()?;
+        return Some(());
+    }
+    let present = if version >= JavaMinecraftVersion::V_1_13_2 {
+        let present = input.get_bool().ok()?;
+        if present {
+            input.get_var_int().ok()?;
+        }
+        present
+    } else {
+        input.get_i16_be().ok()? >= 0
+    };
+    if present {
+        input.get_i8().ok()?;
+        if version < JavaMinecraftVersion::V_1_13 {
+            input.get_i16_be().ok()?;
+        }
+        if version < JavaMinecraftVersion::V_1_8 {
+            let len = input.get_i16_be().ok()?.max(0) as usize;
+            *input = input.get(len..)?;
+        } else {
+            // Legacy item slots carry a complete named or nameless network tag.
+            if input.is_empty() {
+                return None;
+            }
+            input.get_nbt_with_version(&version).ok()?;
+        }
+    }
+    Some(())
+}
+
+fn translated_inventory_slot(
+    data: &Bytes,
+    version: JavaMinecraftVersion,
+    menu_slot: i32,
+    physical_slot: usize,
+) -> Option<Bytes> {
+    use super::InventoryUpdateScope::{PlayerSlot, Slot};
+    let mut input = data.as_ref();
+    input.get_var_int().ok()?;
+    match inventory_update_scope(data, version)? {
+        Slot { window: 0, slot } if slot == menu_slot => {
+            input.get_container_id(&version).ok()?;
+            if version >= JavaMinecraftVersion::V_1_17_1 {
+                input.get_var_int().ok()?;
+            }
+            input.get_i16_be().ok()?;
+        }
+        PlayerSlot(slot) if slot == physical_slot => {
+            // Old protocol translators can emit the special -2 container slot.
+            use pumpkin_protocol::java::client::play::CSetPlayerInventory;
+            if CSetPlayerInventory::to_id(version) == data.as_ref().get_var_int().ok()?.0 {
+                input.get_var_int().ok()?;
+            } else {
+                input.get_container_id(&version).ok()?;
+                if version >= JavaMinecraftVersion::V_1_17_1 {
+                    input.get_var_int().ok()?;
+                }
+                input.get_i16_be().ok()?;
+            }
+        }
+        _ => return None,
+    }
+    let stack_start = data.len() - input.len();
+    skip_inventory_wire_stack(&mut input, version)?;
+    input.is_empty().then(|| data.slice(stack_start..))
+}
+
 fn inventory_update_scope(
     mut data: &[u8],
     version: JavaMinecraftVersion,
@@ -911,7 +983,9 @@ impl JavaClient {
         };
         let origin = inventory_update_scope(&data, CURRENT_MC_VERSION);
         let version = self.version.load();
-        self.try_enqueue_packet_data_filtering(
+        let player = self.player.load_full();
+        let refreshed_delivery = std::cell::RefCell::new(None);
+        self.try_enqueue_packet_data_projecting(
             data,
             || match context {
                 Some(context) => context
@@ -919,15 +993,107 @@ impl JavaClient {
                     .map(|(menu, state)| (Some(menu), state)),
                 None => validate().map(|state| (None, state)),
             },
-            |data| {
-                let overlaps = origin
-                    .zip(inventory_update_scope(&data, version))
-                    .is_some_and(|(origin, extra)| {
-                        self.inventory_update_overlaps(origin, extra, context)
-                    });
-                (!overlaps).then_some(data)
+            |data, primary, current| {
+                use super::InventoryUpdateScope::{Content, PlayerSlot, Slot};
+                if current.is_some() {
+                    return Some(data);
+                }
+                if primary {
+                    return None;
+                }
+                let Some((origin, extra)) = origin.zip(inventory_update_scope(&data, version))
+                else {
+                    return Some(data);
+                };
+                if !self.inventory_update_overlaps(origin, extra, context) {
+                    return Some(data);
+                }
+                if matches!(extra, Content { window: 0, .. }) {
+                    let physical_slot = match origin {
+                        PlayerSlot(index) => Some(index),
+                        Slot { window: 0, slot } => {
+                            pumpkin_inventory::screen_handler::player_screen_inventory_index(slot)
+                        }
+                        _ => None,
+                    };
+                    if let Some(index) = physical_slot {
+                        let (refreshed, delivery) = self.refresh_personal_content_slot(
+                            player.as_ref().as_ref()?,
+                            data,
+                            version,
+                            index,
+                        )?;
+                        refreshed_delivery.replace(delivery);
+                        return Some(refreshed);
+                    }
+                }
+                None
             },
+            |_, _, _| drop(refreshed_delivery.take()),
         );
+    }
+
+    fn refresh_personal_content_slot<'player>(
+        &self,
+        player: &'player Arc<Player>,
+        data: Bytes,
+        version: JavaMinecraftVersion,
+        physical_index: usize,
+    ) -> Option<(
+        Bytes,
+        Option<pumpkin_inventory::player::player_inventory::PlayerInventoryDelivery<'player>>,
+    )> {
+        use pumpkin_inventory::screen_handler::player_screen_inventory_index;
+        use pumpkin_protocol::{
+            codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetContainerSlot,
+        };
+
+        let mut input = data.as_ref();
+        input.get_var_int().ok()?;
+        input.get_container_id(&version).ok()?;
+        let (state_id, count) = if version >= JavaMinecraftVersion::V_1_17_1 {
+            (input.get_var_int().ok()?.0, input.get_var_int().ok()?.0)
+        } else {
+            (0, i32::from(input.get_i16_be().ok()?))
+        };
+        if !(0..=4096).contains(&count) {
+            return None;
+        }
+        let Some(slot) =
+            (0..count).find(|slot| player_screen_inventory_index(*slot) == Some(physical_index))
+        else {
+            return Some((data, None));
+        };
+        for _ in 0..slot {
+            skip_inventory_wire_stack(&mut input, version)?;
+        }
+        let start = data.len() - input.len();
+        skip_inventory_wire_stack(&mut input, version)?;
+
+        let inventory = player.inventory();
+        let stack = inventory.get_slot(physical_index);
+        let serializer = ItemStackSerializer(std::borrow::Cow::Borrowed(&stack));
+        let replacement = CSetContainerSlot::new(0, state_id, slot as i16, &serializer);
+        let (primary, extras) =
+            self.translate_outgoing(self.serialize_packet(&replacement).ok()?, false);
+        let replacement = primary
+            .into_iter()
+            .chain(extras)
+            .find_map(|packet| translated_inventory_slot(&packet, version, slot, physical_index))?;
+        let current_player = self.player.load();
+        if self.version.load() != version
+            || !current_player
+                .as_ref()
+                .as_ref()
+                .is_some_and(|current| Arc::ptr_eq(current, player))
+        {
+            return None;
+        }
+        let delivery = inventory.lock_matching_slots([(physical_index, &stack)])?;
+        let mut projected = data[..start].to_vec();
+        projected.extend_from_slice(&replacement);
+        projected.extend_from_slice(input);
+        Some((projected.into(), Some(delivery)))
     }
 
     fn inventory_update_overlaps(

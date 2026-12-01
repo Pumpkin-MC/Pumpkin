@@ -190,14 +190,20 @@ pub trait InventoryPlayer: Send + Sync {
         window_type: Option<WindowType>,
     );
 
+    /// Implementations that invoke callbacks must override this method and
+    /// acquire the delivery guard after callbacks, immediately before enqueue.
     fn enqueue_screen_packet(
         &self,
         packet: ScreenPacket<'_>,
         is_current: Option<ScreenUpdateContext<'_>>,
     ) {
-        if is_current.is_some_and(|context| context.lock_if_current().is_none()) {
-            return;
-        }
+        let _delivery = match is_current {
+            Some(context) => match context.lock_if_current() {
+                Some(guard) => Some(guard),
+                None => return,
+            },
+            None => None,
+        };
         match packet {
             ScreenPacket::Content(packet, window) => self.enqueue_inventory_packet(&packet, window),
             ScreenPacket::Slot(packet, window, slots) => {

@@ -2363,18 +2363,16 @@ impl EntityTracker {
         let track_deltas = entity_type.track_deltas;
         let entity_id = entity.get_entity().entity_id;
 
+        let dashmap::mapref::entry::Entry::Vacant(entry) = self.entity_map.entry(entity_id) else {
+            return;
+        };
         let tracked = Arc::new(TrackedEntity::new(
             entity.clone(),
             range,
             update_interval,
             track_deltas,
         ));
-        match self.entity_map.entry(entity_id) {
-            dashmap::mapref::entry::Entry::Occupied(_) => return,
-            dashmap::mapref::entry::Entry::Vacant(entry) => {
-                entry.insert(tracked.clone());
-            }
-        }
+        drop(entry.insert(tracked.clone()));
 
         let players = world.players.load();
         tracked.update_players(players.as_ref(), world);
@@ -3133,9 +3131,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pairing_does_not_queue_a_passenger_removed_by_its_observer() -> TestResult {
-        use crate::entity::vehicle::minecart::MinecartEntity;
+        use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 
-        struct DismountOnLink(Arc<MinecartEntity>, i32, AtomicBool);
+        struct DismountOnLink(Arc<AbstractMinecart>, i32, AtomicBool);
         impl EventRwHandler<PacketSentEvent> for DismountOnLink {
             fn handle<'a>(
                 &'a self,
@@ -3164,11 +3162,11 @@ mod tests {
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::new(
             world.clone(),
             CENTER,
-            &EntityType::MINECART,
-        )));
+            MinecartType::Rideable,
+        ));
         let entity = cart.get_entity();
         assert!(world.spawn_entity(cart.clone()));
         let tracker = world
@@ -3203,7 +3201,10 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn passenger_pairing_filters_extras_for_the_removed_rider() -> TestResult {
-        use crate::entity::{passive::pig::PigEntity, vehicle::minecart::MinecartEntity};
+        use crate::entity::{
+            passive::pig::PigEntity,
+            vehicle::minecart::{AbstractMinecart, MinecartType},
+        };
 
         const UNRELATED: VarInt = VarInt(98_765);
         struct RemoveRider(Arc<PigEntity>, i32, AtomicBool);
@@ -3248,11 +3249,11 @@ mod tests {
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let rider = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::new(
             world.clone(),
             CENTER,
-            &EntityType::MINECART,
-        )));
+            MinecartType::Rideable,
+        ));
         assert!(world.spawn_entity(rider.clone()));
         let tracker = world
             .entity_tracker
@@ -3289,7 +3290,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn java_pairing_retries_a_contended_passenger_snapshot() -> TestResult {
-        use crate::entity::vehicle::minecart::MinecartEntity;
+        use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
@@ -3298,11 +3299,11 @@ mod tests {
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let (rider, _rider_peer) = java_rider(&server, &world, "jeb_")?;
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::new(
             world.clone(),
             CENTER,
-            &EntityType::MINECART,
-        )));
+            MinecartType::Rideable,
+        ));
         let entity = cart.get_entity();
         assert!(world.spawn_entity(cart.clone()));
         let tracker = world
@@ -3414,11 +3415,11 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bedrock_pairing_resends_the_surviving_rider_in_the_front_seat() -> TestResult {
-        use crate::entity::vehicle::minecart::MinecartEntity;
+        use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
         use crate::world::item_inventory_tests::bedrock_player;
         use pumpkin_protocol::bedrock::client::CSetActorLink;
 
-        struct DismountFront(Arc<MinecartEntity>, i32, AtomicBool);
+        struct DismountFront(Arc<AbstractMinecart>, i32, AtomicBool);
         impl EventRwHandler<PacketSentEvent> for DismountFront {
             fn handle<'a>(
                 &'a self,
@@ -3445,11 +3446,11 @@ mod tests {
         let (viewer, mut packets) = bedrock_player(&server, &world, "Notch").await?;
         let (front, _front_peer) = java_rider(&server, &world, "jeb_")?;
         let (back, _back_peer) = java_rider(&server, &world, "deadmau5")?;
-        let cart = Arc::new(MinecartEntity::new(Entity::new(
+        let cart = Arc::new(AbstractMinecart::new(
             world.clone(),
             CENTER,
-            &EntityType::MINECART,
-        )));
+            MinecartType::Rideable,
+        ));
         let entity = cart.get_entity();
         assert!(world.spawn_entity(cart.clone()));
         let tracker = world

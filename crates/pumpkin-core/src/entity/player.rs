@@ -2200,10 +2200,6 @@ impl Player {
     }
 
     /// Publishes the physical slots changed by a completed screen action.
-    pub(crate) fn publish_screen_equipment(&self, before: &[ItemStack; 8]) {
-        self.publish_committed_screen_equipment(before, &self.screen_equipment());
-    }
-
     pub(crate) fn publish_committed_screen_equipment(
         &self,
         before: &[ItemStack; 8],

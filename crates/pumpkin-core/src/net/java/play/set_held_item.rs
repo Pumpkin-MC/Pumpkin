@@ -22,6 +22,9 @@ impl JavaClient {
         }
 
         let inv = player.inventory();
+        if slot != inv.get_selected_slot() {
+            player.living_entity.stop_using_main_hand();
+        }
         inv.set_selected_slot(slot);
         let stack = inv.held_item();
         let equipment = &[(EquipmentSlot::MAIN_HAND, stack)];

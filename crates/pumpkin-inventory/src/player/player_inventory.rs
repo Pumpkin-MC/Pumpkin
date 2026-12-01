@@ -45,8 +45,25 @@ pub struct PlayerInventory {
 }
 
 pub struct PlayerInventoryDelivery<'a> {
-    _main: Option<std::sync::RwLockReadGuard<'a, [ItemStack; PlayerInventory::MAIN_SIZE]>>,
-    _equipment: Option<std::sync::MutexGuard<'a, EntityEquipment>>,
+    main: Option<std::sync::RwLockReadGuard<'a, [ItemStack; PlayerInventory::MAIN_SIZE]>>,
+    equipment: Option<std::sync::MutexGuard<'a, EntityEquipment>>,
+    equipment_slots: &'a FxHashMap<usize, EquipmentSlot>,
+}
+
+impl PlayerInventoryDelivery<'_> {
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&ItemStack> {
+        self.main.as_ref()?.get(index).or_else(|| {
+            let key = self.equipment_slots.get(&index)?;
+            Some(
+                self.equipment
+                    .as_ref()?
+                    .equipment
+                    .get(key)
+                    .unwrap_or(ItemStack::EMPTY),
+            )
+        })
+    }
 }
 
 impl PlayerInventory {
@@ -271,21 +288,6 @@ impl PlayerInventory {
         slot < Self::HOTBAR_SIZE
     }
 
-    /// Adds a stack to any available slot, prioritizing stacking with existing items.
-    fn add_stack(&self, stack: ItemStack) -> usize {
-        let mut slot_index = self.get_occupied_slot_with_room_for_stack(&stack);
-
-        if slot_index == -1 {
-            slot_index = self.get_empty_slot();
-        }
-
-        if slot_index == -1 {
-            usize::from(stack.item_count)
-        } else {
-            self.add_stack_to_slot(slot_index as usize, stack)
-        }
-    }
-
     fn insert_into_available_slot(&self, stack: &mut ItemStack) -> Option<usize> {
         // Select and write under the same guards. Another writer cannot take
         // the chosen slot between the search and the insertion.
@@ -475,7 +477,9 @@ impl PlayerInventory {
         loop {
             i = stack.item_count;
             if slot == -1 {
-                stack.set_count(self.add_stack(stack.clone()) as u8);
+                if self.insert_into_available_slot(stack).is_none() {
+                    break;
+                }
             } else {
                 stack.set_count(self.add_stack_to_slot(slot as usize, stack.clone()) as u8);
             }
@@ -584,10 +588,25 @@ impl PlayerInventory {
         let mut slots = slots.into_iter().peekable();
         if slots.peek().is_none() {
             return Some(PlayerInventoryDelivery {
-                _main: None,
-                _equipment: None,
+                main: None,
+                equipment: None,
+                equipment_slots: &self.equipment_slots,
             });
         }
+        let delivery = self.lock_for_delivery();
+        slots
+            .all(|(index, expected)| {
+                delivery.get(index).is_some_and(|current| {
+                    current.are_equal(expected)
+                        && (expected.is_empty() || current.uid == expected.uid)
+                })
+            })
+            .then_some(delivery)
+    }
+
+    /// Locks both storage areas in inventory order through packet delivery.
+    #[must_use]
+    pub fn lock_for_delivery(&self) -> PlayerInventoryDelivery<'_> {
         let main = self
             .main_inventory
             .read()
@@ -596,20 +615,11 @@ impl PlayerInventory {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots
-            .all(|(index, expected)| {
-                let Some(current) = main.get(index).or_else(|| {
-                    let key = self.equipment_slots.get(&index)?;
-                    Some(equipment.equipment.get(key).unwrap_or(ItemStack::EMPTY))
-                }) else {
-                    return false;
-                };
-                current.are_equal(expected) && (expected.is_empty() || current.uid == expected.uid)
-            })
-            .then_some(PlayerInventoryDelivery {
-                _main: Some(main),
-                _equipment: Some(equipment),
-            })
+        PlayerInventoryDelivery {
+            main: Some(main),
+            equipment: Some(equipment),
+            equipment_slots: &self.equipment_slots,
+        }
     }
 
     /// Sets the item in the specified slot (synchronously).
@@ -651,7 +661,7 @@ impl PlayerInventory {
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if equipment.equipment.get(slot).is_some_and(matches) {
+            if matches(equipment.equipment.get(slot).unwrap_or(ItemStack::EMPTY)) {
                 equipment.put(slot, update);
                 return true;
             }
@@ -854,6 +864,19 @@ mod tests {
         let equipment_slots = Arc::new(build_equipment_slots());
         let entity_equipment = Arc::new(Mutex::new(EntityEquipment::new()));
         PlayerInventory::new(entity_equipment, equipment_slots)
+    }
+
+    #[test]
+    fn replace_slot_if_same_accepts_an_unset_equipment_slot() {
+        let inventory = create_test_inventory();
+        let offhand = PlayerInventory::OFF_HAND_SLOT;
+        let empty = inventory.get_slot(offhand);
+        assert!(empty.is_empty());
+        let arrow = ItemStack::new(1, &Item::ARROW);
+
+        assert!(inventory.replace_slot_if_same(offhand, &empty, arrow.clone()));
+        assert!(!inventory.replace_slot_if_same(offhand, &empty, ItemStack::EMPTY.clone()));
+        assert_eq!(inventory.get_slot(offhand).uid, arrow.uid);
     }
 
     #[test]
