@@ -6,8 +6,13 @@ use std::sync::Arc;
 
 use crate::entity::{
     Entity, EntityBase,
-    mob::{Mob, MobEntity, skeleton::SkeletonEntityBase},
+    mob::{
+        Mob, MobEntity,
+        skeleton::SkeletonEntityBase,
+        spawn::{EntitySpawnReason, SpawnGroupData},
+    },
 };
+use crate::world::World;
 
 pub struct StraySkeletonEntity {
     entity: Arc<SkeletonEntityBase>,
@@ -22,6 +27,23 @@ impl StraySkeletonEntity {
 }
 
 impl Mob for StraySkeletonEntity {
+    fn get_ambient_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.ambient_sound
+    }
+
+    fn mob_ride_tick(&self) {
+        crate::entity::mob::copy_steered_vehicle_body_yaw(self);
+    }
+
+    fn finalize_spawn(
+        &self,
+        world: &Arc<World>,
+        _reason: EntitySpawnReason,
+        group_data: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        super::finalize_skeleton_spawn(self, world, group_data)
+    }
+
     fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
         crate::entity::mob::monster_walk_target_value(self, pos)
     }

@@ -47,6 +47,14 @@ impl WitherSkeletonEntity {
 }
 
 impl Mob for WitherSkeletonEntity {
+    fn get_ambient_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.ambient_sound
+    }
+
+    fn mob_ride_tick(&self) {
+        crate::entity::mob::copy_steered_vehicle_body_yaw(self);
+    }
+
     fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
         crate::entity::mob::monster_walk_target_value(self, pos)
     }
@@ -79,7 +87,7 @@ impl Mob for WitherSkeletonEntity {
         _reason: EntitySpawnReason,
         group_data: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
-        let group_data = self.default_finalize_spawn(world, group_data);
+        let group_data = super::finalize_skeleton_spawn(self, world, group_data);
         self.entity
             .mob_entity
             .living_entity

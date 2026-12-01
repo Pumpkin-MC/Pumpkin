@@ -113,6 +113,14 @@ pub fn monster_walk_target_value<M: Mob + ?Sized>(mob: &M, pos: &BlockPos) -> f3
         .get_pathfinding_cost_from_light_levels(pos)
 }
 
+/// Vanilla `AbstractSkeleton.rideTick` and `Drowned.rideTick`: face the way the steered mob faces.
+pub fn copy_steered_vehicle_body_yaw<M: Mob + ?Sized>(mob: &M) {
+    if let Some(vehicle) = mob.get_mob_entity().steered().vehicle() {
+        let body_yaw = vehicle.get_entity().body_yaw.load();
+        mob.get_entity().body_yaw.store(body_yaw);
+    }
+}
+
 /// The mob whose navigation and movement control a mob drives: its own, or the mob it steers.
 pub struct SteeredMob<'a> {
     rider: &'a MobEntity,

@@ -17,7 +17,11 @@ use crate::entity::{
         restrict_sun::RestrictSunGoal, revenge::RevengeGoal, wander_around::WanderAroundGoal,
     },
     ai::target_match::TargetMatch,
-    mob::{Mob, MobEntity, equipment::RegionalDifficulty},
+    mob::{
+        Mob, MobEntity,
+        equipment::{RegionalDifficulty, roll_halloween_head},
+        spawn::SpawnGroupData,
+    },
 };
 use crate::world::World;
 
@@ -122,6 +126,20 @@ impl SkeletonEntityBase {
 
         mob_arc
     }
+}
+
+/// Vanilla `AbstractSkeleton.finalizeSpawn`.
+///
+/// Spawn equipment is rolled later by `equip_mob_on_spawn`. Its helmet replaces a Halloween
+/// head, which matches vanilla skipping the head roll when a helmet was rolled.
+pub fn finalize_skeleton_spawn<M: Mob + ?Sized>(
+    mob: &M,
+    world: &Arc<World>,
+    group_data: Option<SpawnGroupData>,
+) -> Option<SpawnGroupData> {
+    let group_data = mob.default_finalize_spawn(world, group_data);
+    roll_halloween_head(mob.get_mob_entity(), &mut mob.get_random());
+    group_data
 }
 
 /// Vanilla `AbstractSkeleton.canUseNonMeleeWeapon`.
