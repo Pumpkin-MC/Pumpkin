@@ -342,6 +342,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:loot_entity_context_and_nested_tables" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/loot_entity_context_and_nested_tables.json"
         )),
+        "pumpkin:minecart_carries_chest_boat_to_hopper" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/minecart_carries_chest_boat_to_hopper.json"
+        )),
+        "pumpkin:minecart_dismounts_beside_its_motion" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/minecart_dismounts_beside_its_motion.json"
+        )),
         "pumpkin:note_block_instrument_and_power" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/note_block_instrument_and_power.json"
         )),
@@ -612,6 +618,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:target_block_projectile_hit" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/target_block_projectile_hit.json"
         )),
+        "pumpkin:tnt_minecart_explodes_after_fall" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tnt_minecart_explodes_after_fall.json"
+        )),
         "pumpkin:tnt_primed_by_redstone_torch" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tnt_primed_by_redstone_torch.json"
         )),
@@ -626,6 +635,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:tripwire_entity_collision" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_entity_collision.json"
+        )),
+        "pumpkin:villager_stays_when_player_is_far" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/villager_stays_when_player_is_far.json"
         )),
         "pumpkin:wall_connects_to_fence_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_connects_to_fence_gate.json"
@@ -644,6 +656,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:wall_under_full_block_turns_tall" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_under_full_block_turns_tall.json"
+        )),
+        "pumpkin:wandering_trader_stays_when_player_is_far" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wandering_trader_stays_when_player_is_far.json"
         )),
         "pumpkin:water_flow_breaks_redstone_torch" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/water_flow_breaks_redstone_torch.json"
@@ -791,6 +806,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:light_weighted_pressure_plate_counts_entities",
         "pumpkin:list_counts_visible_simulated_players",
         "pumpkin:loot_entity_context_and_nested_tables",
+        "pumpkin:minecart_carries_chest_boat_to_hopper",
+        "pumpkin:minecart_dismounts_beside_its_motion",
         "pumpkin:note_block_instrument_and_power",
         "pumpkin:note_block_instruments_bone_iron_soul_pumpkin",
         "pumpkin:note_block_instruments_clay_gold_wool_ice",
@@ -881,17 +898,20 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:summon_command_regression",
         "pumpkin:target_block_egg_hit_emits_pulse_and_clears",
         "pumpkin:target_block_projectile_hit",
+        "pumpkin:tnt_minecart_explodes_after_fall",
         "pumpkin:tnt_primed_by_redstone_torch",
         "pumpkin:tnt_redstone_ignites",
         "pumpkin:torch_and_soul_torch_break_without_support",
         "pumpkin:trapdoor_wooden_variants_redstone",
         "pumpkin:tripwire_entity_collision",
+        "pumpkin:villager_stays_when_player_is_far",
         "pumpkin:wall_connects_to_fence_gate",
         "pumpkin:wall_connects_to_iron_bars_and_glass_pane",
         "pumpkin:wall_corner_raises_center_post",
         "pumpkin:wall_straight_line_has_no_center_post",
         "pumpkin:wall_torch_breaks_when_wall_removed",
         "pumpkin:wall_under_full_block_turns_tall",
+        "pumpkin:wandering_trader_stays_when_player_is_far",
         "pumpkin:water_flow_breaks_redstone_torch",
         "pumpkin:water_flows_downward_into_hole",
         "pumpkin:water_flows_horizontally_to_neighbors",

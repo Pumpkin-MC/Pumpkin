@@ -8,6 +8,7 @@ use pumpkin_data::potion::Effect;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 
 use crate::entity::ai::behavior::hunting;
+use crate::entity::effect::add_effect_to_players_around;
 use crate::entity::mob::guardian::GUARDIAN_HUNTS;
 use crate::entity::{
     Entity, EntityBase,
@@ -17,8 +18,10 @@ use crate::entity::{
     },
     mob::{Mob, MobEntity},
 };
+use crate::world::World;
 
 const EFFECT_INTERVAL: i32 = 1200;
+const EFFECT_RADIUS: f64 = 50.0;
 
 pub struct ElderGuardianEntity {
     pub mob_entity: MobEntity,
@@ -58,6 +61,10 @@ impl Mob for ElderGuardianEntity {
         &self.mob_entity
     }
 
+    fn check_spawn_obstruction(&self, world: &World) -> bool {
+        world.is_unobstructed(self.get_entity())
+    }
+
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         let entity = &self.mob_entity.living_entity.entity;
         if !entity.is_alive() {
@@ -65,25 +72,29 @@ impl Mob for ElderGuardianEntity {
         }
 
         if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % EFFECT_INTERVAL == 0 {
-            let pos = entity.pos.load();
-            let world = entity.world.load();
-            let players = world.get_nearby_players(pos, 50.0);
-            let packet = CGameEvent::new(GameEvent::PlayElderGuardianMobAppearance, 1.0);
-
+            let mining_fatigue = Effect {
+                effect_type: &StatusEffect::MINING_FATIGUE,
+                duration: 6000,
+                amplifier: 2,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            };
+            let players = add_effect_to_players_around(
+                &entity.world.load(),
+                Some(self),
+                entity.pos.load(),
+                EFFECT_RADIUS,
+                &mining_fatigue,
+                EFFECT_INTERVAL,
+            );
+            let packet = CGameEvent::new(
+                GameEvent::PlayElderGuardianMobAppearance,
+                if entity.is_silent() { 0.0 } else { 1.0 },
+            );
             for player in players {
                 player.try_send_client_packet(&packet);
-                player.add_effect_with_source(
-                    Effect {
-                        effect_type: &StatusEffect::MINING_FATIGUE,
-                        duration: 6000,
-                        amplifier: 2,
-                        ambient: false,
-                        show_particles: true,
-                        show_icon: true,
-                        blend: false,
-                    },
-                    self,
-                );
             }
         }
     }
