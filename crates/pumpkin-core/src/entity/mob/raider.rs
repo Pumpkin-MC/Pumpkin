@@ -12,11 +12,13 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
+use crate::entity::EntityBase;
 use crate::entity::ai::behavior::fleeing::Flee;
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::item::ItemEntity;
 use crate::entity::mob::Mob;
 use crate::entity::mob::patrol::{PatrolData, PatrollingMonster};
 
@@ -63,6 +65,21 @@ pub fn create_ominous_banner() -> ItemStack {
 #[must_use]
 pub const fn is_ominous_banner(stack: &ItemStack) -> bool {
     stack.item.id == Item::WHITE_BANNER.id
+}
+
+/// Vanilla `Raider.ALLOWED_ITEMS`: only dropped ominous banners count.
+fn is_dropped_ominous_banner(entity: &dyn EntityBase) -> bool {
+    entity
+        .cast_any()
+        .downcast_ref::<ItemEntity>()
+        .is_some_and(|item| {
+            is_ominous_banner(
+                &item
+                    .get_item_stack()
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        })
 }
 
 pub struct RaiderData {
@@ -250,9 +267,7 @@ impl Goal for ObtainRaidLeaderBannerGoal {
         let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
         let nearby = world.get_entities_at_box(&bb);
 
-        nearby
-            .iter()
-            .any(|e| *e.get_entity().entity_type == EntityType::ITEM)
+        nearby.iter().any(|e| is_dropped_ominous_banner(e.as_ref()))
     }
 
     fn controls(&self) -> Controls {
@@ -274,7 +289,7 @@ impl Goal for ObtainRaidLeaderBannerGoal {
         let nearby = world.get_entities_at_box(&bb);
 
         for cand in nearby {
-            if *cand.get_entity().entity_type == EntityType::ITEM {
+            if is_dropped_ominous_banner(cand.as_ref()) {
                 let cand_pos = cand.get_entity().pos.load();
                 let dist = pos.squared_distance_to_vec(&cand_pos);
                 if dist < 2.0 {
@@ -401,3 +416,34 @@ impl Goal for RaiderMoveThroughVillageGoal {
 }
 
 pub use crate::entity::ai::goal::pathfind_to_raid::PathfindToRaidGoal;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::Entity;
+    use crate::entity::ai::test_support::world;
+
+    #[tokio::test]
+    async fn only_ominous_banners_attract_raiders() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let dropped = |stack| {
+            ItemEntity::new(
+                Entity::new(
+                    world.clone(),
+                    Vector3::new(0.5, 64.0, 0.5),
+                    &EntityType::ITEM,
+                ),
+                stack,
+            )
+        };
+
+        assert!(is_dropped_ominous_banner(&dropped(create_ominous_banner())));
+        assert!(!is_dropped_ominous_banner(&dropped(ItemStack::new(
+            1,
+            &Item::DIAMOND_SWORD
+        ))));
+        world.level.shutdown().await;
+        Ok(())
+    }
+}
