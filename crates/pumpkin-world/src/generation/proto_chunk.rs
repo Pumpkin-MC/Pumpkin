@@ -343,9 +343,15 @@ impl ProtoChunk {
             .collect();
 
         proto_chunk.copy_sections_from(&chunk_data.section);
-        proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
 
         let saved_stage = StagedChunkEnum::from(chunk_data.status);
+        // From the carvers on the heightmaps follow the blocks. Stored ones can be stale
+        // (older builds wrote them transposed), and the light pass reads them as column tops.
+        if saved_stage >= StagedChunkEnum::Carvers {
+            proto_chunk.recompute_heightmaps_from_blocks();
+        } else {
+            proto_chunk.copy_heightmaps_from(&chunk_data.heightmap, chunk_data.section.min_y);
+        }
         proto_chunk.stage = saved_stage;
         if let super::generator::WorldGenerator::Noise(generator) = generator
             && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
@@ -646,7 +652,6 @@ impl ProtoChunk {
         let bottom_y = self.generation_bottom_y() as i32;
         let max_populated_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
         let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
-        let default_y = (self.bottom_y() as i32 - 1) as i16;
 
         for lx in 0..16 {
             for lz in 0..16 {
@@ -657,57 +662,79 @@ impl ProtoChunk {
                 } else {
                     (prev_surface as i32).min(top_y)
                 };
-                let mut surface_found = false;
-                let mut ocean_floor_found = false;
-                let mut motion_blocking_found = false;
-                let mut motion_blocking_no_leaves_found = false;
+                self.scan_heightmap_column(index, lx, lz, bottom_y, col_top_y);
+            }
+        }
+    }
 
-                self.flat_surface_height_map[index] = default_y;
-                self.flat_ocean_floor_height_map[index] = default_y;
-                self.flat_motion_blocking_height_map[index] = default_y;
-                self.flat_motion_blocking_no_leaves_height_map[index] = default_y;
+    /// Rebuilds every heightmap from the blocks, over the whole stored column. A chunk
+    /// loaded from disk can carry stale heightmaps, and can hold blocks above the
+    /// generation height, which `prime_heightmaps` stops at.
+    pub fn recompute_heightmaps_from_blocks(&mut self) {
+        let bottom_y = self.bottom_y() as i32;
+        let top_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
+        for lx in 0..16 {
+            for lz in 0..16 {
+                let index = Self::local_position_to_height_map_index(lx, lz);
+                self.scan_heightmap_column(index, lx, lz, bottom_y, top_y);
+            }
+        }
+        self.snapshot_wg_heightmaps();
+    }
 
-                for y in (bottom_y..=col_top_y).rev() {
-                    let block_index = Self::local_pos_to_block_index(lx, y - bottom_y, lz);
-                    let Some(&state_id) = self.flat_block_map.get(block_index) else {
-                        continue;
-                    };
-                    if state_id == BlockStateId::AIR {
-                        continue;
-                    }
-                    let state = state_id.to_state();
-                    if !state.is_air() {
-                        if !surface_found {
-                            self.flat_surface_height_map[index] = y as i16;
-                            surface_found = true;
-                        }
-                        let block = BlockId::from_state_id(state_id);
-                        let blocks_movement = blocks_movement(state, block);
-                        if blocks_movement && !ocean_floor_found {
-                            self.flat_ocean_floor_height_map[index] = y as i16;
-                            ocean_floor_found = true;
-                        }
-                        let is_liquid = state.is_liquid();
-                        if (blocks_movement || is_liquid) && !motion_blocking_found {
-                            self.flat_motion_blocking_height_map[index] = y as i16;
-                            motion_blocking_found = true;
-                        }
-                        if (blocks_movement || is_liquid)
-                            && !block.has_tag(tag::Block::MINECRAFT_LEAVES)
-                            && !motion_blocking_no_leaves_found
-                        {
-                            self.flat_motion_blocking_no_leaves_height_map[index] = y as i16;
-                            motion_blocking_no_leaves_found = true;
-                        }
-                    }
-                    if surface_found
-                        && ocean_floor_found
-                        && motion_blocking_found
-                        && motion_blocking_no_leaves_found
-                    {
-                        break;
-                    }
+    /// Sets the four heightmaps of one column from its highest matching block at or below
+    /// `top_y`, or to below the world when there is none.
+    fn scan_heightmap_column(&mut self, index: usize, lx: i32, lz: i32, bottom_y: i32, top_y: i32) {
+        let default_y = (self.bottom_y() as i32 - 1) as i16;
+        let mut surface_found = false;
+        let mut ocean_floor_found = false;
+        let mut motion_blocking_found = false;
+        let mut motion_blocking_no_leaves_found = false;
+
+        self.flat_surface_height_map[index] = default_y;
+        self.flat_ocean_floor_height_map[index] = default_y;
+        self.flat_motion_blocking_height_map[index] = default_y;
+        self.flat_motion_blocking_no_leaves_height_map[index] = default_y;
+
+        for y in (bottom_y..=top_y).rev() {
+            let block_index = Self::local_pos_to_block_index(lx, y - bottom_y, lz);
+            let Some(&state_id) = self.flat_block_map.get(block_index) else {
+                continue;
+            };
+            if state_id == BlockStateId::AIR {
+                continue;
+            }
+            let state = state_id.to_state();
+            if !state.is_air() {
+                if !surface_found {
+                    self.flat_surface_height_map[index] = y as i16;
+                    surface_found = true;
                 }
+                let block = BlockId::from_state_id(state_id);
+                let blocks_movement = blocks_movement(state, block);
+                if blocks_movement && !ocean_floor_found {
+                    self.flat_ocean_floor_height_map[index] = y as i16;
+                    ocean_floor_found = true;
+                }
+                let is_liquid = state.is_liquid();
+                if (blocks_movement || is_liquid) && !motion_blocking_found {
+                    self.flat_motion_blocking_height_map[index] = y as i16;
+                    motion_blocking_found = true;
+                }
+                if (blocks_movement || is_liquid)
+                    && !block.has_tag(tag::Block::MINECRAFT_LEAVES)
+                    && !motion_blocking_no_leaves_found
+                {
+                    self.flat_motion_blocking_no_leaves_height_map[index] = y as i16;
+                    motion_blocking_no_leaves_found = true;
+                }
+            }
+            if surface_found
+                && ocean_floor_found
+                && motion_blocking_found
+                && motion_blocking_no_leaves_found
+            {
+                break;
             }
         }
     }

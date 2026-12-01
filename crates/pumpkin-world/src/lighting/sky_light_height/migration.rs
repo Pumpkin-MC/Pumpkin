@@ -80,6 +80,12 @@ impl SkyLightHeightMigration {
         Some(SkyLightHeight::from_raw(value))
     }
 
+    /// Drops the persisted value, so the next access derives it from the current chunk.
+    /// Only for a chunk whose cache is still empty, right after loading.
+    pub(crate) fn discard_persisted(chunk: &ChunkData) {
+        chunk.remove_custom_data(Self::NAMESPACE, Self::KEY);
+    }
+
     /// Returns the cached/loaded/computed sky light cut height for this chunk,
     /// computing and persisting it on first access only.
     pub fn ensure_lazy(

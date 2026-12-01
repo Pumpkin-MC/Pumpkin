@@ -265,6 +265,17 @@ impl ChunkHeightmaps {
         (val as i32) + min_y - 1
     }
 
+    /// Whether both hold the same height in every column of every map. A missing map
+    /// reads as all columns empty, so it equals an all-empty one.
+    #[must_use]
+    pub fn same_columns(&self, other: &Self, min_y: i32) -> bool {
+        ChunkHeightmapType::ALL.iter().all(|&hm_type| {
+            (0..16).all(|x| {
+                (0..16).all(|z| self.get(hm_type, x, z, min_y) == other.get(hm_type, x, z, min_y))
+            })
+        })
+    }
+
     /// Applies a block change to every heightmap in a single downward walk.
     ///
     /// Each map settles on its own predicate, so one walk reads and unpacks a column block
@@ -932,22 +943,56 @@ impl ChunkData {
             .set_relative_block(relative_x, relative_y, relative_z, block_state_id);
     }
 
-    //TODO: Tracking heightmaps update.
+    /// Rebuilds every heightmap from the blocks.
     pub fn calculate_heightmap(&self) -> ChunkHeightmaps {
-        let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
+        let min_y = self.section.min_y;
         let mut heightmaps = ChunkHeightmaps::default();
+        self.section.with_blocks(|sections| {
+            // Top down. An all-air section holds no column top, so it is never walked.
+            let filled: Vec<(i32, &BlockPalette)> = sections
+                .iter()
+                .enumerate()
+                .rev()
+                .filter(|(_, section)| !section.has_only_air())
+                .map(|(index, section)| (min_y + (index * BlockPalette::SIZE) as i32, section))
+                .collect();
 
-        for x in 0..16 {
-            for z in 0..16 {
-                self.populate_heightmaps(&mut heightmaps, highest_non_empty_subchunk, x, z);
+            for x in 0..16 {
+                for z in 0..16 {
+                    let mut found = [false; ChunkHeightmapType::ALL.len()];
+                    'column: for &(base_y, section) in &filled {
+                        for y in (0..BlockPalette::SIZE).rev() {
+                            let state_id = section.get(x, y, z);
+                            if is_air(state_id) {
+                                continue;
+                            }
+                            let state = BlockState::from_id(state_id);
+                            for hm_type in ChunkHeightmapType::ALL {
+                                let idx = hm_type as usize;
+                                if !found[idx] && hm_type.is_opaque(state) {
+                                    heightmaps.set(
+                                        hm_type,
+                                        x as i32,
+                                        z as i32,
+                                        base_y + y as i32,
+                                        min_y,
+                                    );
+                                    found[idx] = true;
+                                }
+                            }
+                            if found.iter().all(|&f| f) {
+                                break 'column;
+                            }
+                        }
+                    }
+                    for hm_type in ChunkHeightmapType::ALL {
+                        if !found[hm_type as usize] {
+                            heightmaps.set(hm_type, x as i32, z as i32, min_y - 1, min_y);
+                        }
+                    }
+                }
             }
-        }
-
-        // log::info!("WorldSurface:");
-        // heightmaps.log_heightmap(ChunkHeightmapType::WorldSurface, self.section.min_y);
-        // log::info!("MotionBlocking:");
-        // heightmaps.log_heightmap(ChunkHeightmapType::MotionBlocking, self.section.min_y);
-        // log::info!("min_y: {}", self.section.min_y);
+        });
         heightmaps
     }
 
