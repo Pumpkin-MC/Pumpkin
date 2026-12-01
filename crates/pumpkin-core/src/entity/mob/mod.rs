@@ -105,6 +105,14 @@ pub mod zombified_piglin;
 
 pub use metadata::MobMetadata;
 
+/// Vanilla `Monster.getWalkTargetValue`: darker spots score higher.
+pub fn monster_walk_target_value<M: Mob + ?Sized>(mob: &M, pos: &BlockPos) -> f32 {
+    -mob.get_entity()
+        .world
+        .load()
+        .get_pathfinding_cost_from_light_levels(pos)
+}
+
 /// The mob whose navigation and movement control a mob drives: its own, or the mob it steers.
 pub struct SteeredMob<'a> {
     rider: &'a MobEntity,
@@ -112,6 +120,12 @@ pub struct SteeredMob<'a> {
 }
 
 impl SteeredMob<'_> {
+    /// Vanilla `getControlledVehicle` when it is a mob this one steers.
+    #[must_use]
+    pub fn vehicle(&self) -> Option<&dyn EntityBase> {
+        self.vehicle.as_deref()
+    }
+
     #[must_use]
     pub fn mob_entity(&self) -> &MobEntity {
         self.vehicle

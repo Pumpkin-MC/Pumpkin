@@ -12,9 +12,9 @@ use crate::entity::{
     ai::behavior::fleeing::{self, Flee},
     ai::behavior::hunting::{self, Hunt},
     ai::goal::{
-        bow_attack::BowAttackGoal, look_around::RandomLookAroundGoal,
-        look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
-        swim::SwimGoal, wander_around::WanderAroundGoal,
+        bow_attack::BowAttackGoal, flee_sun::FleeSunGoal, look_around::RandomLookAroundGoal,
+        look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal,
+        restrict_sun::RestrictSunGoal, revenge::RevengeGoal, wander_around::WanderAroundGoal,
     },
     ai::target_match::TargetMatch,
     mob::{Mob, MobEntity, equipment::RegionalDifficulty},
@@ -42,17 +42,41 @@ const SKELETON_HUNTS: &[Hunt] = &[
     hunting::baby_turtles(3, true),
 ];
 
+const HARD_ATTACK_INTERVAL: i32 = 20;
+const NORMAL_ATTACK_INTERVAL: i32 = 40;
+const INCREASED_HARD_ATTACK_INTERVAL: i32 = 50;
+const INCREASED_NORMAL_ATTACK_INTERVAL: i32 = 70;
+
 pub struct SkeletonEntityBase {
     pub mob_entity: MobEntity,
 }
 
 impl SkeletonEntityBase {
     pub fn new(entity: Entity) -> Arc<Self> {
-        Self::with_hunts(entity, &[])
+        Self::build(entity, &[], HARD_ATTACK_INTERVAL, NORMAL_ATTACK_INTERVAL)
     }
 
     /// `extra` goes first, like vanilla subclasses adding targets before `super`.
     pub fn with_hunts(entity: Entity, extra: &[Hunt]) -> Arc<Self> {
+        Self::build(entity, extra, HARD_ATTACK_INTERVAL, NORMAL_ATTACK_INTERVAL)
+    }
+
+    /// Bogged and parched shoot slower (vanilla `INCREASED_*_ATTACK_INTERVAL`).
+    pub fn with_increased_attack_interval(entity: Entity) -> Arc<Self> {
+        Self::build(
+            entity,
+            &[],
+            INCREASED_HARD_ATTACK_INTERVAL,
+            INCREASED_NORMAL_ATTACK_INTERVAL,
+        )
+    }
+
+    fn build(
+        entity: Entity,
+        extra: &[Hunt],
+        hard_attack_interval: i32,
+        attack_interval: i32,
+    ) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
         let mob = Self { mob_entity };
         let mob_arc = Arc::new(mob);
@@ -64,12 +88,19 @@ impl SkeletonEntityBase {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
             let target_selector = &mob_arc.mob_entity.target_selector;
 
-            goal_selector.add_goal(0, Box::new(SwimGoal::default()));
-            // TODO: RestrictSunGoal(2) and FleeSunGoal(3), once both match vanilla.
+            goal_selector.add_goal(2, Box::new(RestrictSunGoal::new()));
+            goal_selector.add_goal(3, Box::new(FleeSunGoal::new(1.0)));
             fleeing::apply(goal_selector, SKELETON_FLEES);
             // Vanilla `reassessWeaponGoal`: the bow or the melee goal at 4, by the held weapon.
-            // TODO: attack interval per type and difficulty (vanilla 40, 20 on hard; bogged and parched 70, 50 on hard).
-            goal_selector.add_goal(4, Box::new(BowAttackGoal::new(1.0, 20, 15.0)));
+            goal_selector.add_goal(
+                4,
+                Box::new(BowAttackGoal::new(
+                    1.0,
+                    hard_attack_interval,
+                    attack_interval,
+                    15.0,
+                )),
+            );
             goal_selector.add_goal(
                 4,
                 Box::new(
@@ -91,6 +122,12 @@ impl SkeletonEntityBase {
 
         mob_arc
     }
+}
+
+/// Vanilla `AbstractSkeleton.canUseNonMeleeWeapon`.
+#[must_use]
+pub const fn can_use_non_melee_weapon(stack: &ItemStack) -> bool {
+    stack.item.id == Item::BOW.id
 }
 
 pub fn wants_to_pick_up<M: Mob + ?Sized>(mob: &M, stack: &ItemStack) -> bool {

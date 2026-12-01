@@ -30,7 +30,7 @@ pub struct BoggedSkeletonEntity {
 
 impl BoggedSkeletonEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
-        let entity = SkeletonEntityBase::new(entity);
+        let entity = SkeletonEntityBase::with_increased_attack_interval(entity);
         Arc::new(Self {
             entity,
             sheared: AtomicBool::new(false),
@@ -87,6 +87,18 @@ impl CustomSound for BoggedSkeletonEntity {
 }
 
 impl Mob for BoggedSkeletonEntity {
+    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
+        crate::entity::mob::monster_walk_target_value(self, pos)
+    }
+
+    fn can_use_non_melee_weapon(&self, stack: &ItemStack) -> bool {
+        super::can_use_non_melee_weapon(stack)
+    }
+
+    fn get_preferred_weapon_type(&self) -> Option<&'static pumpkin_data::tag::Tag> {
+        Some(&pumpkin_data::tag::Item::MINECRAFT_SKELETON_PREFERRED_WEAPONS)
+    }
+
     fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
         super::wants_to_pick_up(self, stack)
     }
