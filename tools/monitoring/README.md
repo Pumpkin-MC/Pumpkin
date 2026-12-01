@@ -7,9 +7,9 @@ Build with `cargo build --locked -p pumpkin --features monitoring` to enable the
 address = "0.0.0.0:9090"
 ```
 
-The endpoint uses plain HTTP and has no authentication. If only a native scraper on the same host needs access, set the address to `127.0.0.1:9090`. An invalid address or bind failure is logged and the game server continues running.
+The exporter serves metrics at `/metrics` and also responds on other paths. It serves its health check at `/health`. The listener uses plain HTTP and has no authentication. If only a native scraper on the same host needs access, set the address to `127.0.0.1:9090`. An invalid address or bind failure is logged and the game server continues running.
 
-Build native Rust plugins with the same `pumpkin-core/monitoring` feature setting as the server, since that feature affects the native plugin ABI.
+Pumpkin loads and saves the monitoring configuration in every build. The listener starts when Pumpkin is built with the `monitoring` feature. Native plugins built for ABI version 11 can use either feature setting.
 
 ```yaml
 scrape_configs:
@@ -28,7 +28,19 @@ Start Pumpkin on the Docker host with monitoring enabled and its default listene
 ./tools/monitoring/up.sh
 ```
 
-The first run uses OpenSSL to generate a Grafana admin password and saves it in `tools/monitoring/.env`. Later runs reuse that file. Grafana listens on port `3000` and Prometheus listens on port `9091`, both on `0.0.0.0`. Sign in to Grafana as `admin` with the saved password. **Pumpkin Overview** opens by default and links to the provisioned dashboards in the **Pumpkin** folder. Rate graphs need several scrapes, and the latency graph needs a connected player with a measured ping. If Pumpkin uses a different scrape address, update `tools/monitoring/prometheus.yml`. Docker volumes retain Grafana settings and up to seven days of Prometheus data.
+The first run uses OpenSSL to generate a Grafana admin password and saves it in `tools/monitoring/.env`. Later runs reuse that file. On the Docker host, open `http://127.0.0.1:3000` and sign in as `admin` with the saved password. Grafana reaches Prometheus over the Compose network at `http://prometheus:9090`. Prometheus has no published host port.
+
+For public access, run an HTTPS reverse proxy on the Docker host and forward the Grafana domain to `http://127.0.0.1:3000`. Set `GRAFANA_ROOT_URL=https://grafana.example.com/` in `tools/monitoring/.env`, using your public Grafana URL, then run `up.sh` to apply it. Sign in using the HTTPS URL. Bind Pumpkin’s `/metrics` listener to a private host address that the Prometheus container can reach, and update the scrape target as needed. Forward only Grafana through the public proxy. [Grafana reverse proxy guide](https://grafana.com/tutorials/run-grafana-behind-a-proxy/)
+
+**Pumpkin Overview** opens by default and links to the provisioned dashboards in the **Pumpkin** folder. Rate graphs need several scrapes, and the latency graph needs a connected player with a measured ping. Docker volumes retain Grafana settings and up to seven days of Prometheus data.
+
+If Pumpkin uses a different scrape address, update the target in `tools/monitoring/prometheus.yml`. Before the first startup, make the edit and run `up.sh` as shown above. A running stack needs to be restarted to pick up the edit because Compose does not configure automatic reload. Run the following command from the repository root.
+
+```sh
+./tools/monitoring/down.sh && ./tools/monitoring/up.sh
+```
+
+This recreates the containers with the updated configuration and preserves the named volumes.
 
 Run `./tools/monitoring/down.sh` to stop the stack and keep its data and saved password.
 

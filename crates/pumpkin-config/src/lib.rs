@@ -183,12 +183,10 @@ pub struct AdvancedConfiguration {
     /// Update checker configuration.
     pub update_checker: UpdateCheckerConfig,
     /// Prometheus scrape endpoint configuration.
-    #[cfg(feature = "monitoring")]
     pub monitoring: MonitoringConfig,
 }
 
 /// Configuration for the Prometheus scrape endpoint.
-#[cfg(feature = "monitoring")]
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 pub struct MonitoringConfig {
@@ -196,7 +194,6 @@ pub struct MonitoringConfig {
     pub address: String,
 }
 
-#[cfg(feature = "monitoring")]
 impl Default for MonitoringConfig {
     fn default() -> Self {
         Self {
