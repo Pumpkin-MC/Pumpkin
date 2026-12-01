@@ -170,6 +170,8 @@ pub struct ProtoChunk {
     /// to a proto chunk and rebuilt does not silently lose it. Plugins own most of what
     /// lives in here; dropping it is data loss, not a recomputable cache miss.
     pub custom_data: NbtCompound,
+    /// Root tags Pumpkin does not model, carried for the same reason as `custom_data`.
+    pub preserved_tags: NbtCompound,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -294,6 +296,7 @@ impl ProtoChunk {
             fluid_ticks: Vec::new(),
             sky_light_height: 0,
             custom_data: NbtCompound::new(),
+            preserved_tags: NbtCompound::new(),
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
@@ -322,6 +325,11 @@ impl ProtoChunk {
         crate::lighting::SkyLightHeightMigration::persist_locked(chunk_data, &mut custom_data);
         proto_chunk.custom_data = custom_data.clone();
         drop(custom_data);
+        proto_chunk.preserved_tags = chunk_data
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
 
         // Chunks loaded from disk carry their block entities in the chunk data.
         // Keep them so the world can create the block entities when the chunk

@@ -1,4 +1,5 @@
 use crate::chunk::format::LightContainer;
+use crate::chunk::io::Dirtiable;
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkLight};
 use crate::chunk_system::Chunk;
 use crate::chunk_system::generation_cache::Cache;
@@ -815,7 +816,10 @@ impl SkyLightPropagator {
                     (Chunk::Level(_), None) => unreachable!("guard taken for every level chunk"),
                 };
 
-                for y in (bottom_y..=max_check_y).rev() {
+                // A roof at the ceiling puts the exclusive top above the column. That cell
+                // reads as 0 and would end the centre scan before the lit cells below it.
+                let column_top = bottom_y + (column.len() * 16) as i32 - 1;
+                for y in (bottom_y..=max_check_y.min(column_top)).rev() {
                     // Missing section = 0, not PROTO_MISSING.
                     let light = light_in(
                         column,
@@ -957,6 +961,10 @@ impl SkyLightPropagator {
                                 },
                             );
                         });
+                        drop(light_engine);
+                        if !c.is_dirty() {
+                            c.mark_dirty(true);
+                        }
                     }
                 }
             }
@@ -1068,12 +1076,10 @@ mod tests {
     use pumpkin_data::dimension::Dimension;
     use std::sync::Arc;
 
-    const SECTIONS: usize = 24;
-    const MIN_Y: i32 = -64;
     const SURFACE: i32 = 60;
 
     fn sky_light(chunk: &ChunkData, local_x: usize, y: i32, local_z: usize) -> u8 {
-        let relative = (y - MIN_Y) as usize;
+        let relative = (y - chunk.section.min_y) as usize;
         chunk
             .light_engine
             .lock()
@@ -1083,7 +1089,7 @@ mod tests {
     }
 
     fn block_light(chunk: &ChunkData, local_x: usize, y: i32, local_z: usize) -> u8 {
-        let relative = (y - MIN_Y) as usize;
+        let relative = (y - chunk.section.min_y) as usize;
         chunk
             .light_engine
             .lock()
@@ -1103,7 +1109,7 @@ mod tests {
         let mut updates = Vec::new();
         for local_x in 0..16usize {
             for local_z in 0..16usize {
-                for y in MIN_Y..=SURFACE {
+                for y in chunk.section.min_y..=SURFACE {
                     updates.push((local_x, y, local_z, Block::STONE.default_state.id));
                 }
             }
@@ -1121,10 +1127,10 @@ mod tests {
             .light_engine
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        light.sky_light = (0..SECTIONS)
+        light.sky_light = (0..chunk.section.count)
             .map(|_| LightContainer::new_empty(0))
             .collect();
-        light.block_light = (0..SECTIONS)
+        light.block_light = (0..chunk.section.count)
             .map(|_| LightContainer::new_empty(0))
             .collect();
         drop(light);
@@ -1234,7 +1240,7 @@ mod tests {
                         .light_engine
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    let relative = (BURIED - MIN_Y) as usize;
+                    let relative = (BURIED - chunk.section.min_y) as usize;
                     light.sky_light[relative / 16].set(0, relative % 16, 5, STORED);
                     drop(light);
                     Chunk::Level(chunk)
@@ -1253,6 +1259,52 @@ mod tests {
             sky_light(neighbour, 0, BURIED, 5),
             STORED,
             "the pass re-descended a lit neighbour and overwrote its stored light"
+        );
+    }
+
+    /// A roof at the build limit makes every column's exclusive top the ceiling itself. The
+    /// shaft under a leaves block in that roof still has to spread sideways into the dark.
+    #[test]
+    fn a_shaft_through_a_roof_at_the_ceiling_lights_the_air_beside_it() {
+        let mut cache = Cache::new(-1, -1, 3);
+        for dx in 0..3 {
+            for dz in 0..3 {
+                let (x, z) = (-1 + dx, -1 + dz);
+                let mut proto = proto_chunk(x, z);
+                let ceiling = proto.bottom_y() as i32 + proto.height() as i32 - 1;
+                for local_x in 0..16 {
+                    for local_z in 0..16 {
+                        proto.set_block_state(
+                            local_x,
+                            ceiling,
+                            local_z,
+                            Block::STONE.default_state,
+                        );
+                    }
+                }
+                if (x, z) == (0, 0) {
+                    proto.set_block_state(8, ceiling, 8, Block::OAK_LEAVES.default_state);
+                }
+                cache.chunks.push(Chunk::Proto(Box::new(proto)));
+            }
+        }
+
+        LightEngine::new().initialize_light(&mut cache, &LightingEngineConfig::Default, true);
+
+        let Chunk::Proto(center) = &cache.chunks[(3 * 3) / 2] else {
+            panic!("the centre is not a proto chunk");
+        };
+        let sky = |local_x: usize, y: i32, local_z: usize| {
+            let relative = (y - center.bottom_y() as i32) as usize;
+            center.light.sky_light[relative / 16].get(local_x, relative % 16, local_z)
+        };
+        let below_roof = center.bottom_y() as i32 + center.height() as i32 - 3;
+        let shaft = sky(8, below_roof, 8);
+        assert!(shaft > 1, "the descent did not pass the leaves");
+        assert_eq!(
+            sky(9, below_roof, 8),
+            shaft - 1,
+            "the shaft under the roof was never seeded"
         );
     }
 

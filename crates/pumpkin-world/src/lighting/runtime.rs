@@ -378,6 +378,11 @@ impl DynamicLightEngine {
             cursor.sky_light(pos)
         };
         if entry.from_emission && stored < entry.level {
+            // Vanilla drains every queue in one run, so its emitter is still there. The budget
+            // can carry this entry into a later tick, after the emitter is gone.
+            if cursor.block_state(pos).luminance < entry.level {
+                return None;
+            }
             if !cursor.set_block_light(pos, entry.level) {
                 return None;
             }
@@ -872,8 +877,8 @@ impl DynamicLightEngine {
 #[cfg(test)]
 mod tests {
     use super::{
-        ChunkCursor, ChunkData, DynamicLightEngine, LocalCounters, SkyLightHeightMigration,
-        SkyLightTier,
+        ChunkCursor, ChunkData, DynamicLightEngine, FxHashSet, LIGHT_UPDATES_PER_PASS,
+        LocalCounters, SkyLightHeightMigration, SkyLightTier,
     };
     use crate::chunk::format::LightContainer;
     use crate::level::Level;
@@ -1039,57 +1044,63 @@ mod tests {
     /// observed, because nothing drained in between.
     #[tokio::test]
     async fn repeated_touches_settle_on_the_state_the_position_ended_on() {
-        let (level, _dir) = level_with(&[(0, 0)]);
         let pos = BlockPos::new(8, SURFACE + 3, 8);
-        let chunk = level
-            .loaded_chunks
-            .get(&Vector2::new(0, 0))
-            .expect("loaded")
-            .clone();
-
-        let settle = |engine: &DynamicLightEngine| {
-            assert!(
-                (0..64).any(|_| !engine.drain_queued(&level).leftover),
-                "light updates did not converge"
-            );
+        let beside = BlockPos::new(9, SURFACE + 3, 8);
+        // Each engine gets its own chunk, so neither run starts from light the other left.
+        let fresh = || {
+            let (level, dir) = level_with(&[(0, 0)]);
+            let chunk = level
+                .loaded_chunks
+                .get(&Vector2::new(0, 0))
+                .expect("loaded")
+                .clone();
+            (level, chunk, dir)
         };
-
-        let set = |id| {
+        let set = |chunk: &ChunkData, id| {
             chunk.set_block_absolute_y(8, pos.0.y, 8, id);
+        };
+        let observe = |engine: &DynamicLightEngine, level: &Arc<Level>| {
+            (
+                engine.get_block_light_level(level, &pos),
+                engine.get_block_light_level(level, &beside),
+            )
         };
 
         // Toggled several times, ending lit.
+        let (many_level, many_chunk, _many_dir) = fresh();
         let many = DynamicLightEngine::new();
         for i in 0..8 {
-            set(if i % 2 == 0 {
-                Block::GLOWSTONE.default_state.id
-            } else {
-                Block::AIR.default_state.id
-            });
-            many.update_lighting_at(&level, pos);
+            set(
+                &many_chunk,
+                if i % 2 == 0 {
+                    Block::GLOWSTONE.default_state.id
+                } else {
+                    Block::AIR.default_state.id
+                },
+            );
+            many.update_lighting_at(&many_level, pos);
         }
-        set(Block::GLOWSTONE.default_state.id);
-        many.update_lighting_at(&level, pos);
-        settle(&many);
-        let after_many = many.get_block_light_level(&level, &pos);
+        set(&many_chunk, Block::GLOWSTONE.default_state.id);
+        many.update_lighting_at(&many_level, pos);
+        settle(&many, &many_level);
+        let after_many = observe(&many, &many_level);
 
+        let luminance = Block::GLOWSTONE.default_state.luminance;
         assert_eq!(
             after_many,
-            Some(Block::GLOWSTONE.default_state.luminance),
-            "the surviving glowstone must light its own cell"
+            (Some(luminance), Some(luminance - 1)),
+            "the surviving glowstone must light its own cell and spread from it"
         );
 
         // The same end state reached in one touch has to agree.
+        let (once_level, once_chunk, _once_dir) = fresh();
         let once = DynamicLightEngine::new();
-        set(Block::AIR.default_state.id);
-        once.update_lighting_at(&level, pos);
-        settle(&once);
-        set(Block::GLOWSTONE.default_state.id);
-        once.update_lighting_at(&level, pos);
-        settle(&once);
+        set(&once_chunk, Block::GLOWSTONE.default_state.id);
+        once.update_lighting_at(&once_level, pos);
+        settle(&once, &once_level);
 
         assert_eq!(
-            once.get_block_light_level(&level, &pos),
+            observe(&once, &once_level),
             after_many,
             "collapsing the repeats changed the result"
         );
@@ -1259,6 +1270,34 @@ mod tests {
         chunk.set_block_absolute_y(pos.0.x as usize, pos.0.y, pos.0.z as usize, id);
         engine.update_lighting_at(level, pos);
         settle(engine, level);
+    }
+
+    /// An emission increase left over by the budget must not light a cell whose emitter was
+    /// removed before the increase ran.
+    #[tokio::test]
+    async fn a_leftover_emission_does_not_outlive_its_emitter() {
+        let (level, _dir) = level_with(&[(0, 0)]);
+        let chunk = level
+            .loaded_chunks
+            .get(&Vector2::new(0, 0))
+            .expect("loaded")
+            .clone();
+        let engine = DynamicLightEngine::new();
+        let pos = BlockPos::new(8, SURFACE + 2, 8);
+
+        chunk.set_block_absolute_y(8, pos.0.y, 8, Block::GLOWSTONE.default_state.id);
+        engine.update_lighting_at(&level, pos);
+        // Only the node checks, as when the budget runs out before the increases.
+        let tally = LocalCounters::new(&engine.counters);
+        let mut cursor = ChunkCursor::new(&level, &tally);
+        let mut budget = LIGHT_UPDATES_PER_PASS;
+        engine.check_pending_nodes(&mut cursor, &mut budget, &mut FxHashSet::default());
+
+        chunk.set_block_absolute_y(8, pos.0.y, 8, Block::AIR.default_state.id);
+        engine.update_lighting_at(&level, pos);
+        settle(&engine, &level);
+
+        assert_eq!(engine.get_block_light_level(&level, &pos), Some(0));
     }
 
     /// Vanilla `BlockLightEngine.propagateDecrease`: a lit emitter the decrease reaches is
