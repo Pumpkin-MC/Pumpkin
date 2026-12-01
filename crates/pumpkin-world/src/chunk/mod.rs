@@ -83,6 +83,11 @@ pub struct ChunkData {
     pub inhabited_time: AtomicU64,
     pub custom_data: std::sync::Mutex<NbtCompound>,
     pub sky_light_height_cache: std::sync::atomic::AtomicU32,
+    /// Root tags this server does not model, kept verbatim so a save does not
+    /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
+    /// `carving_mask` and others; writing the chunk back without them loses
+    /// map data that nothing here can regenerate.
+    pub preserved_tags: std::sync::Mutex<NbtCompound>,
 }
 
 pub struct ChunkEntityData {
@@ -91,8 +96,8 @@ pub struct ChunkEntityData {
     /// Chunk Z
     pub z: i32,
     pub data: std::sync::Mutex<Vec<NbtCompound>>,
-    /// Set once the serialized entities have been consumed and spawned. From then on the
-    /// live entity list is the source of truth and `data` is rebuilt from it on every save.
+    /// Whether the live entity list is authoritative. Activation consumes `data`, and
+    /// unloading restores the saved records and clears this flag.
     pub live: AtomicBool,
 
     pub dirty: AtomicBool,
@@ -689,6 +694,7 @@ impl ChunkData {
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
             custom_data: std::sync::Mutex::new(NbtCompound::new()),
             sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
+            preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
         }
     }
 
