@@ -96,6 +96,10 @@ impl Mob for BoggedSkeletonEntity {
         self.get_entity().entity_type.ambient_sound
     }
 
+    fn fluid_jump_velocity(&self) -> f64 {
+        super::fluid_jump_velocity(self)
+    }
+
     fn mob_ride_tick(&self) {
         crate::entity::mob::copy_steered_vehicle_body_yaw(self);
     }

@@ -142,6 +142,22 @@ pub fn finalize_skeleton_spawn<M: Mob + ?Sized>(
     group_data
 }
 
+/// Vanilla `Mob.jumpInLiquid`: a mob whose navigation can't float gets a strong push up,
+/// which is how a skeleton climbs out of water or lava onto the next path node.
+pub fn fluid_jump_velocity<M: Mob + ?Sized>(mob: &M) -> f64 {
+    if mob
+        .get_mob_entity()
+        .navigator
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .can_float()
+    {
+        0.04
+    } else {
+        0.3
+    }
+}
+
 /// Vanilla `AbstractSkeleton.canUseNonMeleeWeapon`.
 #[must_use]
 pub const fn can_use_non_melee_weapon(stack: &ItemStack) -> bool {
