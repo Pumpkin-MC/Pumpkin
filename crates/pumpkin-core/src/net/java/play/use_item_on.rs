@@ -52,7 +52,7 @@ impl JavaClient {
                 server;
                 event;
                 'cancelled: {
-                    self.sync_block_state_to_client(player, &world, position);
+                    player.sync_block_state(&world, position);
                     return Ok(());
                 }
             }}
@@ -86,7 +86,7 @@ impl JavaClient {
             server;
             event;
             'cancelled: {
-                self.sync_block_state_to_client(player, &world, position);
+                player.sync_block_state(&world, position);
                 return Ok(());
             }
         }}

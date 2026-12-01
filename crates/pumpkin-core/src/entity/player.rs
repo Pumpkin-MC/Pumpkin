@@ -276,6 +276,7 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::IdOr;
 use pumpkin_protocol::SoundEvent;
 use pumpkin_protocol::bedrock::client::container_open::CContainerOpen;
+use pumpkin_protocol::bedrock::client::update_block::CUpdateBlock;
 use pumpkin_protocol::bedrock::client::{CUpdateEquip, HORSE_CONTAINER_TYPE};
 use pumpkin_protocol::bedrock::server::actor_event::{ActorEventID, SActorEvent};
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -3708,10 +3709,8 @@ impl Player {
                 );
                 if finished && matches!(p.client.as_ref(), ClientPlatform::Bedrock(_)) {
                     p.stop_mining();
-                    if !p.break_block(&pos)
-                        && let ClientPlatform::Bedrock(client) = p.client.as_ref()
-                    {
-                        client.sync_block_state_to_client(self, &world, pos);
+                    if !p.break_block(&pos) {
+                        p.sync_block_state(&world, pos);
                     }
                 }
             }
@@ -3887,9 +3886,40 @@ impl Player {
             position,
             BlockBreakingProgress::Stop,
         );
-        // Delayed destroy is Java only.
-        if let ClientPlatform::Java(client) = self.client.as_ref() {
-            client.sync_block_state_to_client(self, world, position);
+        self.sync_block_state(world, position);
+    }
+
+    /// Resends the block at `position`, unless an event moved the player out of `world`.
+    pub(crate) fn sync_block_state(&self, world: &Arc<World>, position: BlockPos) {
+        if !Arc::ptr_eq(&self.world(), world) {
+            return;
+        }
+        let state_id = world.get_block_state_id(&position);
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&CBlockUpdate::new(
+                    position,
+                    VarInt(i32::from(state_id.as_u16())),
+                ));
+                // A predicted break removed the client's block entity; the block update alone
+                // recreates it empty (sign text, banner patterns, skull profile... vanish).
+                // Re-send its data after the block-change ACK so the client applies it to the
+                // restored block.
+                if world.get_block_entity(&position).is_some() {
+                    client
+                        .pending_block_entity_resync
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(position);
+                }
+            }
+            ClientPlatform::Bedrock(client) => {
+                client.try_enqueue_client_packet(&CUpdateBlock::new(
+                    position,
+                    BlockState::to_be_network_id(state_id),
+                ));
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 
@@ -3904,6 +3934,11 @@ impl Player {
     }
 
     pub(crate) fn stop_mining(&self) {
+        self.stop_mining_in(&self.world());
+    }
+
+    /// Stops mining and clears the break animation in `world`, where the mining started.
+    pub(crate) fn stop_mining_in(&self, world: &World) {
         let was_mining = self.mining.swap(false, Ordering::Relaxed);
         let stage = self.current_block_destroy_stage.swap(-1, Ordering::Relaxed);
         self.current_block_breaking_speed
@@ -3914,11 +3949,7 @@ impl Player {
                 .mining_pos
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.world().set_block_breaking(
-                &self.living_entity.entity,
-                pos,
-                BlockBreakingProgress::Stop,
-            );
+            world.set_block_breaking(&self.living_entity.entity, pos, BlockBreakingProgress::Stop);
         }
     }
 
@@ -5488,7 +5519,7 @@ impl Player {
     }
 
     /// Vanilla `ServerPlayerGameMode.destroyBlock` checks, then breaks the block.
-    pub fn destroy_block(
+    fn destroy_block(
         self: &Arc<Self>,
         server: &Server,
         world: &Arc<World>,

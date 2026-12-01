@@ -44,7 +44,7 @@ impl JavaClient {
                             .plugin_manager
                             .fire_blocking(&server_arc, interact_event);
                         if interact_event.cancelled {
-                            self.sync_block_state_to_client(player, &world, position);
+                            player.sync_block_state(&world, position);
                             self.update_sequence(player_action.sequence.0);
                             return;
                         }
@@ -69,27 +69,7 @@ impl JavaClient {
                     }
                     // interact and damage events may move the player or change it
                     if !Arc::ptr_eq(&player.world(), &world) {
-                        let mut mining_pos = player
-                            .mining_pos
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let tracked_pos = *mining_pos;
-                        let was_mining = player.mining.swap(false, Ordering::Relaxed);
-                        let stage = player
-                            .current_block_destroy_stage
-                            .swap(-1, Ordering::Relaxed);
-                        player
-                            .current_block_breaking_speed
-                            .store(0, Ordering::Relaxed);
-                        *mining_pos = BlockPos::ZERO;
-                        drop(mining_pos);
-                        if was_mining || stage >= 0 {
-                            world.set_block_breaking(
-                                entity,
-                                tracked_pos,
-                                BlockBreakingProgress::Stop,
-                            );
-                        }
+                        player.stop_mining_in(&world);
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }
@@ -97,7 +77,7 @@ impl JavaClient {
 
                     let gamemode = player.gamemode.load();
                     if player.block_action_restricted(block) {
-                        self.sync_block_state_to_client(player, &world, position);
+                        player.sync_block_state(&world, position);
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }
@@ -105,19 +85,8 @@ impl JavaClient {
                     // TODO: do validation
                     // TODO: Config
                     if gamemode == GameMode::Creative {
-                        // Block break & play sound
-                        let new_state = player.destroy_block(
-                            server,
-                            &world,
-                            &position,
-                            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
-                        );
-                        if new_state.is_some() {
-                            server
-                                .block_registry
-                                .broken(&world, block, player, &position, server, state);
-                        }
-                        self.sync_block_state_to_client(player, &world, position);
+                        player.break_block(&position);
+                        player.sync_block_state(&world, position);
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }
@@ -138,7 +107,7 @@ impl JavaClient {
                         // Instant break
                         if speed >= 1.0 {
                             player.break_block(&position);
-                            self.sync_block_state_to_client(player, &world, position);
+                            player.sync_block_state(&world, position);
                         } else {
                             player.mining.store(true, Ordering::Relaxed);
                             player
@@ -233,7 +202,7 @@ impl JavaClient {
                     let speed = block::calc_block_breaking(player, state, block);
                     if state.is_air() || speed <= 0.0 {
                         player.stop_mining();
-                        self.sync_block_state_to_client(player, &world, location);
+                        player.sync_block_state(&world, location);
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }
@@ -241,7 +210,7 @@ impl JavaClient {
                     if gamemode == GameMode::Creative {
                         player.stop_mining();
                         player.break_block(&location);
-                        self.sync_block_state_to_client(player, &world, location);
+                        player.sync_block_state(&world, location);
                         self.update_sequence(player_action.sequence.0);
                         return;
                     }
@@ -253,7 +222,7 @@ impl JavaClient {
                     if progress >= FINISHED_DIGGING_PROGRESS_THRESHOLD {
                         player.stop_mining();
                         player.break_block(&location);
-                        self.sync_block_state_to_client(player, &world, location);
+                        player.sync_block_state(&world, location);
                     } else {
                         // Vanilla `hasDelayedDestroy`: a finish can arrive before the server
                         // tick has caught up, so keep mining until progress reaches 1.0.
@@ -311,31 +280,5 @@ impl JavaClient {
             self.packet_sequence.load(Ordering::Relaxed).max(sequence),
             Ordering::Relaxed,
         );
-    }
-
-    pub(crate) fn sync_block_state_to_client(
-        &self,
-        player: &Player,
-        world: &Arc<World>,
-        position: BlockPos,
-    ) {
-        // event moved the player
-        if !Arc::ptr_eq(&player.world(), world) {
-            return;
-        }
-        let synced_state_id = world.get_block_state_id(&position);
-        self.try_send_packet(&CBlockUpdate::new(
-            position,
-            VarInt(i32::from(synced_state_id.as_u16())),
-        ));
-        // A predicted break removed the client's block entity; the block update alone recreates
-        // it empty (sign text, banner patterns, skull profile... vanish). Re-send its data after
-        // the block-change ACK so the client applies it to the restored block.
-        if world.get_block_entity(&position).is_some() {
-            self.pending_block_entity_resync
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .push(position);
-        }
     }
 }

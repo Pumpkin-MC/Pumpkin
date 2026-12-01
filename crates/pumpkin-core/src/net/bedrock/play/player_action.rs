@@ -43,21 +43,11 @@ impl BedrockClient {
                 }
 
                 if player.gamemode.load() == GameMode::Creative {
-                    let new_state = player.destroy_block(
-                        server,
-                        &world,
-                        &location,
-                        BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_DROPS,
-                    );
-                    if new_state.is_some() {
-                        server
-                            .block_registry
-                            .broken(&world, block, player, &location, server, state);
-                    } else {
-                        self.sync_block_state_to_client(player, &world, location);
+                    if !player.break_block(&location) {
+                        player.sync_block_state(&world, location);
                     }
                 } else if player.block_action_restricted(block) {
-                    self.sync_block_state_to_client(player, &world, location);
+                    player.sync_block_state(&world, location);
                 } else if !state.is_air() {
                     let starts_breaking = !player.mining.load(Ordering::Relaxed)
                         || *player
@@ -78,7 +68,7 @@ impl BedrockClient {
                     if speed >= 1.0 {
                         player.stop_mining();
                         if !player.break_block(&location) {
-                            self.sync_block_state_to_client(player, &world, location);
+                            player.sync_block_state(&world, location);
                         }
                     } else {
                         // Bedrock faces use the same order as Java's `Direction`; Continue
@@ -157,10 +147,10 @@ impl BedrockClient {
                     {
                         player.stop_mining();
                         if !player.break_block(&location) {
-                            self.sync_block_state_to_client(player, &world, location);
+                            player.sync_block_state(&world, location);
                         }
                     } else {
-                        self.sync_block_state_to_client(player, &world, location);
+                        player.sync_block_state(&world, location);
                         if matches!(action, PlayerAction::StopDestroyBlock) {
                             player.stop_mining();
                         } else {
@@ -244,19 +234,5 @@ impl BedrockClient {
             // TODO
             _ => {}
         }
-    }
-
-    pub fn sync_block_state_to_client(
-        &self,
-        player: &Player,
-        world: &Arc<crate::world::World>,
-        position: BlockPos,
-    ) {
-        if !Arc::ptr_eq(&player.world(), world) {
-            return;
-        }
-        let runtime_id =
-            pumpkin_data::BlockState::to_be_network_id(world.get_block_state_id(&position));
-        self.try_enqueue_client_packet(&CUpdateBlock::new(position, runtime_id));
     }
 }
