@@ -2384,6 +2384,26 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Runs when the mob dies, before the death effects, where vanilla subclasses override `die`.
     fn on_die(&self, _source: Option<&dyn EntityBase>) {}
 
+    /// Whether projectiles and raycasts can hit this mob directly (vanilla `Entity.isPickable`).
+    fn mob_can_hit(&self) -> bool {
+        true
+    }
+
+    /// Extra hitbox sub-entities owned by this mob (vanilla `EnderDragon.getSubEntities`).
+    fn mob_sub_entities(&self) -> Vec<Arc<dyn EntityBase>> {
+        Vec::new()
+    }
+
+    /// Whether this mob handles its own death animation and removal (vanilla `EnderDragon.tickDeath`).
+    fn mob_handles_death_tick(&self) -> bool {
+        false
+    }
+
+    /// Lets a mob handle `/kill` directly; returns true when it performed the kill itself.
+    fn mob_kill(&self) -> bool {
+        false
+    }
+
     fn get_preferred_weapon_type(&self) -> Option<&'static pumpkin_data::tag::Tag> {
         None
     }
@@ -3390,7 +3410,21 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn can_hit(&self) -> bool {
-        true
+        self.mob_can_hit()
+    }
+
+    fn sub_entities(&self) -> Vec<Arc<dyn EntityBase>> {
+        self.mob_sub_entities()
+    }
+
+    fn handles_death_tick(&self) -> bool {
+        self.mob_handles_death_tick()
+    }
+
+    fn kill(&self, caller: &dyn EntityBase) {
+        if !self.mob_kill() {
+            caller.damage(caller, f32::MAX, DamageType::GENERIC_KILL);
+        }
     }
 
     fn deflection(&self, projectile: &dyn EntityBase) -> ProjectileDeflection {

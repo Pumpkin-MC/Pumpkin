@@ -1,18 +1,23 @@
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockStateId};
+use pumpkin_util::math::boundingbox::EntityDimensions;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::{chunk::ChunkHeightmapType, world::BlockFlags};
 use std::sync::atomic::Ordering;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 use crate::entity::{
     Entity, EntityBase,
     living::LivingEntity,
     mob::{Mob, MobEntity},
     player::Player,
+    projectile::abstract_arrow::is_abstract_arrow,
 };
+use crate::world::World;
 
 pub mod flight_history;
 pub mod phase;
@@ -29,6 +34,32 @@ const FLAP_SPEED: f32 = 0.2;
 pub const FLY_ACCEL: f64 = 0.1;
 pub const FLY_SPEED: f64 = 0.6;
 const ARENA_RADIUS: f64 = 192.0;
+const SITTING_ALLOWED_DAMAGE_PERCENTAGE: f32 = 0.25;
+const SITTING_PROJECTILE_IGNITE_SECONDS: f32 = 1.0;
+const MIN_DAMAGE_THRESHOLD: f32 = 0.01;
+const DEFAULT_EYE_HEIGHT_FACTOR: f32 = 0.85;
+
+/// Vanilla `EnderDragon` sub-entity hitbox slots in `subEntities` order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum DragonPartKind {
+    Head,
+    Neck,
+    Body,
+    Tail,
+    Wing,
+}
+
+/// Vanilla `EnderDragon` constructor part definitions `(kind, width, height)` in `subEntities` order.
+const PART_SPECS: [(DragonPartKind, f32, f32); 8] = [
+    (DragonPartKind::Head, 1.0, 1.0),
+    (DragonPartKind::Neck, 3.0, 3.0),
+    (DragonPartKind::Body, 5.0, 3.0),
+    (DragonPartKind::Tail, 2.0, 2.0),
+    (DragonPartKind::Tail, 2.0, 2.0),
+    (DragonPartKind::Tail, 2.0, 2.0),
+    (DragonPartKind::Wing, 4.0, 2.0),
+    (DragonPartKind::Wing, 4.0, 2.0),
+];
 
 const NODE_ADJACENCY: [u32; NODE_COUNT] = [
     6146, 8197, 8202, 16404, 32808, 32848, 65696, 131392, 131712, 263424, 526848, 525313, 1581057,
@@ -161,13 +192,26 @@ pub fn find_path(
 pub struct EnderDragonPart {
     pub entity: Entity,
     pub dragon_uuid: uuid::Uuid,
+    pub kind: DragonPartKind,
+    dragon_entity_id: i32,
+    parent: Weak<EnderDragonEntity>,
 }
 
 impl EnderDragonPart {
-    pub const fn new(entity: Entity, dragon_uuid: uuid::Uuid) -> Self {
+    #[must_use]
+    pub const fn new(
+        entity: Entity,
+        dragon_uuid: uuid::Uuid,
+        dragon_entity_id: i32,
+        kind: DragonPartKind,
+        parent: Weak<EnderDragonEntity>,
+    ) -> Self {
         Self {
             entity,
             dragon_uuid,
+            kind,
+            dragon_entity_id,
+            parent,
         }
     }
 }
@@ -177,17 +221,34 @@ impl EntityBase for EnderDragonPart {
         &self.entity
     }
 
-    fn damage(&self, source: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {
-        let world = self.entity.world.load();
-        if let Some(dragon_base) = world
-            .entities
-            .load()
-            .iter()
-            .find(|e| e.get_entity().entity_uuid == self.dragon_uuid)
-        {
-            return dragon_base.damage(source, amount, damage_type);
+    fn parent_entity_id(&self) -> Option<i32> {
+        Some(self.dragon_entity_id)
+    }
+
+    fn damage_with_context(
+        &self,
+        _caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        if self.entity.is_removed() || self.entity.is_invulnerable_to(&damage_type, cause) {
+            return false;
         }
-        false
+        let Some(dragon) = self.parent.upgrade() else {
+            return false;
+        };
+        dragon.hurt_part(
+            dragon.as_ref(),
+            self.kind,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        )
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {
@@ -197,6 +258,7 @@ impl EntityBase for EnderDragonPart {
     fn get_living_entity(&self) -> Option<&LivingEntity> {
         None
     }
+
     fn can_hit(&self) -> bool {
         true
     }
@@ -238,55 +300,83 @@ pub struct EnderDragonEntity {
 }
 
 impl EnderDragonEntity {
+    /// Creates an Ender Dragon while atomically reserving contiguous entity IDs for the dragon
+    /// and its 8 hitbox parts (`base_id + 1..=base_id + 8`), matching `EnderDragon.recreateFromPacket`.
+    #[must_use]
+    pub fn from_uuid(uuid: uuid::Uuid, world: Arc<World>, position: Vector3<f64>) -> Arc<Self> {
+        let base_id = Entity::reserve_ids(1 + PART_SPECS.len() as i32);
+        let entity =
+            Entity::from_uuid_with_id(base_id, uuid, world, position, &EntityType::ENDER_DRAGON);
+        Self::build(entity)
+    }
+
+    #[must_use]
     pub fn new(entity: Entity) -> Arc<Self> {
+        let _ = Entity::reserve_ids(PART_SPECS.len() as i32);
+        Self::build(entity)
+    }
+
+    fn build(entity: Entity) -> Arc<Self> {
         entity.no_physics.store(true, Ordering::Relaxed);
         let base_id = entity.entity_id;
         let dragon_uuid = entity.entity_uuid;
         let world = entity.world.load();
+        let initial_pos = entity.pos.load();
 
-        let _ = Entity::reserve_ids(8);
+        let dragon = Arc::new_cyclic(|weak_dragon| {
+            let mut parts = Vec::with_capacity(PART_SPECS.len());
+            for (idx, &(kind, width, height)) in PART_SPECS.iter().enumerate() {
+                let part_entity = Entity::from_uuid_with_id(
+                    base_id + idx as i32 + 1,
+                    uuid::Uuid::new_v4(),
+                    world.clone(),
+                    initial_pos,
+                    &EntityType::ENDER_DRAGON,
+                );
+                part_entity.set_default_dimensions(EntityDimensions::new(
+                    width,
+                    height,
+                    height * DEFAULT_EYE_HEIGHT_FACTOR,
+                ));
+                parts.push(Arc::new(EnderDragonPart::new(
+                    part_entity,
+                    dragon_uuid,
+                    base_id,
+                    kind,
+                    Weak::clone(weak_dragon),
+                )));
+            }
 
-        let mut parts = Vec::new();
-        for i in 1..=8 {
-            let part_entity = Entity::from_uuid_with_id(
-                base_id + i,
-                uuid::Uuid::new_v4(),
-                world.clone(),
-                entity.pos.load(),
-                &EntityType::ENDER_DRAGON,
-            );
-            let part = Arc::new(EnderDragonPart::new(part_entity, dragon_uuid));
-            // TODO: world.add_entity_silent(part.clone() as Arc<dyn EntityBase>);
-            parts.push(part);
-        }
-
-        Arc::new(Self {
-            mob_entity: MobEntity::new(entity),
-            parts,
-            flight_history: Mutex::new(DragonFlightHistory::default()),
-            flap_time: Mutex::new(0.0),
-            o_flap_time: Mutex::new(0.0),
-            in_wall: Mutex::new(false),
-            dragon_death_time: Mutex::new(0),
-            sitting_damage_received: Mutex::new(0.0),
-            nodes_initialized: Mutex::new(false),
-            fight_origin: Mutex::new(BlockPos::new(0, 128, 0)),
-            phase_manager: PhaseManager::new(),
-            phase: Mutex::new(EnderDragonPhase::Circling),
-            growl_time: Mutex::new(GROWL_COOLDOWN_BASE),
-            yaw_rot_accel: Mutex::new(0.0),
-            holding_pattern_clockwise: Mutex::new(true),
-            target_location: Mutex::new(None),
-            fireball_charge: Mutex::new(0),
-            nodes: Mutex::new([None; NODE_COUNT]),
-            path: Mutex::new(Vec::new()),
-            target_node: Mutex::new(0),
-            strafe_target: Mutex::new(None),
-            target_player: Mutex::new(None),
-            ticks_sitting: Mutex::new(0),
-            sit_attack_timer: Mutex::new(0),
-            breathing_timer: Mutex::new(0),
-        })
+            Self {
+                mob_entity: MobEntity::new(entity),
+                parts,
+                flight_history: Mutex::new(DragonFlightHistory::default()),
+                flap_time: Mutex::new(0.0),
+                o_flap_time: Mutex::new(0.0),
+                in_wall: Mutex::new(false),
+                dragon_death_time: Mutex::new(0),
+                sitting_damage_received: Mutex::new(0.0),
+                nodes_initialized: Mutex::new(false),
+                fight_origin: Mutex::new(BlockPos::new(0, 128, 0)),
+                phase_manager: PhaseManager::new(),
+                phase: Mutex::new(EnderDragonPhase::Circling),
+                growl_time: Mutex::new(GROWL_COOLDOWN_BASE),
+                yaw_rot_accel: Mutex::new(0.0),
+                holding_pattern_clockwise: Mutex::new(true),
+                target_location: Mutex::new(None),
+                fireball_charge: Mutex::new(0),
+                nodes: Mutex::new([None; NODE_COUNT]),
+                path: Mutex::new(Vec::new()),
+                target_node: Mutex::new(0),
+                strafe_target: Mutex::new(None),
+                target_player: Mutex::new(None),
+                ticks_sitting: Mutex::new(0),
+                sit_attack_timer: Mutex::new(0),
+                breathing_timer: Mutex::new(0),
+            }
+        });
+        dragon.tick_parts();
+        dragon
     }
 
     pub fn set_fight_origin(&self, pos: BlockPos) {
@@ -850,17 +940,74 @@ impl EnderDragonEntity {
         self.tick_parts();
     }
 
-    pub fn hurt(&self, damage: f32) {
-        let phase_type: EnderDragonPhase = *self
+    /// Vanilla `EnderDragon.hurt(ServerLevel, EnderDragonPart, DamageSource, float)`.
+    #[expect(clippy::too_many_arguments)]
+    pub fn hurt_part(
+        &self,
+        caller: &dyn EntityBase,
+        part: DragonPartKind,
+        mut damage: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let phase_type = *self
             .phase
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if phase_type.is_sitting() {
-            *self
-                .sitting_damage_received
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) += damage;
+        if phase_type == EnderDragonPhase::Dying {
+            return false;
         }
+
+        // Vanilla `AbstractDragonSittingPhase.onHurt`: arrows and wind charges bounce off and ignite.
+        if phase_type.is_sitting()
+            && let Some(direct) = source
+        {
+            let direct_entity = direct.get_entity();
+            if is_abstract_arrow(direct_entity.entity_type)
+                || direct_entity.entity_type == &EntityType::WIND_CHARGE
+                || direct_entity.entity_type == &EntityType::BREEZE_WIND_CHARGE
+            {
+                direct_entity.set_on_fire_for(SITTING_PROJECTILE_IGNITE_SECONDS);
+                return false;
+            }
+        }
+
+        if !matches!(part, DragonPartKind::Head | DragonPartKind::Neck) {
+            damage = damage / 4.0 + damage.min(1.0);
+        }
+
+        if damage < MIN_DAMAGE_THRESHOLD {
+            return false;
+        }
+
+        let hurts_dragon = cause.or(source).and_then(EntityBase::get_player).is_some()
+            || damage_type.has_tag(&tag::DamageType::MINECRAFT_ALWAYS_HURTS_ENDER_DRAGONS);
+        if hurts_dragon {
+            let living = &self.mob_entity.living_entity;
+            let health_before = living.health.load();
+            living.damage_with_context(caller, damage, damage_type, position, source, cause);
+            let still_sitting = *self
+                .phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if still_sitting.is_sitting() {
+                let dealt = health_before - living.health.load();
+                let mut sitting = self
+                    .sitting_damage_received
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                *sitting += dealt;
+                if *sitting > SITTING_ALLOWED_DAMAGE_PERCENTAGE * living.get_max_health() {
+                    *sitting = 0.0;
+                    drop(sitting);
+                    self.set_phase(EnderDragonPhase::TakingOff);
+                }
+            }
+        }
+
+        true
     }
 }
 
@@ -873,11 +1020,89 @@ impl Mob for EnderDragonEntity {
         self.ai_step();
     }
 
-    fn on_damage(&self, _damage_type: DamageType, _source: Option<&dyn EntityBase>) {
+    fn mob_can_hit(&self) -> bool {
+        false
+    }
+
+    fn mob_sub_entities(&self) -> Vec<Arc<dyn EntityBase>> {
+        self.parts
+            .iter()
+            .map(|part| Arc::clone(part) as Arc<dyn EntityBase>)
+            .collect()
+    }
+
+    fn mob_handles_death_tick(&self) -> bool {
+        true
+    }
+
+    fn mob_hurt_server(
+        &self,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> Option<bool> {
+        Some(self.hurt_part(
+            self,
+            DragonPartKind::Body,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+        ))
+    }
+
+    fn mob_knockback(
+        &self,
+        _power: f64,
+        _x: f64,
+        _z: f64,
+        _source: Option<&Entity>,
+        _damage: f32,
+        _comes_from_effect: bool,
+    ) -> bool {
+        self.phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_sitting()
+    }
+
+    fn on_die(&self, _source: Option<&dyn EntityBase>) {
+        self.set_phase(EnderDragonPhase::Dying);
+    }
+
+    fn mob_kill(&self) -> bool {
         let living = &self.mob_entity.living_entity;
-        if living.health.load() <= 0.0 {
-            self.set_phase(EnderDragonPhase::Dying);
+        let entity = &living.entity;
+        let world = entity.world.load();
+        living.set_health(0.0);
+        entity.remove();
+        world.emit_game_event(GameEvent::EntityDie.name(), entity.pos.load());
+        if let Some(ref fight_mutex) = world.dragon_fight {
+            let mut fight = fight_mutex
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let custom_name = entity.custom_name.load();
+            fight.update_dragon(
+                &world,
+                entity.entity_uuid,
+                0.0,
+                living.get_max_health(),
+                custom_name.as_ref().as_ref(),
+            );
+            fight.set_dragon_killed(&world, entity.entity_uuid);
         }
+        true
+    }
+
+    fn requires_custom_persistence(&self) -> bool {
+        true
+    }
+
+    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        false
     }
 
     fn get_mob_gravity(&self) -> f64 {
@@ -893,5 +1118,260 @@ impl Vector3Ext for Vector3<f64> {
     fn distance_squared(self, other: Self) -> f64 {
         let (dx, dy, dz) = (self.x - other.x, self.y - other.y, self.z - other.z);
         dx * dx + dy * dy + dz * dz
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support, r#type::from_type};
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::math::vector2::Vector2;
+    use uuid::Uuid;
+
+    fn force_chunk(world: &World, chunk: Vector2<i32>) {
+        world.level.loaded_chunks.insert(
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
+        );
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk);
+    }
+
+    #[tokio::test]
+    async fn ender_dragon_parts_lookup_damage_and_cleanup() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        force_chunk(&world, Vector2::new(0, 0));
+        let pos = Vector3::new(8.5, 100.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "DragonTester")?;
+        player.get_entity().set_pos(pos);
+
+        let dragon_base = from_type(&EntityType::ENDER_DRAGON, pos, &world, Uuid::new_v4());
+        world.spawn_entity_non_save(dragon_base.clone());
+        let dragon = dragon_base
+            .cast_any()
+            .downcast_ref::<EnderDragonEntity>()
+            .ok_or("expected EnderDragonEntity")?;
+        let base_id = dragon.get_entity().entity_id;
+
+        assert!(!dragon_base.can_hit());
+        assert_eq!(world.entities.load().len(), 1);
+        assert_eq!(world.sub_entities.load().len(), PART_SPECS.len());
+
+        for offset in 1..=PART_SPECS.len() as i32 {
+            let part = world
+                .get_entity_by_id(base_id + offset)
+                .ok_or("missing registered dragon part")?;
+            assert!(part.can_hit());
+            assert_eq!(part.parent_entity_id(), Some(base_id));
+        }
+
+        let head = world
+            .get_entity_by_id(base_id + 1)
+            .ok_or("missing head part")?;
+        let body = world
+            .get_entity_by_id(base_id + 3)
+            .ok_or("missing body part")?;
+        assert_eq!(head.get_entity().entity_dimension.load().width, 1.0);
+        assert_eq!(body.get_entity().entity_dimension.load().width, 5.0);
+
+        let head_box = head.get_entity().bounding_box.load();
+        assert!(
+            world
+                .get_entities_at_box(&head_box)
+                .iter()
+                .any(|e| e.get_entity().entity_id == base_id + 1)
+        );
+
+        let living = &dragon.mob_entity.living_entity;
+        assert!(head.damage_with_context(
+            head.as_ref(),
+            10.0,
+            DamageType::PLAYER_ATTACK,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        ));
+        assert!((living.health.load() - 190.0).abs() < 1e-4);
+
+        living.hurt_cooldown.store(0, Ordering::Relaxed);
+        assert!(body.damage_with_context(
+            body.as_ref(),
+            10.0,
+            DamageType::PLAYER_ATTACK,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        ));
+        // Non-head/neck parts deal `damage / 4 + min(damage, 1)` = 3.5.
+        assert!((living.health.load() - 186.5).abs() < 1e-4);
+
+        living.hurt_cooldown.store(0, Ordering::Relaxed);
+        assert!(head.damage_with_context(
+            head.as_ref(),
+            10.0,
+            DamageType::MOB_ATTACK,
+            None,
+            None,
+            None,
+        ));
+        assert!((living.health.load() - 186.5).abs() < 1e-4);
+
+        living.hurt_cooldown.store(0, Ordering::Relaxed);
+        assert!(head.damage_with_context(
+            head.as_ref(),
+            10.0,
+            DamageType::EXPLOSION,
+            None,
+            None,
+            None,
+        ));
+        assert!((living.health.load() - 176.5).abs() < 1e-4);
+
+        world.remove_entity(dragon_base.as_ref());
+        assert!(world.sub_entities.load().is_empty());
+        for offset in 1..=PART_SPECS.len() as i32 {
+            assert!(world.get_entity_by_id(base_id + offset).is_none());
+        }
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn sitting_dragon_deflects_arrows_and_takes_off_after_threshold()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let pos = Vector3::new(8.5, 100.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Archer")?;
+        player.get_entity().set_pos(pos);
+
+        let dragon_base = from_type(&EntityType::ENDER_DRAGON, pos, &world, Uuid::new_v4());
+        world.spawn_entity_non_save(dragon_base.clone());
+        let dragon = dragon_base
+            .cast_any()
+            .downcast_ref::<EnderDragonEntity>()
+            .ok_or("expected EnderDragonEntity")?;
+        dragon.set_phase(EnderDragonPhase::SitAttacking);
+
+        let head = world
+            .get_entity_by_id(dragon.get_entity().entity_id + 1)
+            .ok_or("missing head part")?;
+        let arrow = from_type(&EntityType::ARROW, pos, &world, Uuid::new_v4());
+
+        let arrow_hurt = head.damage_with_context(
+            head.as_ref(),
+            10.0,
+            DamageType::ARROW,
+            Some(pos),
+            Some(arrow.as_ref()),
+            Some(player.as_ref()),
+        );
+        assert!(!arrow_hurt);
+        assert!((dragon.mob_entity.living_entity.health.load() - 200.0).abs() < 1e-4);
+        assert!(arrow.get_entity().fire_ticks.load(Ordering::Relaxed) > 0);
+
+        assert!(head.damage_with_context(
+            head.as_ref(),
+            60.0,
+            DamageType::PLAYER_ATTACK,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        ));
+        assert!((dragon.mob_entity.living_entity.health.load() - 140.0).abs() < 1e-4);
+        assert_eq!(
+            *dragon
+                .phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            EnderDragonPhase::TakingOff
+        );
+
+        // Once taking off (or on landing approach), arrows must damage the dragon again.
+        dragon
+            .mob_entity
+            .living_entity
+            .hurt_cooldown
+            .store(0, Ordering::Relaxed);
+        let arrow2 = from_type(&EntityType::ARROW, pos, &world, Uuid::new_v4());
+        assert!(head.damage_with_context(
+            head.as_ref(),
+            10.0,
+            DamageType::ARROW,
+            Some(pos),
+            Some(arrow2.as_ref()),
+            Some(player.as_ref()),
+        ));
+        assert!((dragon.mob_entity.living_entity.health.load() - 130.0).abs() < 1e-4);
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ender_dragon_completes_dying_phase_past_generic_death_window()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        force_chunk(&world, Vector2::new(0, 0));
+        let pos = Vector3::new(8.5, 66.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Slayer")?;
+        player.get_entity().set_pos(pos);
+
+        let dragon_base = from_type(&EntityType::ENDER_DRAGON, pos, &world, Uuid::new_v4());
+        world.spawn_entity_non_save(dragon_base.clone());
+        let dragon = dragon_base
+            .cast_any()
+            .downcast_ref::<EnderDragonEntity>()
+            .ok_or("expected EnderDragonEntity")?;
+        dragon.set_fight_origin(BlockPos::new(8, 65, 8));
+        dragon.mob_entity.living_entity.set_health(4.0);
+
+        let base_id = dragon.get_entity().entity_id;
+        let head = world
+            .get_entity_by_id(base_id + 1)
+            .ok_or("missing head part")?;
+        assert!(head.damage_with_context(
+            head.as_ref(),
+            10.0,
+            DamageType::PLAYER_ATTACK,
+            None,
+            Some(player.as_ref()),
+            Some(player.as_ref()),
+        ));
+        assert_eq!(
+            *dragon
+                .phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            EnderDragonPhase::Dying
+        );
+
+        for _ in 0..25 {
+            server.tick();
+        }
+        assert!(
+            world.get_entity_by_id(base_id).is_some(),
+            "dragon should survive past LivingEntity's 20-tick death removal"
+        );
+
+        for _ in 0..DEATH_TIMER_MAX {
+            server.tick();
+        }
+        assert!(world.get_entity_by_id(base_id).is_none());
+        assert!(world.sub_entities.load().is_empty());
+
+        server.shutdown().await;
+        Ok(())
     }
 }

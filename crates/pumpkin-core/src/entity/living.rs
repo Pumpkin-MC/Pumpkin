@@ -4752,7 +4752,8 @@ impl EntityBase for LivingEntity {
         // from continuing to be simulated (accumulating fall_distance/velocity).
         // We allow movement during death animation (20 ticks) so knockback is applied.
         let is_alive = !self.dead.load(Relaxed) && self.health.load() > 0.0;
-        let in_death_animation = self.health.load() <= 0.0 && self.death_time.load(Relaxed) < 20;
+        let in_death_animation = (self.health.load() <= 0.0 && self.death_time.load(Relaxed) < 20)
+            || (self.dead.load(Relaxed) && caller.handles_death_tick());
         if is_alive || in_death_animation {
             let _ = self.current_impulse_context_reset_grace_time.fetch_update(
                 Relaxed,
@@ -5016,6 +5017,9 @@ impl EntityBase for LivingEntity {
                 }
                 // Players remain part of the world until their client requests a
                 // respawn. Removing one here breaks reconnecting while dead.
+                return;
+            }
+            if caller.handles_death_tick() {
                 return;
             }
             // Vanilla `LivingEntity.tickDeath` sends the POOF (60) particle event

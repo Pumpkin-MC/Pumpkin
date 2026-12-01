@@ -154,6 +154,9 @@ pub fn from_type(
             kind,
         ));
     }
+    if entity_type.id == EntityType::ENDER_DRAGON.id {
+        return EnderDragonEntity::from_uuid(uuid, world.clone(), position);
+    }
     let entity = Entity::from_uuid(uuid, world.clone(), position, entity_type);
 
     let mob: Arc<dyn EntityBase> = match entity_type.id {
@@ -250,7 +253,6 @@ pub fn from_type(
         id if id == EntityType::IRON_GOLEM.id => IronGolemEntity::new(entity),
 
         id if id == EntityType::WITHER.id => WitherEntity::new(entity),
-        id if id == EntityType::ENDER_DRAGON.id => EnderDragonEntity::new(entity),
 
         id if id == EntityType::AREA_EFFECT_CLOUD.id => {
             crate::entity::area_effect_cloud::AreaEffectCloudEntity::new(entity)

@@ -656,6 +656,22 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    /// Extra hitbox sub-entities registered for lookup and box queries while this entity is in the
+    /// world, without being ticked, tracked, or saved (e.g. `EnderDragon.getSubEntities`).
+    fn sub_entities(&self) -> Vec<Arc<dyn EntityBase>> {
+        Vec::new()
+    }
+
+    /// Owning entity ID when this entity is a hitbox sub-entity (e.g. `EnderDragonPart.parentMob`).
+    fn parent_entity_id(&self) -> Option<i32> {
+        None
+    }
+
+    /// Whether this entity runs its own death sequence instead of the generic 20-tick removal.
+    fn handles_death_tick(&self) -> bool {
+        false
+    }
+
     /// Called while the entity is at the top of a bubble column. Projectiles get the uncapped push.
     fn on_above_bubble_column(&self, drag_down: bool, pos: &BlockPos) {
         let entity = self.get_entity();

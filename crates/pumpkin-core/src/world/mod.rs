@@ -297,6 +297,8 @@ pub struct World {
     /// A map of active entities within the world, keyed by their unique UUID.
     /// This does not include players.
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
+    /// Lookup-only hitbox sub-entities (vanilla `ServerLevel.dragonParts`).
+    pub sub_entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
@@ -501,6 +503,7 @@ impl World {
             level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
+            sub_entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             scoreboard: std::sync::Mutex::new(Scoreboard::default()),
@@ -5239,7 +5242,30 @@ impl World {
             entity_islands::check_reached(id);
             return Some(player as Arc<dyn EntityBase>);
         }
+        let parts = self.sub_entities.load();
+        if let Some(part) = parts.iter().find(|part| part.get_entity().entity_id == id) {
+            entity_islands::check_reached(part.parent_entity_id().unwrap_or(id));
+            return Some(part.clone());
+        }
         None
+    }
+
+    fn extend_with_sub_entities_at_box(
+        &self,
+        aabb: &BoundingBox,
+        out: &mut Vec<Arc<dyn EntityBase>>,
+    ) {
+        let parts = self.sub_entities.load();
+        if parts.is_empty() {
+            return;
+        }
+        for part in parts.iter() {
+            let base = part.get_entity();
+            if base.bounding_box.load().intersects(aabb) {
+                entity_islands::check_reached(part.parent_entity_id().unwrap_or(base.entity_id));
+                out.push(part.clone());
+            }
+        }
     }
 
     /// Gets a `Player` by a username
@@ -5254,7 +5280,8 @@ impl World {
 
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
+        let mut results: Vec<Arc<dyn EntityBase>> = self
+            .entity_index
             .query(self.entities.load_full(), *aabb)
             .chain(
                 self.entity_index
@@ -5262,15 +5289,20 @@ impl World {
                     .map(|p| p as Arc<dyn EntityBase>),
             )
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
+            .collect();
+        self.extend_with_sub_entities_at_box(aabb, &mut results);
+        results
     }
 
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        self.entity_index
+        let mut results: Vec<Arc<dyn EntityBase>> = self
+            .entity_index
             .query(self.entities.load_full(), *aabb)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
-            .collect()
+            .collect();
+        self.extend_with_sub_entities_at_box(aabb, &mut results);
+        results
     }
 
     /// Non-player entities at a box whose type passes `matches`, in list order.
@@ -5775,6 +5807,46 @@ impl World {
         removed_player
     }
 
+    fn register_sub_entities(&self, entity: &dyn EntityBase) {
+        let sub_entities = entity.sub_entities();
+        if sub_entities.is_empty() {
+            return;
+        }
+        self.sub_entities.rcu(|current| {
+            let mut next = (**current).clone();
+            for part in &sub_entities {
+                let part_id = part.get_entity().entity_id;
+                if !next
+                    .iter()
+                    .any(|existing| existing.get_entity().entity_id == part_id)
+                {
+                    next.push(part.clone());
+                }
+            }
+            next
+        });
+    }
+
+    fn unregister_sub_entities(&self, entity: &dyn EntityBase) {
+        let sub_entities = entity.sub_entities();
+        if sub_entities.is_empty() {
+            return;
+        }
+        for part in &sub_entities {
+            part.get_entity().removed.store(true, Ordering::Release);
+        }
+        self.sub_entities.rcu(|current| {
+            let mut next = (**current).clone();
+            next.retain(|existing| {
+                let id = existing.get_entity().entity_id;
+                !sub_entities
+                    .iter()
+                    .any(|removed| removed.get_entity().entity_id == id)
+            });
+            next
+        });
+    }
+
     #[expect(clippy::needless_pass_by_value)]
     pub fn spawn_entity_non_save(&self, entity: Arc<dyn EntityBase>) {
         let _base_entity = entity.get_entity();
@@ -5786,6 +5858,7 @@ impl World {
             new_entities.push(entity.clone());
             new_entities
         });
+        self.register_sub_entities(entity.as_ref());
         self.record_tick_spawn(entity.get_entity().entity_id);
         self.add_pending_riders(&entity);
     }
@@ -5941,6 +6014,7 @@ impl World {
             new_entities.push(entity.clone());
             new_entities
         });
+        self.register_sub_entities(entity.as_ref());
         self.record_tick_spawn(entity.get_entity().entity_id);
         self.add_pending_riders(&entity);
     }
@@ -5980,6 +6054,7 @@ impl World {
 
         self.spawn_state.load().remove_entity(self, entity);
         self.entity_tracker.remove_entity(entity, self);
+        self.unregister_sub_entities(entity);
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.retain(|e| e.get_entity().entity_uuid != base_entity.entity_uuid);
@@ -6034,6 +6109,7 @@ impl World {
             }
             self.entity_tracker.remove_entity(entity.as_ref(), self);
             self.spawn_state.load().remove_entity(self, entity.as_ref());
+            self.unregister_sub_entities(entity.as_ref());
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity().finish_removal(mob);
             }

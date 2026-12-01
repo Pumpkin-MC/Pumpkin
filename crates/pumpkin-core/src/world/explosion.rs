@@ -724,10 +724,10 @@ impl<'a> Explosion<'a> {
             }
 
             let entity = entity_base.get_entity();
-            if self
-                .source
-                .is_some_and(|source| source.get_entity().entity_id == entity.entity_id)
-            {
+            if self.source.is_some_and(|source| {
+                let source_id = source.get_entity().entity_id;
+                source_id == entity.entity_id || entity_base.parent_entity_id() == Some(source_id)
+            }) {
                 continue;
             }
 
