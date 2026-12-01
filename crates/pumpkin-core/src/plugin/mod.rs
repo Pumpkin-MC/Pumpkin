@@ -63,11 +63,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-///
-/// The high bit gives each layout a distinct ABI version.
-/// The native loader rejects a mismatch before the plugin runs,
-/// so native plugins must be built with the same monitoring setting as the server.
-pub const PLUGIN_API_VERSION: u32 = 0x000a | ((cfg!(feature = "monitoring") as u32) << 31);
+pub const PLUGIN_API_VERSION: u32 = 11;
 
 const PLUGIN_DIR: &str = "./plugins";
 

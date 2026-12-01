@@ -48,7 +48,7 @@ impl Ticker {
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
         #[cfg(feature = "monitoring")]
-        let monitoring = server.monitoring.get();
+        let monitoring = server.monitoring();
         #[cfg(feature = "monitoring")]
         let mut previous_tick = None;
         server.game_test_driver.set_ticker_running(true);

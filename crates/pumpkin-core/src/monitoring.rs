@@ -121,7 +121,7 @@ pub fn start(server: &Arc<Server>) {
 
     let recorder = Arc::new(recorder);
     let (background, tick_collector) = metrics::with_local_recorder(recorder.as_ref(), || {
-        let _ = server.monitoring.set(Monitoring::register());
+        server.set_monitoring(Monitoring::register());
         (BackgroundMetrics::register(), TickCollector::register())
     });
 
@@ -146,7 +146,7 @@ async fn collect_ticks(
     recorder: Arc<PrometheusRecorder>,
     mut collector: TickCollector,
 ) {
-    let Some(monitoring) = server.monitoring.get() else {
+    let Some(monitoring) = server.monitoring() else {
         return;
     };
     let mut interval = tokio::time::interval(Duration::from_secs(1));
