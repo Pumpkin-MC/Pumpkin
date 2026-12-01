@@ -76,14 +76,7 @@ impl Goal for FleeSunGoal {
             || !world.is_bright_outside()
             || !entity.is_on_fire()
             || !world.can_see_sky(&entity.block_pos.load())
-            || !mob
-                .get_mob_entity()
-                .living_entity
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&EquipmentSlot::HEAD)
-                .is_empty()
+            || !mob.get_mob_entity().is_slot_empty(&EquipmentSlot::HEAD)
         {
             return false;
         }

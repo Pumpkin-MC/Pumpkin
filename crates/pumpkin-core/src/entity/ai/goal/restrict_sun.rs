@@ -22,13 +22,7 @@ impl Goal for RestrictSunGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let mob_entity = mob.get_mob_entity();
         mob.get_entity().world.load().is_bright_outside()
-            && mob_entity
-                .living_entity
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&EquipmentSlot::HEAD)
-                .is_empty()
+            && mob_entity.is_slot_empty(&EquipmentSlot::HEAD)
             && mob_entity.steered().navigator().can_navigate_ground()
     }
 

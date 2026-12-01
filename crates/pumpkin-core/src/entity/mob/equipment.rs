@@ -1134,13 +1134,7 @@ fn is_halloween() -> bool {
 /// Vanilla zombie and skeleton `finalizeSpawn`: on Halloween an empty head slot may get a
 /// pumpkin that never drops.
 pub fn roll_halloween_head(mob: &MobEntity, rng: &mut impl rand::Rng) {
-    if mob
-        .living_entity
-        .entity_equipment
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&EquipmentSlot::HEAD)
-        .is_empty()
+    if mob.is_slot_empty(&EquipmentSlot::HEAD)
         && is_halloween()
         && rng.random::<f32>() < HALLOWEEN_HEAD_CHANCE
     {
