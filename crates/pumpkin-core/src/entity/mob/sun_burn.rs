@@ -42,18 +42,6 @@ fn is_sun_burn_tick(entity: &Entity) -> bool {
         || world.is_raining_at(&eye))
 }
 
-/// An item in the protection slot takes the sun instead of the mob.
-#[must_use]
-pub fn is_protected(mob: &dyn Mob) -> bool {
-    !mob.get_mob_entity()
-        .living_entity
-        .entity_equipment
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(&mob.sun_protection_slot())
-        .is_empty()
-}
-
 /// Wears the protection item down, or sets an unprotected mob on fire.
 fn burn(mob: &dyn Mob) {
     let mob_entity = mob.get_mob_entity();
