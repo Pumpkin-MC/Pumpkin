@@ -400,8 +400,8 @@
         "kind": "Panel",
         "spec": {
           "id": 8,
-          "title": "Container memory limit used",
-          "description": "Memory charged to the process cgroup divided by its finite cgroup v2 memory limit.",
+          "title": "Pumpkin service memory limit used",
+          "description": "Memory charged to Pumpkin’s service cgroup divided by its 48 GiB service limit.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -419,7 +419,7 @@
                       },
                       "spec": {
                         "expr": "pumpkin_cgroup_memory_utilization_ratio{job=\"pumpkin\"}",
-                        "legendFormat": "Container memory limit used",
+                        "legendFormat": "Pumpkin service memory limit used",
                         "range": true
                       }
                     },

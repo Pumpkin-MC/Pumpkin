@@ -6,6 +6,7 @@ use metrics::{
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusRecorder};
 use std::{
     net::SocketAddr,
+    num::NonZeroUsize,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -170,7 +171,8 @@ fn exporter_builder() -> Result<PrometheusBuilder, metrics_exporter_prometheus::
 }
 
 pub fn start(server: &Arc<Server>) {
-    let configured_address = &server.advanced_config.monitoring.address;
+    let config = &server.advanced_config.monitoring;
+    let configured_address = &config.address;
     let address = match configured_address.parse::<SocketAddr>() {
         Ok(address) => address,
         Err(err) => {
@@ -210,7 +212,7 @@ pub fn start(server: &Arc<Server>) {
                 });
             (
                 BackgroundMetrics::register(),
-                TickCollector::register(),
+                TickCollector::register(NonZeroUsize::from(config.tick_tail_window).get()),
                 cpu::CpuMetrics::register(),
                 activity::Population::register(),
                 memory::MemoryMetrics::register(),
