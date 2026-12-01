@@ -2248,7 +2248,17 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn fluid_jump_velocity(&self) -> f64 {
-        0.04
+        if self
+            .get_mob_entity()
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .can_float()
+        {
+            0.04
+        } else {
+            0.3
+        }
     }
 
     fn tick_jump_control(&self, jump: bool) {

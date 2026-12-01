@@ -217,7 +217,11 @@ impl BowAttackGoal {
 
 impl Goal for BowAttackGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        mob.get_mob_entity().get_target().is_some() && Self::is_holding_bow(mob)
+        if !Self::is_holding_bow(mob) {
+            self.weapon = None;
+            return false;
+        }
+        mob.get_mob_entity().get_target().is_some()
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
@@ -230,13 +234,16 @@ impl Goal for BowAttackGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        if self.min_attack_interval.is_none() || self.weapon_changed(mob) {
+        if self.min_attack_interval.is_none() || self.weapon.is_none() || self.weapon_changed(mob) {
             self.reassess(mob);
         }
         mob.get_mob_entity().set_attacking(true);
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
+        if !Self::is_holding_bow(mob) {
+            self.weapon = None;
+        }
         mob.get_mob_entity().set_attacking(false);
         self.see_time = 0;
         self.attack_time = -1;
