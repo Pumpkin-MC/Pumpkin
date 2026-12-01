@@ -106,7 +106,7 @@ impl ChunkStructureBounds {
             if guard.pieces.is_empty() {
                 continue;
             }
-            let bounding_box = guard.get_bounding_box();
+            let bounding_box = guard.get_adjusted_bounding_box(&structure);
             if bounding_box.max.x < start_x
                 || bounding_box.min.x > end_x
                 || bounding_box.max.z < start_z
