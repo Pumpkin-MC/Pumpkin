@@ -393,15 +393,7 @@ impl Mob for DrownedEntity {
     }
 
     fn mob_ride_tick(&self) {
-        let entity = self.get_entity();
-        if let Some(vehicle) = entity.get_vehicle()
-            && vehicle.get_mob().is_some()
-            && vehicle
-                .get_controlling_passenger()
-                .is_some_and(|controller| controller.get_entity().entity_id == entity.entity_id)
-        {
-            entity.body_yaw.store(vehicle.get_entity().body_yaw.load());
-        }
+        crate::entity::mob::copy_steered_vehicle_body_yaw(self);
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {

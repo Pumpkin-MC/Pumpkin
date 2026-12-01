@@ -1,17 +1,19 @@
 use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::sound::{Sound, SoundCategory};
-use pumpkin_util::Hand;
+use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{self, Taggable};
+use pumpkin_util::{Difficulty, Hand};
 use rand::RngExt;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::Mob;
 use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
 use crate::entity::{Entity, EntityBase};
+use crate::item::items::bow::BowItem;
 
 /// Ranged bow attack used by skeletons and their variants.
 /// Mirrors vanilla `RangedBowAttackGoal`: the mob keeps its distance, draws the bow
@@ -19,7 +21,12 @@ use crate::entity::{Entity, EntityBase};
 pub struct BowAttackGoal {
     goal_control: Controls,
     speed: f64,
+    hard_attack_interval: i32,
     attack_interval: i32,
+    /// Set by [`Self::reassess`], like vanilla `setMinAttackInterval`.
+    min_attack_interval: Option<i32>,
+    /// The bow the last reassess saw, standing in for vanilla `onEquipItem`.
+    weapon: Option<ItemStack>,
     squared_range: f64,
     attack_time: i32,
     see_time: i32,
@@ -27,7 +34,6 @@ pub struct BowAttackGoal {
     strafing_backwards: bool,
     strafing_time: i32,
     draw_ticks: i32,
-    drawing: bool,
 }
 
 impl BowAttackGoal {
@@ -36,12 +42,17 @@ impl BowAttackGoal {
     /// Vanilla arrow speed for mob shots.
     const ARROW_SPEED: f64 = 1.6;
 
+    /// `hard_attack_interval` applies on Hard and `attack_interval` otherwise, as vanilla
+    /// `reassessWeaponGoal` picks `getHardAttackInterval` or `getAttackInterval`.
     #[must_use]
-    pub fn new(speed: f64, attack_interval: i32, range: f32) -> Self {
+    pub fn new(speed: f64, hard_attack_interval: i32, attack_interval: i32, range: f32) -> Self {
         Self {
             goal_control: Controls::MOVE | Controls::LOOK,
             speed,
+            hard_attack_interval,
             attack_interval,
+            min_attack_interval: None,
+            weapon: None,
             squared_range: f64::from(range * range),
             attack_time: -1,
             see_time: 0,
@@ -49,43 +60,96 @@ impl BowAttackGoal {
             strafing_backwards: false,
             strafing_time: -1,
             draw_ticks: 0,
-            drawing: false,
         }
     }
 
-    fn main_hand_item(mob: &dyn Mob) -> ItemStack {
-        mob.get_mob_entity()
+    /// Vanilla `ProjectileUtil.getWeaponHoldingHand`: the main hand if it has a bow, else the off hand.
+    fn bow_hand(mob: &dyn Mob) -> (Hand, ItemStack) {
+        let equipment = mob
+            .get_mob_entity()
             .living_entity
             .entity_equipment
-            .try_lock()
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let main_hand = equipment.get(&EquipmentSlot::MAIN_HAND);
+        if main_hand.item.id == Item::BOW.id {
+            (Hand::Right, main_hand)
+        } else {
+            (Hand::Left, equipment.get(&EquipmentSlot::OFF_HAND))
+        }
+    }
+
+    /// Vanilla `Mob.isHolding(Items.BOW)`, which checks both hands.
+    #[must_use]
+    pub fn is_holding_bow(mob: &dyn Mob) -> bool {
+        Self::bow_hand(mob).1.item.id == Item::BOW.id
+    }
+
+    /// Vanilla `Monster.getProjectile` for a bow: a held arrow, off hand first, else a plain arrow.
+    fn held_projectile(mob: &dyn Mob) -> ItemStack {
+        let equipment = mob
+            .get_mob_entity()
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        [EquipmentSlot::OFF_HAND, EquipmentSlot::MAIN_HAND]
+            .iter()
+            .map(|slot| equipment.get(slot))
+            .find(|stack| stack.item.has_tag(&tag::Item::MINECRAFT_ARROWS))
             .map_or_else(
-                |_| ItemStack::EMPTY.clone(),
-                |eq| eq.get(&EquipmentSlot::MAIN_HAND),
+                || ItemStack::new(1, &Item::ARROW),
+                |stack| stack.copy_with_count(1),
             )
     }
 
-    #[must_use]
-    pub fn is_holding_bow(mob: &dyn Mob) -> bool {
-        Self::main_hand_item(mob).item.id == Item::BOW.id
+    /// Whether the held bow changed since the last reassess.
+    fn weapon_changed(&self, mob: &dyn Mob) -> bool {
+        self.weapon
+            .as_ref()
+            .is_some_and(|weapon| !weapon.are_items_and_components_equal(&Self::bow_hand(mob).1))
+    }
+
+    /// Vanilla `AbstractSkeleton.reassessWeaponGoal`: the interval is fixed by the difficulty at
+    /// that moment and kept until the weapon changes.
+    fn reassess(&mut self, mob: &dyn Mob) {
+        self.weapon = Some(Self::bow_hand(mob).1);
+        let hard = mob.get_entity().world.load().level_info.load().difficulty == Difficulty::Hard;
+        self.min_attack_interval = Some(if hard {
+            self.hard_attack_interval
+        } else {
+            self.attack_interval
+        });
+    }
+
+    fn is_using_item(mob: &dyn Mob) -> bool {
+        mob.get_mob_entity()
+            .living_entity
+            .item_use_time
+            .load(Ordering::Relaxed)
+            > 0
     }
 
     fn stop_drawing(&mut self, mob: &dyn Mob) {
-        if self.drawing {
+        if Self::is_using_item(mob) {
             mob.get_mob_entity().living_entity.clear_active_hand();
-            self.drawing = false;
-            self.draw_ticks = 0;
         }
+        self.draw_ticks = 0;
     }
 
     /// Spawns the arrow, matching vanilla `AbstractSkeleton::performRangedAttack`.
-    fn shoot(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
+    fn shoot(mob: &dyn Mob, target: &Arc<dyn EntityBase>, power: f32) {
         let entity = mob.get_entity();
         let world = entity.world.load();
         let world_full = entity.world.load_full();
 
-        let arrow_entity = Entity::new(world.clone(), entity.pos.load(), &EntityType::ARROW);
-        let projectile = ItemStack::new(1, &Item::ARROW);
-        let bow_item = Self::main_hand_item(mob);
+        let projectile = Self::held_projectile(mob);
+        let bow_item = Self::bow_hand(mob).1;
+        let arrow_entity = Entity::new(
+            world.clone(),
+            entity.pos.load(),
+            ArrowEntity::entity_type_for_item(projectile.item),
+        );
         let arrow = ArrowEntity::new_shot_with_weapon(
             arrow_entity,
             entity,
@@ -96,7 +160,7 @@ impl BowAttackGoal {
 
         // Vanilla scales base damage with power and world difficulty
         let difficulty = world.level_info.load().difficulty as i32;
-        arrow.set_base_damage_from_mob(Self::ARROW_SPEED, difficulty);
+        arrow.set_base_damage_from_mob(f64::from(power), difficulty);
         let arrow = mob.get_arrow(arrow);
 
         arrow.set_base_damage(crate::enchantment::EnchantmentHelper::modify_damage(
@@ -105,12 +169,9 @@ impl BowAttackGoal {
         ));
         arrow.punch_level.store(
             crate::enchantment::EnchantmentHelper::modify_knockback(&bow_item, 0.0) as u8,
-            std::sync::atomic::Ordering::Relaxed,
+            Ordering::Relaxed,
         );
         arrow.apply_on_projectile_spawned(&projectile);
-        if entity.is_on_fire() {
-            arrow.set_flame(true);
-        }
 
         let mob_pos = entity.pos.load();
         let target_entity = target.get_entity();
@@ -133,8 +194,6 @@ impl BowAttackGoal {
             divergence,
         );
 
-        world.play_sound(Sound::EntityArrowShoot, SoundCategory::Hostile, &mob_pos);
-
         let arrow: Arc<dyn EntityBase> = Arc::new(arrow);
         let entity_id = entity.entity_id;
         if let Some(server) = world_full.server.upgrade() {
@@ -142,7 +201,7 @@ impl BowAttackGoal {
                 crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
                     entity_id,
                     "minecraft:bow".to_string(),
-                    1.0,
+                    power,
                 );
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
@@ -150,24 +209,41 @@ impl BowAttackGoal {
             }
         }
         world_full.spawn_entity(arrow);
+
+        let pitch = 1.0 / mob.get_random().random::<f32>().mul_add(0.4, 0.8);
+        mob.play_entity_sound(Sound::EntitySkeletonShoot, 1.0, pitch);
     }
 }
 
 impl Goal for BowAttackGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        mob.get_mob_entity().get_target().is_some() && Self::is_holding_bow(mob)
+        if !Self::is_holding_bow(mob) {
+            self.weapon = None;
+            return false;
+        }
+        mob.get_mob_entity().get_target().is_some()
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        // A new bow makes vanilla remove and re-add the goal, which stops it.
+        if self.weapon_changed(mob) {
+            return false;
+        }
         let navigating = !mob.is_navigator_idle();
         (self.can_start(mob) || navigating) && Self::is_holding_bow(mob)
     }
 
     fn start(&mut self, mob: &dyn Mob) {
+        if self.min_attack_interval.is_none() || self.weapon.is_none() || self.weapon_changed(mob) {
+            self.reassess(mob);
+        }
         mob.get_mob_entity().set_attacking(true);
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
+        if !Self::is_holding_bow(mob) {
+            self.weapon = None;
+        }
         mob.get_mob_entity().set_attacking(false);
         self.see_time = 0;
         self.attack_time = -1;
@@ -230,34 +306,48 @@ impl Goal for BowAttackGoal {
                 if self.strafing_backwards { -0.5 } else { 0.5 },
                 if self.strafing_clockwise { 0.5 } else { -0.5 },
             );
+            if let Some(vehicle) = mob
+                .get_mob_entity()
+                .steered()
+                .vehicle()
+                .and_then(EntityBase::get_mob)
+            {
+                vehicle
+                    .get_mob_entity()
+                    .look_at(target.get_entity(), 30.0, 30.0);
+            }
+            mob.get_mob_entity()
+                .look_at(target.get_entity(), 30.0, 30.0);
+        } else {
+            mob.get_mob_entity()
+                .look_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .look_at_entity_with_range(&target, 30.0, 30.0);
         }
 
-        // Always through the look control, which smooths towards the same angle.
-        mob.get_mob_entity()
-            .look_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .look_at_entity_with_range(&target, 30.0, 30.0);
-
-        if self.drawing {
+        if Self::is_using_item(mob) {
+            // Own counter for vanilla `getTicksUsingItem`: Pumpkin counts item use down after the
+            // AI step, so reading `item_use_time` here would fire one tick late. It keeps
+            // counting while sight is lost, like vanilla.
+            self.draw_ticks += 1;
             if !has_line_of_sight && self.see_time < -60 {
                 self.stop_drawing(mob);
-            } else if has_line_of_sight {
-                self.draw_ticks += 1;
-                if self.draw_ticks >= Self::DRAW_TIME {
-                    self.stop_drawing(mob);
-                    Self::shoot(mob, &target);
-                    self.attack_time = self.attack_interval;
-                }
+            } else if has_line_of_sight && self.draw_ticks >= Self::DRAW_TIME {
+                let power = BowItem::get_power_for_time(self.draw_ticks);
+                self.stop_drawing(mob);
+                Self::shoot(mob, &target, power);
+                self.attack_time = self.min_attack_interval.unwrap_or(self.attack_interval);
             }
         } else {
             self.attack_time -= 1;
             if self.attack_time <= 0 && self.see_time >= -60 {
-                let stack = Self::main_hand_item(mob);
-                mob.get_mob_entity()
-                    .living_entity
-                    .set_active_hand(Hand::Right, stack, i32::MAX);
-                self.drawing = true;
+                let (hand, stack) = Self::bow_hand(mob);
+                mob.get_mob_entity().living_entity.set_active_hand(
+                    hand,
+                    stack,
+                    BowItem::USE_DURATION,
+                );
                 self.draw_ticks = 0;
             }
         }
