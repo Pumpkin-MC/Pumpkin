@@ -371,28 +371,18 @@ impl ZombieEntityBase {
         conversion_sound: WorldEvent,
     ) {
         let afflicted = self.mob_entity.living_entity.entity.is_submerged_in_water();
-        self.drowning.tick(mob, afflicted, || {
-            let world = mob.get_entity().world.load_full();
-            convert_to(
-                mob,
-                converts_to,
-                ConversionParams::single(true, true),
-                |converted| {
-                    if let Some(zombie) = converted.as_zombie() {
-                        let difficulty_modifier = zombie.difficulty_here(&world).special_multiplier;
-                        zombie.handle_attributes(
-                            converted,
-                            difficulty_modifier,
-                            EntitySpawnReason::Conversion,
-                        );
-                    }
-                    let converted = converted.get_entity();
-                    if !converted.is_silent() {
-                        world.sync_world_event(conversion_sound, converted.block_pos.load(), 0);
-                    }
-                },
-            );
-        });
+        self.drowning
+            .tick_conversion(mob, afflicted, converts_to, conversion_sound, |converted| {
+                if let Some(zombie) = converted.as_zombie() {
+                    let world = converted.get_entity().world.load_full();
+                    let difficulty_modifier = zombie.difficulty_here(&world).special_multiplier;
+                    zombie.handle_attributes(
+                        converted,
+                        difficulty_modifier,
+                        EntitySpawnReason::Conversion,
+                    );
+                }
+            });
     }
 
     /// Hard difficulty can call reinforcements from up to 40 blocks away when hurt.
