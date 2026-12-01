@@ -181,7 +181,7 @@ impl GoatEntity {
                 item_entity_base,
                 stack,
                 velocity,
-                ItemEntity::DEFAULT_PICKUP_DELAY,
+                0,
             ));
             world.spawn_entity(item_entity);
         }

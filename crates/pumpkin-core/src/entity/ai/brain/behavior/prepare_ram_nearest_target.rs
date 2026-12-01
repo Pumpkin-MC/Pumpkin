@@ -14,6 +14,7 @@ use super::super::memory::{MemoryModuleId, MemoryStatus, types};
 use super::Behavior;
 use crate::entity::EntityBase;
 use crate::entity::ai::target_predicate::TargetPredicate;
+use crate::entity::living::LivingEntity;
 use crate::entity::mob::Mob;
 use crate::world::World;
 
@@ -167,9 +168,12 @@ impl Behavior for PrepareRamNearestTarget {
     }
 
     fn can_still_use(&mut self, _tick: &mut BrainTick<'_>) -> bool {
-        self.ram_candidate
-            .as_ref()
-            .is_some_and(|candidate| candidate.target.get_entity().is_alive())
+        self.ram_candidate.as_ref().is_some_and(|candidate| {
+            candidate
+                .target
+                .get_living_entity()
+                .is_some_and(LivingEntity::is_alive)
+        })
     }
 
     fn start(&mut self, tick: &mut BrainTick<'_>) {
