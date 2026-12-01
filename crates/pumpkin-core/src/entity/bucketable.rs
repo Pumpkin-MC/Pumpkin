@@ -47,6 +47,10 @@ pub trait Bucketable: Mob {
     }
 
     fn load_from_bucket_tag(&self, nbt: &NbtCompound) {
+        self.load_default_data_from_bucket_tag(nbt);
+    }
+
+    fn load_default_data_from_bucket_tag(&self, nbt: &NbtCompound) {
         let entity = self.get_entity();
         let mob = self.get_mob_entity();
         if let Some(value) = nbt.get_bool("NoAI") {
@@ -94,10 +98,13 @@ pub fn bucket_mob_pickup(
                 bucket_item: mob.bucket_item().registry_key.to_string(),
                 cancelled: false,
             };
-        server.plugin_manager.fire_blocking(&server, &mut event);
+        event = server.plugin_manager.fire_blocking(&server, event);
         if event.cancelled {
             return Some(true);
         }
+    }
+    if entity.has_leash_data() && !entity.drop_leash() {
+        return Some(true);
     }
     if !entity.is_silent() {
         world.play_sound(
@@ -109,22 +116,6 @@ pub fn bucket_mob_pickup(
     let mut bucket = ItemStack::new(1, mob.bucket_item());
     mob.save_to_bucket_tag(&mut bucket);
     crate::item::items::bucket::give_filled_mob_bucket(stack, player, bucket);
-    let leashed = entity
-        .leashed_to
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .is_some();
-    if leashed {
-        entity.unleash();
-        if entity
-            .leashed_to
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_none()
-        {
-            world.drop_stack(&entity.block_pos.load(), ItemStack::new(1, &Item::LEAD));
-        }
-    }
     entity.remove();
     Some(true)
 }

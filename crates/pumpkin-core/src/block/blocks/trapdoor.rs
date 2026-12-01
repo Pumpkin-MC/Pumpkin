@@ -48,10 +48,7 @@ fn toggle_trapdoor(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
 }
 
 fn can_open_trapdoor(block: &Block) -> bool {
-    if block == &Block::IRON_TRAPDOOR {
-        return false;
-    }
-    true
+    block != &Block::IRON_TRAPDOOR
 }
 
 fn get_sound(block: &Block, open: bool) -> Sound {
@@ -131,7 +128,7 @@ impl BlockBehaviour for TrapDoorBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                Fluid::WATER.flow_speed as u8,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }

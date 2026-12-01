@@ -24,6 +24,7 @@ use crate::entity::{
         },
     },
 };
+use crate::world::World;
 
 const RAVAGER_HUNTS: &[Hunt] = &[
     Hunt::new(3, TargetMatch::Type(&EntityType::PLAYER), true),
@@ -81,12 +82,25 @@ impl RavagerEntity {
 }
 
 impl Mob for RavagerEntity {
+    fn check_spawn_obstruction(&self, world: &World) -> bool {
+        !world.contains_any_liquid(self.get_entity().bounding_box.load())
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityRavagerStep, 0.15, 1.0);
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
+    }
+
+    fn get_attack_bounding_box(
+        &self,
+        horizontal_expansion: f64,
+    ) -> pumpkin_util::math::boundingbox::BoundingBox {
+        // Vanilla `Ravager.getAttackBoundingBox`
+        super::attack_bounding_box(&self.mob_entity.living_entity.entity, horizontal_expansion)
+            .expand(-0.05, 0.0, -0.05)
     }
 
     fn as_patrolling_monster(&self) -> Option<&dyn PatrollingMonster> {

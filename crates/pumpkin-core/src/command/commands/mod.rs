@@ -48,6 +48,7 @@ mod op;
 mod pardon;
 mod pardonip;
 mod particle;
+mod perf;
 mod place;
 mod playsound;
 mod plugin;
@@ -123,6 +124,7 @@ pub fn default_dispatcher(
     help::register(&mut dispatcher, registry);
     kill::register(&mut dispatcher, registry);
     op::register(&mut dispatcher, registry);
+    perf::register(&mut dispatcher, registry);
     place::register(&mut dispatcher, registry);
     random::register(&mut dispatcher, registry);
     list::register(&mut dispatcher, registry);
@@ -239,7 +241,7 @@ fn apply_command_overrides(
             // the whole command, not just that one alias.
             let primary = dispatcher.primary_command_name(&name);
 
-            dispatcher.disable_command(name.clone());
+            dispatcher.disable_command(name);
             dispatcher.disable_command(primary.clone());
             // Node-based commands keep their aliases as redirecting root nodes,
             // so flag those too.

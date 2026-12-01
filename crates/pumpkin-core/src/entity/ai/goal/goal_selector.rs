@@ -407,6 +407,20 @@ impl GoalSelector {
         }
     }
 
+    /// Whether a registered goal of type `G` is running.
+    pub fn is_running<G: Goal + 'static>(&self) -> bool {
+        let type_id = TypeId::of::<G>();
+        Self::lock(self)
+            .goals
+            .iter()
+            .any(|entry| entry.type_id == type_id && entry.running.load(Relaxed))
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        Self::lock(self).goals.is_empty()
+    }
+
     pub fn disable_control(&self, control: Controls) {
         self.set_control_enabled(control, false);
     }

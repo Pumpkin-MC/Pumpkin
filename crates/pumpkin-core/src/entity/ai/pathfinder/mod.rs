@@ -417,6 +417,20 @@ pub trait PathNavigationTrait: Send + Sync {
         destination: Vector3<f64>,
         reach_range: i32,
     ) -> Option<Path>;
+    fn create_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+    ) -> Option<Path>;
+    /// [`Self::create_path`] searching at most `max_path_length` blocks instead of the follow range.
+    fn create_path_with_max_length(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        max_path_length: f32,
+    ) -> Option<Path>;
     fn recompute_path(&mut self, entity: &LivingEntity);
     fn should_recompute_path(&self, entity: &LivingEntity, position: BlockPos) -> bool;
     fn set_avoid_sun(&mut self, avoid_sun: bool);
@@ -436,6 +450,8 @@ pub trait PathNavigationTrait: Send + Sync {
     fn get_target_pos(&self) -> Option<BlockPos>;
     fn can_path_to_targets_below_surface(&self) -> bool;
     fn set_can_path_to_targets_below_surface(&mut self, can_path: bool);
+    fn set_on_pathfinding_start(&mut self, _hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {}
+    fn set_on_pathfinding_done(&mut self, _hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {}
 
     fn is_stable_destination(&self, world: &World, pos: &BlockPos) -> bool {
         world.get_block_state(&pos.down()).is_solid_render()
@@ -470,9 +486,17 @@ pub struct PathNavigation {
     pub can_pass_doors: bool,
     pub avoid_sun: bool,
     pub can_path_to_targets_below_surface: bool,
+    /// Frogs never cut a corner onto a water border node.
+    pub cuts_water_border_corners: bool,
+    path_length_override: Option<f32>,
     path_finder: Option<PathFinder>,
     update_pathfinder_max_visited_nodes: bool,
     pub is_idle: AtomicBool,
+    /// Callbacks invoked during path preparation and completion. Vanilla calls `onPathfindingStart`
+    /// and `onPathfindingDone` directly on `Mob` from node evaluator `prepare`/`done`, but Pumpkin's
+    /// evaluators lack a mob back-reference so hooks are stored on navigation instead.
+    pub on_pathfinding_start: Option<fn(&LivingEntity, &mut Self)>,
+    pub on_pathfinding_done: Option<fn(&LivingEntity, &mut Self)>,
 }
 
 impl Default for PathNavigation {
@@ -520,9 +544,13 @@ impl PathNavigation {
             can_pass_doors: true,
             avoid_sun: false,
             can_path_to_targets_below_surface: false,
+            cuts_water_border_corners: true,
+            path_length_override: None,
             path_finder: None,
             update_pathfinder_max_visited_nodes: false,
             is_idle: AtomicBool::new(true),
+            on_pathfinding_start: None,
+            on_pathfinding_done: None,
         }
     }
 
@@ -605,11 +633,31 @@ impl PathNavigation {
     }
 
     fn mob_max_follow_range(&self, entity: &LivingEntity) -> f32 {
+        if let Some(max_path_length) = self.path_length_override {
+            return max_path_length;
+        }
         let follow_range = entity.get_attribute_value(&Attributes::FOLLOW_RANGE) as f32;
         follow_range.max(self.required_path_length)
     }
 
+    pub fn create_path_with_max_length(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        max_path_length: f32,
+    ) -> Option<Path> {
+        self.path_length_override = Some(max_path_length);
+        let path = self.create_path(entity, destination, reach_range);
+        self.path_length_override = None;
+        path
+    }
+
     fn prepare_evaluator(&mut self, entity: &LivingEntity) -> (uuid::Uuid, u64) {
+        if let Some(on_start) = self.on_pathfinding_start {
+            on_start(entity, self);
+        }
+
         let world = entity.entity.world.load_full();
         let world_change = (
             world.uuid,
@@ -647,6 +695,9 @@ impl PathNavigation {
         );
         let path_type = self.evaluator.get_path_type(&mut context, position);
         self.evaluator.done();
+        if let Some(on_done) = self.on_pathfinding_done {
+            on_done(entity, self);
+        }
         path_type
     }
 
@@ -654,6 +705,15 @@ impl PathNavigation {
         &mut self,
         entity: &LivingEntity,
         destination: Vector3<f64>,
+        reach_range: i32,
+    ) -> Option<Path> {
+        self.compute_path_to_targets(entity, &[BlockPos::floored_v(destination)], reach_range)
+    }
+
+    pub fn compute_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
         reach_range: i32,
     ) -> Option<Path> {
         let world_change = self.prepare_evaluator(entity);
@@ -673,14 +733,17 @@ impl PathNavigation {
             );
             self.update_pathfinder_max_visited_nodes = false;
         }
-        let mut path = finder.find_path_single(
+        let mut path = finder.find_path(
             &mut self.evaluator,
-            BlockPos::floored_v(destination),
+            targets,
             max_path_length,
             reach_range,
             self.max_visited_nodes_multiplier,
         );
         self.evaluator.done();
+        if let Some(on_done) = self.on_pathfinding_done {
+            on_done(entity, self);
+        }
         if let Some(path) = &mut path {
             path.world_change = Some(world_change);
         }
@@ -726,6 +789,37 @@ impl PathNavigation {
             return Some(path.clone());
         }
         let path = self.compute_path(entity, target.0.to_f64(), reach_range);
+        if let Some(path) = &path {
+            self.target_pos = Some(path.get_target());
+            self.reach_range = reach_range;
+            self.reset_stuck_timeout();
+        }
+        path
+    }
+
+    fn create_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+    ) -> Option<Path> {
+        if targets.is_empty() {
+            return None;
+        }
+        let world = entity.entity.world.load_full();
+        if entity.entity.pos.load().y < f64::from(world.get_bottom_y())
+            || !self.can_update_path(entity)
+        {
+            return None;
+        }
+        if let Some(target) = self.target_pos
+            && let Some(path) = &self.path
+            && !path.is_done()
+            && targets.contains(&target)
+        {
+            return Some(path.clone());
+        }
+        let path = self.compute_path_to_targets(entity, targets, reach_range);
         if let Some(path) = &path {
             self.target_pos = Some(path.get_target());
             self.reach_range = reach_range;
@@ -1065,10 +1159,12 @@ impl PathNavigation {
                 let close_enough =
                     x_distance < reach && z_distance < reach && y_distance < NODE_REACH_Y;
 
-                let corner_cut = path
-                    .get_next_node()
-                    .is_some_and(|n| Self::can_cut_corner(n.path_type))
-                    && Self::should_target_next_node_in_direction(mob_pos, path, || false);
+                let cuts_water_border = self.cuts_water_border_corners;
+                let corner_cut =
+                    path.get_next_node().is_some_and(|n| {
+                        Self::can_cut_corner(n.path_type)
+                            && (cuts_water_border || n.path_type != PathType::WaterBorder)
+                    }) && Self::should_target_next_node_in_direction(mob_pos, path, || false);
 
                 if close_enough || corner_cut {
                     path.advance();
@@ -1245,6 +1341,27 @@ impl PathNavigationTrait for GroundPathNavigation {
         self.inner.create_path(entity, destination, reach_range)
     }
 
+    fn create_path_with_max_length(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        max_path_length: f32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn create_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_to_targets(entity, targets, reach_range)
+    }
+
     fn recompute_path(&mut self, entity: &LivingEntity) {
         self.inner.recompute_path(entity);
     }
@@ -1313,10 +1430,19 @@ impl PathNavigationTrait for GroundPathNavigation {
     fn set_can_path_to_targets_below_surface(&mut self, can_path: bool) {
         self.inner.can_path_to_targets_below_surface = can_path;
     }
+
+    fn set_on_pathfinding_start(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_start = hook;
+    }
+
+    fn set_on_pathfinding_done(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_done = hook;
+    }
 }
 
 pub struct FlyingPathNavigation {
     pub inner: PathNavigation,
+    pub blocked_by_fluids: bool,
 }
 
 impl Default for FlyingPathNavigation {
@@ -1330,7 +1456,18 @@ impl FlyingPathNavigation {
     pub fn new() -> Self {
         Self {
             inner: PathNavigation::new(EvaluatorKind::Fly(FlyNodeEvaluator::default())),
+            blocked_by_fluids: true,
         }
+    }
+
+    #[must_use]
+    pub fn baby_flying() -> Self {
+        let mut nav = Self::new();
+        nav.blocked_by_fluids = false;
+        nav.set_can_float(true);
+        nav.set_can_open_doors(false);
+        nav.set_required_path_length(48.0);
+        nav
     }
 }
 
@@ -1427,7 +1564,7 @@ impl PathNavigationTrait for FlyingPathNavigation {
                                         mob_pos,
                                         target,
                                         entity.entity.height(),
-                                        true,
+                                        self.blocked_by_fluids,
                                     )
                                 })
                             },
@@ -1510,6 +1647,27 @@ impl PathNavigationTrait for FlyingPathNavigation {
         self.inner.create_path(entity, destination, reach_range)
     }
 
+    fn create_path_with_max_length(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        max_path_length: f32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn create_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_to_targets(entity, targets, reach_range)
+    }
+
     fn recompute_path(&mut self, entity: &LivingEntity) {
         self.inner.recompute_path(entity);
     }
@@ -1577,6 +1735,14 @@ impl PathNavigationTrait for FlyingPathNavigation {
 
     fn set_can_path_to_targets_below_surface(&mut self, can_path: bool) {
         self.inner.can_path_to_targets_below_surface = can_path;
+    }
+
+    fn set_on_pathfinding_start(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_start = hook;
+    }
+
+    fn set_on_pathfinding_done(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_done = hook;
     }
 }
 
@@ -1795,6 +1961,27 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
         self.inner.create_path(entity, destination, reach_range)
     }
 
+    fn create_path_with_max_length(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        max_path_length: f32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn create_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_to_targets(entity, targets, reach_range)
+    }
+
     fn recompute_path(&mut self, entity: &LivingEntity) {
         self.inner.recompute_path(entity);
     }
@@ -1860,6 +2047,14 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
 
     fn set_can_path_to_targets_below_surface(&mut self, can_path: bool) {
         self.inner.can_path_to_targets_below_surface = can_path;
+    }
+
+    fn set_on_pathfinding_start(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_start = hook;
+    }
+
+    fn set_on_pathfinding_done(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_done = hook;
     }
 }
 
@@ -1958,23 +2153,17 @@ impl PathNavigationTrait for WallClimberNavigation {
         } else if let Some(target_pos) = self.path_to_position {
             let current_pos = entity.entity.pos.load();
             let bb = entity.entity.bounding_box.load();
-            let width = bb.max.x - bb.min.x;
-            let target_center = Vector3::new(
-                f64::from(target_pos.0.x) + 0.5,
-                f64::from(target_pos.0.y),
-                f64::from(target_pos.0.z) + 0.5,
-            );
-            let dx = target_center.x - current_pos.x;
-            let dz = target_center.z - current_pos.z;
-            let dist_sq = dx * dx + dz * dz;
-
-            let close_enough = dist_sq < width * width
-                && (current_pos.y > f64::from(target_pos.0.y)
-                    || (current_pos.y - f64::from(target_pos.0.y)).abs() < 1.0);
+            let width_sq = (bb.max.x - bb.min.x).powi(2);
+            let closer_to_center = |pos: BlockPos| {
+                pos.to_centered_f64().squared_distance_to_vec(&current_pos) < width_sq
+            };
+            let column_pos =
+                BlockPos::new(target_pos.0.x, current_pos.y.floor() as i32, target_pos.0.z);
+            let close_enough = closer_to_center(target_pos)
+                || (current_pos.y > f64::from(target_pos.0.y) && closer_to_center(column_pos));
 
             if close_enough {
                 self.path_to_position = None;
-                self.inner.inner.stop();
             } else {
                 return Some(NavigationTarget {
                     position: Vector3::new(
@@ -2033,6 +2222,27 @@ impl PathNavigationTrait for WallClimberNavigation {
     ) -> Option<Path> {
         self.path_to_position = Some(BlockPos::floored_v(destination));
         self.inner.create_path(entity, destination, reach_range)
+    }
+
+    fn create_path_with_max_length(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        max_path_length: f32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn create_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_to_targets(entity, targets, reach_range)
     }
 
     fn recompute_path(&mut self, entity: &LivingEntity) {
@@ -2102,6 +2312,14 @@ impl PathNavigationTrait for WallClimberNavigation {
     fn set_can_path_to_targets_below_surface(&mut self, can_path: bool) {
         self.inner.set_can_path_to_targets_below_surface(can_path);
     }
+
+    fn set_on_pathfinding_start(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.set_on_pathfinding_start(hook);
+    }
+
+    fn set_on_pathfinding_done(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.set_on_pathfinding_done(hook);
+    }
 }
 
 pub struct AmphibiousPathNavigation {
@@ -2122,6 +2340,15 @@ impl AmphibiousPathNavigation {
                 prefers_shallow_swimming,
             ))),
         }
+    }
+
+    #[must_use]
+    pub fn frog() -> Self {
+        let mut inner = PathNavigation::new(EvaluatorKind::Amphibious(
+            AmphibiousNodeEvaluator::frog(true),
+        ));
+        inner.cuts_water_border_corners = false;
+        Self { inner }
     }
 }
 
@@ -2203,20 +2430,39 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
             if self.is_done() {
                 self.inner.stop();
             } else if let Some(path) = &mut self.inner.path
-                && let Some(pos) = path.get_next_node_pos()
+                && let Some(next_block) = path.get_next_node_pos()
             {
-                let target_pos = Vector3::new(
-                    f64::from(pos.0.x) + 0.5,
-                    f64::from(pos.0.y) + 0.5,
-                    f64::from(pos.0.z) + 0.5,
-                );
                 let current_pos = entity.entity.pos.load();
-                let dx = target_pos.x - current_pos.x;
-                let dy = target_pos.y - current_pos.y;
-                let dz = target_pos.z - current_pos.z;
-                let dist_sq = dx * dx + dy * dy + dz * dz;
+                let x_distance = (current_pos.x - (f64::from(next_block.0.x) + 0.5)).abs();
+                let y_distance = (current_pos.y - f64::from(next_block.0.y)).abs();
+                let z_distance = (current_pos.z - (f64::from(next_block.0.z) + 0.5)).abs();
+                let width = entity.entity.width();
+                self.inner.max_distance_to_waypoint = PathNavigation::waypoint_margin(width);
+                let reach = f64::from(self.inner.max_distance_to_waypoint);
+                let close_enough =
+                    x_distance < reach && z_distance < reach && y_distance < NODE_REACH_Y;
 
-                if dist_sq < 0.5 * 0.5 {
+                let in_liquid = entity.entity.touching_water.load(Ordering::Relaxed)
+                    || entity.entity.touching_lava.load(Ordering::Relaxed);
+                let world = entity.entity.world.load();
+                let height = entity.entity.height();
+                let followed: &Path = path;
+                let corner_cut = followed
+                    .get_next_node()
+                    .is_some_and(|node| PathNavigation::can_cut_corner(node.path_type))
+                    && PathNavigation::should_target_next_node_in_direction(
+                        mob_pos,
+                        followed,
+                        || {
+                            in_liquid
+                                && followed.get_next_entity_pos(width).is_some_and(|next| {
+                                    PathNavigation::can_move_directly(
+                                        &world, mob_pos, next, height, false,
+                                    )
+                                })
+                        },
+                    );
+                if close_enough || corner_cut {
                     path.advance();
                 }
             }
@@ -2292,6 +2538,27 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
         self.inner.create_path(entity, destination, reach_range)
     }
 
+    fn create_path_with_max_length(
+        &mut self,
+        entity: &LivingEntity,
+        destination: Vector3<f64>,
+        reach_range: i32,
+        max_path_length: f32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_with_max_length(entity, destination, reach_range, max_path_length)
+    }
+
+    fn create_path_to_targets(
+        &mut self,
+        entity: &LivingEntity,
+        targets: &[BlockPos],
+        reach_range: i32,
+    ) -> Option<Path> {
+        self.inner
+            .create_path_to_targets(entity, targets, reach_range)
+    }
+
     fn recompute_path(&mut self, entity: &LivingEntity) {
         self.inner.recompute_path(entity);
     }
@@ -2358,6 +2625,14 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
     fn set_can_path_to_targets_below_surface(&mut self, can_path: bool) {
         self.inner.can_path_to_targets_below_surface = can_path;
     }
+
+    fn set_on_pathfinding_start(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_start = hook;
+    }
+
+    fn set_on_pathfinding_done(&mut self, hook: Option<fn(&LivingEntity, &mut PathNavigation)>) {
+        self.inner.on_pathfinding_done = hook;
+    }
 }
 
 pub struct Navigator {
@@ -2389,6 +2664,11 @@ impl Navigator {
     }
 
     #[must_use]
+    pub fn baby_flying() -> Self {
+        Self::new(FlyingPathNavigation::baby_flying())
+    }
+
+    #[must_use]
     pub fn water_bound(allow_breaching: bool) -> Self {
         Self::new(WaterBoundPathNavigation::new(allow_breaching))
     }
@@ -2401,6 +2681,11 @@ impl Navigator {
     #[must_use]
     pub fn amphibious(prefers_shallow_swimming: bool) -> Self {
         Self::new(AmphibiousPathNavigation::new(prefers_shallow_swimming))
+    }
+
+    #[must_use]
+    pub fn frog() -> Self {
+        Self::new(AmphibiousPathNavigation::frog())
     }
 }
 

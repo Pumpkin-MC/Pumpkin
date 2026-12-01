@@ -6,6 +6,8 @@ use std::sync::Arc;
 pub mod body_rotation_control;
 pub mod fish_move_control;
 pub mod flying_move_control;
+pub mod ghast_move_control;
+pub mod happy_ghast_look_control;
 pub mod jump_control;
 pub mod look_control;
 pub mod move_control;
@@ -30,9 +32,22 @@ pub trait MoveControlTrait: Control {
     fn has_wanted(&self) -> bool {
         false
     }
+
+    fn get_speed_modifier(&self) -> f64 {
+        0.0
+    }
+
+    fn get_wanted_position(&self) -> Vector3<f64> {
+        Vector3::default()
+    }
+
+    fn set_wait(&mut self) {}
 }
 
 pub trait LookControlTrait: Control {
+    fn wanted_position(&self) -> Option<Vector3<f64>> {
+        None
+    }
     fn tick(&mut self, mob: &dyn Mob);
 
     fn look_at_with_range(

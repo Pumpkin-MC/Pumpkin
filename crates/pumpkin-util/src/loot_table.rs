@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 pub mod parser;
 pub use serde_json::Value as LootPredicateValue;
 
@@ -16,6 +17,10 @@ pub enum LootCondition {
     KilledByPlayer,
     RandomChance {
         chance: f32,
+    },
+    RandomChanceWithEnchantmentLevel {
+        base: f32,
+        per_level_above_first: f32,
     },
     RandomChanceWithEnchantedBonus {
         enchantment: &'static str,
@@ -88,7 +93,13 @@ pub enum LootNumberProvider {
     Binomial { n: i32, probability: f32 },
 }
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
+pub struct LootStewEffect {
+    pub effect: Cow<'static, str>,
+    pub duration: LootNumberProvider,
+}
+
+#[derive(Clone, Debug, PartialEq)]
 pub enum LootFunctionKind {
     SetCount {
         count: LootNumberProvider,
@@ -105,9 +116,10 @@ pub enum LootFunctionKind {
     ExplosionDecay,
     ApplyBonus(LootBonusFormula),
     FurnaceSmelt,
+    SetStewEffect(Cow<'static, [LootStewEffect]>),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct LootFunction {
     pub kind: LootFunctionKind,
     pub enchantment: Option<&'static str>,
@@ -171,6 +183,10 @@ pub enum DynamicLootCondition {
     RandomChance {
         chance: f32,
     },
+    RandomChanceWithEnchantmentLevel {
+        base: f32,
+        per_level_above_first: f32,
+    },
     RandomChanceWithEnchantedBonus {
         enchantment: String,
         unenchanted_chance: f32,
@@ -233,6 +249,13 @@ impl From<LootCondition> for DynamicLootCondition {
             LootCondition::SurvivesExplosion => Self::SurvivesExplosion,
             LootCondition::KilledByPlayer => Self::KilledByPlayer,
             LootCondition::RandomChance { chance } => Self::RandomChance { chance },
+            LootCondition::RandomChanceWithEnchantmentLevel {
+                base,
+                per_level_above_first,
+            } => Self::RandomChanceWithEnchantmentLevel {
+                base,
+                per_level_above_first,
+            },
             LootCondition::RandomChanceWithEnchantedBonus {
                 enchantment,
                 unenchanted_chance,
@@ -375,7 +398,7 @@ impl From<LootEntry> for DynamicLootEntry {
             functions: entry
                 .functions
                 .iter()
-                .copied()
+                .cloned()
                 .map(DynamicLootFunction::from)
                 .collect(),
         }
@@ -406,7 +429,7 @@ impl From<LootPool> for DynamicLootPool {
             functions: pool
                 .functions
                 .iter()
-                .copied()
+                .cloned()
                 .map(DynamicLootFunction::from)
                 .collect(),
         }
@@ -431,7 +454,7 @@ impl From<&LootTable> for DynamicLootTable {
             functions: table
                 .functions
                 .iter()
-                .copied()
+                .cloned()
                 .map(DynamicLootFunction::from)
                 .collect(),
         }

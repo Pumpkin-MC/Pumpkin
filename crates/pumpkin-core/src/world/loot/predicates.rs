@@ -79,11 +79,7 @@ fn entity_matches(
                 let vel = entity.get_entity().velocity.load();
                 let horiz = vel.x.hypot(vel.z);
                 let vert = vel.y.abs();
-                let fall = f64::from(
-                    entity
-                        .get_living_entity()
-                        .map_or(0.0, |l| l.fall_distance.load()),
-                );
+                let fall = entity.get_entity().fall_distance.load();
                 expected.as_object().is_some_and(|bounds| {
                     bounds
                         .iter()
@@ -118,6 +114,12 @@ fn entity_matches(
                                 })
                         }
                         "is_on_ground" => entity.get_entity().on_ground.load(Ordering::Relaxed),
+                        "is_flying" => {
+                            entity.get_entity().is_fall_flying()
+                                || entity
+                                    .get_player()
+                                    .is_some_and(crate::entity::player::Player::is_flying)
+                        }
                         _ => true,
                     };
                     actual == expected_val
@@ -170,16 +172,10 @@ fn entity_matches(
                     },
                 )
             }
-            "vehicle" => {
-                let guard = entity
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                guard
-                    .as_ref()
-                    .is_some_and(|v| entity_matches(v.as_ref(), expected, params))
-            }
+            "vehicle" => entity
+                .get_entity()
+                .get_vehicle()
+                .is_some_and(|v| entity_matches(v.as_ref(), expected, params)),
             "passenger" => {
                 let guard = entity
                     .get_entity()
@@ -509,12 +505,11 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
             }),
             "state" | "properties" => expected.as_object().is_some_and(|expected| {
                 expected.is_empty()
-                    || block.properties(state.id).is_some_and(|properties| {
-                        let properties = properties.to_props();
+                    || (!block.property_slots.is_empty() && {
                         expected.iter().all(|(key, expected)| {
                             let key = key.strip_prefix("minecraft:").unwrap_or(key);
-                            properties
-                                .iter()
+                            block
+                                .property_values(state.id)
                                 .find(|property| property.key_str() == key)
                                 .is_some_and(|actual| {
                                     if let Some(expected) = expected.as_str() {
@@ -854,14 +849,8 @@ pub(super) fn matches_location(
                     let block = state.id.to_block();
                     (block == &pumpkin_data::Block::CAMPFIRE
                         || block == &pumpkin_data::Block::SOUL_CAMPFIRE)
-                        && block
-                            .properties(state.id)
-                            .and_then(|p| {
-                                p.to_props()
-                                    .into_iter()
-                                    .find(|prop| prop.key_str() == "lit")
-                            })
-                            .is_some_and(|prop| prop.value_str() == "true")
+                        && block.get_property(state.id, pumpkin_data::PropertyKey::Lit)
+                            == Some(pumpkin_data::Property::Lit(true))
                 });
                 expected.as_bool().is_some_and(|exp| is_smokey == exp)
             }

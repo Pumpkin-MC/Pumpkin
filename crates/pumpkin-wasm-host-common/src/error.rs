@@ -34,6 +34,9 @@ const fn trap_description(trap: Trap) -> Option<&'static str> {
         Trap::UnreachableCodeReached => "The plugin executed a Wasm `unreachable` instruction.",
         Trap::Interrupt => "Wasmtime interrupted the plugin's execution.",
         Trap::OutOfFuel => "The plugin exhausted its configured execution fuel.",
+        Trap::HostcallFuelExhausted => {
+            "The plugin exceeded Wasmtime's data-copy budget for a component call."
+        }
         Trap::AtomicWaitNonSharedMemory => {
             "The plugin tried to wait atomically on memory that is not shared."
         }
@@ -128,6 +131,93 @@ pub fn message(
 mod tests {
     use super::*;
     use wasmtime::{Engine, Instance, Module, Store, Trap};
+
+    #[test]
+    fn component_copy_limit_is_reported_separately_from_execution_fuel() {
+        use wasm_encoder::{
+            CanonicalOption, CodeSection, ComponentBuilder, ComponentExportKind, ConstExpr,
+            DataSection, ExportKind, ExportSection, Function, FunctionSection, Instruction,
+            MemorySection, MemoryType, ModuleArg, PrimitiveValType, TypeSection, ValType,
+        };
+
+        // The result is a string descriptor at address 0, followed by its eight bytes.
+        let mut module = wasm_encoder::Module::new();
+        let mut types = TypeSection::new();
+        types.ty().function([], [ValType::I32]);
+        module.section(&types);
+        let mut functions = FunctionSection::new();
+        functions.function(0);
+        module.section(&functions);
+        let mut memories = MemorySection::new();
+        memories.memory(MemoryType {
+            minimum: 1,
+            maximum: None,
+            memory64: false,
+            shared: false,
+            page_size_log2: None,
+        });
+        module.section(&memories);
+        let mut exports = ExportSection::new();
+        exports.export("memory", ExportKind::Memory, 0);
+        exports.export("message", ExportKind::Func, 0);
+        module.section(&exports);
+        let mut code = CodeSection::new();
+        let mut body = Function::new([]);
+        body.instruction(&Instruction::I32Const(0));
+        body.instruction(&Instruction::End);
+        code.function(&body);
+        module.section(&code);
+        let mut data = DataSection::new();
+        data.active(
+            0,
+            &ConstExpr::i32_const(0),
+            *b"\x08\0\0\0\x08\0\0\0message!",
+        );
+        module.section(&data);
+
+        let mut component = ComponentBuilder::default();
+        let (ty, mut signature) = component.type_function(None);
+        signature
+            .params([] as [(&str, PrimitiveValType); 0])
+            .result(Some(PrimitiveValType::String.into()));
+        let module = component.core_module(None, &module);
+        let instance = component.core_instantiate(None, module, [] as [(&str, ModuleArg); 0]);
+        let memory = component.core_alias_export(None, instance, "memory", ExportKind::Memory);
+        let function = component.core_alias_export(None, instance, "message", ExportKind::Func);
+        let function = component.lift_func(None, function, ty, [CanonicalOption::Memory(memory)]);
+        component.export("message", ComponentExportKind::Func, function, None);
+
+        let mut config = wasmtime::Config::new();
+        config.concurrency_support(false);
+        let engine = Engine::new(&config).unwrap();
+        let component = wasmtime::component::Component::new(&engine, component.finish()).unwrap();
+        let mut store = Store::new(&engine, ());
+        let instance = wasmtime::component::Linker::new(&engine)
+            .instantiate(&mut store, &component)
+            .unwrap();
+        store.set_hostcall_fuel(4);
+        let failure = instance
+            .get_typed_func::<(), (String,)>(&mut store, "message")
+            .unwrap()
+            .call(&mut store, ())
+            .unwrap_err();
+        assert_eq!(
+            failure.downcast_ref::<Trap>(),
+            Some(&Trap::HostcallFuelExhausted)
+        );
+        let report = message(
+            "Plugin failed.",
+            &causes(&failure),
+            None,
+            help(&failure),
+            Some(&failure),
+        );
+        assert!(
+            report.contains("data-copy budget for a component call"),
+            "{report}"
+        );
+        assert!(!report.contains("execution fuel"), "{report}");
+    }
 
     #[test]
     fn malformed_component_preserves_nested_parser_causes() {

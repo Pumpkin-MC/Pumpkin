@@ -199,12 +199,6 @@ impl CreakingEntity {
             .set_synced_data(pumpkin_data::tracked_data::creaking::HOME_POS, pos);
     }
 
-    pub fn stop_in_place(&self) {
-        let entity = &self.mob_entity.living_entity.entity;
-        entity.velocity.store(Vector3::default());
-        self.mob_entity.steered().navigator().stop();
-    }
-
     pub fn activate(&self, player: &Arc<Player>) {
         self.mob_entity.set_target(Some(player.clone()));
         self.play_sound(Sound::EntityCreakingActivate);
@@ -379,6 +373,10 @@ impl CreakingEntity {
 }
 
 impl Mob for CreakingEntity {
+    fn mob_is_pushable(&self) -> bool {
+        self.mob_entity.living_entity.is_pushable() && self.can_move()
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityCreakingStep, 0.15, 1.0);
     }
@@ -444,7 +442,7 @@ impl Mob for CreakingEntity {
                     1.0,
                 );
             } else {
-                self.stop_in_place();
+                self.mob_entity.stop_in_place();
                 world.play_sound_fine(
                     Sound::EntityCreakingFreeze,
                     SoundCategory::Hostile,

@@ -154,18 +154,16 @@ impl PluginRuntime {
             verify_signatures,
             |bytes, path_str| {
                 let verification = signature::verify_wasm_plugin(bytes, path_str);
-                if verification.is_signed && verification.is_valid {
-                    verification.metadata
-                } else {
-                    None
-                }
+                (verification.is_signed && verification.is_valid)
+                    .then_some(verification.metadata)
+                    .flatten()
             },
         )
         .flatten();
 
         let wasm_bytes = signature::strip_pumpkin_sections(&wasm_bytes).unwrap_or(wasm_bytes);
 
-        let api_version = plugin_api_version(&wasm_bytes)?;
+        let (api_version, binding_language) = inspect_plugin(&wasm_bytes)?;
         let engine = self.engine(api_version);
         let component = load_component(engine, &wasm_bytes, &self.cache_dir)?;
         let preparation_error = |error| PluginInitError::preparation_failed(api_version, error);
@@ -230,6 +228,7 @@ impl PluginRuntime {
             version: metadata.version.clone(),
             plugin_instance,
             api_version,
+            binding_language,
             store,
             task_scheduler: Arc::clone(&self.task_scheduler),
         });
@@ -248,6 +247,7 @@ impl PluginRuntime {
                 PluginApiVersion::V0_1 => "0.1",
                 PluginApiVersion::V0_2 => "0.2",
             },
+            wasm_plugin_language = wasm_plugin.binding_language.as_deref().unwrap_or("wasm"),
             wasm_plugin_policy = LegacySyncReentry::NAME,
             "Loaded Wasm plugin with synchronous compatibility policy"
         );
@@ -268,8 +268,11 @@ where
     verify_signatures.then(|| verify(wasm_bytes, path_str))
 }
 
-/// Reads the plugin's API version from its bytes, before choosing the engine to compile it on.
-fn plugin_api_version(wasm_bytes: &[u8]) -> Result<PluginApiVersion, PluginInitError> {
+/// Reads the plugin's API version and detected binding language from its bytes, before choosing
+/// the engine to compile it on.
+fn inspect_plugin(
+    wasm_bytes: &[u8],
+) -> Result<(PluginApiVersion, Option<String>), PluginInitError> {
     let names = scan_component_names(wasm_bytes)?;
     let Some(version) = names.metadata_version else {
         return Err(PluginInitError::UnknownApiVersion());
@@ -282,9 +285,11 @@ fn plugin_api_version(wasm_bytes: &[u8]) -> Result<PluginApiVersion, PluginInitE
                     if let Some(import) = names.wasi_p3_import {
                         return Err(PluginInitError::UnsupportedWasi(import));
                     }
-                    Ok(api)
+                    Ok((api, names.binding_language))
                 }
-                PluginApiVersion::V0_2 => v0_2_api_version(&version),
+                PluginApiVersion::V0_2 => {
+                    v0_2_api_version(&version).map(|api| (api, names.binding_language))
+                }
             };
         }
     }
@@ -292,6 +297,11 @@ fn plugin_api_version(wasm_bytes: &[u8]) -> Result<PluginApiVersion, PluginInitE
         version,
         supported_api_versions(),
     ))
+}
+
+#[cfg(test)]
+fn plugin_api_version(wasm_bytes: &[u8]) -> Result<PluginApiVersion, PluginInitError> {
+    inspect_plugin(wasm_bytes).map(|(api_version, _)| api_version)
 }
 
 /// Builds the engine for one store mode, with the settings every plugin engine shares.

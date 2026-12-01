@@ -63,14 +63,26 @@ pub trait ItemBehaviour: Send + Sync {
         BlockActionResult::Pass
     }
 
-    fn use_on_entity(&self, _item: &mut ItemStack, _player: &Player, _entity: Arc<dyn EntityBase>) {
+    fn use_on_entity(
+        &self,
+        _item: &mut ItemStack,
+        _player: &Player,
+        _entity: Arc<dyn EntityBase>,
+    ) -> bool {
+        false
     }
 
     fn on_stopped_using(&self, _stack: &ItemStack, _player: &Player) {}
 
     fn on_spear_jab(&self, _stack: &ItemStack, _player: &Player) {}
 
-    fn on_use_tick(&self, _stack: &ItemStack, _player: &Player, _remaining_use_ticks: i32) {}
+    fn on_use_tick(
+        &self,
+        _stack: &ItemStack,
+        _user: &dyn crate::entity::EntityBase,
+        _remaining_use_ticks: i32,
+    ) {
+    }
 
     /// Returns the maximum number of ticks this item can be used for.
     /// Return 0 if the item does not have a behaviour-driven use duration.
