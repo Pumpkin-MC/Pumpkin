@@ -6073,15 +6073,9 @@ impl Entity {
         position_rider(vehicle.as_ref(), passenger.as_ref());
 
         if let Some(player) = passenger.get_player() {
-            let id = player
-                .teleport_id_count
-                .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-                + 1;
+            let id = player.next_teleport_id();
             let seat_pos = passenger_entity.pos.load();
-            *player
-                .awaiting_teleport
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((id.into(), seat_pos));
+            player.expect_teleport_confirm(id, seat_pos);
             player.try_send_client_packet(&CPlayerPosition::new(
                 id.into(),
                 seat_pos,

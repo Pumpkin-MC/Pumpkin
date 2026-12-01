@@ -157,13 +157,15 @@ impl EntityBase for EnderPearlEntity {
             }
 
             // In vanilla, teleport handles everything including sound
-            owner.teleport_with_cause(
-                teleport_pos,
-                None,
-                None,
-                world.clone(),
-                TeleportCause::EnderPearl,
-            );
+            let teleported = owner
+                .teleport_with_cause(
+                    teleport_pos,
+                    None,
+                    None,
+                    world.clone(),
+                    TeleportCause::EnderPearl,
+                )
+                .is_some();
 
             // Play teleport sound at new position
             world.play_sound(
@@ -172,16 +174,19 @@ impl EntityBase for EnderPearlEntity {
                 &teleport_pos,
             );
 
-            owner.get_entity().fall_distance.store(0.0);
-            if let Some(living) = owner.get_living_entity() {
-                living.reset_current_impulse_context();
-            }
-            if is_player {
-                owner.damage(
-                    owner.as_ref(),
-                    5.0,
-                    pumpkin_data::damage::DamageType::ENDER_PEARL,
-                );
+            // Vanilla only applies these when `teleport` returned the owner.
+            if teleported {
+                owner.get_entity().fall_distance.store(0.0);
+                if let Some(living) = owner.get_living_entity() {
+                    living.reset_current_impulse_context();
+                }
+                if is_player {
+                    owner.damage(
+                        owner.as_ref(),
+                        5.0,
+                        pumpkin_data::damage::DamageType::ENDER_PEARL,
+                    );
+                }
             }
         }
 
