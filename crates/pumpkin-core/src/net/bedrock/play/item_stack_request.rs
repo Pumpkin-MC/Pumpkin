@@ -657,11 +657,13 @@ impl BedrockClient {
                                 result = 1;
                                 break;
                             };
-                            if !update_beacon_effects(
-                                beacon_handler,
-                                primary_effect_id.0,
-                                secondary_effect_id.0,
-                            ) {
+                            if !beacon_handler.can_use(player.as_ref())
+                                || !update_beacon_effects(
+                                    beacon_handler,
+                                    primary_effect_id.0,
+                                    secondary_effect_id.0,
+                                )
+                            {
                                 result = 1;
                                 break;
                             }
@@ -1674,7 +1676,7 @@ mod tests {
         use crate::block::entities::{PropertyDelegate, beacon::BeaconBlockEntity};
         use pumpkin_data::effect::StatusEffect;
         use pumpkin_inventory::beacon_screen_handler::{
-            DATA_LEVELS, DATA_PRIMARY, DATA_SECONDARY, create_beacon_handler, encode_effect,
+            DATA_LEVELS, DATA_PRIMARY, DATA_SECONDARY, encode_effect,
         };
 
         let inventory = Arc::new(PlayerInventory::new(
@@ -1684,7 +1686,7 @@ mod tests {
         let beacon: Arc<dyn PropertyDelegate> =
             Arc::new(BeaconBlockEntity::new(BlockPos::new(0, 64, 0)));
         beacon.set_property(DATA_LEVELS, 1);
-        let mut handler = create_beacon_handler(1, &inventory, &beacon);
+        let mut handler = BeaconScreenHandler::new(1, &inventory, beacon.clone(), |_| true);
         let payment = handler.get_behaviour().slots[0].clone();
         assert_eq!(
             handler.update_effects(Some(&StatusEffect::SPEED), None),

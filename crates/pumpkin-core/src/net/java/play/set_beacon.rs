@@ -3,6 +3,7 @@ use super::*;
 use pumpkin_data::data_component_impl::IDSetContent;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_inventory::beacon_screen_handler::{BeaconScreenHandler, BeaconUpdateResult};
+use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_protocol::java::server::play::SSetBeacon;
 
 impl JavaClient {
@@ -38,6 +39,9 @@ impl JavaClient {
                     );
                     return;
                 };
+                if !beacon.can_use(player.as_ref()) {
+                    return;
+                }
                 beacon.update_effects(primary, secondary) == BeaconUpdateResult::InvalidEffects
             }
             _ => true,

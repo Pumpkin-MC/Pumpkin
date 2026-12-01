@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 
 use pumpkin_data::Block;
 use pumpkin_data::data_component_impl::{IDSetContent, LockImpl};
@@ -32,23 +32,14 @@ pub struct BeaconBlockEntity {
     primary_effect: AtomicI32,
     secondary_effect: AtomicI32,
     levels: AtomicI32,
-    dirty: AtomicBool,
     /// Result of the last completed column scan: `true` when nothing opaque blocks the beam.
     beam_active: AtomicBool,
     /// Whether the scan in progress has no beam yet: set on reset, cleared once the scan
     /// passes the beacon itself, set again by an opaque block.
     checking_beam_blocked: AtomicBool,
     last_check_y: AtomicI32,
-    /// Set when the primary effect changes while the beam is up; consumed by `tick`.
-    play_select_sound: AtomicBool,
+    pending_select_sounds: AtomicU32,
     metadata: ContainerMetadata,
-}
-
-/// Blocks the beam passes through and takes its colour from (`BeaconBeamBlock` in vanilla).
-fn is_beam_block(block: &Block) -> bool {
-    block == &Block::BEACON
-        || block.name.ends_with("_stained_glass")
-        || block.name.ends_with("_stained_glass_pane")
 }
 
 impl BeaconBlockEntity {
@@ -61,11 +52,10 @@ impl BeaconBlockEntity {
             primary_effect: AtomicI32::new(0),
             secondary_effect: AtomicI32::new(0),
             levels: AtomicI32::new(0),
-            dirty: AtomicBool::new(false),
             beam_active: AtomicBool::new(false),
             checking_beam_blocked: AtomicBool::new(false),
             last_check_y: AtomicI32::new(position.0.y - 1),
-            play_select_sound: AtomicBool::new(false),
+            pending_select_sounds: AtomicU32::new(0),
             metadata: ContainerMetadata::default(),
         }
     }
@@ -85,12 +75,14 @@ impl BeaconBlockEntity {
         decode_effect(self.secondary_effect.load(Ordering::Relaxed))
     }
 
-    fn mark_dirty(&self) {
-        self.dirty.store(true, Ordering::Relaxed);
-    }
-
     fn play_sound(world: &World, position: BlockPos, sound: Sound) {
         world.play_block_sound(sound, SoundCategory::Blocks, position);
+    }
+
+    fn play_pending_select_sounds(&self, world: &World) {
+        for _ in 0..self.pending_select_sounds.swap(0, Ordering::Relaxed) {
+            Self::play_sound(world, self.position, Sound::BlockBeaconPowerSelect);
+        }
     }
 
     /// Mirrors `BeaconBlockEntity.updateBase`: the number of complete pyramid layers below.
@@ -216,7 +208,7 @@ impl PropertyDelegate for BeaconBlockEntity {
             DATA_LEVELS => self.levels.store(value, Ordering::Relaxed),
             DATA_PRIMARY => {
                 if self.beam_active.load(Ordering::Relaxed) {
-                    self.play_select_sound.store(true, Ordering::Relaxed);
+                    self.pending_select_sounds.fetch_add(1, Ordering::Relaxed);
                 }
                 self.primary_effect.store(
                     encode_effect(filter_effect(decode_effect(value))),
@@ -227,9 +219,8 @@ impl PropertyDelegate for BeaconBlockEntity {
                 encode_effect(filter_effect(decode_effect(value))),
                 Ordering::Relaxed,
             ),
-            _ => return,
+            _ => (),
         }
-        self.mark_dirty();
     }
 
     fn get_properties_size(&self) -> i32 {
@@ -259,8 +250,7 @@ impl BlockEntity for BeaconBlockEntity {
             Self::effect_from_nbt(nbt, "secondary_effect"),
             Ordering::Relaxed,
         );
-        // `Levels` is saved but, as in vanilla, not loaded: a reloaded beacon starts at 0 and
-        // replays its activation on the first pulse.
+        // Vanilla saves Levels and recomputes them after loading from disk.
         entity
     }
 
@@ -314,20 +304,13 @@ impl BlockEntity for BeaconBlockEntity {
         let mut checked = 0;
         while checked < BLOCKS_CHECK_PER_TICK && last_check_y < last_set_block {
             let check_pos = BlockPos::new(pos.x, last_check_y + 1, pos.z);
-            let block = world.get_block(&check_pos);
-            if is_beam_block(block) {
-                if check_pos.0.y == pos.y {
-                    self.checking_beam_blocked.store(false, Ordering::Relaxed);
-                }
-            } else {
-                let opaque = world.get_block_state(&check_pos).opacity >= 15;
-                // The first block must be the beacon itself; anything opaque above it (bedrock
-                // excepted) cuts the beam.
-                if check_pos.0.y == pos.y || (opaque && block != &Block::BEDROCK) {
-                    self.checking_beam_blocked.store(true, Ordering::Relaxed);
-                    last_check_y = last_set_block;
-                    break;
-                }
+            let (block, state) = world.get_block_and_state(&check_pos);
+            if check_pos.0.y == pos.y && block == &Block::BEACON {
+                self.checking_beam_blocked.store(false, Ordering::Relaxed);
+            } else if check_pos.0.y == pos.y || (state.opacity >= 15 && block != &Block::BEDROCK) {
+                self.checking_beam_blocked.store(true, Ordering::Relaxed);
+                last_check_y = last_set_block;
+                break;
             }
             last_check_y += 1;
             checked += 1;
@@ -337,11 +320,8 @@ impl BlockEntity for BeaconBlockEntity {
         let beam_active = self.beam_active.load(Ordering::Relaxed);
         if world.get_world_age() % 80 == 0 {
             if beam_active {
-                let levels = self.update_base(world);
-                if levels != previous_levels {
-                    self.levels.store(levels, Ordering::Relaxed);
-                    self.mark_dirty();
-                }
+                self.levels
+                    .store(self.update_base(world), Ordering::Relaxed);
             }
             let levels = self.levels.load(Ordering::Relaxed);
             if levels > 0 && beam_active {
@@ -368,12 +348,12 @@ impl BlockEntity for BeaconBlockEntity {
         }
         self.last_check_y.store(last_check_y, Ordering::Relaxed);
 
-        if self.play_select_sound.swap(false, Ordering::Relaxed) {
-            Self::play_sound(world, self.position, Sound::BlockBeaconPowerSelect);
-        }
+        // Packet listeners may reenter the menu, so publish these from the block tick.
+        self.play_pending_select_sounds(world);
     }
 
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
+        self.play_pending_select_sounds(world);
         // Vanilla `setRemoved` plays this regardless of whether the beacon was lit.
         Self::play_sound(world, *position, Sound::BlockBeaconDeactivate);
     }
@@ -396,14 +376,6 @@ impl BlockEntity for BeaconBlockEntity {
                 .map_or(0, StatusEffect::to_bedrock_id),
             name.as_deref(),
         ))
-    }
-
-    fn is_dirty(&self) -> bool {
-        self.dirty.load(Ordering::Relaxed)
-    }
-
-    fn clear_dirty(&self) {
-        self.dirty.store(false, Ordering::Relaxed);
     }
 
     fn to_property_delegate(self: Arc<Self>) -> Option<Arc<dyn PropertyDelegate>> {

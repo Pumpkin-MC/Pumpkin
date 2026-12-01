@@ -36,6 +36,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:barrel_and_trapped_chest_store_items" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/barrel_and_trapped_chest_store_items.json"
         )),
+        "pumpkin:beacon_payment_on_removal" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/beacon_payment_on_removal.json"
+        )),
         "pumpkin:birch_and_jungle_doors_redstone" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/birch_and_jungle_doors_redstone.json"
         )),
@@ -704,6 +707,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:bamboo_crimson_warped_doors_redstone",
         "pumpkin:ban_ip_rejects_simulated_players",
         "pumpkin:barrel_and_trapped_chest_store_items",
+        "pumpkin:beacon_payment_on_removal",
         "pumpkin:birch_and_jungle_doors_redstone",
         "pumpkin:blast_furnace_smelts_raw_iron",
         "pumpkin:block_tuning_and_invert",

@@ -1,30 +1,54 @@
-use std::sync::Arc;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex, Weak};
 
-use pumpkin_data::translation;
-use pumpkin_inventory::beacon_screen_handler::create_beacon_handler;
+use pumpkin_data::{Block, translation};
+use pumpkin_inventory::beacon_screen_handler::BeaconScreenHandler;
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::screen_handler::{
-    InventoryPlayer, ScreenHandlerFactory, SharedScreenHandler,
+    InventoryPlayer, ScreenHandler, ScreenHandlerFactory, SharedScreenHandler,
 };
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::text::TextComponent;
 
-use crate::block::entities::PropertyDelegate;
+use crate::block::entities::{BlockEntity, beacon::BeaconBlockEntity};
 use crate::block::registry::BlockActionResult;
 use crate::block::{BlockBehaviour, GetScreenHandlerFactoryArgs, NormalUseArgs};
+use crate::entity::player::Player;
+use crate::world::World;
 
-struct BeaconScreenFactory(Arc<dyn PropertyDelegate>);
+struct BeaconScreenFactory {
+    beacon: Arc<dyn BlockEntity>,
+    world: Weak<World>,
+}
+
+const MENU_EXTRA_REACH: f64 = 4.0;
 
 impl ScreenHandlerFactory for BeaconScreenFactory {
     fn create_screen_handler(
         &self,
         sync_id: u8,
         player_inventory: &Arc<PlayerInventory>,
-        _player: &dyn InventoryPlayer,
+        player: &dyn InventoryPlayer,
     ) -> Option<SharedScreenHandler> {
-        let handler = create_beacon_handler(sync_id, player_inventory, &self.0);
-        Some(Arc::new(Mutex::new(handler)) as SharedScreenHandler)
+        let beacon = self.beacon.clone();
+        let position = beacon.get_position();
+        let world = self.world.clone();
+        let data = beacon.clone().to_property_delegate()?;
+        let handler = BeaconScreenHandler::new(sync_id, player_inventory, data, move |player| {
+            let Some(player) = player.as_any().downcast_ref::<Player>() else {
+                return false;
+            };
+            world.upgrade().is_some_and(|world| {
+                Arc::ptr_eq(&world, &player.world())
+                    && player.can_interact_with_block_at(&position, MENU_EXTRA_REACH)
+                    && world.get_block(&position) == &Block::BEACON
+                    && world
+                        .get_block_entity(&position)
+                        .is_some_and(|live| Arc::ptr_eq(&live, &beacon))
+            })
+        });
+        handler
+            .can_use(player)
+            .then(|| Arc::new(Mutex::new(handler)) as SharedScreenHandler)
     }
 
     fn get_display_name(&self) -> TextComponent {
@@ -63,9 +87,13 @@ impl BlockBehaviour for BeaconBlock {
         &self,
         args: GetScreenHandlerFactoryArgs<'_>,
     ) -> Option<Box<dyn ScreenHandlerFactory>> {
-        let block_entity = args.world.get_block_entity(args.position)?;
-        Some(Box::new(BeaconScreenFactory(
-            block_entity.to_property_delegate()?,
-        )))
+        let beacon = args.world.get_block_entity(args.position)?;
+        if !beacon.as_any().is::<BeaconBlockEntity>() {
+            return None;
+        }
+        Some(Box::new(BeaconScreenFactory {
+            beacon,
+            world: Arc::downgrade(args.world),
+        }))
     }
 }

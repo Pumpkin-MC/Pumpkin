@@ -129,14 +129,6 @@ impl Slot for PaymentSlot {
     }
 }
 
-pub fn create_beacon_handler(
-    sync_id: u8,
-    player_inventory: &Arc<PlayerInventory>,
-    beacon_data: &Arc<dyn PropertyDelegate>,
-) -> BeaconScreenHandler {
-    BeaconScreenHandler::new(sync_id, player_inventory, beacon_data)
-}
-
 #[derive(Debug, PartialEq, Eq)]
 pub enum BeaconUpdateResult {
     Applied,
@@ -144,19 +136,23 @@ pub enum BeaconUpdateResult {
     InvalidEffects,
 }
 
+type BeaconValidityCheck = dyn Fn(&dyn InventoryPlayer) -> bool + Send + Sync;
+
 pub struct BeaconScreenHandler {
     /// Menu-owned payment inventory, dropped back to the player on close.
     payment: Arc<SimpleInventory>,
     /// The beacon block entity's levels / primary / secondary data.
-    pub beacon_data: Arc<dyn PropertyDelegate>,
+    beacon_data: Arc<dyn PropertyDelegate>,
+    validity_check: Box<BeaconValidityCheck>,
     behaviour: ScreenHandlerBehaviour,
 }
 
 impl BeaconScreenHandler {
-    fn new(
+    pub fn new(
         sync_id: u8,
         player_inventory: &Arc<PlayerInventory>,
-        beacon_data: &Arc<dyn PropertyDelegate>,
+        beacon_data: Arc<dyn PropertyDelegate>,
+        validity_check: impl Fn(&dyn InventoryPlayer) -> bool + Send + Sync + 'static,
     ) -> Self {
         struct BeaconScreenListener;
         impl ScreenHandlerListener for BeaconScreenListener {
@@ -175,7 +171,8 @@ impl BeaconScreenHandler {
         let payment = Arc::new(SimpleInventory::new(1));
         let mut handler = Self {
             payment: payment.clone(),
-            beacon_data: beacon_data.clone(),
+            beacon_data,
+            validity_check: Box::new(validity_check),
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(WindowType::Beacon)),
         };
 
@@ -184,7 +181,8 @@ impl BeaconScreenHandler {
             id: AtomicU8::new(0),
         }));
         for i in 0..NUM_DATA_VALUES {
-            handler.add_property(ScreenProperty::new(beacon_data.clone(), i as u8));
+            let property = ScreenProperty::new(handler.beacon_data.clone(), i as u8);
+            handler.add_property(property);
         }
         handler.add_listener(Arc::new(BeaconScreenListener));
 
@@ -229,6 +227,10 @@ impl ScreenHandler for BeaconScreenHandler {
         self
     }
 
+    fn can_use(&self, player: &dyn InventoryPlayer) -> bool {
+        (self.validity_check)(player)
+    }
+
     fn get_behaviour(&self) -> &ScreenHandlerBehaviour {
         &self.behaviour
     }
@@ -237,12 +239,8 @@ impl ScreenHandler for BeaconScreenHandler {
         &mut self.behaviour
     }
 
-    fn on_closed(&mut self, player: &dyn InventoryPlayer) {
-        self.default_on_closed(player);
-        let stack = self.payment.remove_stack(0);
-        if !stack.is_empty() {
-            player.drop_item(stack, false);
-        }
+    fn take_close_drop(&mut self) -> ItemStack {
+        self.payment.remove_stack(0)
     }
 
     /// Mirrors `BeaconMenu.quickMoveStack`.
