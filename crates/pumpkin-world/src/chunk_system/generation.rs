@@ -1,5 +1,3 @@
-use pumpkin_data::dimension::Dimension;
-
 use crate::ProtoChunk;
 use crate::generation::generator::WorldGenerator;
 use crate::world::WorldPortalExt;
@@ -8,8 +6,6 @@ use pumpkin_config::lighting::LightingEngineConfig;
 use super::{Cache, Chunk, StagedChunkEnum};
 
 pub fn generate_single_chunk(
-    dimension: &Dimension,
-    biome_mixer_seed: i64,
     generator: &WorldGenerator,
     block_registry: &dyn WorldPortalExt,
     chunk_x: i32,
@@ -17,8 +13,6 @@ pub fn generate_single_chunk(
     target_stage: StagedChunkEnum,
 ) -> Chunk {
     generate_single_chunk_with_radius(
-        dimension,
-        biome_mixer_seed,
         generator,
         block_registry,
         chunk_x,
@@ -28,10 +22,7 @@ pub fn generate_single_chunk(
     )
 }
 
-#[expect(clippy::too_many_arguments)]
 pub fn generate_single_chunk_with_radius(
-    _dimension: &Dimension,
-    _biome_mixer_seed: i64,
     generator: &WorldGenerator,
     block_registry: &dyn WorldPortalExt,
     chunk_x: i32,
@@ -98,7 +89,6 @@ pub fn generate_single_chunk_with_radius(
 
 #[cfg(test)]
 mod tests {
-    use crate::biome::hash_seed;
     use crate::chunk::ChunkHeightmapType;
     use crate::chunk_system::Chunk;
     use crate::chunk_system::{
@@ -152,6 +142,56 @@ mod tests {
     }
 
     #[test]
+    fn nether_lighting_clears_stale_sky_light_and_preserves_block_light() {
+        use crate::chunk_system::Cache;
+        use pumpkin_config::lighting::LightingEngineConfig;
+        use pumpkin_data::Block;
+
+        let dimension = Dimension::THE_NETHER;
+        let world_gen = get_world_gen(
+            Seed(42),
+            dimension.clone(),
+            false,
+            Vec::new(),
+            String::new(),
+        );
+        let mut cache = Cache::new(-1, -1, 3);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                cache
+                    .chunks
+                    .push(Chunk::Proto(Box::new(crate::ProtoChunk::new(
+                        x, z, &world_gen,
+                    ))));
+            }
+        }
+        let chunk = cache.chunks[4].get_proto_chunk_mut();
+        chunk.stage = StagedChunkEnum::Features;
+        for section in &mut chunk.light.sky_light {
+            section.fill(15);
+        }
+        let y = dimension.min_y + 1;
+        chunk.set_block_state(8, y, 8, Block::LAVA.default_state);
+        cache.advance(
+            StagedChunkEnum::Lighting,
+            &world_gen,
+            &BlockRegistry,
+            &LightingEngineConfig::Default,
+        );
+        let chunk = cache.chunks[4].get_proto_chunk_mut();
+        assert_eq!(chunk.light.sky_light.len(), dimension.height as usize / 16);
+        assert!(
+            chunk.light.sky_light.iter().all(|section| {
+                matches!(section, crate::chunk::format::LightContainer::Empty(0))
+            })
+        );
+        assert_eq!(
+            chunk.light.block_light[0].get(8, 1, 8),
+            Block::LAVA.default_state.luminance
+        );
+    }
+
+    #[test]
     fn dimensions_taller_than_their_noise_settings_generate_all_sections() {
         for (dimension, terrain_state) in [
             (
@@ -167,11 +207,8 @@ mod tests {
             let block_registry = Arc::new(BlockRegistry);
             let world_gen =
                 get_world_gen(seed, dimension.clone(), false, Vec::new(), String::new());
-            let biome_mixer_seed = hash_seed(world_gen.seed());
 
             let chunk = generate_single_chunk(
-                &dimension,
-                biome_mixer_seed,
                 &world_gen,
                 block_registry.as_ref(),
                 0,
@@ -201,12 +238,9 @@ mod tests {
         let dimension = Dimension::OVERWORLD;
         let seed = Seed(42);
         let block_registry = Arc::new(BlockRegistry);
-        let world_gen = get_world_gen(seed, dimension.clone(), false, Vec::new(), String::new());
-        let biome_mixer_seed = hash_seed(world_gen.seed());
+        let world_gen = get_world_gen(seed, dimension, false, Vec::new(), String::new());
 
         let chunk = generate_single_chunk(
-            &dimension,
-            biome_mixer_seed,
             &world_gen,
             block_registry.as_ref(),
             0,
@@ -239,12 +273,9 @@ mod tests {
         let dimension = Dimension::OVERWORLD;
         let seed = Seed(1_782_124_772_053_846_960);
         let block_registry = Arc::new(BlockRegistry);
-        let world_gen = get_world_gen(seed, dimension.clone(), false, Vec::new(), String::new());
-        let biome_mixer_seed = hash_seed(world_gen.seed());
+        let world_gen = get_world_gen(seed, dimension, false, Vec::new(), String::new());
 
         let chunk = generate_single_chunk(
-            &dimension,
-            biome_mixer_seed,
             &world_gen,
             block_registry.as_ref(),
             31,
@@ -292,12 +323,9 @@ mod tests {
         let dimension = Dimension::OVERWORLD;
         let seed = Seed(1_782_124_772_053_846_960);
         let block_registry = Arc::new(BlockRegistry);
-        let world_gen = get_world_gen(seed, dimension.clone(), false, Vec::new(), String::new());
-        let biome_mixer_seed = hash_seed(world_gen.seed());
+        let world_gen = get_world_gen(seed, dimension, false, Vec::new(), String::new());
 
         let chunk = generate_single_chunk_with_radius(
-            &dimension,
-            biome_mixer_seed,
             &world_gen,
             block_registry.as_ref(),
             73,
@@ -345,11 +373,8 @@ mod tests {
         let dimension = Dimension::THE_END;
         let seed = Seed(12_345);
         let block_registry = Arc::new(BlockRegistry);
-        let world_gen = get_world_gen(seed, dimension.clone(), false, Vec::new(), String::new());
-        let biome_mixer_seed = hash_seed(world_gen.seed());
+        let world_gen = get_world_gen(seed, dimension, false, Vec::new(), String::new());
         let chunk = generate_single_chunk_with_radius(
-            &dimension,
-            biome_mixer_seed,
             &world_gen,
             block_registry.as_ref(),
             -306,
@@ -374,7 +399,8 @@ mod tests {
             }
         }
         assert_eq!(non_air, 59);
-        assert_eq!(hash, 0x5af3_06b3_536d_8053);
+        // Depends on block state ids, so it moves whenever the registry is renumbered.
+        assert_eq!(hash, 0x2616_4d4b_ea29_023f);
         assert!(chunk.pending_block_entities.iter().any(|nbt| {
             nbt.get_string("id") == Some("minecraft:skull")
                 && nbt.get_int("x") == Some(-4888)
@@ -398,12 +424,9 @@ mod tests {
         let dimension = Dimension::OVERWORLD;
         let seed = Seed(1_782_124_772_053_846_960);
         let block_registry = Arc::new(BlockRegistry);
-        let world_gen = get_world_gen(seed, dimension.clone(), false, Vec::new(), String::new());
-        let biome_mixer_seed = hash_seed(world_gen.seed());
+        let world_gen = get_world_gen(seed, dimension, false, Vec::new(), String::new());
 
         let chunk = generate_single_chunk(
-            &dimension,
-            biome_mixer_seed,
             &world_gen,
             block_registry.as_ref(),
             73,
@@ -420,8 +443,6 @@ mod tests {
         }
 
         let cage_chunk = generate_single_chunk(
-            &dimension,
-            biome_mixer_seed,
             &world_gen,
             block_registry.as_ref(),
             73,

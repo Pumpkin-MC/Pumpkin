@@ -1,41 +1,20 @@
+// Last verified for v2169
+
 use crate::codec::var_uint::VarUInt;
-use crate::serial::{PacketRead, PacketReadSlice, read_str_slice};
+use crate::serial::{PacketRead, PacketReadSlice};
 use pumpkin_macros::packet;
 use std::borrow::Cow;
-use std::io::{Error, Read};
 
-#[derive(Debug)]
+/// Sent by the client in response to a server-sent modal form dialog.
+#[derive(Debug, PacketRead, PacketReadSlice)]
 #[packet(101)]
 pub struct SModalFormResponse<'a> {
+    /// Form ID corresponding to the request sent by the server.
     pub form_id: VarUInt,
-    pub form_data: Option<Cow<'a, str>>,
-    pub cancel_reason: Option<u8>,
-}
+    /// JSON encoded form response data (inputs, selected buttons), or None if cancelled.
+    pub json_response: Option<Cow<'a, str>>,
 
-impl<'a> PacketReadSlice<'a> for SModalFormResponse<'a> {
-    fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
-        let form_id = VarUInt::read_slice(buf)?;
-        let form_data = bool::read_slice(buf)?
-            .then(|| read_str_slice(buf).map(Cow::Borrowed))
-            .transpose()?;
-        let cancel_reason = Option::<u8>::read_slice(buf)?;
-        Ok(Self {
-            form_id,
-            form_data,
-            cancel_reason,
-        })
-    }
-}
-
-impl PacketRead for SModalFormResponse<'static> {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        let form_id = VarUInt::read(reader)?;
-        let form_data = Option::<String>::read(reader)?.map(Cow::Owned);
-        let cancel_reason = Option::<u8>::read(reader)?;
-        Ok(Self {
-            form_id,
-            form_data,
-            cancel_reason,
-        })
-    }
+    // TODO: enum ModalFormCancelReason
+    /// Optional cancellation reason code if the form was dismissed without submission.
+    pub form_cancel_reason: Option<u8>,
 }

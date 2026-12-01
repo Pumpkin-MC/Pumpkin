@@ -1,4 +1,4 @@
-use std::io::{Error, ErrorKind, Read, Write};
+use std::io::{Error, ErrorKind, Read};
 
 use crate::{
     bedrock::network_item::FullContainerName,
@@ -20,11 +20,11 @@ fn collection_length<R: Read>(reader: &mut R, name: &str) -> Result<usize, Error
     Ok(len as usize)
 }
 
-#[derive(Debug)]
+#[derive(Debug, PacketRead, PacketWrite)]
 pub struct ItemStackRequestSlotInfo {
     pub container_name: FullContainerName,
     pub slot_id: u8,
-    pub stack_id: VarInt,
+    pub stack_id: i32,
 }
 
 #[derive(Debug)]
@@ -53,6 +53,12 @@ impl PacketRead for StackRequestItem {
         let count = i16::read(reader)? as u16;
         let block_runtime_id = VarUInt::read(reader)?;
         let data_len = VarUInt::read(reader)?.0 as usize;
+        if data_len > 1_048_576 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "extra_data length exceeds limit",
+            ));
+        }
         let mut extra_data = vec![0; data_len];
         reader.read_exact(&mut extra_data)?;
         Ok(Self {
@@ -62,28 +68,6 @@ impl PacketRead for StackRequestItem {
             block_runtime_id,
             extra_data,
         })
-    }
-}
-
-impl PacketRead for ItemStackRequestSlotInfo {
-    fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let container_name = FullContainerName::read(buf)?;
-        let slot_id = u8::read(buf)?;
-        let stack_id = VarInt(i32::read(buf)?);
-        Ok(Self {
-            container_name,
-            slot_id,
-            stack_id,
-        })
-    }
-}
-
-impl PacketWrite for ItemStackRequestSlotInfo {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.container_name.write(writer)?;
-        self.slot_id.write(writer)?;
-        self.stack_id.0.write(writer)?;
-        Ok(())
     }
 }
 
@@ -152,6 +136,10 @@ pub enum ItemStackRequestAction {
     },
     Loom {
         pattern_id: String,
+        repetitions: u8,
+    },
+    CraftReserved {
+        reserved_id: String,
         repetitions: u8,
     },
     CraftNonImplemented,
@@ -240,8 +228,12 @@ impl PacketRead for ItemStackRequestAction {
                 pattern_id: String::read(buf)?,
                 repetitions: u8::read(buf)?,
             }),
-            16 => Ok(Self::CraftNonImplemented),
-            17 => {
+            16 => Ok(Self::CraftReserved {
+                reserved_id: String::read(buf)?,
+                repetitions: u8::read(buf)?,
+            }),
+            17 => Ok(Self::CraftNonImplemented),
+            18 => {
                 let result_items_len = collection_length(buf, "craft result items")?;
                 let mut result_items = Vec::with_capacity(result_items_len);
                 for _ in 0..result_items_len {
@@ -288,11 +280,16 @@ fn skip_autocraft_ingredient<R: Read>(reader: &mut R) -> Result<(), Error> {
     Ok(())
 }
 
+/// An individual inventory request containing slot manipulation actions.
 #[derive(Debug)]
 pub struct ItemStackRequest {
+    /// Client-assigned sequence ID identifying this request for response correlation.
     pub request_id: VarInt,
+    /// Ordered actions that modify inventory slots (take, place, swap, craft, etc.).
     pub actions: Vec<ItemStackRequestAction>,
+    /// Filter strings for text filtering when renaming items.
     pub filter_strings: Vec<String>,
+    /// Reason code for profanity or server filtering checks.
     pub filter_cause: i32,
 }
 
@@ -319,9 +316,11 @@ impl PacketRead for ItemStackRequest {
     }
 }
 
+/// A batch of item stack requests sent by the client to manipulate inventory slots.
 #[derive(Debug)]
 #[packet(147)]
 pub struct SItemStackRequest {
+    /// List of item stack requests to execute sequentially.
     pub requests: Vec<ItemStackRequest>,
 }
 
@@ -349,14 +348,14 @@ mod tests {
                 dynamic_id: None,
             },
             slot_id: 4,
-            stack_id: VarInt(-2),
+            stack_id: -2,
         };
         let mut encoded = Vec::new();
         slot.write(&mut encoded).unwrap();
 
         assert_eq!(&encoded[encoded.len() - 4..], &(-2i32).to_le_bytes());
         let decoded = ItemStackRequestSlotInfo::read(&mut encoded.as_slice()).unwrap();
-        assert_eq!(decoded.stack_id, VarInt(-2));
+        assert_eq!(decoded.stack_id, -2);
     }
 
     #[test]
@@ -385,5 +384,26 @@ mod tests {
         VarUInt(2).write(&mut encoded).unwrap();
         2u8.write(&mut encoded).unwrap();
         assert!(StackRequestItem::read(&mut encoded.as_slice()).is_err());
+    }
+
+    #[test]
+    fn craft_results_deprecated_action_variant_18_decodes() {
+        let mut encoded = Vec::new();
+        VarUInt(18).write(&mut encoded).unwrap();
+        0u8.write(&mut encoded).unwrap();
+        VarUInt(0).write(&mut encoded).unwrap();
+        1u8.write(&mut encoded).unwrap();
+
+        let action = ItemStackRequestAction::read(&mut encoded.as_slice()).unwrap();
+        match action {
+            ItemStackRequestAction::CraftResultsDeprecated {
+                result_items,
+                times_crafted,
+            } => {
+                assert!(result_items.is_empty());
+                assert_eq!(times_crafted, 1);
+            }
+            _ => panic!("Expected CraftResultsDeprecated"),
+        }
     }
 }

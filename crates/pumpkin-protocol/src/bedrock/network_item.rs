@@ -1,5 +1,5 @@
-use std::io::{Error, Read, Write};
-use std::num::NonZeroI32;
+use std::io::{Error, ErrorKind, Read, Write};
+use std::num::NonZero;
 
 use pumpkin_data::item::{BedrockItem, JavaToBedrockItemMapping};
 use pumpkin_data::item_stack::ItemStack;
@@ -10,20 +10,30 @@ use crate::{
     serial::{PacketRead, PacketWrite},
 };
 
+/// Describes a network item stack transmitted over the wire in Bedrock packets.
+///
+/// Contains the item runtime ID, count, aux/metadata value, block runtime state,
+/// and variable user data including NBT, can-place, and can-destroy block filters.
 #[derive(Default, Clone, Debug)]
 pub struct NetworkItemDescriptor {
-    // I hate mojang
-    // https://mojang.github.io/bedrock-protocol-docs/html/NetworkItemInstanceDescriptor.html
+    /// Runtime item identifier.
     pub id: VarInt,
+    /// Stack item count.
     pub stack_size: u16,
+    /// Auxiliary metadata or damage value.
     pub aux_value: VarUInt,
+    /// Block runtime ID associated with the item (for block items).
     pub block_runtime_id: VarInt,
 
     // remainder is expansion of `User Data Buffer` (ItemInstanceUserData)
+    /// NBT component data (display name, enchantments, etc.).
     pub nbt_data: Nbt,
+    /// Block identifiers this item can be placed against in Adventure mode.
     pub place_on_blocks: Vec<String>,
+    /// Block identifiers this tool can destroy in Adventure mode.
     pub destroy_blocks: Vec<String>,
 
+    /// Shield blocking tick counter used for shield cooldown sync.
     pub shield_blocking_tick: i64,
 }
 
@@ -47,8 +57,14 @@ impl PacketRead for NetworkItemDescriptor {
 
         let block_runtime_id = VarInt(VarUInt::read(buf)?.0 as i32);
 
-        let user_data_len = VarUInt::read(buf)?.0;
-        let mut user_data = vec![0u8; user_data_len as usize];
+        let user_data_len = VarUInt::read(buf)?.0 as usize;
+        if user_data_len > 1_048_576 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "user_data_len exceeds 1MB limit",
+            ));
+        }
+        let mut user_data = vec![0u8; user_data_len];
         buf.read_exact(&mut user_data)?;
 
         let (nbt_data, place_on_blocks, destroy_blocks, shield_blocking_tick) =
@@ -139,17 +155,27 @@ impl From<&ItemStack> for NetworkItemDescriptor {
     }
 }
 
+/// Wrapped network item stack including its network ID for slot tracking.
 #[derive(Default, Clone, Debug)]
 pub struct ItemStackWrapper {
+    /// Item runtime ID.
     pub id: i16,
+    /// Stack count.
     pub stack_size: u16,
+    /// Auxiliary metadata or damage value.
     pub aux_value: VarUInt,
+    /// Runtime block state identifier.
     pub block_runtime_id: VarInt,
+    /// Item NBT data.
     pub nbt_data: Nbt,
+    /// Allowed block placement filter.
     pub place_on_blocks: Vec<String>,
+    /// Allowed block destruction filter.
     pub destroy_blocks: Vec<String>,
+    /// Shield blocking tick counter.
     pub shield_blocking_tick: i64,
-    pub net_id: Option<NonZeroI32>,
+    /// Server-assigned unique network stack ID, if present.
+    pub net_id: Option<NonZero<i32>>,
 }
 
 impl PacketWrite for ItemStackWrapper {
@@ -186,15 +212,21 @@ impl PacketRead for ItemStackWrapper {
         let has_net_id = bool::read(buf)?;
         let net_id = if has_net_id {
             let stack_id = VarInt::read(buf)?;
-            NonZeroI32::new(stack_id.0)
+            NonZero::new(stack_id.0)
         } else {
             None
         };
 
         let block_runtime_id = VarInt(VarUInt::read(buf)?.0 as i32);
 
-        let user_data_len = VarUInt::read(buf)?.0;
-        let mut user_data = vec![0u8; user_data_len as usize];
+        let user_data_len = VarUInt::read(buf)?.0 as usize;
+        if user_data_len > 1_048_576 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "user_data_len exceeds 1MB limit",
+            ));
+        }
+        let mut user_data = vec![0u8; user_data_len];
         buf.read_exact(&mut user_data)?;
 
         let (nbt_data, place_on_blocks, destroy_blocks, shield_blocking_tick) =
@@ -237,14 +269,21 @@ impl From<&ItemStack> for ItemStackWrapper {
     }
 }
 
+/// Compact network item stack descriptor with unparsed raw extra data bytes.
 #[derive(Default, Clone, Debug)]
 pub struct NetworkItemStackDescriptor {
+    /// Item runtime ID.
     pub id: i16,
+    /// Stack count.
     pub stack_size: u16,
+    /// Auxiliary metadata or damage value.
     pub aux_value: VarUInt,
+    /// Runtime block state identifier.
     pub block_runtime_id: VarUInt,
+    /// Serialized user data buffer (NBT, filters).
     pub extra_data: Vec<u8>,
-    pub net_id: Option<NonZeroI32>,
+    /// Unique network stack ID.
+    pub net_id: Option<NonZero<i32>>,
 }
 
 impl PacketWrite for NetworkItemStackDescriptor {
@@ -278,15 +317,21 @@ impl PacketRead for NetworkItemStackDescriptor {
         let has_net_id = bool::read(buf)?;
         let net_id = if has_net_id {
             let stack_id = VarInt::read(buf)?;
-            NonZeroI32::new(stack_id.0)
+            NonZero::new(stack_id.0)
         } else {
             None
         };
 
         let block_runtime_id = VarUInt::read(buf)?;
 
-        let extra_data_len = VarUInt::read(buf)?.0;
-        let mut extra_data = vec![0u8; extra_data_len as usize];
+        let extra_data_len = VarUInt::read(buf)?.0 as usize;
+        if extra_data_len > 1_048_576 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "extra_data_len exceeds 1MB limit",
+            ));
+        }
+        let mut extra_data = vec![0u8; extra_data_len];
         buf.read_exact(&mut extra_data)?;
 
         Ok(Self {
@@ -325,12 +370,16 @@ impl From<&ItemStack> for NetworkItemStackDescriptor {
     }
 }
 
+/// Container identifier paired with an optional dynamic session ID for complex inventories.
 #[derive(PacketWrite, PacketRead, Clone, Debug, PartialEq, Eq)]
 pub struct FullContainerName {
+    /// Specific container slot category.
     pub container_name: ContainerName,
+    /// Dynamic ID assigned to temporary containers (e.g. trading or crafting).
     pub dynamic_id: Option<u32>,
 }
 
+/// Identifies the container or inventory screen segment referenced by an item stack request.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
 pub enum ContainerName {
@@ -401,6 +450,10 @@ pub enum ContainerName {
     RecipeFood,
     RecipeBlocks,
     RecipeFurnaceItems,
+    ContainerReservedA,
+    ContainerReservedB,
+    ContainerReservedC,
+    ContainerReservedD,
 }
 
 impl TryFrom<u8> for ContainerName {
@@ -475,6 +528,10 @@ impl TryFrom<u8> for ContainerName {
             64 => Ok(Self::RecipeFood),
             65 => Ok(Self::RecipeBlocks),
             66 => Ok(Self::RecipeFurnaceItems),
+            67 => Ok(Self::ContainerReservedA),
+            68 => Ok(Self::ContainerReservedB),
+            69 => Ok(Self::ContainerReservedC),
+            70 => Ok(Self::ContainerReservedD),
             _ => Err(Error::new(
                 std::io::ErrorKind::InvalidData,
                 format!("Invalid ContainerName ID: {value}"),
@@ -497,12 +554,18 @@ impl PacketRead for ContainerName {
     }
 }
 
+/// Compact representation of an item stack in network transactions with raw extra data bytes.
 #[derive(Debug, Clone)]
 pub struct NetworkItemStack {
+    /// Runtime item ID.
     pub id: VarInt,
+    /// Stack count.
     pub count: u16,
+    /// Auxiliary metadata or damage value.
     pub aux_value: VarUInt,
+    /// Runtime block state identifier.
     pub block_runtime_id: VarInt,
+    /// Raw unparsed extra user data buffer.
     pub extra_data: Vec<u8>,
 }
 
@@ -513,8 +576,14 @@ impl PacketRead for NetworkItemStack {
         let aux_value = VarUInt::read(buf)?;
         let block_runtime_id = VarInt::read(buf)?;
 
-        let extra_data_len = VarUInt::read(buf)?.0;
-        let mut extra_data = vec![0u8; extra_data_len as usize];
+        let extra_data_len = VarUInt::read(buf)?.0 as usize;
+        if extra_data_len > 1_048_576 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "extra_data_len exceeds 1MB limit",
+            ));
+        }
+        let mut extra_data = vec![0u8; extra_data_len];
         buf.read_exact(&mut extra_data)?;
 
         Ok(Self {
@@ -541,17 +610,24 @@ fn write_user_data_strings<W: Write>(writer: &mut W, values: &[String]) -> Resul
 
 fn read_user_data_strings<R: Read>(reader: &mut R) -> Result<Vec<String>, Error> {
     let len = i32::read(reader)?;
-    if len < 0 {
+    if !(0..=1024).contains(&len) {
         return Err(Error::new(
             std::io::ErrorKind::InvalidData,
-            "negative item string array length",
+            "item string array length out of bounds",
         ));
     }
-    let mut values = Vec::with_capacity(len as usize);
+    let mut values = Vec::with_capacity((len as usize).min(32));
     for _ in 0..len {
         let mut length = [0; 2];
         reader.read_exact(&mut length)?;
-        let mut bytes = vec![0; usize::from(u16::from_be_bytes(length))];
+        let str_len = usize::from(u16::from_be_bytes(length));
+        if str_len > 32767 {
+            return Err(Error::new(
+                std::io::ErrorKind::InvalidData,
+                "item string too long",
+            ));
+        }
+        let mut bytes = vec![0; str_len];
         reader.read_exact(&mut bytes)?;
         values.push(
             String::from_utf8(bytes)
@@ -592,4 +668,29 @@ fn read_user_data(
         destroy_blocks,
         shield_blocking_tick,
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_reserved_container_names() {
+        assert_eq!(
+            ContainerName::try_from(67).unwrap(),
+            ContainerName::ContainerReservedA
+        );
+        assert_eq!(
+            ContainerName::try_from(68).unwrap(),
+            ContainerName::ContainerReservedB
+        );
+        assert_eq!(
+            ContainerName::try_from(69).unwrap(),
+            ContainerName::ContainerReservedC
+        );
+        assert_eq!(
+            ContainerName::try_from(70).unwrap(),
+            ContainerName::ContainerReservedD
+        );
+    }
 }

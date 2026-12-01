@@ -51,6 +51,18 @@ impl NbtCompound {
 
     /// Advances a reader past a compound's payload without allocating its tags.
     pub fn skip_content<'a, R: NbtReadHelper<'a>>(reader: &mut R) -> Result<(), Error> {
+        Self::skip_content_depth(reader, 0)
+    }
+
+    /// Advances a reader past a compound's payload with depth tracking.
+    pub fn skip_content_depth<'a, R: NbtReadHelper<'a>>(
+        reader: &mut R,
+        depth: usize,
+    ) -> Result<(), Error> {
+        if depth > crate::MAX_NBT_DEPTH {
+            return Err(Error::MaxDepthExceeded);
+        }
+
         loop {
             let tag_id = match reader.get_u8() {
                 Ok(id) => id,
@@ -65,7 +77,7 @@ impl NbtCompound {
             reader.skip_string()?;
 
             // Skip Value
-            NbtTag::skip_data(reader, tag_id)?;
+            NbtTag::skip_data_depth(reader, tag_id, depth + 1)?;
         }
 
         Ok(())
@@ -73,6 +85,18 @@ impl NbtCompound {
 
     /// Deserializes a compound payload, starting after the compound's name.
     pub fn deserialize_content<'a, R: NbtReadHelper<'a>>(reader: &mut R) -> Result<Self, Error> {
+        Self::deserialize_content_depth(reader, 0)
+    }
+
+    /// Deserializes a compound payload with depth tracking.
+    pub fn deserialize_content_depth<'a, R: NbtReadHelper<'a>>(
+        reader: &mut R,
+        depth: usize,
+    ) -> Result<Self, Error> {
+        if depth > crate::MAX_NBT_DEPTH {
+            return Err(Error::MaxDepthExceeded);
+        }
+
         let mut compound = Self::new();
 
         loop {
@@ -87,7 +111,7 @@ impl NbtCompound {
             }
 
             let name = reader.get_string()?;
-            let tag = NbtTag::deserialize_data(reader, tag_id)?;
+            let tag = NbtTag::deserialize_data_depth(reader, tag_id, depth + 1)?;
 
             compound.child_tags.insert(name.into(), tag);
         }
@@ -169,16 +193,19 @@ impl NbtCompound {
     /// Stores a UUID as a 4-element int array, most significant bits first
     /// (the vanilla `UUID` layout).
     pub fn put_uuid(&mut self, name: &str, value: Uuid) {
-        let value = value.as_u128();
-        self.put(
-            name,
-            NbtTag::IntArray(vec![
-                (value >> 96) as i32,
-                ((value >> 64) & 0xFFFF_FFFF) as i32,
-                ((value >> 32) & 0xFFFF_FFFF) as i32,
-                (value & 0xFFFF_FFFF) as i32,
-            ]),
-        );
+        self.put(name, NbtTag::uuid(value));
+    }
+
+    /// Copies `other`'s tags into this compound, merging nested compounds (vanilla `CompoundTag.merge`).
+    pub fn merge(&mut self, other: &Self) {
+        for (name, tag) in &other.child_tags {
+            match (tag, self.child_tags.get_mut(name)) {
+                (NbtTag::Compound(from), Some(NbtTag::Compound(into))) => into.merge(from),
+                _ => {
+                    self.child_tags.insert(name.clone(), tag.clone());
+                }
+            }
+        }
     }
 
     /// Returns the named byte value, or `None` if the tag is absent or has another type.
@@ -207,6 +234,19 @@ impl NbtCompound {
         self.get(name).and_then(super::tag::NbtTag::extract_short)
     }
 
+    /// Returns any named numeric value as a short
+    #[must_use]
+    pub fn get_numeric_short(&self, name: &str) -> Option<i16> {
+        self.get(name)
+            .and_then(super::tag::NbtTag::as_numeric_short)
+    }
+
+    /// Returns any named numeric value as an int
+    #[must_use]
+    pub fn get_numeric_int(&self, name: &str) -> Option<i32> {
+        self.get(name).and_then(super::tag::NbtTag::as_numeric_int)
+    }
+
     /// Returns the named integer value, or `None` if the tag is absent or has another type.
     #[must_use]
     pub fn get_int(&self, name: &str) -> Option<i32> {
@@ -223,6 +263,20 @@ impl NbtCompound {
     #[must_use]
     pub fn get_float(&self, name: &str) -> Option<f32> {
         self.get(name).and_then(super::tag::NbtTag::extract_float)
+    }
+
+    /// Returns any named numeric value as a float
+    #[must_use]
+    pub fn get_numeric_float(&self, name: &str) -> Option<f32> {
+        self.get(name)
+            .and_then(super::tag::NbtTag::as_numeric_float)
+    }
+
+    /// Returns any named numeric value as a double
+    #[must_use]
+    pub fn get_numeric_double(&self, name: &str) -> Option<f64> {
+        self.get(name)
+            .and_then(super::tag::NbtTag::as_numeric_double)
     }
 
     /// Returns the named double value, or `None` if the tag is absent or has another type.
@@ -255,6 +309,12 @@ impl NbtCompound {
         self.get(name).and_then(|tag| tag.extract_compound())
     }
 
+    /// Returns the named byte array, or `None` if the tag is absent or has another type.
+    #[must_use]
+    pub fn get_byte_array(&self, name: &str) -> Option<&[i8]> {
+        self.get(name).and_then(|tag| tag.extract_byte_array())
+    }
+
     /// Returns the named integer array, or `None` if the tag is absent or has another type.
     #[must_use]
     pub fn get_int_array(&self, name: &str) -> Option<&[i32]> {
@@ -271,15 +331,7 @@ impl NbtCompound {
     /// first (the vanilla `UUID` layout written by [`Self::put_uuid`]).
     #[must_use]
     pub fn get_uuid(&self, name: &str) -> Option<Uuid> {
-        let &[a, b, c, d] = self.get_int_array(name)? else {
-            return None;
-        };
-        Some(Uuid::from_u128(
-            ((a as u32 as u128) << 96)
-                | ((b as u32 as u128) << 64)
-                | ((c as u32 as u128) << 32)
-                | (d as u32 as u128),
-        ))
+        self.get(name).and_then(NbtTag::extract_uuid)
     }
 }
 

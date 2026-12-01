@@ -3,11 +3,11 @@
 use compound::NbtCompound;
 use deserializer::NbtReadHelper;
 use serializer::NbtWriteHelper;
+use uuid::Uuid;
 
 use crate::{
     BYTE_ARRAY_ID, BYTE_ID, COMPOUND_ID, DOUBLE_ID, END_ID, Error, FLOAT_ID, INT_ARRAY_ID, INT_ID,
-    LIST_ID, LONG_ARRAY_ID, LONG_ID, MAX_ARRAY_LENGTH, SHORT_ID, STRING_ID, compound, deserializer,
-    serializer,
+    LIST_ID, LONG_ARRAY_ID, LONG_ID, SHORT_ID, STRING_ID, compound, deserializer, serializer,
 };
 
 /// A value represented by one of the tag types defined by the NBT format.
@@ -142,9 +142,11 @@ impl NbtTag {
                 }
 
                 w.write_i32(len as i32)?;
-                for int in byte_array {
-                    w.write_i8(int)?;
-                }
+                // SAFETY: `i8` and `u8` have identical layouts, and the slice is only read.
+                let bytes = unsafe {
+                    std::slice::from_raw_parts(byte_array.as_ptr().cast::<u8>(), byte_array.len())
+                };
+                w.write_slice(bytes)?;
             }
             Self::String(string) => {
                 w.write_string(&string)?;
@@ -203,6 +205,19 @@ impl NbtTag {
 
     /// Advances a reader past the payload belonging to `tag_id`.
     pub fn skip_data<'a, R: NbtReadHelper<'a>>(reader: &mut R, tag_id: u8) -> Result<(), Error> {
+        Self::skip_data_depth(reader, tag_id, 0)
+    }
+
+    /// Advances a reader past the payload belonging to `tag_id` with depth tracking.
+    pub fn skip_data_depth<'a, R: NbtReadHelper<'a>>(
+        reader: &mut R,
+        tag_id: u8,
+        depth: usize,
+    ) -> Result<(), Error> {
+        if depth > crate::MAX_NBT_DEPTH {
+            return Err(Error::MaxDepthExceeded);
+        }
+
         match tag_id {
             END_ID => Ok(()),
             BYTE_ID => reader.skip_i8(),
@@ -216,7 +231,11 @@ impl NbtTag {
                 if len < 0 {
                     return Err(Error::NegativeLength(len));
                 }
-                reader.skip_bytes(i64::from(len))
+                let len = len as usize;
+                if len > crate::MAX_ARRAY_LENGTH {
+                    return Err(Error::LargeLength(len));
+                }
+                reader.skip_bytes(len as i64)
             }
             STRING_ID => reader.skip_string(),
             LIST_ID => {
@@ -225,18 +244,31 @@ impl NbtTag {
                 if len < 0 {
                     return Err(Error::NegativeLength(len));
                 }
+                if tag_type_id == END_ID && len > 0 {
+                    return Err(Error::InvalidListTag(tag_type_id));
+                }
+
+                let len = len as usize;
+                if len > crate::MAX_ARRAY_LENGTH {
+                    return Err(Error::LargeLength(len));
+                }
 
                 for _ in 0..len {
-                    Self::skip_data(reader, tag_type_id)?;
+                    Self::skip_data_depth(reader, tag_type_id, depth + 1)?;
                 }
 
                 Ok(())
             }
-            COMPOUND_ID => NbtCompound::skip_content(reader),
+            COMPOUND_ID => NbtCompound::skip_content_depth(reader, depth + 1),
             INT_ARRAY_ID => {
                 let len = reader.get_i32()?;
                 if len < 0 {
                     return Err(Error::NegativeLength(len));
+                }
+
+                let len = len as usize;
+                if len > crate::MAX_ARRAY_LENGTH {
+                    return Err(Error::LargeLength(len));
                 }
 
                 for _ in 0..len {
@@ -249,6 +281,11 @@ impl NbtTag {
                 let len = reader.get_i32()?;
                 if len < 0 {
                     return Err(Error::NegativeLength(len));
+                }
+
+                let len = len as usize;
+                if len > crate::MAX_ARRAY_LENGTH {
+                    return Err(Error::LargeLength(len));
                 }
 
                 for _ in 0..len {
@@ -266,6 +303,20 @@ impl NbtTag {
         reader: &mut R,
         tag_id: u8,
     ) -> Result<Self, Error> {
+        Self::deserialize_data_depth(reader, tag_id, 0)
+    }
+
+    /// Deserializes a payload whose type is identified by `tag_id` with depth tracking.
+    #[allow(clippy::too_many_lines)]
+    pub fn deserialize_data_depth<'a, R: NbtReadHelper<'a>>(
+        reader: &mut R,
+        tag_id: u8,
+        depth: usize,
+    ) -> Result<Self, Error> {
+        if depth > crate::MAX_NBT_DEPTH {
+            return Err(Error::MaxDepthExceeded);
+        }
+
         match tag_id {
             END_ID => Ok(Self::End),
             BYTE_ID => {
@@ -299,15 +350,10 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > MAX_ARRAY_LENGTH {
+                if len > crate::MAX_ARRAY_LENGTH {
                     return Err(Error::LargeLength(len));
                 }
-                let mut byte_array = Vec::with_capacity(len);
-                for _ in 0..len {
-                    let byte = reader.get_i8()?;
-                    byte_array.push(byte);
-                }
-                Ok(Self::ByteArray(byte_array.into()))
+                Ok(Self::ByteArray(reader.get_byte_array(len)?.into()))
             }
             STRING_ID => Ok(Self::String(reader.get_string()?.into_owned().into())),
             LIST_ID => {
@@ -316,22 +362,30 @@ impl NbtTag {
                 if len < 0 {
                     return Err(Error::NegativeLength(len));
                 }
+                if tag_type_id == END_ID && len > 0 {
+                    return Err(Error::InvalidListTag(tag_type_id));
+                }
 
                 let len = len as usize;
-                if len > MAX_ARRAY_LENGTH {
+                if len > crate::MAX_ARRAY_LENGTH {
                     return Err(Error::LargeLength(len));
                 }
 
-                let mut list = Vec::with_capacity(len);
+                let mut list = Vec::with_capacity(len.min(4096));
                 for _ in 0..len {
-                    let tag = Self::deserialize_data(reader, tag_type_id)?;
-                    assert_eq!(tag.get_type_id(), tag_type_id);
+                    let tag = Self::deserialize_data_depth(reader, tag_type_id, depth + 1)?;
+                    if tag.get_type_id() != tag_type_id {
+                        return Err(Error::InvalidListTag(tag.get_type_id()));
+                    }
                     // Try unwrapping the tag.
                     list.push(Self::flatten(tag));
                 }
                 Ok(Self::List(list))
             }
-            COMPOUND_ID => Ok(Self::Compound(NbtCompound::deserialize_content(reader)?)),
+            COMPOUND_ID => Ok(Self::Compound(NbtCompound::deserialize_content_depth(
+                reader,
+                depth + 1,
+            )?)),
             INT_ARRAY_ID => {
                 let len = reader.get_i32()?;
                 if len < 0 {
@@ -339,15 +393,11 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > MAX_ARRAY_LENGTH {
+                if len > crate::MAX_ARRAY_LENGTH {
                     return Err(Error::LargeLength(len));
                 }
-                let mut int_array = Vec::with_capacity(len);
-                for _ in 0..len {
-                    let int = reader.get_i32()?;
-                    int_array.push(int);
-                }
-                Ok(Self::IntArray(int_array))
+
+                Ok(Self::IntArray(reader.get_i32_array(len)?))
             }
             LONG_ARRAY_ID => {
                 let len = reader.get_i32()?;
@@ -356,15 +406,11 @@ impl NbtTag {
                 }
 
                 let len = len as usize;
-                if len > MAX_ARRAY_LENGTH {
+                if len > crate::MAX_ARRAY_LENGTH {
                     return Err(Error::LargeLength(len));
                 }
-                let mut long_array = Vec::with_capacity(len);
-                for _ in 0..len {
-                    let long = reader.get_i64()?;
-                    long_array.push(long);
-                }
-                Ok(Self::LongArray(long_array))
+
+                Ok(Self::LongArray(reader.get_i64_array(len)?))
             }
             _ => Err(Error::UnknownTagId(tag_id)),
         }
@@ -424,6 +470,66 @@ impl NbtTag {
         }
     }
 
+    /// Converts any numeric tag to a short, `NumericTag.shortValue`.
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation)]
+    pub fn as_numeric_short(&self) -> Option<i16> {
+        match *self {
+            Self::Byte(byte) => Some(byte.into()),
+            Self::Short(short) => Some(short),
+            Self::Int(int) => Some(int as i16),
+            Self::Long(long) => Some(long as i16),
+            Self::Float(float) => Some(float.floor() as i32 as i16),
+            Self::Double(double) => Some(double.floor() as i32 as i16),
+            _ => None,
+        }
+    }
+
+    /// Converts any numeric tag to an int, `NumericTag.intValue`.
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation)]
+    pub fn as_numeric_int(&self) -> Option<i32> {
+        match *self {
+            Self::Byte(byte) => Some(byte.into()),
+            Self::Short(short) => Some(short.into()),
+            Self::Int(int) => Some(int),
+            Self::Long(long) => Some(long as i32),
+            Self::Float(float) => Some(float.floor() as i32),
+            Self::Double(double) => Some(double.floor() as i32),
+            _ => None,
+        }
+    }
+
+    /// Converts any numeric tag to a double, `NumericTag.doubleValue`.
+    #[must_use]
+    #[expect(clippy::cast_precision_loss)]
+    pub fn as_numeric_double(&self) -> Option<f64> {
+        match *self {
+            Self::Byte(byte) => Some(byte.into()),
+            Self::Short(short) => Some(short.into()),
+            Self::Int(int) => Some(int.into()),
+            Self::Long(long) => Some(long as f64),
+            Self::Float(float) => Some(float.into()),
+            Self::Double(double) => Some(double),
+            _ => None,
+        }
+    }
+
+    /// Converts any numeric tag to a float, `NumericTag.floatValue`.
+    #[must_use]
+    #[expect(clippy::cast_possible_truncation, clippy::cast_precision_loss)]
+    pub fn as_numeric_float(&self) -> Option<f32> {
+        match *self {
+            Self::Byte(byte) => Some(byte.into()),
+            Self::Short(short) => Some(short.into()),
+            Self::Int(int) => Some(int as f32),
+            Self::Long(long) => Some(long as f32),
+            Self::Float(float) => Some(float),
+            Self::Double(double) => Some(double as f32),
+            _ => None,
+        }
+    }
+
     /// Returns the contained byte as a boolean, where zero is `false`.
     #[must_use]
     pub fn extract_bool(&self) -> Option<bool> {
@@ -476,6 +582,32 @@ impl NbtTag {
             Self::IntArray(int_array) => Some(int_array),
             _ => None,
         }
+    }
+
+    /// A UUID as a 4-element int array, most significant bits first (the vanilla `UUID` layout).
+    #[must_use]
+    pub fn uuid(value: Uuid) -> Self {
+        let value = value.as_u128();
+        Self::IntArray(vec![
+            (value >> 96) as i32,
+            ((value >> 64) & 0xFFFF_FFFF) as i32,
+            ((value >> 32) & 0xFFFF_FFFF) as i32,
+            (value & 0xFFFF_FFFF) as i32,
+        ])
+    }
+
+    /// Reads a UUID written by [`Self::uuid`].
+    #[must_use]
+    pub fn extract_uuid(&self) -> Option<Uuid> {
+        let &[a, b, c, d] = self.extract_int_array()? else {
+            return None;
+        };
+        Some(Uuid::from_u128(
+            ((a as u32 as u128) << 96)
+                | ((b as u32 as u128) << 64)
+                | ((c as u32 as u128) << 32)
+                | (d as u32 as u128),
+        ))
     }
 
     /// Returns the contained long array, if this is a long-array tag.

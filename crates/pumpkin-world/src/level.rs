@@ -1,23 +1,22 @@
-use crate::chunk::format::linear::LinearV2File;
-use crate::chunk::format::pump::PumpFile;
 use crate::chunk_system::{ChunkListener, ChunkLoading, GenerationSchedule, LevelChannel};
 use crate::generation::generator::WorldGenerator;
 use crate::lighting::DynamicLightEngine;
+use crate::world_info::{Generator, data_files::read_world_gen_settings};
 use crate::{
     chunk::{
         ChunkData, ChunkEntityData, ChunkReadingError,
-        format::anvil::AnvilChunkFile,
         io::{
             Dirtiable, FileIO, LoadedData,
             file_manager::{ChunkFileManager, LevelFileIO},
         },
         palette::has_random_ticking_fluid,
     },
-    generation::get_world_gen,
-    tick::{OrderedTick, ScheduledTick, TickPriority},
+    generation::get_world_gen_with_all_settings,
+    tick::{OrderedTick, ScheduledTick, TickPriority, order},
     world::WorldPortalExt,
 };
 use arc_swap::ArcSwap;
+use crossbeam::queue::SegQueue;
 use dashmap::{DashMap, Entry};
 use pumpkin_config::{chunk::ChunkConfig, lighting::LightingEngineConfig, world::LevelConfig};
 use pumpkin_data::biome::Biome;
@@ -25,8 +24,8 @@ use pumpkin_data::dimension::Dimension;
 use pumpkin_data::{Block, BlockStateId, block_properties::has_random_ticks, fluid::Fluid};
 use pumpkin_util::math::{position::BlockPos, vector2::Vector2};
 use pumpkin_util::world_seed::Seed;
-use rustc_hash::FxHashSet;
-use std::sync::{Arc, Mutex, Weak};
+use rustc_hash::{FxBuildHasher, FxHashSet};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::Duration;
 use std::{
     path::PathBuf,
@@ -50,14 +49,15 @@ use tokio_util::task::TaskTracker;
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
 
-pub type ChunkSaver =
-    LevelFileIO<LinearV2File<ChunkData>, AnvilChunkFile<ChunkData>, PumpFile<ChunkData>>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LoadedChunkChange {
+    Loaded(Vector2<i32>),
+    Unloaded(Vector2<i32>),
+}
 
-pub type EntitySaver = LevelFileIO<
-    LinearV2File<ChunkEntityData>,
-    AnvilChunkFile<ChunkEntityData>,
-    PumpFile<ChunkEntityData>,
->;
+pub type ChunkSaver = LevelFileIO<ChunkData>;
+
+pub type EntitySaver = LevelFileIO<ChunkEntityData>;
 
 /// The `Level` module provides functionality for working with chunks within or outside a Minecraft world.
 ///
@@ -79,8 +79,9 @@ pub struct Level {
 
     // Chunks that are paired with chunk watchers. When a chunk is no longer watched, it is removed
     // from the loaded chunks map and sent to the underlying ChunkIO
-    pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk>>,
-    loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk>>,
+    pub loaded_chunks: Arc<DashMap<Vector2<i32>, SyncChunk, FxBuildHasher>>,
+    pub(crate) loaded_chunk_changes: Arc<SegQueue<LoadedChunkChange>>,
+    loaded_entity_chunks: Arc<DashMap<Vector2<i32>, SyncEntityChunk, FxBuildHasher>>,
     pub chunks_with_scheduled_ticks: Arc<dashmap::DashSet<Vector2<i32>>>,
     pub chunk_loading: Mutex<ChunkLoading>,
 
@@ -89,13 +90,14 @@ pub struct Level {
     pub chunk_saver: Arc<ChunkSaver>,
     entity_saver: Arc<EntitySaver>,
 
-    pub world_gen: Arc<WorldGenerator>,
+    pub world_gen: ArcSwap<WorldGenerator>,
 
     /// Handles runtime lighting updates
     pub light_engine: DynamicLightEngine,
 
     /// Tracks tasks associated with this world instance
     tasks: TaskTracker,
+    pub rt_handle: OnceLock<tokio::runtime::Handle>,
     pub chunk_system_tasks: TaskTracker,
     /// Notification that interrupts tasks for shutdown
     pub cancel_token: CancellationToken,
@@ -114,7 +116,6 @@ pub struct Level {
     pub level_channel: Arc<LevelChannel>,
     pub thread_tracker: Mutex<Vec<thread::JoinHandle<()>>>,
     pub chunk_listener: Arc<ChunkListener>,
-    pub gen_pool: Option<Arc<rayon::ThreadPool>>,
 }
 
 pub struct TickData {
@@ -140,25 +141,55 @@ pub struct LevelFolder {
 
 impl Level {
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn from_root_folder(
         level_config: &LevelConfig,
         root_folder: PathBuf,
         seed: i64,
         dimension: Dimension,
-        gen_pool: Option<Arc<rayon::ThreadPool>>,
     ) -> Arc<Self> {
-        let dim_folder = if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
-            || dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
-            || dimension.minecraft_name == Dimension::THE_END.minecraft_name
+        let settings = read_world_gen_settings(&root_folder);
+        let generator = settings
+            .as_ref()
+            .and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
+            .map(|settings| &settings.generator);
+        Self::from_root_folder_with_generator(level_config, root_folder, seed, dimension, generator)
+    }
+
+    /// Opens a level with the generator selected by the caller.
+    #[must_use]
+    #[expect(clippy::too_many_lines)]
+    pub fn from_root_folder_with_generator(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        seed: i64,
+        dimension: Dimension,
+        generator: Option<&Generator>,
+    ) -> Arc<Self> {
+        let (namespace, name) = match dimension.minecraft_name.split_once(':') {
+            Some((ns, n)) => (ns, n),
+            None => ("minecraft", dimension.minecraft_name),
+        };
+
+        // 26.2 canonical layout: root_folder/dimensions/<namespace>/<name>
+        let canonical_dim_folder = root_folder.join("dimensions").join(namespace).join(name);
+
+        // Check if canonical 26.2 folder exists, or fall back to pre-26.2 legacy folders
+        let dim_folder = if canonical_dim_folder.exists() {
+            canonical_dim_folder
+        } else if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
+            && root_folder.join("region").exists()
         {
             root_folder.clone()
+        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
+            && root_folder.join("DIM-1").join("region").exists()
+        {
+            root_folder.join("DIM-1")
+        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name
+            && root_folder.join("DIM1").join("region").exists()
+        {
+            root_folder.join("DIM1")
         } else {
-            let (namespace, name) = match dimension.minecraft_name.split_once(':') {
-                Some((ns, n)) => (ns, n),
-                None => ("minecraft", dimension.minecraft_name),
-            };
-            root_folder.join("dimensions").join(namespace).join(name)
+            canonical_dim_folder
         };
 
         let region_folder = dim_folder.join("region");
@@ -177,56 +208,78 @@ impl Level {
             poi_folder,
         });
 
-        let main_folder = if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name {
-            level_folder.root_folder.clone()
-        } else {
-            level_folder
-                .root_folder
-                .parent()
-                .unwrap_or(&level_folder.root_folder)
-                .to_path_buf()
-        };
-
         let mut is_flat = false;
         let mut flat_layers = Vec::new();
         let mut flat_biome = "minecraft:plains".to_string();
+        let mut generator_settings_name: Option<String> = None;
+        let mut biome_source: Option<crate::world_info::BiomeSource> = None;
+        let mut structure_overrides: Option<Vec<String>> = None;
 
-        if let Some(wgs) = crate::world_info::data_files::read_world_gen_settings(&main_folder)
-            && let Some(dim_settings) = wgs.dimensions.get(dimension.minecraft_name)
-            && dim_settings.generator.generator_type == "minecraft:flat"
-        {
-            is_flat = true;
-            if let Some(crate::world_info::GeneratorSettings::Compound(val)) =
-                &dim_settings.generator.settings
+        if let Some(generator) = generator {
+            biome_source.clone_from(&generator.biome_source);
+
+            if generator.generator_type == "minecraft:flat" {
+                is_flat = true;
+                let flat_settings = generator
+                    .settings
+                    .as_ref()
+                    .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
+                    .or_else(|| {
+                        crate::world_info::FlatLevelGeneratorPreset::from_name("classic_flat")
+                            .map(|p| p.settings)
+                    });
+                if let Some(flat_settings) = flat_settings {
+                    flat_layers = flat_settings.to_flat_layers();
+                    structure_overrides = flat_settings.structure_overrides_vec();
+                    flat_biome = flat_settings.biome;
+                }
+            } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
+                &generator.settings
             {
-                if let Some(b) = val.get("biome").and_then(|v| v.as_str()) {
-                    flat_biome = b.to_string();
-                }
-                if let Some(list) = val.get("layers").and_then(|v| v.as_array()) {
-                    for layer in list {
-                        let block = layer
-                            .get("block")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("minecraft:air")
-                            .to_string();
-                        let height = layer
-                            .get("height")
-                            .and_then(serde_json::Value::as_i64)
-                            .unwrap_or(1) as i32;
-                        flat_layers.push(crate::generation::generator::FlatLayer { block, height });
-                    }
-                }
+                generator_settings_name = Some(s.clone());
             }
         }
 
+        let dim_min_y = dimension.min_y;
+        let dim_height = dimension.height;
         let seed = Seed(seed as u64);
-        let world_gen: Arc<WorldGenerator> = Arc::from(get_world_gen(
+        let world_gen: Arc<WorldGenerator> = Arc::from(get_world_gen_with_all_settings(
             seed,
             dimension,
             is_flat,
             flat_layers,
             flat_biome,
+            generator_settings_name.as_deref(),
+            biome_source.as_ref(),
+            structure_overrides.as_deref(),
         ));
+        if let Some(cache) = world_gen.global_structure_cache() {
+            cache.ensure_strongholds_generated();
+        }
+
+        let target_format =
+            crate::chunk::io::converter::RegionFormat::from_config(&level_config.chunk);
+        for folder in [&level_folder.region_folder, &level_folder.entities_folder] {
+            match crate::chunk::io::converter::convert_folder(folder, &level_config.chunk, true) {
+                Ok(stats) if stats.regions_converted > 0 => {
+                    info!(
+                        "Converted {} region(s) ({} chunk(s)) in {} to {} format",
+                        stats.regions_converted,
+                        stats.chunks_converted,
+                        folder.display(),
+                        target_format.name()
+                    );
+                }
+                Ok(_) => {}
+                Err(err) => {
+                    error!(
+                        "Failed converting region files in {} to {} format: {err}",
+                        folder.display(),
+                        target_format.name()
+                    );
+                }
+            }
+        }
 
         let chunk_saver = match &level_config.chunk {
             ChunkConfig::Linear => Arc::new(ChunkSaver::Linear(ChunkFileManager::new(()))),
@@ -247,23 +300,29 @@ impl Level {
         let level_channel = Arc::new(LevelChannel::new());
         let thread_tracker = Mutex::new(Vec::new());
         let listener = Arc::new(ChunkListener::new());
+        let rt_handle = OnceLock::new();
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = rt_handle.set(handle);
+        }
 
         let level_ref = Arc::new(Self {
             seed,
             world_portal: ArcSwap::new(Arc::new(None)),
-            world_gen,
+            world_gen: ArcSwap::new(world_gen),
             level_folder,
             lighting_config: level_config.lighting,
-            light_engine: DynamicLightEngine::new(),
+            light_engine: DynamicLightEngine::new(dim_min_y, dim_min_y + dim_height),
             chunk_saver,
             entity_saver,
             schedule_tick_counts: AtomicU64::new(0),
-            loaded_chunks: Arc::new(DashMap::new()),
-            loaded_entity_chunks: Arc::new(DashMap::new()),
+            loaded_chunks: Arc::default(),
+            loaded_chunk_changes: Arc::new(SegQueue::new()),
+            loaded_entity_chunks: Arc::default(),
             chunks_with_scheduled_ticks: Arc::new(dashmap::DashSet::new()),
             chunk_loading: Mutex::new(ChunkLoading::new(level_channel.clone())),
             chunk_watchers: Arc::new(DashMap::new()),
             tasks: TaskTracker::new(),
+            rt_handle,
             chunk_system_tasks: TaskTracker::new(),
             cancel_token: CancellationToken::new(),
             shut_down_chunk_system: AtomicBool::new(false),
@@ -275,19 +334,10 @@ impl Level {
             level_channel: level_channel.clone(),
             thread_tracker,
             chunk_listener: listener.clone(),
-            gen_pool: gen_pool.clone(),
         });
-
-        // TODO
-        let total_cores = thread::available_parallelism()
-            .map_or(1, std::num::NonZero::get)
-            .saturating_sub(2)
-            .max(1);
-        let threads_per_dimension = (total_cores / 2).max(1);
 
         GenerationSchedule::create(
             4,
-            threads_per_dimension,
             level_ref.clone(),
             level_channel,
             listener,
@@ -296,66 +346,57 @@ impl Level {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .as_mut(),
-            gen_pool,
         );
 
         level_ref
     }
 
+    pub fn set_world_gen(&self, generator: Arc<WorldGenerator>) {
+        self.world_gen.store(generator);
+    }
+
+    #[must_use]
+    pub fn world_gen(&self) -> Arc<WorldGenerator> {
+        self.world_gen.load_full()
+    }
+
     pub fn spawn_entity_generation(self: &Arc<Self>, pos: Vector2<i32>) {
-        let level = self.clone();
-        if let Some(pool) = &self.gen_pool {
-            pool.spawn(move || {
-                let arc_chunk = Arc::new(ChunkEntityData {
+        let arc_chunk = self
+            .loaded_entity_chunks
+            .entry(pos)
+            .or_insert_with(|| {
+                Arc::new(ChunkEntityData {
                     x: pos.x,
                     z: pos.y,
-                    data: tokio::sync::Mutex::new(Vec::new()),
+                    data: std::sync::Mutex::new(Vec::new()),
+                    live: AtomicBool::new(false),
                     dirty: AtomicBool::new(false),
-                });
+                })
+            })
+            .clone();
 
-                level.loaded_entity_chunks.insert(pos, arc_chunk.clone());
-
-                if let Some((_, waiters)) = level.pending_entity_generations.remove(&pos) {
-                    for tx in waiters {
-                        let _ = tx.send(arc_chunk.clone());
-                    }
-                }
-            });
-        } else {
-            // Fallback to spawning a new thread if no pool is available (should not happen in production)
-            let level_clone = level;
-            let _ = thread::Builder::new()
-                .name(format!("Entity Gen {pos:?}"))
-                .spawn(move || {
-                    let arc_chunk = Arc::new(ChunkEntityData {
-                        x: pos.x,
-                        z: pos.y,
-                        data: tokio::sync::Mutex::new(Vec::new()),
-                        dirty: AtomicBool::new(false),
-                    });
-
-                    level_clone
-                        .loaded_entity_chunks
-                        .insert(pos, arc_chunk.clone());
-
-                    if let Some((_, waiters)) = level_clone.pending_entity_generations.remove(&pos)
-                    {
-                        for tx in waiters {
-                            let _ = tx.send(arc_chunk.clone());
-                        }
-                    }
-                });
+        if let Some((_, waiters)) = self.pending_entity_generations.remove(&pos) {
+            for tx in waiters {
+                let _ = tx.send(arc_chunk.clone());
+            }
         }
     }
 
     /// Spawns a task associated with this world. All tasks spawned with this method are awaited
     /// when the client. This means tasks should complete in a reasonable (no looping) amount of time.
-    pub fn spawn_task<F>(&self, task: F) -> JoinHandle<F::Output>
+    pub fn spawn_task<F>(&self, task: F) -> Option<JoinHandle<F::Output>>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
     {
-        self.tasks.spawn(task)
+        if let Some(handle) = self.rt_handle.get() {
+            Some(self.tasks.spawn_on(task, handle))
+        } else if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let _ = self.rt_handle.set(handle.clone());
+            Some(self.tasks.spawn_on(task, &handle))
+        } else {
+            None
+        }
     }
 
     pub async fn shutdown(&self) {
@@ -378,17 +419,20 @@ impl Level {
 
         let handle_count = handles.len();
         info!("Joining {} threads for {}...", handle_count, world_id);
-        let join_task = tokio::task::spawn_blocking(move || {
-            let mut failed_count = 0;
-            for handle in handles {
-                if handle.join().is_err() {
-                    failed_count += 1;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let _ = std::thread::Builder::new()
+            .name("Thread-Joiner".into())
+            .spawn(move || {
+                let mut failed_count = 0;
+                for handle in handles {
+                    if handle.join().is_err() {
+                        failed_count += 1;
+                    }
                 }
-            }
-            failed_count
-        });
+                let _ = tx.send(failed_count);
+            });
 
-        match timeout(Duration::from_secs(3), join_task).await {
+        match timeout(Duration::from_secs(3), rx).await {
             Ok(Ok(failed_count)) => {
                 if failed_count > 0 {
                     warn!(
@@ -408,11 +452,6 @@ impl Level {
         self.tasks.wait().await;
         self.chunk_system_tasks.wait().await;
 
-        info!("Flushing chunk data to disk for {}...", world_id);
-        self.chunk_saver.block_and_await_ongoing_tasks().await;
-        info!("Flushing entity data to disk for {}...", world_id);
-        self.entity_saver.block_and_await_ongoing_tasks().await;
-
         // save all chunks currently in memory
         let chunks_to_write = self
             .loaded_entity_chunks
@@ -421,9 +460,18 @@ impl Level {
             .collect::<Vec<_>>();
         self.loaded_entity_chunks.clear();
 
-        // TODO: I think the chunk_saver should be at the server level
-        self.entity_saver.clear_watched_chunks().await;
         self.write_entity_chunks(chunks_to_write).await;
+
+        info!("Flushing chunk data to disk for {}...", world_id);
+        self.chunk_saver.flush_all().await;
+        info!("Flushing entity data to disk for {}...", world_id);
+        self.entity_saver.flush_all().await;
+    }
+
+    /// Writes region files whose saved chunks have waited long enough.
+    pub async fn flush_due_regions(&self) {
+        self.chunk_saver.flush_due().await;
+        self.entity_saver.flush_due().await;
     }
 
     pub fn loaded_chunk_count(&self) -> usize {
@@ -439,29 +487,25 @@ impl Level {
     /// Marks chunks as "watched" by a unique player. When no players are watching a chunk,
     /// it is removed from memory. Should only be called on chunks the player was not watching
     /// before
-    pub async fn mark_chunks_as_newly_watched(&self, chunks: &[Vector2<i32>]) {
+    pub fn mark_chunks_as_newly_watched(&self, chunks: &[Vector2<i32>]) {
         for chunk in chunks {
             self.chunk_watchers
                 .entry(*chunk)
                 .and_modify(|count| *count = count.saturating_add(1))
                 .or_insert(1);
         }
-
-        self.entity_saver
-            .watch_chunks(&self.level_folder, chunks)
-            .await;
     }
 
     /// Marks chunks no longer "watched" by a unique player. When no players are watching a chunk,
     /// it is removed from memory. Should only be called on chunks the player was watching before
-    pub async fn mark_chunks_as_not_watched(
+    pub fn mark_chunks_as_not_watched(
         &self,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
     ) -> Vec<Vector2<i32>> {
         let mut chunks_to_clean = Vec::new();
-        let chunks_vec: Vec<Vector2<i32>> = chunks.into_iter().map(|c| *c.borrow()).collect();
 
-        for chunk in &chunks_vec {
+        for chunk in chunks {
+            let chunk = chunk.borrow();
             if let Entry::Occupied(mut entry) = self.chunk_watchers.entry(*chunk) {
                 *entry.get_mut() = entry.get().saturating_sub(1);
                 if *entry.get() == 0 {
@@ -471,19 +515,31 @@ impl Level {
             }
         }
 
-        self.entity_saver
-            .unwatch_chunks(&self.level_folder, &chunks_vec)
-            .await;
         chunks_to_clean
     }
 
     /// Returns whether the chunk should be removed from memory
     #[inline]
-    pub async fn mark_chunk_as_not_watched(&self, chunk: Vector2<i32>) -> bool {
-        !self.mark_chunks_as_not_watched([chunk]).await.is_empty()
+    pub fn mark_chunk_as_not_watched(&self, chunk: Vector2<i32>) -> bool {
+        !self.mark_chunks_as_not_watched([chunk]).is_empty()
     }
 
-    // In Level::clean_entity_chunks()
+    /// A player watcher or direct loading ticket keeps this chunk's entities in memory.
+    pub fn is_chunk_retained(&self, chunk: &Vector2<i32>) -> bool {
+        self.chunk_watchers
+            .get(chunk)
+            .is_some_and(|count| *count != 0)
+            || self.has_loading_ticket(*chunk)
+    }
+
+    fn has_loading_ticket(&self, chunk: Vector2<i32>) -> bool {
+        self.chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ticket
+            .contains_key(&chunk)
+    }
+
     pub fn clean_entity_chunks(
         self: &Arc<Self>,
         chunks: impl IntoIterator<Item = impl std::borrow::Borrow<Vector2<i32>>>,
@@ -492,18 +548,22 @@ impl Level {
             .into_iter()
             .filter_map(|pos_borrow| {
                 let pos = pos_borrow.borrow();
-                // Only include chunks with no watchers
-                let has_watchers = self
-                    .chunk_watchers
-                    .get(pos)
-                    .is_some_and(|count| *count != 0);
-
-                if has_watchers {
+                let watchers = self.chunk_watchers.entry(*pos);
+                if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
                     return None;
                 }
 
-                // Remove immediately to prevent race conditions
-                self.loaded_entity_chunks.remove(pos)
+                let loading = self
+                    .chunk_loading
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if loading.ticket.contains_key(pos) {
+                    return None;
+                }
+
+                self.loaded_entity_chunks
+                    .get(pos)
+                    .map(|chunk| (*pos, chunk.clone()))
             })
             .collect();
 
@@ -514,11 +574,41 @@ impl Level {
         let level = self.clone();
         self.spawn_task(async move {
             debug!("Writing {} entity chunks to disk", chunks_to_process.len());
-            level.write_entity_chunks(chunks_to_process).await;
+            level.write_entity_chunks(chunks_to_process.clone()).await;
+
+            for (pos, saved_chunk) in chunks_to_process {
+                let watchers = level.chunk_watchers.entry(pos);
+                if matches!(&watchers, Entry::Occupied(entry) if *entry.get() != 0) {
+                    continue;
+                }
+
+                let loading = level
+                    .chunk_loading
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if loading.ticket.contains_key(&pos)
+                    || saved_chunk.live.load(Ordering::Acquire)
+                    || saved_chunk.is_dirty()
+                {
+                    continue;
+                }
+
+                if let Entry::Occupied(entry) = level.loaded_entity_chunks.entry(pos)
+                    && Arc::ptr_eq(entry.get(), &saved_chunk)
+                {
+                    entry.remove();
+                }
+            }
         });
     }
 
-    pub fn get_tick_data(&self, active_chunks: &FxHashSet<Vector2<i32>>) -> TickData {
+    pub fn get_tick_data(
+        &self,
+        active_chunks: &FxHashSet<Vector2<i32>>,
+        random_tick_speed: i64,
+    ) -> TickData {
+        let samples_per_section = random_tick_speed.max(0);
+
         let mut ticks = TickData {
             block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
@@ -548,7 +638,7 @@ impl Level {
                             continue;
                         }
                         let y_base = min_y + (i as i32 * 16);
-                        for _ in 0..3 {
+                        for _ in 0..samples_per_section {
                             let r = rand::random::<u32>();
                             let x_offset = (r & 0xF) as usize;
                             let z_offset = (r >> 8 & 0xF) as usize;
@@ -612,13 +702,23 @@ impl Level {
 
     pub fn clean_memory(self: &Arc<Self>) -> Vec<Vector2<i32>> {
         self.chunk_watchers.retain(|_, watcher| *watcher != 0);
+        let ticketed: FxHashSet<_> = self
+            .chunk_loading
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .ticket
+            .keys()
+            .copied()
+            .collect();
 
-        let entity_chunks_to_remove: Vec<_> = self
+        // The eviction task locks watchers before entity chunks.
+        let mut entity_chunks_to_remove: Vec<_> = self
             .loaded_entity_chunks
             .iter()
-            .filter(|entry| !self.chunk_watchers.contains_key(entry.key()))
             .map(|entry| *entry.key())
             .collect();
+        entity_chunks_to_remove
+            .retain(|pos| !self.chunk_watchers.contains_key(pos) && !ticketed.contains(pos));
 
         // We do not clean them here because we want the caller to save any active entities in them first.
 
@@ -626,6 +726,10 @@ impl Level {
         // (1024 chunks is the equivalent to a 32x32 chunks area)
         if self.chunk_watchers.capacity() - self.chunk_watchers.len() >= 4096 {
             self.chunk_watchers.shrink_to_fit();
+        }
+
+        if self.loaded_chunks.capacity() - self.loaded_chunks.len() >= 4096 {
+            self.loaded_chunks.shrink_to_fit();
         }
 
         if self.loaded_entity_chunks.capacity() - self.loaded_entity_chunks.len() >= 4096 {
@@ -644,7 +748,39 @@ impl Level {
             return res;
         }
         let chunk = self.fetch_chunk(pos).await;
+        if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
+            self.loaded_chunk_changes
+                .push(LoadedChunkChange::Loaded(pos));
+        }
         f(&chunk)
+    }
+
+    /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
+    pub async fn is_chunk_generated(&self, pos: Vector2<i32>) -> bool {
+        if self.is_chunk_loaded(&pos) {
+            return true;
+        }
+        self.chunk_saver
+            .is_chunk_generated(&self.level_folder, pos)
+            .await
+    }
+
+    /// Deletes an unloaded chunk (and its entity chunk) from disk storage.
+    /// Returns `false` if the chunk is currently loaded or did not exist on disk.
+    pub async fn delete_chunk(&self, pos: Vector2<i32>) -> bool {
+        if self.is_chunk_loaded(&pos) {
+            return false;
+        }
+        let chunk_deleted = self.chunk_saver.delete_chunk(&self.level_folder, pos).await;
+        let entity_deleted = self
+            .entity_saver
+            .delete_chunk(&self.level_folder, pos)
+            .await;
+        chunk_deleted || entity_deleted
+    }
+
+    pub fn loaded_chunk_changes(&self) -> impl Iterator<Item = LoadedChunkChange> + '_ {
+        std::iter::from_fn(|| self.loaded_chunk_changes.pop())
     }
 
     async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncChunk {
@@ -655,7 +791,7 @@ impl Level {
                 .chunk_loading
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.add_ticket(pos, 31);
+            lock.add_force_ticket(pos);
             lock.send_change();
         };
 
@@ -668,7 +804,7 @@ impl Level {
                 .chunk_loading
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            lock.remove_ticket(pos, 31);
+            lock.remove_force_ticket(pos);
             lock.send_change();
         };
 
@@ -689,6 +825,13 @@ impl Level {
             Some(LoadedData::Error((_, err))) => Err(err),
             _ => Err(ChunkReadingError::ChunkNotExist),
         }
+    }
+
+    fn cache_entity_chunk(&self, pos: Vector2<i32>, chunk: SyncEntityChunk) -> SyncEntityChunk {
+        self.loaded_entity_chunks
+            .entry(pos)
+            .or_insert(chunk)
+            .clone()
     }
 
     pub fn receive_entity_chunks(
@@ -727,24 +870,22 @@ impl Level {
                         match data {
                             LoadedData::Loaded(chunk) => {
                                 let pos = Vector2::new(chunk.x, chunk.z);
-                                level.loaded_entity_chunks.insert(pos, chunk.clone());
+                                let chunk = level.cache_entity_chunk(pos, chunk);
                                 let _ = sender.send((Arc::downgrade(&chunk), true)).await;
                             }
                             LoadedData::Missing(pos) | LoadedData::Error((pos, _)) => {
-                                let sender_clone = sender.clone();
-                                let level_clone = level.clone();
-
-                                tokio::spawn(async move {
-                                    let (tx, rx) = oneshot::channel();
-                                    match level_clone.pending_entity_generations.entry(pos) {
-                                        dashmap::mapref::entry::Entry::Occupied(mut entry) => {
-                                            entry.get_mut().push(tx);
-                                        }
-                                        dashmap::mapref::entry::Entry::Vacant(entry) => {
-                                            entry.insert(vec![tx]);
-                                            level_clone.spawn_entity_generation(pos);
-                                        }
+                                let (tx, rx) = oneshot::channel();
+                                match level.pending_entity_generations.entry(pos) {
+                                    dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                                        entry.get_mut().push(tx);
                                     }
+                                    dashmap::mapref::entry::Entry::Vacant(entry) => {
+                                        entry.insert(vec![tx]);
+                                        level.spawn_entity_generation(pos);
+                                    }
+                                }
+                                let sender_clone = sender.clone();
+                                level.spawn_task(async move {
                                     if let Ok(chunk) = rx.await {
                                         let _ =
                                             sender_clone.send((Arc::downgrade(&chunk), true)).await;
@@ -770,28 +911,35 @@ impl Level {
             return chunk.clone();
         }
 
-        if let Ok((chunk, _)) = self.load_single_entity_chunk(pos).await {
-            self.loaded_entity_chunks.insert(pos, chunk.clone());
-            chunk
-        } else {
-            let (tx, rx) = oneshot::channel();
-            match self.pending_entity_generations.entry(pos) {
-                dashmap::mapref::entry::Entry::Occupied(mut entry) => {
-                    entry.get_mut().push(tx);
+        match self.load_single_entity_chunk(pos).await {
+            Ok((chunk, _)) => self.cache_entity_chunk(pos, chunk),
+            Err(err) => {
+                if !matches!(err, ChunkReadingError::ChunkNotExist) {
+                    warn!("Failed to load entity chunk {},{}: {err}", pos.x, pos.y);
                 }
-                dashmap::mapref::entry::Entry::Vacant(entry) => {
-                    entry.insert(vec![tx]);
-                    self.spawn_entity_generation(pos);
+                let (tx, rx) = oneshot::channel();
+                match self.pending_entity_generations.entry(pos) {
+                    dashmap::mapref::entry::Entry::Occupied(mut entry) => {
+                        entry.get_mut().push(tx);
+                    }
+                    dashmap::mapref::entry::Entry::Vacant(entry) => {
+                        entry.insert(vec![tx]);
+                        self.spawn_entity_generation(pos);
+                    }
                 }
-            }
-            rx.await.unwrap_or_else(|_| {
-                Arc::new(ChunkEntityData {
-                    x: pos.x,
-                    z: pos.y,
-                    data: tokio::sync::Mutex::new(Vec::new()),
-                    dirty: AtomicBool::new(false),
+                rx.await.unwrap_or_else(|_| {
+                    self.cache_entity_chunk(
+                        pos,
+                        Arc::new(ChunkEntityData {
+                            x: pos.x,
+                            z: pos.y,
+                            data: std::sync::Mutex::new(Vec::new()),
+                            live: AtomicBool::new(false),
+                            dirty: AtomicBool::new(false),
+                        }),
+                    )
                 })
-            })
+            }
         }
     }
 
@@ -905,6 +1053,15 @@ impl Level {
             .map(|x| x.value().clone())
     }
 
+    #[must_use]
+    pub fn live_entity_chunk_positions(&self) -> Vec<Vector2<i32>> {
+        self.loaded_entity_chunks
+            .iter()
+            .filter(|entry| entry.value().live.load(Ordering::Relaxed))
+            .map(|entry| *entry.key())
+            .collect()
+    }
+
     pub async fn get_or_fetch_entity_chunk<R, F: Fn(&SyncEntityChunk) -> R>(
         self: &Arc<Self>,
         pos: Vector2<i32>,
@@ -924,6 +1081,15 @@ impl Level {
         self.loaded_entity_chunks.try_get(&coordinates).try_unwrap()
     }
 
+    /// Reserves tick orders for `entities` entities; entity `i` starts at
+    /// `first + i * ORDERS_PER_ENTITY`.
+    pub fn reserve_entity_tick_orders(&self, entities: usize) -> u64 {
+        self.schedule_tick_counts.fetch_add(
+            entities as u64 * order::ORDERS_PER_ENTITY,
+            Ordering::Relaxed,
+        )
+    }
+
     pub fn schedule_block_tick(
         &self,
         block: &Block,
@@ -931,7 +1097,8 @@ impl Level {
         delay: u8,
         priority: TickPriority,
     ) {
-        let tick_order = self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed);
+        let tick_order = order::next_entity_order()
+            .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
@@ -953,18 +1120,18 @@ impl Level {
 
     pub fn schedule_fluid_tick(
         &self,
-        fluid: &Fluid,
+        fluid: &'static Fluid,
         block_pos: BlockPos,
         delay: u8,
         priority: TickPriority,
     ) {
-        let tick_order = self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed);
+        let tick_order = order::next_entity_order()
+            .unwrap_or_else(|| self.schedule_tick_counts.fetch_add(1, Ordering::Relaxed));
         let scheduled_tick = ScheduledTick {
             delay,
             position: block_pos,
             priority,
-            // SAFETY: `fluid` is a valid reference that outlives this function call for scheduling.
-            value: unsafe { &*std::ptr::from_ref::<Fluid>(fluid) },
+            value: fluid,
         };
 
         let chunk_pos = block_pos.chunk_position();
@@ -990,5 +1157,121 @@ impl Level {
             chunk.fluid_ticks.is_scheduled(*block_pos, fluid)
         })
         .unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_config::world::LevelConfig;
+    use pumpkin_nbt::compound::NbtCompound;
+    use tempfile::TempDir;
+
+    #[tokio::test]
+    async fn cleaning_entity_chunk_keeps_it_cached_until_saved() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(0, 0);
+        level.spawn_entity_generation(pos);
+        let chunk = level.get_entity_chunk(pos).await;
+        chunk.data.lock().unwrap().push(NbtCompound::new());
+        chunk.mark_dirty(true);
+
+        level.clean_entity_chunks([pos]);
+        let cached = level.get_entity_chunk_sync(&pos).unwrap();
+        assert!(Arc::ptr_eq(&chunk, &cached));
+
+        level.shutdown().await;
+        let reopened = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let saved = reopened.get_entity_chunk(pos).await;
+        assert_eq!(saved.data.lock().unwrap().len(), 1);
+        reopened.shutdown().await;
+    }
+
+    #[tokio::test]
+    async fn generating_entity_chunk_twice_keeps_existing_records() {
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let pos = Vector2::new(0, 0);
+
+        level.spawn_entity_generation(pos);
+        let first = level.get_entity_chunk(pos).await;
+        first.data.lock().unwrap().push(NbtCompound::new());
+        first.mark_dirty(true);
+
+        level.spawn_entity_generation(pos);
+        let cached = level.get_entity_chunk(pos).await;
+        assert!(Arc::ptr_eq(&first, &cached));
+        assert_eq!(cached.data.lock().unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn dimension_paths_26_2() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path().to_path_buf();
+        let config = LevelConfig::default();
+
+        let overworld_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+        assert_eq!(
+            overworld_level.level_folder.dim_folder,
+            root.join("dimensions").join("minecraft").join("overworld")
+        );
+        assert_eq!(
+            overworld_level.level_folder.region_folder,
+            root.join("dimensions")
+                .join("minecraft")
+                .join("overworld")
+                .join("region")
+        );
+
+        let nether_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER);
+        assert_eq!(
+            nether_level.level_folder.dim_folder,
+            root.join("dimensions").join("minecraft").join("the_nether")
+        );
+
+        let end_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END);
+        assert_eq!(
+            end_level.level_folder.dim_folder,
+            root.join("dimensions").join("minecraft").join("the_end")
+        );
+    }
+
+    #[tokio::test]
+    async fn legacy_dimension_fallback() {
+        let temp_dir = TempDir::new().unwrap();
+        let root = temp_dir.path().to_path_buf();
+        let config = LevelConfig::default();
+
+        // Create legacy directories
+        std::fs::create_dir_all(root.join("region")).unwrap();
+        std::fs::create_dir_all(root.join("DIM-1").join("region")).unwrap();
+        std::fs::create_dir_all(root.join("DIM1").join("region")).unwrap();
+
+        let overworld_level =
+            Level::from_root_folder(&config, root.clone(), 0, Dimension::OVERWORLD);
+        assert_eq!(overworld_level.level_folder.dim_folder, root);
+
+        let nether_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_NETHER);
+        assert_eq!(nether_level.level_folder.dim_folder, root.join("DIM-1"));
+
+        let end_level = Level::from_root_folder(&config, root.clone(), 0, Dimension::THE_END);
+        assert_eq!(end_level.level_folder.dim_folder, root.join("DIM1"));
     }
 }

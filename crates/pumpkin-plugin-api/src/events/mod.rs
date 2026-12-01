@@ -5,7 +5,7 @@ use std::{
     marker::PhantomData,
     pin::Pin,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     },
 };
@@ -18,29 +18,44 @@ use crate::{Context, Result, Server, wit::pumpkin::plugin::event::EventType};
 
 /// Block events.
 pub mod block;
+/// Dialog events.
+pub mod dialog;
+/// Enchantment events.
+pub mod enchantment;
 /// Entity events.
 pub mod entity;
+/// Hanging entity events.
+pub mod hanging;
 /// Inventory events.
 pub mod inventory;
 /// Network packet events.
 pub mod packet;
 /// Player events.
 pub mod player;
+/// Raid events.
+pub mod raid;
 /// Server lifecycle events.
 pub mod server;
+/// Vehicle events.
+pub mod vehicle;
 /// World events.
 pub mod world;
 
 pub use block::*;
+pub use dialog::*;
+pub use enchantment::*;
 pub use entity::*;
+pub use hanging::*;
 pub use inventory::*;
 pub use packet::*;
 pub use player::*;
+pub use raid::*;
 pub use server::*;
+pub use vehicle::*;
 pub use world::*;
 
 pub(crate) static NEXT_HANDLER_ID: AtomicU32 = AtomicU32::new(0);
-pub(crate) static EVENT_HANDLERS: Mutex<BTreeMap<u32, Box<dyn ErasedEventHandler>>> =
+pub(crate) static EVENT_HANDLERS: Mutex<BTreeMap<u32, Arc<dyn ErasedEventHandler>>> =
     Mutex::new(BTreeMap::new());
 
 /// Connects an event marker type to its WIT-generated data type and [`EventType`] discriminant.
@@ -121,7 +136,7 @@ impl Context {
         EVENT_HANDLERS
             .lock()
             .map_err(|e| e.to_string())?
-            .insert(id, Box::new(wrapped));
+            .insert(id, Arc::new(wrapped));
 
         self.register_event(id, E::EVENT_TYPE, event_priority, blocking);
         Ok(id)

@@ -34,6 +34,7 @@ use pumpkin_data::BlockStateId;
 use pumpkin_data::Mirror;
 use pumpkin_data::Rotation;
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+use pumpkin_util::HeightMap;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomImpl, hash_block_pos, legacy_rand::LegacyRand};
 
@@ -41,12 +42,18 @@ use crate::ProtoChunk;
 
 pub use block_state_resolver::BlockStateResolver;
 pub use cache::{
-    TemplateCache, all_pool_names, all_structure_names, all_template_names, get_pool_elements,
-    get_processor_list_json, get_template, get_template_pool_json, global_cache,
+    TemplateCache, all_embedded_datapack_names, all_pool_names, all_structure_names,
+    all_template_names, get_template, global_cache,
 };
-pub use processor::StructureProcessor;
+pub use processor::{
+    StructureProcessor, clear_dynamic_processors, load_processor_list,
+    register_dynamic_processor_list,
+};
 pub use pumpkin_data::{BlockState, Mirror as BlockMirror, Rotation as BlockRotation};
-pub use structure_template::{PaletteEntry, StructureTemplate, TemplateBlock, TemplateEntity};
+pub use structure_template::{
+    JigsawBlockInfo, Palette, PaletteEntry, SimplePalette, StructureBlockInfo, StructureEntityInfo,
+    StructurePlaceSettings, StructureTemplate, TemplateBlock, TemplateEntity,
+};
 pub use template_piece::TemplatePiece;
 
 /// Abstraction over block placement, implemented by both [`ProtoChunk`] (worldgen) and
@@ -55,6 +62,9 @@ pub trait BlockPlacer {
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
     fn add_block_entity(&mut self, nbt: NbtCompound);
+    /// The first free y above the heightmap column, like vanilla `LevelReader.getHeight`, or
+    /// `None` if this placer has no such heightmap.
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32>;
 }
 
 /// Places a template at a world origin with an un-rotated XZ offset.
@@ -79,11 +89,55 @@ pub fn place_template(
     processors: &[StructureProcessor],
     chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
 ) {
+    place_template_with_options(
+        placer,
+        template,
+        origin,
+        offset,
+        rotation,
+        skip_air,
+        apply_waterlogging,
+        processors,
+        chunk_box,
+        false,
+    );
+}
+
+#[allow(clippy::too_many_arguments, clippy::too_many_lines)]
+pub fn place_template_with_options(
+    placer: &mut impl BlockPlacer,
+    template: &StructureTemplate,
+    origin: Vector3<i32>,
+    offset: (i32, i32),
+    rotation: Rotation,
+    skip_air: bool,
+    apply_waterlogging: bool,
+    processors: &[StructureProcessor],
+    chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
+    keep_jigsaws: bool,
+) {
     let (rotated_ox, rotated_oz) = rotation.rotate_offset(offset.0, offset.1);
     let world_x = origin.x + rotated_ox;
     let world_z = origin.z + rotated_oz;
 
+    let mut context_rng = LegacyRand::from_seed(hash_block_pos(world_x, origin.y, world_z) as u64);
+    let mut context = processor::ProcessorContext::new(origin, processors, &mut context_rng);
+
     for block in &template.blocks {
+        // Rotate block position within template bounds
+        let local_pos = rotation.transform_pos(block.pos, template.size);
+
+        let wx = world_x + local_pos.x;
+        let wy = origin.y + local_pos.y;
+        let wz = world_z + local_pos.z;
+
+        // The y is checked after the processors, since gravity can move the block.
+        if let Some(bbox) = chunk_box
+            && (wx < bbox.min.x || wx > bbox.max.x || wz < bbox.min.z || wz > bbox.max.z)
+        {
+            continue;
+        }
+
         let palette_entry = &template.palette[block.state as usize];
 
         // Structure blocks are data markers.
@@ -92,18 +146,20 @@ pub fn place_template(
         }
 
         let mut block_entity_nbt = block.nbt.clone();
-        let mut placed_entry = palette_entry.clone();
-
-        // Jigsaw blocks are replaced during template processing, before block entities are
-        // collected. Keeping this in the placement pipeline avoids stale jigsaw entities.
-        if palette_entry.name == "minecraft:jigsaw" {
+        let jigsaw_entry: PaletteEntry;
+        let placed_entry = if !keep_jigsaws && palette_entry.name == "minecraft:jigsaw" {
+            // Jigsaw blocks are replaced during template processing, before block entities are
+            // collected. Keeping this in the placement pipeline avoids stale jigsaw entities.
             let final_state = block_entity_nbt
                 .as_ref()
                 .and_then(|nbt| nbt.get_string("final_state"))
                 .unwrap_or("minecraft:air");
-            placed_entry = PaletteEntry::from_string(final_state);
+            jigsaw_entry = PaletteEntry::from_string(final_state);
             block_entity_nbt = None;
-        }
+            &jigsaw_entry
+        } else {
+            palette_entry
+        };
 
         // Structure void preserves the existing block, both from the palette itself and from a
         // jigsaw final state.
@@ -113,56 +169,50 @@ pub fn place_template(
 
         // Resolve block state with rotation applied to directional properties
         let Some(mut state) =
-            BlockStateResolver::resolve(&placed_entry, rotation, Mirror::default())
+            BlockStateResolver::resolve(placed_entry, rotation, Mirror::default())
         else {
             continue;
         };
 
-        // Rotate block position within template bounds
-        let local_pos = rotation.transform_pos(block.pos, template.size);
-
-        let wx = world_x + local_pos.x;
-        let wy = origin.y + local_pos.y;
-        let wz = world_z + local_pos.z;
-
-        if let Some(bbox) = chunk_box
-            && (wx < bbox.min.x
-                || wx > bbox.max.x
-                || wy < bbox.min.y
-                || wy > bbox.max.y
-                || wz < bbox.min.z
-                || wz > bbox.max.z)
-        {
-            continue;
-        }
-
-        let world_pos = Vector3::new(wx, wy, wz);
+        let mut world_pos = Vector3::new(wx, wy, wz);
 
         if apply_waterlogging
             && placer.get_block_state(&world_pos).to_block_id() == pumpkin_data::Block::WATER.id
-            && let Some((_, waterlogged)) = placed_entry
-                .properties
-                .iter_mut()
-                .find(|(name, _)| name == "waterlogged")
+            && let Some(waterlogged_state) = state.set_waterlogged(true)
         {
-            *waterlogged = "true".to_string();
-            if let Some(waterlogged_state) =
-                BlockStateResolver::resolve(&placed_entry, rotation, Mirror::default())
-            {
-                state = waterlogged_state;
-            }
+            state = waterlogged_state;
         }
 
         // Apply processors
         let mut should_place = true;
+        let mut capped_idx = 0;
+        let mut rng =
+            LegacyRand::from_seed(hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64);
         for processor in processors {
-            let Some(processed_state) = processor.process(placer, world_pos, state) else {
+            // Mirrors `GravityProcessor`: the block keeps its template y on top of the column.
+            if let StructureProcessor::Gravity { heightmap, offset } = processor {
+                if let Some(height) = placer.get_height(*heightmap, world_pos.x, world_pos.z) {
+                    world_pos.y = height + offset + block.pos.y;
+                }
+                continue;
+            }
+            let Some(processed_state) = processor.process_with_context(
+                placer,
+                world_pos,
+                state,
+                &mut block_entity_nbt,
+                &mut context,
+                &mut capped_idx,
+                &mut rng,
+            ) else {
                 should_place = false;
                 break;
             };
             state = processed_state;
         }
-        if !should_place {
+        if !should_place
+            || chunk_box.is_some_and(|bbox| world_pos.y < bbox.min.y || world_pos.y > bbox.max.y)
+        {
             continue;
         }
         // Legacy pool elements ignore air after jigsaw replacement and custom processors.
@@ -170,26 +220,23 @@ pub fn place_template(
             continue;
         }
 
-        placer.set_block_state(&Vector3::new(wx, wy, wz), state);
+        placer.set_block_state(&world_pos, state);
 
         // Create block entities for interactive blocks (furnaces, chests, etc.)
-        let block_entity_id = get_block_entity_id(&placed_entry.name);
+        let final_block = pumpkin_data::Block::from_id(state.id.to_block_id());
+        let block_entity_id = get_block_entity_id(final_block.name);
         if block_entity_nbt.is_some() || block_entity_id.is_some() {
-            let block_entity_id = block_entity_id.unwrap_or(&placed_entry.name);
+            let fallback_id = block_entity_id.unwrap_or(final_block.name);
             let mut placed_nbt = NbtCompound::new();
 
-            placed_nbt.put_string("id", block_entity_id.to_string());
-            placed_nbt.put_int("x", wx);
-            placed_nbt.put_int("y", wy);
-            placed_nbt.put_int("z", wz);
+            placed_nbt.put_string("id", fallback_id.to_string());
+            placed_nbt.put_int("x", world_pos.x);
+            placed_nbt.put_int("y", world_pos.y);
+            placed_nbt.put_int("z", world_pos.z);
 
             if let Some(template_nbt) = &block_entity_nbt {
                 for (key, value) in &template_nbt.child_tags {
-                    if key.as_ref() != "x"
-                        && key.as_ref() != "y"
-                        && key.as_ref() != "z"
-                        && key.as_ref() != "id"
-                    {
+                    if key.as_ref() != "x" && key.as_ref() != "y" && key.as_ref() != "z" {
                         placed_nbt.child_tags.insert(key.clone(), value.clone());
                     }
                 }
@@ -198,7 +245,10 @@ pub fn place_template(
             if placed_nbt.get_string("LootTable").is_some()
                 && placed_nbt.get_long("LootTableSeed").is_none()
             {
-                let mut random = LegacyRand::from_seed(hash_block_pos(wx, wy, wz) as u64);
+                let mut random =
+                    LegacyRand::from_seed(
+                        hash_block_pos(world_pos.x, world_pos.y, world_pos.z) as u64
+                    );
                 placed_nbt.put_long("LootTableSeed", random.next_i64());
             }
 
@@ -274,46 +324,63 @@ pub(crate) fn place_template_entities(
 
 /// Returns the block entity ID for blocks that require one, or None if not needed.
 pub(crate) fn get_block_entity_id(block_name: &str) -> Option<&'static str> {
-    match block_name {
-        "minecraft:furnace" => Some("minecraft:furnace"),
-        "minecraft:chest" => Some("minecraft:chest"),
-        "minecraft:trapped_chest" => Some("minecraft:trapped_chest"),
-        "minecraft:barrel" => Some("minecraft:barrel"),
-        "minecraft:hopper" => Some("minecraft:hopper"),
-        "minecraft:dropper" => Some("minecraft:dropper"),
-        "minecraft:dispenser" => Some("minecraft:dispenser"),
-        "minecraft:brewing_stand" => Some("minecraft:brewing_stand"),
-        "minecraft:blast_furnace" => Some("minecraft:blast_furnace"),
-        "minecraft:smoker" => Some("minecraft:smoker"),
-        "minecraft:shulker_box" => Some("minecraft:shulker_box"),
-        "minecraft:bed" => Some("minecraft:bed"),
-        "minecraft:dragon_head"
-        | "minecraft:dragon_wall_head"
-        | "minecraft:skeleton_skull"
-        | "minecraft:skeleton_wall_skull"
-        | "minecraft:wither_skeleton_skull"
-        | "minecraft:wither_skeleton_wall_skull"
-        | "minecraft:zombie_head"
-        | "minecraft:zombie_wall_head"
-        | "minecraft:player_head"
-        | "minecraft:player_wall_head"
-        | "minecraft:creeper_head"
-        | "minecraft:creeper_wall_head"
-        | "minecraft:piglin_head"
-        | "minecraft:piglin_wall_head" => Some("minecraft:skull"),
-        "minecraft:sign"
-        | "minecraft:oak_sign"
-        | "minecraft:spruce_sign"
-        | "minecraft:birch_sign"
-        | "minecraft:jungle_sign"
-        | "minecraft:acacia_sign"
-        | "minecraft:dark_oak_sign"
-        | "minecraft:mangrove_sign"
-        | "minecraft:cherry_sign"
-        | "minecraft:bamboo_sign"
-        | "minecraft:crimson_sign"
-        | "minecraft:warped_sign" => Some("minecraft:sign"),
-        "minecraft:hanging_sign" => Some("minecraft:hanging_sign"),
+    let name = block_name.strip_prefix("minecraft:").unwrap_or(block_name);
+    match name {
+        "furnace" => Some("minecraft:furnace"),
+        "chest" => Some("minecraft:chest"),
+        "trapped_chest" => Some("minecraft:trapped_chest"),
+        "barrel" => Some("minecraft:barrel"),
+        "hopper" => Some("minecraft:hopper"),
+        "dropper" => Some("minecraft:dropper"),
+        "dispenser" => Some("minecraft:dispenser"),
+        "brewing_stand" => Some("minecraft:brewing_stand"),
+        "blast_furnace" => Some("minecraft:blast_furnace"),
+        "smoker" => Some("minecraft:smoker"),
+        "shulker_box" => Some("minecraft:shulker_box"),
+        "bed" => Some("minecraft:bed"),
+        "suspicious_sand" | "suspicious_gravel" => Some("minecraft:brushable_block"),
+        "decorated_pot" => Some("minecraft:decorated_pot"),
+        "spawner" => Some("minecraft:mob_spawner"),
+        "trial_spawner" => Some("minecraft:trial_spawner"),
+        "vault" => Some("minecraft:vault"),
+        "crafter" => Some("minecraft:crafter"),
+        "creaking_heart" => Some("minecraft:creaking_heart"),
+        "chiseled_bookshelf" => Some("minecraft:chiseled_bookshelf"),
+        "beehive" | "bee_nest" => Some("minecraft:beehive"),
+        "campfire" | "soul_campfire" => Some("minecraft:campfire"),
+        "sculk_sensor" | "calibrated_sculk_sensor" => Some("minecraft:sculk_sensor"),
+        "sculk_catalyst" => Some("minecraft:sculk_catalyst"),
+        "sculk_shrieker" => Some("minecraft:sculk_shrieker"),
+        "dragon_head"
+        | "dragon_wall_head"
+        | "skeleton_skull"
+        | "skeleton_wall_skull"
+        | "wither_skeleton_skull"
+        | "wither_skeleton_wall_skull"
+        | "zombie_head"
+        | "zombie_wall_head"
+        | "player_head"
+        | "player_wall_head"
+        | "creeper_head"
+        | "creeper_wall_head"
+        | "piglin_head"
+        | "piglin_wall_head" => Some("minecraft:skull"),
+        "sign" | "oak_sign" | "spruce_sign" | "birch_sign" | "jungle_sign" | "acacia_sign"
+        | "dark_oak_sign" | "mangrove_sign" | "cherry_sign" | "bamboo_sign" | "crimson_sign"
+        | "warped_sign" | "pale_oak_sign" => Some("minecraft:sign"),
+        "hanging_sign"
+        | "oak_hanging_sign"
+        | "spruce_hanging_sign"
+        | "birch_hanging_sign"
+        | "jungle_hanging_sign"
+        | "acacia_hanging_sign"
+        | "dark_oak_hanging_sign"
+        | "mangrove_hanging_sign"
+        | "cherry_hanging_sign"
+        | "bamboo_hanging_sign"
+        | "crimson_hanging_sign"
+        | "warped_hanging_sign"
+        | "pale_oak_hanging_sign" => Some("minecraft:hanging_sign"),
         _ => None,
     }
 }
@@ -335,6 +402,10 @@ mod tests {
         }
 
         fn add_block_entity(&mut self, _nbt: NbtCompound) {}
+
+        fn get_height(&self, _heightmap: HeightMap, _x: i32, _z: i32) -> Option<i32> {
+            None
+        }
     }
 
     #[test]

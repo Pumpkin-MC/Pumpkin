@@ -1,23 +1,40 @@
 use heck::ToPascalCase;
 use proc_macro2::TokenStream;
 use quote::{format_ident, quote};
-use serde_json::Value;
+use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::fs;
 
-/// Reads `placed_feature.json` and emits the complete `PlacedFeature` enum `TokenStream`.
+fn load_placed_features() -> BTreeMap<String, Value> {
+    let dir = std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/placed_feature");
+    let mut map = BTreeMap::new();
+    let mut entries: Vec<_> = fs::read_dir(dir)
+        .expect("Missing worldgen/placed_feature directory")
+        .flatten()
+        .filter(|e| e.path().extension().is_some_and(|ext| ext == "json"))
+        .collect();
+    entries.sort_by_key(|e| e.path());
+
+    for entry in entries {
+        let path = entry.path();
+        let stem = path.file_stem().unwrap().to_string_lossy().into_owned();
+        let content = fs::read_to_string(&path).expect("Failed to read placed_feature file");
+        let val: Value =
+            serde_json::from_str(&content).expect("Failed to parse placed_feature JSON");
+        map.insert(stem, val);
+    }
+    map
+}
+
+/// Reads placed_feature files from 26.3 datapack and emits the complete `PlacedFeature` enum `TokenStream`.
 pub fn build_enum() -> TokenStream {
-    let json_content = fs::read_to_string("../../assets/placed_feature.json")
-        .expect("Failed to read placed_feature.json");
-    let json: Value =
-        serde_json::from_str(&json_content).expect("Failed to parse placed_feature.json");
+    let json = load_placed_features();
 
     let mut from_name_arms = Vec::new();
     let mut to_name_arms = Vec::new();
     let mut all_names: Vec<String> = Vec::new();
 
     let variants: Vec<TokenStream> = json
-        .as_object()
-        .unwrap()
         .iter()
         .map(|(name, _)| {
             let variant_name = format_ident!("{}", name.to_pascal_case());
@@ -66,16 +83,11 @@ pub fn build_enum() -> TokenStream {
     }
 }
 
-/// Reads `placed_feature.json` and emits the complete `build_placed_features()` function `TokenStream`.
+/// Reads placed_feature files from 26.3 datapack and emits the complete `build_placed_features()` function `TokenStream`.
 pub fn build() -> TokenStream {
-    let json_content = fs::read_to_string("../../assets/placed_feature.json")
-        .expect("Failed to read placed_feature.json");
-    let json: Value =
-        serde_json::from_str(&json_content).expect("Failed to parse placed_feature.json");
+    let json = load_placed_features();
 
     let entries: Vec<TokenStream> = json
-        .as_object()
-        .unwrap()
         .iter()
         .map(|(name, value)| {
             let variant_name = format_ident!("{}", name.to_pascal_case());
@@ -95,12 +107,13 @@ pub fn build() -> TokenStream {
                 MatchingBlockTagPredicate, MatchingBlocksBlockPredicate, MatchingBlocksWrapper,
                 MatchingFluidsBlockPredicate, NotBlockPredicate, OffsetBlocksBlockPredicate,
                 ReplaceableBlockPredicate, SolidBlockPredicate, WouldSurviveBlockPredicate,
+                HeightRangeBlockPredicate,
             };
             use crate::generation::height_provider::{
                 HeightProvider, TrapezoidHeightProvider, UniformHeightProvider,
                 VeryBiasedToBottomHeightProvider,
             };
-            use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, YOffset};
+            use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, RelativeToSeaLevel, YOffset};
             use pumpkin_util::math::int_provider::{
                 BiasedToBottomIntProvider, ClampedIntProvider, TrapezoidIntProvider, ClampedNormalIntProvider,
                 ConstantIntProvider, IntProvider, NormalIntProvider, UniformIntProvider,
@@ -312,9 +325,22 @@ fn value_to_placement_modifier(v: &Value) -> TokenStream {
             let xz = value_to_int_provider(&v["xz_spread"]);
             let y = value_to_int_provider(&v["y_spread"]);
             quote! {
-                PlacementModifier::RandomOffset(RandomOffsetPlacementModifier {
-                    xz_spread: #xz,
-                    y_spread: #y,
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: #xz,
+                    y: #y,
+                    z: #xz,
+                })
+            }
+        }
+        "minecraft:offset" => {
+            let x = value_to_int_provider(&v["x"]);
+            let y = value_to_int_provider(&v["y"]);
+            let z = value_to_int_provider(&v["z"]);
+            quote! {
+                PlacementModifier::Offset(OffsetPlacementModifier {
+                    x: #x,
+                    y: #y,
+                    z: #z,
                 })
             }
         }
@@ -350,7 +376,7 @@ pub fn value_to_block_predicate(v: &Value) -> TokenStream {
 
     let type_str = v["type"].as_str().unwrap_or("");
     match type_str {
-        "minecraft:true" | "" => quote! { BlockPredicate::AlwaysTrue },
+        "minecraft:true" | "minecraft:volume_match" | "" => quote! { BlockPredicate::AlwaysTrue },
         "minecraft:matching_blocks" => {
             let offset = value_to_offset_predicate(&v["offset"]);
             let blocks = value_to_matching_blocks_wrapper(&v["blocks"]);
@@ -460,6 +486,16 @@ pub fn value_to_block_predicate(v: &Value) -> TokenStream {
                 })
             }
         }
+        "minecraft:height_range" => {
+            let min = value_to_y_offset(&v["min_inclusive"]);
+            let max = value_to_y_offset(&v["max_inclusive"]);
+            quote! {
+                BlockPredicate::HeightRange(HeightRangeBlockPredicate {
+                    min_inclusive: #min,
+                    max_inclusive: #max,
+                })
+            }
+        }
         other => {
             let msg = format!("unknown block predicate: {other}");
             quote! { compile_error!(#msg) }
@@ -506,7 +542,7 @@ pub fn value_to_height_provider(v: &Value) -> TokenStream {
                 quote! { None }
             } else {
                 let n = v["inner"].as_u64().unwrap_or(1) as u32;
-                quote! { std::num::NonZeroU32::new(#n) }
+                quote! { std::num::NonZero::new(#n) }
             };
             quote! {
                 HeightProvider::VeryBiasedToBottom(VeryBiasedToBottomHeightProvider {
@@ -551,6 +587,9 @@ pub fn value_to_y_offset(v: &Value) -> TokenStream {
     } else if let Some(bt) = v.get("below_top") {
         let val = bt.as_i64().unwrap_or(0) as i8;
         quote! { YOffset::BelowTop(BelowTop { below_top: #val }) }
+    } else if let Some(sl) = v.get("relative_to_sea_level") {
+        let val = sl.as_i64().unwrap_or(0) as i16;
+        quote! { YOffset::RelativeToSeaLevel(RelativeToSeaLevel { relative_to_sea_level: #val }) }
     } else {
         quote! { YOffset::Absolute(Absolute { absolute: 0 }) }
     }
@@ -726,12 +765,31 @@ fn value_to_matching_blocks_wrapper(v: &Value) -> TokenStream {
 ///
 /// # Returns
 /// A `BlockStateCodec` token stream referencing the corresponding `Block` constant and optional property map.
+fn block_state_name_and_props(v: &Value) -> (&str, Option<&Map<String, Value>>) {
+    match v {
+        Value::String(name) => (name.as_str(), None),
+        Value::Object(object) => {
+            let name = object
+                .get("Name")
+                .or_else(|| object.get("id"))
+                .and_then(Value::as_str)
+                .unwrap_or("minecraft:air");
+            let props = object
+                .get("Properties")
+                .or_else(|| object.get("properties"))
+                .and_then(Value::as_object);
+            (name, props)
+        }
+        _ => ("minecraft:air", None),
+    }
+}
+
 pub fn value_to_block_state_codec(v: &Value) -> TokenStream {
-    let name = v["Name"].as_str().unwrap_or("minecraft:air");
+    let (name, props) = block_state_name_and_props(v);
     let name_stripped = name.strip_prefix("minecraft:").unwrap_or(name);
     let block_ident =
         quote::format_ident!("{}", name_stripped.to_uppercase().replace([':', '-'], "_"));
-    if let Some(props) = v["Properties"].as_object() {
+    if let Some(props) = props {
         let keys: Vec<&str> = props.keys().map(|k| k.as_str()).collect();
         let vals: Vec<&str> = props.values().filter_map(|v| v.as_str()).collect();
         quote! {
@@ -755,11 +813,11 @@ pub fn value_to_block_state_codec(v: &Value) -> TokenStream {
 }
 
 pub fn value_to_block_state(v: &Value) -> TokenStream {
-    let name = v["Name"].as_str().unwrap_or("minecraft:air");
+    let (name, props) = block_state_name_and_props(v);
     let name_stripped = name.strip_prefix("minecraft:").unwrap_or(name);
     let block_ident =
         quote::format_ident!("{}", name_stripped.to_uppercase().replace([':', '-'], "_"));
-    if let Some(props) = v["Properties"].as_object() {
+    if let Some(props) = props {
         let keys: Vec<&str> = props.keys().map(|k| k.as_str()).collect();
         let vals: Vec<&str> = props.values().filter_map(|v| v.as_str()).collect();
         quote! {

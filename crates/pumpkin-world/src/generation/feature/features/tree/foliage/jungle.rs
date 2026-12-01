@@ -1,10 +1,10 @@
-use pumpkin_data::BlockState;
 use pumpkin_util::{
     math::position::BlockPos,
     random::{RandomGenerator, RandomImpl},
 };
 
 use super::{FoliagePlacer, LeaveValidator};
+use crate::generation::block_state_provider::BlockStateProvider;
 use crate::generation::feature::features::tree::TreeNode;
 use crate::generation::proto_chunk::GenerationCache;
 
@@ -22,7 +22,7 @@ impl JungleFoliagePlacer {
         foliage_height: i32,
         radius: i32,
         offset: i32,
-        foliage_provider: &BlockState,
+        foliage_provider: &BlockStateProvider,
     ) -> Vec<BlockPos> {
         let mut foliage_positions = Vec::new();
         let height = if node.giant_trunk {
@@ -46,11 +46,8 @@ impl JungleFoliagePlacer {
         }
         foliage_positions
     }
-    pub const fn get_random_height(
-        &self,
-        _random: &mut RandomGenerator,
-        _trunk_height: i32,
-    ) -> i32 {
+    #[must_use]
+    pub const fn get_random_height(&self) -> i32 {
         self.height
     }
 }

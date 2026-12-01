@@ -6,7 +6,6 @@
 use serde::{Deserialize, Serialize};
 use std::ops::{Index, IndexMut};
 
-pub use p384;
 pub use serde_json;
 
 pub use difficulty::Difficulty;
@@ -16,7 +15,6 @@ pub use permission::PermissionLvl;
 use crate::{math::vector3::Axis, random::RandomImpl};
 
 pub mod biome;
-pub mod chest_loot_table;
 pub mod difficulty;
 pub mod gamemode;
 pub mod loot_table;
@@ -34,8 +32,7 @@ pub mod world_seed;
 pub mod y_offset;
 
 pub mod identifier;
-pub mod jwt;
-pub mod resource_key;
+pub mod resource;
 pub mod uuid;
 
 /// Represents the different types of height maps used for terrain generation and collision checks.
@@ -116,7 +113,7 @@ pub enum ProfileAction {
 }
 
 /// Represents the six possible block-facing directions in a 3D world.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockDirection {
     /// Points downward along the Y axis; often used for blocks attached to the ceiling.
     Down = 0,
@@ -239,8 +236,6 @@ pub struct DoublePerlinNoiseParametersCodec {
     pub first_octave: i32,
     /// Amplitude values for each octave, determining the weight of each frequency layer.
     pub amplitudes: Vec<f64>,
-    #[serde(skip)]
-    pub amplitude: f64,
 }
 
 impl<T> IndexMut<usize> for MutableSplitSlice<'_, T> {
@@ -270,6 +265,30 @@ impl Hand {
     #[must_use]
     pub const fn all() -> [Self; 2] {
         [Self::Right, Self::Left]
+    }
+
+    /// Converts the `hand` field of a play packet, where `0` is the main hand.
+    ///
+    /// This is the opposite of [`TryFrom<i32>`], which reads the dominant hand
+    /// out of the client settings, where `0` is the left hand.
+    ///
+    /// # Errors
+    /// Returns `InvalidHand` if the value is not 0 or 1.
+    pub const fn from_packet_id(value: i32) -> Result<Self, InvalidHand> {
+        match value {
+            0 => Ok(Self::Right),
+            1 => Ok(Self::Left),
+            _ => Err(InvalidHand),
+        }
+    }
+
+    /// The `hand` value of a play packet, the inverse of [`Self::from_packet_id`].
+    #[must_use]
+    pub const fn packet_id(self) -> u8 {
+        match self {
+            Self::Right => 0,
+            Self::Left => 1,
+        }
     }
 }
 

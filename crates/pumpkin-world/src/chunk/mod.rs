@@ -8,13 +8,12 @@ use pumpkin_data::tag::Block::MINECRAFT_LEAVES;
 use pumpkin_data::{Block, BlockState, BlockStateId};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::sync::RwLock;
 use std::sync::atomic::AtomicBool;
 use std::sync::atomic::AtomicU64;
 use thiserror::Error;
-use tokio::sync::Mutex;
 
 pub mod format;
 pub mod io;
@@ -82,6 +81,12 @@ pub struct ChunkData {
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub dirty: AtomicBool,
     pub inhabited_time: AtomicU64,
+    pub custom_data: std::sync::Mutex<NbtCompound>,
+    /// Root tags this server does not model, kept verbatim so a save does not
+    /// strip them. A vanilla chunk carries `structures`, `PostProcessing`,
+    /// `carving_mask` and others; writing the chunk back without them loses
+    /// map data that nothing here can regenerate.
+    pub preserved_tags: std::sync::Mutex<NbtCompound>,
 }
 
 pub struct ChunkEntityData {
@@ -89,7 +94,10 @@ pub struct ChunkEntityData {
     pub x: i32,
     /// Chunk Z
     pub z: i32,
-    pub data: Mutex<Vec<NbtCompound>>,
+    pub data: std::sync::Mutex<Vec<NbtCompound>>,
+    /// Whether the live entity list is authoritative. Activation consumes `data`, and
+    /// unloading restores the saved records and clears this flag.
+    pub live: AtomicBool,
 
     pub dirty: AtomicBool,
 }
@@ -194,6 +202,9 @@ pub struct ChunkHeightmaps {
 }
 
 impl ChunkHeightmaps {
+    /// Longs a heightmap occupies: 256 columns of 9 bits, 7 columns per long.
+    pub const LONGS: usize = 37;
+
     pub fn set(&mut self, heightmap: ChunkHeightmapType, x: i32, z: i32, height: i32, min_y: i32) {
         let data = match heightmap {
             ChunkHeightmapType::WorldSurface => &mut self.world_surface,
@@ -201,7 +212,7 @@ impl ChunkHeightmaps {
             ChunkHeightmapType::MotionBlockingNoLeaves => &mut self.motion_blocking_no_leaves,
         };
 
-        let data = data.get_or_insert_with(|| vec![0; 37].into_boxed_slice());
+        let data = data.get_or_insert_with(|| vec![0; Self::LONGS].into_boxed_slice());
 
         let local_x = (x & 15) as usize;
         let local_z = (z & 15) as usize;
@@ -467,6 +478,27 @@ impl ChunkSections {
         relative_z: usize,
         block_state_id: BlockStateId,
     ) -> BlockStateId {
+        self.set_block_if_no_heightmap_update(
+            relative_x,
+            relative_y,
+            relative_z,
+            block_state_id,
+            |_| true,
+        )
+        .unwrap_or(BlockStateId::AIR)
+    }
+
+    /// Like `set_block_no_heightmap_update`, but only sets the block when `condition` accepts
+    /// the current state. The check and the write share one lock, so no other write can land
+    /// in between. Returns the replaced state, or `None` when nothing was written.
+    pub fn set_block_if_no_heightmap_update(
+        &self,
+        relative_x: usize,
+        relative_y: usize,
+        relative_z: usize,
+        block_state_id: BlockStateId,
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<BlockStateId> {
         debug_assert!(relative_x < BlockPalette::SIZE);
         debug_assert!(relative_z < BlockPalette::SIZE);
 
@@ -484,10 +516,13 @@ impl ChunkSections {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         if let Some(section) = sections.get_mut(section_index) {
+            if !condition(section.get(relative_x, relative_y, relative_z)) {
+                return None;
+            }
             let replaced_block_state_id =
                 section.set(relative_x, relative_y, relative_z, block_state_id);
             if replaced_block_state_id == block_state_id {
-                return replaced_block_state_id;
+                return Some(replaced_block_state_id);
             }
 
             if (has_random_ticks(block_state_id) || has_random_ticking_fluid(block_state_id))
@@ -535,9 +570,9 @@ impl ChunkSections {
                     .store(mask, std::sync::atomic::Ordering::Relaxed);
             }
 
-            return replaced_block_state_id;
+            return Some(replaced_block_state_id);
         }
-        BlockStateId::AIR
+        None
     }
 
     pub fn set_relative_biome(
@@ -614,6 +649,8 @@ impl ChunkData {
             blending_data: None,
             dirty: std::sync::atomic::AtomicBool::new(false),
             inhabited_time: std::sync::atomic::AtomicU64::new(0),
+            custom_data: std::sync::Mutex::new(NbtCompound::new()),
+            preserved_tags: std::sync::Mutex::new(NbtCompound::new()),
         }
     }
 
@@ -630,24 +667,150 @@ impl ChunkData {
         relative_z: usize,
         block_state_id: BlockStateId,
     ) -> BlockStateId {
+        self.set_block_absolute_y_if(relative_x, y, relative_z, block_state_id, |_| true)
+            .unwrap_or(Block::AIR.default_state.id)
+    }
+
+    /// Sets the block only when `condition` accepts the current state, atomically.
+    /// Returns the replaced block state ID, or `None` when nothing was written.
+    pub fn set_block_absolute_y_if(
+        &self,
+        relative_x: usize,
+        y: i32,
+        relative_z: usize,
+        block_state_id: BlockStateId,
+        condition: impl FnOnce(BlockStateId) -> bool,
+    ) -> Option<BlockStateId> {
         let min_y = self.section.min_y;
         let y_rel = y - min_y;
         if y_rel < 0 {
-            return Block::AIR.default_state.id;
+            return None;
         }
         let relative_y = y_rel as usize;
 
-        let old = self.section.set_block_no_heightmap_update(
+        let old = self.section.set_block_if_no_heightmap_update(
             relative_x,
             relative_y,
             relative_z,
             block_state_id,
-        );
+            condition,
+        )?;
         if old != block_state_id {
             let state = BlockState::from_id(block_state_id);
             self.update_heightmap(relative_x, relative_y, relative_z, state);
         }
-        old
+        Some(old)
+    }
+
+    /// Sets multiple blocks in the chunk at absolute Y coordinates in a single batch.
+    ///
+    /// This acquires section write locks and heightmap locks once across all updates,
+    /// significantly speeding up bulk block modifications.
+    ///
+    /// Returns a list of `(relative_x, y, relative_z, replaced_block_state_id)`.
+    pub fn set_blocks_batch(
+        &self,
+        updates: impl IntoIterator<Item = (usize, i32, usize, BlockStateId)>,
+    ) -> Vec<(usize, i32, usize, BlockStateId)> {
+        let min_y = self.section.min_y;
+        let mut results = Vec::new();
+
+        let mut sections = self
+            .section
+            .block_sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut random_tick_sections_guard = self
+            .section
+            .random_tick_sections
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let mut changed_columns = FxHashSet::default();
+        let mut modified = false;
+
+        for (rel_x, y, rel_z, new_state_id) in updates {
+            let y_rel = y - min_y;
+            if y_rel < 0 {
+                continue;
+            }
+            let rel_y = y_rel as usize;
+            let section_index = rel_y / BlockPalette::SIZE;
+            let sub_y = rel_y % BlockPalette::SIZE;
+
+            if let Some(section) = sections.get_mut(section_index) {
+                let replaced_id = section.set(rel_x, sub_y, rel_z, new_state_id);
+                if replaced_id != new_state_id {
+                    modified = true;
+                    changed_columns.insert((rel_x, rel_z));
+                    if (has_random_ticks(new_state_id) || has_random_ticking_fluid(new_state_id))
+                        && random_tick_sections_guard.is_none()
+                    {
+                        let new_cache = vec![RandomTickSectionCache::default(); self.section.count]
+                            .into_boxed_slice();
+                        *random_tick_sections_guard = Some(new_cache);
+                    }
+
+                    if let Some(random_tick_sections) = random_tick_sections_guard.as_mut() {
+                        let random_tick_cache = &mut random_tick_sections[section_index];
+                        if has_random_ticks(replaced_id) {
+                            random_tick_cache.random_ticking_block_count = random_tick_cache
+                                .random_ticking_block_count
+                                .saturating_sub(1);
+                        }
+                        if has_random_ticking_fluid(replaced_id) {
+                            random_tick_cache.random_ticking_fluid_count = random_tick_cache
+                                .random_ticking_fluid_count
+                                .saturating_sub(1);
+                        }
+                        if has_random_ticks(new_state_id) {
+                            random_tick_cache.random_ticking_block_count = random_tick_cache
+                                .random_ticking_block_count
+                                .saturating_add(1);
+                        }
+                        if has_random_ticking_fluid(new_state_id) {
+                            random_tick_cache.random_ticking_fluid_count = random_tick_cache
+                                .random_ticking_fluid_count
+                                .saturating_add(1);
+                        }
+
+                        let mut mask = self
+                            .section
+                            .randomly_ticking_mask
+                            .load(std::sync::atomic::Ordering::Relaxed);
+                        if random_tick_cache.is_randomly_ticking() {
+                            mask |= 1 << section_index;
+                        } else {
+                            mask &= !(1 << section_index);
+                        }
+                        self.section
+                            .randomly_ticking_mask
+                            .store(mask, std::sync::atomic::Ordering::Relaxed);
+                    }
+                }
+                results.push((rel_x, y, rel_z, replaced_id));
+            }
+        }
+
+        if modified {
+            self.dirty.store(true, std::sync::atomic::Ordering::Relaxed);
+        }
+
+        drop(sections);
+        drop(random_tick_sections_guard);
+
+        if !changed_columns.is_empty() {
+            let mut heightmap = self
+                .heightmap
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
+            for (x, z) in changed_columns {
+                self.populate_heightmaps(&mut heightmap, highest_non_empty_subchunk, x, z);
+            }
+        }
+
+        results
     }
 
     fn update_heightmap(
@@ -671,7 +834,7 @@ impl ChunkData {
             ChunkHeightmapType::MotionBlocking,
             ChunkHeightmapType::MotionBlockingNoLeaves,
         ] {
-            heightmap.update(hm_type, x, z, y, block_state, min_y, |y_at| {
+            heightmap.update(hm_type, x, y, z, block_state, min_y, |y_at| {
                 let id = self
                     .section
                     .get_block_absolute_y(relative_x, y_at, relative_z)
@@ -889,6 +1052,33 @@ mod tests {
     }
 
     #[test]
+    fn placed_blocks_update_only_their_heightmap_column() {
+        use super::{ChunkData, ChunkHeightmapType};
+
+        let chunk = ChunkData::empty(0, 0);
+        let min_y = chunk.section.min_y;
+        let heightmap_types = [
+            ChunkHeightmapType::WorldSurface,
+            ChunkHeightmapType::MotionBlocking,
+            ChunkHeightmapType::MotionBlockingNoLeaves,
+        ];
+
+        for (block, y, expected_height) in [
+            (&Block::STONE, 64, 64),
+            (&Block::STONE, 200, 200),
+            (&Block::AIR, 200, 64),
+            (&Block::AIR, 64, min_y - 1),
+        ] {
+            chunk.set_block_absolute_y(3, y, 7, block.default_state.id);
+            let heightmap = chunk.heightmap.lock().unwrap();
+            for kind in heightmap_types {
+                assert_eq!(heightmap.get(kind, 3, 7, min_y), expected_height);
+                assert_eq!(heightmap.get(kind, 3, y & 15, min_y), min_y - 1);
+            }
+        }
+    }
+
+    #[test]
     fn heightmap_is_opaque() {
         use crate::chunk::ChunkHeightmapType;
 
@@ -914,5 +1104,35 @@ mod tests {
         assert!(ChunkHeightmapType::MotionBlockingNoLeaves.is_opaque(stone));
         assert!(!ChunkHeightmapType::MotionBlockingNoLeaves.is_opaque(leaves)); // Excludes leaves
         assert!(ChunkHeightmapType::MotionBlockingNoLeaves.is_opaque(water)); // Water is liquid
+    }
+
+    #[test]
+    fn chunk_custom_data() {
+        use pumpkin_nbt::tag::NbtTag;
+
+        let chunk = super::ChunkData::empty(0, 0);
+        assert!(!chunk.has_custom_data("my_plugin", "test_key"));
+        assert_eq!(chunk.get_custom_data("my_plugin", "test_key"), None);
+
+        chunk.set_custom_data(
+            "my_plugin",
+            "test_key",
+            NbtTag::String("hello_pumpkin".into()),
+        );
+        assert!(chunk.has_custom_data("my_plugin", "test_key"));
+        assert_eq!(
+            chunk.get_custom_data("my_plugin", "test_key"),
+            Some(NbtTag::String("hello_pumpkin".into()))
+        );
+
+        chunk.set_custom_data("my_plugin", "number_key", NbtTag::Int(42));
+        assert_eq!(
+            chunk.get_custom_data("my_plugin", "number_key"),
+            Some(NbtTag::Int(42))
+        );
+
+        chunk.remove_custom_data("my_plugin", "test_key");
+        assert!(!chunk.has_custom_data("my_plugin", "test_key"));
+        assert!(chunk.has_custom_data("my_plugin", "number_key"));
     }
 }

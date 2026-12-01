@@ -40,8 +40,7 @@ fn ensure_dependency_chain_builds_multistage_chain() {
     let end = StagedChunkEnum::Surface as u8 as usize;
 
     // Ensure tasks were created, present in the DAG, and correctly chained
-    for idx in start..=end {
-        let key = holder.tasks[idx];
+    for (idx, &key) in holder.tasks[..=end].iter().enumerate().skip(start) {
         assert!(!key.is_null(), "task {idx} was not created");
 
         let node = graph.nodes.get(key).expect("graph missing node");
@@ -249,8 +248,12 @@ fn completed_proto_stage_drops_all_satisfied_tasks() {
         ..Default::default()
     };
 
-    for stage in StagedChunkEnum::Empty as usize..=StagedChunkEnum::StructureStart as usize {
-        holder.tasks[stage] = graph.nodes.insert(Node::new(
+    for (stage, task) in holder.tasks[..=StagedChunkEnum::StructureStart as usize]
+        .iter_mut()
+        .enumerate()
+        .skip(StagedChunkEnum::Empty as usize)
+    {
+        *task = graph.nodes.insert(Node::new(
             ChunkPos::new(0, 0),
             StagedChunkEnum::from(stage as u8),
         ));
@@ -353,5 +356,162 @@ fn cancellation_path_decrements_in_degree() {
     assert!(
         graph.nodes.get(waiting_task_key).is_none(),
         "The waiting task should have been dropped during cancellation"
+    );
+}
+
+#[test]
+fn dag_drop_edge_chain_removes_all_edges() {
+    let mut graph = DAG::default();
+    let node1 = graph
+        .nodes
+        .insert(Node::new(ChunkPos::new(0, 0), StagedChunkEnum::Empty));
+    let node2 = graph
+        .nodes
+        .insert(Node::new(ChunkPos::new(1, 0), StagedChunkEnum::Empty));
+
+    let edge1 = graph.edges.insert(crate::chunk_system::dag::Edge::new(
+        node1,
+        crate::chunk_system::dag::EdgeKey::null(),
+    ));
+    let edge2 = graph
+        .edges
+        .insert(crate::chunk_system::dag::Edge::new(node2, edge1));
+
+    assert_eq!(graph.edges.len(), 2);
+    graph.drop_edge_chain(edge2);
+    assert_eq!(graph.edges.len(), 0);
+}
+
+#[test]
+fn dag_prune_edge_chain_removes_dead_target_edges() {
+    let mut graph = DAG::default();
+    let node_alive = graph
+        .nodes
+        .insert(Node::new(ChunkPos::new(0, 0), StagedChunkEnum::Empty));
+    let node_dead = graph
+        .nodes
+        .insert(Node::new(ChunkPos::new(1, 0), StagedChunkEnum::Empty));
+
+    let edge_alive = graph.edges.insert(crate::chunk_system::dag::Edge::new(
+        node_alive,
+        crate::chunk_system::dag::EdgeKey::null(),
+    ));
+    let edge_dead = graph
+        .edges
+        .insert(crate::chunk_system::dag::Edge::new(node_dead, edge_alive));
+
+    // Remove node_dead from graph.nodes to simulate completed/dropped task
+    graph.nodes.remove(node_dead);
+
+    let mut head = edge_dead;
+    let has_valid_task = graph.prune_edge_chain(&mut head);
+
+    assert!(has_valid_task);
+    assert_eq!(head, edge_alive);
+    assert_eq!(graph.edges.len(), 1);
+    assert!(graph.edges.contains_key(edge_alive));
+    assert!(!graph.edges.contains_key(edge_dead));
+
+    // Now remove node_alive as well
+    graph.nodes.remove(node_alive);
+    let has_valid_task = graph.prune_edge_chain(&mut head);
+    assert!(!has_valid_task);
+    assert!(head.is_null());
+    assert_eq!(graph.edges.len(), 0);
+}
+
+#[test]
+fn cancelled_out_of_range_task_clears_holder_task_slot() {
+    let mut graph = DAG::default();
+    let mut chunk_map = HashMap::new();
+    let pos = ChunkPos::new(0, 0);
+
+    let stage = StagedChunkEnum::Biomes;
+    let node_key = graph.nodes.insert(Node::new(pos, stage));
+
+    let mut holder = ChunkHolder {
+        current_stage: StagedChunkEnum::Empty,
+        target_stage: StagedChunkEnum::None, // Chunk was downgraded / moved out of range
+        dependency_stage: StagedChunkEnum::None,
+        ..Default::default()
+    };
+    holder.tasks[stage as usize] = node_key;
+    chunk_map.insert(pos, holder);
+
+    // Simulate task processing loop cancellation when node.stage > effective_target
+    let node = graph.nodes.get(node_key).unwrap().clone();
+    let effective_target = chunk_map.get(&node.pos).map_or(StagedChunkEnum::None, |h| {
+        h.target_stage.max(h.dependency_stage)
+    });
+
+    assert!(node.stage > effective_target);
+    if let Some(holder) = chunk_map.get_mut(&node.pos) {
+        let task_slot = &mut holder.tasks[node.stage as usize];
+        if *task_slot == node_key {
+            *task_slot = NodeKey::null();
+        }
+    }
+    graph.fast_drop_node(node_key);
+
+    let holder = chunk_map.get(&pos).unwrap();
+    assert!(
+        holder.tasks[stage as usize].is_null(),
+        "Task slot must be null after cancellation"
+    );
+    assert!(
+        holder.tasks.iter().all(Key::is_null),
+        "All task slots must be null when idle"
+    );
+}
+
+#[test]
+fn center_chunk_pyramid_prioritized_ahead_of_outer_rings() {
+    let mut last_level: ChunkLevel = HashMapType::default();
+    let base_center_level = 32i8;
+    for dx in -10i32..=10 {
+        for dz in -10i32..=10 {
+            let dist = dx.abs().max(dz.abs()) as i8;
+            last_level.insert(ChunkPos::new(dx, dz), base_center_level + dist);
+        }
+    }
+    let high_priority = Vec::new();
+
+    let center_full = GenerationSchedule::calc_priority(
+        &last_level,
+        &high_priority,
+        ChunkPos::new(0, 0),
+        StagedChunkEnum::Full,
+    );
+    let pyramid_edge_empty = GenerationSchedule::calc_priority(
+        &last_level,
+        &high_priority,
+        ChunkPos::new(5, 5),
+        StagedChunkEnum::Empty,
+    );
+    let ring1_full = GenerationSchedule::calc_priority(
+        &last_level,
+        &high_priority,
+        ChunkPos::new(1, 0),
+        StagedChunkEnum::Full,
+    );
+    let outer_ring_empty = GenerationSchedule::calc_priority(
+        &last_level,
+        &high_priority,
+        ChunkPos::new(10, 0),
+        StagedChunkEnum::Empty,
+    );
+
+    // TaskHeapNode reverses Ord so smaller TaskPriority pops first from BinaryHeap.
+    assert!(
+        center_full < pyramid_edge_empty,
+        "Higher stage (Full) in the same dependency wave must run before Empty"
+    );
+    assert!(
+        pyramid_edge_empty < ring1_full,
+        "Center chunk (0,0) dependency pyramid must precede ring-1 Full"
+    );
+    assert!(
+        ring1_full < outer_ring_empty,
+        "Inner ring Full chunks must not be preempted by outer-ring Empty tasks"
     );
 }

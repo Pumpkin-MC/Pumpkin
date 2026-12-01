@@ -1,199 +1,115 @@
-use crate::{codec::var_uint::VarUInt, serial::PacketWrite};
-use pumpkin_macros::packet;
-use std::io::{Error, Write};
+// Last verified for v2169
 
+use crate::{
+    bedrock::{client::CommandPermissionLevel, enum_as_str::EnumAsStr},
+    codec::var_uint::VarUInt,
+    serial::PacketWrite,
+};
+use pumpkin_macros::packet;
+
+/// Advertises available console and chat commands, arguments, overloads, and auto-completion structures.
+#[derive(PacketWrite)]
 #[packet(76)]
 pub struct CAvailableCommands {
+    /// Global table of all unique string arguments and options referenced by command enums.
     pub enum_values: Vec<String>,
+    /// Subcommand names supporting chained execution (e.g. `/execute`).
     pub chained_subcommand_values: Vec<String>,
-    pub suffixes: Vec<String>,
-    pub enums: Vec<CommandEnum>,
-    pub chained_subcommands: Vec<ChainedSubcommand>,
-    pub commands: Vec<Command>,
-    pub soft_enums: Vec<SoftEnum>,
-    pub constraints: Vec<CommandEnumConstraint>,
+    /// Suffix strings appended to command parameters.
+    pub post_fixes: Vec<String>,
+    /// Fixed enumeration definitions mapping enum names to indices in `enum_values`.
+    pub enum_data: Vec<EnumData>,
+    /// Chained subcommand definitions and argument relationships.
+    pub chained_subcommand_data: Vec<ChainedSubcommandData>,
+    /// Command specifications and overloads registered for the player.
+    pub commands: Vec<CommandData>,
+    /// Dynamic enumerations that can be updated at runtime without resending all commands.
+    pub soft_enums: Vec<SoftEnumData>,
+    /// Value constraints and restrictions applied to specific enum options.
+    pub constraints: Vec<ConstrainedValueData>,
 }
 
-impl PacketWrite for CAvailableCommands {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        fn write_string_slice<W: Write>(writer: &mut W, slice: &[String]) -> Result<(), Error> {
-            VarUInt(slice.len() as u32).write(writer)?;
-            for s in slice {
-                s.write(writer)?;
-            }
-            Ok(())
-        }
-
-        // 1. Enum values
-        write_string_slice(writer, &self.enum_values)?;
-
-        // 2. Chained subcommand values (The flat string list)
-        write_string_slice(writer, &self.chained_subcommand_values)?;
-
-        // 3. Suffixes
-        write_string_slice(writer, &self.suffixes)?;
-
-        // 4. Enums
-        VarUInt(self.enums.len() as u32).write(writer)?;
-        for e in &self.enums {
-            e.write(writer)?;
-        }
-
-        // 5. Chained Subcommands
-        VarUInt(self.chained_subcommands.len() as u32).write(writer)?;
-        for cs in &self.chained_subcommands {
-            cs.write(writer)?;
-        }
-
-        // 6. Commands
-        VarUInt(self.commands.len() as u32).write(writer)?;
-        for cmd in &self.commands {
-            cmd.write(writer)?;
-        }
-
-        // 7. Dynamic (Soft) Enums
-        VarUInt(self.soft_enums.len() as u32).write(writer)?;
-        for se in &self.soft_enums {
-            se.write(writer)?;
-        }
-
-        // 8. Constraints
-        VarUInt(self.constraints.len() as u32).write(writer)?;
-        for c in &self.constraints {
-            c.write(writer)?;
-        }
-
-        Ok(())
-    }
-}
-
-// Represents a subcommand that can chain commands, e.g. /execute.
-// Written as a flat list in section 3 of the packet; Commands reference
-// entries by index via ChainedSubcommandOffsets.
-pub struct ChainedSubcommand {
+/// A fixed command enum and its allowed option indices.
+#[derive(PacketWrite)]
+pub struct EnumData {
+    /// Name of the enumeration.
     pub name: String,
-    pub values: Vec<ChainedSubcommandValue>,
+    /// Indices of valid values pointing into `enum_values`.
+    pub values: Vec<u32>,
 }
 
-pub struct ChainedSubcommandValue {
-    /// Index into the `ChainedSubcommandValues` flat list — `VarUInt`
-    pub index: u32,
-    /// Argument type flags (basic types only, no `ARG_FLAG`_* modifiers) — `VarUInt`
-    pub value: u32,
-}
-
-impl PacketWrite for ChainedSubcommand {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.name.write(writer)?;
-        VarUInt(self.values.len() as u32).write(writer)?;
-        for v in &self.values {
-            VarUInt(v.index).write(writer)?;
-            VarUInt(v.value).write(writer)?;
-        }
-        Ok(())
-    }
-}
-
-pub struct CommandEnum {
+/// Represents a subcommand that can chain commands, e.g. `/execute`.
+#[derive(PacketWrite)]
+pub struct ChainedSubcommandData {
+    /// Name of the chained subcommand.
     pub name: String,
-    pub value_indices: Vec<usize>,
+    /// Value and type relationships for this subcommand.
+    pub subcommand_values: Vec<ChainedSubcommandRelationship>,
 }
 
-impl CommandEnum {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.name.write(writer)?;
-        VarUInt(self.value_indices.len() as u32).write(writer)?;
-        for &index in &self.value_indices {
-            writer.write_all(&(index as u32).to_le_bytes())?;
-        }
-        Ok(())
-    }
+/// Relationship between a chained subcommand value and argument flags.
+#[derive(PacketWrite)]
+pub struct ChainedSubcommandRelationship {
+    /// Index into the `ChainedSubcommandValues` flat list.
+    pub index: VarUInt,
+    /// Argument type flags (basic types only, no `ARG_FLAG`_* modifiers).
+    pub value: VarUInt,
 }
 
-pub struct Command {
+/// Metadata, permissions, aliases, and argument overloads for a single registered command.
+#[derive(PacketWrite)]
+pub struct CommandData {
+    /// Canonical command name (without leading slash).
     pub name: String,
+    /// Human-readable description displayed in command help.
     pub description: String,
-    /// LE u16 — putLShort
+    /// Command behavior flags.
     pub flags: u16,
-    /// Permission string (e.g. "any", "admin")
-    pub permission: String,
-    /// LE i32 — putLInt; -1 means no aliases
-    pub aliases_enum_index: i32,
-    /// LE u32 each — indices into the `chained_subcommands` flat list
-    pub chained_subcommand_offsets: Vec<u32>,
-    pub overloads: Vec<CommandOverload>,
+    /// Minimum permission level required to execute the command.
+    pub permission_level: EnumAsStr<CommandPermissionLevel>,
+    /// Index into enum table defining aliases for this command (-1 if none).
+    pub alias_enum: i32,
+    /// Indices of chained subcommands referenced by this command.
+    pub command_data_chained_subcommand_indexes: Vec<u32>,
+    /// Overload variants specifying acceptable argument sequences.
+    pub overloads: Vec<OverloadData>,
 }
 
-impl PacketWrite for Command {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.name.write(writer)?;
-        self.description.write(writer)?;
-        writer.write_all(&self.flags.to_le_bytes())?;
-        self.permission.write(writer)?;
-        writer.write_all(&self.aliases_enum_index.to_le_bytes())?;
-
-        // Chained subcommand offsets
-        VarUInt(self.chained_subcommand_offsets.len() as u32).write(writer)?;
-        for &offset in &self.chained_subcommand_offsets {
-            writer.write_all(&offset.to_le_bytes())?;
-        }
-
-        VarUInt(self.overloads.len() as u32).write(writer)?;
-        for overload in &self.overloads {
-            overload.write(writer)?;
-        }
-        Ok(())
-    }
+/// An overload variant describing a sequence of expected arguments.
+#[derive(PacketWrite)]
+pub struct OverloadData {
+    /// Whether this overload is part of a chained command invocation.
+    pub is_chaining: bool,
+    /// Parameter specifications comprising this overload.
+    pub parameter_data: Vec<ParamData>,
 }
 
-pub struct CommandOverload {
-    /// Written as a single byte before parameter count ← MISSING in original
-    /// true = this overload uses chained subcommands instead of regular params
-    pub chaining: bool,
-    pub parameters: Vec<CommandParameter>,
-}
-
-impl PacketWrite for CommandOverload {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        // Chaining bool ← MISSING in original — client reads this byte first
-        writer.write_all(&[u8::from(self.chaining)])?;
-
-        VarUInt(self.parameters.len() as u32).write(writer)?;
-        for param in &self.parameters {
-            param.write(writer)?;
-        }
-        Ok(())
-    }
-}
-
-#[derive(Clone)]
-pub struct CommandParameter {
+/// An individual parameter definition within a command overload.
+#[derive(Clone, PacketWrite)]
+pub struct ParamData {
+    /// Parameter name shown in command hints.
     pub name: String,
-    /// LE u32 — encodes type flags (`ARG_FLAG_VALID` | `ARG_FLAG_ENUM` | index, or raw type)
-    pub type_info: u32,
-    pub optional: bool,
-    /// Options byte (`ARG_FLAG`_* options) — putByte
+    /// Encodes type flags (`ARG_FLAG_VALID` | `ARG_FLAG_ENUM` | index, or raw type).
+    pub parse_symbol: u32,
+    /// Whether this parameter is optional.
+    pub is_optional: bool,
+    /// Parameter option byte bitflags.
     pub options: u8,
 }
 
-impl PacketWrite for CommandParameter {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.name.write(writer)?;
-        writer.write_all(&self.type_info.to_le_bytes())?;
-        writer.write_all(&[u8::from(self.optional)])?;
-        writer.write_all(&[self.options])?;
-        Ok(())
-    }
-}
-
-// Constants matching PocketMine's ARG_FLAG_* and ARG_TYPE_* values
+/// Bit flags for command argument parsing and symbol types.
 pub mod arg_flags {
+    /// Flag indicating the argument symbol is valid.
     pub const ARG_FLAG_VALID: u32 = 0x100000;
+    /// Flag indicating the argument symbol references a fixed enum index.
     pub const ARG_FLAG_ENUM: u32 = 0x200000;
+    /// Flag indicating the argument symbol references a postfix index.
     pub const ARG_FLAG_POSTFIX: u32 = 0x1000000;
+    /// Flag indicating the argument symbol references a soft (dynamic) enum index.
     pub const ARG_FLAG_SOFT_ENUM: u32 = 0x4000000;
 }
 
+/// Identifiers for built-in Bedrock command argument types.
 pub mod arg_types {
     pub const ARG_TYPE_INT: u32 = 0x01;
     pub const ARG_TYPE_FLOAT: u32 = 0x03;
@@ -215,43 +131,22 @@ pub mod arg_types {
     pub const ARG_TYPE_COMMAND: u32 = 0x46;
 }
 
-pub mod command_permissions {
-    pub const ANY: &str = "any";
-    pub const GAME_DIRECTORS: &str = "gamedirectors";
-    pub const ADMIN: &str = "admin";
-    pub const HOST: &str = "host";
-    pub const OWNER: &str = "owner";
-    pub const INTERNAL: &str = "internal";
+/// A dynamic command enumeration whose choices can update without resending all commands.
+#[derive(Clone, PacketWrite)]
+pub struct SoftEnumData {
+    /// Name of the dynamic enumeration.
+    pub enum_name: String,
+    /// Available options within the enumeration.
+    pub enum_options: Vec<String>,
 }
 
-pub struct SoftEnum {
-    pub name: String,
-    pub values: Vec<String>,
-}
-
-impl PacketWrite for SoftEnum {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.name.write(writer)?;
-        VarUInt(self.values.len() as u32).write(writer)?;
-        for value in &self.values {
-            value.write(writer)?;
-        }
-        Ok(())
-    }
-}
-
-pub struct CommandEnumConstraint {
-    pub affected_value_index: i32,
-    pub enum_index: i32,
-    pub constraints: Vec<u8>,
-}
-
-impl PacketWrite for CommandEnumConstraint {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        writer.write_all(&self.affected_value_index.to_le_bytes())?;
-        writer.write_all(&self.enum_index.to_le_bytes())?;
-        VarUInt(self.constraints.len() as u32).write(writer)?;
-        writer.write_all(&self.constraints)?;
-        Ok(())
-    }
+/// Restricts specific enum values based on constraints.
+#[derive(Clone, PacketWrite)]
+pub struct ConstrainedValueData {
+    /// Symbol of the enum value being constrained.
+    pub enum_value_symbol: u32,
+    /// Symbol of the enum containing the value.
+    pub enum_symbol: u32,
+    /// Indices of constraints applied.
+    pub constraint_indices: Vec<u8>,
 }

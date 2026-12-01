@@ -1,62 +1,30 @@
-use crate::codec::{var_uint::VarUInt, var_ulong::VarULong};
-use crate::serial::{PacketRead, PacketReadSlice, PacketWrite, read_str_slice};
+// Last verified for v2169
+
+use crate::codec::var_uint::VarUInt;
+use crate::codec::var_ulong::VarULong;
+use crate::serial::{PacketRead, PacketReadSlice, PacketWrite};
 use pumpkin_macros::packet;
 use std::borrow::Cow;
-use std::io::{Error, Write};
 
+/// Flag indicating the emote was triggered server-side.
 pub const EMOTE_FLAG_SERVER_SIDE: u8 = 1 << 0;
+/// Flag indicating chat notifications for this emote should be suppressed.
 pub const EMOTE_FLAG_MUTE_CHAT: u8 = 1 << 1;
 
-#[derive(Debug)]
+/// Transmits player emote animations to the server and broadcasts them to nearby players.
+#[derive(Debug, PacketRead, PacketReadSlice, PacketWrite)]
 #[packet(138)]
 pub struct SEmote<'a> {
-    pub runtime_entity_id: VarULong,
+    /// Runtime entity ID of the emoting player.
+    pub actor_runtime_id: VarULong,
+    /// UUID identifier string of the emote piece being performed.
     pub emote_id: Cow<'a, str>,
-    pub emote_length: VarUInt,
+    /// Duration of the emote animation in ticks.
+    pub emote_length_ticks: VarUInt,
+    /// Xbox Live User ID of the player.
     pub xuid: Cow<'a, str>,
+    /// Platform ID string of the player.
     pub platform_id: Cow<'a, str>,
+    /// Bitflags modifying emote playback behavior (e.g. mute chat).
     pub flags: u8,
-}
-
-impl<'a> PacketReadSlice<'a> for SEmote<'a> {
-    fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
-        let runtime_entity_id = VarULong::read_slice(buf)?;
-        let emote_id = Cow::Borrowed(read_str_slice(buf)?);
-        let emote_length = VarUInt::read_slice(buf)?;
-        let xuid = Cow::Borrowed(read_str_slice(buf)?);
-        let platform_id = Cow::Borrowed(read_str_slice(buf)?);
-        let flags = u8::read_slice(buf)?;
-        Ok(Self {
-            runtime_entity_id,
-            emote_id,
-            emote_length,
-            xuid,
-            platform_id,
-            flags,
-        })
-    }
-}
-
-impl PacketRead for SEmote<'static> {
-    fn read<R: std::io::Read>(reader: &mut R) -> Result<Self, Error> {
-        Ok(Self {
-            runtime_entity_id: VarULong::read(reader)?,
-            emote_id: Cow::Owned(String::read(reader)?),
-            emote_length: VarUInt::read(reader)?,
-            xuid: Cow::Owned(String::read(reader)?),
-            platform_id: Cow::Owned(String::read(reader)?),
-            flags: u8::read(reader)?,
-        })
-    }
-}
-
-impl PacketWrite for SEmote<'_> {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        self.runtime_entity_id.write(writer)?;
-        self.emote_id.as_ref().write(writer)?;
-        self.emote_length.write(writer)?;
-        self.xuid.as_ref().write(writer)?;
-        self.platform_id.as_ref().write(writer)?;
-        self.flags.write(writer)
-    }
 }

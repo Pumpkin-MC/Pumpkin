@@ -12,7 +12,7 @@ use recipe::RecipeConfig;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 
 use std::path::PathBuf;
-use std::{fs, num::NonZeroU8, path::Path};
+use std::{fs, num::NonZero, path::Path};
 use tracing::{debug, error, warn};
 
 /// Fun and experimental configuration options.
@@ -29,17 +29,26 @@ pub mod recipe;
 /// Resource pack configuration options.
 pub mod resource_pack;
 
-pub use chat::ChatConfig;
-pub use commands::CommandsConfig;
+pub use chat::{AntiSpamConfig, ChatConfig};
+pub use commands::{CommandOverride, CommandsConfig};
 pub use networking::auth::AuthenticationConfig;
 pub use networking::bedrock::BedrockConfig;
+pub use networking::book_size::BookSizeConfig;
 pub use networking::compression::CompressionConfig;
 pub use networking::java::JavaConfig;
 pub use networking::lan_broadcast::LANBroadcastConfig;
-pub use networking::rcon::RCONConfig;
-pub use plugins::PluginsConfig;
+pub use networking::management::ManagementServerConfig;
+pub use networking::packet_limiter::PacketLimiterConfig;
+pub use plugins::{PluginOverride, PluginsConfig};
 pub use pvp::PVPConfig;
 pub use server_links::ServerLinksConfig;
+pub use telemetry::TelemetryConfig;
+pub use update_checker::UpdateCheckerConfig;
+
+/// Telemetry configuration options.
+pub mod telemetry;
+/// Update checker configuration options.
+pub mod update_checker;
 
 mod commands;
 
@@ -76,6 +85,9 @@ pub struct PumpkinConfig {
     /// Advanced and feature-specific configuration settings.
     #[serde(flatten)]
     pub advanced: AdvancedConfiguration,
+    /// Anonymous telemetry configuration settings.
+    #[serde(default)]
+    pub telemetry: TelemetryConfig,
 }
 
 impl LoadConfiguration for PumpkinConfig {
@@ -86,13 +98,20 @@ impl LoadConfiguration for PumpkinConfig {
     fn validate(&self) {
         self.basic.validate();
         self.advanced.validate();
+        self.telemetry.validate();
 
-        let min_vd = NonZeroU8::MIN;
-        let Some(max_vd) = NonZeroU8::new(64) else {
+        let Some(min_vd) = NonZero::new(2) else {
+            return;
+        };
+        let Some(max_vd) = NonZero::new(64) else {
             return;
         };
 
         // Validate Java
+        assert!(
+            self.advanced.networking.java.keep_alive_time > 0,
+            "Java Keep alive time must be greater than 0"
+        );
         assert!(
             self.advanced.networking.java.view_distance >= min_vd,
             "Java View distance must be at least 2"
@@ -161,6 +180,8 @@ pub struct AdvancedConfiguration {
     pub plugins: PluginsConfig,
     /// Advancement configuration
     pub advancement: AdvancementConfig,
+    /// Update checker configuration.
+    pub update_checker: UpdateCheckerConfig,
 }
 
 /// Basic configuration for core server settings.
@@ -201,6 +222,22 @@ pub struct BasicConfiguration {
     pub white_list: bool,
     /// Whether to enforce the whitelist.
     pub enforce_whitelist: bool,
+    /// Whether this server accepts incoming transfers from other servers.
+    #[serde(alias = "accepts-transfers", alias = "accepts_transfers")]
+    pub accepts_transfers: bool,
+    /// Whether players are allowed to fly in Survival mode or float in non-flying vehicles.
+    #[serde(alias = "allow-flight", alias = "allow_flight")]
+    pub allow_flight: bool,
+    /// The radius of the spawn protection area around the world spawn point.
+    /// Players without operator privileges cannot break or place blocks within this radius.
+    /// Set to 0 to disable spawn protection.
+    pub spawn_protection: u32,
+    /// Data packs a new world starts with, like vanilla's `initial-enabled-packs`.
+    /// Add `minecart_improvements`, `redstone_experiments` or `trade_rebalance` to create an
+    /// experimental world. Existing worlds keep the packs in their `level.dat`.
+    pub initial_enabled_packs: Vec<String>,
+    /// Data packs a new world starts without, like vanilla's `initial-disabled-packs`.
+    pub initial_disabled_packs: Vec<String>,
 }
 
 impl Default for BasicConfiguration {
@@ -222,6 +259,11 @@ impl Default for BasicConfiguration {
             allow_chat_reports: false,
             white_list: false,
             enforce_whitelist: false,
+            accepts_transfers: true,
+            allow_flight: false,
+            spawn_protection: 16,
+            initial_enabled_packs: vec!["vanilla".to_string()],
+            initial_disabled_packs: Vec::new(),
         }
     }
 }
@@ -264,6 +306,7 @@ pub trait LoadConfiguration {
             debug!("creating new config root folder");
             let _ = fs::create_dir(config_dir);
         }
+
         let path = config_dir.join(Self::get_path());
 
         let config = if path.exists() {
@@ -364,7 +407,19 @@ pub trait LoadConfiguration {
 
         let (merged_value, changed) = Self::merge_toml_values(default_toml_value, parsed_toml);
 
-        let config = merged_value.try_into().unwrap_or_else(|_| Self::default());
+        let config = match merged_value.try_into() {
+            Ok(config) => config,
+            Err(err) => {
+                error!(
+                    "Couldn't apply the values in {}. Reason: {err}. Using default config.",
+                    Self::get_path().display()
+                );
+                // Report nothing as changed. `load` writes the merged config
+                // back when something did, which here would replace the file
+                // we just failed to make sense of with plain defaults.
+                return (Self::default(), false);
+            }
+        };
 
         (config, changed)
     }
@@ -408,4 +463,71 @@ pub trait LoadConfiguration {
 
     /// Validates the configuration after loading or merging.
     fn validate(&self);
+}
+
+#[cfg(test)]
+mod tests {
+    use toml::from_str;
+
+    use super::{BasicConfiguration, LoadConfiguration, PumpkinConfig, fs};
+
+    /// Parses as TOML, but `tps` is an `f32` and this gives it a string.
+    const BAD_FIELD_TYPE: &str = r#"
+default_level_name = "my-precious-world"
+hardcore = true
+allow_nether = false
+tps = "sixty"
+"#;
+
+    /// Valid, but leaves nearly every key for the defaults to fill in.
+    const MISSING_VALUES: &str = r#"
+default_level_name = "my-precious-world"
+"#;
+
+    #[test]
+    fn accepts_transfers_defaults_to_true() {
+        let config: BasicConfiguration = BasicConfiguration::default();
+        assert!(config.accepts_transfers);
+    }
+
+    #[test]
+    fn accepts_transfers_reads_vanilla_aliases() {
+        let config: BasicConfiguration = from_str("accepts-transfers = false").unwrap();
+        assert!(!config.accepts_transfers);
+
+        let config: BasicConfiguration = from_str("accepts_transfers = false").unwrap();
+        assert!(!config.accepts_transfers);
+    }
+
+    #[test]
+    fn a_field_of_the_wrong_type_does_not_overwrite_the_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(PumpkinConfig::get_path());
+        fs::write(&path, BAD_FIELD_TYPE).expect("write config");
+
+        let config = PumpkinConfig::load(dir.path());
+
+        // Nothing in the file can be trusted, so the server runs on defaults,
+        assert_eq!(config.basic.default_level_name, "world");
+        // but the file itself is still the one the user wrote.
+        assert_eq!(
+            fs::read_to_string(&path).expect("read config back"),
+            BAD_FIELD_TYPE
+        );
+    }
+
+    #[test]
+    fn missing_values_are_still_filled_in() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(PumpkinConfig::get_path());
+        fs::write(&path, MISSING_VALUES).expect("write config");
+
+        let config = PumpkinConfig::load(dir.path());
+
+        assert_eq!(config.basic.default_level_name, "my-precious-world");
+
+        let on_disk = fs::read_to_string(&path).expect("read config back");
+        assert!(on_disk.contains("my-precious-world"), "{on_disk}");
+        assert!(on_disk.contains("allow_nether"), "{on_disk}");
+    }
 }

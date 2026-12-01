@@ -60,7 +60,7 @@ pub mod java {
     pub const ADVMODE_SETCOMMAND_DISABLED: &str = "advMode.setCommand.disabled";
     #[doc = "Command set: %s"]
     pub const ADVMODE_SETCOMMAND_SUCCESS: &str = "advMode.setCommand.success";
-    #[doc = "Track output"]
+    #[doc = "Track Output"]
     pub const ADVMODE_TRACKOUTPUT: &str = "advMode.trackOutput";
     #[doc = "Triggering"]
     pub const ADVMODE_TRIGGERING: &str = "advMode.triggering";
@@ -758,7 +758,7 @@ pub mod java {
     #[doc = "Upgrade your Pickaxe"]
     pub const ADVANCEMENTS_STORY_IRON_TOOLS_DESCRIPTION: &str =
         "advancements.story.iron_tools.description";
-    #[doc = "Isn't It Iron Pick"]
+    #[doc = "Isn't It Iron Pick?"]
     pub const ADVANCEMENTS_STORY_IRON_TOOLS_TITLE: &str = "advancements.story.iron_tools.title";
     #[doc = "Fill a Bucket with lava"]
     pub const ADVANCEMENTS_STORY_LAVA_BUCKET_DESCRIPTION: &str =
@@ -950,7 +950,7 @@ pub mod java {
     pub const ARGUMENT_ENTITY_SELECTOR_UNKNOWN: &str = "argument.entity.selector.unknown";
     #[doc = "Only one entity is allowed, but the provided selector allows more than one"]
     pub const ARGUMENT_ENTITY_TOOMANY: &str = "argument.entity.toomany";
-    #[doc = "Invalid value \"%s\""]
+    #[doc = "Invalid value '%s'"]
     pub const ARGUMENT_ENUM_INVALID: &str = "argument.enum.invalid";
     #[doc = "Float must not be more than %s: found %s"]
     pub const ARGUMENT_FLOAT_BIG: &str = "argument.float.big";
@@ -1004,9 +1004,9 @@ pub mod java {
     pub const ARGUMENT_POS_MISSING_DOUBLE: &str = "argument.pos.missing.double";
     #[doc = "Expected a block position"]
     pub const ARGUMENT_POS_MISSING_INT: &str = "argument.pos.missing.int";
-    #[doc = "Cannot mix world & local coordinates (everything must either use ^ or not)"]
+    #[doc = "Cannot mix world and local coordinates (everything must either use ^ or not)"]
     pub const ARGUMENT_POS_MIXED: &str = "argument.pos.mixed";
-    #[doc = "That position is outside the allowed boundaries."]
+    #[doc = "That position is outside the allowed boundaries"]
     pub const ARGUMENT_POS_OUTOFBOUNDS: &str = "argument.pos.outofbounds";
     #[doc = "That position is out of this world!"]
     pub const ARGUMENT_POS_OUTOFWORLD: &str = "argument.pos.outofworld";
@@ -1049,6 +1049,8 @@ pub mod java {
         "argument.scoreboardDisplaySlot.invalid";
     #[doc = "Invalid style: %s"]
     pub const ARGUMENT_STYLE_INVALID: &str = "argument.style.invalid";
+    #[doc = "Unknown swing animation type: %s"]
+    pub const ARGUMENT_SWING_ANIMATION_INVALID: &str = "argument.swing_animation.invalid";
     #[doc = "The tick count must be non-negative"]
     pub const ARGUMENT_TIME_INVALID_TICK_COUNT: &str = "argument.time.invalid_tick_count";
     #[doc = "Invalid unit"]
@@ -1305,6 +1307,8 @@ pub mod java {
     pub const BIOME_MINECRAFT_COLD_OCEAN: &str = "biome.minecraft.cold_ocean";
     #[doc = "Crimson Forest"]
     pub const BIOME_MINECRAFT_CRIMSON_FOREST: &str = "biome.minecraft.crimson_forest";
+    #[doc = "Dappled Forest"]
+    pub const BIOME_MINECRAFT_DAPPLED_FOREST: &str = "biome.minecraft.dappled_forest";
     #[doc = "Dark Forest"]
     pub const BIOME_MINECRAFT_DARK_FOREST: &str = "biome.minecraft.dark_forest";
     #[doc = "Deep Cold Ocean"]
@@ -3480,6 +3484,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_BLACK_CONCRETE: &str = "block.minecraft.black_concrete";
     #[doc = "Black Concrete Powder"]
     pub const BLOCK_MINECRAFT_BLACK_CONCRETE_POWDER: &str = "block.minecraft.black_concrete_powder";
+    #[doc = "Black Concrete Slab"]
+    pub const BLOCK_MINECRAFT_BLACK_CONCRETE_SLAB: &str = "block.minecraft.black_concrete_slab";
+    #[doc = "Black Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_BLACK_CONCRETE_STAIRS: &str = "block.minecraft.black_concrete_stairs";
     #[doc = "Black Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_BLACK_GLAZED_TERRACOTTA: &str =
         "block.minecraft.black_glazed_terracotta";
@@ -3494,6 +3502,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_BLACK_TERRACOTTA: &str = "block.minecraft.black_terracotta";
     #[doc = "Black Wool"]
     pub const BLOCK_MINECRAFT_BLACK_WOOL: &str = "block.minecraft.black_wool";
+    #[doc = "Black Wool Slab"]
+    pub const BLOCK_MINECRAFT_BLACK_WOOL_SLAB: &str = "block.minecraft.black_wool_slab";
+    #[doc = "Black Wool Stairs"]
+    pub const BLOCK_MINECRAFT_BLACK_WOOL_STAIRS: &str = "block.minecraft.black_wool_stairs";
     #[doc = "Blackstone"]
     pub const BLOCK_MINECRAFT_BLACKSTONE: &str = "block.minecraft.blackstone";
     #[doc = "Blackstone Slab"]
@@ -3518,6 +3530,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_BLUE_CONCRETE: &str = "block.minecraft.blue_concrete";
     #[doc = "Blue Concrete Powder"]
     pub const BLOCK_MINECRAFT_BLUE_CONCRETE_POWDER: &str = "block.minecraft.blue_concrete_powder";
+    #[doc = "Blue Concrete Slab"]
+    pub const BLOCK_MINECRAFT_BLUE_CONCRETE_SLAB: &str = "block.minecraft.blue_concrete_slab";
+    #[doc = "Blue Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_BLUE_CONCRETE_STAIRS: &str = "block.minecraft.blue_concrete_stairs";
     #[doc = "Blue Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_BLUE_GLAZED_TERRACOTTA: &str =
         "block.minecraft.blue_glazed_terracotta";
@@ -3536,6 +3552,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_BLUE_TERRACOTTA: &str = "block.minecraft.blue_terracotta";
     #[doc = "Blue Wool"]
     pub const BLOCK_MINECRAFT_BLUE_WOOL: &str = "block.minecraft.blue_wool";
+    #[doc = "Blue Wool Slab"]
+    pub const BLOCK_MINECRAFT_BLUE_WOOL_SLAB: &str = "block.minecraft.blue_wool_slab";
+    #[doc = "Blue Wool Stairs"]
+    pub const BLOCK_MINECRAFT_BLUE_WOOL_STAIRS: &str = "block.minecraft.blue_wool_stairs";
     #[doc = "Bone Block"]
     pub const BLOCK_MINECRAFT_BONE_BLOCK: &str = "block.minecraft.bone_block";
     #[doc = "Bookshelf"]
@@ -3572,6 +3592,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_BROWN_CONCRETE: &str = "block.minecraft.brown_concrete";
     #[doc = "Brown Concrete Powder"]
     pub const BLOCK_MINECRAFT_BROWN_CONCRETE_POWDER: &str = "block.minecraft.brown_concrete_powder";
+    #[doc = "Brown Concrete Slab"]
+    pub const BLOCK_MINECRAFT_BROWN_CONCRETE_SLAB: &str = "block.minecraft.brown_concrete_slab";
+    #[doc = "Brown Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_BROWN_CONCRETE_STAIRS: &str = "block.minecraft.brown_concrete_stairs";
     #[doc = "Brown Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_BROWN_GLAZED_TERRACOTTA: &str =
         "block.minecraft.brown_glazed_terracotta";
@@ -3590,6 +3614,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_BROWN_TERRACOTTA: &str = "block.minecraft.brown_terracotta";
     #[doc = "Brown Wool"]
     pub const BLOCK_MINECRAFT_BROWN_WOOL: &str = "block.minecraft.brown_wool";
+    #[doc = "Brown Wool Slab"]
+    pub const BLOCK_MINECRAFT_BROWN_WOOL_SLAB: &str = "block.minecraft.brown_wool_slab";
+    #[doc = "Brown Wool Stairs"]
+    pub const BLOCK_MINECRAFT_BROWN_WOOL_STAIRS: &str = "block.minecraft.brown_wool_stairs";
     #[doc = "Bubble Column"]
     pub const BLOCK_MINECRAFT_BUBBLE_COLUMN: &str = "block.minecraft.bubble_column";
     #[doc = "Bubble Coral"]
@@ -3894,6 +3922,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_CYAN_CONCRETE: &str = "block.minecraft.cyan_concrete";
     #[doc = "Cyan Concrete Powder"]
     pub const BLOCK_MINECRAFT_CYAN_CONCRETE_POWDER: &str = "block.minecraft.cyan_concrete_powder";
+    #[doc = "Cyan Concrete Slab"]
+    pub const BLOCK_MINECRAFT_CYAN_CONCRETE_SLAB: &str = "block.minecraft.cyan_concrete_slab";
+    #[doc = "Cyan Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_CYAN_CONCRETE_STAIRS: &str = "block.minecraft.cyan_concrete_stairs";
     #[doc = "Cyan Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_CYAN_GLAZED_TERRACOTTA: &str =
         "block.minecraft.cyan_glazed_terracotta";
@@ -3908,6 +3940,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_CYAN_TERRACOTTA: &str = "block.minecraft.cyan_terracotta";
     #[doc = "Cyan Wool"]
     pub const BLOCK_MINECRAFT_CYAN_WOOL: &str = "block.minecraft.cyan_wool";
+    #[doc = "Cyan Wool Slab"]
+    pub const BLOCK_MINECRAFT_CYAN_WOOL_SLAB: &str = "block.minecraft.cyan_wool_slab";
+    #[doc = "Cyan Wool Stairs"]
+    pub const BLOCK_MINECRAFT_CYAN_WOOL_STAIRS: &str = "block.minecraft.cyan_wool_stairs";
     #[doc = "Damaged Anvil"]
     pub const BLOCK_MINECRAFT_DAMAGED_ANVIL: &str = "block.minecraft.damaged_anvil";
     #[doc = "Dandelion"]
@@ -4218,6 +4254,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_GRAY_CONCRETE: &str = "block.minecraft.gray_concrete";
     #[doc = "Gray Concrete Powder"]
     pub const BLOCK_MINECRAFT_GRAY_CONCRETE_POWDER: &str = "block.minecraft.gray_concrete_powder";
+    #[doc = "Gray Concrete Slab"]
+    pub const BLOCK_MINECRAFT_GRAY_CONCRETE_SLAB: &str = "block.minecraft.gray_concrete_slab";
+    #[doc = "Gray Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_GRAY_CONCRETE_STAIRS: &str = "block.minecraft.gray_concrete_stairs";
     #[doc = "Gray Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_GRAY_GLAZED_TERRACOTTA: &str =
         "block.minecraft.gray_glazed_terracotta";
@@ -4232,6 +4272,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_GRAY_TERRACOTTA: &str = "block.minecraft.gray_terracotta";
     #[doc = "Gray Wool"]
     pub const BLOCK_MINECRAFT_GRAY_WOOL: &str = "block.minecraft.gray_wool";
+    #[doc = "Gray Wool Slab"]
+    pub const BLOCK_MINECRAFT_GRAY_WOOL_SLAB: &str = "block.minecraft.gray_wool_slab";
+    #[doc = "Gray Wool Stairs"]
+    pub const BLOCK_MINECRAFT_GRAY_WOOL_STAIRS: &str = "block.minecraft.gray_wool_stairs";
     #[doc = "Green Banner"]
     pub const BLOCK_MINECRAFT_GREEN_BANNER: &str = "block.minecraft.green_banner";
     #[doc = "Green Bed"]
@@ -4246,6 +4290,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_GREEN_CONCRETE: &str = "block.minecraft.green_concrete";
     #[doc = "Green Concrete Powder"]
     pub const BLOCK_MINECRAFT_GREEN_CONCRETE_POWDER: &str = "block.minecraft.green_concrete_powder";
+    #[doc = "Green Concrete Slab"]
+    pub const BLOCK_MINECRAFT_GREEN_CONCRETE_SLAB: &str = "block.minecraft.green_concrete_slab";
+    #[doc = "Green Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_GREEN_CONCRETE_STAIRS: &str = "block.minecraft.green_concrete_stairs";
     #[doc = "Green Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_GREEN_GLAZED_TERRACOTTA: &str =
         "block.minecraft.green_glazed_terracotta";
@@ -4260,6 +4308,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_GREEN_TERRACOTTA: &str = "block.minecraft.green_terracotta";
     #[doc = "Green Wool"]
     pub const BLOCK_MINECRAFT_GREEN_WOOL: &str = "block.minecraft.green_wool";
+    #[doc = "Green Wool Slab"]
+    pub const BLOCK_MINECRAFT_GREEN_WOOL_SLAB: &str = "block.minecraft.green_wool_slab";
+    #[doc = "Green Wool Stairs"]
+    pub const BLOCK_MINECRAFT_GREEN_WOOL_STAIRS: &str = "block.minecraft.green_wool_stairs";
     #[doc = "Grindstone"]
     pub const BLOCK_MINECRAFT_GRINDSTONE: &str = "block.minecraft.grindstone";
     #[doc = "Hanging Roots"]
@@ -4403,6 +4455,12 @@ pub mod java {
     #[doc = "Light Blue Concrete Powder"]
     pub const BLOCK_MINECRAFT_LIGHT_BLUE_CONCRETE_POWDER: &str =
         "block.minecraft.light_blue_concrete_powder";
+    #[doc = "Light Blue Concrete Slab"]
+    pub const BLOCK_MINECRAFT_LIGHT_BLUE_CONCRETE_SLAB: &str =
+        "block.minecraft.light_blue_concrete_slab";
+    #[doc = "Light Blue Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_LIGHT_BLUE_CONCRETE_STAIRS: &str =
+        "block.minecraft.light_blue_concrete_stairs";
     #[doc = "Light Blue Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_LIGHT_BLUE_GLAZED_TERRACOTTA: &str =
         "block.minecraft.light_blue_glazed_terracotta";
@@ -4419,6 +4477,11 @@ pub mod java {
     pub const BLOCK_MINECRAFT_LIGHT_BLUE_TERRACOTTA: &str = "block.minecraft.light_blue_terracotta";
     #[doc = "Light Blue Wool"]
     pub const BLOCK_MINECRAFT_LIGHT_BLUE_WOOL: &str = "block.minecraft.light_blue_wool";
+    #[doc = "Light Blue Wool Slab"]
+    pub const BLOCK_MINECRAFT_LIGHT_BLUE_WOOL_SLAB: &str = "block.minecraft.light_blue_wool_slab";
+    #[doc = "Light Blue Wool Stairs"]
+    pub const BLOCK_MINECRAFT_LIGHT_BLUE_WOOL_STAIRS: &str =
+        "block.minecraft.light_blue_wool_stairs";
     #[doc = "Light Gray Banner"]
     pub const BLOCK_MINECRAFT_LIGHT_GRAY_BANNER: &str = "block.minecraft.light_gray_banner";
     #[doc = "Light Gray Bed"]
@@ -4435,6 +4498,12 @@ pub mod java {
     #[doc = "Light Gray Concrete Powder"]
     pub const BLOCK_MINECRAFT_LIGHT_GRAY_CONCRETE_POWDER: &str =
         "block.minecraft.light_gray_concrete_powder";
+    #[doc = "Light Gray Concrete Slab"]
+    pub const BLOCK_MINECRAFT_LIGHT_GRAY_CONCRETE_SLAB: &str =
+        "block.minecraft.light_gray_concrete_slab";
+    #[doc = "Light Gray Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_LIGHT_GRAY_CONCRETE_STAIRS: &str =
+        "block.minecraft.light_gray_concrete_stairs";
     #[doc = "Light Gray Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_LIGHT_GRAY_GLAZED_TERRACOTTA: &str =
         "block.minecraft.light_gray_glazed_terracotta";
@@ -4451,6 +4520,11 @@ pub mod java {
     pub const BLOCK_MINECRAFT_LIGHT_GRAY_TERRACOTTA: &str = "block.minecraft.light_gray_terracotta";
     #[doc = "Light Gray Wool"]
     pub const BLOCK_MINECRAFT_LIGHT_GRAY_WOOL: &str = "block.minecraft.light_gray_wool";
+    #[doc = "Light Gray Wool Slab"]
+    pub const BLOCK_MINECRAFT_LIGHT_GRAY_WOOL_SLAB: &str = "block.minecraft.light_gray_wool_slab";
+    #[doc = "Light Gray Wool Stairs"]
+    pub const BLOCK_MINECRAFT_LIGHT_GRAY_WOOL_STAIRS: &str =
+        "block.minecraft.light_gray_wool_stairs";
     #[doc = "Light Weighted Pressure Plate"]
     pub const BLOCK_MINECRAFT_LIGHT_WEIGHTED_PRESSURE_PLATE: &str =
         "block.minecraft.light_weighted_pressure_plate";
@@ -4476,6 +4550,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_LIME_CONCRETE: &str = "block.minecraft.lime_concrete";
     #[doc = "Lime Concrete Powder"]
     pub const BLOCK_MINECRAFT_LIME_CONCRETE_POWDER: &str = "block.minecraft.lime_concrete_powder";
+    #[doc = "Lime Concrete Slab"]
+    pub const BLOCK_MINECRAFT_LIME_CONCRETE_SLAB: &str = "block.minecraft.lime_concrete_slab";
+    #[doc = "Lime Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_LIME_CONCRETE_STAIRS: &str = "block.minecraft.lime_concrete_stairs";
     #[doc = "Lime Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_LIME_GLAZED_TERRACOTTA: &str =
         "block.minecraft.lime_glazed_terracotta";
@@ -4490,6 +4568,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_LIME_TERRACOTTA: &str = "block.minecraft.lime_terracotta";
     #[doc = "Lime Wool"]
     pub const BLOCK_MINECRAFT_LIME_WOOL: &str = "block.minecraft.lime_wool";
+    #[doc = "Lime Wool Slab"]
+    pub const BLOCK_MINECRAFT_LIME_WOOL_SLAB: &str = "block.minecraft.lime_wool_slab";
+    #[doc = "Lime Wool Stairs"]
+    pub const BLOCK_MINECRAFT_LIME_WOOL_STAIRS: &str = "block.minecraft.lime_wool_stairs";
     #[doc = "Lodestone"]
     pub const BLOCK_MINECRAFT_LODESTONE: &str = "block.minecraft.lodestone";
     #[doc = "Loom"]
@@ -4509,6 +4591,11 @@ pub mod java {
     #[doc = "Magenta Concrete Powder"]
     pub const BLOCK_MINECRAFT_MAGENTA_CONCRETE_POWDER: &str =
         "block.minecraft.magenta_concrete_powder";
+    #[doc = "Magenta Concrete Slab"]
+    pub const BLOCK_MINECRAFT_MAGENTA_CONCRETE_SLAB: &str = "block.minecraft.magenta_concrete_slab";
+    #[doc = "Magenta Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_MAGENTA_CONCRETE_STAIRS: &str =
+        "block.minecraft.magenta_concrete_stairs";
     #[doc = "Magenta Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_MAGENTA_GLAZED_TERRACOTTA: &str =
         "block.minecraft.magenta_glazed_terracotta";
@@ -4523,6 +4610,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_MAGENTA_TERRACOTTA: &str = "block.minecraft.magenta_terracotta";
     #[doc = "Magenta Wool"]
     pub const BLOCK_MINECRAFT_MAGENTA_WOOL: &str = "block.minecraft.magenta_wool";
+    #[doc = "Magenta Wool Slab"]
+    pub const BLOCK_MINECRAFT_MAGENTA_WOOL_SLAB: &str = "block.minecraft.magenta_wool_slab";
+    #[doc = "Magenta Wool Stairs"]
+    pub const BLOCK_MINECRAFT_MAGENTA_WOOL_STAIRS: &str = "block.minecraft.magenta_wool_stairs";
     #[doc = "Magma Block"]
     pub const BLOCK_MINECRAFT_MAGMA_BLOCK: &str = "block.minecraft.magma_block";
     #[doc = "Mangrove Button"]
@@ -4704,9 +4795,16 @@ pub mod java {
     #[doc = "Orange Concrete Powder"]
     pub const BLOCK_MINECRAFT_ORANGE_CONCRETE_POWDER: &str =
         "block.minecraft.orange_concrete_powder";
+    #[doc = "Orange Concrete Slab"]
+    pub const BLOCK_MINECRAFT_ORANGE_CONCRETE_SLAB: &str = "block.minecraft.orange_concrete_slab";
+    #[doc = "Orange Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_ORANGE_CONCRETE_STAIRS: &str =
+        "block.minecraft.orange_concrete_stairs";
     #[doc = "Orange Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_ORANGE_GLAZED_TERRACOTTA: &str =
         "block.minecraft.orange_glazed_terracotta";
+    #[doc = "Orange Poplar Leaves"]
+    pub const BLOCK_MINECRAFT_ORANGE_POPLAR_LEAVES: &str = "block.minecraft.orange_poplar_leaves";
     #[doc = "Orange Shulker Box"]
     pub const BLOCK_MINECRAFT_ORANGE_SHULKER_BOX: &str = "block.minecraft.orange_shulker_box";
     #[doc = "Orange Stained Glass"]
@@ -4720,6 +4818,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_ORANGE_TULIP: &str = "block.minecraft.orange_tulip";
     #[doc = "Orange Wool"]
     pub const BLOCK_MINECRAFT_ORANGE_WOOL: &str = "block.minecraft.orange_wool";
+    #[doc = "Orange Wool Slab"]
+    pub const BLOCK_MINECRAFT_ORANGE_WOOL_SLAB: &str = "block.minecraft.orange_wool_slab";
+    #[doc = "Orange Wool Stairs"]
+    pub const BLOCK_MINECRAFT_ORANGE_WOOL_STAIRS: &str = "block.minecraft.orange_wool_stairs";
     #[doc = "Oxeye Daisy"]
     pub const BLOCK_MINECRAFT_OXEYE_DAISY: &str = "block.minecraft.oxeye_daisy";
     #[doc = "Oxidized Chiseled Copper"]
@@ -4831,6 +4933,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_PINK_CONCRETE: &str = "block.minecraft.pink_concrete";
     #[doc = "Pink Concrete Powder"]
     pub const BLOCK_MINECRAFT_PINK_CONCRETE_POWDER: &str = "block.minecraft.pink_concrete_powder";
+    #[doc = "Pink Concrete Slab"]
+    pub const BLOCK_MINECRAFT_PINK_CONCRETE_SLAB: &str = "block.minecraft.pink_concrete_slab";
+    #[doc = "Pink Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_PINK_CONCRETE_STAIRS: &str = "block.minecraft.pink_concrete_stairs";
     #[doc = "Pink Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_PINK_GLAZED_TERRACOTTA: &str =
         "block.minecraft.pink_glazed_terracotta";
@@ -4849,6 +4955,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_PINK_TULIP: &str = "block.minecraft.pink_tulip";
     #[doc = "Pink Wool"]
     pub const BLOCK_MINECRAFT_PINK_WOOL: &str = "block.minecraft.pink_wool";
+    #[doc = "Pink Wool Slab"]
+    pub const BLOCK_MINECRAFT_PINK_WOOL_SLAB: &str = "block.minecraft.pink_wool_slab";
+    #[doc = "Pink Wool Stairs"]
+    pub const BLOCK_MINECRAFT_PINK_WOOL_STAIRS: &str = "block.minecraft.pink_wool_stairs";
     #[doc = "Piston"]
     pub const BLOCK_MINECRAFT_PISTON: &str = "block.minecraft.piston";
     #[doc = "Piston Head"]
@@ -4959,6 +5069,43 @@ pub mod java {
     pub const BLOCK_MINECRAFT_POLISHED_TUFF_STAIRS: &str = "block.minecraft.polished_tuff_stairs";
     #[doc = "Polished Tuff Wall"]
     pub const BLOCK_MINECRAFT_POLISHED_TUFF_WALL: &str = "block.minecraft.polished_tuff_wall";
+    #[doc = "Poplar Button"]
+    pub const BLOCK_MINECRAFT_POPLAR_BUTTON: &str = "block.minecraft.poplar_button";
+    #[doc = "Poplar Door"]
+    pub const BLOCK_MINECRAFT_POPLAR_DOOR: &str = "block.minecraft.poplar_door";
+    #[doc = "Poplar Fence"]
+    pub const BLOCK_MINECRAFT_POPLAR_FENCE: &str = "block.minecraft.poplar_fence";
+    #[doc = "Poplar Fence Gate"]
+    pub const BLOCK_MINECRAFT_POPLAR_FENCE_GATE: &str = "block.minecraft.poplar_fence_gate";
+    #[doc = "Poplar Hanging Sign"]
+    pub const BLOCK_MINECRAFT_POPLAR_HANGING_SIGN: &str = "block.minecraft.poplar_hanging_sign";
+    #[doc = "Poplar Leaves"]
+    pub const BLOCK_MINECRAFT_POPLAR_LEAVES: &str = "block.minecraft.poplar_leaves";
+    #[doc = "Poplar Log"]
+    pub const BLOCK_MINECRAFT_POPLAR_LOG: &str = "block.minecraft.poplar_log";
+    #[doc = "Poplar Planks"]
+    pub const BLOCK_MINECRAFT_POPLAR_PLANKS: &str = "block.minecraft.poplar_planks";
+    #[doc = "Poplar Pressure Plate"]
+    pub const BLOCK_MINECRAFT_POPLAR_PRESSURE_PLATE: &str = "block.minecraft.poplar_pressure_plate";
+    #[doc = "Poplar Sapling"]
+    pub const BLOCK_MINECRAFT_POPLAR_SAPLING: &str = "block.minecraft.poplar_sapling";
+    #[doc = "Poplar Shelf"]
+    pub const BLOCK_MINECRAFT_POPLAR_SHELF: &str = "block.minecraft.poplar_shelf";
+    #[doc = "Poplar Sign"]
+    pub const BLOCK_MINECRAFT_POPLAR_SIGN: &str = "block.minecraft.poplar_sign";
+    #[doc = "Poplar Slab"]
+    pub const BLOCK_MINECRAFT_POPLAR_SLAB: &str = "block.minecraft.poplar_slab";
+    #[doc = "Poplar Stairs"]
+    pub const BLOCK_MINECRAFT_POPLAR_STAIRS: &str = "block.minecraft.poplar_stairs";
+    #[doc = "Poplar Trapdoor"]
+    pub const BLOCK_MINECRAFT_POPLAR_TRAPDOOR: &str = "block.minecraft.poplar_trapdoor";
+    #[doc = "Poplar Wall Hanging Sign"]
+    pub const BLOCK_MINECRAFT_POPLAR_WALL_HANGING_SIGN: &str =
+        "block.minecraft.poplar_wall_hanging_sign";
+    #[doc = "Poplar Wall Sign"]
+    pub const BLOCK_MINECRAFT_POPLAR_WALL_SIGN: &str = "block.minecraft.poplar_wall_sign";
+    #[doc = "Poplar Wood"]
+    pub const BLOCK_MINECRAFT_POPLAR_WOOD: &str = "block.minecraft.poplar_wood";
     #[doc = "Poppy"]
     pub const BLOCK_MINECRAFT_POPPY: &str = "block.minecraft.poppy";
     #[doc = "Potatoes"]
@@ -5031,6 +5178,8 @@ pub mod java {
         "block.minecraft.potted_pale_oak_sapling";
     #[doc = "Potted Pink Tulip"]
     pub const BLOCK_MINECRAFT_POTTED_PINK_TULIP: &str = "block.minecraft.potted_pink_tulip";
+    #[doc = "Potted Poplar Sapling"]
+    pub const BLOCK_MINECRAFT_POTTED_POPLAR_SAPLING: &str = "block.minecraft.potted_poplar_sapling";
     #[doc = "Potted Poppy"]
     pub const BLOCK_MINECRAFT_POTTED_POPPY: &str = "block.minecraft.potted_poppy";
     #[doc = "Potted Red Mushroom"]
@@ -5089,6 +5238,11 @@ pub mod java {
     #[doc = "Purple Concrete Powder"]
     pub const BLOCK_MINECRAFT_PURPLE_CONCRETE_POWDER: &str =
         "block.minecraft.purple_concrete_powder";
+    #[doc = "Purple Concrete Slab"]
+    pub const BLOCK_MINECRAFT_PURPLE_CONCRETE_SLAB: &str = "block.minecraft.purple_concrete_slab";
+    #[doc = "Purple Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_PURPLE_CONCRETE_STAIRS: &str =
+        "block.minecraft.purple_concrete_stairs";
     #[doc = "Purple Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_PURPLE_GLAZED_TERRACOTTA: &str =
         "block.minecraft.purple_glazed_terracotta";
@@ -5103,6 +5257,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_PURPLE_TERRACOTTA: &str = "block.minecraft.purple_terracotta";
     #[doc = "Purple Wool"]
     pub const BLOCK_MINECRAFT_PURPLE_WOOL: &str = "block.minecraft.purple_wool";
+    #[doc = "Purple Wool Slab"]
+    pub const BLOCK_MINECRAFT_PURPLE_WOOL_SLAB: &str = "block.minecraft.purple_wool_slab";
+    #[doc = "Purple Wool Stairs"]
+    pub const BLOCK_MINECRAFT_PURPLE_WOOL_STAIRS: &str = "block.minecraft.purple_wool_stairs";
     #[doc = "Purpur Block"]
     pub const BLOCK_MINECRAFT_PURPUR_BLOCK: &str = "block.minecraft.purpur_block";
     #[doc = "Purpur Pillar"]
@@ -5143,6 +5301,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_RED_CONCRETE: &str = "block.minecraft.red_concrete";
     #[doc = "Red Concrete Powder"]
     pub const BLOCK_MINECRAFT_RED_CONCRETE_POWDER: &str = "block.minecraft.red_concrete_powder";
+    #[doc = "Red Concrete Slab"]
+    pub const BLOCK_MINECRAFT_RED_CONCRETE_SLAB: &str = "block.minecraft.red_concrete_slab";
+    #[doc = "Red Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_RED_CONCRETE_STAIRS: &str = "block.minecraft.red_concrete_stairs";
     #[doc = "Red Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_RED_GLAZED_TERRACOTTA: &str = "block.minecraft.red_glazed_terracotta";
     #[doc = "Red Mushroom"]
@@ -5158,6 +5320,8 @@ pub mod java {
     pub const BLOCK_MINECRAFT_RED_NETHER_BRICK_WALL: &str = "block.minecraft.red_nether_brick_wall";
     #[doc = "Red Nether Bricks"]
     pub const BLOCK_MINECRAFT_RED_NETHER_BRICKS: &str = "block.minecraft.red_nether_bricks";
+    #[doc = "Red Poplar Leaves"]
+    pub const BLOCK_MINECRAFT_RED_POPLAR_LEAVES: &str = "block.minecraft.red_poplar_leaves";
     #[doc = "Red Sand"]
     pub const BLOCK_MINECRAFT_RED_SAND: &str = "block.minecraft.red_sand";
     #[doc = "Red Sandstone"]
@@ -5168,6 +5332,8 @@ pub mod java {
     pub const BLOCK_MINECRAFT_RED_SANDSTONE_STAIRS: &str = "block.minecraft.red_sandstone_stairs";
     #[doc = "Red Sandstone Wall"]
     pub const BLOCK_MINECRAFT_RED_SANDSTONE_WALL: &str = "block.minecraft.red_sandstone_wall";
+    #[doc = "Red Shrub"]
+    pub const BLOCK_MINECRAFT_RED_SHRUB: &str = "block.minecraft.red_shrub";
     #[doc = "Red Shulker Box"]
     pub const BLOCK_MINECRAFT_RED_SHULKER_BOX: &str = "block.minecraft.red_shulker_box";
     #[doc = "Red Stained Glass"]
@@ -5181,6 +5347,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_RED_TULIP: &str = "block.minecraft.red_tulip";
     #[doc = "Red Wool"]
     pub const BLOCK_MINECRAFT_RED_WOOL: &str = "block.minecraft.red_wool";
+    #[doc = "Red Wool Slab"]
+    pub const BLOCK_MINECRAFT_RED_WOOL_SLAB: &str = "block.minecraft.red_wool_slab";
+    #[doc = "Red Wool Stairs"]
+    pub const BLOCK_MINECRAFT_RED_WOOL_STAIRS: &str = "block.minecraft.red_wool_stairs";
     #[doc = "Block of Redstone"]
     pub const BLOCK_MINECRAFT_REDSTONE_BLOCK: &str = "block.minecraft.redstone_block";
     #[doc = "Redstone Lamp"]
@@ -5248,6 +5418,8 @@ pub mod java {
     pub const BLOCK_MINECRAFT_SEAGRASS: &str = "block.minecraft.seagrass";
     #[doc = "Respawn point set"]
     pub const BLOCK_MINECRAFT_SET_SPAWN: &str = "block.minecraft.set_spawn";
+    #[doc = "Shelf Mushroom"]
+    pub const BLOCK_MINECRAFT_SHELF_MUSHROOM: &str = "block.minecraft.shelf_mushroom";
     #[doc = "Short Dry Grass"]
     pub const BLOCK_MINECRAFT_SHORT_DRY_GRASS: &str = "block.minecraft.short_dry_grass";
     #[doc = "Short Grass"]
@@ -5388,6 +5560,8 @@ pub mod java {
     pub const BLOCK_MINECRAFT_STONE_STAIRS: &str = "block.minecraft.stone_stairs";
     #[doc = "Stonecutter"]
     pub const BLOCK_MINECRAFT_STONECUTTER: &str = "block.minecraft.stonecutter";
+    #[doc = "Straw Bed"]
+    pub const BLOCK_MINECRAFT_STRAW_BED: &str = "block.minecraft.straw_bed";
     #[doc = "Stripped Acacia Log"]
     pub const BLOCK_MINECRAFT_STRIPPED_ACACIA_LOG: &str = "block.minecraft.stripped_acacia_log";
     #[doc = "Stripped Acacia Wood"]
@@ -5430,6 +5604,10 @@ pub mod java {
     #[doc = "Stripped Pale Oak Wood"]
     pub const BLOCK_MINECRAFT_STRIPPED_PALE_OAK_WOOD: &str =
         "block.minecraft.stripped_pale_oak_wood";
+    #[doc = "Stripped Poplar Log"]
+    pub const BLOCK_MINECRAFT_STRIPPED_POPLAR_LOG: &str = "block.minecraft.stripped_poplar_log";
+    #[doc = "Stripped Poplar Wood"]
+    pub const BLOCK_MINECRAFT_STRIPPED_POPLAR_WOOD: &str = "block.minecraft.stripped_poplar_wood";
     #[doc = "Stripped Spruce Log"]
     pub const BLOCK_MINECRAFT_STRIPPED_SPRUCE_LOG: &str = "block.minecraft.stripped_spruce_log";
     #[doc = "Stripped Spruce Wood"]
@@ -5817,6 +5995,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_WHITE_CONCRETE: &str = "block.minecraft.white_concrete";
     #[doc = "White Concrete Powder"]
     pub const BLOCK_MINECRAFT_WHITE_CONCRETE_POWDER: &str = "block.minecraft.white_concrete_powder";
+    #[doc = "White Concrete Slab"]
+    pub const BLOCK_MINECRAFT_WHITE_CONCRETE_SLAB: &str = "block.minecraft.white_concrete_slab";
+    #[doc = "White Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_WHITE_CONCRETE_STAIRS: &str = "block.minecraft.white_concrete_stairs";
     #[doc = "White Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_WHITE_GLAZED_TERRACOTTA: &str =
         "block.minecraft.white_glazed_terracotta";
@@ -5833,6 +6015,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_WHITE_TULIP: &str = "block.minecraft.white_tulip";
     #[doc = "White Wool"]
     pub const BLOCK_MINECRAFT_WHITE_WOOL: &str = "block.minecraft.white_wool";
+    #[doc = "White Wool Slab"]
+    pub const BLOCK_MINECRAFT_WHITE_WOOL_SLAB: &str = "block.minecraft.white_wool_slab";
+    #[doc = "White Wool Stairs"]
+    pub const BLOCK_MINECRAFT_WHITE_WOOL_STAIRS: &str = "block.minecraft.white_wool_stairs";
     #[doc = "Wildflowers"]
     pub const BLOCK_MINECRAFT_WILDFLOWERS: &str = "block.minecraft.wildflowers";
     #[doc = "Wither Rose"]
@@ -5857,9 +6043,16 @@ pub mod java {
     #[doc = "Yellow Concrete Powder"]
     pub const BLOCK_MINECRAFT_YELLOW_CONCRETE_POWDER: &str =
         "block.minecraft.yellow_concrete_powder";
+    #[doc = "Yellow Concrete Slab"]
+    pub const BLOCK_MINECRAFT_YELLOW_CONCRETE_SLAB: &str = "block.minecraft.yellow_concrete_slab";
+    #[doc = "Yellow Concrete Stairs"]
+    pub const BLOCK_MINECRAFT_YELLOW_CONCRETE_STAIRS: &str =
+        "block.minecraft.yellow_concrete_stairs";
     #[doc = "Yellow Glazed Terracotta"]
     pub const BLOCK_MINECRAFT_YELLOW_GLAZED_TERRACOTTA: &str =
         "block.minecraft.yellow_glazed_terracotta";
+    #[doc = "Yellow Poplar Leaves"]
+    pub const BLOCK_MINECRAFT_YELLOW_POPLAR_LEAVES: &str = "block.minecraft.yellow_poplar_leaves";
     #[doc = "Yellow Shulker Box"]
     pub const BLOCK_MINECRAFT_YELLOW_SHULKER_BOX: &str = "block.minecraft.yellow_shulker_box";
     #[doc = "Yellow Stained Glass"]
@@ -5871,6 +6064,10 @@ pub mod java {
     pub const BLOCK_MINECRAFT_YELLOW_TERRACOTTA: &str = "block.minecraft.yellow_terracotta";
     #[doc = "Yellow Wool"]
     pub const BLOCK_MINECRAFT_YELLOW_WOOL: &str = "block.minecraft.yellow_wool";
+    #[doc = "Yellow Wool Slab"]
+    pub const BLOCK_MINECRAFT_YELLOW_WOOL_SLAB: &str = "block.minecraft.yellow_wool_slab";
+    #[doc = "Yellow Wool Stairs"]
+    pub const BLOCK_MINECRAFT_YELLOW_WOOL_STAIRS: &str = "block.minecraft.yellow_wool_stairs";
     #[doc = "Zombie Head"]
     pub const BLOCK_MINECRAFT_ZOMBIE_HEAD: &str = "block.minecraft.zombie_head";
     #[doc = "Zombie Wall Head"]
@@ -6011,11 +6208,11 @@ pub mod java {
     #[doc = "Go to the Chat Settings screen"]
     pub const CHAT_RESTRICTION_CHAT_DISABLED_BY_OPTIONS_ACTION: &str =
         "chat_restriction.chat_disabled_by_options.action";
-    #[doc = "Chat is restricted by the launcher"]
+    #[doc = "Chat is restricted by the launcher."]
     pub const CHAT_RESTRICTION_DISABLED_BY_LAUNCHER: &str = "chat_restriction.disabled_by_launcher";
     #[doc = "Chat is restricted by profile settings."]
     pub const CHAT_RESTRICTION_DISABLED_BY_PROFILE: &str = "chat_restriction.disabled_by_profile";
-    #[doc = "Go to your profile settings"]
+    #[doc = "Go to Your Profile Settings"]
     pub const CHAT_RESTRICTION_DISABLED_BY_PROFILE_ACTION: &str =
         "chat_restriction.disabled_by_profile.action";
     #[doc = "Sending commands is not allowed"]
@@ -6078,6 +6275,20 @@ pub mod java {
     pub const COLOR_MINECRAFT_WHITE: &str = "color.minecraft.white";
     #[doc = "Yellow"]
     pub const COLOR_MINECRAFT_YELLOW: &str = "color.minecraft.yellow";
+    #[doc = "%s returned value %s"]
+    pub const COMMAND_COMPUTE_RESULT_NAMED_EXACT: &str = "command.compute.result.named.exact";
+    #[doc = "%s returned invalid value (%s)"]
+    pub const COMMAND_COMPUTE_RESULT_NAMED_INVALID: &str = "command.compute.result.named.invalid";
+    #[doc = "%s returned value %s (rounded to %s)"]
+    pub const COMMAND_COMPUTE_RESULT_NAMED_ROUNDED: &str = "command.compute.result.named.rounded";
+    #[doc = "Number provider returned value %s"]
+    pub const COMMAND_COMPUTE_RESULT_UNNAMED_EXACT: &str = "command.compute.result.unnamed.exact";
+    #[doc = "Number provider returned invalid value (%s)"]
+    pub const COMMAND_COMPUTE_RESULT_UNNAMED_INVALID: &str =
+        "command.compute.result.unnamed.invalid";
+    #[doc = "Number provider returned value %s (rounded to %s)"]
+    pub const COMMAND_COMPUTE_RESULT_UNNAMED_ROUNDED: &str =
+        "command.compute.result.unnamed.rounded";
     #[doc = "<--[HERE]"]
     pub const COMMAND_CONTEXT_HERE: &str = "command.context.here";
     #[doc = "%s at position %s: %s"]
@@ -6235,7 +6446,7 @@ pub mod java {
     pub const COMMANDS_BOSSBAR_GET_VALUE: &str = "commands.bossbar.get.value";
     #[doc = "Custom bossbar %s is currently hidden"]
     pub const COMMANDS_BOSSBAR_GET_VISIBLE_HIDDEN: &str = "commands.bossbar.get.visible.hidden";
-    #[doc = "Custom bossbar %s is currently shown"]
+    #[doc = "Custom bossbar %s is currently visible"]
     pub const COMMANDS_BOSSBAR_GET_VISIBLE_VISIBLE: &str = "commands.bossbar.get.visible.visible";
     #[doc = "There are no custom bossbars active"]
     pub const COMMANDS_BOSSBAR_LIST_BARS_NONE: &str = "commands.bossbar.list.bars.none";
@@ -6249,7 +6460,7 @@ pub mod java {
     pub const COMMANDS_BOSSBAR_SET_COLOR_UNCHANGED: &str = "commands.bossbar.set.color.unchanged";
     #[doc = "Custom bossbar %s has changed maximum to %s"]
     pub const COMMANDS_BOSSBAR_SET_MAX_SUCCESS: &str = "commands.bossbar.set.max.success";
-    #[doc = "Nothing changed. That's already the max of this bossbar"]
+    #[doc = "Nothing changed. That's already the maximum of this bossbar"]
     pub const COMMANDS_BOSSBAR_SET_MAX_UNCHANGED: &str = "commands.bossbar.set.max.unchanged";
     #[doc = "Custom bossbar %s has been renamed"]
     pub const COMMANDS_BOSSBAR_SET_NAME_SUCCESS: &str = "commands.bossbar.set.name.success";
@@ -6557,6 +6768,8 @@ pub mod java {
     pub const COMMANDS_FILL_SUCCESS: &str = "commands.fill.success";
     #[doc = "Too many blocks in the specified area (maximum %s, but specified %s)"]
     pub const COMMANDS_FILL_TOOBIG: &str = "commands.fill.toobig";
+    #[doc = "No biome entries were changed"]
+    pub const COMMANDS_FILLBIOME_NO_CHANGES: &str = "commands.fillbiome.no_changes";
     #[doc = "Biomes set between %s, %s, %s and %s, %s, %s"]
     pub const COMMANDS_FILLBIOME_SUCCESS: &str = "commands.fillbiome.success";
     #[doc = "%s biome entry/entries set between %s, %s, %s and %s, %s, %s"]
@@ -6626,9 +6839,11 @@ pub mod java {
     pub const COMMANDS_GAMEMODE_SUCCESS_OTHER: &str = "commands.gamemode.success.other";
     #[doc = "Set own game mode to %s"]
     pub const COMMANDS_GAMEMODE_SUCCESS_SELF: &str = "commands.gamemode.success.self";
-    #[doc = "Gamerule %s is currently set to: %s"]
+    #[doc = "Game rule %s is already set to %s"]
+    pub const COMMANDS_GAMERULE_NOT_SET: &str = "commands.gamerule.not_set";
+    #[doc = "Game rule %s is currently set to %s"]
     pub const COMMANDS_GAMERULE_QUERY: &str = "commands.gamerule.query";
-    #[doc = "Gamerule %s is now set to: %s"]
+    #[doc = "Game rule %s is now set to %s"]
     pub const COMMANDS_GAMERULE_SET: &str = "commands.gamerule.set";
     #[doc = "Can't give more than %s of %s"]
     pub const COMMANDS_GIVE_FAILED_TOOMANYITEMS: &str = "commands.give.failed.toomanyitems";
@@ -6638,8 +6853,33 @@ pub mod java {
     pub const COMMANDS_GIVE_SUCCESS_SINGLE: &str = "commands.give.success.single";
     #[doc = "Unknown command or insufficient permissions"]
     pub const COMMANDS_HELP_FAILED: &str = "commands.help.failed";
+    #[doc = "Modified %s slot(s) at %s, %s, %s"]
+    pub const COMMANDS_ITEM_BLOCK_MODIFY_SUCCESS: &str = "commands.item.block.modify.success";
+    #[doc = "Replaced %s slot(s) at %s, %s, %s"]
+    pub const COMMANDS_ITEM_BLOCK_REPLACE_SUCCESS: &str = "commands.item.block.replace.success";
+    #[doc = "Replaced %s slot(s) at %s, %s, %s with %s"]
+    pub const COMMANDS_ITEM_BLOCK_REPLACE_SUCCESS_KNOWN_ITEM: &str =
+        "commands.item.block.replace.success.known_item";
     #[doc = "Replaced a slot at %s, %s, %s with %s"]
     pub const COMMANDS_ITEM_BLOCK_SET_SUCCESS: &str = "commands.item.block.set.success";
+    #[doc = "Modified slot(s) on %s entities"]
+    pub const COMMANDS_ITEM_ENTITY_MODIFY_SUCCESS_MULTIPLE: &str =
+        "commands.item.entity.modify.success.multiple";
+    #[doc = "Modified %s slot(s) on %s"]
+    pub const COMMANDS_ITEM_ENTITY_MODIFY_SUCCESS_SINGLE: &str =
+        "commands.item.entity.modify.success.single";
+    #[doc = "Replaced slot(s) on %s entities"]
+    pub const COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_MULTIPLE: &str =
+        "commands.item.entity.replace.success.multiple";
+    #[doc = "Replaced slot(s) on %s entities with %s"]
+    pub const COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_MULTIPLE_KNOWN_ITEM: &str =
+        "commands.item.entity.replace.success.multiple.known_item";
+    #[doc = "Replaced %s slot(s) on %s"]
+    pub const COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_SINGLE: &str =
+        "commands.item.entity.replace.success.single";
+    #[doc = "Replaced %s slot(s) on %s with %s"]
+    pub const COMMANDS_ITEM_ENTITY_REPLACE_SUCCESS_SINGLE_KNOWN_ITEM: &str =
+        "commands.item.entity.replace.success.single.known_item";
     #[doc = "Replaced a slot on %s entities with %s"]
     pub const COMMANDS_ITEM_ENTITY_SET_SUCCESS_MULTIPLE: &str =
         "commands.item.entity.set.success.multiple";
@@ -6648,8 +6888,16 @@ pub mod java {
         "commands.item.entity.set.success.single";
     #[doc = "The source does not have slot %s"]
     pub const COMMANDS_ITEM_SOURCE_NO_SUCH_SLOT: &str = "commands.item.source.no_such_slot";
+    #[doc = "The source does not have specified slots"]
+    pub const COMMANDS_ITEM_SOURCE_NO_SUCH_SLOT_UNNAMED: &str =
+        "commands.item.source.no_such_slot.unnamed";
     #[doc = "Source position %s, %s, %s is not a container"]
     pub const COMMANDS_ITEM_SOURCE_NOT_A_CONTAINER: &str = "commands.item.source.not_a_container";
+    #[doc = "No targets accepted items into specified slots"]
+    pub const COMMANDS_ITEM_TARGET_FAILED: &str = "commands.item.target.failed";
+    #[doc = "No targets accepted item %s into specified slots"]
+    pub const COMMANDS_ITEM_TARGET_FAILED_KNOWN_ITEM: &str =
+        "commands.item.target.failed.known_item";
     #[doc = "No targets accepted item %s into slot %s"]
     pub const COMMANDS_ITEM_TARGET_NO_CHANGED_KNOWN_ITEM: &str =
         "commands.item.target.no_changed.known_item";
@@ -6657,6 +6905,9 @@ pub mod java {
     pub const COMMANDS_ITEM_TARGET_NO_CHANGES: &str = "commands.item.target.no_changes";
     #[doc = "The target does not have slot %s"]
     pub const COMMANDS_ITEM_TARGET_NO_SUCH_SLOT: &str = "commands.item.target.no_such_slot";
+    #[doc = "The target does not have specified slots"]
+    pub const COMMANDS_ITEM_TARGET_NO_SUCH_SLOT_UNNAMED: &str =
+        "commands.item.target.no_such_slot.unnamed";
     #[doc = "Target position %s, %s, %s is not a container"]
     pub const COMMANDS_ITEM_TARGET_NOT_A_CONTAINER: &str = "commands.item.target.not_a_container";
     #[doc = "Failed to dump JFR recording: %s"]
@@ -6667,7 +6918,7 @@ pub mod java {
     pub const COMMANDS_JFR_STARTED: &str = "commands.jfr.started";
     #[doc = "JFR profiling stopped and dumped to %s"]
     pub const COMMANDS_JFR_STOPPED: &str = "commands.jfr.stopped";
-    #[doc = "Cannot kick server owner in LAN game"]
+    #[doc = "Cannot kick the server owner in a LAN game"]
     pub const COMMANDS_KICK_OWNER_FAILED: &str = "commands.kick.owner.failed";
     #[doc = "Cannot kick in an offline singleplayer game"]
     pub const COMMANDS_KICK_SINGLEPLAYER_FAILED: &str = "commands.kick.singleplayer.failed";
@@ -6699,7 +6950,7 @@ pub mod java {
     pub const COMMANDS_MESSAGE_DISPLAY_INCOMING: &str = "commands.message.display.incoming";
     #[doc = "You whisper to %s: %s"]
     pub const COMMANDS_MESSAGE_DISPLAY_OUTGOING: &str = "commands.message.display.outgoing";
-    #[doc = "Nothing changed. The player already is an operator"]
+    #[doc = "Nothing changed. The player is already an operator"]
     pub const COMMANDS_OP_FAILED: &str = "commands.op.failed";
     #[doc = "Made %s a server operator"]
     pub const COMMANDS_OP_SUCCESS: &str = "commands.op.success";
@@ -6725,7 +6976,7 @@ pub mod java {
     pub const COMMANDS_PERF_REPORTFAILED: &str = "commands.perf.reportFailed";
     #[doc = "Created debug report in %s"]
     pub const COMMANDS_PERF_REPORTSAVED: &str = "commands.perf.reportSaved";
-    #[doc = "Started 10 second performance profiling run (use '/perf stop' to stop early)"]
+    #[doc = "Started a 10-second performance profiling run (use '/perf stop' to stop early)"]
     pub const COMMANDS_PERF_STARTED: &str = "commands.perf.started";
     #[doc = "Stopped performance profiling after %s second(s) and %s tick(s) (%s tick(s) per second)"]
     pub const COMMANDS_PERF_STOPPED: &str = "commands.perf.stopped";
@@ -6735,6 +6986,8 @@ pub mod java {
     pub const COMMANDS_PLACE_FEATURE_INVALID: &str = "commands.place.feature.invalid";
     #[doc = "Placed \"%s\" at %s, %s, %s"]
     pub const COMMANDS_PLACE_FEATURE_SUCCESS: &str = "commands.place.feature.success";
+    #[doc = "Placed feature at %s, %s, %s"]
+    pub const COMMANDS_PLACE_FEATURE_SUCCESS_INLINE: &str = "commands.place.feature.success.inline";
     #[doc = "Failed to generate jigsaw"]
     pub const COMMANDS_PLACE_JIGSAW_FAILED: &str = "commands.place.jigsaw.failed";
     #[doc = "There is no template pool with type \"%s\""]
@@ -6759,6 +7012,34 @@ pub mod java {
     pub const COMMANDS_PLAYSOUND_SUCCESS_MULTIPLE: &str = "commands.playsound.success.multiple";
     #[doc = "Played sound %s to %s"]
     pub const COMMANDS_PLAYSOUND_SUCCESS_SINGLE: &str = "commands.playsound.success.single";
+    #[doc = "Player already has the specified post effect"]
+    pub const COMMANDS_POSTEFFECT_ADD_FAILED: &str = "commands.posteffect.add.failed";
+    #[doc = "Added post effect %s to %s players"]
+    pub const COMMANDS_POSTEFFECT_ADD_SUCCESS_MULTIPLE: &str =
+        "commands.posteffect.add.success.multiple";
+    #[doc = "Added post effect %s to %s"]
+    pub const COMMANDS_POSTEFFECT_ADD_SUCCESS_SINGLE: &str =
+        "commands.posteffect.add.success.single";
+    #[doc = "Player does not have any post effects to remove"]
+    pub const COMMANDS_POSTEFFECT_CLEAR_FAILED: &str = "commands.posteffect.clear.failed";
+    #[doc = "Removed all post effects from %s players"]
+    pub const COMMANDS_POSTEFFECT_CLEAR_SUCCESS_MULTIPLE: &str =
+        "commands.posteffect.clear.success.multiple";
+    #[doc = "Removed all post effects from %s"]
+    pub const COMMANDS_POSTEFFECT_CLEAR_SUCCESS_SINGLE: &str =
+        "commands.posteffect.clear.success.single";
+    #[doc = "Player %s does not have any post effects"]
+    pub const COMMANDS_POSTEFFECT_LIST_EMPTY: &str = "commands.posteffect.list.empty";
+    #[doc = "Player %s has %s post effects: %s"]
+    pub const COMMANDS_POSTEFFECT_LIST_SUCCESS: &str = "commands.posteffect.list.success";
+    #[doc = "Player does not have the specified post effect"]
+    pub const COMMANDS_POSTEFFECT_REMOVE_FAILED: &str = "commands.posteffect.remove.failed";
+    #[doc = "Removed post effect %s from %s players"]
+    pub const COMMANDS_POSTEFFECT_REMOVE_SUCCESS_MULTIPLE: &str =
+        "commands.posteffect.remove.success.multiple";
+    #[doc = "Removed post effect %s from %s"]
+    pub const COMMANDS_POSTEFFECT_REMOVE_SUCCESS_SINGLE: &str =
+        "commands.posteffect.remove.success.single";
     #[doc = "Copy Component"]
     pub const COMMANDS_PROFILE_FETCH_COPY_COMPONENT: &str = "commands.profile_fetch.copy_component";
     #[doc = "Failed to serialize profile: %s"]
@@ -6791,9 +7072,9 @@ pub mod java {
     pub const COMMANDS_PUBLISH_STARTED_ONLINE: &str = "commands.publish.started.online";
     #[doc = "Multiplayer game is now hosted on port %s"]
     pub const COMMANDS_PUBLISH_SUCCESS: &str = "commands.publish.success";
-    #[doc = "The range of the random value must be at most 2147483646"]
+    #[doc = "The range of the random value must be at most 2147483647"]
     pub const COMMANDS_RANDOM_ERROR_RANGE_TOO_LARGE: &str = "commands.random.error.range_too_large";
-    #[doc = "The range of the random value must be at least 2"]
+    #[doc = "The range of the random value must be at least 1"]
     pub const COMMANDS_RANDOM_ERROR_RANGE_TOO_SMALL: &str = "commands.random.error.range_too_small";
     #[doc = "Reset %s random sequence(s)"]
     pub const COMMANDS_RANDOM_RESET_ALL_SUCCESS: &str = "commands.random.reset.all.success";
@@ -7013,7 +7294,7 @@ pub mod java {
     #[doc = "The player idle timeout is now disabled"]
     pub const COMMANDS_SETIDLETIMEOUT_SUCCESS_DISABLED: &str =
         "commands.setidletimeout.success.disabled";
-    #[doc = "Can only set the world spawn for overworld"]
+    #[doc = "Can only set the world spawn for the Overworld"]
     pub const COMMANDS_SETWORLDSPAWN_FAILURE_NOT_OVERWORLD: &str =
         "commands.setworldspawn.failure.not_overworld";
     #[doc = "Set the world spawn point to %s, %s, %s [%s]"]
@@ -7068,15 +7349,15 @@ pub mod java {
         "commands.stopsound.success.sourceless.sound";
     #[doc = "Stopwatch '%s' already exists"]
     pub const COMMANDS_STOPWATCH_ALREADY_EXISTS: &str = "commands.stopwatch.already_exists";
-    #[doc = "Created Stopwatch '%s'"]
+    #[doc = "Created stopwatch '%s'"]
     pub const COMMANDS_STOPWATCH_CREATE_SUCCESS: &str = "commands.stopwatch.create.success";
     #[doc = "Stopwatch '%s' does not exist"]
     pub const COMMANDS_STOPWATCH_DOES_NOT_EXIST: &str = "commands.stopwatch.does_not_exist";
     #[doc = "Stopwatch '%s' has run for %ss"]
     pub const COMMANDS_STOPWATCH_QUERY: &str = "commands.stopwatch.query";
-    #[doc = "Removed Stopwatch '%s'"]
+    #[doc = "Removed stopwatch '%s'"]
     pub const COMMANDS_STOPWATCH_REMOVE_SUCCESS: &str = "commands.stopwatch.remove.success";
-    #[doc = "Restarted Stopwatch '%s'"]
+    #[doc = "Restarted stopwatch '%s'"]
     pub const COMMANDS_STOPWATCH_RESTART_SUCCESS: &str = "commands.stopwatch.restart.success";
     #[doc = "Unable to summon entity"]
     pub const COMMANDS_SUMMON_FAILED: &str = "commands.summon.failed";
@@ -7102,11 +7383,11 @@ pub mod java {
     pub const COMMANDS_TAG_ADD_SUCCESS_SINGLE: &str = "commands.tag.add.success.single";
     #[doc = "There are no tags on the %s entities"]
     pub const COMMANDS_TAG_LIST_MULTIPLE_EMPTY: &str = "commands.tag.list.multiple.empty";
-    #[doc = "The %s entities have %s total tags: %s"]
+    #[doc = "The %s entities have %s total tag(s): %s"]
     pub const COMMANDS_TAG_LIST_MULTIPLE_SUCCESS: &str = "commands.tag.list.multiple.success";
     #[doc = "%s has no tags"]
     pub const COMMANDS_TAG_LIST_SINGLE_EMPTY: &str = "commands.tag.list.single.empty";
-    #[doc = "%s has %s tags: %s"]
+    #[doc = "%s has %s tag(s): %s"]
     pub const COMMANDS_TAG_LIST_SINGLE_SUCCESS: &str = "commands.tag.list.single.success";
     #[doc = "Target does not have this tag"]
     pub const COMMANDS_TAG_REMOVE_FAILED: &str = "commands.tag.remove.failed";
@@ -7306,6 +7587,10 @@ pub mod java {
     pub const COMMANDS_TIME_NO_TIME_MARKER_FOUND: &str = "commands.time.no_time_marker_found";
     #[doc = "Paused clock %s"]
     pub const COMMANDS_TIME_PAUSE: &str = "commands.time.pause";
+    #[doc = "Clock %s is already paused"]
+    pub const COMMANDS_TIME_PAUSE_ALREADY_PAUSED: &str = "commands.time.pause.already_paused";
+    #[doc = "Clock %s is already running"]
+    pub const COMMANDS_TIME_PAUSE_ALREADY_RUNNING: &str = "commands.time.pause.already_running";
     #[doc = "The time is %s"]
     pub const COMMANDS_TIME_QUERY: &str = "commands.time.query";
     #[doc = "Clock %s is at %s tick(s)"]
@@ -7319,12 +7604,19 @@ pub mod java {
         "commands.time.query.timeline.repetitions";
     #[doc = "Clock %s will now advance at %sx normal rate"]
     pub const COMMANDS_TIME_RATE: &str = "commands.time.rate";
+    #[doc = "Clock %s is already advancing at %sx normal rate"]
+    pub const COMMANDS_TIME_RATE_ALREADY_SAME: &str = "commands.time.rate.already_same";
     #[doc = "Resumed clock %s"]
     pub const COMMANDS_TIME_RESUME: &str = "commands.time.resume";
     #[doc = "Set the time to %s"]
     pub const COMMANDS_TIME_SET: &str = "commands.time.set";
     #[doc = "Set %s to %s tick(s)"]
     pub const COMMANDS_TIME_SET_ABSOLUTE: &str = "commands.time.set.absolute";
+    #[doc = "Clock %s is already set to %s tick(s)"]
+    pub const COMMANDS_TIME_SET_ALREADY_AT_TIME: &str = "commands.time.set.already_at_time";
+    #[doc = "Clock %s is already at time marker %s"]
+    pub const COMMANDS_TIME_SET_ALREADY_AT_TIME_MARKER: &str =
+        "commands.time.set.already_at_time_marker";
     #[doc = "Set %s to time marker %s"]
     pub const COMMANDS_TIME_SET_TIME_MARKER: &str = "commands.time.set.time_marker";
     #[doc = "Timeline %s is not valid for clock %s"]
@@ -7411,7 +7703,7 @@ pub mod java {
     pub const COMMANDS_WEATHER_SET_CLEAR: &str = "commands.weather.set.clear";
     #[doc = "Set the weather to rain"]
     pub const COMMANDS_WEATHER_SET_RAIN: &str = "commands.weather.set.rain";
-    #[doc = "Set the weather to rain & thunder"]
+    #[doc = "Set the weather to rain and thunder"]
     pub const COMMANDS_WEATHER_SET_THUNDER: &str = "commands.weather.set.thunder";
     #[doc = "Player is already whitelisted"]
     pub const COMMANDS_WHITELIST_ADD_FAILED: &str = "commands.whitelist.add.failed";
@@ -7462,7 +7754,7 @@ pub mod java {
         "commands.worldborder.set.failed.nochange";
     #[doc = "World border cannot be smaller than 1 block wide"]
     pub const COMMANDS_WORLDBORDER_SET_FAILED_SMALL: &str = "commands.worldborder.set.failed.small";
-    #[doc = "Growing the world border to %s blocks wide over %s seconds"]
+    #[doc = "Growing the world border to %s block(s) wide over %s second(s)"]
     pub const COMMANDS_WORLDBORDER_SET_GROW: &str = "commands.worldborder.set.grow";
     #[doc = "Set the world border to %s block(s) wide"]
     pub const COMMANDS_WORLDBORDER_SET_IMMEDIATE: &str = "commands.worldborder.set.immediate";
@@ -7587,7 +7879,7 @@ pub mod java {
     pub const CONTAINER_REPAIR_EXPENSIVE: &str = "container.repair.expensive";
     #[doc = "Shulker Box"]
     pub const CONTAINER_SHULKERBOX: &str = "container.shulkerBox";
-    #[doc = "%s x%s"]
+    #[doc = "%s x %s"]
     pub const CONTAINER_SHULKERBOX_ITEMCOUNT: &str = "container.shulkerBox.itemCount";
     #[doc = "and %s more..."]
     pub const CONTAINER_SHULKERBOX_MORE: &str = "container.shulkerBox.more";
@@ -7722,7 +8014,7 @@ pub mod java {
     #[doc = "This world contains invalid or corrupted save data."]
     pub const DATAPACKFAILURE_SAFEMODE_FAILED_DESCRIPTION: &str =
         "datapackFailure.safeMode.failed.description";
-    #[doc = "Failed to load world in Safe Mode."]
+    #[doc = "Failed to load world in Safe Mode"]
     pub const DATAPACKFAILURE_SAFEMODE_FAILED_TITLE: &str = "datapackFailure.safeMode.failed.title";
     #[doc = "Errors in the currently selected data pack(s) prevented the world from loading.\nYou can either try to load it with only the vanilla data pack (\"Safe Mode\"), or go back to the title screen and fix it manually."]
     pub const DATAPACKFAILURE_TITLE: &str = "datapackFailure.title";
@@ -7886,6 +8178,8 @@ pub mod java {
     pub const DEATH_ATTACK_STING_PLAYER: &str = "death.attack.sting.player";
     #[doc = "%1$s died because not just the floor is lava"]
     pub const DEATH_ATTACK_SULFURCUBEHOT: &str = "death.attack.sulfurCubeHot";
+    #[doc = "%2$s showed %1$s that not just the floor is lava using %3$s"]
+    pub const DEATH_ATTACK_SULFURCUBEHOT_ITEM: &str = "death.attack.sulfurCubeHot.item";
     #[doc = "%2$s showed %1$s that not just the floor is lava"]
     pub const DEATH_ATTACK_SULFURCUBEHOT_PLAYER: &str = "death.attack.sulfurCubeHot.player";
     #[doc = "%1$s was poked to death by a sweet berry bush"]
@@ -8010,6 +8304,10 @@ pub mod java {
     pub const DEBUG_HELP_HELP: &str = "debug.help.help";
     #[doc = "Key bindings:"]
     pub const DEBUG_HELP_MESSAGE: &str = "debug.help.message";
+    #[doc = "Improved transparency: disabled"]
+    pub const DEBUG_IMPROVEDTRANSPARENCY_OFF: &str = "debug.improvedTransparency.off";
+    #[doc = "Improved transparency: enabled"]
+    pub const DEBUG_IMPROVEDTRANSPARENCY_ON: &str = "debug.improvedTransparency.on";
     #[doc = "Copied client-side block data to clipboard"]
     pub const DEBUG_INSPECT_CLIENT_BLOCK: &str = "debug.inspect.client.block";
     #[doc = "Copied client-side entity data to clipboard"]
@@ -8026,7 +8324,7 @@ pub mod java {
     pub const DEBUG_OPTIONS_CATEGORY_TEXT: &str = "debug.options.category.text";
     #[doc = "F3 + F6 = Edit debug options"]
     pub const DEBUG_OPTIONS_HELP: &str = "debug.options.help";
-    #[doc = "Not visible when debug info is reduced"]
+    #[doc = "Not visible when debug info is reduced."]
     pub const DEBUG_OPTIONS_NOTALLOWED_TOOLTIP: &str = "debug.options.notAllowed.tooltip";
     #[doc = "Default profile"]
     pub const DEBUG_OPTIONS_PROFILE_DEFAULT: &str = "debug.options.profile.default";
@@ -8169,7 +8467,7 @@ pub mod java {
     #[doc = "Are you sure you want to discard your pending game rule changes?"]
     pub const EDITGAMERULE_INGAME_DISCARDCHANGES_MESSAGE: &str =
         "editGamerule.inGame.discardChanges.message";
-    #[doc = "Game rule Changes"]
+    #[doc = "Game Rule Changes"]
     pub const EDITGAMERULE_INGAME_DISCARDCHANGES_TITLE: &str =
         "editGamerule.inGame.discardChanges.title";
     #[doc = "Retrieving game rules..."]
@@ -8446,6 +8744,8 @@ pub mod java {
     pub const ENTITY_MINECRAFT_CREAKING_TRANSIENT: &str = "entity.minecraft.creaking_transient";
     #[doc = "Creeper"]
     pub const ENTITY_MINECRAFT_CREEPER: &str = "entity.minecraft.creeper";
+    #[doc = "Cushion"]
+    pub const ENTITY_MINECRAFT_CUSHION: &str = "entity.minecraft.cushion";
     #[doc = "Dark Oak Boat"]
     pub const ENTITY_MINECRAFT_DARK_OAK_BOAT: &str = "entity.minecraft.dark_oak_boat";
     #[doc = "Dark Oak Boat with Chest"]
@@ -8602,6 +8902,10 @@ pub mod java {
     pub const ENTITY_MINECRAFT_PLAYER: &str = "entity.minecraft.player";
     #[doc = "Polar Bear"]
     pub const ENTITY_MINECRAFT_POLAR_BEAR: &str = "entity.minecraft.polar_bear";
+    #[doc = "Poplar Boat"]
+    pub const ENTITY_MINECRAFT_POPLAR_BOAT: &str = "entity.minecraft.poplar_boat";
+    #[doc = "Poplar Boat with Chest"]
+    pub const ENTITY_MINECRAFT_POPLAR_CHEST_BOAT: &str = "entity.minecraft.poplar_chest_boat";
     #[doc = "Potion"]
     pub const ENTITY_MINECRAFT_POTION: &str = "entity.minecraft.potion";
     #[doc = "Pufferfish"]
@@ -8855,14 +9159,41 @@ pub mod java {
     pub const EVENT_MINECRAFT_RAID_VICTORY: &str = "event.minecraft.raid.victory";
     #[doc = "Raid - Victory"]
     pub const EVENT_MINECRAFT_RAID_VICTORY_FULL: &str = "event.minecraft.raid.victory.full";
+    #[doc = "Bamboo Camp Map"]
+    pub const FILLED_MAP_BAMBOO_CAMP_MAP: &str = "filled_map.bamboo_camp_map";
+    #[doc = "Bamboo Jungle Abandoned Camp Map"]
+    pub const FILLED_MAP_BAMBOO_JUNGLE_ABANDONED_CAMP: &str =
+        "filled_map.bamboo_jungle_abandoned_camp";
+    #[doc = "Birch Forest Abandoned Camp Map"]
+    pub const FILLED_MAP_BIRCH_FOREST_ABANDONED_CAMP: &str =
+        "filled_map.birch_forest_abandoned_camp";
+    #[doc = "Birch Forest Camp Map"]
+    pub const FILLED_MAP_BIRCH_FOREST_CAMP_MAP: &str = "filled_map.birch_forest_camp_map";
     #[doc = "Buried Treasure Map"]
     pub const FILLED_MAP_BURIED_TREASURE: &str = "filled_map.buried_treasure";
+    #[doc = "Cherry Grove Abandoned Camp Map"]
+    pub const FILLED_MAP_CHERRY_GROVE_ABANDONED_CAMP: &str =
+        "filled_map.cherry_grove_abandoned_camp";
+    #[doc = "Cherry Grove Camp Map"]
+    pub const FILLED_MAP_CHERRY_GROVE_CAMP_MAP: &str = "filled_map.cherry_grove_camp_map";
+    #[doc = "Dappled Forest Abandoned Camp Map"]
+    pub const FILLED_MAP_DAPPLED_FOREST_ABANDONED_CAMP: &str =
+        "filled_map.dappled_forest_abandoned_camp";
+    #[doc = "Dappled Forest Camp Map"]
+    pub const FILLED_MAP_DAPPLED_FOREST_CAMP_MAP: &str = "filled_map.dappled_forest_camp_map";
     #[doc = "Jungle Explorer Map"]
     pub const FILLED_MAP_EXPLORER_JUNGLE: &str = "filled_map.explorer_jungle";
     #[doc = "Swamp Explorer Map"]
     pub const FILLED_MAP_EXPLORER_SWAMP: &str = "filled_map.explorer_swamp";
+    #[doc = "Flower Forest Abandoned Camp Map"]
+    pub const FILLED_MAP_FLOWER_FOREST_ABANDONED_CAMP: &str =
+        "filled_map.flower_forest_abandoned_camp";
+    #[doc = "Flower Forest Camp Map"]
+    pub const FILLED_MAP_FLOWER_FOREST_CAMP_MAP: &str = "filled_map.flower_forest_camp_map";
     #[doc = "ID #%s"]
     pub const FILLED_MAP_ID: &str = "filled_map.id";
+    #[doc = "Jungle Temple Map"]
+    pub const FILLED_MAP_JUNGLE_TEMPLE: &str = "filled_map.jungle_temple";
     #[doc = "(Level %s/%s)"]
     pub const FILLED_MAP_LEVEL: &str = "filled_map.level";
     #[doc = "Locked"]
@@ -8871,8 +9202,16 @@ pub mod java {
     pub const FILLED_MAP_MANSION: &str = "filled_map.mansion";
     #[doc = "Ocean Explorer Map"]
     pub const FILLED_MAP_MONUMENT: &str = "filled_map.monument";
+    #[doc = "Pale Garden Abandoned Camp Map"]
+    pub const FILLED_MAP_PALE_GARDEN_ABANDONED_CAMP: &str = "filled_map.pale_garden_abandoned_camp";
+    #[doc = "Pale Garden Camp Map"]
+    pub const FILLED_MAP_PALE_GARDEN_CAMP_MAP: &str = "filled_map.pale_garden_camp_map";
     #[doc = "Scaling at 1:%s"]
     pub const FILLED_MAP_SCALE: &str = "filled_map.scale";
+    #[doc = "Swamp Abandoned Camp Map"]
+    pub const FILLED_MAP_SWAMP_ABANDONED_CAMP: &str = "filled_map.swamp_abandoned_camp";
+    #[doc = "Swamp Camp Map"]
+    pub const FILLED_MAP_SWAMP_CAMP_MAP: &str = "filled_map.swamp_camp_map";
     #[doc = "Trial Explorer Map"]
     pub const FILLED_MAP_TRIAL_CHAMBERS: &str = "filled_map.trial_chambers";
     #[doc = "Unknown Map"]
@@ -8887,6 +9226,11 @@ pub mod java {
     pub const FILLED_MAP_VILLAGE_SNOWY: &str = "filled_map.village_snowy";
     #[doc = "Taiga Village Map"]
     pub const FILLED_MAP_VILLAGE_TAIGA: &str = "filled_map.village_taiga";
+    #[doc = "Windswept Forest Abandoned Camp Map"]
+    pub const FILLED_MAP_WINDSWEPT_FOREST_ABANDONED_CAMP: &str =
+        "filled_map.windswept_forest_abandoned_camp";
+    #[doc = "Windswept Forest Camp Map"]
+    pub const FILLED_MAP_WINDSWEPT_FOREST_CAMP_MAP: &str = "filled_map.windswept_forest_camp_map";
     #[doc = "Bottomless Pit"]
     pub const FLAT_WORLD_PRESET_MINECRAFT_BOTTOMLESS_PIT: &str =
         "flat_world_preset.minecraft.bottomless_pit";
@@ -8977,7 +9321,7 @@ pub mod java {
     pub const GAMERULE_DODAYLIGHTCYCLE: &str = "gamerule.doDaylightCycle";
     #[doc = "Drop entity equipment"]
     pub const GAMERULE_DOENTITYDROPS: &str = "gamerule.doEntityDrops";
-    #[doc = "Controls drops from minecarts (including inventories), item frames, boats, etc."]
+    #[doc = "Controls drops from Minecarts (including inventories), Item Frames, Boats, etc."]
     pub const GAMERULE_DOENTITYDROPS_DESCRIPTION: &str = "gamerule.doEntityDrops.description";
     #[doc = "Update fire"]
     pub const GAMERULE_DOFIRETICK: &str = "gamerule.doFireTick";
@@ -9080,7 +9424,7 @@ pub mod java {
     #[doc = "Fire spread radius"]
     pub const GAMERULE_MINECRAFT_FIRE_SPREAD_RADIUS_AROUND_PLAYER: &str =
         "gamerule.minecraft.fire_spread_radius_around_player";
-    #[doc = "The radius in blocks around a player in which fire can spread"]
+    #[doc = "The radius in blocks around a player in which fire can spread."]
     pub const GAMERULE_MINECRAFT_FIRE_SPREAD_RADIUS_AROUND_PLAYER_DESCRIPTION: &str =
         "gamerule.minecraft.fire_spread_radius_around_player.description";
     #[doc = "Do player movement check"]
@@ -9143,7 +9487,7 @@ pub mod java {
         "gamerule.snowAccumulationHeight.description";
     #[doc = "Spawn chunk radius"]
     pub const GAMERULE_SPAWNCHUNKRADIUS: &str = "gamerule.spawnChunkRadius";
-    #[doc = "The amount of chunks that stay loaded around the overworld spawn position."]
+    #[doc = "The amount of chunks that stay loaded around the Overworld spawn position."]
     pub const GAMERULE_SPAWNCHUNKRADIUS_DESCRIPTION: &str = "gamerule.spawnChunkRadius.description";
     #[doc = "Spawn Monsters"]
     pub const GAMERULE_SPAWNMONSTERS: &str = "gamerule.spawnMonsters";
@@ -9558,7 +9902,7 @@ pub mod java {
     #[doc = "Friends List is not working right now.\n\nTry again later."]
     pub const GUI_FRIENDS_ERROR_TEMPORARY_UNAVAILABLE: &str =
         "gui.friends.error.temporary_unavailable";
-    #[doc = "Invalid token supplied. Restart your game and launcher, then try again"]
+    #[doc = "Invalid token supplied. Restart your game and launcher, then try again."]
     pub const GUI_FRIENDS_ERROR_UNAUTHORIZED: &str = "gui.friends.error.unauthorized";
     #[doc = "The Friends List service is currently unavailable. Please check your connection and try again later."]
     pub const GUI_FRIENDS_ERROR_UNAVAILABLE_MESSAGE: &str = "gui.friends.error.unavailable.message";
@@ -9757,7 +10101,7 @@ pub mod java {
     pub const GUI_RECIPEBOOK_TOGGLERECIPES_SMOKABLE: &str = "gui.recipebook.toggleRecipes.smokable";
     #[doc = "Remove"]
     pub const GUI_REMOVE: &str = "gui.remove";
-    #[doc = "Report To Server"]
+    #[doc = "Report to Server"]
     pub const GUI_REPORT_TO_SERVER: &str = "gui.report_to_server";
     #[doc = "Search..."]
     pub const GUI_SELECTWORLD_SEARCH: &str = "gui.selectWorld.search";
@@ -9897,6 +10241,10 @@ pub mod java {
     pub const ITEM_DYED: &str = "item.dyed";
     #[doc = "Intangible"]
     pub const ITEM_INTANGIBLE: &str = "item.intangible";
+    #[doc = "Abandoned Camp Map"]
+    pub const ITEM_MINECRAFT_ABANDONED_CAMP_MAP: &str = "item.minecraft.abandoned_camp_map";
+    #[doc = "Abandoned Campsite Map"]
+    pub const ITEM_MINECRAFT_ABANDONED_CAMPSITE_MAP: &str = "item.minecraft.abandoned_campsite_map";
     #[doc = "Acacia Boat"]
     pub const ITEM_MINECRAFT_ACACIA_BOAT: &str = "item.minecraft.acacia_boat";
     #[doc = "Acacia Boat with Chest"]
@@ -9905,6 +10253,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_ALLAY_SPAWN_EGG: &str = "item.minecraft.allay_spawn_egg";
     #[doc = "Amethyst Shard"]
     pub const ITEM_MINECRAFT_AMETHYST_SHARD: &str = "item.minecraft.amethyst_shard";
+    #[doc = "Ancient City Map"]
+    pub const ITEM_MINECRAFT_ANCIENT_CITY_MAP: &str = "item.minecraft.ancient_city_map";
     #[doc = "Angler Pottery Shard"]
     pub const ITEM_MINECRAFT_ANGLER_POTTERY_SHARD: &str = "item.minecraft.angler_pottery_shard";
     #[doc = "Angler Pottery Sherd"]
@@ -9955,6 +10305,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_BIRCH_CHEST_BOAT: &str = "item.minecraft.birch_chest_boat";
     #[doc = "Black Bundle"]
     pub const ITEM_MINECRAFT_BLACK_BUNDLE: &str = "item.minecraft.black_bundle";
+    #[doc = "Black Cushion"]
+    pub const ITEM_MINECRAFT_BLACK_CUSHION: &str = "item.minecraft.black_cushion";
     #[doc = "Black Dye"]
     pub const ITEM_MINECRAFT_BLACK_DYE: &str = "item.minecraft.black_dye";
     #[doc = "Black Harness"]
@@ -9971,6 +10323,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_BLAZE_SPAWN_EGG: &str = "item.minecraft.blaze_spawn_egg";
     #[doc = "Blue Bundle"]
     pub const ITEM_MINECRAFT_BLUE_BUNDLE: &str = "item.minecraft.blue_bundle";
+    #[doc = "Blue Cushion"]
+    pub const ITEM_MINECRAFT_BLUE_CUSHION: &str = "item.minecraft.blue_cushion";
     #[doc = "Blue Dye"]
     pub const ITEM_MINECRAFT_BLUE_DYE: &str = "item.minecraft.blue_dye";
     #[doc = "Blue Egg"]
@@ -10014,6 +10368,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_BRICK: &str = "item.minecraft.brick";
     #[doc = "Brown Bundle"]
     pub const ITEM_MINECRAFT_BROWN_BUNDLE: &str = "item.minecraft.brown_bundle";
+    #[doc = "Brown Cushion"]
+    pub const ITEM_MINECRAFT_BROWN_CUSHION: &str = "item.minecraft.brown_cushion";
     #[doc = "Brown Dye"]
     pub const ITEM_MINECRAFT_BROWN_DYE: &str = "item.minecraft.brown_dye";
     #[doc = "Brown Egg"]
@@ -10035,6 +10391,16 @@ pub mod java {
     pub const ITEM_MINECRAFT_BUNDLE_FULL: &str = "item.minecraft.bundle.full";
     #[doc = "%s/%s"]
     pub const ITEM_MINECRAFT_BUNDLE_FULLNESS: &str = "item.minecraft.bundle.fullness";
+    #[doc = "Buried Ancient City Map"]
+    pub const ITEM_MINECRAFT_BURIED_ANCIENT_CITY_MAP: &str =
+        "item.minecraft.buried_ancient_city_map";
+    #[doc = "Buried Mineshaft Map"]
+    pub const ITEM_MINECRAFT_BURIED_MINESHAFT_MAP: &str = "item.minecraft.buried_mineshaft_map";
+    #[doc = "Buried Treasure Map"]
+    pub const ITEM_MINECRAFT_BURIED_TREASURE_MAP: &str = "item.minecraft.buried_treasure_map";
+    #[doc = "Buried Trial Chambers Map"]
+    pub const ITEM_MINECRAFT_BURIED_TRIAL_CHAMBERS_MAP: &str =
+        "item.minecraft.buried_trial_chambers_map";
     #[doc = "Burn Pottery Shard"]
     pub const ITEM_MINECRAFT_BURN_POTTERY_SHARD: &str = "item.minecraft.burn_pottery_shard";
     #[doc = "Burn Pottery Sherd"]
@@ -10171,6 +10537,8 @@ pub mod java {
         "item.minecraft.crossbow.projectile.single";
     #[doc = "Cyan Bundle"]
     pub const ITEM_MINECRAFT_CYAN_BUNDLE: &str = "item.minecraft.cyan_bundle";
+    #[doc = "Cyan Cushion"]
+    pub const ITEM_MINECRAFT_CYAN_CUSHION: &str = "item.minecraft.cyan_cushion";
     #[doc = "Cyan Dye"]
     pub const ITEM_MINECRAFT_CYAN_DYE: &str = "item.minecraft.cyan_dye";
     #[doc = "Cyan Harness"]
@@ -10191,6 +10559,10 @@ pub mod java {
     pub const ITEM_MINECRAFT_DEBUG_STICK_SELECT: &str = "item.minecraft.debug_stick.select";
     #[doc = "\"%s\" to %s"]
     pub const ITEM_MINECRAFT_DEBUG_STICK_UPDATE: &str = "item.minecraft.debug_stick.update";
+    #[doc = "Desert Pyramid Map"]
+    pub const ITEM_MINECRAFT_DESERT_PYRAMID_MAP: &str = "item.minecraft.desert_pyramid_map";
+    #[doc = "Desert Village Map"]
+    pub const ITEM_MINECRAFT_DESERT_VILLAGE_MAP: &str = "item.minecraft.desert_village_map";
     #[doc = "Diamond"]
     pub const ITEM_MINECRAFT_DIAMOND: &str = "item.minecraft.diamond";
     #[doc = "Diamond Axe"]
@@ -10293,6 +10665,9 @@ pub mod java {
     pub const ITEM_MINECRAFT_FIREWORK_ROCKET: &str = "item.minecraft.firework_rocket";
     #[doc = "Flight Duration:"]
     pub const ITEM_MINECRAFT_FIREWORK_ROCKET_FLIGHT: &str = "item.minecraft.firework_rocket.flight";
+    #[doc = "Flight Duration: %s"]
+    pub const ITEM_MINECRAFT_FIREWORK_ROCKET_FLIGHT_DURATION: &str =
+        "item.minecraft.firework_rocket.flight_duration";
     #[doc = "%s x %s"]
     pub const ITEM_MINECRAFT_FIREWORK_ROCKET_MULTIPLE_STARS: &str =
         "item.minecraft.firework_rocket.multiple_stars";
@@ -10467,12 +10842,16 @@ pub mod java {
     pub const ITEM_MINECRAFT_GOLDEN_SWORD: &str = "item.minecraft.golden_sword";
     #[doc = "Gray Bundle"]
     pub const ITEM_MINECRAFT_GRAY_BUNDLE: &str = "item.minecraft.gray_bundle";
+    #[doc = "Gray Cushion"]
+    pub const ITEM_MINECRAFT_GRAY_CUSHION: &str = "item.minecraft.gray_cushion";
     #[doc = "Gray Dye"]
     pub const ITEM_MINECRAFT_GRAY_DYE: &str = "item.minecraft.gray_dye";
     #[doc = "Gray Harness"]
     pub const ITEM_MINECRAFT_GRAY_HARNESS: &str = "item.minecraft.gray_harness";
     #[doc = "Green Bundle"]
     pub const ITEM_MINECRAFT_GREEN_BUNDLE: &str = "item.minecraft.green_bundle";
+    #[doc = "Green Cushion"]
+    pub const ITEM_MINECRAFT_GREEN_CUSHION: &str = "item.minecraft.green_cushion";
     #[doc = "Green Dye"]
     pub const ITEM_MINECRAFT_GREEN_DYE: &str = "item.minecraft.green_dye";
     #[doc = "Green Harness"]
@@ -10567,6 +10946,10 @@ pub mod java {
     pub const ITEM_MINECRAFT_JUNGLE_BOAT: &str = "item.minecraft.jungle_boat";
     #[doc = "Jungle Boat with Chest"]
     pub const ITEM_MINECRAFT_JUNGLE_CHEST_BOAT: &str = "item.minecraft.jungle_chest_boat";
+    #[doc = "Jungle Explorer Map"]
+    pub const ITEM_MINECRAFT_JUNGLE_EXPLORER_MAP: &str = "item.minecraft.jungle_explorer_map";
+    #[doc = "Jungle Pyramid Map"]
+    pub const ITEM_MINECRAFT_JUNGLE_PYRAMID_MAP: &str = "item.minecraft.jungle_pyramid_map";
     #[doc = "Knowledge Book"]
     pub const ITEM_MINECRAFT_KNOWLEDGE_BOOK: &str = "item.minecraft.knowledge_book";
     #[doc = "Lapis Lazuli"]
@@ -10589,18 +10972,24 @@ pub mod java {
     pub const ITEM_MINECRAFT_LEATHER_LEGGINGS: &str = "item.minecraft.leather_leggings";
     #[doc = "Light Blue Bundle"]
     pub const ITEM_MINECRAFT_LIGHT_BLUE_BUNDLE: &str = "item.minecraft.light_blue_bundle";
+    #[doc = "Light Blue Cushion"]
+    pub const ITEM_MINECRAFT_LIGHT_BLUE_CUSHION: &str = "item.minecraft.light_blue_cushion";
     #[doc = "Light Blue Dye"]
     pub const ITEM_MINECRAFT_LIGHT_BLUE_DYE: &str = "item.minecraft.light_blue_dye";
     #[doc = "Light Blue Harness"]
     pub const ITEM_MINECRAFT_LIGHT_BLUE_HARNESS: &str = "item.minecraft.light_blue_harness";
     #[doc = "Light Gray Bundle"]
     pub const ITEM_MINECRAFT_LIGHT_GRAY_BUNDLE: &str = "item.minecraft.light_gray_bundle";
+    #[doc = "Light Gray Cushion"]
+    pub const ITEM_MINECRAFT_LIGHT_GRAY_CUSHION: &str = "item.minecraft.light_gray_cushion";
     #[doc = "Light Gray Dye"]
     pub const ITEM_MINECRAFT_LIGHT_GRAY_DYE: &str = "item.minecraft.light_gray_dye";
     #[doc = "Light Gray Harness"]
     pub const ITEM_MINECRAFT_LIGHT_GRAY_HARNESS: &str = "item.minecraft.light_gray_harness";
     #[doc = "Lime Bundle"]
     pub const ITEM_MINECRAFT_LIME_BUNDLE: &str = "item.minecraft.lime_bundle";
+    #[doc = "Lime Cushion"]
+    pub const ITEM_MINECRAFT_LIME_CUSHION: &str = "item.minecraft.lime_cushion";
     #[doc = "Lime Dye"]
     pub const ITEM_MINECRAFT_LIME_DYE: &str = "item.minecraft.lime_dye";
     #[doc = "Lime Harness"]
@@ -10693,6 +11082,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_MACE: &str = "item.minecraft.mace";
     #[doc = "Magenta Bundle"]
     pub const ITEM_MINECRAFT_MAGENTA_BUNDLE: &str = "item.minecraft.magenta_bundle";
+    #[doc = "Magenta Cushion"]
+    pub const ITEM_MINECRAFT_MAGENTA_CUSHION: &str = "item.minecraft.magenta_cushion";
     #[doc = "Magenta Dye"]
     pub const ITEM_MINECRAFT_MAGENTA_DYE: &str = "item.minecraft.magenta_dye";
     #[doc = "Magenta Harness"]
@@ -10719,6 +11110,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_MINER_POTTERY_SHARD: &str = "item.minecraft.miner_pottery_shard";
     #[doc = "Miner Pottery Sherd"]
     pub const ITEM_MINECRAFT_MINER_POTTERY_SHERD: &str = "item.minecraft.miner_pottery_sherd";
+    #[doc = "Mineshaft Map"]
+    pub const ITEM_MINECRAFT_MINESHAFT_MAP: &str = "item.minecraft.mineshaft_map";
     #[doc = "Banner Pattern"]
     pub const ITEM_MINECRAFT_MOJANG_BANNER_PATTERN: &str = "item.minecraft.mojang_banner_pattern";
     #[doc = "Thing"]
@@ -10887,6 +11280,10 @@ pub mod java {
     pub const ITEM_MINECRAFT_OAK_BOAT: &str = "item.minecraft.oak_boat";
     #[doc = "Oak Boat with Chest"]
     pub const ITEM_MINECRAFT_OAK_CHEST_BOAT: &str = "item.minecraft.oak_chest_boat";
+    #[doc = "Ocean Explorer Map"]
+    pub const ITEM_MINECRAFT_OCEAN_EXPLORER_MAP: &str = "item.minecraft.ocean_explorer_map";
+    #[doc = "Ocean Monument Map"]
+    pub const ITEM_MINECRAFT_OCEAN_MONUMENT_MAP: &str = "item.minecraft.ocean_monument_map";
     #[doc = "Ocelot Spawn Egg"]
     pub const ITEM_MINECRAFT_OCELOT_SPAWN_EGG: &str = "item.minecraft.ocelot_spawn_egg";
     #[doc = "Ominous Bottle"]
@@ -10895,6 +11292,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_OMINOUS_TRIAL_KEY: &str = "item.minecraft.ominous_trial_key";
     #[doc = "Orange Bundle"]
     pub const ITEM_MINECRAFT_ORANGE_BUNDLE: &str = "item.minecraft.orange_bundle";
+    #[doc = "Orange Cushion"]
+    pub const ITEM_MINECRAFT_ORANGE_CUSHION: &str = "item.minecraft.orange_cushion";
     #[doc = "Orange Dye"]
     pub const ITEM_MINECRAFT_ORANGE_DYE: &str = "item.minecraft.orange_dye";
     #[doc = "Orange Harness"]
@@ -10935,6 +11334,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_PILLAGER_SPAWN_EGG: &str = "item.minecraft.pillager_spawn_egg";
     #[doc = "Pink Bundle"]
     pub const ITEM_MINECRAFT_PINK_BUNDLE: &str = "item.minecraft.pink_bundle";
+    #[doc = "Pink Cushion"]
+    pub const ITEM_MINECRAFT_PINK_CUSHION: &str = "item.minecraft.pink_cushion";
     #[doc = "Pink Dye"]
     pub const ITEM_MINECRAFT_PINK_DYE: &str = "item.minecraft.pink_dye";
     #[doc = "Pink Harness"]
@@ -10943,6 +11344,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_PITCHER_PLANT: &str = "item.minecraft.pitcher_plant";
     #[doc = "Pitcher Pod"]
     pub const ITEM_MINECRAFT_PITCHER_POD: &str = "item.minecraft.pitcher_pod";
+    #[doc = "Plains Village Map"]
+    pub const ITEM_MINECRAFT_PLAINS_VILLAGE_MAP: &str = "item.minecraft.plains_village_map";
     #[doc = "Plenty Pottery Shard"]
     pub const ITEM_MINECRAFT_PLENTY_POTTERY_SHARD: &str = "item.minecraft.plenty_pottery_shard";
     #[doc = "Plenty Pottery Sherd"]
@@ -10951,6 +11354,10 @@ pub mod java {
     pub const ITEM_MINECRAFT_POISONOUS_POTATO: &str = "item.minecraft.poisonous_potato";
     #[doc = "Polar Bear Spawn Egg"]
     pub const ITEM_MINECRAFT_POLAR_BEAR_SPAWN_EGG: &str = "item.minecraft.polar_bear_spawn_egg";
+    #[doc = "Poplar Boat"]
+    pub const ITEM_MINECRAFT_POPLAR_BOAT: &str = "item.minecraft.poplar_boat";
+    #[doc = "Poplar Boat with Chest"]
+    pub const ITEM_MINECRAFT_POPLAR_CHEST_BOAT: &str = "item.minecraft.poplar_chest_boat";
     #[doc = "Popped Chorus Fruit"]
     pub const ITEM_MINECRAFT_POPPED_CHORUS_FRUIT: &str = "item.minecraft.popped_chorus_fruit";
     #[doc = "Raw Porkchop"]
@@ -11051,6 +11458,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_PUMPKIN_SEEDS: &str = "item.minecraft.pumpkin_seeds";
     #[doc = "Purple Bundle"]
     pub const ITEM_MINECRAFT_PURPLE_BUNDLE: &str = "item.minecraft.purple_bundle";
+    #[doc = "Purple Cushion"]
+    pub const ITEM_MINECRAFT_PURPLE_CUSHION: &str = "item.minecraft.purple_cushion";
     #[doc = "Purple Dye"]
     pub const ITEM_MINECRAFT_PURPLE_DYE: &str = "item.minecraft.purple_dye";
     #[doc = "Purple Harness"]
@@ -11085,6 +11494,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_RECOVERY_COMPASS: &str = "item.minecraft.recovery_compass";
     #[doc = "Red Bundle"]
     pub const ITEM_MINECRAFT_RED_BUNDLE: &str = "item.minecraft.red_bundle";
+    #[doc = "Red Cushion"]
+    pub const ITEM_MINECRAFT_RED_CUSHION: &str = "item.minecraft.red_cushion";
     #[doc = "Red Dye"]
     pub const ITEM_MINECRAFT_RED_DYE: &str = "item.minecraft.red_dye";
     #[doc = "Red Harness"]
@@ -11111,6 +11522,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_SALMON_BUCKET: &str = "item.minecraft.salmon_bucket";
     #[doc = "Salmon Spawn Egg"]
     pub const ITEM_MINECRAFT_SALMON_SPAWN_EGG: &str = "item.minecraft.salmon_spawn_egg";
+    #[doc = "Savanna Village Map"]
+    pub const ITEM_MINECRAFT_SAVANNA_VILLAGE_MAP: &str = "item.minecraft.savanna_village_map";
     #[doc = "Scrape Pottery Sherd"]
     pub const ITEM_MINECRAFT_SCRAPE_POTTERY_SHERD: &str = "item.minecraft.scrape_pottery_sherd";
     #[doc = "Scute"]
@@ -11259,6 +11672,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_SNOW_GOLEM_SPAWN_EGG: &str = "item.minecraft.snow_golem_spawn_egg";
     #[doc = "Snowball"]
     pub const ITEM_MINECRAFT_SNOWBALL: &str = "item.minecraft.snowball";
+    #[doc = "Snowy Village Map"]
+    pub const ITEM_MINECRAFT_SNOWY_VILLAGE_MAP: &str = "item.minecraft.snowy_village_map";
     #[doc = "Spectral Arrow"]
     pub const ITEM_MINECRAFT_SPECTRAL_ARROW: &str = "item.minecraft.spectral_arrow";
     #[doc = "Spider Eye"]
@@ -11373,6 +11788,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_STONE_SPEAR: &str = "item.minecraft.stone_spear";
     #[doc = "Stone Sword"]
     pub const ITEM_MINECRAFT_STONE_SWORD: &str = "item.minecraft.stone_sword";
+    #[doc = "Straw Bed"]
+    pub const ITEM_MINECRAFT_STRAW_BED: &str = "item.minecraft.straw_bed";
     #[doc = "Stray Spawn Egg"]
     pub const ITEM_MINECRAFT_STRAY_SPAWN_EGG: &str = "item.minecraft.stray_spawn_egg";
     #[doc = "Strider Spawn Egg"]
@@ -11387,12 +11804,18 @@ pub mod java {
     pub const ITEM_MINECRAFT_SULFUR_CUBE_SPAWN_EGG: &str = "item.minecraft.sulfur_cube_spawn_egg";
     #[doc = "Suspicious Stew"]
     pub const ITEM_MINECRAFT_SUSPICIOUS_STEW: &str = "item.minecraft.suspicious_stew";
+    #[doc = "Swamp Explorer Map"]
+    pub const ITEM_MINECRAFT_SWAMP_EXPLORER_MAP: &str = "item.minecraft.swamp_explorer_map";
+    #[doc = "Swamp Hut Map"]
+    pub const ITEM_MINECRAFT_SWAMP_HUT_MAP: &str = "item.minecraft.swamp_hut_map";
     #[doc = "Sweet Berries"]
     pub const ITEM_MINECRAFT_SWEET_BERRIES: &str = "item.minecraft.sweet_berries";
     #[doc = "Bucket of Tadpole"]
     pub const ITEM_MINECRAFT_TADPOLE_BUCKET: &str = "item.minecraft.tadpole_bucket";
     #[doc = "Tadpole Spawn Egg"]
     pub const ITEM_MINECRAFT_TADPOLE_SPAWN_EGG: &str = "item.minecraft.tadpole_spawn_egg";
+    #[doc = "Taiga Village Map"]
+    pub const ITEM_MINECRAFT_TAIGA_VILLAGE_MAP: &str = "item.minecraft.taiga_village_map";
     #[doc = "Smithing Template"]
     pub const ITEM_MINECRAFT_TIDE_ARMOR_TRIM_SMITHING_TEMPLATE: &str =
         "item.minecraft.tide_armor_trim_smithing_template";
@@ -11487,6 +11910,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_TOTEM_OF_UNDYING: &str = "item.minecraft.totem_of_undying";
     #[doc = "Trader Llama Spawn Egg"]
     pub const ITEM_MINECRAFT_TRADER_LLAMA_SPAWN_EGG: &str = "item.minecraft.trader_llama_spawn_egg";
+    #[doc = "Trial Explorer Map"]
+    pub const ITEM_MINECRAFT_TRIAL_EXPLORER_MAP: &str = "item.minecraft.trial_explorer_map";
     #[doc = "Trial Key"]
     pub const ITEM_MINECRAFT_TRIAL_KEY: &str = "item.minecraft.trial_key";
     #[doc = "Trident"]
@@ -11527,6 +11952,8 @@ pub mod java {
         "item.minecraft.ward_armor_trim_smithing_template.new";
     #[doc = "Warden Spawn Egg"]
     pub const ITEM_MINECRAFT_WARDEN_SPAWN_EGG: &str = "item.minecraft.warden_spawn_egg";
+    #[doc = "Warm Ocean Ruins Map"]
+    pub const ITEM_MINECRAFT_WARM_OCEAN_RUINS_MAP: &str = "item.minecraft.warm_ocean_ruins_map";
     #[doc = "Warped Fungus on a Stick"]
     pub const ITEM_MINECRAFT_WARPED_FUNGUS_ON_A_STICK: &str =
         "item.minecraft.warped_fungus_on_a_stick";
@@ -11544,6 +11971,8 @@ pub mod java {
     pub const ITEM_MINECRAFT_WHEAT_SEEDS: &str = "item.minecraft.wheat_seeds";
     #[doc = "White Bundle"]
     pub const ITEM_MINECRAFT_WHITE_BUNDLE: &str = "item.minecraft.white_bundle";
+    #[doc = "White Cushion"]
+    pub const ITEM_MINECRAFT_WHITE_CUSHION: &str = "item.minecraft.white_cushion";
     #[doc = "White Dye"]
     pub const ITEM_MINECRAFT_WHITE_DYE: &str = "item.minecraft.white_dye";
     #[doc = "White Harness"]
@@ -11579,12 +12008,18 @@ pub mod java {
     pub const ITEM_MINECRAFT_WOODEN_SPEAR: &str = "item.minecraft.wooden_spear";
     #[doc = "Wooden Sword"]
     pub const ITEM_MINECRAFT_WOODEN_SWORD: &str = "item.minecraft.wooden_sword";
+    #[doc = "Woodland Explorer Map"]
+    pub const ITEM_MINECRAFT_WOODLAND_EXPLORER_MAP: &str = "item.minecraft.woodland_explorer_map";
+    #[doc = "Woodland Mansion Map"]
+    pub const ITEM_MINECRAFT_WOODLAND_MANSION_MAP: &str = "item.minecraft.woodland_mansion_map";
     #[doc = "Book and Quill"]
     pub const ITEM_MINECRAFT_WRITABLE_BOOK: &str = "item.minecraft.writable_book";
     #[doc = "Written Book"]
     pub const ITEM_MINECRAFT_WRITTEN_BOOK: &str = "item.minecraft.written_book";
     #[doc = "Yellow Bundle"]
     pub const ITEM_MINECRAFT_YELLOW_BUNDLE: &str = "item.minecraft.yellow_bundle";
+    #[doc = "Yellow Cushion"]
+    pub const ITEM_MINECRAFT_YELLOW_CUSHION: &str = "item.minecraft.yellow_cushion";
     #[doc = "Yellow Dye"]
     pub const ITEM_MINECRAFT_YELLOW_DYE: &str = "item.minecraft.yellow_dye";
     #[doc = "Yellow Harness"]
@@ -11805,8 +12240,10 @@ pub mod java {
     pub const KEY_DEBUG_DUMPVERSION: &str = "key.debug.dumpVersion";
     #[doc = "Toggle Lost Focus Pause"]
     pub const KEY_DEBUG_FOCUSPAUSE: &str = "key.debug.focusPause";
-    #[doc = "FPS Charts"]
+    #[doc = "Fps Charts"]
     pub const KEY_DEBUG_FPSCHARTS: &str = "key.debug.fpsCharts";
+    #[doc = "Toggle Improved Transparency"]
+    pub const KEY_DEBUG_IMPROVEDTRANSPARENCY: &str = "key.debug.improvedTransparency";
     #[doc = "Lightmap Texture"]
     pub const KEY_DEBUG_LIGHTMAPTEXTURE: &str = "key.debug.lightmapTexture";
     #[doc = "Debug Modifier Key"]
@@ -11863,28 +12300,94 @@ pub mod java {
     pub const KEY_INVENTORY: &str = "key.inventory";
     #[doc = "Jump"]
     pub const KEY_JUMP: &str = "key.jump";
+    #[doc = "AC Back"]
+    pub const KEY_KEYBOARD_AC_BACK: &str = "key.keyboard.ac.back";
+    #[doc = "AC Favorites"]
+    pub const KEY_KEYBOARD_AC_BOOKMARKS: &str = "key.keyboard.ac.bookmarks";
+    #[doc = "AC Close"]
+    pub const KEY_KEYBOARD_AC_CLOSE: &str = "key.keyboard.ac.close";
+    #[doc = "AC Exit"]
+    pub const KEY_KEYBOARD_AC_EXIT: &str = "key.keyboard.ac.exit";
+    #[doc = "AC Forward"]
+    pub const KEY_KEYBOARD_AC_FORWARD: &str = "key.keyboard.ac.forward";
+    #[doc = "AC Home"]
+    pub const KEY_KEYBOARD_AC_HOME: &str = "key.keyboard.ac.home";
+    #[doc = "AC New"]
+    pub const KEY_KEYBOARD_AC_NEW: &str = "key.keyboard.ac.new";
+    #[doc = "AC Open"]
+    pub const KEY_KEYBOARD_AC_OPEN: &str = "key.keyboard.ac.open";
+    #[doc = "AC Print"]
+    pub const KEY_KEYBOARD_AC_PRINT: &str = "key.keyboard.ac.print";
+    #[doc = "AC Properties"]
+    pub const KEY_KEYBOARD_AC_PROPERTIES: &str = "key.keyboard.ac.properties";
+    #[doc = "AC Refresh"]
+    pub const KEY_KEYBOARD_AC_REFRESH: &str = "key.keyboard.ac.refresh";
+    #[doc = "AC Save"]
+    pub const KEY_KEYBOARD_AC_SAVE: &str = "key.keyboard.ac.save";
+    #[doc = "AC Search"]
+    pub const KEY_KEYBOARD_AC_SEARCH: &str = "key.keyboard.ac.search";
+    #[doc = "AC Stop"]
+    pub const KEY_KEYBOARD_AC_STOP: &str = "key.keyboard.ac.stop";
+    #[doc = "Again"]
+    pub const KEY_KEYBOARD_AGAIN: &str = "key.keyboard.again";
+    #[doc = "Alternate Erase"]
+    pub const KEY_KEYBOARD_ALTERNATE_ERASE: &str = "key.keyboard.alternate.erase";
     #[doc = "'"]
     pub const KEY_KEYBOARD_APOSTROPHE: &str = "key.keyboard.apostrophe";
+    #[doc = "Application"]
+    pub const KEY_KEYBOARD_APPLICATION: &str = "key.keyboard.application";
     #[doc = "\\"]
     pub const KEY_KEYBOARD_BACKSLASH: &str = "key.keyboard.backslash";
     #[doc = "Backspace"]
     pub const KEY_KEYBOARD_BACKSPACE: &str = "key.keyboard.backspace";
+    #[doc = "Call"]
+    pub const KEY_KEYBOARD_CALL: &str = "key.keyboard.call";
+    #[doc = "Cancel"]
+    pub const KEY_KEYBOARD_CANCEL: &str = "key.keyboard.cancel";
     #[doc = "Caps Lock"]
     pub const KEY_KEYBOARD_CAPS_LOCK: &str = "key.keyboard.caps.lock";
+    #[doc = "Channel Down"]
+    pub const KEY_KEYBOARD_CHANNEL_DOWN: &str = "key.keyboard.channel.down";
+    #[doc = "Channel Up"]
+    pub const KEY_KEYBOARD_CHANNEL_UP: &str = "key.keyboard.channel.up";
+    #[doc = "Clear"]
+    pub const KEY_KEYBOARD_CLEAR: &str = "key.keyboard.clear";
+    #[doc = "Clear Again"]
+    pub const KEY_KEYBOARD_CLEAR_AGAIN: &str = "key.keyboard.clear.again";
     #[doc = ","]
     pub const KEY_KEYBOARD_COMMA: &str = "key.keyboard.comma";
+    #[doc = "Copy"]
+    pub const KEY_KEYBOARD_COPY: &str = "key.keyboard.copy";
+    #[doc = "CrSel"]
+    pub const KEY_KEYBOARD_CRSEL: &str = "key.keyboard.crsel";
+    #[doc = "Currency Subunit"]
+    pub const KEY_KEYBOARD_CURRENCY_SUBUNIT: &str = "key.keyboard.currency.subunit";
+    #[doc = "Currency Unit"]
+    pub const KEY_KEYBOARD_CURRENCY_UNIT: &str = "key.keyboard.currency.unit";
+    #[doc = "Cut"]
+    pub const KEY_KEYBOARD_CUT: &str = "key.keyboard.cut";
+    #[doc = "Decimal Separator"]
+    pub const KEY_KEYBOARD_DECIMAL_SEPARATOR: &str = "key.keyboard.decimal.separator";
     #[doc = "Delete"]
     pub const KEY_KEYBOARD_DELETE: &str = "key.keyboard.delete";
     #[doc = "Down Arrow"]
     pub const KEY_KEYBOARD_DOWN: &str = "key.keyboard.down";
     #[doc = "End"]
     pub const KEY_KEYBOARD_END: &str = "key.keyboard.end";
+    #[doc = "End Call"]
+    pub const KEY_KEYBOARD_END_CALL: &str = "key.keyboard.end.call";
     #[doc = "Enter"]
     pub const KEY_KEYBOARD_ENTER: &str = "key.keyboard.enter";
+    #[doc = "Enter 2"]
+    pub const KEY_KEYBOARD_ENTER2: &str = "key.keyboard.enter2";
     #[doc = "="]
     pub const KEY_KEYBOARD_EQUAL: &str = "key.keyboard.equal";
     #[doc = "Escape"]
     pub const KEY_KEYBOARD_ESCAPE: &str = "key.keyboard.escape";
+    #[doc = "Execute"]
+    pub const KEY_KEYBOARD_EXECUTE: &str = "key.keyboard.execute";
+    #[doc = "ExSel"]
+    pub const KEY_KEYBOARD_EXSEL: &str = "key.keyboard.exsel";
     #[doc = "F1"]
     pub const KEY_KEYBOARD_F1: &str = "key.keyboard.f1";
     #[doc = "F10"]
@@ -11935,14 +12438,40 @@ pub mod java {
     pub const KEY_KEYBOARD_F8: &str = "key.keyboard.f8";
     #[doc = "F9"]
     pub const KEY_KEYBOARD_F9: &str = "key.keyboard.f9";
+    #[doc = "Find"]
+    pub const KEY_KEYBOARD_FIND: &str = "key.keyboard.find";
     #[doc = "`"]
     pub const KEY_KEYBOARD_GRAVE_ACCENT: &str = "key.keyboard.grave.accent";
+    #[doc = "Help"]
+    pub const KEY_KEYBOARD_HELP: &str = "key.keyboard.help";
     #[doc = "Home"]
     pub const KEY_KEYBOARD_HOME: &str = "key.keyboard.home";
     #[doc = "Insert"]
     pub const KEY_KEYBOARD_INSERT: &str = "key.keyboard.insert";
+    #[doc = "International 1"]
+    pub const KEY_KEYBOARD_INTERNATIONAL1: &str = "key.keyboard.international1";
+    #[doc = "International 2"]
+    pub const KEY_KEYBOARD_INTERNATIONAL2: &str = "key.keyboard.international2";
+    #[doc = "International 3"]
+    pub const KEY_KEYBOARD_INTERNATIONAL3: &str = "key.keyboard.international3";
+    #[doc = "International 4"]
+    pub const KEY_KEYBOARD_INTERNATIONAL4: &str = "key.keyboard.international4";
+    #[doc = "International 5"]
+    pub const KEY_KEYBOARD_INTERNATIONAL5: &str = "key.keyboard.international5";
+    #[doc = "International 6"]
+    pub const KEY_KEYBOARD_INTERNATIONAL6: &str = "key.keyboard.international6";
+    #[doc = "International 7"]
+    pub const KEY_KEYBOARD_INTERNATIONAL7: &str = "key.keyboard.international7";
+    #[doc = "International 8"]
+    pub const KEY_KEYBOARD_INTERNATIONAL8: &str = "key.keyboard.international8";
+    #[doc = "International 9"]
+    pub const KEY_KEYBOARD_INTERNATIONAL9: &str = "key.keyboard.international9";
     #[doc = "Keypad 0"]
     pub const KEY_KEYBOARD_KEYPAD_0: &str = "key.keyboard.keypad.0";
+    #[doc = "Keypad 00"]
+    pub const KEY_KEYBOARD_KEYPAD_00: &str = "key.keyboard.keypad.00";
+    #[doc = "Keypad 000"]
+    pub const KEY_KEYBOARD_KEYPAD_000: &str = "key.keyboard.keypad.000";
     #[doc = "Keypad 1"]
     pub const KEY_KEYBOARD_KEYPAD_1: &str = "key.keyboard.keypad.1";
     #[doc = "Keypad 2"]
@@ -11961,74 +12490,257 @@ pub mod java {
     pub const KEY_KEYBOARD_KEYPAD_8: &str = "key.keyboard.keypad.8";
     #[doc = "Keypad 9"]
     pub const KEY_KEYBOARD_KEYPAD_9: &str = "key.keyboard.keypad.9";
+    #[doc = "Keypad A"]
+    pub const KEY_KEYBOARD_KEYPAD_A: &str = "key.keyboard.keypad.a";
     #[doc = "Keypad +"]
     pub const KEY_KEYBOARD_KEYPAD_ADD: &str = "key.keyboard.keypad.add";
+    #[doc = "Keypad &"]
+    pub const KEY_KEYBOARD_KEYPAD_AMPERSAND: &str = "key.keyboard.keypad.ampersand";
+    #[doc = "Keypad @"]
+    pub const KEY_KEYBOARD_KEYPAD_AT: &str = "key.keyboard.keypad.at";
+    #[doc = "Keypad B"]
+    pub const KEY_KEYBOARD_KEYPAD_B: &str = "key.keyboard.keypad.b";
+    #[doc = "Keypad Backspace"]
+    pub const KEY_KEYBOARD_KEYPAD_BACKSPACE: &str = "key.keyboard.keypad.backspace";
+    #[doc = "Keypad Binary"]
+    pub const KEY_KEYBOARD_KEYPAD_BINARY: &str = "key.keyboard.keypad.binary";
+    #[doc = "Keypad C"]
+    pub const KEY_KEYBOARD_KEYPAD_C: &str = "key.keyboard.keypad.c";
+    #[doc = "Keypad Clear"]
+    pub const KEY_KEYBOARD_KEYPAD_CLEAR: &str = "key.keyboard.keypad.clear";
+    #[doc = "Keypad Clear Entry"]
+    pub const KEY_KEYBOARD_KEYPAD_CLEAR_ENTRY: &str = "key.keyboard.keypad.clear.entry";
+    #[doc = "Keypad :"]
+    pub const KEY_KEYBOARD_KEYPAD_COLON: &str = "key.keyboard.keypad.colon";
+    #[doc = "Keypad ,"]
+    pub const KEY_KEYBOARD_KEYPAD_COMMA: &str = "key.keyboard.keypad.comma";
+    #[doc = "Keypad D"]
+    pub const KEY_KEYBOARD_KEYPAD_D: &str = "key.keyboard.keypad.d";
     #[doc = "Keypad Decimal"]
     pub const KEY_KEYBOARD_KEYPAD_DECIMAL: &str = "key.keyboard.keypad.decimal";
     #[doc = "Keypad /"]
     pub const KEY_KEYBOARD_KEYPAD_DIVIDE: &str = "key.keyboard.keypad.divide";
+    #[doc = "Keypad &&"]
+    pub const KEY_KEYBOARD_KEYPAD_DOUBLE_AMPERSAND: &str = "key.keyboard.keypad.double.ampersand";
+    #[doc = "Keypad ||"]
+    pub const KEY_KEYBOARD_KEYPAD_DOUBLE_VERTICAL_BAR: &str =
+        "key.keyboard.keypad.double.vertical.bar";
+    #[doc = "Keypad E"]
+    pub const KEY_KEYBOARD_KEYPAD_E: &str = "key.keyboard.keypad.e";
     #[doc = "Keypad Enter"]
     pub const KEY_KEYBOARD_KEYPAD_ENTER: &str = "key.keyboard.keypad.enter";
     #[doc = "Keypad ="]
     pub const KEY_KEYBOARD_KEYPAD_EQUAL: &str = "key.keyboard.keypad.equal";
+    #[doc = "Keypad = (AS400)"]
+    pub const KEY_KEYBOARD_KEYPAD_EQUALS_AS400: &str = "key.keyboard.keypad.equals.as400";
+    #[doc = "Keypad !"]
+    pub const KEY_KEYBOARD_KEYPAD_EXCLAMATION: &str = "key.keyboard.keypad.exclamation";
+    #[doc = "Keypad F"]
+    pub const KEY_KEYBOARD_KEYPAD_F: &str = "key.keyboard.keypad.f";
+    #[doc = "Keypad >"]
+    pub const KEY_KEYBOARD_KEYPAD_GREATER: &str = "key.keyboard.keypad.greater";
+    #[doc = "Keypad #"]
+    pub const KEY_KEYBOARD_KEYPAD_HASH: &str = "key.keyboard.keypad.hash";
+    #[doc = "Keypad Hexadecimal"]
+    pub const KEY_KEYBOARD_KEYPAD_HEXADECIMAL: &str = "key.keyboard.keypad.hexadecimal";
+    #[doc = "Keypad {"]
+    pub const KEY_KEYBOARD_KEYPAD_LEFT_BRACE: &str = "key.keyboard.keypad.left.brace";
+    #[doc = "Keypad ("]
+    pub const KEY_KEYBOARD_KEYPAD_LEFT_PARENTHESIS: &str = "key.keyboard.keypad.left.parenthesis";
+    #[doc = "Keypad <"]
+    pub const KEY_KEYBOARD_KEYPAD_LESS: &str = "key.keyboard.keypad.less";
+    #[doc = "Keypad M+"]
+    pub const KEY_KEYBOARD_KEYPAD_MEMORY_ADD: &str = "key.keyboard.keypad.memory.add";
+    #[doc = "Keypad MC"]
+    pub const KEY_KEYBOARD_KEYPAD_MEMORY_CLEAR: &str = "key.keyboard.keypad.memory.clear";
+    #[doc = "Keypad M/"]
+    pub const KEY_KEYBOARD_KEYPAD_MEMORY_DIVIDE: &str = "key.keyboard.keypad.memory.divide";
+    #[doc = "Keypad M*"]
+    pub const KEY_KEYBOARD_KEYPAD_MEMORY_MULTIPLY: &str = "key.keyboard.keypad.memory.multiply";
+    #[doc = "Keypad MR"]
+    pub const KEY_KEYBOARD_KEYPAD_MEMORY_RECALL: &str = "key.keyboard.keypad.memory.recall";
+    #[doc = "Keypad MS"]
+    pub const KEY_KEYBOARD_KEYPAD_MEMORY_STORE: &str = "key.keyboard.keypad.memory.store";
+    #[doc = "Keypad M-"]
+    pub const KEY_KEYBOARD_KEYPAD_MEMORY_SUBTRACT: &str = "key.keyboard.keypad.memory.subtract";
     #[doc = "Keypad *"]
     pub const KEY_KEYBOARD_KEYPAD_MULTIPLY: &str = "key.keyboard.keypad.multiply";
+    #[doc = "Keypad Octal"]
+    pub const KEY_KEYBOARD_KEYPAD_OCTAL: &str = "key.keyboard.keypad.octal";
+    #[doc = "Keypad %"]
+    pub const KEY_KEYBOARD_KEYPAD_PERCENT: &str = "key.keyboard.keypad.percent";
+    #[doc = "Keypad ."]
+    pub const KEY_KEYBOARD_KEYPAD_PERIOD: &str = "key.keyboard.keypad.period";
+    #[doc = "Keypad ±"]
+    pub const KEY_KEYBOARD_KEYPAD_PLUS_MINUS: &str = "key.keyboard.keypad.plus.minus";
+    #[doc = "Keypad ^"]
+    pub const KEY_KEYBOARD_KEYPAD_POWER: &str = "key.keyboard.keypad.power";
+    #[doc = "Keypad }"]
+    pub const KEY_KEYBOARD_KEYPAD_RIGHT_BRACE: &str = "key.keyboard.keypad.right.brace";
+    #[doc = "Keypad )"]
+    pub const KEY_KEYBOARD_KEYPAD_RIGHT_PARENTHESIS: &str = "key.keyboard.keypad.right.parenthesis";
+    #[doc = "Keypad Space"]
+    pub const KEY_KEYBOARD_KEYPAD_SPACE: &str = "key.keyboard.keypad.space";
     #[doc = "Keypad -"]
     pub const KEY_KEYBOARD_KEYPAD_SUBTRACT: &str = "key.keyboard.keypad.subtract";
+    #[doc = "Keypad Tab"]
+    pub const KEY_KEYBOARD_KEYPAD_TAB: &str = "key.keyboard.keypad.tab";
+    #[doc = "Keypad |"]
+    pub const KEY_KEYBOARD_KEYPAD_VERTICAL_BAR: &str = "key.keyboard.keypad.vertical.bar";
+    #[doc = "Keypad XOR"]
+    pub const KEY_KEYBOARD_KEYPAD_XOR: &str = "key.keyboard.keypad.xor";
+    #[doc = "Language 1"]
+    pub const KEY_KEYBOARD_LANG1: &str = "key.keyboard.lang1";
+    #[doc = "Language 2"]
+    pub const KEY_KEYBOARD_LANG2: &str = "key.keyboard.lang2";
+    #[doc = "Language 3"]
+    pub const KEY_KEYBOARD_LANG3: &str = "key.keyboard.lang3";
+    #[doc = "Language 4"]
+    pub const KEY_KEYBOARD_LANG4: &str = "key.keyboard.lang4";
+    #[doc = "Language 5"]
+    pub const KEY_KEYBOARD_LANG5: &str = "key.keyboard.lang5";
+    #[doc = "Language 6"]
+    pub const KEY_KEYBOARD_LANG6: &str = "key.keyboard.lang6";
+    #[doc = "Language 7"]
+    pub const KEY_KEYBOARD_LANG7: &str = "key.keyboard.lang7";
+    #[doc = "Language 8"]
+    pub const KEY_KEYBOARD_LANG8: &str = "key.keyboard.lang8";
+    #[doc = "Language 9"]
+    pub const KEY_KEYBOARD_LANG9: &str = "key.keyboard.lang9";
     #[doc = "Left Arrow"]
     pub const KEY_KEYBOARD_LEFT: &str = "key.keyboard.left";
     #[doc = "Left Alt"]
     pub const KEY_KEYBOARD_LEFT_ALT: &str = "key.keyboard.left.alt";
     #[doc = "["]
     pub const KEY_KEYBOARD_LEFT_BRACKET: &str = "key.keyboard.left.bracket";
+    #[doc = "Left Command"]
+    pub const KEY_KEYBOARD_LEFT_COMMAND: &str = "key.keyboard.left.command";
     #[doc = "Left Control"]
     pub const KEY_KEYBOARD_LEFT_CONTROL: &str = "key.keyboard.left.control";
+    #[doc = "Left Meta"]
+    pub const KEY_KEYBOARD_LEFT_META: &str = "key.keyboard.left.meta";
+    #[doc = "Left Option"]
+    pub const KEY_KEYBOARD_LEFT_OPTION: &str = "key.keyboard.left.option";
     #[doc = "Left Shift"]
     pub const KEY_KEYBOARD_LEFT_SHIFT: &str = "key.keyboard.left.shift";
     #[doc = "Left Win"]
     pub const KEY_KEYBOARD_LEFT_WIN: &str = "key.keyboard.left.win";
+    #[doc = "Left Windows"]
+    pub const KEY_KEYBOARD_LEFT_WINDOWS: &str = "key.keyboard.left.windows";
+    #[doc = "Eject"]
+    pub const KEY_KEYBOARD_MEDIA_EJECT: &str = "key.keyboard.media.eject";
+    #[doc = "Fast Forward"]
+    pub const KEY_KEYBOARD_MEDIA_FAST_FORWARD: &str = "key.keyboard.media.fast.forward";
+    #[doc = "Next Track"]
+    pub const KEY_KEYBOARD_MEDIA_NEXT_TRACK: &str = "key.keyboard.media.next.track";
+    #[doc = "Media Pause"]
+    pub const KEY_KEYBOARD_MEDIA_PAUSE: &str = "key.keyboard.media.pause";
+    #[doc = "Media Play"]
+    pub const KEY_KEYBOARD_MEDIA_PLAY: &str = "key.keyboard.media.play";
+    #[doc = "Play/Pause"]
+    pub const KEY_KEYBOARD_MEDIA_PLAY_PAUSE: &str = "key.keyboard.media.play.pause";
+    #[doc = "Previous Track"]
+    pub const KEY_KEYBOARD_MEDIA_PREVIOUS_TRACK: &str = "key.keyboard.media.previous.track";
+    #[doc = "Record"]
+    pub const KEY_KEYBOARD_MEDIA_RECORD: &str = "key.keyboard.media.record";
+    #[doc = "Rewind"]
+    pub const KEY_KEYBOARD_MEDIA_REWIND: &str = "key.keyboard.media.rewind";
+    #[doc = "Media Select"]
+    pub const KEY_KEYBOARD_MEDIA_SELECT: &str = "key.keyboard.media.select";
+    #[doc = "Media Stop"]
+    pub const KEY_KEYBOARD_MEDIA_STOP: &str = "key.keyboard.media.stop";
     #[doc = "Menu"]
     pub const KEY_KEYBOARD_MENU: &str = "key.keyboard.menu";
     #[doc = "-"]
     pub const KEY_KEYBOARD_MINUS: &str = "key.keyboard.minus";
+    #[doc = "Mode"]
+    pub const KEY_KEYBOARD_MODE: &str = "key.keyboard.mode";
+    #[doc = "Mute"]
+    pub const KEY_KEYBOARD_MUTE: &str = "key.keyboard.mute";
+    #[doc = "New"]
+    pub const KEY_KEYBOARD_NEW: &str = "key.keyboard.new";
     #[doc = "Num Lock"]
     pub const KEY_KEYBOARD_NUM_LOCK: &str = "key.keyboard.num.lock";
+    #[doc = "Oper"]
+    pub const KEY_KEYBOARD_OPER: &str = "key.keyboard.oper";
+    #[doc = "Out"]
+    pub const KEY_KEYBOARD_OUT: &str = "key.keyboard.out";
     #[doc = "Page Down"]
     pub const KEY_KEYBOARD_PAGE_DOWN: &str = "key.keyboard.page.down";
     #[doc = "Page Up"]
     pub const KEY_KEYBOARD_PAGE_UP: &str = "key.keyboard.page.up";
+    #[doc = "Paste"]
+    pub const KEY_KEYBOARD_PASTE: &str = "key.keyboard.paste";
     #[doc = "Pause"]
     pub const KEY_KEYBOARD_PAUSE: &str = "key.keyboard.pause";
     #[doc = "."]
     pub const KEY_KEYBOARD_PERIOD: &str = "key.keyboard.period";
+    #[doc = "Power"]
+    pub const KEY_KEYBOARD_POWER: &str = "key.keyboard.power";
     #[doc = "Print Screen"]
     pub const KEY_KEYBOARD_PRINT_SCREEN: &str = "key.keyboard.print.screen";
+    #[doc = "Prior"]
+    pub const KEY_KEYBOARD_PRIOR: &str = "key.keyboard.prior";
     #[doc = "Right Arrow"]
     pub const KEY_KEYBOARD_RIGHT: &str = "key.keyboard.right";
     #[doc = "Right Alt"]
     pub const KEY_KEYBOARD_RIGHT_ALT: &str = "key.keyboard.right.alt";
     #[doc = "]"]
     pub const KEY_KEYBOARD_RIGHT_BRACKET: &str = "key.keyboard.right.bracket";
+    #[doc = "Right Command"]
+    pub const KEY_KEYBOARD_RIGHT_COMMAND: &str = "key.keyboard.right.command";
     #[doc = "Right Control"]
     pub const KEY_KEYBOARD_RIGHT_CONTROL: &str = "key.keyboard.right.control";
+    #[doc = "Right Meta"]
+    pub const KEY_KEYBOARD_RIGHT_META: &str = "key.keyboard.right.meta";
+    #[doc = "Right Option"]
+    pub const KEY_KEYBOARD_RIGHT_OPTION: &str = "key.keyboard.right.option";
     #[doc = "Right Shift"]
     pub const KEY_KEYBOARD_RIGHT_SHIFT: &str = "key.keyboard.right.shift";
     #[doc = "Right Win"]
     pub const KEY_KEYBOARD_RIGHT_WIN: &str = "key.keyboard.right.win";
+    #[doc = "Right Windows"]
+    pub const KEY_KEYBOARD_RIGHT_WINDOWS: &str = "key.keyboard.right.windows";
+    #[doc = "Save"]
+    pub const KEY_KEYBOARD_SAVE: &str = "key.keyboard.save";
     #[doc = "Scroll Lock"]
     pub const KEY_KEYBOARD_SCROLL_LOCK: &str = "key.keyboard.scroll.lock";
+    #[doc = "Select"]
+    pub const KEY_KEYBOARD_SELECT: &str = "key.keyboard.select";
     #[doc = ";"]
     pub const KEY_KEYBOARD_SEMICOLON: &str = "key.keyboard.semicolon";
+    #[doc = "Separator"]
+    pub const KEY_KEYBOARD_SEPARATOR: &str = "key.keyboard.separator";
     #[doc = "/"]
     pub const KEY_KEYBOARD_SLASH: &str = "key.keyboard.slash";
+    #[doc = "Sleep"]
+    pub const KEY_KEYBOARD_SLEEP: &str = "key.keyboard.sleep";
+    #[doc = "Soft Left"]
+    pub const KEY_KEYBOARD_SOFT_LEFT: &str = "key.keyboard.soft.left";
+    #[doc = "Soft Right"]
+    pub const KEY_KEYBOARD_SOFT_RIGHT: &str = "key.keyboard.soft.right";
     #[doc = "Space"]
     pub const KEY_KEYBOARD_SPACE: &str = "key.keyboard.space";
+    #[doc = "Stop"]
+    pub const KEY_KEYBOARD_STOP: &str = "key.keyboard.stop";
+    #[doc = "SysRq"]
+    pub const KEY_KEYBOARD_SYS_REQ: &str = "key.keyboard.sys.req";
     #[doc = "Tab"]
     pub const KEY_KEYBOARD_TAB: &str = "key.keyboard.tab";
+    #[doc = "Thousands Separator"]
+    pub const KEY_KEYBOARD_THOUSANDS_SEPARATOR: &str = "key.keyboard.thousands.separator";
+    #[doc = "Undo"]
+    pub const KEY_KEYBOARD_UNDO: &str = "key.keyboard.undo";
     #[doc = "Not Bound"]
     pub const KEY_KEYBOARD_UNKNOWN: &str = "key.keyboard.unknown";
     #[doc = "Up Arrow"]
     pub const KEY_KEYBOARD_UP: &str = "key.keyboard.up";
+    #[doc = "Volume Down"]
+    pub const KEY_KEYBOARD_VOLUME_DOWN: &str = "key.keyboard.volume.down";
+    #[doc = "Volume Up"]
+    pub const KEY_KEYBOARD_VOLUME_UP: &str = "key.keyboard.volume.up";
+    #[doc = "Wake"]
+    pub const KEY_KEYBOARD_WAKE: &str = "key.keyboard.wake";
     #[doc = "World 1"]
     pub const KEY_KEYBOARD_WORLD_1: &str = "key.keyboard.world.1";
     #[doc = "World 2"]
@@ -12298,6 +13010,9 @@ pub mod java {
     pub const MCO_CONFIGURE_WORLD_BUTTONS_EDIT: &str = "mco.configure.world.buttons.edit";
     #[doc = "Invite Player"]
     pub const MCO_CONFIGURE_WORLD_BUTTONS_INVITE: &str = "mco.configure.world.buttons.invite";
+    #[doc = "Invite Codes"]
+    pub const MCO_CONFIGURE_WORLD_BUTTONS_INVITE_CODES: &str =
+        "mco.configure.world.buttons.invite_codes";
     #[doc = "More options"]
     pub const MCO_CONFIGURE_WORLD_BUTTONS_MOREOPTIONS: &str =
         "mco.configure.world.buttons.moreoptions";
@@ -12325,7 +13040,7 @@ pub mod java {
     #[doc = "Switch Minigame"]
     pub const MCO_CONFIGURE_WORLD_BUTTONS_SWITCHMINIGAME: &str =
         "mco.configure.world.buttons.switchminigame";
-    #[doc = "You can temporarily close your Realm, preventing play while you make adjustments. Open it back up when you're ready. \n\nThis does not cancel your Realms Subscription."]
+    #[doc = "You can temporarily close your Realm, preventing play while you make adjustments. Open it back up when you're ready.\n\nThis does not cancel your Realms subscription."]
     pub const MCO_CONFIGURE_WORLD_CLOSE_QUESTION_LINE1: &str =
         "mco.configure.world.close.question.line1";
     #[doc = "Are you sure you want to continue?"]
@@ -12366,6 +13081,58 @@ pub mod java {
     #[doc = "Name"]
     pub const MCO_CONFIGURE_WORLD_INVITE_PROFILE_NAME: &str =
         "mco.configure.world.invite.profile.name";
+    #[doc = "Copy"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_COPY: &str = "mco.configure.world.invite_codes.copy";
+    #[doc = "Create Invite Code"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_CREATE: &str =
+        "mco.configure.world.invite_codes.create";
+    #[doc = "Delete"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_DELETE: &str =
+        "mco.configure.world.invite_codes.delete";
+    #[doc = "Edit"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EDIT: &str = "mco.configure.world.invite_codes.edit";
+    #[doc = "Active"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EDIT_ACTIVE: &str =
+        "mco.configure.world.invite_codes.edit.active";
+    #[doc = "Expiration Date"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EDIT_EXPIRATION_DATE: &str =
+        "mco.configure.world.invite_codes.edit.expiration_date";
+    #[doc = "Expires: %s"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EDIT_EXPIRES: &str =
+        "mco.configure.world.invite_codes.edit.expires";
+    #[doc = "Edit Invite Code"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EDIT_TITLE: &str =
+        "mco.configure.world.invite_codes.edit.title";
+    #[doc = "12 hours"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EXPIRATION_12_HOURS: &str =
+        "mco.configure.world.invite_codes.expiration.12_hours";
+    #[doc = "1 day"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EXPIRATION_1_DAY: &str =
+        "mco.configure.world.invite_codes.expiration.1_day";
+    #[doc = "1 hour"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EXPIRATION_1_HOUR: &str =
+        "mco.configure.world.invite_codes.expiration.1_hour";
+    #[doc = "30 minutes"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EXPIRATION_30_MINUTES: &str =
+        "mco.configure.world.invite_codes.expiration.30_minutes";
+    #[doc = "6 hours"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EXPIRATION_6_HOURS: &str =
+        "mco.configure.world.invite_codes.expiration.6_hours";
+    #[doc = "7 days"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EXPIRATION_7_DAYS: &str =
+        "mco.configure.world.invite_codes.expiration.7_days";
+    #[doc = "Never"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_EXPIRATION_NEVER: &str =
+        "mco.configure.world.invite_codes.expiration.never";
+    #[doc = "Loading invite codes"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_LOADING: &str =
+        "mco.configure.world.invite_codes.loading";
+    #[doc = "You can add up to %s invite codes and share them so people can join your Realm"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_SUBTITLE: &str =
+        "mco.configure.world.invite_codes.subtitle";
+    #[doc = "Invite Codes (%s/%s)"]
+    pub const MCO_CONFIGURE_WORLD_INVITE_CODES_TITLE: &str =
+        "mco.configure.world.invite_codes.title";
     #[doc = "Invited"]
     pub const MCO_CONFIGURE_WORLD_INVITED: &str = "mco.configure.world.invited";
     #[doc = "Invited (%s)"]
@@ -12414,6 +13181,11 @@ pub mod java {
     #[doc = "Region Preference Selection"]
     pub const MCO_CONFIGURE_WORLD_REGION_PREFERENCE_TITLE: &str =
         "mco.configure.world.region_preference.title";
+    #[doc = "Render Distance Limit"]
+    pub const MCO_CONFIGURE_WORLD_RENDERDISTANCE: &str = "mco.configure.world.renderDistance";
+    #[doc = "The maximum distance visible to Realm members. Higher values may impact performance."]
+    pub const MCO_CONFIGURE_WORLD_RENDERDISTANCE_TOOLTIP: &str =
+        "mco.configure.world.renderDistance.tooltip";
     #[doc = "Your world will be regenerated and your current world will be lost"]
     pub const MCO_CONFIGURE_WORLD_RESET_QUESTION_LINE1: &str =
         "mco.configure.world.reset.question.line1";
@@ -12445,6 +13217,12 @@ pub mod java {
     pub const MCO_CONFIGURE_WORLD_SETTINGS_EXPIRED: &str = "mco.configure.world.settings.expired";
     #[doc = "Settings"]
     pub const MCO_CONFIGURE_WORLD_SETTINGS_TITLE: &str = "mco.configure.world.settings.title";
+    #[doc = "Simulation Distance"]
+    pub const MCO_CONFIGURE_WORLD_SIMULATIONDISTANCE: &str =
+        "mco.configure.world.simulationDistance";
+    #[doc = "The range around players where the game loads and applies changes."]
+    pub const MCO_CONFIGURE_WORLD_SIMULATIONDISTANCE_TOOLTIP: &str =
+        "mco.configure.world.simulationDistance.tooltip";
     #[doc = "World %s"]
     pub const MCO_CONFIGURE_WORLD_SLOT: &str = "mco.configure.world.slot";
     #[doc = "Empty"]
@@ -12583,7 +13361,7 @@ pub mod java {
     pub const MCO_DOWNLOAD_EXTRACTING: &str = "mco.download.extracting";
     #[doc = "Download failed"]
     pub const MCO_DOWNLOAD_FAILED: &str = "mco.download.failed";
-    #[doc = "%s %%"]
+    #[doc = "%s%%"]
     pub const MCO_DOWNLOAD_PERCENT: &str = "mco.download.percent";
     #[doc = "Preparing download"]
     pub const MCO_DOWNLOAD_PREPARING: &str = "mco.download.preparing";
@@ -12601,7 +13379,7 @@ pub mod java {
     pub const MCO_ERROR_INVALID_SESSION_TITLE: &str = "mco.error.invalid.session.title";
     #[doc = "Client outdated"]
     pub const MCO_ERRORMESSAGE_6001: &str = "mco.errorMessage.6001";
-    #[doc = "Terms of service not accepted"]
+    #[doc = "Terms of Service not accepted"]
     pub const MCO_ERRORMESSAGE_6002: &str = "mco.errorMessage.6002";
     #[doc = "Download limit reached"]
     pub const MCO_ERRORMESSAGE_6003: &str = "mco.errorMessage.6003";
@@ -12712,6 +13490,30 @@ pub mod java {
         "mco.notification.visitUrl.message.default";
     #[doc = "Online Players"]
     pub const MCO_ONLINEPLAYERS: &str = "mco.onlinePlayers";
+    #[doc = "Your invited friends can play in your Realm for free, anytime - even when you're not online. Play with up to 10 at once!"]
+    pub const MCO_PDP_FRIENDS_DESCRIPTION: &str = "mco.pdp.friends.description";
+    #[doc = "A better way to play together"]
+    pub const MCO_PDP_FRIENDS_TITLE: &str = "mco.pdp.friends.title";
+    #[doc = "Explore the rotating library of minigames, adventure maps and more."]
+    pub const MCO_PDP_MINIGAMES_DESCRIPTION: &str = "mco.pdp.minigames.description";
+    #[doc = "Minigames - Free creator content"]
+    pub const MCO_PDP_MINIGAMES_TITLE: &str = "mco.pdp.minigames.title";
+    #[doc = "• Automatic backups"]
+    pub const MCO_PDP_PRIVATE_BACKUPS: &str = "mco.pdp.private.backups";
+    #[doc = "• Easy to set up, easy to manage"]
+    pub const MCO_PDP_PRIVATE_EASYTOMANAGE: &str = "mco.pdp.private.easyToManage";
+    #[doc = "• Private and secure"]
+    pub const MCO_PDP_PRIVATE_SECURE: &str = "mco.pdp.private.secure";
+    #[doc = "Personal server"]
+    pub const MCO_PDP_PRIVATE_TITLE: &str = "mco.pdp.private.title";
+    #[doc = "• Three world slots"]
+    pub const MCO_PDP_PRIVATE_WORLDSLOTS: &str = "mco.pdp.private.worldSlots";
+    #[doc = "Free 30-day trial!"]
+    pub const MCO_PDP_TRIAL_DESCRIPTION: &str = "mco.pdp.trial.description";
+    #[doc = "Your own server, always online"]
+    pub const MCO_PDP_TRIAL_TITLE: &str = "mco.pdp.trial.title";
+    #[doc = "Try for free"]
+    pub const MCO_PDP_TRYFORFREE: &str = "mco.pdp.tryForFree";
     #[doc = "Realm is closed"]
     pub const MCO_PLAY_BUTTON_REALM_CLOSED: &str = "mco.play.button.realm.closed";
     #[doc = "Question"]
@@ -12769,6 +13571,22 @@ pub mod java {
     pub const MCO_SELECTSERVER_EXPIRES_DAYS: &str = "mco.selectServer.expires.days";
     #[doc = "Expires soon"]
     pub const MCO_SELECTSERVER_EXPIRES_SOON: &str = "mco.selectServer.expires.soon";
+    #[doc = "Free trial"]
+    pub const MCO_SELECTSERVER_FREETRIAL: &str = "mco.selectServer.freeTrial";
+    #[doc = "Join Code"]
+    pub const MCO_SELECTSERVER_JOINCODE: &str = "mco.selectServer.joinCode";
+    #[doc = "Enter join code"]
+    pub const MCO_SELECTSERVER_JOINCODE_HINT: &str = "mco.selectServer.joinCode.hint";
+    #[doc = "The code you entered is invalid."]
+    pub const MCO_SELECTSERVER_JOINCODE_INVALID: &str = "mco.selectServer.joinCode.invalid";
+    #[doc = "Join Realm"]
+    pub const MCO_SELECTSERVER_JOINCODE_SELECT: &str = "mco.selectServer.joinCode.select";
+    #[doc = "Enter Join Code"]
+    pub const MCO_SELECTSERVER_JOINCODE_TITLE: &str = "mco.selectServer.joinCode.title";
+    #[doc = "Validating code"]
+    pub const MCO_SELECTSERVER_JOINCODE_VALIDATING: &str = "mco.selectServer.joinCode.validating";
+    #[doc = "Join Realm"]
+    pub const MCO_SELECTSERVER_JOINREALM: &str = "mco.selectServer.joinRealm";
     #[doc = "Leave Realm"]
     pub const MCO_SELECTSERVER_LEAVE: &str = "mco.selectServer.leave";
     #[doc = "Loading Realms List"]
@@ -12820,7 +13638,7 @@ pub mod java {
     pub const MCO_SNAPSHOT_PARENT_TOOLTIP: &str = "mco.snapshot.parent.tooltip";
     #[doc = "Start free Snapshot Realm"]
     pub const MCO_SNAPSHOT_START: &str = "mco.snapshot.start";
-    #[doc = "This is a Snapshot Realm that is paired to the subscription of your Realm '%s'. It will stay active for as long as its paired Realm is."]
+    #[doc = "This is a Snapshot Realm that is paired with the subscription of your Realm '%s'. It will stay active for as long as its paired Realm is."]
     pub const MCO_SNAPSHOT_SUBSCRIPTION_INFO: &str = "mco.snapshot.subscription.info";
     #[doc = "Use Snapshot Realms to get a sneak peek at upcoming versions of Minecraft, which might include new features and other changes.\n\nYou can find your normal Realms in the release version of the game."]
     pub const MCO_SNAPSHOT_TOOLTIP: &str = "mco.snapshot.tooltip";
@@ -12904,7 +13722,7 @@ pub mod java {
     pub const MCO_UPLOAD_FAILED_TOO_BIG_TITLE: &str = "mco.upload.failed.too_big.title";
     #[doc = "Hardcore worlds can't be uploaded!"]
     pub const MCO_UPLOAD_HARDCORE: &str = "mco.upload.hardcore";
-    #[doc = "%s %%"]
+    #[doc = "%s%%"]
     pub const MCO_UPLOAD_PERCENT: &str = "mco.upload.percent";
     #[doc = "Preparing your world"]
     pub const MCO_UPLOAD_PREPARING: &str = "mco.upload.preparing";
@@ -13064,8 +13882,10 @@ pub mod java {
     pub const MIRROR_LEFT_RIGHT: &str = "mirror.left_right";
     #[doc = "|"]
     pub const MIRROR_NONE: &str = "mirror.none";
-    #[doc = "Press %1$s to Dismount"]
+    #[doc = "Press %1$s to dismount"]
     pub const MOUNT_ONBOARD: &str = "mount.onboard";
+    #[doc = "Press %1$s to get up"]
+    pub const MOUNT_SIT: &str = "mount.sit";
     #[doc = "Applying resource pack"]
     pub const MULTIPLAYER_APPLYINGPACK: &str = "multiplayer.applyingPack";
     #[doc = "Do not notify again for this Code of Conduct"]
@@ -13081,7 +13901,7 @@ pub mod java {
     #[doc = "Run Command"]
     pub const MULTIPLAYER_CONFIRM_COMMAND_RUN_COMMAND: &str =
         "multiplayer.confirm_command.run_command";
-    #[doc = "You are trying to execute a command that will send chat messages using your name.\nIt can only be run from the chat screen\nCommand: %s"]
+    #[doc = "You are trying to execute a command that will send chat messages using your name.\nIt can only be run from the chat screen.\nCommand: %s"]
     pub const MULTIPLAYER_CONFIRM_COMMAND_SIGNATURE_REQUIRED: &str =
         "multiplayer.confirm_command.signature_required";
     #[doc = "Copy to Chat Screen"]
@@ -13759,6 +14579,11 @@ pub mod java {
     pub const OPTIONS_CONTROLS: &str = "options.controls";
     #[doc = "Credits & Attribution..."]
     pub const OPTIONS_CREDITS_AND_ATTRIBUTION: &str = "options.credits_and_attribution";
+    #[doc = "Right Click Emulation"]
+    pub const OPTIONS_CTRLCLICKEMULATESRIGHTCLICK: &str = "options.ctrlClickEmulatesRightClick";
+    #[doc = "When enabled, Control + left-click is treated as a right-click. Only applies on macOS."]
+    pub const OPTIONS_CTRLCLICKEMULATESRIGHTCLICK_TOOLTIP: &str =
+        "options.ctrlClickEmulatesRightClick.tooltip";
     #[doc = "See-Through Leaves"]
     pub const OPTIONS_CUTOUTLEAVES: &str = "options.cutoutLeaves";
     #[doc = "Allows you to see through gaps in leaves. Disabling improves performance."]
@@ -13777,6 +14602,10 @@ pub mod java {
     pub const OPTIONS_DARKNESSEFFECTSCALE: &str = "options.darknessEffectScale";
     #[doc = "Controls how much the Darkness effect pulses when a Warden or Sculk Shrieker gives it to you."]
     pub const OPTIONS_DARKNESSEFFECTSCALE_TOOLTIP: &str = "options.darknessEffectScale.tooltip";
+    #[doc = "Overrides the debug overlay with a different GUI scale than the rest of the game"]
+    pub const OPTIONS_DEBUGGUISCALE_TOOLTIP: &str = "options.debugGuiScale.tooltip";
+    #[doc = "Unchanged"]
+    pub const OPTIONS_DEBUGGUISCALE_UNCHANGED: &str = "options.debugGuiScale.unchanged";
     #[doc = "Difficulty"]
     pub const OPTIONS_DIFFICULTY: &str = "options.difficulty";
     #[doc = "Easy"]
@@ -13863,6 +14692,11 @@ pub mod java {
     pub const OPTIONS_FULLSCREEN_CURRENT: &str = "options.fullscreen.current";
     #[doc = "%sx%s@%s (%sbit)"]
     pub const OPTIONS_FULLSCREEN_ENTRY: &str = "options.fullscreen.entry";
+    #[doc = "Exclusive Fullscreen Mode"]
+    pub const OPTIONS_FULLSCREEN_EXCLUSIVE_MODE: &str = "options.fullscreen.exclusive.mode";
+    #[doc = "This setting only takes effect when Exclusive Fullscreen is enabled."]
+    pub const OPTIONS_FULLSCREEN_EXCLUSIVE_MODE_TOOLTIP: &str =
+        "options.fullscreen.exclusive.mode.tooltip";
     #[doc = "Fullscreen Resolution"]
     pub const OPTIONS_FULLSCREEN_RESOLUTION: &str = "options.fullscreen.resolution";
     #[doc = "Setting unavailable"]
@@ -13953,13 +14787,16 @@ pub mod java {
     pub const OPTIONS_HIDESPLASHTEXTS_TOOLTIP: &str = "options.hideSplashTexts.tooltip";
     #[doc = "Improved Transparency"]
     pub const OPTIONS_IMPROVEDTRANSPARENCY: &str = "options.improvedTransparency";
+    #[doc = "An experimental approach that uses an order-independent transparency algorithm to avoid graphical issues normally present when looking through multiple layers of translucent objects.\nThis will impact performance."]
+    pub const OPTIONS_IMPROVEDTRANSPARENCY_OIT_TOOLTIP: &str =
+        "options.improvedTransparency.oit.tooltip";
     #[doc = "An experimental approach that uses screen shaders for drawing weather, clouds, and particles behind translucent blocks and water.\nThis will impact GPU performance."]
     pub const OPTIONS_IMPROVEDTRANSPARENCY_TOOLTIP: &str = "options.improvedTransparency.tooltip";
     #[doc = "In-Game Notification"]
     pub const OPTIONS_INGAMENOTIFICATION: &str = "options.inGameNotification";
     #[doc = "Show Friend notifications in-game"]
     pub const OPTIONS_INGAMENOTIFICATION_TOOLTIP: &str = "options.inGameNotification.tooltip";
-    #[doc = "Reduce FPS when"]
+    #[doc = "Reduce fps when"]
     pub const OPTIONS_INACTIVITYFPSLIMIT: &str = "options.inactivityFpsLimit";
     #[doc = "AFK"]
     pub const OPTIONS_INACTIVITYFPSLIMIT_AFK: &str = "options.inactivityFpsLimit.afk";
@@ -13987,6 +14824,12 @@ pub mod java {
     pub const OPTIONS_KEY_TOGGLE: &str = "options.key.toggle";
     #[doc = "Language..."]
     pub const OPTIONS_LANGUAGE: &str = "options.language";
+    #[doc = "Translation file for %s was empty or missing. Restart your game and launcher, then try again."]
+    pub const OPTIONS_LANGUAGE_EMPTY_OR_MISSING_TRANSLATION: &str =
+        "options.language.empty_or_missing_translation";
+    #[doc = "Loading translations failed"]
+    pub const OPTIONS_LANGUAGE_LOAD_TRANSLATIONS_FAILED: &str =
+        "options.language.load_translations_failed";
     #[doc = "Change Language"]
     pub const OPTIONS_LANGUAGE_NARRATION: &str = "options.language.narration";
     #[doc = "Language"]
@@ -13995,8 +14838,13 @@ pub mod java {
     pub const OPTIONS_LANGUAGE_TOOLTIP: &str = "options.language.tooltip";
     #[doc = "(Language translations may not be 100%% accurate)"]
     pub const OPTIONS_LANGUAGEACCURACYWARNING: &str = "options.languageAccuracyWarning";
-    #[doc = "Language translations may not be 100%% accurate"]
+    #[doc = "Language translations may not be 100%% accurate."]
     pub const OPTIONS_LANGUAGEWARNING: &str = "options.languageWarning";
+    #[doc = "Menu/Dock Visibility"]
+    pub const OPTIONS_MACFULLSCREENMENUVISIBILITY: &str = "options.macFullscreenMenuVisibility";
+    #[doc = "Whether the macOS Menu bar and Dock can be revealed by moving the mouse to the edge of the screen while in non-exclusive fullscreen."]
+    pub const OPTIONS_MACFULLSCREENMENUVISIBILITY_TOOLTIP: &str =
+        "options.macFullscreenMenuVisibility.tooltip";
     #[doc = "Main Hand"]
     pub const OPTIONS_MAINHAND: &str = "options.mainHand";
     #[doc = "Left"]
@@ -14122,7 +14970,7 @@ pub mod java {
     #[doc = "Semi Blocking"]
     pub const OPTIONS_PRIORITIZECHUNKUPDATES_BYPLAYER: &str =
         "options.prioritizeChunkUpdates.byPlayer";
-    #[doc = "Some actions within a chunk will recompile the chunk immediately. This includes block placing & destroying."]
+    #[doc = "Some actions within a chunk will recompile the chunk immediately. This includes block placing and destroying."]
     pub const OPTIONS_PRIORITIZECHUNKUPDATES_BYPLAYER_TOOLTIP: &str =
         "options.prioritizeChunkUpdates.byPlayer.tooltip";
     #[doc = "Fully Blocking"]
@@ -14135,6 +14983,10 @@ pub mod java {
     #[doc = "Nearby chunks are compiled in parallel threads. This may result in brief visual holes when blocks are destroyed."]
     pub const OPTIONS_PRIORITIZECHUNKUPDATES_NONE_TOOLTIP: &str =
         "options.prioritizeChunkUpdates.none.tooltip";
+    #[doc = "Quit Shortcuts"]
+    pub const OPTIONS_QUITSHORTCUTS: &str = "options.quitShortcuts";
+    #[doc = "Whether keyboard shortcuts can close the game. When off, Alt + F4 on Windows and Linux, and Cmd + Q on macOS, will no longer quit the game."]
+    pub const OPTIONS_QUITSHORTCUTS_TOOLTIP: &str = "options.quitShortcuts.tooltip";
     #[doc = "Raw Input"]
     pub const OPTIONS_RAWMOUSEINPUT: &str = "options.rawMouseInput";
     #[doc = "Realms News & Invites"]
@@ -14266,17 +15118,78 @@ pub mod java {
     pub const OPTIONS_WEATHERRADIUS: &str = "options.weatherRadius";
     #[doc = "Radius of the area where rain and snow effects are visible. Very low performance impact."]
     pub const OPTIONS_WEATHERRADIUS_TOOLTIP: &str = "options.weatherRadius.tooltip";
+    #[doc = "Cannot allow commands in a demo world."]
+    pub const OPTIONS_WORLDOPTIONS_ALLOW_COMMANDS_DISABLED_DEMO_TOOLTIP: &str =
+        "options.worldOptions.allow_commands.disabled.demo.tooltip";
     #[doc = "Cannot allow commands in a hardcore world."]
     pub const OPTIONS_WORLDOPTIONS_ALLOW_COMMANDS_DISABLED_TOOLTIP: &str =
         "options.worldOptions.allow_commands.disabled.tooltip";
+    #[doc = "Allows the use of commands in this world."]
+    pub const OPTIONS_WORLDOPTIONS_ALLOW_COMMANDS_TOOLTIP: &str =
+        "options.worldOptions.allow_commands.tooltip";
     #[doc = "World Options..."]
     pub const OPTIONS_WORLDOPTIONS_BUTTON: &str = "options.worldOptions.button";
+    #[doc = "Cannot change the difficulty in a hardcore world."]
+    pub const OPTIONS_WORLDOPTIONS_DIFFICULTY_DISABLED_HARDCORE_TOOLTIP: &str =
+        "options.worldOptions.difficulty.disabled.hardcore.tooltip";
+    #[doc = "Difficulty is locked."]
+    pub const OPTIONS_WORLDOPTIONS_DIFFICULTY_DISABLED_LOCKED_TOOLTIP: &str =
+        "options.worldOptions.difficulty.disabled.locked.tooltip";
+    #[doc = "Changing the difficulty requires operator permissions."]
+    pub const OPTIONS_WORLDOPTIONS_DIFFICULTY_DISABLED_OPERATOR_TOOLTIP: &str =
+        "options.worldOptions.difficulty.disabled.operator.tooltip";
+    #[doc = "Default Game Mode"]
+    pub const OPTIONS_WORLDOPTIONS_GAME_MODE: &str = "options.worldOptions.game_mode";
     #[doc = "Changing the game mode requires operator permissions."]
     pub const OPTIONS_WORLDOPTIONS_GAME_MODE_DISABLED_OPERATOR_TOOLTIP: &str =
         "options.worldOptions.game_mode.disabled.operator.tooltip";
     #[doc = "Cannot change the game mode in a hardcore world."]
     pub const OPTIONS_WORLDOPTIONS_GAME_MODE_DISABLED_TOOLTIP: &str =
         "options.worldOptions.game_mode.disabled.tooltip";
+    #[doc = "Changes the default game mode of the world."]
+    pub const OPTIONS_WORLDOPTIONS_GAME_MODE_TOOLTIP: &str =
+        "options.worldOptions.game_mode.tooltip";
+    #[doc = "General"]
+    pub const OPTIONS_WORLDOPTIONS_GENERAL_TITLE: &str = "options.worldOptions.general.title";
+    #[doc = "Command Access"]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_COMMAND_ACCESS: &str =
+        "options.worldOptions.guest.command_access";
+    #[doc = "Cannot change the command access of players joining your world when commands are not allowed."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_COMMAND_ACCESS_DISABLED_COMMANDS_TOOLTIP: &str =
+        "options.worldOptions.guest.command_access.disabled.commands.tooltip";
+    #[doc = "Cannot change the command access of players joining your world when the world's multiplayer scope is set to \"Off\"."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_COMMAND_ACCESS_DISABLED_SCOPE_TOOLTIP: &str =
+        "options.worldOptions.guest.command_access.disabled.scope.tooltip";
+    #[doc = "Controls whether players that join your world can use commands or not."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_COMMAND_ACCESS_TOOLTIP: &str =
+        "options.worldOptions.guest.command_access.tooltip";
+    #[doc = "Force Game Mode"]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_FORCE_GAME_MODE: &str =
+        "options.worldOptions.guest.force_game_mode";
+    #[doc = "Other players can set their own game mode through commands."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_FORCE_GAME_MODE_OFF_COMMANDS_TOOLTIP: &str =
+        "options.worldOptions.guest.force_game_mode.off.commands.tooltip";
+    #[doc = "Cannot change this setting in a hardcore world."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_FORCE_GAME_MODE_OFF_HARDCORE_TOOLTIP: &str =
+        "options.worldOptions.guest.force_game_mode.off.hardcore.tooltip";
+    #[doc = "Cannot change this setting when the world's multiplayer scope is set to \"Off\"."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_FORCE_GAME_MODE_OFF_SCOPE_TOOLTIP: &str =
+        "options.worldOptions.guest.force_game_mode.off.scope.tooltip";
+    #[doc = "Other players will retain their current game mode regardless of the world's default game mode."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_FORCE_GAME_MODE_OFF_TOOLTIP: &str =
+        "options.worldOptions.guest.force_game_mode.off.tooltip";
+    #[doc = "Other players will be forced to play the world's default game mode."]
+    pub const OPTIONS_WORLDOPTIONS_GUEST_FORCE_GAME_MODE_ON_TOOLTIP: &str =
+        "options.worldOptions.guest.force_game_mode.on.tooltip";
+    #[doc = "Multiplayer"]
+    pub const OPTIONS_WORLDOPTIONS_MULTIPLAYER_TITLE: &str =
+        "options.worldOptions.multiplayer.title";
+    #[doc = "Personal Game Mode"]
+    pub const OPTIONS_WORLDOPTIONS_PERSONAL_GAME_MODE: &str =
+        "options.worldOptions.personal_game_mode";
+    #[doc = "Changes your game mode in this world."]
+    pub const OPTIONS_WORLDOPTIONS_PERSONAL_GAME_MODE_TOOLTIP: &str =
+        "options.worldOptions.personal_game_mode.tooltip";
     #[doc = "World Options"]
     pub const OPTIONS_WORLDOPTIONS_TITLE: &str = "options.worldOptions.title";
     #[doc = "Minecraft has run out of memory.\n\nThis could be caused by a bug in the game or by the Java Virtual Machine not being allocated enough memory.\n\nTo prevent world corruption, the current game has quit. We've tried to free up enough memory to let you go back to the main menu and back to playing, but this may not have worked.\n\nPlease restart the game if you see this message again."]
@@ -14291,7 +15204,7 @@ pub mod java {
     pub const PACK_DROPCONFIRM: &str = "pack.dropConfirm";
     #[doc = "Drag and drop files into this window to add packs"]
     pub const PACK_DROPINFO: &str = "pack.dropInfo";
-    #[doc = "The following entries were not valid packs and were not copied:\n %s"]
+    #[doc = "The following entries were not valid packs and were not copied:\n%s"]
     pub const PACK_DROPREJECTED_MESSAGE: &str = "pack.dropRejected.message";
     #[doc = "Non-pack entries"]
     pub const PACK_DROPREJECTED_TITLE: &str = "pack.dropRejected.title";
@@ -14597,9 +15510,9 @@ pub mod java {
     pub const POTION_WITHDURATION: &str = "potion.withDuration";
     #[doc = "Unknown predicate: %s"]
     pub const PREDICATE_UNKNOWN: &str = "predicate.unknown";
-    #[doc = "Could not find world with the provided identifier"]
+    #[doc = "Could not find a world with the provided identifier"]
     pub const QUICKPLAY_ERROR_INVALID_IDENTIFIER: &str = "quickplay.error.invalid_identifier";
-    #[doc = "Could not connect to Realm"]
+    #[doc = "Could not connect to this Realm"]
     pub const QUICKPLAY_ERROR_REALM_CONNECT: &str = "quickplay.error.realm_connect";
     #[doc = "Lacking permission to connect to this Realm"]
     pub const QUICKPLAY_ERROR_REALM_PERMISSION: &str = "quickplay.error.realm_permission";
@@ -14614,6 +15527,9 @@ pub mod java {
     #[doc = "Brazil"]
     pub const REALMS_CONFIGURATION_REGION_BRAZIL_SOUTH: &str =
         "realms.configuration.region.brazil_south";
+    #[doc = "Canada"]
+    pub const REALMS_CONFIGURATION_REGION_CANADA_CENTRAL: &str =
+        "realms.configuration.region.canada_central";
     #[doc = "India"]
     pub const REALMS_CONFIGURATION_REGION_CENTRAL_INDIA: &str =
         "realms.configuration.region.central_india";
@@ -14638,12 +15554,18 @@ pub mod java {
     #[doc = "South Korea"]
     pub const REALMS_CONFIGURATION_REGION_KOREA_CENTRAL: &str =
         "realms.configuration.region.korea_central";
+    #[doc = "Mexico"]
+    pub const REALMS_CONFIGURATION_REGION_MEXICO_CENTRAL: &str =
+        "realms.configuration.region.mexico_central";
     #[doc = "Illinois, USA"]
     pub const REALMS_CONFIGURATION_REGION_NORTH_CENTRAL_US: &str =
         "realms.configuration.region.north_central_us";
     #[doc = "Ireland"]
     pub const REALMS_CONFIGURATION_REGION_NORTH_EUROPE: &str =
         "realms.configuration.region.north_europe";
+    #[doc = "South Africa"]
+    pub const REALMS_CONFIGURATION_REGION_SOUTH_AFRICA_NORTH: &str =
+        "realms.configuration.region.south_africa_north";
     #[doc = "Texas, USA"]
     pub const REALMS_CONFIGURATION_REGION_SOUTH_CENTRAL_US: &str =
         "realms.configuration.region.south_central_us";
@@ -14667,6 +15589,8 @@ pub mod java {
     pub const REALMS_CONFIGURATION_REGION_WEST_US: &str = "realms.configuration.region.west_us";
     #[doc = "Washington, USA"]
     pub const REALMS_CONFIGURATION_REGION_WEST_US_2: &str = "realms.configuration.region.west_us_2";
+    #[doc = "Arizona, USA"]
+    pub const REALMS_CONFIGURATION_REGION_WEST_US_3: &str = "realms.configuration.region.west_us_3";
     #[doc = "Automatic (Realm owner ping)"]
     pub const REALMS_CONFIGURATION_REGION_PREFERENCE_AUTOMATIC_OWNER: &str =
         "realms.configuration.region_preference.automatic_owner";
@@ -14837,7 +15761,7 @@ pub mod java {
     pub const SELECTWORLD_COMMANDS: &str = "selectWorld.commands";
     #[doc = "Must be converted!"]
     pub const SELECTWORLD_CONVERSION: &str = "selectWorld.conversion";
-    #[doc = "This world must be opened in an older version (like 1.6.4) to be safely converted"]
+    #[doc = "This world must be opened in an older version (like 1.6.4) to be safely converted."]
     pub const SELECTWORLD_CONVERSION_TOOLTIP: &str = "selectWorld.conversion.tooltip";
     #[doc = "Create New World"]
     pub const SELECTWORLD_CREATE: &str = "selectWorld.create";
@@ -14867,7 +15791,7 @@ pub mod java {
     pub const SELECTWORLD_EDIT_BACKUPFAILED: &str = "selectWorld.edit.backupFailed";
     #[doc = "Open Backups Folder"]
     pub const SELECTWORLD_EDIT_BACKUPFOLDER: &str = "selectWorld.edit.backupFolder";
-    #[doc = "size: %s MB"]
+    #[doc = "Size: %s MB"]
     pub const SELECTWORLD_EDIT_BACKUPSIZE: &str = "selectWorld.edit.backupSize";
     #[doc = "Export World Generation Settings"]
     pub const SELECTWORLD_EDIT_EXPORT_WORLDGEN_SETTINGS: &str =
@@ -14975,7 +15899,7 @@ pub mod java {
     pub const SELECTWORLD_INCOMPATIBLE_TOOLTIP: &str = "selectWorld.incompatible.tooltip";
     #[doc = "Created by an incompatible version"]
     pub const SELECTWORLD_INCOMPATIBLE_SERIES: &str = "selectWorld.incompatible_series";
-    #[doc = "Unable to read or access folder where game worlds are saved!"]
+    #[doc = "Unable to read or access the folder where game worlds are saved!"]
     pub const SELECTWORLD_LOAD_FOLDER_ACCESS: &str = "selectWorld.load_folder_access";
     #[doc = "Loading World List"]
     pub const SELECTWORLD_LOADING_LIST: &str = "selectWorld.loading_list";
@@ -15075,8 +15999,14 @@ pub mod java {
     pub const SELECTWORLD_WORLD_GEN_SETTINGS_ACCESS: &str = "selectWorld.world_gen_settings_access";
     #[doc = "Loading the world requires taking a backup first"]
     pub const SELECTEWORLD_BACKUPREQUIREDTOOLTIP: &str = "selecteWorld.backupRequiredTooltip";
+    #[doc = "Back Text:"]
+    pub const SIGN_BACK_TEXT: &str = "sign.back_text";
+    #[doc = "Click actions are disabled for this sign"]
+    pub const SIGN_CLICK_ACTIONS_DISABLED: &str = "sign.click_actions_disabled";
     #[doc = "Edit Sign Message"]
     pub const SIGN_EDIT: &str = "sign.edit";
+    #[doc = "Front Text:"]
+    pub const SIGN_FRONT_TEXT: &str = "sign.front_text";
     #[doc = "No amount of rest can pass this night"]
     pub const SLEEP_NOT_POSSIBLE: &str = "sleep.not_possible";
     #[doc = "%s/%s players sleeping"]
@@ -15154,6 +16084,8 @@ pub mod java {
     pub const SOUNDCATEGORY_VOICE: &str = "soundCategory.voice";
     #[doc = "Weather"]
     pub const SOUNDCATEGORY_WEATHER: &str = "soundCategory.weather";
+    #[doc = "Unable to teleport. The other side is not generated yet."]
+    pub const SPECTATOR_CANNOT_TELEPORT: &str = "spectator.cannot_teleport";
     #[doc = "Close Menu"]
     pub const SPECTATORMENU_CLOSE: &str = "spectatorMenu.close";
     #[doc = "Next Page"]
@@ -15304,6 +16236,8 @@ pub mod java {
     pub const STAT_MINECRAFT_RAID_WIN: &str = "stat.minecraft.raid_win";
     #[doc = "Times Slept in a Bed"]
     pub const STAT_MINECRAFT_SLEEP_IN_BED: &str = "stat.minecraft.sleep_in_bed";
+    #[doc = "Times Slept in a Straw Bed"]
+    pub const STAT_MINECRAFT_SLEEP_IN_STRAW_BED: &str = "stat.minecraft.sleep_in_straw_bed";
     #[doc = "Sneak Time"]
     pub const STAT_MINECRAFT_SNEAK_TIME: &str = "stat.minecraft.sneak_time";
     #[doc = "Distance Sprinted"]
@@ -15414,7 +16348,7 @@ pub mod java {
     pub const STRUCTURE_BLOCK_MODE_INFO_SAVE: &str = "structure_block.mode_info.save";
     #[doc = "Relative Position"]
     pub const STRUCTURE_BLOCK_POSITION: &str = "structure_block.position";
-    #[doc = "relative Position x"]
+    #[doc = "relative position x"]
     pub const STRUCTURE_BLOCK_POSITION_X: &str = "structure_block.position.x";
     #[doc = "relative position y"]
     pub const STRUCTURE_BLOCK_POSITION_Y: &str = "structure_block.position.y";
@@ -15501,7 +16435,7 @@ pub mod java {
     #[doc = "Bubbles flow"]
     pub const SUBTITLES_BLOCK_BUBBLE_COLUMN_UPWARDS_AMBIENT: &str =
         "subtitles.block.bubble_column.upwards_ambient";
-    #[doc = "Bubbles woosh"]
+    #[doc = "Bubbles whoosh"]
     pub const SUBTITLES_BLOCK_BUBBLE_COLUMN_UPWARDS_INSIDE: &str =
         "subtitles.block.bubble_column.upwards_inside";
     #[doc = "Bubbles whirl"]
@@ -15671,6 +16605,8 @@ pub mod java {
     #[doc = "Stalactite crashes down"]
     pub const SUBTITLES_BLOCK_POINTED_DRIPSTONE_LAND: &str =
         "subtitles.block.pointed_dripstone.land";
+    #[doc = "Leaves rustling"]
+    pub const SUBTITLES_BLOCK_POPLAR_LEAVES_AMBIENT: &str = "subtitles.block.poplar_leaves.ambient";
     #[doc = "Portal whooshes"]
     pub const SUBTITLES_BLOCK_PORTAL_AMBIENT: &str = "subtitles.block.portal.ambient";
     #[doc = "Portal noise fades"]
@@ -15730,6 +16666,8 @@ pub mod java {
     pub const SUBTITLES_BLOCK_SHELF_SINGLE_SWAP: &str = "subtitles.block.shelf.single_swap";
     #[doc = "Item taken"]
     pub const SUBTITLES_BLOCK_SHELF_TAKE_ITEM: &str = "subtitles.block.shelf.take_item";
+    #[doc = "Something bounces on a Shelf Mushroom"]
+    pub const SUBTITLES_BLOCK_SHELF_MUSHROOM_BOUNCE: &str = "subtitles.block.shelf_mushroom.bounce";
     #[doc = "Shulker box closes"]
     pub const SUBTITLES_BLOCK_SHULKER_BOX_CLOSE: &str = "subtitles.block.shulker_box.close";
     #[doc = "Shulker box opens"]
@@ -15749,6 +16687,8 @@ pub mod java {
     pub const SUBTITLES_BLOCK_SNIFFER_EGG_PLOP: &str = "subtitles.block.sniffer_egg.plop";
     #[doc = "Sponge sucks"]
     pub const SUBTITLES_BLOCK_SPONGE_ABSORB: &str = "subtitles.block.sponge.absorb";
+    #[doc = "Straw Bed breaks"]
+    pub const SUBTITLES_BLOCK_STRAW_BED_BREAK_LEAVE: &str = "subtitles.block.straw_bed.break_leave";
     #[doc = "Berries pop"]
     pub const SUBTITLES_BLOCK_SWEET_BERRY_BUSH_PICK_BERRIES: &str =
         "subtitles.block.sweet_berry_bush.pick_berries";
@@ -16125,10 +17065,10 @@ pub mod java {
     #[doc = "Copper Golem can't place item"]
     pub const SUBTITLES_ENTITY_COPPER_GOLEM_ITEM_NO_DROP: &str =
         "subtitles.entity.copper_golem.item_no_drop";
-    #[doc = "Copper Golem is picking up item"]
+    #[doc = "Copper Golem is picking up an item"]
     pub const SUBTITLES_ENTITY_COPPER_GOLEM_NO_ITEM_GET: &str =
         "subtitles.entity.copper_golem.no_item_get";
-    #[doc = "Copper Golem can't pick up item"]
+    #[doc = "Copper Golem can't pick up an item"]
     pub const SUBTITLES_ENTITY_COPPER_GOLEM_NO_ITEM_NO_GET: &str =
         "subtitles.entity.copper_golem.no_item_no_get";
     #[doc = "Copper Golem appears"]
@@ -16190,6 +17130,14 @@ pub mod java {
     pub const SUBTITLES_ENTITY_CREEPER_HURT: &str = "subtitles.entity.creeper.hurt";
     #[doc = "Creeper hisses"]
     pub const SUBTITLES_ENTITY_CREEPER_PRIMED: &str = "subtitles.entity.creeper.primed";
+    #[doc = "Cushion breaks"]
+    pub const SUBTITLES_ENTITY_CUSHION_BREAK: &str = "subtitles.entity.cushion.break";
+    #[doc = "Gets up from Cushion"]
+    pub const SUBTITLES_ENTITY_CUSHION_GET_UP: &str = "subtitles.entity.cushion.get_up";
+    #[doc = "Cushion placed"]
+    pub const SUBTITLES_ENTITY_CUSHION_PLACE: &str = "subtitles.entity.cushion.place";
+    #[doc = "Sits on Cushion"]
+    pub const SUBTITLES_ENTITY_CUSHION_SIT: &str = "subtitles.entity.cushion.sit";
     #[doc = "Dolphin chirps"]
     pub const SUBTITLES_ENTITY_DOLPHIN_AMBIENT: &str = "subtitles.entity.dolphin.ambient";
     #[doc = "Dolphin whistles"]
@@ -16483,6 +17431,8 @@ pub mod java {
         "subtitles.entity.happy_ghast.harness_goggles_up";
     #[doc = "Happy Ghast hurts"]
     pub const SUBTITLES_ENTITY_HAPPY_GHAST_HURT: &str = "subtitles.entity.happy_ghast.hurt";
+    #[doc = "Wind rushes past"]
+    pub const SUBTITLES_ENTITY_HAPPY_GHAST_RIDING: &str = "subtitles.entity.happy_ghast.riding";
     #[doc = "Harness unequips"]
     pub const SUBTITLES_ENTITY_HAPPY_GHAST_UNEQUIP: &str = "subtitles.entity.happy_ghast.unequip";
     #[doc = "Hoglin growls"]
@@ -16663,6 +17613,8 @@ pub mod java {
     pub const SUBTITLES_ENTITY_NAUTILUS_HURT: &str = "subtitles.entity.nautilus.hurt";
     #[doc = "Nautilus hurts"]
     pub const SUBTITLES_ENTITY_NAUTILUS_HURT_LAND: &str = "subtitles.entity.nautilus.hurt_land";
+    #[doc = "Nautilus bubbles"]
+    pub const SUBTITLES_ENTITY_NAUTILUS_RIDING: &str = "subtitles.entity.nautilus.riding";
     #[doc = "Nautilus swims"]
     pub const SUBTITLES_ENTITY_NAUTILUS_SWIM: &str = "subtitles.entity.nautilus.swim";
     #[doc = "Painting broken"]
@@ -17727,7 +18679,7 @@ pub mod java {
         "telemetry.event.p2p_connection.description";
     #[doc = "Peer-to-peer Connection"]
     pub const TELEMETRY_EVENT_P2P_CONNECTION_TITLE: &str = "telemetry.event.p2p_connection.title";
-    #[doc = "Knowing the overall performance profile of Minecraft helps us tune and optimize the game for a wide range of machine specifications and operating systems. \nGame version is included to help us compare the performance profile for new versions of Minecraft."]
+    #[doc = "Knowing the overall performance profile of Minecraft helps us tune and optimize the game for a wide range of machine specifications and operating systems.\nGame version is included to help us compare the performance profile for new versions of Minecraft."]
     pub const TELEMETRY_EVENT_PERFORMANCE_METRICS_DESCRIPTION: &str =
         "telemetry.event.performance_metrics.description";
     #[doc = "Performance Metrics"]
@@ -17779,7 +18731,7 @@ pub mod java {
     #[doc = "Event Timestamp (UTC)"]
     pub const TELEMETRY_PROPERTY_EVENT_TIMESTAMP_UTC_TITLE: &str =
         "telemetry.property.event_timestamp_utc.title";
-    #[doc = "Frame Rate Samples (FPS)"]
+    #[doc = "Frame Rate Samples (fps)"]
     pub const TELEMETRY_PROPERTY_FRAME_RATE_SAMPLES_TITLE: &str =
         "telemetry.property.frame_rate_samples.title";
     #[doc = "Game Mode"]
@@ -17994,6 +18946,10 @@ pub mod java {
     pub const TEST_ERROR_VALUE_NOT_IN_BETWEEN: &str = "test.error.value_not_in_between";
     #[doc = "Wrong block entity type: %s"]
     pub const TEST_ERROR_WRONG_BLOCK_ENTITY: &str = "test.error.wrong_block_entity";
+    #[doc = "Player coordinates: [%s, %s, %s] in %s"]
+    pub const TEST_PLAYER_COORDINATES: &str = "test.player.coordinates";
+    #[doc = "Test coordinates: [%s, %s, %s] in %s"]
+    pub const TEST_RUN_COORDINATES: &str = "test.run.coordinates";
     #[doc = "Test structure missing %s block"]
     pub const TEST_BLOCK_ERROR_MISSING: &str = "test_block.error.missing";
     #[doc = "Too many %s blocks"]
@@ -18026,6 +18982,8 @@ pub mod java {
     pub const TEST_INSTANCE_ACTION_SAVE: &str = "test_instance.action.save";
     #[doc = "Environment: %s"]
     pub const TEST_INSTANCE_DESCRIPTION_BATCH: &str = "test_instance.description.batch";
+    #[doc = "Dimension: %s"]
+    pub const TEST_INSTANCE_DESCRIPTION_DIMENSION: &str = "test_instance.description.dimension";
     #[doc = "Failed: %s"]
     pub const TEST_INSTANCE_DESCRIPTION_FAILED: &str = "test_instance.description.failed";
     #[doc = "Function: %s"]
@@ -18202,6 +19160,9 @@ pub mod java {
     pub const TUTORIAL_SOCIALINTERACTIONS_TITLE: &str = "tutorial.socialInteractions.title";
     #[doc = "Netherite Upgrade"]
     pub const UPGRADE_MINECRAFT_NETHERITE_UPGRADE: &str = "upgrade.minecraft.netherite_upgrade";
+    #[doc = "The world folder seems to already contain some upgraded files. The game is unable to correctly upgrade your world."]
+    pub const UPGRADEWORLD_ABORTED_FILE_ALREADY_EXISTS: &str =
+        "upgradeWorld.aborted.file_already_exists";
     #[doc = "This may happen if another program accessed the world during the upgrade.\nIt may help to restart your computer and try again. If the issue persists, please consider reporting a bug."]
     pub const UPGRADEWORLD_ABORTED_MESSAGE: &str = "upgradeWorld.aborted.message";
     #[doc = "Report a Bug"]
@@ -18333,6 +19294,8 @@ pub mod bedrock {
     pub const ACCESSIBILITY_TEXTBOX_TTS_TITLE: &str = "accessibility.textbox.tts.title";
     #[doc = "Toggle"]
     pub const ACCESSIBILITY_TOGGLE_TTS_TITLE: &str = "accessibility.toggle.tts.title";
+    #[doc = "View"]
+    pub const ACCESSIBILITY_TOGGLE_VIEW_TTS_TITLE: &str = "accessibility.toggle.view.tts.title";
     #[doc = "Scroll Bar"]
     pub const ACCESSIBILITY_SCROLLBAR_TTS_TITLE: &str = "accessibility.scrollbar.tts.title";
     #[doc = "Left Arrow"]
@@ -18357,8 +19320,6 @@ pub mod bedrock {
     #[doc = "Recipe book and inventory view"]
     pub const ACCESSIBILITY_BUTTON_RECIPEBOOK_LAYOUT: &str =
         "accessibility.button.recipebook.layout";
-    #[doc = "Recipe book view"]
-    pub const ACCESSIBILITY_BUTTON_CREATIVE_LAYOUT: &str = "accessibility.button.creative.layout";
     #[doc = "List item"]
     pub const ACCESSIBILITY_DROPDOWN_LISTITEM: &str = "accessibility.dropdown.listItem";
     #[doc = "Minecoin"]
@@ -18390,6 +19351,8 @@ pub mod bedrock {
         "accessibility.store.offerDescription.share";
     #[doc = "Wish List"]
     pub const ACCESSIBILITY_STORE_WISHLIST_BUTTON: &str = "accessibility.store.wishlist.button";
+    #[doc = "Redeem code or gift card"]
+    pub const ACCESSIBILITY_STORE_REDEEM5X5_BUTTON: &str = "accessibility.store.redeem5x5.button";
     #[doc = "%s of %s"]
     pub const ACCESSIBILITY_INDEX: &str = "accessibility.index";
     #[doc = "%s percent"]
@@ -18495,6 +19458,14 @@ pub mod bedrock {
     #[doc = "Edit External Server Screen"]
     pub const ACCESSIBILITY_SCREENNAME_EDITEXTERNALSERVER: &str =
         "accessibility.screenName.editExternalServer";
+    #[doc = "Inventory"]
+    pub const ACCESSIBILITY_SCREENNAME_INVENTORY: &str = "accessibility.screenName.inventory";
+    #[doc = "Creative Inventory"]
+    pub const ACCESSIBILITY_SCREENNAME_INVENTORY_CREATIVE: &str =
+        "accessibility.screenName.inventory.creative";
+    #[doc = "Crafting Table"]
+    pub const ACCESSIBILITY_SCREENNAME_INVENTORY_WORKBENCH: &str =
+        "accessibility.screenName.inventory.workbench";
     #[doc = "'A' to 'Z'"]
     pub const ACCESSIBILITY_SEARCH_SORT_MENU_A_TO_Z_TTS_TITLE: &str =
         "accessibility.search.sort_menu.A_to_Z.tts.title";
@@ -18942,6 +19913,8 @@ pub mod bedrock {
     pub const ACTION_INTERACT_EDIT: &str = "action.interact.edit";
     #[doc = "Leave Boat"]
     pub const ACTION_INTERACT_EXIT_BOAT: &str = "action.interact.exit.boat";
+    #[doc = "Leave Raft"]
+    pub const ACTION_INTERACT_EXIT_RAFT: &str = "action.interact.exit.raft";
     #[doc = "Feed"]
     pub const ACTION_INTERACT_FEED: &str = "action.interact.feed";
     #[doc = "Fish"]
@@ -19062,6 +20035,8 @@ pub mod bedrock {
     pub const ACTION_INTERACT_REMOVENAUTILUSARMOR: &str = "action.interact.removenautilusarmor";
     #[doc = "Spawn Baby"]
     pub const ACTION_INTERACT_SPAWN_EGG_BABY: &str = "action.interact.spawn_egg_baby";
+    #[doc = "Give"]
+    pub const ACTION_INTERACT_GIVE: &str = "action.interact.give";
     #[doc = "@e = all entities"]
     pub const ADVMODE_ALLENTITIES: &str = "advMode.allEntities";
     #[doc = "@a = all players"]
@@ -19134,9 +20109,16 @@ pub mod bedrock {
     pub const ATTRIBUTE_NAME_GENERIC_MAXHEALTH: &str = "attribute.name.generic.maxHealth";
     #[doc = "Attack Damage"]
     pub const ATTRIBUTE_NAME_GENERIC_ATTACKDAMAGE: &str = "attribute.name.generic.attackDamage";
+    #[doc = "Mining Efficiency"]
+    pub const ATTRIBUTE_NAME_GENERIC_MININGEFFICIENCY: &str =
+        "attribute.name.generic.miningEfficiency";
+    #[doc = "Dig Efficiency"]
+    pub const ATTRIBUTE_NAME_GENERIC_DIGEFFICIENCY: &str = "attribute.name.generic.digEfficiency";
+    #[doc = "Chop Efficiency"]
+    pub const ATTRIBUTE_NAME_GENERIC_CHOPEFFICIENCY: &str = "attribute.name.generic.chopEfficiency";
     #[doc = "Armor"]
     pub const ATTRIBUTE_NAME_GENERIC_ARMOR: &str = "attribute.name.generic.armor";
-    #[doc = "Armor Toughness"]
+    #[doc = "Toughness"]
     pub const ATTRIBUTE_NAME_GENERIC_ARMORTOUGHNESS: &str = "attribute.name.generic.armorToughness";
     #[doc = "Knockback Resistance"]
     pub const ATTRIBUTE_NAME_GENERIC_KNOCKBACKRESISTANCE: &str =
@@ -19148,20 +20130,78 @@ pub mod bedrock {
     #[doc = "Zombie Reinforcements"]
     pub const ATTRIBUTE_NAME_ZOMBIE_SPAWNREINFORCEMENTS: &str =
         "attribute.name.zombie.spawnReinforcements";
-    #[doc = "When on Head:"]
-    pub const SLOT_ARMOR_HEAD_WHEN_EQUIPPED: &str = "slot.armor.head.when_equipped";
-    #[doc = "When on Chest:"]
-    pub const SLOT_ARMOR_CHEST_WHEN_EQUIPPED: &str = "slot.armor.chest.when_equipped";
-    #[doc = "When on Legs:"]
-    pub const SLOT_ARMOR_LEGS_WHEN_EQUIPPED: &str = "slot.armor.legs.when_equipped";
-    #[doc = "When on Feet:"]
-    pub const SLOT_ARMOR_FEET_WHEN_EQUIPPED: &str = "slot.armor.feet.when_equipped";
-    #[doc = "When equipped:"]
-    pub const SLOT_ARMOR_BODY_WHEN_EQUIPPED: &str = "slot.armor.body.when_equipped";
     #[doc = "Go Back"]
     pub const ATTRIBUTION_GOBACK: &str = "attribution.goBack";
     #[doc = "To view attributions, please visit https://minecraft.net/attribution in any web browser."]
     pub const ATTRIBUTION_VIEWATTRIBUTION: &str = "attribution.viewAttribution";
+    #[doc = "Make stuff"]
+    pub const TILE_CRAFTING_TABLE_TOOLTIP: &str = "tile.crafting_table.tooltip";
+    #[doc = "Smelt & cook"]
+    pub const TILE_FURNACE_TOOLTIP: &str = "tile.furnace.tooltip";
+    #[doc = "Smelt metal faster"]
+    pub const TILE_BLAST_FURNACE_TOOLTIP: &str = "tile.blast_furnace.tooltip";
+    #[doc = "Cook food faster"]
+    pub const TILE_SMOKER_TOOLTIP: &str = "tile.smoker.tooltip";
+    #[doc = "Storage"]
+    pub const TILE_STORAGE_TOOLTIP: &str = "tile.storage.tooltip";
+    #[doc = "Make bone meal"]
+    pub const TILE_COMPOSTER_TOOLTIP: &str = "tile.composter.tooltip";
+    #[doc = "Decorate banners"]
+    pub const TILE_LOOM_TOOLTIP: &str = "tile.loom.tooltip";
+    #[doc = "Modify Maps"]
+    pub const TILE_CARTOGRAPHY_TABLE_TOOLTIP: &str = "tile.cartography_table.tooltip";
+    #[doc = "Upgrade tools & armor"]
+    pub const TILE_SMITHING_TABLE_TOOLTIP: &str = "tile.smithing_table.tooltip";
+    #[doc = "Cut stone & copper"]
+    pub const TILE_STONECUTTER_BLOCK_TOOLTIP: &str = "tile.stonecutter_block.tooltip";
+    #[doc = "Display books"]
+    pub const TILE_LECTERN_TOOLTIP: &str = "tile.lectern.tooltip";
+    #[doc = "Remove enchantments"]
+    pub const TILE_GRINDSTONE_TOOLTIP: &str = "tile.grindstone.tooltip";
+    #[doc = "Brew potions"]
+    pub const TILE_BREWING_STAND_TOOLTIP: &str = "tile.brewing_stand.tooltip";
+    #[doc = "Holds liquids & potions"]
+    pub const TILE_CAULDRON_TOOLTIP: &str = "tile.cauldron.tooltip";
+    #[doc = "Repair & enchant tools"]
+    pub const TILE_ANVIL_TOOLTIP: &str = "tile.anvil.tooltip";
+    #[doc = "Enchant tools & books"]
+    pub const TILE_ENCHANTING_TABLE_TOOLTIP: &str = "tile.enchanting_table.tooltip";
+    #[doc = "Add items to chest"]
+    pub const TILE_HOPPER_TOOLTIP: &str = "tile.hopper.tooltip";
+    #[doc = "Eject items"]
+    pub const TILE_DROPPER_TOOLTIP: &str = "tile.dropper.tooltip";
+    #[doc = "Automate actions"]
+    pub const TILE_DISPENSER_TOOLTIP: &str = "tile.dispenser.tooltip";
+    #[doc = "Detects change"]
+    pub const TILE_OBSERVER_TOOLTIP: &str = "tile.observer.tooltip";
+    #[doc = "Automate crafting"]
+    pub const TILE_CRAFTER_TOOLTIP: &str = "tile.crafter.tooltip";
+    #[doc = "Push blocks"]
+    pub const TILE_PISTON_TOOLTIP: &str = "tile.piston.tooltip";
+    #[doc = "Pull blocks"]
+    pub const TILE_STICKY_PISTON_TOOLTIP: &str = "tile.sticky_piston.tooltip";
+    #[doc = "Reads signal strength"]
+    pub const TILE_COMPARATOR_TOOLTIP: &str = "tile.comparator.tooltip";
+    #[doc = "Farming"]
+    pub const TILE_HOE_TOOLTIP: &str = "tile.hoe.tooltip";
+    #[doc = "Cut & trim"]
+    pub const TILE_SHEARS_TOOLTIP: &str = "tile.shears.tooltip";
+    #[doc = "Excavate & brush"]
+    pub const TILE_BRUSH_TOOLTIP: &str = "tile.brush.tooltip";
+    #[doc = "Make fire"]
+    pub const TILE_FLINT_AND_STEEL_TOOLTIP: &str = "tile.flint_and_steel.tooltip";
+    #[doc = "Points to world spawn"]
+    pub const TILE_COMPASS_TOOLTIP: &str = "tile.compass.tooltip";
+    #[doc = "Points to lodestone"]
+    pub const TILE_LODESTONECOMPASS_TOOLTIP: &str = "tile.lodestonecompass.tooltip";
+    #[doc = "See where you died"]
+    pub const TILE_RECOVERY_COMPASS_TOOLTIP: &str = "tile.recovery_compass.tooltip";
+    #[doc = "Redstone power source"]
+    pub const TILE_REDSTONE_TAG_SOURCE: &str = "tile.redstone.tag.source";
+    #[doc = "Redstone conductor"]
+    pub const TILE_REDSTONE_TAG_CONDUCTOR: &str = "tile.redstone.tag.conductor";
+    #[doc = "Redstone powered"]
+    pub const TILE_REDSTONE_TAG_POWERED: &str = "tile.redstone.tag.powered";
     #[doc = "Starting the demo experience..."]
     pub const AUTHENTICATION_DEMO_BODY_DEFAULT: &str = "authentication.demo.body.default";
     #[doc = "We're sorry, but this lesson is not currently available."]
@@ -19209,7 +20249,7 @@ pub mod bedrock {
     #[doc = "How to purchase"]
     pub const AUTHENTICATION_CLICKTOPURCHASE: &str = "authentication.clickToPurchase";
     #[doc = "We can't connect to the service you need right now. Please check your internet connection and try again."]
-    pub const AUTHENTICATION_ADALEXCEPTION: &str = "authentication.adalException";
+    pub const AUTHENTICATION_ENTRAEXCEPTION: &str = "authentication.entraException";
     #[doc = "Go to the App Store"]
     pub const AUTHENTICATION_BUYMINECRAFT: &str = "authentication.buyMinecraft";
     #[doc = "You've been logged out"]
@@ -19401,6 +20441,16 @@ pub mod bedrock {
     pub const CHAT_TYPE_SLEEPING: &str = "chat.type.sleeping";
     #[doc = "<%s> %s"]
     pub const CHAT_TYPE_TEXT: &str = "chat.type.text";
+    #[doc = "<%s> whispered to <%s>: %s"]
+    pub const CHAT_TYPE_WHISPER: &str = "chat.type.whisper";
+    #[doc = "<%s> sent %s message to <%s>: %s"]
+    pub const CHAT_TYPE_TITLE: &str = "chat.type.title";
+    #[doc = "Title"]
+    pub const CHAT_TYPE_TITLE_TITLE: &str = "chat.type.title.title";
+    #[doc = "Subtitle"]
+    pub const CHAT_TYPE_TITLE_SUBTITLE: &str = "chat.type.title.subtitle";
+    #[doc = "Actionbar"]
+    pub const CHAT_TYPE_TITLE_ACTIONBAR: &str = "chat.type.title.actionbar";
     #[doc = "You have been temporarily renamed to '%s' on this server"]
     pub const CHAT_RENAMED: &str = "chat.renamed";
     #[doc = "My Position"]
@@ -19421,6 +20471,8 @@ pub mod bedrock {
     pub const CHAT_REDACTOBFUSCATEDTEXT: &str = "chat.redactObfuscatedText";
     #[doc = "New messages"]
     pub const CHAT_NEWMESSAGES: &str = "chat.newMessages";
+    #[doc = "WARNING! Message was filtered - Original Message: %s"]
+    pub const CHAT_LOGGING_WARNING_MESSAGEFILTERED: &str = "chat.logging.warning.messageFiltered";
     #[doc = "Large Chest"]
     pub const CHESTSCREEN_HEADER_LARGE: &str = "chestScreen.header.large";
     #[doc = "Inventory"]
@@ -19438,10 +20490,6 @@ pub mod bedrock {
     pub const CHOOSEREALMSCREEN_REALMSBUTTONTEXT: &str = "chooseRealmScreen.realmsbuttontext";
     #[doc = "Imported Templates"]
     pub const CUSTOMTEMPLATESSCREEN_HEADER: &str = "customTemplatesScreen.header";
-    #[doc = "All"]
-    pub const CRAFTINGSCREEN_TAB_SEARCH: &str = "craftingScreen.tab.search";
-    #[doc = "Craftable"]
-    pub const CRAFTINGSCREEN_TAB_SEARCH_FILTER: &str = "craftingScreen.tab.search.filter";
     #[doc = "Construction"]
     pub const CRAFTINGSCREEN_TAB_CONSTRUCTION: &str = "craftingScreen.tab.construction";
     #[doc = "Nature"]
@@ -19458,6 +20506,39 @@ pub mod bedrock {
     pub const CRAFTINGSCREEN_TAB_ALLRECIPES: &str = "craftingScreen.tab.allRecipes";
     #[doc = "Craftable recipes"]
     pub const CRAFTINGSCREEN_TAB_CRAFTABLERECIPES: &str = "craftingScreen.tab.craftableRecipes";
+    #[doc = "All items"]
+    pub const CRAFTINGSCREEN_TAB_ALLITEMS: &str = "craftingScreen.tab.allItems";
+    #[doc = "Craftable items"]
+    pub const CRAFTINGSCREEN_TAB_CRAFTABLEITEMS: &str = "craftingScreen.tab.craftableItems";
+    #[doc = "Crafting Grid"]
+    pub const CRAFTINGSCREEN_TTS_TAB_CRAFTING_BIG: &str = "craftingScreen.tts.tab.crafting.big";
+    #[doc = "Small Crafting Grid"]
+    pub const CRAFTINGSCREEN_TTS_TAB_CRAFTING_SMALL: &str = "craftingScreen.tts.tab.crafting.small";
+    #[doc = "Extra wide item list"]
+    pub const CRAFTINGSCREEN_TTS_TAB_FULLSCREEN: &str = "craftingScreen.tts.tab.fullscreen";
+    #[doc = "Inventory"]
+    pub const CRAFTINGSCREEN_TTS_TAB_INVENTORY: &str = "craftingScreen.tts.tab.inventory";
+    #[doc = "Inventory Only"]
+    pub const CRAFTINGSCREEN_TTS_TOGGLE_CREATIVE_INVENTORY_LAYOUT: &str =
+        "craftingScreen.tts.toggle.creative.inventory.layout";
+    #[doc = "Item list & Crafting Grid"]
+    pub const CRAFTINGSCREEN_TTS_TOGGLE_CREATIVE_RECIPEBOOK_LAYOUT: &str =
+        "craftingScreen.tts.toggle.creative.recipebook.layout";
+    #[doc = "Wide Item list"]
+    pub const CRAFTINGSCREEN_TTS_TOGGLE_CREATIVE_WIDELIST_LAYOUT: &str =
+        "craftingScreen.tts.toggle.creative.widelist.layout";
+    #[doc = "Recipe book and inventory"]
+    pub const ACCESSIBILITY_TTS_TOGGLE_RECIPEBOOK_LAYOUT: &str =
+        "accessibility.tts.toggle.recipebook.layout";
+    #[doc = "Inventory"]
+    pub const ACCESSIBILITY_TTS_TOGGLE_INVENTORY_LAYOUT: &str =
+        "accessibility.tts.toggle.inventory.layout";
+    #[doc = "How to Play"]
+    pub const ACCESSIBILITY_TTS_BUTTON_HOWTOPLAY: &str = "accessibility.tts.button.howtoplay";
+    #[doc = "Search bar"]
+    pub const ACCESSIBILITY_TTS_SEARCHBAR: &str = "accessibility.tts.searchbar";
+    #[doc = "Recipe Filter"]
+    pub const ACCESSIBILITY_TTS_TOGGLE_FILTER: &str = "accessibility.tts.toggle.filter";
     #[doc = "Skip"]
     pub const CREDITS_SKIP: &str = "credits.skip";
     #[doc = "Cauldron"]
@@ -19960,7 +21041,7 @@ pub mod bedrock {
     pub const COMMANDS_DEFAULTGAMEMODE_SUCCESS: &str = "commands.defaultgamemode.success";
     #[doc = "Revokes operator status from a player."]
     pub const COMMANDS_DEOP_DESCRIPTION: &str = "commands.deop.description";
-    #[doc = "Could not de-op (permission level too high): %s"]
+    #[doc = "Could not de-op: %s"]
     pub const COMMANDS_DEOP_FAILED: &str = "commands.deop.failed";
     #[doc = "De-opped: %s"]
     pub const COMMANDS_DEOP_SUCCESS: &str = "commands.deop.success";
@@ -20088,6 +21169,8 @@ pub mod bedrock {
     pub const COMMANDS_FILL_DESCRIPTION: &str = "commands.fill.description";
     #[doc = "No blocks filled"]
     pub const COMMANDS_FILL_FAILED: &str = "commands.fill.failed";
+    #[doc = "Cannot fill block '%1$s' at %2$d"]
+    pub const COMMANDS_FILL_UNFILLABLE: &str = "commands.fill.unfillable";
     #[doc = "Cannot place blocks outside of the world"]
     pub const COMMANDS_FILL_OUTOFWORLD: &str = "commands.fill.outOfWorld";
     #[doc = "%1$d blocks filled"]
@@ -20133,6 +21216,8 @@ pub mod bedrock {
     pub const COMMANDS_GAMEMODE_SUCCESS_SELF: &str = "commands.gamemode.success.self";
     #[doc = "Game mode '%1$s' is invalid"]
     pub const COMMANDS_GAMEMODE_FAIL_INVALID: &str = "commands.gamemode.fail.invalid";
+    #[doc = "Cannot change game mode of editor player(s): %s"]
+    pub const COMMANDS_GAMEMODE_FAIL_EDITORPLAYER: &str = "commands.gamemode.fail.editorPlayer";
     #[doc = "Sets or queries a game rule value."]
     pub const COMMANDS_GAMERULE_DESCRIPTION: &str = "commands.gamerule.description";
     #[doc = "Invalid type used for game rule '%1$s'"]
@@ -20144,6 +21229,9 @@ pub mod bedrock {
     pub const COMMANDS_GAMERULE_NOPERMISSION: &str = "commands.gamerule.nopermission";
     #[doc = "No game rule called '%1$s' is available"]
     pub const COMMANDS_GAMERULE_NORULE: &str = "commands.gamerule.norule";
+    #[doc = "Invalid value for playerWaypoints."]
+    pub const COMMANDS_GAMERULE_PLAYERWAYPOINTS_INVALID: &str =
+        "commands.gamerule.playerwaypoints.invalid";
     #[doc = "Game rule %1$s has been updated to %2$s"]
     pub const COMMANDS_GAMERULE_SUCCESS: &str = "commands.gamerule.success";
     #[doc = "Enable or disable the game tips on this device"]
@@ -20290,6 +21378,8 @@ pub mod bedrock {
     pub const COMMANDS_GENERIC_VERSION_MISSING: &str = "commands.generic.version.missing";
     #[doc = "Active camera has to be a free camera to target an entity"]
     pub const COMMANDS_GENERIC_WRONGTARGETCAMERA: &str = "commands.generic.wrongTargetCamera";
+    #[doc = "Command was canceled"]
+    pub const COMMANDS_GENERIC_CANCELED: &str = "commands.generic.canceled";
     #[doc = "Gets pixels for a specific chunk."]
     pub const COMMANDS_GETCHUNKDATA_DESCRIPTION: &str = "commands.getchunkdata.description";
     #[doc = "Chunk data received"]
@@ -20499,6 +21589,8 @@ pub mod bedrock {
     pub const COMMANDS_LOOT_REPLACESUCCESS_BLOCK: &str = "commands.loot.replaceSuccess.block";
     #[doc = "Only one entity is allowed, but the provided selector allows more than one"]
     pub const COMMANDS_SELECTOR_ERROR_MORETHANONE: &str = "commands.selector.error.moreThanOne";
+    #[doc = "Manages the server identity key. Use save, delete, or status."]
+    pub const COMMANDS_SERVERIDENTITY_DESCRIPTION: &str = "commands.serveridentity.description";
     #[doc = "Lists all tags associated with the given item."]
     pub const COMMANDS_TAGSFROMITEM_DESCRIPTION: &str = "commands.tagsfromitem.description";
     #[doc = "There is %d tag on the item %s:"]
@@ -20567,7 +21659,7 @@ pub mod bedrock {
     pub const COMMANDS_MUSIC_SUCCESS_VOLUMEACTION: &str = "commands.music.success.volumeAction";
     #[doc = "Grants operator status to a player."]
     pub const COMMANDS_OP_DESCRIPTION: &str = "commands.op.description";
-    #[doc = "Could not op (already op or higher): %s"]
+    #[doc = "Could not op: %s"]
     pub const COMMANDS_OP_FAILED: &str = "commands.op.failed";
     #[doc = "Opped: %s"]
     pub const COMMANDS_OP_SUCCESS: &str = "commands.op.success";
@@ -20661,6 +21753,12 @@ pub mod bedrock {
     pub const COMMANDS_PLAYSOUND_PLAYERTOOFAR: &str = "commands.playsound.playerTooFar";
     #[doc = "Played sound '%1$s' to %2$s"]
     pub const COMMANDS_PLAYSOUND_SUCCESS: &str = "commands.playsound.success";
+    #[doc = "Played sound '%1$s' to %2$s"]
+    pub const COMMANDS_PLAYSOUND_SUCCESS_SINGLE: &str = "commands.playsound.success.single";
+    #[doc = "Played sound '%1$s' to %2$s players"]
+    pub const COMMANDS_PLAYSOUND_SUCCESS_MULTIPLE: &str = "commands.playsound.success.multiple";
+    #[doc = "The sound is too far away to be heard"]
+    pub const COMMANDS_PLAYSOUND_FAILED: &str = "commands.playsound.failed";
     #[doc = "Toggles on/off coordinates for player."]
     pub const COMMANDS_POSITION_DESCRIPTION: &str = "commands.position.description";
     #[doc = "Unable to host local game"]
@@ -21146,10 +22244,16 @@ pub mod bedrock {
     pub const COMMANDS_STOP_START: &str = "commands.stop.start";
     #[doc = "Stops a sound."]
     pub const COMMANDS_STOPSOUND_DESCRIPTION: &str = "commands.stopsound.description";
-    #[doc = "Stopped sound %s for %s"]
+    #[doc = "Stopped sound '%1$s'"]
     pub const COMMANDS_STOPSOUND_SUCCESS: &str = "commands.stopsound.success";
-    #[doc = "Stopped all sounds for %s"]
+    #[doc = "Stopped all sounds"]
     pub const COMMANDS_STOPSOUND_SUCCESS_ALL: &str = "commands.stopsound.success.all";
+    #[doc = "Stopped sound %s for %s"]
+    pub const COMMANDS_STOPSOUND_SUCCESS_PREOUTPUTFIX: &str =
+        "commands.stopsound.success.preOutputFix";
+    #[doc = "Stopped all sounds for %s"]
+    pub const COMMANDS_STOPSOUND_SUCCESS_ALL_PREOUTPUTFIX: &str =
+        "commands.stopsound.success.all.preOutputFix";
     #[doc = "Saves or loads a structure in the world."]
     pub const COMMANDS_STRUCTURE_DESCRIPTION: &str = "commands.structure.description";
     #[doc = "Can't load a structure with no entities and no blocks"]
@@ -21359,6 +22463,25 @@ pub mod bedrock {
     pub const COMMANDS_TICKINGAREA_LIST_TYPE_CIRCLE: &str = "commands.tickingarea-list.type.circle";
     #[doc = "Added %1$d to the time"]
     pub const COMMANDS_TIME_ADDED: &str = "commands.time.added";
+    #[doc = "Added %1$d time to '%2$s'. Time is now %3$d"]
+    pub const COMMANDS_TIME_CLOCK_ADDED: &str = "commands.time.clock.added";
+    #[doc = "Cannot find clock '%1$s'"]
+    pub const COMMANDS_TIME_CLOCK_FAILED: &str = "commands.time.clock.failed";
+    #[doc = "Cannot set time to before 0 ticks, the number must be at least %1$d"]
+    pub const COMMANDS_TIME_CLOCK_NUM_TOOSMALL: &str = "commands.time.clock.num.tooSmall";
+    #[doc = "Paused '%1$s' at %2$d"]
+    pub const COMMANDS_TIME_CLOCK_PAUSED: &str = "commands.time.clock.paused";
+    #[doc = "Time of '%1$s' is %2$d"]
+    pub const COMMANDS_TIME_CLOCK_QUERY_TIME: &str = "commands.time.clock.query.time";
+    #[doc = "Resumed '%1$s' at %2$d"]
+    pub const COMMANDS_TIME_CLOCK_RESUMED: &str = "commands.time.clock.resumed";
+    #[doc = "Set the time of '%1$s' to %2$d"]
+    pub const COMMANDS_TIME_CLOCK_SET: &str = "commands.time.clock.set";
+    #[doc = "Cannot find time marker '%1$s' on '%2$s'"]
+    pub const COMMANDS_TIME_CLOCK_TIMEMARKER_FAILED: &str = "commands.time.clock.timemarker.failed";
+    #[doc = "No previous occurrence of '%1$s' on '%2$s'"]
+    pub const COMMANDS_TIME_CLOCK_TIMEMARKER_PREVIOUS_FAILED: &str =
+        "commands.time.clock.timemarker.previous.failed";
     #[doc = "Changes or queries the world's game time."]
     pub const COMMANDS_TIME_DESCRIPTION: &str = "commands.time.description";
     #[doc = "Always Day is enabled in this world."]
@@ -21503,6 +22626,8 @@ pub mod bedrock {
     pub const COMMANDS_ALLOWLIST_ADD_SUCCESS: &str = "commands.allowlist.add.success";
     #[doc = "Manages the server allowlist."]
     pub const COMMANDS_ALLOWLIST_DESCRIPTION: &str = "commands.allowlist.description";
+    #[doc = "Manages the editor allowlist."]
+    pub const COMMANDS_EDITOR_ALLOWLIST_DESCRIPTION: &str = "commands.editor-allowlist.description";
     #[doc = "Turned off the allowlist"]
     pub const COMMANDS_ALLOWLIST_DISABLED: &str = "commands.allowlist.disabled";
     #[doc = "Turned on the allowlist"]
@@ -21986,16 +23111,18 @@ pub mod bedrock {
     pub const COURSE_EDU_CONNECTIONINFO: &str = "course.edu.connectionInfo";
     #[doc = "Please enter the Connection ID"]
     pub const COURSE_EDU_CONINFOPLACEHOLDER: &str = "course.edu.conInfoPlaceholder";
+    #[doc = "Please enter the Connection I D"]
+    pub const COURSE_EDU_CONINFOPLACEHOLDER_TTS: &str = "course.edu.conInfoPlaceholder.tts";
     #[doc = "You can share the Connection ID if others have problems joining your world using the Join Code or shared link."]
     pub const COURSE_EDU_CONINFOHOSTTOOLTIPTEXT: &str = "course.edu.conInfoHostTooltipText";
     #[doc = "You can share the Connection I D if others have problems joining your world using the Join Code or shared link."]
     pub const COURSE_EDU_CONINFOHOSTTOOLTIPTEXTSCREENREADER: &str =
         "course.edu.conInfoHostTooltipTextScreenReader";
-    #[doc = "The host can find the Connection ID on the multiplayer tab of their world's Game Menu."]
-    pub const COURSE_EDU_CONINFOTOOLTIPTEXT: &str = "course.edu.conInfoTooltipText";
-    #[doc = "The host can find the Connection ID on the multiplayer tab of their world's Game Menu."]
-    pub const COURSE_EDU_CONINFOTOOLTIPTEXTSCREENREADER: &str =
-        "course.edu.conInfoTooltipTextScreenReader";
+    #[doc = "The host can find the Connection ID on the multiplayer tab of their world's Game Menu. Connection ID accepts digits 0-9 and letters A-F."]
+    pub const COURSE_EDU_CONINFOJOINERTOOLTIPTEXT: &str = "course.edu.conInfoJoinerTooltipText";
+    #[doc = "The host can find the Connection I D on the multiplayer tab of their world's Game Menu. Connection I D accepts digits 0-9 and letters A to F"]
+    pub const COURSE_EDU_CONINFOJOINERTOOLTIPTEXTSCREENREADER: &str =
+        "course.edu.conInfoJoinerTooltipTextScreenReader";
     #[doc = "Join Lesson"]
     pub const COURSE_EDU_JOINLESSON: &str = "course.edu.joinLesson";
     #[doc = "Find classmates in the same lesson to join, or enter their IP address if they don't appear in the list."]
@@ -22227,12 +23354,14 @@ pub mod bedrock {
     pub const CREATEWORLDUPSELL_BUTTON_REALM: &str = "createWorldUpsell.button.realm";
     #[doc = "New World"]
     pub const CREATEWORLDUPSELL_BUTTON_WORLD: &str = "createWorldUpsell.button.world";
-    #[doc = "Start 30 day free trial"]
+    #[doc = "Start 30-day free trial"]
     pub const CREATEWORLDUPSELL_BUTTON_TRIALTEXT: &str = "createWorldUpsell.button.trialText";
+    #[doc = "Start 28-day free trial"]
+    pub const CREATEWORLDUPSELL_BUTTON_TRIALTEXT_NX: &str = "createWorldUpsell.button.trialText.nx";
     #[doc = "%1$s/Month"]
     pub const CREATEWORLDUPSELL_PRICE_REALM: &str = "createWorldUpsell.price.realm";
     #[doc = "%1$s/30 days"]
-    pub const CREATEWORLDUPSELL_PRICE_REALM_30DAYS: &str = "createWorldUpsell.price.realm.30days";
+    pub const CREATEWORLDUPSELL_PRICE_REALM_NX: &str = "createWorldUpsell.price.realm.nx";
     #[doc = "Free"]
     pub const CREATEWORLDUPSELL_PRICE_WORLD: &str = "createWorldUpsell.price.world";
     #[doc = "Add infinite members and play online with up to §d%d§r friends"]
@@ -22294,11 +23423,19 @@ pub mod bedrock {
     pub const CREATEWORLDSCREEN_PVP_NAME: &str = "createWorldScreen.pvp.name";
     #[doc = "Players can hurt each other"]
     pub const CREATEWORLDSCREEN_PVP_DESCRIPTION: &str = "createWorldScreen.pvp.description";
-    #[doc = "Locator bar"]
-    pub const CREATEWORLDSCREEN_LOCATORBAR: &str = "createWorldScreen.locatorBar";
-    #[doc = "Shows the direction of nearby players in the world"]
-    pub const CREATEWORLDSCREEN_LOCATORBAR_DESCRIPTION: &str =
-        "createWorldScreen.locatorBar.description";
+    #[doc = "Player waypoints"]
+    pub const CREATEWORLDSCREEN_PLAYERWAYPOINTS: &str = "createWorldScreen.playerWaypoints";
+    #[doc = "Off"]
+    pub const CREATEWORLDSCREEN_PLAYERWAYPOINTSOFF: &str = "createWorldScreen.playerWaypointsOff";
+    #[doc = "No player waypoints are added to the locator bar"]
+    pub const CREATEWORLDSCREEN_PLAYERWAYPOINTSOFF_DESCRIPTION: &str =
+        "createWorldScreen.playerWaypointsOff.description";
+    #[doc = "Everyone"]
+    pub const CREATEWORLDSCREEN_PLAYERWAYPOINTSEVERYONE: &str =
+        "createWorldScreen.playerWaypointsEveryone";
+    #[doc = "Adds all other players as waypoints to the locator bar"]
+    pub const CREATEWORLDSCREEN_PLAYERWAYPOINTSEVERYONE_DESCRIPTION: &str =
+        "createWorldScreen.playerWaypointsEveryone.description";
     #[doc = "Immediate Respawn"]
     pub const CREATEWORLDSCREEN_IMMEDIATERESPAWN: &str = "createWorldScreen.immediaterespawn";
     #[doc = "Immediate respawn"]
@@ -22458,24 +23595,35 @@ pub mod bedrock {
     #[doc = "Use \"-beta\" versions of API modules in add-on packs"]
     pub const CREATEWORLDSCREEN_EXPERIMENTALGAMETESTDESCRIPTION: &str =
         "createWorldScreen.experimentalGameTestDescription";
+    #[doc = "Points of Interest (POI)"]
+    pub const CREATEWORLDSCREEN_EXPERIMENTALPOI: &str = "createWorldScreen.experimentalPoi";
+    #[doc = "Adds poi to locate command and Script API"]
+    pub const CREATEWORLDSCREEN_EXPERIMENTALPOIDESCRIPTION: &str =
+        "createWorldScreen.experimentalPoiDescription";
     #[doc = "Villager Trade Rebalancing"]
     pub const CREATEWORLDSCREEN_EXPERIMENTALVILLAGERTRADESREBALANCE: &str =
         "createWorldScreen.experimentalVillagerTradesRebalance";
     #[doc = "Contains updated trades for villagers for the purpose of rebalancing"]
     pub const CREATEWORLDSCREEN_EXPERIMENTALVILLAGERTRADESREBALANCEDESCRIPTION: &str =
         "createWorldScreen.experimentalVillagerTradesRebalanceDescription";
-    #[doc = "Furnace Recipe Book"]
-    pub const CREATEWORLDSCREEN_EXPERIMENTALFURNACERECIPEBOOK: &str =
-        "createWorldScreen.experimentalFurnaceRecipeBook";
-    #[doc = "Add a recipe book in the furnace screen, similar to the one in the crafting table"]
-    pub const CREATEWORLDSCREEN_EXPERIMENTALFURNACERECIPEBOOKDESCRIPTION: &str =
-        "createWorldScreen.experimentalFurnaceRecipeBookDescription";
     #[doc = "Experimental Voxel Shape Features"]
     pub const CREATEWORLDSCREEN_EXPERIMENTALVOXELSHAPEFEATURES: &str =
         "createWorldScreen.experimentalVoxelShapeFeatures";
     #[doc = "Enables the use of voxel shapes for some vanilla and custom blocks"]
     pub const CREATEWORLDSCREEN_EXPERIMENTALVOXELSHAPEFEATURESDESCRIPTION: &str =
         "createWorldScreen.experimentalVoxelShapeFeaturesDescription";
+    #[doc = "Experimental Custom Projectile Features"]
+    pub const CREATEWORLDSCREEN_EXPERIMENTALCUSTOMPROJECTILES: &str =
+        "createWorldScreen.experimentalCustomProjectiles";
+    #[doc = "Enables custom projectile improvements"]
+    pub const CREATEWORLDSCREEN_EXPERIMENTALCUSTOMPROJECTILESDESCRIPTION: &str =
+        "createWorldScreen.experimentalCustomProjectilesDescription";
+    #[doc = "Drop 4 of 2026"]
+    pub const CREATEWORLDSCREEN_EXPERIMENTALY2026DROP4: &str =
+        "createWorldScreen.experimentalY2026Drop4";
+    #[doc = "Venture into a frozen new cave and brave its icy hazards"]
+    pub const CREATEWORLDSCREEN_EXPERIMENTALY2026DROP4DESCRIPTION: &str =
+        "createWorldScreen.experimentalY2026Drop4Description";
     #[doc = "World Preferences"]
     pub const CREATEWORLDSCREEN_WORLDPREFERENCES: &str = "createWorldScreen.worldPreferences";
     #[doc = "Starting Map"]
@@ -22805,6 +23953,9 @@ pub mod bedrock {
     #[doc = "Failed to update players"]
     pub const REALMSINVITATIONSCREEN_UNABLETOCHANGEPLAYERS_FORBIDDEN: &str =
         "realmsInvitationScreen.unableToChangePlayers.forbidden";
+    #[doc = "Failed to update players"]
+    pub const REALMSINVITATIONSCREEN_UNABLETOCHANGEPLAYERS_GENERIC: &str =
+        "realmsInvitationScreen.unableToChangePlayers.generic";
     #[doc = "Loading Friends and Members..."]
     pub const REALMSINVITATIONSCREEN_LOADINGFRIENDS: &str = "realmsInvitationScreen.loadingFriends";
     #[doc = "Loading Profiles (%s / %s)"]
@@ -22820,6 +23971,9 @@ pub mod bedrock {
     #[doc = "You are currently not allowed to do this action."]
     pub const REALMSINVITATIONSCREEN_SENDINGINVITESFAILED_FORBIDDEN: &str =
         "realmsInvitationScreen.sendingInvitesFailed.forbidden";
+    #[doc = "Something went wrong. Please try again later."]
+    pub const REALMSINVITATIONSCREEN_SENDINGINVITESFAILED_GENERIC: &str =
+        "realmsInvitationScreen.sendingInvitesFailed.generic";
     #[doc = "Add Members"]
     pub const REALMSINVITATIONSCREEN_TITLE: &str = "realmsInvitationScreen.title";
     #[doc = "Undo"]
@@ -22964,8 +24118,6 @@ pub mod bedrock {
         "realmsSharingScreen.inviteLinkExpiredMessage";
     #[doc = "Create a Realm Server"]
     pub const REALMSCREATESCREEN_TITLE_CREATE: &str = "realmsCreateScreen.title.create";
-    #[doc = "Extend Your Realm"]
-    pub const REALMSCREATESCREEN_TITLE_EXTEND: &str = "realmsCreateScreen.title.extend";
     #[doc = "Renew Your Realm"]
     pub const REALMSCREATESCREEN_TITLE_RENEW: &str = "realmsCreateScreen.title.renew";
     #[doc = "%s's Realm"]
@@ -23006,9 +24158,9 @@ pub mod bedrock {
         "realmsCreateScreen.purchasePrefix.renew";
     #[doc = "Create For Free!%s(%s/month after first 30 days)"]
     pub const REALMSCREATESCREEN_SUBSCRIPTION_TRIAL: &str = "realmsCreateScreen.subscription.trial";
-    #[doc = "Create For Free!%s(%s/30 days after first 30 days)"]
-    pub const REALMSCREATESCREEN_SUBSCRIPTION_TRIAL_30DAYS: &str =
-        "realmsCreateScreen.subscription.trial.30days";
+    #[doc = "Create For Free!%s(%s/30 days after first 28 days)"]
+    pub const REALMSCREATESCREEN_SUBSCRIPTION_TRIAL_NX: &str =
+        "realmsCreateScreen.subscription.trial.nx";
     #[doc = "Create for %s per month"]
     pub const REALMSCREATESCREEN_SUBSCRIPTION_BUY: &str = "realmsCreateScreen.subscription.buy";
     #[doc = "Renew for %s per month"]
@@ -23019,8 +24171,6 @@ pub mod bedrock {
     pub const REALMSCREATESCREEN_CONSUMABLE_BUY: &str = "realmsCreateScreen.consumable.buy";
     #[doc = "Renew for %s"]
     pub const REALMSCREATESCREEN_CONSUMABLE_RENEW: &str = "realmsCreateScreen.consumable.renew";
-    #[doc = "Extend for %s"]
-    pub const REALMSCREATESCREEN_CONSUMABLE_EXTEND: &str = "realmsCreateScreen.consumable.extend";
     #[doc = "Your Realm name cannot be blank."]
     pub const REALMSCREATESCREEN_ERRORREALMNAME: &str = "realmsCreateScreen.errorRealmName";
     #[doc = "Your Realm name cannot be blank, and you must accept the terms of service to create a Realm."]
@@ -23136,9 +24286,6 @@ pub mod bedrock {
     #[doc = "Are you sure you want to create a Realm?"]
     pub const REALMSCREATESCREEN_PURCHASECONFIRMATION_CREATE_MESSAGE: &str =
         "realmsCreateScreen.purchaseConfirmation.create.message";
-    #[doc = "Are you sure you want to extend a Realm?"]
-    pub const REALMSCREATESCREEN_PURCHASECONFIRMATION_EXTEND_MESSAGE: &str =
-        "realmsCreateScreen.purchaseConfirmation.extend.message";
     #[doc = "Are you sure you want to renew a Realm?"]
     pub const REALMSCREATESCREEN_PURCHASECONFIRMATION_RENEW_MESSAGE: &str =
         "realmsCreateScreen.purchaseConfirmation.renew.message";
@@ -23203,10 +24350,10 @@ pub mod bedrock {
     pub const REALMSWORLD_OWNER: &str = "realmsWorld.owner";
     #[doc = "Leave the Beta?"]
     pub const REALMSWORLD_LEAVEBETA: &str = "realmsWorld.leaveBeta";
-    #[doc = "Start Your Free 30 Day Trial%s(%s/mo after the first month)"]
+    #[doc = "Start Your Free 30-day Trial%s(%s/mo after the first month)"]
     pub const REALMSWORLD_NEWREALMTRIAL: &str = "realmsWorld.newRealmTrial";
-    #[doc = "Start Your Free 30 Day Trial%s(%s/30 days after the first 30 days)"]
-    pub const REALMSWORLD_NEWREALMTRIAL_30DAYS: &str = "realmsWorld.newRealmTrial.30days";
+    #[doc = "Free 28-day Trial Available Now%s(%s/30 days after the first 28 days)"]
+    pub const REALMSWORLD_NEWREALMTRIAL_NX: &str = "realmsWorld.newRealmTrial.nx";
     #[doc = "Creating World"]
     pub const REALMSWORLD_CREATINGWORLD: &str = "realmsWorld.creatingWorld";
     #[doc = "More Info"]
@@ -23292,7 +24439,7 @@ pub mod bedrock {
     #[doc = "You cannot play online multiplayer because of how your Microsoft account is set up. Please ensure your online safety settings allow Multiplayer. See instructions for changing these settings at aka.ms/MCMultiplayerHelp."]
     pub const NETWORKWORLD_MULTIPLAYERPRIVILEGESBLOCKED: &str =
         "networkWorld.multiplayerPrivilegesBlocked";
-    #[doc = "You cannot play online multiplayer because of how your Microsoft account is set up. Please ensure you have an active Xbox Live Gold subscription and your online safety settings allow Multiplayer. See instructions for changing these settings at aka.ms/MCMultiplayerHelp."]
+    #[doc = "You cannot play online multiplayer because of how your Microsoft account is set up. Please ensure you have an active Xbox Game Pass Core subscription and your online safety settings allow Multiplayer. See instructions for changing these settings at aka.ms/MCMultiplayerHelp."]
     pub const NETWORKWORLD_MULTIPLAYERPRIVILEGESBLOCKEDONCONSOLE: &str =
         "networkWorld.multiplayerPrivilegesBlockedOnConsole";
     #[doc = "You cannot play online multiplayer because of how your Microsoft account is set up."]
@@ -23446,9 +24593,6 @@ pub mod bedrock {
     #[doc = "Manage \"%s\""]
     pub const REALMSSETTINGSSCREEN_SELECTORSECTIONLABEL_MANAGE: &str =
         "realmsSettingsScreen.selectorSectionLabel.manage";
-    #[doc = "Edit \"%s\""]
-    pub const REALMSSETTINGSSCREEN_SELECTORSECTIONLABEL: &str =
-        "realmsSettingsScreen.selectorSectionLabel";
     #[doc = "Realm"]
     pub const REALMSSETTINGSSCREEN_SELECTORSECTIONLABELREALM: &str =
         "realmsSettingsScreen.selectorSectionLabelRealm";
@@ -23729,6 +24873,9 @@ pub mod bedrock {
     #[doc = "Washington, USA"]
     pub const REALMSSETTINGSSCREEN_PREFERREDREGIONS_WESTUS2: &str =
         "realmsSettingsScreen.preferredRegions.WestUs2";
+    #[doc = "Arizona, USA"]
+    pub const REALMSSETTINGSSCREEN_PREFERREDREGIONS_WESTUS3: &str =
+        "realmsSettingsScreen.preferredRegions.WestUs3";
     #[doc = "Changes to server region will be applied the next time the Realm starts up."]
     pub const REALMSSETTINGSSCREEN_CHANGESNOTAPPLIED: &str =
         "realmsSettingsScreen.changesNotApplied";
@@ -23901,7 +25048,7 @@ pub mod bedrock {
     #[doc = "Your Realm has expired. Go ahead and extend it using the new auto-renewing subscription, that way you don't have to worry about keeping your Realm up and running ever again."]
     pub const REALMSSETTINGSSCREEN_CONSUMABLETOSUBSCRIPTIONTRANSITIONINFOEXPIRED: &str =
         "realmsSettingsScreen.consumableToSubscriptionTransitionInfoExpired";
-    #[doc = "Upload failed. The world size exceeds the maximum uploadable limit of %s."]
+    #[doc = "Upload failed. The world size exceeds the maximum uploadable limit."]
     pub const REALMSSETTINGSSCREEN_UPLOAD_WORLDTOOBIG: &str =
         "realmsSettingsScreen.upload.worldtoobig";
     #[doc = "Download failed. The world size exceeds the maximum downloadable limit of %s."]
@@ -24502,6 +25649,8 @@ pub mod bedrock {
     pub const DEATH_ATTACK_SPIT: &str = "death.attack.spit";
     #[doc = "%1$s starved to death"]
     pub const DEATH_ATTACK_STARVE: &str = "death.attack.starve";
+    #[doc = "%1$s died because not just the floor is lava"]
+    pub const DEATH_ATTACK_SULFURCUBE_HOT: &str = "death.attack.sulfurCube.hot";
     #[doc = "%1$s was poked to death by a sweet berry bush"]
     pub const DEATH_ATTACK_SWEETBERRY: &str = "death.attack.sweetBerry";
     #[doc = "%1$s was killed trying to hurt %2$s"]
@@ -24846,7 +25995,7 @@ pub mod bedrock {
     pub const DISCONNECTIONSCREEN_SESSIONNOTFOUND: &str = "disconnectionScreen.sessionNotFound";
     #[doc = "There was a problem connecting to the world. Please try again. If this error continues, check your internet connection or try restarting Minecraft."]
     pub const DISCONNECTIONSCREEN_TIMEOUT: &str = "disconnectionScreen.timeout";
-    #[doc = "It appears you are unable to connect to your network, please connect to a Wi-Fi network or enable 'Use Mobile Data' in profile settings."]
+    #[doc = "It appears you are unable to connect to your network, please connect to a Wi-Fi network or enable 'Use Mobile Data' in general settings."]
     pub const DISCONNECTIONSCREEN_NOWIFI: &str = "disconnectionScreen.nowifi";
     #[doc = "Unable to connect to the world. Please check your join code and try again."]
     pub const DISCONNECTIONSCREEN_INVALIDTENANT: &str = "disconnectionScreen.invalidTenant";
@@ -24893,6 +26042,31 @@ pub mod bedrock {
     #[doc = "The server is in Editor Mode. Failed to connect."]
     pub const DISCONNECTIONSCREEN_EDITOR_MISMATCHVANILLATOEDITOR: &str =
         "disconnectionScreen.editor.mismatchVanillaToEditor";
+    #[doc = "Server policy forbids client join."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE: &str =
+        "disconnectionScreen.editor.joinIntentPolicyFailure";
+    #[doc = "World is not an Editor Project."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORWORLDREQUIRED: &str =
+        "disconnectionScreen.editor.joinIntentPolicyFailure.editorWorldRequired";
+    #[doc = "Client is not Editor-capable."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORCLIENTREQUIRED: &str =
+        "disconnectionScreen.editor.joinIntentPolicyFailure.editorClientRequired";
+    #[doc = "Server only accepts vanilla connections."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_VANILLACLIENTREQUIRED: &str =
+        "disconnectionScreen.editor.joinIntentPolicyFailure.vanillaClientRequired";
+    #[doc = "Editor world only accepts Editor clients with EditorIntent."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_EDITORCLIENTWITHEDITORINTENTREQUIRED : & str = "disconnectionScreen.editor.joinIntentPolicyFailure.editorClientWithEditorIntentRequired" ;
+    #[doc = "Non-Editor world only accepts vanilla connections."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_VANILLACONNECTIONREQUIRED: &str =
+        "disconnectionScreen.editor.joinIntentPolicyFailure.vanillaConnectionRequired";
+    #[doc = "Unknown server policy."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_UNKNOWNSERVERPOLICY: &str =
+        "disconnectionScreen.editor.joinIntentPolicyFailure.unknownServerPolicy";
+    #[doc = "Unknown connection join error."]
+    pub const DISCONNECTIONSCREEN_EDITOR_JOININTENTPOLICYFAILURE_UNKNOWNERROR: &str =
+        "disconnectionScreen.editor.joinIntentPolicyFailure.unknownError";
+    #[doc = "You aren't allowed to join this server as an Editor."]
+    pub const DISCONNECTIONSCREEN_EDITOR_NOTALLOWED: &str = "disconnectionScreen.editor.notAllowed";
     #[doc = "Server and Client have different values set for feature toggle 'Client Side Generation'"]
     pub const DISCONNECTIONSCREEN_CLIENTSIDEGENERATIONDESYNC: &str =
         "disconnectionScreen.clientsideGenerationDesync";
@@ -24913,6 +26087,9 @@ pub mod bedrock {
     pub const DISCONNECTIONSCREEN_ERRORCODE: &str = "disconnectionScreen.errorCode";
     #[doc = "There was a problem loading into the server."]
     pub const DISCONNECTIONSCREEN_FAILEDASYNCCHECK: &str = "disconnectionScreen.failedAsyncCheck";
+    #[doc = "Missing structure data from server."]
+    pub const DISCONNECTIONSCREEN_MISSINGSTRUCTUREDATA: &str =
+        "disconnectionScreen.missingStructureData";
     #[doc = "You are banned by the host."]
     pub const DISCONNECTIONSCREEN_TITLE_BANNEDBYHOST: &str =
         "disconnectionScreen.title.bannedByHost";
@@ -25007,6 +26184,8 @@ pub mod bedrock {
     #[doc = "Your discovery environment does not match the host's."]
     pub const DISCONNECTIONSCREEN_BODY_DISCOVERYMISMATCH: &str =
         "disconnectionScreen.body.discoveryMismatch";
+    #[doc = "Make sure your system clock is set correctly and try again."]
+    pub const DISCONNECTIONSCREEN_BODY_EXPIREDTOKEN: &str = "disconnectionScreen.body.expiredToken";
     #[doc = "The game version you are using is out of date. Update your game to the latest version and try again."]
     pub const DISCONNECTIONSCREEN_BODY_GAMEOUTOFDATE: &str =
         "disconnectionScreen.body.gameOutOfDate";
@@ -25194,6 +26373,18 @@ pub mod bedrock {
     pub const EDU_SERVERS_SCREEN_WORLD_UNAVAILABLE: &str = "edu.servers_screen.world.unavailable";
     #[doc = "Disabled"]
     pub const EDU_SERVERS_SCREEN_WORLD_DISABLED: &str = "edu.servers_screen.world.disabled";
+    #[doc = "Server(s) Removed"]
+    pub const EDU_SERVERS_SCREEN_SERVER_REMOVED_NOTIFICATION_TITLE: &str =
+        "edu.servers_screen.server_removed_notification.title";
+    #[doc = "Servers Removed"]
+    pub const EDU_SERVERS_SCREEN_SERVER_REMOVED_NOTIFICATION_TITLE_TTS: &str =
+        "edu.servers_screen.server_removed_notification.title_tts";
+    #[doc = "You no longer have access to one or more servers that you had previously added to your servers list."]
+    pub const EDU_SERVERS_SCREEN_SERVER_REMOVED_NOTIFICATION_BODY_1: &str =
+        "edu.servers_screen.server_removed_notification.body_1";
+    #[doc = "The server(s) below have been removed from your servers list:"]
+    pub const EDU_SERVERS_SCREEN_SERVER_REMOVED_NOTIFICATION_BODY_2: &str =
+        "edu.servers_screen.server_removed_notification.body_2";
     #[doc = "Enter Passcode"]
     pub const EDU_PASSCODE_ENTRY_SCREEN_ENTER_PASSCODE_TITLE: &str =
         "edu.passcode_entry_screen.enter_passcode_title";
@@ -25775,8 +26966,6 @@ pub mod bedrock {
     pub const FEATURE_TRIAL_CHAMBERS: &str = "feature.trial_chambers";
     #[doc = "Like"]
     pub const FEED_LIKE: &str = "feed.like";
-    #[doc = "Manage feed"]
-    pub const FEED_MANAGE_FEED: &str = "feed.manage_feed";
     #[doc = "Comment"]
     pub const FEED_COMMENT: &str = "feed.comment";
     #[doc = "Reports"]
@@ -25817,8 +27006,6 @@ pub mod bedrock {
     pub const FEED_WHATUP: &str = "feed.whatup";
     #[doc = "Your screenshot is being uploaded..."]
     pub const FEED_UPLOAD: &str = "feed.upload";
-    #[doc = "Manage Feed"]
-    pub const FEED_MANAGE: &str = "feed.manage";
     #[doc = "Share"]
     pub const FEED_SHARE: &str = "feed.share";
     #[doc = "Add Screenshot"]
@@ -25893,6 +27080,45 @@ pub mod bedrock {
     pub const FURNACESCREEN_INPUT: &str = "furnaceScreen.input";
     #[doc = "Result"]
     pub const FURNACESCREEN_RESULT: &str = "furnaceScreen.result";
+    #[doc = "Smeltable recipes"]
+    pub const FURNACESCREEN_TAB_SEARCH_FILTERFURNACE: &str =
+        "furnaceScreen.tab.search.filterFurnace";
+    #[doc = "Smokable recipes"]
+    pub const FURNACESCREEN_TAB_SEARCH_FILTERSMOKER: &str = "furnaceScreen.tab.search.filterSmoker";
+    #[doc = "Food"]
+    pub const FURNACESCREEN_TAB_FOOD: &str = "furnaceScreen.tab.food";
+    #[doc = "Blocks"]
+    pub const FURNACESCREEN_TAB_BLOCKS: &str = "furnaceScreen.tab.blocks";
+    #[doc = "Items"]
+    pub const FURNACESCREEN_TAB_ITEMS: &str = "furnaceScreen.tab.items";
+    #[doc = "Inventory"]
+    pub const FURNACESCREEN_TAB_INVENTORY: &str = "furnaceScreen.tab.inventory";
+    #[doc = "Empty"]
+    pub const FURNACESCREEN_TTS_SLOT_EMPTY: &str = "furnaceScreen.tts.slot.empty";
+    #[doc = "Burning"]
+    pub const FURNACESCREEN_TTS_SLOT_FUEL_BURNING: &str = "furnaceScreen.tts.slot.fuel.burning";
+    #[doc = "Fuel slot, %s"]
+    pub const FURNACESCREEN_TTS_SLOT_FUEL_TITLE: &str = "furnaceScreen.tts.slot.fuel.title";
+    #[doc = "Material needed"]
+    pub const FURNACESCREEN_TTS_SLOT_INGREDIENT_RECIPE: &str =
+        "furnaceScreen.tts.slot.ingredient.recipe";
+    #[doc = "Smelting"]
+    pub const FURNACESCREEN_TTS_SLOT_INGREDIENT_SMELTING: &str =
+        "furnaceScreen.tts.slot.ingredient.smelting";
+    #[doc = "Cooking"]
+    pub const FURNACESCREEN_TTS_SLOT_INGREDIENT_COOKING: &str =
+        "furnaceScreen.tts.slot.ingredient.cooking";
+    #[doc = "Input slot, %s"]
+    pub const FURNACESCREEN_TTS_SLOT_INGREDIENT_TITLE: &str =
+        "furnaceScreen.tts.slot.ingredient.title";
+    #[doc = "Input will become"]
+    pub const FURNACESCREEN_TTS_SLOT_RESULT_RECIPE: &str = "furnaceScreen.tts.slot.result.recipe";
+    #[doc = "Result slot, %s"]
+    pub const FURNACESCREEN_TTS_SLOT_RESULT_TITLE: &str = "furnaceScreen.tts.slot.result.title";
+    #[doc = "Smelting %1$s into %2$s"]
+    pub const FURNACESCREEN_TTS_SLOT_SMELTINGACTION: &str = "furnaceScreen.tts.slot.smeltingAction";
+    #[doc = "Cooking %1$s into %2$s"]
+    pub const FURNACESCREEN_TTS_SLOT_COOKINGACTION: &str = "furnaceScreen.tts.slot.cookingAction";
     #[doc = "This version of Minecraft doesn't support this feature"]
     pub const GAMEARGUMENT_FEATUREUNSUPPORTED: &str = "gameArgument.featureUnsupported";
     #[doc = "Adventure Mode"]
@@ -26195,15 +27421,15 @@ pub mod bedrock {
     pub const GUI_SUBMITFEEDBACK_BODY_TEXT: &str = "gui.submitFeedback.body.text";
     #[doc = "What do you like? What could be better?"]
     pub const GUI_SUBMITFEEDBACK_PLACEHOLDER_TEXT: &str = "gui.submitFeedback.placeHolder.text";
-    #[doc = "Thank you for sharing your review!"]
+    #[doc = "Thank you for sharing your feedback!"]
     pub const GUI_SUBMITFEEDBACK_SUCCESS: &str = "gui.submitFeedback.success";
     #[doc = "You do not own this item you are trying to provide feedback for. (Error Code: %d)"]
     pub const GUI_SUBMITFEEDBACK_FAILURE_STATUS_UNPROCESSABLEENTITY: &str =
         "gui.submitFeedback.failure.status.unprocessableEntity";
-    #[doc = "Oh no! You have sent too many reviews, please try again later. (Error Code: %d)"]
+    #[doc = "Oh no! You've submitted feedback too many times in a short period. Please wait a few minutes and try again. (Error Code: %d)"]
     pub const GUI_SUBMITFEEDBACK_FAILURE_STATUS_TOOMANYREQUESTS: &str =
         "gui.submitFeedback.failure.status.tooManyRequests";
-    #[doc = "Cannot submit your review at this time, please try again later. (Error Code: %d)"]
+    #[doc = "Cannot submit your feedback at this time, please try again later. (Error Code: %d)"]
     pub const GUI_SUBMITFEEDBACK_FAILURE_STATUS_OTHER: &str =
         "gui.submitFeedback.failure.status.other";
     #[doc = "Press to disable slot"]
@@ -26222,6 +27448,8 @@ pub mod bedrock {
     pub const GUI_EDITOR_MINECRAFTTESTWORLD: &str = "gui.editor.minecraftTestWorld";
     #[doc = "Export Project"]
     pub const GUI_EDITOR_EXPORTPROJECT: &str = "gui.editor.exportProject";
+    #[doc = "To export the world, enter the Project, go to File -> Export, and select \"Shareable World\" from the dropdown"]
+    pub const GUI_EDITOR_EXPORTWORLDDISABLEDHINT: &str = "gui.editor.exportWorldDisabledHint";
     #[doc = "Copy Project"]
     pub const GUI_EDITOR_COPYPROJECT: &str = "gui.editor.copyProject";
     #[doc = "We could not create a copy of this project. This may be caused by a lack of storage space or another issue. See https://aka.ms/MCStorage for more information."]
@@ -26707,6 +27935,8 @@ pub mod bedrock {
     pub const HOWTOPLAY_PLAYINGTOGETHER_TEXT_7: &str = "howtoplay.playingTogether.text.7";
     #[doc = "All you need is a paid Realms subscription. Why not try a free 30-day trial?"]
     pub const HOWTOPLAY_PLAYINGTOGETHER_TEXT_8: &str = "howtoplay.playingTogether.text.8";
+    #[doc = "All you need is a paid Realms subscription. Why not try a free 28-day trial?"]
+    pub const HOWTOPLAY_PLAYINGTOGETHER_TEXT_8_NX: &str = "howtoplay.playingTogether.text.8.nx";
     #[doc = "Player Permissions"]
     pub const HOWTOPLAY_PLAYINGTOGETHER_HEADER_4: &str = "howtoplay.playingTogether.header.4";
     #[doc = "You decide what people can do in your world by changing §eplayer permissions§f."]
@@ -27217,14 +28447,12 @@ pub mod bedrock {
     pub const HOWTOPLAY_MINECOINS: &str = "howtoplay.minecoins";
     #[doc = "Explore a world of possibility with Minecoins: Minecraft's in-game currency! Minecoins let you add variety to your gameplay across supported Minecraft games."]
     pub const HOWTOPLAY_MINECOINS_TEXT_1: &str = "howtoplay.minecoins.text.1";
-    #[doc = "Once redeemed, your Minecoins are linked to your Microsoft account, so you can access your coins and purchases on other supported devices, too!"]
+    #[doc = "*Minecoins require a version of Minecraft: Bedrock Edition with Minecraft Marketplace."]
     pub const HOWTOPLAY_MINECOINS_TEXT_2: &str = "howtoplay.minecoins.text.2";
     #[doc = "Get Minecoins"]
     pub const HOWTOPLAY_MINECOINS_BUTTON_TEXT_1: &str = "howtoplay.minecoins.button.text.1";
     #[doc = "Disclaimer"]
     pub const HOWTOPLAY_MINECOINS_HEADER_1: &str = "howtoplay.minecoins.header.1";
-    #[doc = "*Minecoins require a version of Minecraft: Bedrock Edition with Minecraft Marketplace. Minecoins are not compatible on PlayStation®. For compatibility information see minecraft.net/minecoins"]
-    pub const HOWTOPLAY_MINECOINS_TEXT_3: &str = "howtoplay.minecoins.text.3";
     #[doc = "Mining"]
     pub const HOWTOPLAY_MINING: &str = "howtoplay.mining";
     #[doc = "How to Play: Mining"]
@@ -29713,7 +30941,7 @@ pub mod bedrock {
     pub const ITEM_CLOCK_NAME: &str = "item.clock.name";
     #[doc = "Coal"]
     pub const ITEM_COAL_NAME: &str = "item.coal.name";
-    #[doc = "Redstone Comparator"]
+    #[doc = "Comparator"]
     pub const ITEM_COMPARATOR_NAME: &str = "item.comparator.name";
     #[doc = "Compass"]
     pub const ITEM_COMPASS_NAME: &str = "item.compass.name";
@@ -29867,17 +31095,17 @@ pub mod bedrock {
     pub const ITEM_FIREWORKSCHARGE_SILVER: &str = "item.fireworksCharge.silver";
     #[doc = "Trail"]
     pub const ITEM_FIREWORKSCHARGE_TRAIL: &str = "item.fireworksCharge.trail";
-    #[doc = "Unknown Shape"]
+    #[doc = "Unknown shape explosion"]
     pub const ITEM_FIREWORKSCHARGE_TYPE: &str = "item.fireworksCharge.type";
-    #[doc = "Small Ball"]
+    #[doc = "Small ball explosion"]
     pub const ITEM_FIREWORKSCHARGE_TYPE_0: &str = "item.fireworksCharge.type.0";
-    #[doc = "Large Ball"]
+    #[doc = "Large ball explosion"]
     pub const ITEM_FIREWORKSCHARGE_TYPE_1: &str = "item.fireworksCharge.type.1";
-    #[doc = "Star-shaped"]
+    #[doc = "Star-shaped explosion"]
     pub const ITEM_FIREWORKSCHARGE_TYPE_2: &str = "item.fireworksCharge.type.2";
-    #[doc = "Creeper-shaped"]
+    #[doc = "Creeper-shaped explosion"]
     pub const ITEM_FIREWORKSCHARGE_TYPE_3: &str = "item.fireworksCharge.type.3";
-    #[doc = "Burst"]
+    #[doc = "Burst explosion"]
     pub const ITEM_FIREWORKSCHARGE_TYPE_4: &str = "item.fireworksCharge.type.4";
     #[doc = "White"]
     pub const ITEM_FIREWORKSCHARGE_WHITE: &str = "item.fireworksCharge.white";
@@ -30013,9 +31241,9 @@ pub mod bedrock {
     pub const ITEM_MAGMA_CREAM_NAME: &str = "item.magma_cream.name";
     #[doc = "Map"]
     pub const ITEM_MAP_NAME: &str = "item.map.name";
-    #[doc = "Woodland Explorer Map"]
+    #[doc = "Woodland Mansion Map"]
     pub const ITEM_MAP_EXPLORATION_MANSION_NAME: &str = "item.map.exploration.mansion.name";
-    #[doc = "Ocean Explorer Map"]
+    #[doc = "Ocean Monument Map"]
     pub const ITEM_MAP_EXPLORATION_MONUMENT_NAME: &str = "item.map.exploration.monument.name";
     #[doc = "Treasure Map"]
     pub const ITEM_MAP_EXPLORATION_TREASURE_NAME: &str = "item.map.exploration.treasure.name";
@@ -30037,14 +31265,50 @@ pub mod bedrock {
     #[doc = "Desert Village Map"]
     pub const ITEM_MAP_EXPLORATION_VILLAGE_DESERT_NAME: &str =
         "item.map.exploration.village_desert.name";
-    #[doc = "Jungle Explorer Map"]
+    #[doc = "Jungle Pyramid Map"]
     pub const ITEM_MAP_EXPLORATION_JUNGLE_TEMPLE_NAME: &str =
         "item.map.exploration.jungle_temple.name";
-    #[doc = "Swamp Explorer Map"]
+    #[doc = "Swamp Hut Map"]
     pub const ITEM_MAP_EXPLORATION_SWAMP_HUT_NAME: &str = "item.map.exploration.swamp_hut.name";
-    #[doc = "Trial Explorer Map"]
+    #[doc = "Buried Trial Chambers Map"]
     pub const ITEM_MAP_EXPLORATION_TRIAL_CHAMBERS_NAME: &str =
         "item.map.exploration.trial_chambers.name";
+    #[doc = "Dappled Forest Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_DAPPLED_FOREST_NAME: &str =
+        "item.map.exploration.abandoned_camp_dappled_forest.name";
+    #[doc = "Bamboo Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_BAMBOO_JUNGLE_NAME: &str =
+        "item.map.exploration.abandoned_camp_bamboo_jungle.name";
+    #[doc = "Birch Forest Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_BIRCH_FOREST_NAME: &str =
+        "item.map.exploration.abandoned_camp_birch_forest.name";
+    #[doc = "Cherry Grove Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_CHERRY_GROVE_NAME: &str =
+        "item.map.exploration.abandoned_camp_cherry_grove.name";
+    #[doc = "Windswept Forest Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_EXTREME_HILLS_PLUS_TREES_NAME: &str =
+        "item.map.exploration.abandoned_camp_extreme_hills_plus_trees.name";
+    #[doc = "Flower Forest Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_FLOWER_FOREST_NAME: &str =
+        "item.map.exploration.abandoned_camp_flower_forest.name";
+    #[doc = "Pale Garden Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_PALE_GARDEN_NAME: &str =
+        "item.map.exploration.abandoned_camp_pale_garden.name";
+    #[doc = "Swamp Camp Map"]
+    pub const ITEM_MAP_EXPLORATION_ABANDONED_CAMP_SWAMPLAND_NAME: &str =
+        "item.map.exploration.abandoned_camp_swampland.name";
+    #[doc = "Buried Ancient City Map"]
+    pub const ITEM_MAP_EXPLORATION_BURIED_ANCIENT_CITY_NAME: &str =
+        "item.map.exploration.buried_ancient_city.name";
+    #[doc = "Buried Mineshaft Map"]
+    pub const ITEM_MAP_EXPLORATION_BURIED_MINESHAFT_NAME: &str =
+        "item.map.exploration.buried_mineshaft.name";
+    #[doc = "Desert Pyramid Map"]
+    pub const ITEM_MAP_EXPLORATION_DESERT_PYRAMID_NAME: &str =
+        "item.map.exploration.desert_pyramid.name";
+    #[doc = "Warm Ocean Ruins Map"]
+    pub const ITEM_MAP_EXPLORATION_WARM_OCEAN_RUINS_NAME: &str =
+        "item.map.exploration.warm_ocean_ruins.name";
     #[doc = "Melon Slice"]
     pub const ITEM_MELON_NAME: &str = "item.melon.name";
     #[doc = "Milk Bucket"]
@@ -30316,6 +31580,8 @@ pub mod bedrock {
     pub const ITEM_RECORD_13_DESC: &str = "item.record_13.desc";
     #[doc = "C418 - blocks"]
     pub const ITEM_RECORD_BLOCKS_DESC: &str = "item.record_blocks.desc";
+    #[doc = "fingerspit - Bounce"]
+    pub const ITEM_RECORD_BOUNCE_DESC: &str = "item.record_bounce.desc";
     #[doc = "C418 - cat"]
     pub const ITEM_RECORD_CAT_DESC: &str = "item.record_cat.desc";
     #[doc = "C418 - chirp"]
@@ -30844,6 +32110,9 @@ pub mod bedrock {
     pub const JOINCODE_ERROR_MESSAGE_NOT_AVAILABLE: &str = "joincode.error.message.not_available";
     #[doc = "Something went wrong. Please try again."]
     pub const JOINCODE_ERROR_MESSAGE_SERVICE_ERROR: &str = "joincode.error.message.service_error";
+    #[doc = "The host is using an older version of Minecraft. Everyone should update to the latest version of Minecraft and try again."]
+    pub const JOINCODE_ERROR_MESSAGE_OUTDATED_SERVER: &str =
+        "joincode.error.message.outdated_server";
     #[doc = "Join World"]
     pub const JOINCODE_FOUND_TITLE: &str = "joincode.found.title";
     #[doc = "Is this the world you were trying to join?"]
@@ -30938,6 +32207,11 @@ pub mod bedrock {
     pub const EDU_PAUSE_PORT: &str = "edu.pause.port";
     #[doc = "CONNECTION ID"]
     pub const EDU_PAUSE_NETHERNETLABEL: &str = "edu.pause.nethernetLabel";
+    #[doc = "CONNECTION I D"]
+    pub const EDU_PAUSE_NETHERNETLABEL_TTS: &str = "edu.pause.nethernetLabel.tts";
+    #[doc = "Copied Connection ID to clipboard!"]
+    pub const EDU_PAUSE_NETHERNETLABEL_COPYTOAST_TITLE: &str =
+        "edu.pause.nethernetLabel.copyToast.title";
     #[doc = "Attack / Destroy"]
     pub const KEY_ATTACK: &str = "key.attack";
     #[doc = "Walk Backwards"]
@@ -30972,7 +32246,7 @@ pub mod bedrock {
     pub const KEY_CYCLEITEMRIGHT: &str = "key.cycleItemRight";
     #[doc = "Show Scoreboard"]
     pub const KEY_SCOREBOARD: &str = "key.scoreboard";
-    #[doc = "Identify"]
+    #[doc = "Identify Block"]
     pub const KEY_DESCRIBEBLOCK: &str = "key.describeBlock";
     #[doc = "Drop Item"]
     pub const KEY_DROP: &str = "key.drop";
@@ -31119,6 +32393,8 @@ pub mod bedrock {
     pub const KEY_TOGGLERENDERER: &str = "key.toggleRenderer";
     #[doc = "Decline"]
     pub const KEY_DECLINETOAST: &str = "key.declineToast";
+    #[doc = "Follow"]
+    pub const KEY_FOLLOWTOAST: &str = "key.followToast";
     #[doc = "Cancel"]
     pub const KEY_CANCELTOAST: &str = "key.cancelToast";
     #[doc = "Open"]
@@ -31681,6 +32957,14 @@ pub mod bedrock {
     pub const MENU_GENERAL_TAB_NETWORK_TITLE: &str = "menu.general.tab.network.title";
     #[doc = "Adjust the online experience on a technical and social level"]
     pub const MENU_GENERAL_TAB_NETWORK_DESCRIPTION: &str = "menu.general.tab.network.description";
+    #[doc = "Pause"]
+    pub const MENU_GENERAL_TAB_PAUSE_TITLE: &str = "menu.general.tab.pause.title";
+    #[doc = "Take a break while playing on your own"]
+    pub const MENU_GENERAL_TAB_PAUSE_DESCRIPTION: &str = "menu.general.tab.pause.description";
+    #[doc = "Tutorial"]
+    pub const MENU_GENERAL_TAB_TUTORIAL_TITLE: &str = "menu.general.tab.tutorial.title";
+    #[doc = "Help learning the game"]
+    pub const MENU_GENERAL_TAB_TUTORIAL_DESCRIPTION: &str = "menu.general.tab.tutorial.description";
     #[doc = "Nintendo Properties: © Nintendo"]
     pub const MENU_GENERAL_TAB_NINTENDOCONSOLECOPYRIGHT_TITLE: &str =
         "menu.general.tab.nintendoConsoleCopyright.title";
@@ -31715,6 +32999,81 @@ pub mod bedrock {
     #[doc = "Command to run"]
     pub const MENU_KEYBOARDANDMOUSE_TAB_MAPPINGS_MACRO_PLACEHOLDER: &str =
         "menu.keyboardAndMouse.tab.mappings.macro.placeholder";
+    #[doc = "Creator"]
+    pub const MENU_CREATOR_TAB_TITLE: &str = "menu.creator.tab.title";
+    #[doc = "Adjust logs, debuggers, diagnostics, and more"]
+    pub const MENU_CREATOR_TAB_DESCRIPTION: &str = "menu.creator.tab.description";
+    #[doc = "Content log settings"]
+    pub const MENU_CREATOR_GROUP_CONTENTLOG: &str = "menu.creator.group.contentLog";
+    #[doc = "Content log history"]
+    pub const MENU_CREATOR_CONTENTLOG_HISTORY_TITLE: &str = "menu.creator.contentLog.history.title";
+    #[doc = "View all content log information"]
+    pub const MENU_CREATOR_CONTENTLOG_HISTORY_DESCRIPTION: &str =
+        "menu.creator.contentLog.history.description";
+    #[doc = "View"]
+    pub const MENU_CREATOR_CONTENTLOG_HISTORY_BUTTONLABEL: &str =
+        "menu.creator.contentLog.history.buttonLabel";
+    #[doc = "Delete old logs"]
+    pub const MENU_CREATOR_CONTENTLOG_DELETE_TITLE: &str = "menu.creator.contentLog.delete.title";
+    #[doc = "Removes existing content log files"]
+    pub const MENU_CREATOR_CONTENTLOG_DELETE_DESCRIPTION: &str =
+        "menu.creator.contentLog.delete.description";
+    #[doc = "Delete"]
+    pub const MENU_CREATOR_CONTENTLOG_DELETE_BUTTONLABEL: &str =
+        "menu.creator.contentLog.delete.buttonLabel";
+    #[doc = "Continue"]
+    pub const MENU_CREATOR_CONTENTLOG_DELETE_CONTINUE: &str =
+        "menu.creator.contentLog.delete.continue";
+    #[doc = "Go Back"]
+    pub const MENU_CREATOR_CONTENTLOG_DELETE_GOBACK: &str = "menu.creator.contentLog.delete.goBack";
+    #[doc = "Deleting content log files"]
+    pub const MENU_CREATOR_CONTENTLOG_DELETE_PROGRESS_TITLE: &str =
+        "menu.creator.contentLog.delete.progress.title";
+    #[doc = "This may take a few minutes"]
+    pub const MENU_CREATOR_CONTENTLOG_DELETE_PROGRESS_DESCRIPTION: &str =
+        "menu.creator.contentLog.delete.progress.description";
+    #[doc = "Content Log Location:"]
+    pub const MENU_CREATOR_CONTENTLOG_LOCATION_TITLE: &str =
+        "menu.creator.contentLog.location.title";
+    #[doc = "Copy"]
+    pub const MENU_CREATOR_CONTENTLOG_LOCATION_COPYPATH: &str =
+        "menu.creator.contentLog.location.copyPath";
+    #[doc = "Copied data to clipboard"]
+    pub const MENU_CREATOR_CONTENTLOG_LOCATION_TOAST: &str =
+        "menu.creator.contentLog.location.toast";
+    #[doc = "Script debugger settings"]
+    pub const MENU_CREATOR_GROUP_SCRIPTDEBUGGER: &str = "menu.creator.group.scriptDebugger";
+    #[doc = "Script diagnostics settings"]
+    pub const MENU_CREATOR_GROUP_SCRIPTDIAGNOSTIC: &str = "menu.creator.group.scriptDiagnostic";
+    #[doc = "Delete diagnostics and profiler captures"]
+    pub const MENU_CREATOR_SCRIPTDIAGNOSTIC_DELETE_TITLE: &str =
+        "menu.creator.scriptDiagnostic.delete.title";
+    #[doc = "Delete files generated in the Minecraft log folder"]
+    pub const MENU_CREATOR_SCRIPTDIAGNOSTIC_DELETE_DESCRIPTION: &str =
+        "menu.creator.scriptDiagnostic.delete.description";
+    #[doc = "Delete"]
+    pub const MENU_CREATOR_SCRIPTDIAGNOSTIC_DELETE_BUTTONLABEL: &str =
+        "menu.creator.scriptDiagnostic.delete.buttonLabel";
+    #[doc = "Continue"]
+    pub const MENU_CREATOR_SCRIPTDIAGNOSTIC_DELETE_CONTINUE: &str =
+        "menu.creator.scriptDiagnostic.delete.continue";
+    #[doc = "Go Back"]
+    pub const MENU_CREATOR_SCRIPTDIAGNOSTIC_DELETE_GOBACK: &str =
+        "menu.creator.scriptDiagnostic.delete.goBack";
+    #[doc = "Deleting diagnostics and profiler captures"]
+    pub const MENU_CREATOR_SCRIPTDIAGNOSTIC_DELETE_PROGRESS_TITLE: &str =
+        "menu.creator.scriptDiagnostic.delete.progress.title";
+    #[doc = "This may take a few minutes"]
+    pub const MENU_CREATOR_SCRIPTDIAGNOSTIC_DELETE_PROGRESS_DESCRIPTION: &str =
+        "menu.creator.scriptDiagnostic.delete.progress.description";
+    #[doc = "Script watchdog settings"]
+    pub const MENU_CREATOR_GROUP_SCRIPTWATCHDOG: &str = "menu.creator.group.scriptWatchdog";
+    #[doc = "Device info settings"]
+    pub const MENU_CREATOR_GROUP_DEVICEINFO: &str = "menu.creator.group.deviceInfo";
+    #[doc = "Editor settings"]
+    pub const MENU_CREATOR_GROUP_EDITOR: &str = "menu.creator.group.editor";
+    #[doc = "Text Filtering"]
+    pub const MENU_CREATOR_GROUP_TEXTFILTERING: &str = "menu.creator.group.textFiltering";
     #[doc = "Controller"]
     pub const MENU_CONTROLLER_TAB_TITLE: &str = "menu.controller.tab.title";
     #[doc = "Input options, sensitivity settings and button mapping for controllers"]
@@ -31734,6 +33093,10 @@ pub mod bedrock {
     pub const MENU_VIDEO_TAB_TITLE: &str = "menu.video.tab.title";
     #[doc = "Adjust graphics and visual quality"]
     pub const MENU_VIDEO_TAB_DESCRIPTION: &str = "menu.video.tab.description";
+    #[doc = "General"]
+    pub const MENU_VIDEO_GROUP_GENERAL: &str = "menu.video.group.general";
+    #[doc = "Common video settings"]
+    pub const MENU_VIDEO_GROUP_GENERAL_DESCRIPTION: &str = "menu.video.group.general.description";
     #[doc = "Graphics, performance and layout"]
     pub const MENU_VIDEO_GROUP_PERFORMANCE: &str = "menu.video.group.performance";
     #[doc = "Control how Minecraft looks and runs"]
@@ -31749,9 +33112,9 @@ pub mod bedrock {
     #[doc = "Controls to make Minecraft more comfortable to play"]
     pub const MENU_VIDEO_GROUP_ACCESSIBILITY_DESCRIPTION: &str =
         "menu.video.group.accessibility.description";
-    #[doc = "In-game graphics mode switching."]
+    #[doc = "In-game graphics mode switching"]
     pub const MENU_VIDEO_MODE_SWITCH: &str = "menu.video.mode_switch";
-    #[doc = "Change graphics mode during play. Turn off in Main Menu settings if frame rate drops."]
+    #[doc = "Change graphics mode during play. Turn off in Main Menu settings if frame rate drops"]
     pub const MENU_VIDEO_MODE_SWITCH_DESCRIPTION: &str = "menu.video.mode_switch.description";
     #[doc = "Texture streaming"]
     pub const MENU_VIDEO_TEXTURE_STREAMING: &str = "menu.video.texture_streaming";
@@ -31809,8 +33172,30 @@ pub mod bedrock {
         "menu.multiplayer.nintendo.broadcast.name";
     #[doc = "Settings for PlayStation™Network"]
     pub const MENU_MULTIPLAYER_SONY_BROADCAST_NAME: &str = "menu.multiplayer.sony.broadcast.name";
+    #[doc = "Party"]
+    pub const MENU_PARTY_TAB_TITLE: &str = "menu.party.tab.title";
+    #[doc = "It's your party. You make the rules."]
+    pub const MENU_PARTY_TAB_DESCRIPTION: &str = "menu.party.tab.description";
+    #[doc = "Microsoft Account settings"]
+    pub const MENU_PARTY_GROUP_ACCOUNTSETTINGS_TITLE: &str =
+        "menu.party.group.accountSettings.title";
+    #[doc = "To adjust these settings, you'll need to visit the Microsoft privacy & online safety website"]
+    pub const MENU_PARTY_GROUP_ACCOUNTSETTINGS_DESCRIPTION: &str =
+        "menu.party.group.accountSettings.description";
+    #[doc = "Privacy & online safety"]
+    pub const MENU_PARTY_PRIVACYANDSAFETY_TITLE: &str = "menu.party.privacyAndSafety.title";
+    #[doc = "Worth a read"]
+    pub const MENU_PARTY_PRIVACYANDSAFETY_DESCRIPTION: &str =
+        "menu.party.privacyAndSafety.description";
+    #[doc = "Open"]
+    pub const MENU_PARTY_PRIVACYANDSAFETY_BUTTONLABEL: &str =
+        "menu.party.privacyAndSafety.buttonLabel";
     #[doc = "Preview"]
     pub const MENU_PREVIEW_TAB_TITLE: &str = "menu.preview.tab.title";
+    #[doc = "Storage"]
+    pub const MENU_STORAGE_TAB_TITLE: &str = "menu.storage.tab.title";
+    #[doc = "Manage worlds, world templates, resource packs, behavior packs and cached data"]
+    pub const MENU_STORAGE_TAB_DESCRIPTION: &str = "menu.storage.tab.description";
     #[doc = "Touch"]
     pub const MENU_TOUCH_TAB_TITLE: &str = "menu.touch.tab.title";
     #[doc = "Input options, sensitivity settings and button mapping for touch screens"]
@@ -32285,6 +33670,17 @@ pub mod bedrock {
     #[doc = "Show Content Log GUI On Error During Load"]
     pub const OPTIONS_CONTENT_LOG_GUI_SHOW_ON_ERRORS: &str =
         "options.content_log_gui_show_on_errors";
+    #[doc = "Show content log UI on error during load"]
+    pub const OPTIONS_CONTENT_LOG_GUI_SHOW_ON_ERRORS_NAME: &str =
+        "options.content_log_gui_show_on_errors.name";
+    #[doc = "Display content errors in the UI once the world has finished loading"]
+    pub const OPTIONS_CONTENT_LOG_GUI_SHOW_ON_ERRORS_DESCRIPTION: &str =
+        "options.content_log_gui_show_on_errors.description";
+    #[doc = "Show content log UI"]
+    pub const OPTIONS_CONTENT_LOG_GUI_ENABLED: &str = "options.content_log_gui_enabled";
+    #[doc = "View the content log while playing the game"]
+    pub const OPTIONS_CONTENT_LOG_GUI_ENABLED_DESCRIPTION: &str =
+        "options.content_log_gui_enabled.description";
     #[doc = "Controller"]
     pub const OPTIONS_CONTROLLER: &str = "options.controller";
     #[doc = "Controller Layout"]
@@ -32425,23 +33821,16 @@ pub mod bedrock {
     pub const OPTIONS_DEV_RENDERMOBINFOSTATE: &str = "options.dev_renderMobInfoState";
     #[doc = "Reset client ID"]
     pub const OPTIONS_DEV_RESETCLIENTID: &str = "options.dev_resetClientId";
-    #[doc = "Show chunk map"]
-    pub const OPTIONS_DEV_SHOWCHUNKMAP: &str = "options.dev_showChunkMap";
     #[doc = "Chunk Map View Mode"]
     pub const OPTIONS_DEV_CHUNKMAPMODE: &str = "options.dev_chunkMapMode";
     #[doc = "Off"]
     pub const OPTIONS_DEV_CHUNK_MAP_MODE_OFF: &str = "options.dev_chunk_map_mode_off";
-    #[doc = "Client"]
-    pub const OPTIONS_DEV_CHUNK_MAP_MODE_CLIENT: &str = "options.dev_chunk_map_mode_client";
-    #[doc = "Client (MainChunkSource)"]
-    pub const OPTIONS_DEV_CHUNK_MAP_MODE_CLIENT_MAIN_CHUNKSOURCE: &str =
-        "options.dev_chunk_map_mode_client_main_chunksource";
-    #[doc = "Server"]
-    pub const OPTIONS_DEV_CHUNK_MAP_MODE_SERVER_CHUNK_STATE: &str =
-        "options.dev_chunk_map_mode_server_chunk_state";
-    #[doc = "Server (DB State)"]
-    pub const OPTIONS_DEV_CHUNK_MAP_MODE_SERVER_CHUNK_DEBUG_DISPLAY_STATE: &str =
-        "options.dev_chunk_map_mode_server_chunk_debug_display_state";
+    #[doc = "Full"]
+    pub const OPTIONS_DEV_CHUNK_MAP_MODE_FULL: &str = "options.dev_chunk_map_mode_full";
+    #[doc = "Legend"]
+    pub const OPTIONS_DEV_CHUNK_MAP_MODE_LEGEND: &str = "options.dev_chunk_map_mode_legend";
+    #[doc = "Limited"]
+    pub const OPTIONS_DEV_CHUNK_MAP_MODE_LIMITED: &str = "options.dev_chunk_map_mode_limited";
     #[doc = "Disable Terrain Drawing"]
     pub const OPTIONS_DEV_DISABLERENDERTERRAIN: &str = "options.dev_disableRenderTerrain";
     #[doc = "Disable Entities Drawing"]
@@ -32473,6 +33862,13 @@ pub mod bedrock {
     pub const OPTIONS_DEV_SHOWBUILDINFO: &str = "options.dev_showBuildInfo";
     #[doc = "Show dev console button"]
     pub const OPTIONS_DEV_SHOWDEVCONSOLEBUTTON: &str = "options.dev_showDevConsoleButton";
+    #[doc = "Load Unit Test Command Autocomplete"]
+    pub const OPTIONS_DEV_LOADUNITTESTAUTOCOMPLETE: &str = "options.dev_loadUnitTestAutocomplete";
+    #[doc = "Open Dev Console Automatically On App Launch"]
+    pub const OPTIONS_DEV_OPENDEVCONSOLEONAPPLAUNCH: &str = "options.dev_openDevConsoleOnAppLaunch";
+    #[doc = "Show chat message attribution tags"]
+    pub const OPTIONS_DEV_SHOWCHATMESSAGEATTRIBUTION: &str =
+        "options.dev_showChatMessageAttribution";
     #[doc = "Show Realms permissions"]
     pub const OPTIONS_DEV_REALMSPERMISSIONSENABLEDBUTTON: &str =
         "options.dev_realmsPermissionsEnabledButton";
@@ -32540,9 +33936,6 @@ pub mod bedrock {
         "options.dev_enableDebugHudOverlay.cachestorageusage";
     #[doc = "Transport Layer Type"]
     pub const OPTIONS_DEV_TRANSPORT_LAYER: &str = "options.dev_transport_layer";
-    #[doc = "Override MUTS Transport Layer Locally"]
-    pub const OPTIONS_DEV_CONTROLTOWER_OVERRIDE_TRANSPORT_LAYER: &str =
-        "options.dev_controltower_override_transport_layer";
     #[doc = "RakNet"]
     pub const OPTIONS_DEV_TRANSPORT_LAYER_RAKNET: &str = "options.dev_transport_layer.raknet";
     #[doc = "NetherNet (MPSD)"]
@@ -32751,8 +34144,10 @@ pub mod bedrock {
     pub const OPTIONS_DEV_ADDTREATMENTID: &str = "options.dev_addTreatmentId";
     #[doc = "Add"]
     pub const OPTIONS_DEV_ADDLABEL: &str = "options.dev_addLabel";
-    #[doc = "Apply Treatments"]
+    #[doc = "Rebuild Treatment Pack Stack"]
     pub const OPTIONS_DEV_APPLYTREATMENTS: &str = "options.dev_applyTreatments";
+    #[doc = "We cannot change treatment packs while in a world"]
+    pub const OPTIONS_DEV_APPLYTREATMENTSDISABLED: &str = "options.dev_applyTreatmentsDisabled";
     #[doc = "Reset To Default"]
     pub const OPTIONS_DEV_RESETTODEFAULT: &str = "options.dev_resetToDefault";
     #[doc = "Clear"]
@@ -32828,12 +34223,21 @@ pub mod bedrock {
     pub const OPTIONS_DEV_RESETOVERRIDEDATE: &str = "options.dev_resetOverrideDate";
     #[doc = "Clear Marketplace Cache"]
     pub const OPTIONS_DEV_CLEARSTORECACHE: &str = "options.dev_clearStoreCache";
+    #[doc = "Clear Marketplace cache"]
+    pub const OPTIONS_DEV_CLEARSTORECACHE_NAME: &str = "options.dev_clearStoreCache.name";
     #[doc = "Clear Download Cache"]
     pub const OPTIONS_DEV_CLEARDOWNLOADECACHE: &str = "options.dev_clearDownloadeCache";
+    #[doc = "Clear download cache"]
+    pub const OPTIONS_DEV_CLEARDOWNLOADECACHE_NAME: &str = "options.dev_clearDownloadeCache.name";
+    #[doc = "Clear Layout Cache"]
+    pub const OPTIONS_CLEARLAYOUTCACHE: &str = "options.clearLayoutCache";
     #[doc = "Clear Library Cache"]
     pub const OPTIONS_DEV_CLEARLIBRARYCACHE: &str = "options.dev_clearLibraryCache";
     #[doc = "Clear Screenshots Cache"]
     pub const OPTIONS_DEV_CLEARSCREENSHOTSCACHE: &str = "options.dev_clearScreenshotsCache";
+    #[doc = "Clear screenshots cache"]
+    pub const OPTIONS_DEV_CLEARSCREENSHOTSCACHE_NAME: &str =
+        "options.dev_clearScreenshotsCache.name";
     #[doc = "Clear All Cache"]
     pub const OPTIONS_DEV_CLEARALLCACHE: &str = "options.dev_clearAllCache";
     #[doc = "Network conditioner (simulate bad connections)"]
@@ -32854,6 +34258,9 @@ pub mod bedrock {
     pub const OPTIONS_DEV_DELETEALLPERSONAS: &str = "options.dev_deleteAllPersonas";
     #[doc = "Delete Local Screenshots"]
     pub const OPTIONS_DEV_DELETELOCALSCREENSHOTS: &str = "options.dev_deleteLocalScreenshots";
+    #[doc = "Delete local screenshots"]
+    pub const OPTIONS_DEV_DELETELOCALSCREENSHOTS_NAME: &str =
+        "options.dev_deleteLocalScreenshots.name";
     #[doc = "Delete Legacy Persona Slot"]
     pub const OPTIONS_DEV_DELETELEGACYPERSONA: &str = "options.dev_deleteLegacyPersona";
     #[doc = "Education Services (MESS) Environment (requires restart)"]
@@ -32904,22 +34311,6 @@ pub mod bedrock {
     #[doc = "Not Pending"]
     pub const OPTIONS_DEV_SUNSETTING_TIER_NOT_PENDING: &str =
         "options.dev_sunsetting_tier.not_pending";
-    #[doc = "Gatherings"]
-    pub const OPTIONS_DEV_GATHERINGS_SECTION: &str = "options.dev_gatherings_section";
-    #[doc = "Filter Gatherings"]
-    pub const OPTIONS_DEV_GATHERINGS_FILTER: &str = "options.dev_gatherings_filter";
-    #[doc = "Active: %s"]
-    pub const OPTIONS_DEV_GATHERINGS_ACTIVE_GATHERING: &str =
-        "options.dev_gatherings_active_gathering";
-    #[doc = "Available Gatherings"]
-    pub const OPTIONS_DEV_GATHERINGS_AVAILABLE_GATHERINGS: &str =
-        "options.dev_gatherings_available_gatherings";
-    #[doc = "Clear System Service Pack Cache"]
-    pub const OPTIONS_DEV_GATHERINGS_CLEAR_SYSTEM_SERVICE_PACK: &str =
-        "options.dev_gatherings_clear_system_service_pack";
-    #[doc = "Refresh Gatherings"]
-    pub const OPTIONS_DEV_GATHERINGS_REFRESH_GATHERINGS: &str =
-        "options.dev_gatherings_refresh_gatherings";
     #[doc = "Difficulty"]
     pub const OPTIONS_DIFFICULTY: &str = "options.difficulty";
     #[doc = "Select your preferred level of challenge"]
@@ -32963,9 +34354,33 @@ pub mod bedrock {
         "options.enableUITextToSpeech.description";
     #[doc = "Closed Captions"]
     pub const OPTIONS_ENABLEGAMEPLAYSUBTITLES: &str = "options.enableGameplaySubtitles";
-    #[doc = "Subtitles for all the sounds in Minecraft"]
+    #[doc = "Add subtitles for all sounds in Minecraft"]
     pub const OPTIONS_ENABLEGAMEPLAYSUBTITLES_DESCRIPTION: &str =
         "options.enableGameplaySubtitles.description";
+    #[doc = "Hide your sounds"]
+    pub const OPTIONS_HIDEOWNGAMEPLAYSUBTITLES: &str = "options.hideOwnGameplaySubtitles";
+    #[doc = "Less captions for sounds you make, like “Burp” and “Footsteps”"]
+    pub const OPTIONS_HIDEOWNGAMEPLAYSUBTITLES_DESCRIPTION: &str =
+        "options.hideOwnGameplaySubtitles.description";
+    #[doc = "Hide weather and ambient sounds"]
+    pub const OPTIONS_HIDEAMBIENTGAMEPLAYSUBTITLES: &str = "options.hideAmbientGameplaySubtitles";
+    #[doc = "Less captions for vibe sounds like “Rain falls” and “Eerie noise”"]
+    pub const OPTIONS_HIDEAMBIENTGAMEPLAYSUBTITLES_DESCRIPTION: &str =
+        "options.hideAmbientGameplaySubtitles.description";
+    #[doc = "Closed caption duration"]
+    pub const OPTIONS_SUBTITLEDURATION: &str = "options.subtitleDuration";
+    #[doc = "Choose how long closed captions remain visible"]
+    pub const OPTIONS_SUBTITLEDURATION_DESCRIPTION: &str = "options.subtitleDuration.description";
+    #[doc = "%s seconds"]
+    pub const OPTIONS_SUBTITLEDURATION_FORMAT: &str = "options.subtitleDuration.format";
+    #[doc = "Location of closed captions"]
+    pub const OPTIONS_SUBTITLEPOSITION: &str = "options.subtitlePosition";
+    #[doc = "Decide where captions show up on screen"]
+    pub const OPTIONS_SUBTITLEPOSITION_DESCRIPTION: &str = "options.subtitlePosition.description";
+    #[doc = "Top right"]
+    pub const OPTIONS_SUBTITLEPOSITION_TOPRIGHT: &str = "options.subtitlePosition.topRight";
+    #[doc = "Bottom right"]
+    pub const OPTIONS_SUBTITLEPOSITION_BOTTOMRIGHT: &str = "options.subtitlePosition.bottomRight";
     #[doc = "Extra large UI"]
     pub const OPTIONS_GUIACCESSIBILITYSCALING: &str = "options.guiAccessibilityScaling";
     #[doc = "Extra large new UI"]
@@ -33083,6 +34498,9 @@ pub mod bedrock {
     #[doc = "Makes the game react faster when you press buttons or move. May increase power consumption"]
     pub const OPTIONS_IMPROVEDINPUTRESPONSEPLACEHOLDER_DESCRIPTION: &str =
         "options.improvedInputResponsePlaceholder.description";
+    #[doc = "Improved Input Response is not used when V-Sync is off or when using Vibrant Visuals or Ray Tracing."]
+    pub const OPTIONS_IMPROVEDINPUTRESPONSEPLACEHOLDER_INFO_BANNER: &str =
+        "options.improvedInputResponsePlaceholder.info_banner";
     #[doc = "Frame pacing"]
     pub const OPTIONS_FRAMEPACING: &str = "options.framePacing";
     #[doc = "Turn this on for a smoother, more stable experience. This may cap your game at a lower frame rate."]
@@ -33217,9 +34635,11 @@ pub mod bedrock {
     pub const OPTIONS_HIDEHAND_DESCRIPTION: &str = "options.hidehand.description";
     #[doc = "Chat Background Opacity"]
     pub const OPTIONS_CHATBACKGROUNDOPACITY: &str = "options.chatBackgroundOpacity";
-    #[doc = "Controls backgrounds for chat messages"]
+    #[doc = "Adjust background darkness for chat messages and closed captions"]
     pub const OPTIONS_CHATBACKGROUNDOPACITY_DESCRIPTION: &str =
         "options.chatBackgroundOpacity.description";
+    #[doc = "Background opacity (chat & captions)"]
+    pub const OPTIONS_CHATBACKGROUNDOPACITY_NAME: &str = "options.chatBackgroundOpacity.name";
     #[doc = "Outline Selection"]
     pub const OPTIONS_CLASSIC_BOX_SELECTION: &str = "options.classic_box_selection";
     #[doc = "Makes it easier to see which block you’re looking at"]
@@ -33232,6 +34652,9 @@ pub mod bedrock {
     #[doc = "Enable Client Diagnostics"]
     pub const OPTIONS_CREATOR_SERVERBOUNDCLIENTDIAGNOSTICSENABLED: &str =
         "options.creator.serverboundClientDiagnosticsEnabled";
+    #[doc = "View stats in VS Code to assess performance. Like number of entities, memory usage, chunks loaded, commands run per tick. You get the idea."]
+    pub const OPTIONS_CREATOR_SERVERBOUNDCLIENTDIAGNOSTICSENABLED_DESCRIPTION: &str =
+        "options.creator.serverboundClientDiagnosticsEnabled.description";
     #[doc = "Requires restart for client memory statistics"]
     pub const OPTIONS_CREATOR_SERVERBOUNDCLIENTDIAGNOSTICSENABLED_TOOLTIP: &str =
         "options.creator.serverboundClientDiagnosticsEnabled.tooltip";
@@ -33239,6 +34662,9 @@ pub mod bedrock {
     pub const OPTIONS_CREATOR_DEBUGGERHEADING: &str = "options.creator.debuggerHeading";
     #[doc = "Attach Debugger on Load"]
     pub const OPTIONS_CREATOR_DEBUGGERAUTOATTACH: &str = "options.creator.debuggerAutoAttach";
+    #[doc = "If the script debugger attaches at level load"]
+    pub const OPTIONS_CREATOR_DEBUGGERAUTOATTACH_DESCRIPTION: &str =
+        "options.creator.debuggerAutoAttach.description";
     #[doc = "Attach Timeout"]
     pub const OPTIONS_CREATOR_DEBUGGERAUTOATTACHTIMEOUT: &str =
         "options.creator.debuggerAutoAttachTimeout";
@@ -33258,6 +34684,32 @@ pub mod bedrock {
     #[doc = "Require Passcode"]
     pub const OPTIONS_CREATOR_DEBUGGERPASSCODEREQUIRED: &str =
         "options.creator.debuggerPasscodeRequired";
+    #[doc = "Protect your debugger connection"]
+    pub const OPTIONS_CREATOR_DEBUGGERPASSCODEREQUIRED_DESCRIPTION: &str =
+        "options.creator.debuggerPasscodeRequired.description";
+    #[doc = "Connect"]
+    pub const OPTIONS_CREATOR_DEBUGGERATTACHMODECONNECT: &str =
+        "options.creator.debuggerAttachModeConnect";
+    #[doc = "Listen"]
+    pub const OPTIONS_CREATOR_DEBUGGERATTACHMODELISTEN: &str =
+        "options.creator.debuggerAttachModeListen";
+    #[doc = "Text Filtering"]
+    pub const OPTIONS_CREATOR_DEBUGTEXTFILTERING: &str = "options.creator.debugTextFiltering";
+    #[doc = "Text Filtering Delay"]
+    pub const OPTIONS_CREATOR_DEBUGTEXTFILTERINGDELAYSEC: &str =
+        "options.creator.debugTextFilteringDelaySec";
+    #[doc = "%s Second(s)"]
+    pub const OPTIONS_CREATOR_DEBUGTEXTFILTERINGDELAYSECFORMAT: &str =
+        "options.creator.debugTextFilteringDelaySecFormat";
+    #[doc = "Enable Debug Text Filtering Delay Override"]
+    pub const OPTIONS_CREATOR_DEBUGTEXTFILTERINGUSEDELAYSECOVERRIDE: &str =
+        "options.creator.debugTextFilteringUseDelaySecOverride";
+    #[doc = "Enable memory tier override"]
+    pub const OPTIONS_CREATOR_SCRIPTUSEMEMORYTIEROVERRIDE: &str =
+        "options.creator.scriptUseMemoryTierOverride";
+    #[doc = "Allow manual choice of memory tier"]
+    pub const OPTIONS_CREATOR_SCRIPTUSEMEMORYTIEROVERRIDE_DESCRIPTION: &str =
+        "options.creator.scriptUseMemoryTierOverride.description";
     #[doc = "Device Info Settings"]
     pub const OPTIONS_CREATOR_DEVICEINFO: &str = "options.creator.deviceInfo";
     #[doc = "Memory Tier"]
@@ -33298,10 +34750,16 @@ pub mod bedrock {
     #[doc = "Collect Network Metrics"]
     pub const OPTIONS_CREATOR_EDITOR_COLLECTNETWORKMETRICS: &str =
         "options.creator.editor.collectNetworkMetrics";
+    #[doc = "Debugging info to improve the performance of extension scripts"]
+    pub const OPTIONS_CREATOR_EDITOR_COLLECTNETWORKMETRICS_DESCRIPTION: &str =
+        "options.creator.editor.collectNetworkMetrics.description";
     #[doc = "Script Watchdog Settings"]
     pub const OPTIONS_CREATOR_WATCHDOGHEADING: &str = "options.creator.watchdogHeading";
     #[doc = "Slow Script Warnings"]
     pub const OPTIONS_CREATOR_WATCHDOGSLOWWARNING: &str = "options.creator.watchdogSlowWarning";
+    #[doc = "Get warnings when there is a spike in script runtime, and adjust the threshold"]
+    pub const OPTIONS_CREATOR_WATCHDOGSLOWWARNING_DESCRIPTION: &str =
+        "options.creator.watchdogSlowWarning.description";
     #[doc = "Average exceeds"]
     pub const OPTIONS_CREATOR_WATCHDOGSLOWTHRESHOLD: &str = "options.creator.watchdogSlowThreshold";
     #[doc = "%s Milliseconds"]
@@ -33311,6 +34769,9 @@ pub mod bedrock {
         "options.creator.watchdogSlowFormatDefault";
     #[doc = "Script Spike Warnings"]
     pub const OPTIONS_CREATOR_WATCHDOGSPIKEWARNING: &str = "options.creator.watchdogSpikeWarning";
+    #[doc = "Get warnings when script runtime is delayed, and adjust the threshold"]
+    pub const OPTIONS_CREATOR_WATCHDOGSPIKEWARNING_DESCRIPTION: &str =
+        "options.creator.watchdogSpikeWarning.description";
     #[doc = "Spike exceeds"]
     pub const OPTIONS_CREATOR_WATCHDOGSPIKETHRESHOLD: &str =
         "options.creator.watchdogSpikeThreshold";
@@ -33321,6 +34782,9 @@ pub mod bedrock {
         "options.creator.watchdogSpikeFormatDefault";
     #[doc = "Interrupt after"]
     pub const OPTIONS_CREATOR_WATCHDOGHANGTHRESHOLD: &str = "options.creator.watchdogHangThreshold";
+    #[doc = "Adjust the script hang threshold"]
+    pub const OPTIONS_CREATOR_WATCHDOGHANGTHRESHOLD_DESCRIPTION: &str =
+        "options.creator.watchdogHangThreshold.description";
     #[doc = "%s Seconds"]
     pub const OPTIONS_CREATOR_WATCHDOGHANGFORMAT: &str = "options.creator.watchdogHangFormat";
     #[doc = "%s Seconds (default)"]
@@ -33399,7 +34863,7 @@ pub mod bedrock {
         "options.joystickVisibilityOption.hiddenJoystickWhenUnused.name";
     #[doc = "Sneak"]
     pub const OPTIONS_SNEAKOPTION: &str = "options.sneakOption";
-    #[doc = "Sneak button behaviour"]
+    #[doc = "Sneak button behavior"]
     pub const OPTIONS_SNEAKOPTION_NAME: &str = "options.sneakOption.name";
     #[doc = "Choose your preferred control method for crouching"]
     pub const OPTIONS_SNEAKOPTION_DESCRIPTION: &str = "options.sneakOption.description";
@@ -33430,15 +34894,20 @@ pub mod bedrock {
     pub const OPTIONS_TOPBUTTONSCALE_SMALL: &str = "options.topButtonScale.small";
     #[doc = "Text Background Opacity"]
     pub const OPTIONS_HUDTEXTBACKGROUNDOPACITY: &str = "options.hudTextBackgroundOpacity";
-    #[doc = "Controls backgrounds for tooltips and text from the /title command"]
+    #[doc = "Adjust background darkness for /title commands and contextual tips"]
     pub const OPTIONS_HUDTEXTBACKGROUNDOPACITY_DESCRIPTION: &str =
         "options.hudTextBackgroundOpacity.description";
+    #[doc = "Background opacity (text & tooltips)"]
+    pub const OPTIONS_HUDTEXTBACKGROUNDOPACITY_NAME: &str = "options.hudTextBackgroundOpacity.name";
     #[doc = "Action Bar Background Opacity"]
     pub const OPTIONS_ACTIONBARTEXTBACKGROUNDOPACITY: &str =
         "options.actionBarTextBackgroundOpacity";
-    #[doc = "How much you can see-through the action bar"]
+    #[doc = "Adjust background darkness for temporary messages displayed above the hotbar"]
     pub const OPTIONS_ACTIONBARTEXTBACKGROUNDOPACITY_DESCRIPTION: &str =
         "options.actionBarTextBackgroundOpacity.description";
+    #[doc = "Action bar opacity"]
+    pub const OPTIONS_ACTIONBARTEXTBACKGROUNDOPACITY_NAME: &str =
+        "options.actionBarTextBackgroundOpacity.name";
     #[doc = "Hide Paper Doll"]
     pub const OPTIONS_HIDEPAPERDOLL: &str = "options.hidepaperdoll";
     #[doc = "Hide your character preview when swimming, sneaking, flying, or riding"]
@@ -33598,7 +35067,7 @@ pub mod bedrock {
     pub const OPTIONS_PARTY: &str = "options.party";
     #[doc = "Party Settings"]
     pub const OPTIONS_PARTYTITLE: &str = "options.partyTitle";
-    #[doc = "Receive party invites from"]
+    #[doc = "You can receive invites from"]
     pub const OPTIONS_PARTYINVITERECEIVEDFILTER: &str = "options.partyInviteReceivedFilter";
     #[doc = "Everyone"]
     pub const OPTIONS_PARTYINVITERECEIVEDFILTER_EVERYONE: &str =
@@ -33606,24 +35075,49 @@ pub mod bedrock {
     #[doc = "Friends only"]
     pub const OPTIONS_PARTYINVITERECEIVEDFILTER_FRIENDSONLY: &str =
         "options.partyInviteReceivedFilter.friendsOnly";
-    #[doc = "Default party privacy"]
+    #[doc = "Everyone on the same server as you"]
+    pub const OPTIONS_PARTYINVITERECEIVEDFILTER_EVERYONE_DESCRIPTION: &str =
+        "options.partyInviteReceivedFilter.everyone.description";
+    #[doc = "Players you know and trust"]
+    pub const OPTIONS_PARTYINVITERECEIVEDFILTER_FRIENDSONLY_DESCRIPTION: &str =
+        "options.partyInviteReceivedFilter.friendsOnly.description";
+    #[doc = "Default party mode"]
     pub const OPTIONS_PARTYPRIVACY: &str = "options.partyPrivacy";
-    #[doc = "Open"]
+    #[doc = "Public"]
     pub const OPTIONS_PARTYPRIVACY_OPEN: &str = "options.partyPrivacy.open";
-    #[doc = "Invite Only"]
+    #[doc = "Private"]
     pub const OPTIONS_PARTYPRIVACY_INVITEONLY: &str = "options.partyPrivacy.inviteOnly";
     #[doc = "Your friends and friends of party members can join an open party that you've created without an invite."]
     pub const OPTIONS_PARTYPRIVACY_OPEN_LABEL: &str = "options.partyPrivacy.open.label";
     #[doc = "Players can only join a party that you've created if they're invited."]
     pub const OPTIONS_PARTYPRIVACY_INVITEONLY_LABEL: &str = "options.partyPrivacy.inviteOnly.label";
-    #[doc = "Who can send party invites in your party"]
+    #[doc = "Open to everyone"]
+    pub const OPTIONS_PARTYPRIVACY_OPEN_DESCRIPTION: &str = "options.partyPrivacy.open.description";
+    #[doc = "Invite only"]
+    pub const OPTIONS_PARTYPRIVACY_INVITEONLY_DESCRIPTION: &str =
+        "options.partyPrivacy.inviteOnly.description";
+    #[doc = "Who can send invites"]
     pub const OPTIONS_PARTYINVITESENDPRIVILEGES: &str = "options.partyInviteSendPrivileges";
     #[doc = "Party leader & members"]
     pub const OPTIONS_PARTYINVITESENDPRIVILEGES_PARTYMEMBERS: &str =
         "options.partyInviteSendPrivileges.partyMembers";
-    #[doc = "Party leader only"]
+    #[doc = "Party leader"]
     pub const OPTIONS_PARTYINVITESENDPRIVILEGES_PARTYLEADERONLY: &str =
         "options.partyInviteSendPrivileges.partyLeaderOnly";
+    #[doc = "All players in the party can invite others"]
+    pub const OPTIONS_PARTYINVITESENDPRIVILEGES_PARTYMEMBERS_DESCRIPTION: &str =
+        "options.partyInviteSendPrivileges.partyMembers.description";
+    #[doc = "Only the party leader can invite others"]
+    pub const OPTIONS_PARTYINVITESENDPRIVILEGES_PARTYLEADERONLY_DESCRIPTION: &str =
+        "options.partyInviteSendPrivileges.partyLeaderOnly.description";
+    #[doc = "Reset to default"]
+    pub const OPTIONS_PARTY_RESETSETTINGS: &str = "options.party.resetSettings";
+    #[doc = "Set all options to their original values"]
+    pub const OPTIONS_PARTY_RESETSETTINGS_DESCRIPTION: &str =
+        "options.party.resetSettings.description";
+    #[doc = "Reset"]
+    pub const OPTIONS_PARTY_RESETSETTINGS_BUTTONLABEL: &str =
+        "options.party.resetSettings.buttonLabel";
     #[doc = "Patch Notes"]
     pub const OPTIONS_PATCHNOTES: &str = "options.patchNotes";
     #[doc = "Video Performance Settings..."]
@@ -33746,6 +35240,10 @@ pub mod bedrock {
     pub const OPTIONS_SCREENANIMATIONS: &str = "options.screenAnimations";
     #[doc = "Subtle HUD animations to help transition from one screen to another"]
     pub const OPTIONS_SCREENANIMATIONS_DESCRIPTION: &str = "options.screenAnimations.description";
+    #[doc = "Panorama Scroll Speed"]
+    pub const OPTIONS_PANORAMASPEED: &str = "options.panoramaSpeed";
+    #[doc = "Controls the rotation speed of the panorama background on the main menu"]
+    pub const OPTIONS_PANORAMASPEED_DESCRIPTION: &str = "options.panoramaSpeed.description";
     #[doc = "Horizontal Screen Position"]
     pub const OPTIONS_SCREENPOSITIONX: &str = "options.screenPositionX";
     #[doc = "Vertical Screen Position"]
@@ -33896,11 +35394,11 @@ pub mod bedrock {
         "options.enableDitheringBlocks.description";
     #[doc = "Hide Sky Flashes"]
     pub const OPTIONS_HIDEENDFLASH: &str = "options.hideEndFlash";
-    #[doc = "Prevents environmental effects in the End from making the sky flash"]
+    #[doc = "Prevents environmental effects in the End and lightning from making the sky flash"]
     pub const OPTIONS_HIDEENDFLASH_DESCRIPTION: &str = "options.hideEndFlash.description";
     #[doc = "Camera Shake"]
     pub const OPTIONS_SCREENSHAKE: &str = "options.screenShake";
-    #[doc = "Set up camera shake using macros or chat"]
+    #[doc = "Allow effects triggered by the /camerashake command"]
     pub const OPTIONS_SCREENSHAKE_DESCRIPTION: &str = "options.screenShake.description";
     #[doc = "Adjust how dark the screen can get during the Darkness effect (caused by mobs and other sources)"]
     pub const OPTIONS_DARKNESSEFFECTMODIFIER_MESSAGE: &str =
@@ -33910,6 +35408,12 @@ pub mod bedrock {
     #[doc = "How dark the screen gets when affected by some hostile mobs and environmental hazards"]
     pub const OPTIONS_DARKNESSEFFECTMODIFIER_DESCRIPTION: &str =
         "options.darknessEffectModifier.description";
+    #[doc = "Screen distortion"]
+    pub const OPTIONS_SCREENDISTORTION: &str = "options.screenDistortion";
+    #[doc = "Adjust how much the screen is distorted by the nausea effect and when going through Nether portals"]
+    pub const OPTIONS_SCREENDISTORTION_MESSAGE: &str = "options.screenDistortion.message";
+    #[doc = "Controls how much the screen warps when affected by nausea or when going through Nether portals"]
+    pub const OPTIONS_SCREENDISTORTION_DESCRIPTION: &str = "options.screenDistortion.description";
     #[doc = "Glint strength"]
     pub const OPTIONS_GLINTSTRENGTH: &str = "options.glintStrength";
     #[doc = "Adjust how transparent the visual glint is on enchanted items"]
@@ -34048,8 +35552,27 @@ pub mod bedrock {
         "options.touch.resetSettings.description";
     #[doc = "Reset"]
     pub const OPTIONS_TOUCH_RESETSETTINGS_LABEL: &str = "options.touch.resetSettings.label";
+    #[doc = "Enable advanced save settings"]
+    pub const OPTIONS_ENABLEADVANCEDSAVESETTINGS: &str = "options.enableAdvancedSaveSettings";
+    #[doc = "Decide if worlds are saved locally or to the cloud"]
+    pub const OPTIONS_ENABLEADVANCEDSAVESETTINGS_DESCRIPTION: &str =
+        "options.enableAdvancedSaveSettings.description";
+    #[doc = "Enable global cloud save"]
+    pub const OPTIONS_ENABLEGLOBALCLOUDSAVE: &str = "options.enableGlobalCloudSave";
+    #[doc = "All worlds are automatically saved to the cloud"]
+    pub const OPTIONS_ENABLEGLOBALCLOUDSAVE_DESCRIPTION: &str =
+        "options.enableGlobalCloudSave.description";
     #[doc = "Enable Copy Coordinate UI"]
     pub const OPTIONS_COPYCOORDINATEUI: &str = "options.copyCoordinateUI";
+    #[doc = "Enable Copy Coordinate"]
+    pub const OPTIONS_COPYCOORDINATEUI_NAME: &str = "options.copyCoordinateUI.name";
+    #[doc = "Copy and paste your relative in-world coordinates"]
+    pub const OPTIONS_COPYCOORDINATEUI_DESCRIPTION: &str = "options.copyCoordinateUI.description";
+    #[doc = "Enable content log file"]
+    pub const OPTIONS_CONTENT_LOG_FILE_ENABLED: &str = "options.content_log_file_enabled";
+    #[doc = "Get a log of warnings and errors useful for debugging creator content"]
+    pub const OPTIONS_CONTENT_LOG_FILE_ENABLED_DESCRIPTION: &str =
+        "options.content_log_file_enabled.description";
     #[doc = "Enable Command Macros"]
     pub const OPTIONS_ENABLECOMMANDMACROSUI: &str = "options.enableCommandMacrosUI";
     #[doc = "Sneak"]
@@ -34089,8 +35612,8 @@ pub mod bedrock {
     pub const OPTIONS_VIEWSUBSCRIPTIONS_BUTTON_PRICEPERMONTH: &str =
         "options.viewSubscriptions.button.pricePerMonth";
     #[doc = "%s/30 days"]
-    pub const OPTIONS_VIEWSUBSCRIPTIONS_BUTTON_PRICEPERMONTH_30DAYS: &str =
-        "options.viewSubscriptions.button.pricePerMonth.30days";
+    pub const OPTIONS_VIEWSUBSCRIPTIONS_BUTTON_PRICEPERMONTH_NX: &str =
+        "options.viewSubscriptions.button.pricePerMonth.nx";
     #[doc = "Add a Marketplace Pass"]
     pub const OPTIONS_VIEWSUBSCRIPTIONS_BUTTON_ADDMARKETPLACEPASS: &str =
         "options.viewSubscriptions.button.addMarketplacePass";
@@ -34126,7 +35649,7 @@ pub mod bedrock {
     #[doc = "My Subscriptions"]
     pub const OPTIONS_VIEWSUBSCRIPTIONS_MYSUBSCRIPTIONS: &str =
         "options.viewSubscriptions.mySubscriptions";
-    #[doc = "You have no active subscriptions"]
+    #[doc = "You don't have an active Marketplace Pass subscription. Realms subscriptions can be found in the Realm hub."]
     pub const OPTIONS_VIEWSUBSCRIPTIONS_NOACTIVESUBSCRIPTIONS: &str =
         "options.viewSubscriptions.noActiveSubscriptions";
     #[doc = "Sign in"]
@@ -34134,7 +35657,7 @@ pub mod bedrock {
     #[doc = "Buy An Additional Realm"]
     pub const OPTIONS_VIEWSUBSCRIPTIONS_BUYANADDITIONALREALM: &str =
         "options.viewSubscriptions.buyAnAdditionalRealm";
-    #[doc = "Realms plus subscription for Realm %s."]
+    #[doc = "Realms Plus subscription for Realm %s."]
     pub const OPTIONS_VIEWSUBSCRIPTIONS_REALMSPLUSSUBSCRIPTIONFORREALM: &str =
         "options.viewSubscriptions.realmsPlusSubscriptionForRealm";
     #[doc = "Additional subscription for Realm %s."]
@@ -34218,6 +35741,8 @@ pub mod bedrock {
         "options.websocketEncryptionWarningLabel";
     #[doc = "File Storage Location"]
     pub const OPTIONS_FILELOCATION_TITLE: &str = "options.filelocation.title";
+    #[doc = "File storage location"]
+    pub const OPTIONS_FILELOCATION_TITLE_NAME: &str = "options.fileLocation.title.name";
     #[doc = "Local Storage Location"]
     pub const OPTIONS_FILELOCATION_TITLE_EDU: &str = "options.filelocation.title.edu";
     #[doc = "External"]
@@ -34266,6 +35791,8 @@ pub mod bedrock {
     pub const OPTIONS_RESTARTTUTORIAL_BUTTONLABEL: &str = "options.restartTutorial.buttonLabel";
     #[doc = "Restarts the tutorial in case you missed something"]
     pub const OPTIONS_RESTARTTUTORIAL_DESCRIPTION: &str = "options.restartTutorial.description";
+    #[doc = "Tutorial has been reset"]
+    pub const OPTIONS_RESTARTTUTORIAL_NOTIFICATION: &str = "options.restartTutorial.notification";
     #[doc = "Tinkering list"]
     pub const OPTIONS_TINKERINGLIST: &str = "options.tinkeringList";
     #[doc = "View"]
@@ -34278,8 +35805,6 @@ pub mod bedrock {
     pub const OPTIONS_TUTORIAL_DESCRIPTION: &str = "options.tutorial.description";
     #[doc = "Hints to get going with the basics of Minecraft"]
     pub const OPTIONS_TUTORIALHINT: &str = "options.tutorialHint";
-    #[doc = "Pause"]
-    pub const OPTIONS_PAUSEHEADER: &str = "options.pauseHeader";
     #[doc = "Enable Game Pause"]
     pub const OPTIONS_PAUSEHINT: &str = "options.pauseHint";
     #[doc = "A single-player feature that pauses gameplay while the game menu is open"]
@@ -34436,6 +35961,8 @@ pub mod bedrock {
     pub const OPTIONS_LOCKEDTEMPLATEOPTIONS_CANCEL: &str = "options.lockedTemplateOptions.cancel";
     #[doc = "Template world options are locked to the values set by this template's creator. Unlock to change them."]
     pub const OPTIONS_LOCKEDTEMPLATEOPTIONS_WARNING: &str = "options.lockedTemplateOptions.warning";
+    #[doc = "Some settings are disabled for you. To use all settings, ask an Operator to make you an Operator."]
+    pub const OPTIONS_NONOPERATOROPTIONS: &str = "options.nonOperatorOptions";
     #[doc = "Continue"]
     pub const OPTIONS_CONTINUE: &str = "options.continue";
     #[doc = "Edit"]
@@ -34524,6 +36051,17 @@ pub mod bedrock {
     #[doc = "Vibrant Visuals not supported while in split-screen."]
     pub const OPTIONS_GRAPHICSMODE_TOOLTIP_SPLITSCREEN: &str =
         "options.graphicsMode.tooltip.splitscreen";
+    #[doc = "Ray Tracing requires a supported device and compatible Marketplace content."]
+    pub const OPTIONS_GRAPHICSMODE_RAYTRACED_TOOLTIP: &str =
+        "options.graphicsMode.rayTraced.tooltip";
+    #[doc = "Ray Tracing not supported while in split-screen."]
+    pub const OPTIONS_GRAPHICSMODE_RAYTRACED_TOOLTIP_SPLITSCREEN: &str =
+        "options.graphicsMode.rayTraced.tooltip.splitscreen";
+    #[doc = "Vibrant Visuals & Ray Tracing requires a supported device and compatible Marketplace content."]
+    pub const OPTIONS_GRAPHICSMODE_COMBINED_TOOLTIP: &str = "options.graphicsMode.combined.tooltip";
+    #[doc = "Vibrant Visuals & Ray Tracing not supported while in split-screen."]
+    pub const OPTIONS_GRAPHICSMODE_COMBINED_TOOLTIP_SPLITSCREEN: &str =
+        "options.graphicsMode.combined.tooltip.splitscreen";
     #[doc = "Allow In-game Graphics Mode Switching"]
     pub const OPTIONS_GRAPHICSMODESWITCH: &str = "options.graphicsModeSwitch";
     #[doc = "Really enable Vibrant Visuals?"]
@@ -34587,38 +36125,20 @@ pub mod bedrock {
     pub const OPTIONS_SHADOWQUALITY_HIGH: &str = "options.shadowQuality.high";
     #[doc = "Ultra"]
     pub const OPTIONS_SHADOWQUALITY_ULTRA: &str = "options.shadowQuality.ultra";
-    #[doc = "Point Light Shadow Quality"]
-    pub const OPTIONS_POINTLIGHTSHADOWQUALITY: &str = "options.pointLightShadowQuality";
-    #[doc = "Adjust level of detail for point light shadows"]
-    pub const OPTIONS_POINTLIGHTSHADOWQUALITY_DESCRIPTION: &str =
-        "options.pointLightShadowQuality.description";
-    #[doc = "Off"]
-    pub const OPTIONS_POINTLIGHTSHADOWQUALITY_OFF: &str = "options.pointLightShadowQuality.off";
-    #[doc = "Low"]
-    pub const OPTIONS_POINTLIGHTSHADOWQUALITY_LOW: &str = "options.pointLightShadowQuality.low";
-    #[doc = "Medium"]
-    pub const OPTIONS_POINTLIGHTSHADOWQUALITY_MEDIUM: &str =
-        "options.pointLightShadowQuality.medium";
-    #[doc = "High"]
-    pub const OPTIONS_POINTLIGHTSHADOWQUALITY_HIGH: &str = "options.pointLightShadowQuality.high";
-    #[doc = "Ultra"]
-    pub const OPTIONS_POINTLIGHTSHADOWQUALITY_ULTRA: &str = "options.pointLightShadowQuality.ultra";
-    #[doc = "Point Light Quality"]
-    pub const OPTIONS_POINTLIGHTLODINGQUALITY: &str = "options.pointLightLODingQuality";
-    #[doc = "Adjust level of detail for point light"]
-    pub const OPTIONS_POINTLIGHTLODINGQUALITY_DESCRIPTION: &str =
-        "options.pointLightLODingQuality.description";
-    #[doc = "Off"]
-    pub const OPTIONS_POINTLIGHTLODINGQUALITY_OFF: &str = "options.pointLightLODingQuality.off";
-    #[doc = "Low"]
-    pub const OPTIONS_POINTLIGHTLODINGQUALITY_LOW: &str = "options.pointLightLODingQuality.low";
-    #[doc = "Medium"]
-    pub const OPTIONS_POINTLIGHTLODINGQUALITY_MEDIUM: &str =
-        "options.pointLightLODingQuality.medium";
-    #[doc = "High"]
-    pub const OPTIONS_POINTLIGHTLODINGQUALITY_HIGH: &str = "options.pointLightLODingQuality.high";
-    #[doc = "Ultra"]
-    pub const OPTIONS_POINTLIGHTLODINGQUALITY_ULTRA: &str = "options.pointLightLODingQuality.ultra";
+    #[doc = "Block Light Quality"]
+    pub const OPTIONS_BLOCKLIGHTQUALITY: &str = "options.blockLightQuality";
+    #[doc = "Adjust the quality of block lighting"]
+    pub const OPTIONS_BLOCKLIGHTQUALITY_DESCRIPTION: &str = "options.blockLightQuality.description";
+    #[doc = "Standard"]
+    pub const OPTIONS_BLOCKLIGHTQUALITY_OFF: &str = "options.blockLightQuality.off";
+    #[doc = "Volumetric Lights"]
+    pub const OPTIONS_BLOCKLIGHTQUALITY_LOW: &str = "options.blockLightQuality.low";
+    #[doc = "Point Lights"]
+    pub const OPTIONS_BLOCKLIGHTQUALITY_MEDIUM: &str = "options.blockLightQuality.medium";
+    #[doc = "Point Lights+"]
+    pub const OPTIONS_BLOCKLIGHTQUALITY_HIGH: &str = "options.blockLightQuality.high";
+    #[doc = "Point Lights++"]
+    pub const OPTIONS_BLOCKLIGHTQUALITY_ULTRA: &str = "options.blockLightQuality.ultra";
     #[doc = "Volumetric Fog Quality"]
     pub const OPTIONS_VOLUMETRICFOGQUALITY: &str = "options.volumetricFogQuality";
     #[doc = "Light shaft resolution for more immersive fog"]
@@ -34643,6 +36163,9 @@ pub mod bedrock {
     pub const OPTIONS_UPSCALINGPERCENTAGE_HUNDRED: &str = "options.upscalingPercentage.hundred";
     #[doc = "Automatic"]
     pub const OPTIONS_UPSCALINGPERCENTAGE_ZERO: &str = "options.upscalingPercentage.zero";
+    #[doc = "Automatic resolution is only valid for presets"]
+    pub const OPTIONS_UPSCALINGPERCENTAGE_AUTOMATICPRESETONLY: &str =
+        "options.upscalingPercentage.automaticPresetOnly";
     #[doc = "Upscaling mode"]
     pub const OPTIONS_UPSCALINGMODE: &str = "options.upscalingMode";
     #[doc = "Select your preferred technique for upscaling"]
@@ -34686,6 +36209,14 @@ pub mod bedrock {
     pub const OPTIONS_CLOUDQUALITY_ULTRA: &str = "options.cloudQuality.ultra";
     #[doc = "New Characters for character Creation"]
     pub const OPTIONS_DCAST_CHARACTER_TITLE: &str = "options.dcast_character.Title";
+    #[doc = "Enchantment cost: %1$d"]
+    pub const OREUI_GAMEPLAY_ANVIL_COST: &str = "oreui.gameplay.anvil.cost";
+    #[doc = "Items incompatible"]
+    pub const OREUI_GAMEPLAY_ANVIL_INCOMPATIBLE: &str = "oreui.gameplay.anvil.incompatible";
+    #[doc = "Item overworked"]
+    pub const OREUI_GAMEPLAY_ANVIL_OVERWORKED: &str = "oreui.gameplay.anvil.overworked";
+    #[doc = "Repair, Name & Enchant"]
+    pub const OREUI_GAMEPLAY_ANVIL_REPAIR: &str = "oreui.gameplay.anvil.repair";
     #[doc = "Loading Patch Notes"]
     pub const PATCHNOTES_LOADING: &str = "patchNotes.loading";
     #[doc = "Continue"]
@@ -34733,6 +36264,8 @@ pub mod bedrock {
     pub const PAUSESCREEN_BACK: &str = "pauseScreen.back";
     #[doc = "Realms Stories"]
     pub const PAUSESCREEN_REALMSSTORIES: &str = "pauseScreen.realmsStories";
+    #[doc = "Realm Hub"]
+    pub const PAUSESCREEN_REALMSHUB: &str = "pauseScreen.realmsHub";
     #[doc = "Current World"]
     pub const PAUSESCREEN_CURRENTWORLD: &str = "pauseScreen.currentWorld";
     #[doc = "Game Menu"]
@@ -34763,6 +36296,16 @@ pub mod bedrock {
     pub const PAUSESCREEN_TITLE: &str = "pauseScreen.title";
     #[doc = "Beta Feedback"]
     pub const PAUSESCREEN_BETAFEEDBACK: &str = "pauseScreen.betaFeedback";
+    #[doc = "Beta Feedback"]
+    pub const PAUSESCREEN_BETAFEEDBACK_DIALOG_TITLE: &str = "pauseScreen.betaFeedback.dialog.title";
+    #[doc = "You are about to open the Minecraft feedback site in your browser. Share your thoughts and help us improve the game!"]
+    pub const PAUSESCREEN_BETAFEEDBACK_DIALOG_MESSAGE: &str =
+        "pauseScreen.betaFeedback.dialog.message";
+    #[doc = "Go to Feedback site"]
+    pub const PAUSESCREEN_BETAFEEDBACK_DIALOG_CONTINUE: &str =
+        "pauseScreen.betaFeedback.dialog.continue";
+    #[doc = "Close"]
+    pub const PAUSESCREEN_BETAFEEDBACK_DIALOG_CLOSE: &str = "pauseScreen.betaFeedback.dialog.close";
     #[doc = "Oops! Your account was disconnected. To access online features, please sign in at the Main Menu and restart your world."]
     pub const PAUSESCREEN_XBOXLIVEDISCONNECT: &str = "pauseScreen.xboxLiveDisconnect";
     #[doc = "JOIN CODE"]
@@ -34773,6 +36316,16 @@ pub mod bedrock {
     pub const PAUSESCREEN_PLAYERSTITLE: &str = "pauseScreen.playersTitle";
     #[doc = "Game is paused"]
     pub const PAUSESCREEN_GAMEISPAUSED: &str = "pauseScreen.gameIsPaused";
+    #[doc = "Beta Feedback"]
+    pub const BETAFEEDBACK_QR_TITLE: &str = "betaFeedback.qr.title";
+    #[doc = "Your opinions matter!"]
+    pub const BETAFEEDBACK_QR_HEADER: &str = "betaFeedback.qr.header";
+    #[doc = "Share your feedback by scanning the QR code with your device."]
+    pub const BETAFEEDBACK_QR_BODY_LINE1: &str = "betaFeedback.qr.body.line1";
+    #[doc = "Thanks for helping us improve Minecraft for everyone."]
+    pub const BETAFEEDBACK_QR_BODY_LINE2: &str = "betaFeedback.qr.body.line2";
+    #[doc = "Close"]
+    pub const BETAFEEDBACK_QR_CLOSE: &str = "betaFeedback.qr.close";
     #[doc = "Kick Player"]
     pub const PERMISSIONSSCREEN_KICK: &str = "permissionsScreen.kick";
     #[doc = "Ban Player"]
@@ -34977,6 +36530,8 @@ pub mod bedrock {
     pub const PLAYSCREEN_REMOTEWORLD: &str = "playscreen.remoteWorld";
     #[doc = "Try Realms Plus free for 30 days"]
     pub const PLAYSCREEN_REALMSTRIALWORLD: &str = "playscreen.realmsTrialWorld";
+    #[doc = "Try Realms Plus free for 28 days"]
+    pub const PLAYSCREEN_REALMSTRIALWORLD_NX: &str = "playscreen.realmsTrialWorld.nx";
     #[doc = "Free Preview Realm Available"]
     pub const PLAYSCREEN_FREEPREVIEWREALMAVAILABLE: &str = "playscreen.freePreviewRealmAvailable";
     #[doc = "Free Beta Realm Available"]
@@ -35018,7 +36573,7 @@ pub mod bedrock {
     pub const PLAYSCREEN_REALMSWARNING_MOREINFO: &str = "playscreen.realmsWarning.moreinfo";
     #[doc = "We could not connect to Realms right now. We will try again soon."]
     pub const PLAYSCREEN_REALMSCOMPATIBILITYFAILURE: &str = "playscreen.realmsCompatibilityFailure";
-    #[doc = "You do not have access to Realms in pre-production. To get access, reach out in"]
+    #[doc = "You do not have access to Realms in pre-production. To get access, reach out in #ask-Realms-preprod-access or see the guide at aka.ms/Realms-preprod-access."]
     pub const PLAYSCREEN_REALMSPREPRODNOTAUTHORIZED: &str = "playscreen.realmsPreProdNotAuthorized";
     #[doc = "Sign in to play on Realms today!"]
     pub const PLAYSCREEN_REALMSSIGNIN: &str = "playscreen.realmsSignIn";
@@ -35108,7 +36663,7 @@ pub mod bedrock {
     pub const PERMISSIONS_REALMSADDFRIENDS: &str = "permissions.RealmsAddFriends";
     #[doc = "You cannot save your worlds to your Xbox profile because of how your account is set up. This can be changed in your privacy & online safety settings on Xbox.com."]
     pub const PERMISSIONS_CLOUDSAVE: &str = "permissions.CloudSave";
-    #[doc = "You cannot play on Realms because of how your Microsoft account is set up. Please ensure your online safety settings allow Multiplayer and you have an active Xbox Live Gold subscription. See instructions for changing these settings at aka.ms/MCMultiplayerHelp."]
+    #[doc = "You cannot play on Realms because of how your Microsoft account is set up. Please ensure your online safety settings allow Multiplayer and you have an active Xbox Game Pass Core subscription. See instructions for changing these settings at aka.ms/MCMultiplayerHelp."]
     pub const PERMISSIONS_MULTIPLAYERSESSIONSONCONSOLE: &str =
         "permissions.MultiplayerSessionsOnConsole";
     #[doc = "You cannot play on Realms because of how your Microsoft account is set up."]
@@ -35196,6 +36751,15 @@ pub mod bedrock {
     pub const PERMISSIONS_CLUBSACCESS: &str = "permissions.ClubsAccess";
     #[doc = "You cannot post to the Realms Feed because you do not have access to Clubs. See instructions for changing these settings at aka.ms/MCClubsHelp."]
     pub const PERMISSIONS_CLUBSPOST: &str = "permissions.ClubsPost";
+    #[doc = "Trust this server?"]
+    pub const PERMISSIONS_SERVERTRUST_TITLE: &str = "permissions.servertrust.title";
+    #[doc = "You are connecting to %1$s for the first time. Only trust servers you recognize."]
+    pub const PERMISSIONS_SERVERTRUST_MESSAGE: &str = "permissions.servertrust.message";
+    #[doc = "Trust and Join"]
+    pub const PERMISSIONS_SERVERTRUST_BUTTON_TRUST: &str = "permissions.servertrust.button.trust";
+    #[doc = "Don't Trust"]
+    pub const PERMISSIONS_SERVERTRUST_BUTTON_DONOTTRUST: &str =
+        "permissions.servertrust.button.doNotTrust";
     #[doc = "Remove player from game"]
     pub const PERMISSIONS_BUTTON_KICKPLAYER: &str = "permissions.button.kickplayer";
     #[doc = "Permission Options"]
@@ -35250,8 +36814,6 @@ pub mod bedrock {
     pub const POTION_DIGSLOWDOWN: &str = "potion.digSlowDown";
     #[doc = "Haste"]
     pub const POTION_DIGSPEED: &str = "potion.digSpeed";
-    #[doc = "When Applied:"]
-    pub const POTION_EFFECTS_WHENDRANK: &str = "potion.effects.whenDrank";
     #[doc = "No Effects"]
     pub const POTION_EMPTY: &str = "potion.empty";
     #[doc = "Water Bottle"]
@@ -35362,6 +36924,7 @@ pub mod bedrock {
     pub const POTION_POISON_SPLASH_NAME: &str = "potion.poison.splash.name";
     #[doc = "Lingering Potion of Poison"]
     pub const POTION_POISON_LINGER_NAME: &str = "potion.poison.linger.name";
+    #[doc = "I"]
     pub const POTION_POTENCY_0: &str = "potion.potency.0";
     #[doc = "II"]
     pub const POTION_POTENCY_1: &str = "potion.potency.1";
@@ -35502,8 +37065,35 @@ pub mod bedrock {
         "profileScreen.create_persona_classic_skin_details";
     #[doc = "Select the Type"]
     pub const PROFILESCREEN_CREATE_PERSONA_TITLE: &str = "profileScreen.create_persona_title";
+    #[doc = "Skin Upload Error"]
+    pub const PERSONA_CUSTOMSKINS_ERROR_TITLE: &str = "persona.customskins.error.title";
+    #[doc = "The uploaded PNG exceeds the configured maximum size in bytes."]
+    pub const PERSONA_CUSTOMSKINS_ERROR_IMAGETOOLARGE: &str =
+        "persona.customskins.error.imagetoolarge";
+    #[doc = "The uploaded PNG's width/height combination is not in the allowed set."]
+    pub const PERSONA_CUSTOMSKINS_ERROR_INVALIDDIMENSIONS: &str =
+        "persona.customskins.error.invaliddimensions";
+    #[doc = "The supplied string is not valid Base64."]
+    pub const PERSONA_CUSTOMSKINS_ERROR_INVALIDBASE64: &str =
+        "persona.customskins.error.invalidbase64";
+    #[doc = "The decoded bytes could not be loaded as a PNG image."]
+    pub const PERSONA_CUSTOMSKINS_ERROR_FAILEDLOADINGPNG: &str =
+        "persona.customskins.error.failedloadingpng";
+    #[doc = "No Skin exists in storage for the requested SkinId."]
+    pub const PERSONA_CUSTOMSKINS_ERROR_RECORDNOTFOUND: &str =
+        "persona.customskins.error.recordnotfound";
+    #[doc = "The uploaded skin was flagged as violating community standards."]
+    pub const PERSONA_CUSTOMSKINS_ERROR_COMMUNITYSTANDARDSVIOLATION: &str =
+        "persona.customskins.error.communitystandardsviolation";
+    #[doc = "Unexpected error during Custom Skin upload."]
+    pub const PERSONA_CUSTOMSKINS_ERROR_UNEXPECTEDERROR: &str =
+        "persona.customskins.error.unexpectederror";
     #[doc = "In Pass"]
     pub const PERSONA_CSB_SEE_SUBSCRIPTION: &str = "persona.csb.see.subscription";
+    #[doc = "Try Free"]
+    pub const PERSONA_CSB_SEE_HASTRIAL: &str = "persona.csb.see.hasTrial";
+    #[doc = "Free with Pass"]
+    pub const PERSONA_CSB_SEE_NOTRIAL: &str = "persona.csb.see.noTrial";
     #[doc = "narrow"]
     pub const PERSONA_SLIM_TITLE: &str = "persona.slim.title";
     #[doc = "wide"]
@@ -35564,6 +37154,9 @@ pub mod bedrock {
     #[doc = "Clearing Storage Cache"]
     pub const PROGRESSSCREEN_TITLE_DELETESTORAGEAREACONTENT: &str =
         "progressScreen.title.deleteStorageAreaContent";
+    #[doc = "Clearing Layout Cache"]
+    pub const PROGRESSSCREEN_TITLE_DELETELAYOUTCACHE: &str =
+        "progressScreen.title.deleteLayoutCache";
     #[doc = "Clearing Download Cache"]
     pub const PROGRESSSCREEN_TITLE_DELETEDOWNLOADCONTENT: &str =
         "progressScreen.title.deleteDownloadContent";
@@ -35602,6 +37195,8 @@ pub mod bedrock {
     #[doc = "Please do not exit the game. Exiting might corrupt the export."]
     pub const PROGRESSSCREEN_MESSAGE_EXPORTING_WARNING: &str =
         "progressScreen.message.exporting.warning";
+    #[doc = "Processing..."]
+    pub const PROGRESSSCREEN_MESSAGE_PROCESSING: &str = "progressScreen.message.processing";
     #[doc = "Importing world"]
     pub const PROGRESSSCREEN_MESSAGE_IMPORTING: &str = "progressScreen.message.importing";
     #[doc = "Step 2 of 2 - Importing Content"]
@@ -35695,6 +37290,21 @@ pub mod bedrock {
         "progressScreen.message.createLevelStorageFailed";
     #[doc = "An error occurred"]
     pub const PROGRESSSCREEN_MESSAGE_UNKNOWNERROR: &str = "progressScreen.message.unknownError";
+    #[doc = "The server failed to receive your world."]
+    pub const PROGRESSSCREEN_MESSAGE_UPLOADINGFAILEDSINGLE: &str =
+        "progressScreen.message.uploadingFailedSingle";
+    #[doc = "The server failed to receive a part of your world."]
+    pub const PROGRESSSCREEN_MESSAGE_UPLOADINGFAILEDMULTI: &str =
+        "progressScreen.message.uploadingFailedMulti";
+    #[doc = "We couldn't complete the upload process."]
+    pub const PROGRESSSCREEN_MESSAGE_UPLOADINGFAILEDCOMPLETION: &str =
+        "progressScreen.message.uploadingFailedCompletion";
+    #[doc = "We couldn't renew your upload information."]
+    pub const PROGRESSSCREEN_MESSAGE_REFRESHUPLOADSESSIONFAILED: &str =
+        "progressScreen.message.refreshUploadSessionFailed";
+    #[doc = "The server failed while processing your world."]
+    pub const PROGRESSSCREEN_MESSAGE_UPLOADINGPROCESSINGFAILED: &str =
+        "progressScreen.message.uploadingProcessingFailed";
     #[doc = "This world can't be opened because of a directory issue in the pack."]
     pub const PROGRESSSCREEN_MESSAGE_DIRECTORYDEPTHERROR: &str =
         "progressScreen.message.directoryDepthError";
@@ -35749,12 +37359,9 @@ pub mod bedrock {
     #[doc = "Syncing World Data Succeeded"]
     pub const PROGRESSSCREEN_DIALOG_TITLE_STORAGEPROVIDERSUCCEEDED: &str =
         "progressScreen.dialog.title.storageProviderSucceeded";
-    #[doc = "Checking Party Eligibility"]
-    pub const PROGRESSSCREEN_DIALOG_TITLE_PARTYELIGIBILITYCHECK: &str =
-        "progressScreen.dialog.title.partyEligibilityCheck";
-    #[doc = "Exclusive content"]
-    pub const PROGRESSSCREEN_DIALOG_TITLE_EXCLUSIVECONTENT: &str =
-        "progressScreen.dialog.title.exclusiveContent";
+    #[doc = "Loading World"]
+    pub const PROGRESSSCREEN_DIALOG_TITLE_WORLDTRANSFER: &str =
+        "progressScreen.dialog.title.worldTransfer";
     #[doc = "Some optional resource packs applied to this world include ray tracing. Your device is not compatible with advanced lighting and texture features so you will see the world without these advanced effects."]
     pub const PROGRESSSCREEN_DIALOG_MESSAGE_RESOURCEPACK_NORAYTRACINGSUPPORT_OPTIONAL: &str =
         "progressScreen.dialog.message.resourcePack.noRayTracingSupport.optional";
@@ -35794,12 +37401,6 @@ pub mod bedrock {
     #[doc = "Syncing this world is taking a long time. Would you like to continue waiting?"]
     pub const PROGRESSSCREEN_DIALOG_MESSAGE_STORAGEPROVIDERLONGWAIT: &str =
         "progressScreen.dialog.message.storageProviderLongWait";
-    #[doc = "Some party members don't have permission to play content exclusive to this world. If you choose to join this world, they won't be able to join you."]
-    pub const PROGRESSSCREEN_DIALOG_MESSAGE_PARTYPARTIALLYELIGIBLE: &str =
-        "progressScreen.dialog.message.partyPartiallyEligible";
-    #[doc = "Your party does not have permission to play content exclusive to this world."]
-    pub const PROGRESSSCREEN_DIALOG_MESSAGE_PARTYNOTELIGIBLE: &str =
-        "progressScreen.dialog.message.partyNotEligible";
     #[doc = "Enter World"]
     pub const PROGRESSSCREEN_DIALOG_BUTTON_ENTER: &str = "progressScreen.dialog.button.enter";
     #[doc = "Download Everything & Join - %1"]
@@ -35883,9 +37484,6 @@ pub mod bedrock {
     pub const RECIPETOAST_NEWUNLOCK_MORERECIPES: &str = "recipeToast.newUnlock.moreRecipes";
     #[doc = "new recipes unlocked"]
     pub const RECIPETOAST_NEWUNLOCK_TTS: &str = "recipeToast.newUnlock.tts";
-    #[doc = "Check your recipe book"]
-    pub const RECIPETOAST_NEWUNLOCK_DESCRIPTIONRECIPEBOOK: &str =
-        "recipeToast.newUnlock.descriptionRecipeBook";
     #[doc = "View in crafting table"]
     pub const RECIPETOAST_NEWUNLOCK_DESCRIPTIONCRAFTINGTABLE: &str =
         "recipeToast.newUnlock.descriptionCraftingTable";
@@ -35898,6 +37496,15 @@ pub mod bedrock {
     #[doc = "View in cartography table"]
     pub const RECIPETOAST_NEWUNLOCK_DESCRIPTIONCARTOGRAPHYTABLE: &str =
         "recipeToast.newUnlock.descriptionCartographyTable";
+    #[doc = "View in furnace"]
+    pub const RECIPETOAST_NEWUNLOCK_DESCRIPTIONFURNACE: &str =
+        "recipeToast.newUnlock.descriptionFurnace";
+    #[doc = "View in blast furnace"]
+    pub const RECIPETOAST_NEWUNLOCK_DESCRIPTIONBLASTFURNACE: &str =
+        "recipeToast.newUnlock.descriptionBlastFurnace";
+    #[doc = "View in smoker"]
+    pub const RECIPETOAST_NEWUNLOCK_DESCRIPTIONSMOKER: &str =
+        "recipeToast.newUnlock.descriptionSmoker";
     #[doc = "Now playing: %s"]
     pub const RECORD_NOWPLAYING: &str = "record.nowPlaying";
     #[doc = "Available Resource Packs"]
@@ -36096,6 +37703,9 @@ pub mod bedrock {
         "resourcePack.incompatible.match_game_version";
     #[doc = "%s Settings"]
     pub const RESOURCEPACK_PACKSETTINGSTITLE: &str = "resourcePack.packSettingsTitle";
+    #[doc = "(none selected)"]
+    pub const RESOURCEPACK_PACKSETTINGSMULTISELECTNONESELECTED: &str =
+        "resourcePack.packSettingsMultiselectNoneSelected";
     #[doc = "This pack is missing!"]
     pub const RESOURCEPACK_MISSINGPACKDESCRIPTION: &str = "resourcePack.missingPackDescription";
     #[doc = "Legacy Resource Pack"]
@@ -36198,38 +37808,92 @@ pub mod bedrock {
     #[doc = "Old Worlds"]
     pub const STORAGEMANAGER_CONTENTTYPE_LEGACY_WORLDS: &str =
         "storageManager.contentType.legacy_worlds";
+    #[doc = "Old worlds"]
+    pub const STORAGEMANAGER_CONTENTTYPE_LEGACY_WORLDS_NAME: &str =
+        "storageManager.contentType.legacy_worlds.name";
     #[doc = "World Templates"]
     pub const STORAGEMANAGER_CONTENTTYPE_WORLDTEMPLATES: &str =
         "storageManager.contentType.worldTemplates";
     #[doc = "Resource Packs"]
     pub const STORAGEMANAGER_CONTENTTYPE_RESOURCEPACKS: &str =
         "storageManager.contentType.resourcePacks";
+    #[doc = "Resource packs"]
+    pub const STORAGEMANAGER_CONTENTTYPE_RESOURCEPACKS_NAME: &str =
+        "storageManager.contentType.resourcePacks.name";
     #[doc = "Behavior Packs"]
     pub const STORAGEMANAGER_CONTENTTYPE_BEHAVIORPACKS: &str =
         "storageManager.contentType.behaviorPacks";
+    #[doc = "Behavior packs"]
+    pub const STORAGEMANAGER_CONTENTTYPE_BEHAVIORPACKS_NAME: &str =
+        "storageManager.contentType.behaviorPacks.name";
     #[doc = "Skin Packs"]
     pub const STORAGEMANAGER_CONTENTTYPE_SKINPACKS: &str = "storageManager.contentType.skinPacks";
     #[doc = "Retail Worlds"]
     pub const STORAGEMANAGER_CONTENTTYPE_RETAILTOPREVIEW_WORLDS: &str =
         "storageManager.contentType.retailtopreview_worlds";
+    #[doc = "Old Retail worlds"]
+    pub const STORAGEMANAGER_CONTENTTYPE_RETAILTOPREVIEW_WORLDS_NAME: &str =
+        "storageManager.contentType.retailtopreview_worlds.name";
+    #[doc = "Retail worlds"]
+    pub const STORAGEMANAGER_CONTENTTYPE_RETAILLOCALTOPREVIEW_WORLDS_NAME: &str =
+        "storageManager.contentType.retaillocaltopreview_worlds.name";
+    #[doc = "Local"]
+    pub const STORAGEMANAGER_STORAGELOCATION_LOCAL: &str = "storageManager.storageLocation.local";
+    #[doc = "Cloud"]
+    pub const STORAGEMANAGER_STORAGELOCATION_CLOUD: &str = "storageManager.storageLocation.cloud";
+    #[doc = "Local storage"]
+    pub const STORAGEMANAGER_LOCALSTORAGE: &str = "storageManager.localStorage";
+    #[doc = "Clear"]
+    pub const STORAGEMANAGER_CLEAR: &str = "storageManager.clear";
+    #[doc = "Delete"]
+    pub const STORAGEMANAGER_DELETE: &str = "storageManager.delete";
+    #[doc = "Manage"]
+    pub const STORAGEMANAGER_MANAGE: &str = "storageManager.manage";
+    #[doc = "Sync"]
+    pub const STORAGEMANAGER_SYNC: &str = "storageManager.sync";
+    #[doc = "Sync to look for old worlds"]
+    pub const STORAGEMANAGER_SYNC_DESCRIPTION: &str = "storageManager.sync.description";
+    #[doc = "No old worlds found"]
+    pub const STORAGEMANAGER_SYNC_NOWORLDS_DESCRIPTION: &str =
+        "storageManager.sync.noWorlds.description";
+    #[doc = "Clearing storage cache"]
+    pub const STORAGEMANAGER_PROGRESS_CACHE_TITLE: &str = "storageManager.progress.cache.title";
+    #[doc = "This may take a few minutes"]
+    pub const STORAGEMANAGER_PROGRESS_CACHE_DESCRIPTION: &str =
+        "storageManager.progress.cache.description";
+    #[doc = "Cache cleared!"]
+    pub const STORAGEMANAGER_PROGRESS_CACHE_DONE: &str = "storageManager.progress.cache.done";
+    #[doc = "Deleting content"]
+    pub const STORAGEMANAGER_PROGRESS_CONTENT_TITLE: &str = "storageManager.progress.content.title";
+    #[doc = "This may take a few minutes"]
+    pub const STORAGEMANAGER_PROGRESS_CONTENT_DESCRIPTION: &str =
+        "storageManager.progress.content.description";
+    #[doc = "Content deleted!"]
+    pub const STORAGEMANAGER_PROGRESS_CONTENT_DONE: &str = "storageManager.progress.content.done";
     #[doc = "Sync Old Worlds"]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS: &str = "storageManager.sync_legacy_worlds";
+    #[doc = "Old Worlds"]
+    pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_NAME: &str =
+        "storageManager.sync_legacy_worlds.name";
     #[doc = "Looks for worlds from an older version of Minecraft. This might take a while to finish."]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_DESCRIPTION: &str =
         "storageManager.sync_legacy_worlds_description";
-    #[doc = "Click a world to convert it into a playable world"]
+    #[doc = "Click a world to import it into a playable world"]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_CONVERSION_DESCRIPTION: &str =
         "storageManager.sync_legacy_worlds.conversion_description";
     #[doc = "Sync Retail Worlds"]
     pub const STORAGEMANAGER_SYNC_RETAILTOPREVIEW_WORLDS: &str =
         "storageManager.sync_retailtopreview_worlds";
+    #[doc = "Retail Worlds"]
+    pub const STORAGEMANAGER_SYNC_RETAILTOPREVIEW_WORLDS_NAME: &str =
+        "storageManager.sync_retailtopreview_worlds.name";
     #[doc = "Looks for worlds from the retail version of Minecraft. This might take a while to finish."]
     pub const STORAGEMANAGER_SYNC_RETAILTOPREVIEW_WORLDS_DESCRIPTION: &str =
         "storageManager.sync_retailtopreview_worlds_description";
-    #[doc = "Click a world to convert it into a playable preview world"]
+    #[doc = "Click a world to import it into a playable preview world"]
     pub const STORAGEMANAGER_SYNC_RETAILTOPREVIEW_WORLDS_CONVERSION_DESCRIPTION: &str =
         "storageManager.sync_retailtopreview_worlds.conversion_description";
-    #[doc = "You have converted your world. You can now find it in “all worlds”."]
+    #[doc = "You have imported your world. You can now find it in “all worlds”."]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_CONVERSION_COMPLETE_CONTENT: &str =
         "storageManager.sync_legacy_worlds.conversion_complete.content";
     #[doc = "Success!"]
@@ -36253,18 +37917,30 @@ pub mod bedrock {
     #[doc = "We have found %s retail worlds from the Retail version of Minecraft."]
     pub const STORAGEMANAGER_SYNC_RETAILTOPREVIEW_WORLDS_FETCH_COMPLETE_CONTENT: &str =
         "storageManager.sync_retailtopreview_worlds.fetch_complete.content";
-    #[doc = "Converting your world"]
+    #[doc = "Importing your world"]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_CONVERSION_EXPLANATION_TITLE: &str =
         "storageManager.sync_legacy_worlds.conversion_explanation.title";
-    #[doc = "You need to convert \"%s\" into the latest version of Minecraft to make it playable."]
+    #[doc = "You need to import \"%s\" to the latest version of Minecraft to make it playable."]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_CONVERSION_EXPLANATION_CONTENT: &str =
         "storageManager.sync_legacy_worlds.conversion_explanation.content";
-    #[doc = "Convert"]
+    #[doc = "Import"]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_CONVERSION_EXPLANATION_CONFIRM_BUTTON: &str =
         "storageManager.sync_legacy_worlds.conversion_explanation.confirm_button";
     #[doc = "Cancel"]
     pub const STORAGEMANAGER_SYNC_LEGACY_WORLDS_CONVERSION_EXPLANATION_CANCEL_BUTTON: &str =
         "storageManager.sync_legacy_worlds.conversion_explanation.cancel_button";
+    #[doc = "Sync in progress"]
+    pub const STORAGEMANAGER_FETCHWORLDS_PROGRESS_NAME: &str =
+        "storageManager.fetchWorlds.progress.name";
+    #[doc = "Looking for old worlds..."]
+    pub const STORAGEMANAGER_FETCHWORLDS_PROGRESS_DESCRIPTION: &str =
+        "storageManager.fetchWorlds.progress.description";
+    #[doc = "No worlds found... yet"]
+    pub const STORAGEMANAGER_FETCHWORLDS_FAILED: &str = "storageManager.fetchWorlds.failed";
+    #[doc = "%s worlds found!"]
+    pub const STORAGEMANAGER_FETCHWORLDS_COMPLETE: &str = "storageManager.fetchWorlds.complete";
+    #[doc = "Success! Your world was converted to a copy"]
+    pub const STORAGEMANAGER_CONVERTWORLD_COMPLETE: &str = "storageManager.convertWorld.complete";
     #[doc = "Base World"]
     pub const STORAGEMANAGER_BASEWORLD: &str = "storageManager.baseWorld";
     #[doc = "Sculk Sensor"]
@@ -36417,8 +38093,6 @@ pub mod bedrock {
     pub const ACTION_HINT_EXIT_RAFT: &str = "action.hint.exit.raft";
     #[doc = "Tap dismount to dismount"]
     pub const ACTION_HINT_EXIT_SCHEME_CAMEL: &str = "action.hint.exit.scheme.camel";
-    #[doc = "Leave Raft"]
-    pub const ACTION_INTERACT_EXIT_RAFT: &str = "action.interact.exit.raft";
     #[doc = "Item can't be upgraded this way"]
     pub const CONTAINER_SMITHING_TABLE_ARROW_TOOLTIP_CANNOT_CRAFT: &str =
         "container.smithing_table.arrow_tooltip_cannot_craft";
@@ -36481,8 +38155,6 @@ pub mod bedrock {
     pub const ITEM_ANGLER_POTTERY_SHERD_NAME: &str = "item.angler_pottery_sherd.name";
     #[doc = "Archer Pottery Sherd"]
     pub const ITEM_ARCHER_POTTERY_SHERD_NAME: &str = "item.archer_pottery_sherd.name";
-    #[doc = "Upgrade:"]
-    pub const ITEM_ARMOR_UPGRADE: &str = "item.armor.upgrade";
     #[doc = "Arms Up Pottery Sherd"]
     pub const ITEM_ARMS_UP_POTTERY_SHERD_NAME: &str = "item.arms_up_pottery_sherd.name";
     #[doc = "Bamboo Door"]
@@ -36742,65 +38414,63 @@ pub mod bedrock {
     pub const TILE_SUSPICIOUS_GRAVEL_NAME: &str = "tile.suspicious_gravel.name";
     #[doc = "Suspicious Sand"]
     pub const TILE_SUSPICIOUS_SAND_NAME: &str = "tile.suspicious_sand.name";
-    #[doc = "Travel to new World"]
-    pub const TRAVEL_TOAST: &str = "travel.toast";
-    #[doc = "Amethyst Material"]
+    #[doc = "Amethyst"]
     pub const TRIM_MATERIAL_AMETHYST_NAME: &str = "trim_material.amethyst.name";
-    #[doc = "Copper Material"]
+    #[doc = "Copper"]
     pub const TRIM_MATERIAL_COPPER_NAME: &str = "trim_material.copper.name";
-    #[doc = "Diamond Material"]
+    #[doc = "Diamond"]
     pub const TRIM_MATERIAL_DIAMOND_NAME: &str = "trim_material.diamond.name";
-    #[doc = "Emerald Material"]
+    #[doc = "Emerald"]
     pub const TRIM_MATERIAL_EMERALD_NAME: &str = "trim_material.emerald.name";
-    #[doc = "Gold Material"]
+    #[doc = "Gold"]
     pub const TRIM_MATERIAL_GOLD_NAME: &str = "trim_material.gold.name";
-    #[doc = "Iron Material"]
+    #[doc = "Iron"]
     pub const TRIM_MATERIAL_IRON_NAME: &str = "trim_material.iron.name";
-    #[doc = "Lapis Material"]
+    #[doc = "Lapis"]
     pub const TRIM_MATERIAL_LAPIS_NAME: &str = "trim_material.lapis.name";
-    #[doc = "Netherite Material"]
+    #[doc = "Netherite"]
     pub const TRIM_MATERIAL_NETHERITE_NAME: &str = "trim_material.netherite.name";
-    #[doc = "Quartz Material"]
+    #[doc = "Quartz"]
     pub const TRIM_MATERIAL_QUARTZ_NAME: &str = "trim_material.quartz.name";
-    #[doc = "Redstone Material"]
+    #[doc = "Redstone"]
     pub const TRIM_MATERIAL_REDSTONE_NAME: &str = "trim_material.redstone.name";
-    #[doc = "Resin Material"]
+    #[doc = "Resin"]
     pub const TRIM_MATERIAL_RESIN_NAME: &str = "trim_material.resin.name";
-    #[doc = "Coast Armor Trim"]
+    #[doc = "Coast Trim"]
     pub const TRIM_PATTERN_COAST_NAME: &str = "trim_pattern.coast.name";
-    #[doc = "Dune Armor Trim"]
+    #[doc = "Dune Trim"]
     pub const TRIM_PATTERN_DUNE_NAME: &str = "trim_pattern.dune.name";
-    #[doc = "Eye Armor Trim"]
+    #[doc = "Eye Trim"]
     pub const TRIM_PATTERN_EYE_NAME: &str = "trim_pattern.eye.name";
-    #[doc = "Host Armor Trim"]
+    #[doc = "Host Trim"]
     pub const TRIM_PATTERN_HOST_NAME: &str = "trim_pattern.host.name";
-    #[doc = "Raiser Armor Trim"]
+    #[doc = "Raiser Trim"]
     pub const TRIM_PATTERN_RAISER_NAME: &str = "trim_pattern.raiser.name";
-    #[doc = "Rib Armor Trim"]
+    #[doc = "Rib Trim"]
     pub const TRIM_PATTERN_RIB_NAME: &str = "trim_pattern.rib.name";
-    #[doc = "Sentry Armor Trim"]
+    #[doc = "Sentry Trim"]
     pub const TRIM_PATTERN_SENTRY_NAME: &str = "trim_pattern.sentry.name";
-    #[doc = "Shaper Armor Trim"]
+    #[doc = "Shaper Trim"]
     pub const TRIM_PATTERN_SHAPER_NAME: &str = "trim_pattern.shaper.name";
-    #[doc = "Silence Armor Trim"]
+    #[doc = "Silence Trim"]
     pub const TRIM_PATTERN_SILENCE_NAME: &str = "trim_pattern.silence.name";
-    #[doc = "Snout Armor Trim"]
+    #[doc = "Snout Trim"]
     pub const TRIM_PATTERN_SNOUT_NAME: &str = "trim_pattern.snout.name";
-    #[doc = "Spire Armor Trim"]
+    #[doc = "Spire Trim"]
     pub const TRIM_PATTERN_SPIRE_NAME: &str = "trim_pattern.spire.name";
-    #[doc = "Tide Armor Trim"]
+    #[doc = "Tide Trim"]
     pub const TRIM_PATTERN_TIDE_NAME: &str = "trim_pattern.tide.name";
-    #[doc = "Vex Armor Trim"]
+    #[doc = "Vex Trim"]
     pub const TRIM_PATTERN_VEX_NAME: &str = "trim_pattern.vex.name";
-    #[doc = "Ward Armor Trim"]
+    #[doc = "Ward Trim"]
     pub const TRIM_PATTERN_WARD_NAME: &str = "trim_pattern.ward.name";
-    #[doc = "Wayfinder Armor Trim"]
+    #[doc = "Wayfinder Trim"]
     pub const TRIM_PATTERN_WAYFINDER_NAME: &str = "trim_pattern.wayfinder.name";
-    #[doc = "Wild Armor Trim"]
+    #[doc = "Wild Trim"]
     pub const TRIM_PATTERN_WILD_NAME: &str = "trim_pattern.wild.name";
-    #[doc = "Bolt Armor Trim"]
+    #[doc = "Bolt Trim"]
     pub const TRIM_PATTERN_BOLT_NAME: &str = "trim_pattern.bolt.name";
-    #[doc = "Flow Armor Trim"]
+    #[doc = "Flow Trim"]
     pub const TRIM_PATTERN_FLOW_NAME: &str = "trim_pattern.flow.name";
     #[doc = "%s - 1 Item"]
     pub const STORAGEMANAGER_MAINSIZELABEL: &str = "storageManager.mainSizeLabel";
@@ -36926,6 +38596,19 @@ pub mod bedrock {
     pub const RESOURCEPACK_VANILLA_NAME: &str = "resourcePack.vanilla.name";
     #[doc = "The default Minecraft graphics, now updated with stylish new textures!"]
     pub const RESOURCEPACK_VANILLA_DESCRIPTION: &str = "resourcePack.vanilla.description";
+    #[doc = "Minecraft Music Pack"]
+    pub const RESOURCEPACK_VANILLA_MUSIC: &str = "resourcePack.vanilla.music";
+    #[doc = "Minecraft Base Texture Pack"]
+    pub const RESOURCEPACK_VANILLA_BASE_NAME: &str = "resourcePack.vanilla_base.name";
+    #[doc = "The base Minecraft textures"]
+    pub const RESOURCEPACK_VANILLA_BASE_DESCRIPTION: &str = "resourcePack.vanilla_base.description";
+    #[doc = "Minecraft Trial Texture Pack"]
+    pub const RESOURCEPACK_VANILLA_TRIAL_NAME: &str = "resourcePack.vanilla_trial.name";
+    #[doc = "Trial textures for Minecraft"]
+    pub const RESOURCEPACK_VANILLA_TRIAL_DESCRIPTION: &str =
+        "resourcePack.vanilla_trial.description";
+    #[doc = "Education Edition GameTest Pack"]
+    pub const RESOURCEPACK_EDUCATION_GAMETEST_NAME: &str = "resourcePack.education.gametest.name";
     #[doc = "City"]
     pub const RESOURCEPACK_CITY_NAME: &str = "resourcePack.city.name";
     #[doc = "Ideal for building structures."]
@@ -37309,6 +38992,9 @@ pub mod bedrock {
     pub const SKINS_INFORMATION_INGAME: &str = "skins.information.ingame";
     #[doc = "That's not a Minecraft skin, silly."]
     pub const SKINS_INFORMATION_INVALIDCUSTOMSKIN: &str = "skins.information.invalidCustomSkin";
+    #[doc = "Something went wrong. This may be due to insufficient storage space. Please check your available storage and try again."]
+    pub const SKINS_INFORMATION_INVALIDCUSTOMSKINFILE: &str =
+        "skins.information.invalidCustomSkinFile";
     #[doc = "You must purchase the skin pack to use that skin, and we can't connect to the Marketplace."]
     pub const SKINS_INFORMATION_UPSELLWITHOUTSTORE: &str = "skins.information.upsellWithoutStore";
     #[doc = "Choose the correct model type for your skin"]
@@ -37379,9 +39065,9 @@ pub mod bedrock {
     pub const SOUNDCATEGORY_NEUTRAL: &str = "soundCategory.neutral";
     #[doc = "Like animals and villagers"]
     pub const SOUNDCATEGORY_NEUTRAL_DESCRIPTION: &str = "soundCategory.neutral.description";
-    #[doc = "Other players"]
+    #[doc = "Players"]
     pub const SOUNDCATEGORY_PLAYER: &str = "soundCategory.player";
-    #[doc = "Sounds made by other nearby players"]
+    #[doc = "Sounds made by you and other nearby players"]
     pub const SOUNDCATEGORY_PLAYER_DESCRIPTION: &str = "soundCategory.player.description";
     #[doc = "Musical blocks"]
     pub const SOUNDCATEGORY_RECORD: &str = "soundCategory.record";
@@ -37554,18 +39240,14 @@ pub mod bedrock {
     pub const STORE_DISABLEDONBETA: &str = "store.disabledOnBeta";
     #[doc = "Marketplace cannot be accessed while in Preview."]
     pub const STORE_DISABLED_PREVIEW: &str = "store.disabled.preview";
-    #[doc = "Marketplace is unavailable on Win32 builds. Consider building the UWP version of the game instead."]
-    pub const STORE_MARKETPLACEDISABLEDWIN32: &str = "store.marketplaceDisabledWin32";
+    #[doc = "Gift"]
+    pub const STORE_GIFT_BUTTON_TEXT: &str = "store.gift.button.text";
     #[doc = "The Marketplace is not available in this version of the game."]
     pub const STORE_LOADING_ERROR_UNAVAILABLE: &str = "store.loading.error.unavailable";
     #[doc = "It’s taking longer than expected to load the Marketplace. Please wait and we’ll get you in soon."]
     pub const STORE_LOADING_ERROR_TRYING: &str = "store.loading.error.trying";
     #[doc = "Couldn’t access the Marketplace. Try again in a few minutes."]
     pub const STORE_LOADING_ERROR_FAILURE: &str = "store.loading.error.failure";
-    #[doc = "Couldn’t access the Marketplace. Try again."]
-    pub const STORE_LOADING_ERROR_FAILURERETRY: &str = "store.loading.error.failureRetry";
-    #[doc = "Couldn’t access the Marketplace. Try again later."]
-    pub const STORE_LOADING_ERROR_ISSUES: &str = "store.loading.error.issues";
     #[doc = "Couldn’t access the Marketplace. Check your internet connection and try again."]
     pub const STORE_LOADING_ERROR_INTERNETDOWN: &str = "store.loading.error.internetDown";
     #[doc = "Couldn’t access the Marketplace. Try again later. Contact support if the problem persists."]
@@ -37574,6 +39256,8 @@ pub mod bedrock {
     pub const STORE_LOADING_ERROR_ACCOUNT_BANNED: &str = "store.loading.error.account.banned";
     #[doc = "You've been logged out from your Microsoft account. Please log in and try again"]
     pub const STORE_LOADING_ERROR_TRYLOGINAGAIN: &str = "store.loading.error.tryLoginAgain";
+    #[doc = "Oops! Something went wrong. If the problem persists, please contact support"]
+    pub const STORE_LOADING_ERROR_EDU: &str = "store.loading.error.edu";
     #[doc = "Day %s"]
     pub const STORE_GIFTPROMO_DAY: &str = "store.giftPromo.day";
     #[doc = "Claimed"]
@@ -37592,212 +39276,13 @@ pub mod bedrock {
     pub const STORE_PROMO_RESTRICTEDPOPUP_TITLE: &str = "store.promo.restrictedPopup.title";
     #[doc = "This item is not compatible on this device."]
     pub const STORE_PROMO_RESTRICTEDPOPUP_BODY: &str = "store.promo.restrictedPopup.body";
-    #[doc = "Realms Preview"]
-    pub const STORE_REALMSPREVIEW: &str = "store.realmsPreview";
-    #[doc = "Realms Beta"]
-    pub const STORE_REALMSBETA: &str = "store.realmsBeta";
     #[doc = "Realms Plus"]
     pub const STORE_REALMSPLUS: &str = "store.realmsPlus";
     #[doc = "Content"]
     pub const STORE_REALMSPLUS_CONTENT: &str = "store.realmsPlus.content";
-    #[doc = "FAQ"]
-    pub const STORE_REALMSPLUS_FAQ: &str = "store.realmsPlus.faq";
-    #[doc = "SUBSCRIBE NOW"]
-    pub const STORE_REALMSPLUS_BUYNOW: &str = "store.realmsPlus.buyNow";
-    #[doc = "Subscribe Now %s/month"]
-    pub const STORE_REALMSPLUS_BUYNOWPERMONTH: &str = "store.realmsPlus.buyNowPerMonth";
-    #[doc = "Subscribe Now %s/30 days"]
-    pub const STORE_REALMSPLUS_BUYNOWPERMONTH_30DAYS: &str =
-        "store.realmsPlus.buyNowPerMonth.30days";
-    #[doc = "Sign in to subscribe to Realms plus"]
-    pub const STORE_REALMSPLUS_SIGNINTOSUBSCRIBE: &str = "store.realmsPlus.signInToSubscribe";
-    #[doc = "Start Trial"]
-    pub const STORE_REALMSPLUS_BUYNOWTRIALPERMONTH: &str = "store.realmsPlus.buyNowTrialPerMonth";
-    #[doc = "ERROR NO OFFER FOUND"]
-    pub const STORE_REALMSPLUS_ERRORNOOFFER: &str = "store.realmsPlus.errorNoOffer";
-    #[doc = "MANAGE SUBSCRIPTION"]
-    pub const STORE_REALMSPLUS_MANAGESUBSCRIPTION: &str = "store.realmsPlus.manageSubscription";
-    #[doc = "A GREAT VALUE - PACKS WORTH OVER §g$150 (USD)!§r"]
-    pub const STORE_REALMSPLUS_VIEWALLPACKSTITLE: &str = "store.realmsPlus.viewAllPacksTitle";
-    #[doc = "Realms Plus is now active for this device. You now have access to a catalog of curated premium content at no additional cost. Up to 10 players can play on your Realms at one time, and get access to all the subscriber content in your Realm - for free!"]
-    pub const STORE_REALMSPLUS_NOWACTIVE: &str = "store.realmsPlus.nowActive";
-    #[doc = "BUY FOR %s"]
-    pub const STORE_REALMSPLUS_BUYNOW_BUTTONTEXT: &str = "store.realmsPlus.buyNow.buttonText";
-    #[doc = "TERMS & CONDITIONS"]
-    pub const STORE_REALMSPLUS_BUYNOW_VIEWTERMS: &str = "store.realmsPlus.buyNow.viewTerms";
-    #[doc = "PRIVACY POLICY"]
-    pub const STORE_REALMSPLUS_BUYNOW_VIEWPRIVACYPOLICY: &str =
-        "store.realmsPlus.buyNow.viewPrivacyPolicy";
-    #[doc = "Start your Realms Plus Subscription"]
-    pub const STORE_REALMSPLUS_BUYNOW_TITLE: &str = "store.realmsPlus.buyNow.title";
     #[doc = "%s's Realm"]
     pub const STORE_REALMSPLUS_REALMNAME_PLACEHOLDER: &str =
         "store.realmsPlus.realmName.placeholder";
-    #[doc = "Realms Plus is an ongoing subscription with a recurring subscription fee which is charged automatically every month until the subscription is cancelled.%sYour Realm and catalog of premium content included in Marketplace Pass will be immediately available. Up to 10 players can play at one time, and they get access to the worlds in your Realm for free! Your first 30 days will be free, and you'll be billed %s/month afterwards. You can cancel your subscription to stop future charges by accessing subscriptions settings."]
-    pub const STORE_REALMSPLUS_RECURRING_OFFERTRIAL_CONTENTSUB: &str =
-        "store.realmsPlus.recurring.offerTrial.contentSub";
-    #[doc = "Realms Plus is an ongoing subscription with a recurring subscription fee which is charged automatically every 30 days until the subscription is cancelled.%sYour Realm and catalog of premium content included in Marketplace Pass will be immediately available. Up to 10 players can play at one time, and they get access to the worlds in your Realm for free! Your first 30 days will be free, and you'll be billed %s/30 days afterwards. You can cancel your subscription to stop future charges by accessing subscriptions settings."]
-    pub const STORE_REALMSPLUS_RECURRING_OFFERTRIAL_CONTENTSUB_30DAYS: &str =
-        "store.realmsPlus.recurring.offerTrial.contentSub.30days";
-    #[doc = "Realms Plus is an ongoing subscription with a recurring subscription fee which is charged automatically every month until the subscription is cancelled.%sYour Realm and catalog of premium content included in Marketplace Pass will be immediately available. Up to 10 players can play at one time, and they get access to the worlds in your Realm for free! You'll be billed %s/month and you can cancel your subscription to stop future charges by accessing subscriptions settings."]
-    pub const STORE_REALMSPLUS_RECURRING_WITHOUTTRIAL_CONTENTSUB: &str =
-        "store.realmsPlus.recurring.withoutTrial.contentSub";
-    #[doc = "Realms Plus is an ongoing subscription with a recurring subscription fee which is charged automatically every 30 days until the subscription is cancelled.%sYour Realm and catalog of premium content included in Marketplace Pass will be immediately available. Up to 10 players can play at one time, and they get access to the worlds in your Realm for free! You'll be billed %s/30 days and you can cancel your subscription to stop future charges by accessing subscriptions settings."]
-    pub const STORE_REALMSPLUS_RECURRING_WITHOUTTRIAL_CONTENTSUB_30DAYS: &str =
-        "store.realmsPlus.recurring.withoutTrial.contentSub.30days";
-    #[doc = "Your Realm and catalog of premium content included in Marketplace Pass will be immediately available. Up to 10 players can play at one time, and they get access to the worlds in your Realm for free! Your first 30 days will be free and you can renew for 30 days at the price of %s afterwards."]
-    pub const STORE_REALMSPLUS_CONSUMABLE_OFFERTRIAL_CONTENTSUB: &str =
-        "store.realmsPlus.consumable.offerTrial.contentSub";
-    #[doc = "Your Realm and catalog of premium content included in Marketplace Pass will be immediately available. Up to 10 players can play at one time, and they get access to the worlds in your Realm for free! Your subscription will be available for 30 days at the price of %s."]
-    pub const STORE_REALMSPLUS_CONSUMABLE_WITHOUTTRIAL_CONTENTSUB: &str =
-        "store.realmsPlus.consumable.withoutTrial.contentSub";
-    #[doc = "Subscription Includes:"]
-    pub const STORE_REALMSPLUS_LANDING_HEADER: &str = "store.realmsPlus.landing.header";
-    #[doc = "Free 30 Day Trial, then %s/month"]
-    pub const STORE_REALMSPLUS_LANDING_HEADERTRIAL: &str = "store.realmsPlus.landing.headerTrial";
-    #[doc = "Free 30 Day Trial, then %s/30 days"]
-    pub const STORE_REALMSPLUS_LANDING_HEADERTRIAL_30DAYS: &str =
-        "store.realmsPlus.landing.headerTrial.30days";
-    #[doc = "Your own personal Realm server: a persistent world always online for you and your friends!"]
-    pub const STORE_REALMSPLUS_LANDING_INFO1_LINE1: &str = "store.realmsPlus.landing.info1.line1";
-    #[doc = "Friends play on your Realm for free"]
-    pub const STORE_REALMSPLUS_LANDING_INFO1_LINE2: &str = "store.realmsPlus.landing.info1.line2";
-    #[doc = "Jump from console to mobile to PC - play your Realm on any device with the Minecraft Marketplace"]
-    pub const STORE_REALMSPLUS_LANDING_INFO1_LINE3: &str = "store.realmsPlus.landing.info1.line3";
-    #[doc = "Includes Marketplace Pass"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_CONTENTSUB: &str =
-        "store.realmsPlus.landing.info2.contentSub";
-    #[doc = "Worlds on your Realm include free secure backups"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_BACKUPS: &str =
-        "store.realmsPlus.landing.info2.backups";
-    #[doc = "Subscription renews automatically each month until canceled"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_RENEWS: &str = "store.realmsPlus.landing.info2.renews";
-    #[doc = "Cancel on the Subscriptions page of Minecraft Settings"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_CANCEL: &str = "store.realmsPlus.landing.info2.cancel";
-    #[doc = "Subscribe now for %s/month"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_SUBSCRIBE: &str =
-        "store.realmsPlus.landing.info2.subscribe";
-    #[doc = "Subscribe now for %s/30 days"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_SUBSCRIBE_30DAYS: &str =
-        "store.realmsPlus.landing.info2.subscribe.30days";
-    #[doc = "Recently added"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_RECENTLYADDED: &str =
-        "store.realmsPlus.landing.info2.recentlyAdded";
-    #[doc = "Free Character Creator items - redeem a new set each month!"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_PERSONA: &str =
-        "store.realmsPlus.landing.info2.persona";
-    #[doc = "Get social with Realms Stories"]
-    pub const STORE_REALMSPLUS_LANDING_INFO2_SOCIAL: &str = "store.realmsPlus.landing.info2.social";
-    #[doc = "Beta"]
-    pub const STORE_REALMSPLUS_LANDING_BETA: &str = "store.realmsPlus.landing.beta";
-    #[doc = "Preview"]
-    pub const STORE_REALMSPLUS_LANDING_PREVIEW: &str = "store.realmsPlus.landing.preview";
-    #[doc = "Realms are available in Minecraft %s for all Realms subscribers for free! This is a new Realm that gives you the chance to try new features before their release."]
-    pub const STORE_REALMSPLUS_LANDING_INFO3_PARA1: &str = "store.realmsPlus.landing.info3.para1";
-    #[doc = "With a Realm subscription, you can create a new %s Realm using the “Create New” button in the main menu. If you don’t have a Realms subscription yet, please go to the full version of Minecraft to sign up."]
-    pub const STORE_REALMSPLUS_LANDING_INFO3_PARA2: &str = "store.realmsPlus.landing.info3.para2";
-    #[doc = "All Realms screens and functions are available in %s except purchasing a new subscription or managing the subscriptions of existing Realms."]
-    pub const STORE_REALMSPLUS_LANDING_INFO3_PARA3: &str = "store.realmsPlus.landing.info3.para3";
-    #[doc = "Your %s Realm will remain active for as long as you have the paid Realm subscription that your %s Realm is linked to."]
-    pub const STORE_REALMSPLUS_LANDING_INFO3_PARA4: &str = "store.realmsPlus.landing.info3.para4";
-    #[doc = "FREQUENTLY ASKED QUESTIONS"]
-    pub const STORE_REALMSPLUS_FAQ_HEADER: &str = "store.realmsPlus.faq.header";
-    #[doc = "What is Realms Plus?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION1: &str = "store.realmsPlus.faq.question1";
-    #[doc = "Realms Plus is a subscription to a personal server supporting up to 10 simultaneous players, along with unlimited access to a catalog of premium add-ons, worlds, texture packs, skin packs, and mash-ups for one low monthly price."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER1: &str = "store.realmsPlus.faq.answer1";
-    #[doc = "What is a personal server?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION2: &str = "store.realmsPlus.faq.question2";
-    #[doc = "A personal server allows you to create a shared world that is always online and accessible from any device with Minecraft Marketplace. Players that you invite to your Realm can play this world at any time."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER2: &str = "store.realmsPlus.faq.answer2";
-    #[doc = "Do my friends need to purchase Realms Plus to play on my Realm?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION3: &str = "store.realmsPlus.faq.question3";
-    #[doc = "Your friends don’t need to purchase a Realms Plus subscription to play on your Realm. You can invite any friend (that has their multiplayer permissions enabled) to join your Realm for free."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER3: &str = "store.realmsPlus.faq.answer3";
-    #[doc = "Which devices support Realms Plus for Minecraft?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION4: &str = "store.realmsPlus.faq.question4";
-    #[doc = "Realms Plus is currently available on any platform where you can install Minecraft Bedrock Edition. You can play Realms and use any content from Realms Plus on any of these devices if you’re signed into your Microsoft account."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER4: &str = "store.realmsPlus.faq.answer4";
-    #[doc = "How much does a Realms Plus subscription cost?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION5: &str = "store.realmsPlus.faq.question5";
-    #[doc = "%s per month. Add infinite members, play online with 10 other players at the same time. Plus, enjoy a catalog of premium Marketplace content for free."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER5_CONTENTSUB: &str =
-        "store.realmsPlus.faq.answer5.contentSub";
-    #[doc = "%s per 30 days. Add infinite members, play online with 10 other players at the same time. Plus, enjoy a catalog of premium Marketplace content for free."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER5_CONTENTSUB_30DAYS: &str =
-        "store.realmsPlus.faq.answer5.contentSub.30days";
-    #[doc = "How often are new packs added to Realms Plus?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION6: &str = "store.realmsPlus.faq.question6";
-    #[doc = "New packs are added to Realms Plus monthly."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER6: &str = "store.realmsPlus.faq.answer6";
-    #[doc = "How long do I have access to Packs within Realms Plus?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION7: &str = "store.realmsPlus.faq.question7";
-    #[doc = "Realms Plus members enjoy unlimited access to a catalog of premium Minecraft add-ons, worlds, texture packs, skin packs, and mash-ups, until either the subscription expires, or a pack leaves the catalog."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER7: &str = "store.realmsPlus.faq.answer7";
-    #[doc = "Where can I use Realms Plus packs?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION8: &str = "store.realmsPlus.faq.question8";
-    #[doc = "Worlds and packs included in the subscription can either be played online, played on your personal Realm, or played on a local device. You just need to play online once every 30 days to validate that your subscription is active."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER8: &str = "store.realmsPlus.faq.answer8";
-    #[doc = "What happens to my Realms and worlds when my subscription expires?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION9: &str = "store.realmsPlus.faq.question9";
-    #[doc = "If your subscription ends, you and your friends will no longer be able to play online together on Realms, and you will no longer have access to Realms Plus packs. You can download any world saved to your Realm (within 18 months of ending your subscription). If you used Realms Plus worlds, texture packs, or mash-ups you will need to purchase those packs in the store or, if those packs are still in Realms Plus, re-subscribe, to play those world templates."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER9: &str = "store.realmsPlus.faq.answer9";
-    #[doc = "Do I need Realms Plus and Marketplace Pass?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION10: &str = "store.realmsPlus.faq.question10";
-    #[doc = "No. Marketplace Pass is a catalog of premium content for you to enjoy. Realms Plus is a 10 player Realm with Marketplace Pass included. We suggest that you subscribe to the one that’s right for you."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER10: &str = "store.realmsPlus.faq.answer10";
-    #[doc = "What is Realms Stories?"]
-    pub const STORE_REALMSPLUS_FAQ_QUESTION11: &str = "store.realmsPlus.faq.question11";
-    #[doc = "Realms Stories is a social hub for your Realm. Post to the Story Feed to let others know what you’re up to, and share your adventures and creations. Know who’s who with a handy list of all the members. See when other members are playing to check out their creations or plan to join them next time."]
-    pub const STORE_REALMSPLUS_FAQ_ANSWER11: &str = "store.realmsPlus.faq.answer11";
-    #[doc = "Realms Plus includes Marketplace Pass!"]
-    pub const STORE_REALMSPLUS_CONTENT_MARKETPLACEPASS: &str =
-        "store.realmsPlus.content.marketplacePass";
-    #[doc = "Change your look with skins!"]
-    pub const STORE_REALMSPLUS_CONTENT_SKINDESCRIPTION: &str =
-        "store.realmsPlus.content.skinDescription";
-    #[doc = "Dress up with skins!"]
-    pub const STORE_REALMSPLUS_CONTENT_SKINDESCRIPTIONPERSONA: &str =
-        "store.realmsPlus.content.skinDescriptionPersona";
-    #[doc = "Expand your wardrobe with skins!"]
-    pub const STORE_REALMSPLUS_CONTENT_SKINDESCRIPTIONPERSONA_CONTENTSUB: &str =
-        "store.realmsPlus.content.skinDescriptionPersona.contentSub";
-    #[doc = "Explore popular content packs!"]
-    pub const STORE_REALMSPLUS_CONTENT_WORLDDESCRIPTION: &str =
-        "store.realmsPlus.content.worldDescription";
-    #[doc = "Play add-ons, themed worlds, and more!"]
-    pub const STORE_REALMSPLUS_CONTENT_WORLDDESCRIPTION_CONTENTSUB: &str =
-        "store.realmsPlus.content.worldDescription.contentSub";
-    #[doc = "New visuals for your worlds!"]
-    pub const STORE_REALMSPLUS_CONTENT_TEXTUREDESCRIPTION: &str =
-        "store.realmsPlus.content.textureDescription";
-    #[doc = "Apply new visuals to your world!"]
-    pub const STORE_REALMSPLUS_CONTENT_TEXTUREDESCRIPTION_CONTENTSUB: &str =
-        "store.realmsPlus.content.textureDescription.contentSub";
-    #[doc = "Try a bit of everything in mash-ups!"]
-    pub const STORE_REALMSPLUS_CONTENT_MASHUPDESCRIPTION: &str =
-        "store.realmsPlus.content.mashupDescription";
-    #[doc = "Customize your look with Character Creator items!"]
-    pub const STORE_REALMSPLUS_CONTENT_PERSONADESCRIPTION: &str =
-        "store.realmsPlus.content.personaDescription";
-    #[doc = "Collect monthly items in the dressing room!"]
-    pub const STORE_REALMSPLUS_CONTENT_PERSONADESCRIPTION_CONTENTSUB: &str =
-        "store.realmsPlus.content.personaDescription.contentSub";
-    #[doc = "Recently added"]
-    pub const STORE_REALMSPLUS_CONTENT_RECENTLYADDED: &str =
-        "store.realmsPlus.content.recentlyAdded";
-    #[doc = "Your Friends Get Access to the Content Used in Your Realm for Free"]
-    pub const STORE_REALMSPLUS_CONTENT_FRIENDSGETACCESS: &str =
-        "store.realmsPlus.content.friendsGetAccess";
-    #[doc = "Popular Packs in Realms Plus:"]
-    pub const STORE_REALMSPLUS_CONTENT_POPULARPACKS: &str = "store.realmsPlus.content.popularPacks";
-    #[doc = "VIEW ALL PACKS"]
-    pub const STORE_REALMSPLUS_CONTENT_VIEWALLPACKS: &str = "store.realmsPlus.content.viewAllPacks";
-    #[doc = "Premium, curated creator-made content, including top-rated creations and player favorites."]
-    pub const STORE_REALMSPLUS_CONTENT_CONTENTDESCRIPTION: &str =
-        "store.realmsPlus.content.contentDescription";
-    #[doc = "START FREE TRIAL"]
-    pub const STORE_REALMSPLUS_FREETRIAL: &str = "store.realmsPlus.freeTrial";
     #[doc = "Notice"]
     pub const STORE_REALMSPLUS_PURCHASE_WARNINGDIALOG_TITLE: &str =
         "store.realmsPlus.purchase.warningDialog.title";
@@ -37827,8 +39312,8 @@ pub mod bedrock {
     pub const STORE_CSB_BUYNOW: &str = "store.csb.buyNow";
     #[doc = "Purchase for %s/month"]
     pub const STORE_CSB_BUYNOWPERMONTH: &str = "store.csb.buyNowPerMonth";
-    #[doc = "Purchase for %s/30 days"]
-    pub const STORE_CSB_BUYNOWPERMONTH_30DAYS: &str = "store.csb.buyNowPerMonth.30days";
+    #[doc = "Available for %s/30 days"]
+    pub const STORE_CSB_BUYNOWPERMONTH_NX: &str = "store.csb.buyNowPerMonth.nx";
     #[doc = "INCLUDED WITH REALMS PLUS"]
     pub const STORE_CSB_INCLUDEDWITHREALMSPLUS: &str = "store.csb.includedWithRealmsPlus";
     #[doc = "Sign in to subscribe to Marketplace Pass"]
@@ -37851,14 +39336,24 @@ pub mod bedrock {
     pub const STORE_CSB_BUYNOW_TITLE: &str = "store.csb.buyNow.title";
     #[doc = "Monthly subscription to a wide variety of premium Minecraft Marketplace content. You’ll be billed %s/month (subject to change) and can cancel to stop future charges at any time."]
     pub const STORE_CSB_SUBSCRIPTION: &str = "store.csb.subscription";
+    #[doc = "30-day subscription to a wide variety of premium Minecraft Marketplace content. You’ll be billed %s/30 days (subject to change) and can cancel to stop future charges at any time."]
+    pub const STORE_CSB_SUBSCRIPTION_NX: &str = "store.csb.subscription.nx";
     #[doc = "Marketplace Pass is a subscription for content to be used with supported versions of Minecraft (game sold separately) on Windows and other supported platforms on which you own the game (Minecraft Java & Amazon Kindle Fire Editions not supported); an active subscription is required to use Marketplace Pass content. Content varies over time and may not be available in all countries. After the free trial period, subscription continues to be charged at the then-current regular price (subject to change) plus applicable taxes unless cancelled. You can cancel your subscription by accessing Services & subscriptions in your Microsoft account. If your subscription terminates or a content item is removed from the catalog, you must reactivate your subscription or buy the content separately to continue using it. ISP fees may apply. We may occasionally provide content that remains available to you even after the end of your subscription, in which case we reserve the right to take down such content if it becomes incompatible or if our rights to the content expire. Subscription subject to change and/or retirement. Subject to the Microsoft Services Agreement (www.microsoft.com/msa) and the Minecraft EULA (https://www.minecraft.net/eula). Any translations of these terms are done for your convenience only, and in the event of a dispute between the English and any non-English versions, the English version of these terms shall govern."]
     pub const STORE_CSB_TERMS: &str = "store.csb.terms";
     #[doc = "Start your Marketplace Pass Subscription"]
     pub const STORE_CSB_LANDING_HEADER: &str = "store.csb.landing.header";
-    #[doc = "Free 30 Day Trial, then %s/month"]
+    #[doc = "Free 30-day Trial, then %s/month"]
     pub const STORE_CSB_LANDING_HEADERTRIAL: &str = "store.csb.landing.headerTrial";
+    #[doc = "Free 28-day Trial, then %s/30 days"]
+    pub const STORE_CSB_LANDING_HEADERTRIAL_NX: &str = "store.csb.landing.headerTrial.nx";
+    #[doc = "Free Marketplace Pass this weekend!"]
+    pub const STORE_CSB_LANDING_FREEWEEKEND_TITLE: &str = "store.csb.landing.freeWeekend.title";
+    #[doc = "Head to the Content tab and jump in, no trial needed"]
+    pub const STORE_CSB_LANDING_FREEWEEKEND_BODY: &str = "store.csb.landing.freeWeekend.body";
     #[doc = "Monthly subscription for just %s includes:"]
     pub const STORE_CSB_LANDING_INFO: &str = "store.csb.landing.info";
+    #[doc = "30-day subscription for just %s includes:"]
+    pub const STORE_CSB_LANDING_INFO_NX: &str = "store.csb.landing.info.nx";
     #[doc = "Curated premium content"]
     pub const STORE_CSB_LANDING_INFO_LINE1: &str = "store.csb.landing.info.line1";
     #[doc = "New, hand-picked content added every month"]
@@ -37869,6 +39364,8 @@ pub mod bedrock {
     pub const STORE_CSB_LANDING_INFO_LINE4: &str = "store.csb.landing.info.line4";
     #[doc = "Subscription renews automatically each month until canceled"]
     pub const STORE_CSB_LANDING_INFO_LINE5: &str = "store.csb.landing.info.line5";
+    #[doc = "Subscription renews automatically every 30 days until canceled"]
+    pub const STORE_CSB_LANDING_INFO_LINE5_NX: &str = "store.csb.landing.info.line5.nx";
     #[doc = "Cancel on the Subscriptions page of Minecraft Settings"]
     pub const STORE_CSB_LANDING_INFO_LINE6: &str = "store.csb.landing.info.line6";
     #[doc = "Beta"]
@@ -37881,6 +39378,8 @@ pub mod bedrock {
     pub const STORE_CSB_FAQ_QUESTION1: &str = "store.csb.faq.question1";
     #[doc = "Monthly content subscription for just %s includes premium, curated community-made content."]
     pub const STORE_CSB_FAQ_ANSWER1: &str = "store.csb.faq.answer1";
+    #[doc = "30-day content subscription for just %s includes premium, curated community-made content."]
+    pub const STORE_CSB_FAQ_ANSWER1_NX: &str = "store.csb.faq.answer1.nx";
     #[doc = "How often is content updated in Marketplace Pass?"]
     pub const STORE_CSB_FAQ_QUESTION2: &str = "store.csb.faq.question2";
     #[doc = "Select content refreshes each month so there’s always something new to explore."]
@@ -37934,11 +39433,11 @@ pub mod bedrock {
     #[doc = "Try a bit of everything with mash-ups!"]
     pub const STORE_CSB_CONTENTPACKS_MASHUPDESCRIPTION: &str =
         "store.csb.contentPacks.mashupDescription";
-    #[doc = "Discover Marketplace Pass"]
+    #[doc = "Included in Marketplace Pass"]
     pub const STORE_CSB_CONTENT_POPULARPACKS: &str = "store.csb.content.popularPacks";
-    #[doc = "VIEW ALL PACKS"]
+    #[doc = "All Included Content"]
     pub const STORE_CSB_CONTENT_VIEWALLPACKS: &str = "store.csb.content.viewAllPacks";
-    #[doc = "VIEW CHARACTER CREATOR ITEMS"]
+    #[doc = "CHARACTER CREATOR SET"]
     pub const STORE_CSB_CONTENT_VIEWCHARACTERCREATORITEMS: &str =
         "store.csb.content.viewCharacterCreatorItems";
     #[doc = "Premium, curated creator-made content, including top-rated creations and player favorites."]
@@ -37981,12 +39480,18 @@ pub mod bedrock {
     pub const STORE_CSB_UPSELL_RIGHTBULLET_3: &str = "store.csb.upsell.rightBullet.3";
     #[doc = "Learn more"]
     pub const STORE_CSB_UPSELL_LEARNMORE: &str = "store.csb.upsell.learnMore";
+    #[doc = "Try Free"]
+    pub const STORE_CSB_UPSELL_TRYFREE: &str = "store.csb.upsell.tryFree";
+    #[doc = "Available Now"]
+    pub const STORE_CSB_UPSELL_AVAILABLENOW: &str = "store.csb.upsell.availableNow";
     #[doc = "%s/Month"]
     pub const STORE_CSB_UPSELL_PRICE: &str = "store.csb.upsell.price";
     #[doc = "%s/30 days"]
-    pub const STORE_CSB_UPSELL_PRICE_30DAYS: &str = "store.csb.upsell.price.30days";
-    #[doc = "Free 30 day trial!"]
+    pub const STORE_CSB_UPSELL_PRICE_NX: &str = "store.csb.upsell.price.nx";
+    #[doc = "Free 30-day trial!"]
     pub const STORE_CSB_UPSELL_FIRSTPERIODFREE: &str = "store.csb.upsell.firstPeriodFree";
+    #[doc = "Free 28-day trial!"]
+    pub const STORE_CSB_UPSELL_FIRSTPERIODFREE_NX: &str = "store.csb.upsell.firstPeriodFree.nx";
     #[doc = "§dREALMS PLUS"]
     pub const STORE_CSB_UPSELL_REALMSPLUS: &str = "store.csb.upsell.realmsPlus";
     #[doc = "Purchase Error"]
@@ -38015,8 +39520,10 @@ pub mod bedrock {
         "store.csb.purchase.amazonDeviceWarning.button.back";
     #[doc = "You already have a Marketplace Pass subscription."]
     pub const STORE_CSB_ALREADYSUBSCRIBED_TOOLTIP: &str = "store.csb.alreadySubscribed.toolTip";
-    #[doc = "Start your free 30 day trial now!"]
+    #[doc = "Start your free 30-day trial now!"]
     pub const STORE_CSB_BANNER_OFFER: &str = "store.csb.banner.offer";
+    #[doc = "Start your free 28-day trial now!"]
+    pub const STORE_CSB_BANNER_OFFER_NX: &str = "store.csb.banner.offer.nx";
     #[doc = "Learn more"]
     pub const STORE_CSB_BANNER_LEARNMORE: &str = "store.csb.banner.learnMore";
     #[doc = "My Library"]
@@ -38071,6 +39578,14 @@ pub mod bedrock {
     pub const STORE_TOAST_AUTOFULFILLMENT_MESSAGE: &str = "store.toast.autofulfillment.message";
     #[doc = "Go Back"]
     pub const STORE_POPUP_GOBACK: &str = "store.popup.goBack";
+    #[doc = "Gifting Limit Reached"]
+    pub const STORE_GIFTING_LIMITREACHED_TITLE: &str = "store.gifting.limitReached.title";
+    #[doc = "%s"]
+    pub const STORE_GIFTING_LIMITREACHED_MESSAGE: &str = "store.gifting.limitReached.message";
+    #[doc = "Learn More"]
+    pub const STORE_GIFTING_LIMITREACHED_LEARNMORE: &str = "store.gifting.limitReached.learnMore";
+    #[doc = "Go Back"]
+    pub const STORE_GIFTING_LIMITREACHED_GOBACK: &str = "store.gifting.limitReached.goBack";
     #[doc = "Sign in for Free"]
     pub const STORE_POPUP_XBLREQUIRED_TITLE: &str = "store.popup.xblRequired.title";
     #[doc = "Sign In"]
@@ -38128,6 +39643,18 @@ pub mod bedrock {
     pub const STORE_POPUP_DOWNLOAD_UNOWNED_TITLE: &str = "store.popup.download.unOwned.title";
     #[doc = "Would you like to purchase the packs used by this world?"]
     pub const STORE_POPUP_DOWNLOAD_UNOWNED_MSG: &str = "store.popup.download.unOwned.msg";
+    #[doc = "Pack Unavailable"]
+    pub const STORE_POPUP_DOWNLOAD_UNOWNED_NOTAVAILABLE_TITLE: &str =
+        "store.popup.download.unOwned.notAvailable.title";
+    #[doc = "We couldn't find a Marketplace offer for the pack this world uses. It may not be available for purchase on this platform."]
+    pub const STORE_POPUP_DOWNLOAD_UNOWNED_NOTAVAILABLE_MSG: &str =
+        "store.popup.download.unOwned.notAvailable.msg";
+    #[doc = "Marketplace Unavailable"]
+    pub const STORE_POPUP_DOWNLOAD_UNOWNED_STOREUNAVAILABLE_TITLE: &str =
+        "store.popup.download.unOwned.storeUnavailable.title";
+    #[doc = "We couldn't reach the Marketplace to look up the pack this world uses. Check your connection and try again later."]
+    pub const STORE_POPUP_DOWNLOAD_UNOWNED_STOREUNAVAILABLE_MSG: &str =
+        "store.popup.download.unOwned.storeUnavailable.msg";
     #[doc = "Purchase World Template?"]
     pub const STORE_POPUP_DOWNLOAD_UNOWNEDTEMPLATE_TITLE: &str =
         "store.popup.download.unOwnedTemplate.title";
@@ -38258,6 +39785,10 @@ pub mod bedrock {
     pub const STORE_PROGRESS_CHECKINGDOWNLOAD: &str = "store.progress.checkingDownload";
     #[doc = "Download"]
     pub const STORE_CONTENT_DOWNLOAD: &str = "store.content.download";
+    #[doc = "Play with Pass"]
+    pub const STORE_CONTENT_MPP_DOWNLOAD: &str = "store.content.mpp.download";
+    #[doc = "Free Weekend!"]
+    pub const STORE_CONTENT_FREEWEEKEND: &str = "store.content.freeWeekend";
     #[doc = "Update"]
     pub const STORE_CONTENT_UPDATE: &str = "store.content.update";
     #[doc = "Updating..."]
@@ -38286,10 +39817,14 @@ pub mod bedrock {
     pub const STORE_MASHUP_COUNT_ADDONPACK: &str = "store.mashup.count.addonPack";
     #[doc = "%s Add-Ons"]
     pub const STORE_MASHUP_COUNT_ADDONPACKS: &str = "store.mashup.count.addonPacks";
+    #[doc = "%s Audio"]
+    pub const STORE_MASHUP_COUNT_AUDIO: &str = "store.mashup.count.audio";
     #[doc = "Mash-Up"]
     pub const STORE_MASHUP_COUNT_MASHUP: &str = "store.mashup.count.mashup";
     #[doc = "Add-Ons can be applied to any world."]
     pub const STORE_MASHUP_HOVER_LABEL_ADDONPACK: &str = "store.mashup.hover.label.addonPack";
+    #[doc = "Add new sounds and music to your world."]
+    pub const STORE_MASHUP_HOVER_LABEL_AUDIO: &str = "store.mashup.hover.label.audio";
     #[doc = "A hand-crafted Minecraft map."]
     pub const STORE_MASHUP_HOVER_LABEL_WORLD: &str = "store.mashup.hover.label.world";
     #[doc = "Apply a new look to your character."]
@@ -38320,10 +39855,8 @@ pub mod bedrock {
     pub const STORE_ADDON_REALMS_WORLDS_TITLE: &str = "store.addon.realms.worlds.title";
     #[doc = "Update world?"]
     pub const STORE_ADDON_UPDATE_LOCAL_TITLE: &str = "store.addon.update.local.title";
-    #[doc = "The world may not look or behave in the same way as non-modified worlds and you can't earn achievements."]
-    pub const STORE_ADDON_UPDATE_LOCAL_BODY1: &str = "store.addon.update.local.body1";
     #[doc = "You may want to save a copy of your world before continuing."]
-    pub const STORE_ADDON_UPDATE_LOCAL_BODY2: &str = "store.addon.update.local.body2";
+    pub const STORE_ADDON_UPDATE_LOCAL_BODY1: &str = "store.addon.update.local.body1";
     #[doc = "Copy and Continue"]
     pub const STORE_ADDON_UPDATE_LOCAL_BUTTONCOPY: &str = "store.addon.update.local.buttonCopy";
     #[doc = "Continue"]
@@ -38331,10 +39864,8 @@ pub mod bedrock {
         "store.addon.update.local.buttonContinue";
     #[doc = "Update world on your Realms?"]
     pub const STORE_ADDON_UPDATE_REALMS_TITLE: &str = "store.addon.update.realms.title";
-    #[doc = "This world may not look or behave in the same way as non-modified worlds and you can't earn achievements."]
-    pub const STORE_ADDON_UPDATE_REALMS_BODY1: &str = "store.addon.update.realms.body1";
     #[doc = "A backup of your Realm is saved automatically, but to retain the backup indefinitely, download it locally to your device."]
-    pub const STORE_ADDON_UPDATE_REALMS_BODY2: &str = "store.addon.update.realms.body2";
+    pub const STORE_ADDON_UPDATE_REALMS_BODY1: &str = "store.addon.update.realms.body1";
     #[doc = "Download and Continue"]
     pub const STORE_ADDON_UPDATE_REALMS_BUTTONCOPY: &str = "store.addon.update.realms.buttonCopy";
     #[doc = "Continue"]
@@ -38454,12 +39985,25 @@ pub mod bedrock {
     pub const STORE_PURCHASE_REALMONEY_DISCLAIMER: &str = "store.purchase.realmoney.disclaimer";
     #[doc = "Currently Not Available"]
     pub const STORE_PURCHASE_NOTAVAILABLE: &str = "store.purchase.notAvailable";
+    #[doc = "*You'll buy %s Minecoins for %s and get all listed packs in the bundle (worth %s Minecoins) for free."]
+    pub const STORE_EDITORIAL_STARTER_BUNDLE_DESCRIPTION: &str =
+        "store.editorial.starter.bundle.description";
     #[doc = "%s has been added to your wish list"]
     pub const STORE_WISHLIST_TOAST_ADDED: &str = "store.wishlist.toast.added";
     #[doc = "%s has been removed from your wish list"]
     pub const STORE_WISHLIST_TOAST_REMOVED: &str = "store.wishlist.toast.removed";
     #[doc = "%s cannot be added/removed at this time"]
     pub const STORE_WISHLIST_TOAST_FAILED: &str = "store.wishlist.toast.failed";
+    #[doc = "Follow"]
+    pub const STORE_CREATOR_FOLLOW: &str = "store.creator.follow";
+    #[doc = "Following"]
+    pub const STORE_CREATOR_FOLLOWING: &str = "store.creator.following";
+    #[doc = "You are now following creator %s"]
+    pub const STORE_CREATOR_TOAST_FOLLOWED: &str = "store.creator.toast.followed";
+    #[doc = "You have unfollowed creator %s"]
+    pub const STORE_CREATOR_TOAST_UNFOLLOWED: &str = "store.creator.toast.unfollowed";
+    #[doc = "Creator %s cannot be followed/unfollowed at this time"]
+    pub const STORE_CREATOR_TOAST_FAILED: &str = "store.creator.toast.failed";
     #[doc = "You Have %s Minecoins"]
     pub const STORE_COINS_CURRENTCOINS: &str = "store.coins.currentCoins";
     #[doc = "Get more coins to unlock this pack?"]
@@ -38755,6 +40299,8 @@ pub mod bedrock {
     pub const STORE_SEARCH_FILTER_WORLDTEMPLATES: &str = "store.search.filter.worldTemplates";
     #[doc = "Add-Ons"]
     pub const STORE_SEARCH_FILTER_ADDONS: &str = "store.search.filter.addOns";
+    #[doc = "Audio"]
+    pub const STORE_SEARCH_FILTER_AUDIO: &str = "store.search.filter.audio";
     #[doc = "Installed State"]
     pub const STORE_SEARCH_FILTER_INSTALLED_STATE: &str = "store.search.filter.installed_state";
     #[doc = "Installed"]
@@ -38835,6 +40381,10 @@ pub mod bedrock {
     pub const STORE_INREALMSPLUS: &str = "store.inRealmsPlus";
     #[doc = "In Marketplace Pass"]
     pub const STORE_INCSB: &str = "store.inCsb";
+    #[doc = "Try Free"]
+    pub const STORE_INCSB_HASTRIAL: &str = "store.inCsb.hasTrial";
+    #[doc = "Free with Pass"]
+    pub const STORE_INCSB_NOTRIAL: &str = "store.inCsb.noTrial";
     #[doc = "Replace World?"]
     pub const STORE_UPLOADWORLDTITLE: &str = "store.uploadWorldTitle";
     #[doc = "Replace Pack?"]
@@ -38843,6 +40393,10 @@ pub mod bedrock {
     pub const STORE_UPLOADWORLDMESSAGE: &str = "store.uploadWorldMessage";
     #[doc = "This will remove all current applied resource and behavior packs from your Realm and replace it with the selected pack. Do you want to continue?"]
     pub const STORE_UPLOADPACKMESSAGE: &str = "store.uploadPackMessage";
+    #[doc = "Get More Packs"]
+    pub const STORE_UPSELL_RESOURCEPICKER: &str = "store.upsell.resourcepicker";
+    #[doc = "Featured Templates"]
+    pub const STORE_UPSELL_PLAYSCREEN: &str = "store.upsell.playscreen";
     #[doc = "Loading Marketplace..."]
     pub const STORE_PROGRESS_DIALOG_TITLE: &str = "store.progress.dialog.title";
     #[doc = "Check Marketplace daily for new content."]
@@ -41440,6 +42994,9 @@ pub mod bedrock {
     pub const WORLDCONVERSIONERRORPROMPT_TITLE: &str = "worldConversionErrorPrompt.title";
     #[doc = "Oops, something went wrong during world conversion. Try again later."]
     pub const WORLDCONVERSIONERRORPROMPT_MESSAGE: &str = "worldConversionErrorPrompt.message";
+    #[doc = "You don't have enough free storage space to import this world. Free up some space and try again."]
+    pub const WORLDCONVERSIONERRORPROMPT_MESSAGENOSPACE: &str =
+        "worldConversionErrorPrompt.messageNoSpace";
     #[doc = "is corrupted and can't be started."]
     pub const WORLDERROR_CORRUPTED: &str = "worldError.corrupted";
     #[doc = "was created with invalid arguments."]
@@ -42576,22 +44133,28 @@ pub mod bedrock {
     pub const LATEGAMETIPS_26: &str = "lategameTips.26";
     #[doc = "Diorite, you either love it or hate it."]
     pub const LATEGAMETIPS_27: &str = "lategameTips.27";
-    #[doc = "Take a screenshot using the Game menu."]
+    #[doc = "Take a screenshot using the In-Game menu."]
     pub const TIPS_REALMS_1: &str = "tips.realms.1";
     #[doc = "A Realm is always online, so you and your friends can play here whenever you want."]
     pub const TIPS_REALMS_2: &str = "tips.realms.2";
-    #[doc = "Keep up to date with what's going on in your Realm by checking the Story Feed in Realms Stories."]
+    #[doc = "Keep up to date with what's going on in your Realm by checking the Story Feed in Realms Hub."]
     pub const TIPS_REALMS_3: &str = "tips.realms.3";
     #[doc = "Share your great moments with the other players on this Realm by adding a story to the Story Feed."]
     pub const TIPS_REALMS_4: &str = "tips.realms.4";
-    #[doc = "Check the Timeline in Realms Stories to find out when others are playing."]
+    #[doc = "Check the Timeline in the Realms Hub to find out when others are playing."]
     pub const TIPS_REALMS_5: &str = "tips.realms.5";
-    #[doc = "Access Realms Stories from the game menu while playing on the Realm."]
+    #[doc = "Access the Realms Hub from the game menu while playing on the Realm."]
     pub const TIPS_REALMS_6: &str = "tips.realms.6";
-    #[doc = "Get to know your Realm's community on the Members tab in Realms Stories."]
+    #[doc = "Get to know your Realm's community on the Members tab in the Realms Hub."]
     pub const TIPS_REALMS_7: &str = "tips.realms.7";
-    #[doc = "Use Realms Stories to get social, keep up with your friends' progress, and organize playtime."]
+    #[doc = "Use Realms Hub to get social, keep up with your friends' progress, and organize playtime."]
     pub const TIPS_REALMS_8: &str = "tips.realms.8";
+    #[doc = "Realm owners can give trusted members Administrator permissions by editing their role."]
+    pub const TIPS_REALMS_9: &str = "tips.realms.9";
+    #[doc = "The Realm render distance can be adjusted in the Realm Hub."]
+    pub const TIPS_REALMS_10: &str = "tips.realms.10";
+    #[doc = "Realms Plus owners get access to new Marketplace Pass content every month!"]
+    pub const TIPS_REALMS_11: &str = "tips.realms.11";
     #[doc = "Bored of gravity? Jump twice to fly!"]
     pub const TIPS_CREATIVE_1: &str = "tips.creative.1";
     #[doc = "Summon mobs in an instant with spawn eggs."]
@@ -42640,23 +44203,21 @@ pub mod bedrock {
     pub const TIPS_CREATIVE_23: &str = "tips.creative.23";
     #[doc = "Join as Player %s"]
     pub const SPLITSCREEN_JOINPROMPT: &str = "splitscreen.joinPrompt";
-    #[doc = "Split Screen Is Unavailable"]
+    #[doc = "Split screen is unavailable"]
     pub const SPLITSCREEN_UNAVAILABLE_TOASTHEADER: &str = "splitscreen.unavailable.toastHeader";
     #[doc = "A second player can't join right now."]
     pub const SPLITSCREEN_UNAVAILABLE_TOASTMESSAGE: &str = "splitscreen.unavailable.toastMessage";
-    #[doc = "Tap for more information."]
+    #[doc = "Connect your controllers and try again."]
     pub const SPLITSCREEN_UNAVAILABLE_TOASTBODYINFO: &str = "splitscreen.unavailable.toastBodyInfo";
-    #[doc = "Can't Connect Joy-Con!"]
-    pub const SPLITSCREEN_JOYCONERROR_TOASTHEADER: &str = "splitscreen.joyconError.toastHeader";
     #[doc = "You have too many controllers connected while in Local Network Mode to join this game."]
     pub const SPLITSCREEN_JOYCONERROR_TOASTMESSAGE: &str = "splitscreen.joyconError.toastMessage";
     #[doc = "Change User"]
     pub const USERMANAGEMENT_CHANGEUSER: &str = "usermanagement.changeUser";
     #[doc = "Getting things ready"]
     pub const LATEJOINSCREEN_WAITINGFORUSERREADY: &str = "lateJoinScreen.waitingForUserReady";
-    #[doc = "Moving files"]
+    #[doc = "Copying files"]
     pub const STORAGE_MIGRATION_PROGRESS_TITLE: &str = "storage_migration.progress.title";
-    #[doc = "Moving \"%s\"..."]
+    #[doc = "Copying \"%s\"..."]
     pub const STORAGE_MIGRATION_PROGRESS_MESSAGE: &str = "storage_migration.progress.message";
     #[doc = "Some worlds are not available because they could not be moved. Restart Minecraft to try again."]
     pub const STORAGE_MIGRATION_WORLDS_ERROR: &str = "storage_migration.worlds_error";
@@ -42675,7 +44236,7 @@ pub mod bedrock {
     pub const STORAGE_MIGRATION_BUTTON_RESUME: &str = "storage_migration.button.resume";
     #[doc = "Continue"]
     pub const STORAGE_MIGRATION_BUTTON_CONTINUE: &str = "storage_migration.button.continue";
-    #[doc = "Start moving files"]
+    #[doc = "Start copying files"]
     pub const STORAGE_MIGRATION_BUTTON_START: &str = "storage_migration.button.start";
     #[doc = "Your Marketplace packs"]
     pub const STORAGE_MIGRATION_BUTTON_MARKETPLACE: &str = "storage_migration.button.marketplace";
@@ -42693,13 +44254,13 @@ pub mod bedrock {
     #[doc = "Gathering information..."]
     pub const STORAGE_MIGRATION_GATHERING_INFO_DESCRIPTION: &str =
         "storage_migration.gathering_info.description";
-    #[doc = "You don't have enough free space to move your files to a new location."]
+    #[doc = "You don't have enough free space to copy your files to a new location."]
     pub const STORAGE_MIGRATION_DESCRIPTION_OUT_OF_SPACE: &str =
         "storage_migration.description.out_of_space";
     #[doc = "New storage location"]
     pub const STORAGE_MIGRATION_START_TRANSFER_GENERIC_TITLE: &str =
         "storage_migration.start_transfer.generic.title";
-    #[doc = "We need to move your files to a different location on your device."]
+    #[doc = "We need to copy your files to a different location on your device."]
     pub const STORAGE_MIGRATION_START_TRANSFER_DESCRIPTION: &str =
         "storage_migration.start_transfer.description";
     #[doc = "Total file size:"]
@@ -42708,16 +44269,16 @@ pub mod bedrock {
     #[doc = "New location: %s"]
     pub const STORAGE_MIGRATION_START_TRANSFER_NEW_LOCATION: &str =
         "storage_migration.start_transfer.new_location";
-    #[doc = "Move was interrupted"]
+    #[doc = "Copy was interrupted"]
     pub const STORAGE_MIGRATION_RESUME_TRANSFER_TITLE: &str =
         "storage_migration.resume_transfer.title";
-    #[doc = "We're in the middle of moving your data to a new location on your device. Please press resume to finish the move."]
+    #[doc = "We're in the middle of copying your data to a new location on your device. Please press resume to finish the copy."]
     pub const STORAGE_MIGRATION_RESUME_TRANSFER_DESCRIPTION: &str =
         "storage_migration.resume_transfer.description";
-    #[doc = "We're in the middle of moving your data to a new location on your device, but you don't have enough free space."]
+    #[doc = "We're in the middle of copying your data to a new location on your device, but you don't have enough free space."]
     pub const STORAGE_MIGRATION_RESUME_TRANSFER_DESCRIPTION_OUT_OF_SPACE: &str =
         "storage_migration.resume_transfer.description.out_of_space";
-    #[doc = "Need to move:"]
+    #[doc = "Need to copy:"]
     pub const STORAGE_MIGRATION_RESUME_TRANSFER_NEED_TO_MOVE: &str =
         "storage_migration.resume_transfer.need_to_move";
     #[doc = "(%s available)"]
@@ -42738,13 +44299,13 @@ pub mod bedrock {
     #[doc = "All done"]
     pub const STORAGE_MIGRATION_FINISHED_GENERIC_TITLE: &str =
         "storage_migration.finished.generic.title";
-    #[doc = "Your files have been moved successfully. Please restart Minecraft."]
+    #[doc = "Your files have been copied successfully. Please restart Minecraft."]
     pub const STORAGE_MIGRATION_FINISHED_GENERIC_DESCRIPTION: &str =
         "storage_migration.finished.generic.description";
-    #[doc = "Trouble moving files!"]
+    #[doc = "Trouble copying files!"]
     pub const STORAGE_MIGRATION_TRANSFER_ERROR_TITLE: &str =
         "storage_migration.transfer_error.title";
-    #[doc = "We couldn't move all your files. We encountered the following error: (%s)."]
+    #[doc = "We couldn't copy all your files. We encountered the following error: (%s)."]
     pub const STORAGE_MIGRATION_TRANSFER_ERROR_DESCRIPTION: &str =
         "storage_migration.transfer_error.description";
     #[doc = "Starting..."]
@@ -42796,8 +44357,6 @@ pub mod bedrock {
     pub const TRADE_LEVEL_4: &str = "trade.level.4";
     #[doc = "Master"]
     pub const TRADE_LEVEL_5: &str = "trade.level.5";
-    #[doc = "dab"]
-    pub const TRADE_MYSTERIOUSTEXT: &str = "trade.mysteriousText";
     #[doc = "Not enough %s"]
     pub const TRADE_NOTENOUGH: &str = "trade.notEnough";
     #[doc = "?"]
@@ -42842,6 +44401,10 @@ pub mod bedrock {
     pub const CONTENTLOG_DELETE_CANCEL: &str = "contentlog.delete.cancel";
     #[doc = "Deleting Content Logs"]
     pub const CONTENTLOG_DELETE_PROGRESS: &str = "contentlog.delete.progress";
+    #[doc = "Content logs deleted"]
+    pub const CONTENTLOG_DELETE_DONE: &str = "contentlog.delete.done";
+    #[doc = "Diagnostic and profiler captures deleted"]
+    pub const SCRIPTDIAGNOSTIC_DELETE_DONE: &str = "scriptDiagnostic.delete.done";
     #[doc = "Update %s"]
     pub const CLIENT_VERSION_GENERIC: &str = "client.version.generic";
     #[doc = "Ender Update (%s)"]
@@ -42902,6 +44465,9 @@ pub mod bedrock {
         "dr.classic_skins.custom_skin_section_title";
     #[doc = "Please import a .png file of dimensions 64x64, 64x32, or 128x128"]
     pub const DR_CLASSIC_SKINS_INVALIDCUSTOMSKIN: &str = "dr.classic_skins.invalidCustomSkin";
+    #[doc = "Something went wrong. This may be due to insufficient storage space. Please check your available storage and try again."]
+    pub const DR_CLASSIC_SKINS_INVALIDCUSTOMSKINFILE: &str =
+        "dr.classic_skins.invalidCustomSkinFile";
     #[doc = "Owned"]
     pub const DR_CLASSIC_SKINS_OWNED: &str = "dr.classic_skins.owned";
     #[doc = "Get More"]
@@ -43226,6 +44792,9 @@ pub mod bedrock {
     #[doc = "Failed to load character %s. You can reload it from your Profile."]
     pub const DR_NOTIFICATION_CHARACTER_FAILED_START: &str =
         "dr.notification.character_failed_start";
+    #[doc = "Failed to initialize persona. Proceeding with default skin."]
+    pub const DR_NOTIFICATION_PERSONA_INITALIZE_FAILED_START: &str =
+        "dr.notification.persona_initalize_failed_start";
     #[doc = "A local or platform skin could not be loaded."]
     pub const DR_NOTIFICATION_SKIN_NOT_FOUND: &str = "dr.notification.skin_not_found";
     #[doc = "You just equipped the %s"]
@@ -43742,55 +45311,12 @@ pub mod bedrock {
     #[doc = "Join Event"]
     pub const GATHERING_BUTTON_JOIN_LIVEEVENTFALLBACK: &str =
         "gathering.button.join.liveEventFallback";
-    #[doc = "Update Required"]
-    pub const GATHERING_BUTTON_UPDATEREQUIRED: &str = "gathering.button.updateRequired";
-    #[doc = "Starts in %s"]
-    pub const GATHERING_CAPTION_STARTSIN: &str = "gathering.caption.startsIn";
-    #[doc = "Ends in %s"]
-    pub const GATHERING_CAPTION_ENDSIN: &str = "gathering.caption.endsIn";
     #[doc = "Check it out!"]
     pub const GATHERING_CAPTION_LIVEEVENTFALLBACK: &str = "gathering.caption.liveEventFallback";
     #[doc = "Play Now!"]
     pub const GATHERING_CAPTION_ALTERNATEFALLBACK: &str = "gathering.caption.alternateFallback";
-    #[doc = "Read More..."]
-    pub const GATHERING_INFO_BUTTON_READMORE: &str = "gathering.info.button.readMore";
-    #[doc = "Live Event"]
-    pub const GATHERING_INFO_TITLE_LIVEEVENTFALLBACK: &str =
-        "gathering.info.title.liveEventFallback";
-    #[doc = "Live Event"]
-    pub const GATHERING_INFO_HEADER_LIVEEVENTFALLBACK: &str =
-        "gathering.info.header.liveEventFallback";
-    #[doc = "Encountered an issue retrieving Live Event information."]
-    pub const GATHERING_INFO_BODY_LIVEEVENTFALLBACK: &str = "gathering.info.body.liveEventFallback";
-    #[doc = "Failed to connect"]
-    pub const GATHERING_INFO_MODAL_TITLE_CONNECTFAIL: &str =
-        "gathering.info.modal.title.connectFail";
-    #[doc = "Unfortunately we could not connect. Please try again later."]
-    pub const GATHERING_INFO_MODAL_BODY_CONNECTFAIL: &str = "gathering.info.modal.body.connectFail";
-    #[doc = "Connecting..."]
-    pub const GATHERING_CONNECT_TITLE: &str = "gathering.connect.title";
-    #[doc = "Learn More"]
-    pub const GATHERING_INFO_QR_TITLE_ONLINESERVICE: &str = "gathering.info.qr.title.onlineService";
-    #[doc = "You need to be signed-in to join an event in Minecraft."]
-    pub const GATHERING_INFO_QR_BODY_ONLINESERVICE: &str = "gathering.info.qr.body.onlineService";
-    #[doc = "Online Play Not Allowed"]
-    pub const GATHERING_INFO_QR_TITLE_CHILDACCOUNT: &str = "gathering.info.qr.title.childAccount";
-    #[doc = "Your current parental controls limit you from playing online."]
-    pub const GATHERING_INFO_QR_BODY_CHILDACCOUNT: &str = "gathering.info.qr.body.childAccount";
-    #[doc = "Live Event Stream"]
-    pub const GATHERING_INFO_QR_TITLE_CONSOLE: &str = "gathering.info.qr.title.console";
-    #[doc = "Scan to join our Live Event Stream"]
-    pub const GATHERING_INFO_QR_BODY_CONSOLE: &str = "gathering.info.qr.body.console";
-    #[doc = "Sign in to join this Experience"]
-    pub const GATHERING_INFO_SIGNIN_TITLE: &str = "gathering.info.signIn.title";
-    #[doc = "Please sign in to your Microsoft account to take part in this event."]
-    pub const GATHERING_INFO_SIGNIN_BODY: &str = "gathering.info.signIn.body";
-    #[doc = "Unable to find Gathering"]
-    pub const GATHERING_ACTIVATION_WARNING: &str = "gathering.activation.warning";
-    #[doc = "Unable to find Gathering. Please sign in before trying again."]
-    pub const GATHERING_ACTIVATION_WARNING_SIGNIN: &str = "gathering.activation.warning.signIn";
-    #[doc = "Oh no!"]
-    pub const GATHERING_ACTIVATION_WARNING_TITLE: &str = "gathering.activation.warning.title";
+    #[doc = "Vote Now!"]
+    pub const GATHERING_CAPTION_VOTE: &str = "gathering.caption.vote";
     #[doc = "Chunk still loading. You may encounter some mild performance issues"]
     pub const UNLOADEDCHUNK_MESSAGE_WARNING: &str = "unloadedchunk.message.warning";
     #[doc = "Wildflowers"]
@@ -44013,6 +45539,88 @@ pub mod bedrock {
     pub const TILE_IRON_CHAIN_NAME: &str = "tile.iron_chain.name";
     #[doc = "Golden Dandelion"]
     pub const TILE_GOLDEN_DANDELION_NAME: &str = "tile.golden_dandelion.name";
+    #[doc = "Sulfur Cube"]
+    pub const ENTITY_SULFUR_CUBE_NAME: &str = "entity.sulfur_cube.name";
+    #[doc = "Sulfur Cube Spawn Egg"]
+    pub const ITEM_SPAWN_EGG_ENTITY_SULFUR_CUBE_NAME: &str =
+        "item.spawn_egg.entity.sulfur_cube.name";
+    #[doc = "Bucket of Sulfur Cube"]
+    pub const ITEM_BUCKETSULFURCUBE_NAME: &str = "item.bucketSulfurCube.name";
+    #[doc = "Contains:"]
+    pub const ITEM_BUCKETSULFURCUBE_CONTAINS: &str = "item.bucketSulfurCube.contains";
+    #[doc = "Sulfur"]
+    pub const TILE_SULFUR_NAME: &str = "tile.sulfur.name";
+    #[doc = "Sulfur Slab"]
+    pub const TILE_SULFUR_SLAB_NAME: &str = "tile.sulfur_slab.name";
+    #[doc = "Sulfur Double Slab"]
+    pub const TILE_SULFUR_DOUBLE_SLAB_NAME: &str = "tile.sulfur_double_slab.name";
+    #[doc = "Sulfur Stairs"]
+    pub const TILE_SULFUR_STAIRS_NAME: &str = "tile.sulfur_stairs.name";
+    #[doc = "Sulfur Wall"]
+    pub const TILE_SULFUR_WALL_NAME: &str = "tile.sulfur_wall.name";
+    #[doc = "Polished Sulfur"]
+    pub const TILE_POLISHED_SULFUR_NAME: &str = "tile.polished_sulfur.name";
+    #[doc = "Polished Sulfur Slab"]
+    pub const TILE_POLISHED_SULFUR_SLAB_NAME: &str = "tile.polished_sulfur_slab.name";
+    #[doc = "Polished Sulfur Double Slab"]
+    pub const TILE_POLISHED_SULFUR_DOUBLE_SLAB_NAME: &str = "tile.polished_sulfur_double_slab.name";
+    #[doc = "Polished Sulfur Stairs"]
+    pub const TILE_POLISHED_SULFUR_STAIRS_NAME: &str = "tile.polished_sulfur_stairs.name";
+    #[doc = "Polished Sulfur Wall"]
+    pub const TILE_POLISHED_SULFUR_WALL_NAME: &str = "tile.polished_sulfur_wall.name";
+    #[doc = "Sulfur Bricks"]
+    pub const TILE_SULFUR_BRICKS_NAME: &str = "tile.sulfur_bricks.name";
+    #[doc = "Sulfur Brick Slab"]
+    pub const TILE_SULFUR_BRICK_SLAB_NAME: &str = "tile.sulfur_brick_slab.name";
+    #[doc = "Sulfur Brick Double Slab"]
+    pub const TILE_SULFUR_BRICK_DOUBLE_SLAB_NAME: &str = "tile.sulfur_brick_double_slab.name";
+    #[doc = "Sulfur Brick Stairs"]
+    pub const TILE_SULFUR_BRICK_STAIRS_NAME: &str = "tile.sulfur_brick_stairs.name";
+    #[doc = "Sulfur Brick Wall"]
+    pub const TILE_SULFUR_BRICK_WALL_NAME: &str = "tile.sulfur_brick_wall.name";
+    #[doc = "Chiseled Sulfur"]
+    pub const TILE_CHISELED_SULFUR_NAME: &str = "tile.chiseled_sulfur.name";
+    #[doc = "Potent Sulfur"]
+    pub const TILE_POTENT_SULFUR_NAME: &str = "tile.potent_sulfur.name";
+    #[doc = "Cinnabar"]
+    pub const TILE_CINNABAR_NAME: &str = "tile.cinnabar.name";
+    #[doc = "Cinnabar Slab"]
+    pub const TILE_CINNABAR_SLAB_NAME: &str = "tile.cinnabar_slab.name";
+    #[doc = "Cinnabar Double Slab"]
+    pub const TILE_CINNABAR_DOUBLE_SLAB_NAME: &str = "tile.cinnabar_double_slab.name";
+    #[doc = "Cinnabar Stairs"]
+    pub const TILE_CINNABAR_STAIRS_NAME: &str = "tile.cinnabar_stairs.name";
+    #[doc = "Cinnabar Wall"]
+    pub const TILE_CINNABAR_WALL_NAME: &str = "tile.cinnabar_wall.name";
+    #[doc = "Polished Cinnabar"]
+    pub const TILE_POLISHED_CINNABAR_NAME: &str = "tile.polished_cinnabar.name";
+    #[doc = "Polished Cinnabar Slab"]
+    pub const TILE_POLISHED_CINNABAR_SLAB_NAME: &str = "tile.polished_cinnabar_slab.name";
+    #[doc = "Polished Cinnabar Double Slab"]
+    pub const TILE_POLISHED_CINNABAR_DOUBLE_SLAB_NAME: &str =
+        "tile.polished_cinnabar_double_slab.name";
+    #[doc = "Polished Cinnabar Stairs"]
+    pub const TILE_POLISHED_CINNABAR_STAIRS_NAME: &str = "tile.polished_cinnabar_stairs.name";
+    #[doc = "Polished Cinnabar Wall"]
+    pub const TILE_POLISHED_CINNABAR_WALL_NAME: &str = "tile.polished_cinnabar_wall.name";
+    #[doc = "Cinnabar Bricks"]
+    pub const TILE_CINNABAR_BRICKS_NAME: &str = "tile.cinnabar_bricks.name";
+    #[doc = "Cinnabar Brick Slab"]
+    pub const TILE_CINNABAR_BRICK_SLAB_NAME: &str = "tile.cinnabar_brick_slab.name";
+    #[doc = "Cinnabar Brick Double Slab"]
+    pub const TILE_CINNABAR_BRICK_DOUBLE_SLAB_NAME: &str = "tile.cinnabar_brick_double_slab.name";
+    #[doc = "Cinnabar Brick Stairs"]
+    pub const TILE_CINNABAR_BRICK_STAIRS_NAME: &str = "tile.cinnabar_brick_stairs.name";
+    #[doc = "Cinnabar Brick Wall"]
+    pub const TILE_CINNABAR_BRICK_WALL_NAME: &str = "tile.cinnabar_brick_wall.name";
+    #[doc = "Chiseled Cinnabar"]
+    pub const TILE_CHISELED_CINNABAR_NAME: &str = "tile.chiseled_cinnabar.name";
+    #[doc = "Sulfur Spike"]
+    pub const TILE_SULFUR_SPIKE_NAME: &str = "tile.sulfur_spike.name";
+    #[doc = "Give Block"]
+    pub const ACTION_INTERACT_GIVE_SULFUR_CUBE: &str = "action.interact.give_sulfur_cube";
+    #[doc = "Remove Block"]
+    pub const ACTION_INTERACT_TAKE_SULFUR_CUBE: &str = "action.interact.take_sulfur_cube";
     #[doc = "Copied data to clipboard"]
     pub const ACCOUNT_TOAST_COPIED_TITLE: &str = "account.toast.copied.title";
     #[doc = "Account data has been copied to your clipboard."]
@@ -44021,10 +45629,57 @@ pub mod bedrock {
     pub const BUILD_INFO_TOAST_COPIED_TITLE: &str = "build_info.toast.copied.title";
     #[doc = "Build information has been copied to your clipboard."]
     pub const BUILD_INFO_TOAST_COPIED_BODY: &str = "build_info.toast.copied.body";
-    #[doc = "Party moving to %s"]
+    #[doc = "In queue: %s"]
+    pub const MATCHMAKING_TOAST_INQUEUE: &str = "matchmaking.toast.inQueue";
+    #[doc = "Loading %s!"]
+    pub const MATCHMAKING_TOAST_LOADING: &str = "matchmaking.toast.loading";
+    #[doc = "In Queue"]
+    pub const MATCHMAKING_TOAST_INQUEUELABEL: &str = "matchmaking.toast.inQueueLabel";
+    #[doc = "Exit Queue"]
+    pub const MATCHMAKING_TOAST_EXITQUEUE: &str = "matchmaking.toast.exitQueue";
+    #[doc = "The party has left the queue"]
+    pub const MATCHMAKING_TOAST_PARTYLEFTQUEUE: &str = "matchmaking.toast.partyLeftQueue";
+    #[doc = "You left the queue"]
+    pub const MATCHMAKING_TOAST_QUEUECANCELED: &str = "matchmaking.toast.queueCanceled";
+    #[doc = "You left the experience, the queue is canceled"]
+    pub const MATCHMAKING_TOAST_LEFTEXPERIENCE: &str = "matchmaking.toast.leftExperience";
+    #[doc = "The queue was canceled"]
+    pub const MATCHMAKING_TOAST_CANCELED: &str = "matchmaking.toast.canceled";
+    #[doc = "%s canceled the queue"]
+    pub const MATCHMAKING_TOAST_CANCELEDBYPLAYER: &str = "matchmaking.toast.canceledByPlayer";
+    #[doc = "You left the server, the queue is canceled"]
+    pub const MATCHMAKING_TOAST_LOCALPLAYERLEFTSERVER: &str =
+        "matchmaking.toast.localPlayerLeftServer";
+    #[doc = "%s left the server, the queue is canceled"]
+    pub const MATCHMAKING_TOAST_PLAYERLEFTSERVER: &str = "matchmaking.toast.playerLeftServer";
+    #[doc = "The server shut down, the queue is canceled"]
+    pub const MATCHMAKING_TOAST_SERVERSHUTDOWN: &str = "matchmaking.toast.serverShutdown";
+    #[doc = "The queue timed out"]
+    pub const MATCHMAKING_TOAST_TIMEDOUT: &str = "matchmaking.toast.timedOut";
+    #[doc = "Rejoining the queue with your party"]
+    pub const MATCHMAKING_TOAST_REQUEUEASPARTY: &str = "matchmaking.toast.requeueAsParty";
+    #[doc = "Leave experience?"]
+    pub const MATCHMAKING_LEAVEEXPERIENCE_TITLE: &str = "matchmaking.leaveExperience.title";
+    #[doc = "Are you sure you want to leave the experience?"]
+    pub const MATCHMAKING_LEAVEEXPERIENCE_MESSAGE: &str = "matchmaking.leaveExperience.message";
+    #[doc = "Doing so will cause your entire party to leave the queue."]
+    pub const MATCHMAKING_LEAVEEXPERIENCE_WARNING: &str = "matchmaking.leaveExperience.warning";
+    #[doc = "Are you sure you want to leave the experience? Doing so will cause your entire party to leave the queue."]
+    pub const MATCHMAKING_LEAVEEXPERIENCE_TTS: &str = "matchmaking.leaveExperience.tts";
+    #[doc = "Leave"]
+    pub const MATCHMAKING_LEAVEEXPERIENCE_CONFIRM: &str = "matchmaking.leaveExperience.confirm";
+    #[doc = "Go back"]
+    pub const MATCHMAKING_MODAL_GOBACK: &str = "matchmaking.modal.goBack";
+    #[doc = "Party loading - %s"]
     pub const PARTIES_TOAST_TRAVELTOWORLD: &str = "parties.toast.travelToWorld";
+    #[doc = "Party has entered %s"]
+    pub const PARTIES_TOAST_TRAVELTOSERVER: &str = "parties.toast.travelToServer";
     #[doc = "Party moving to Main Menu"]
     pub const PARTIES_TOAST_TRAVELTOMENU: &str = "parties.toast.travelToMenu";
+    #[doc = "Your spot is reserved for %d min"]
+    pub const PARTIES_TOAST_TRAVELTOSERVERSUBTITLE: &str = "parties.toast.travelToServerSubtitle";
+    #[doc = "Follow to change experience"]
+    pub const PARTIES_TOAST_TRAVELTOWORLDSUBTITLE: &str = "parties.toast.travelToWorldSubtitle";
     #[doc = "%s joined the party"]
     pub const PARTIES_TOAST_MEMBERJOINED: &str = "parties.toast.memberJoined";
     #[doc = "%s left the party"]
@@ -44057,6 +45712,11 @@ pub mod bedrock {
     pub const PARTIES_TOAST_JOINABLEPARTYEXPIRED: &str = "parties.toast.joinablePartyExpired";
     #[doc = "Main Menu"]
     pub const PARTIES_TOAST_MAINMENU: &str = "parties.toast.mainMenu";
+    #[doc = "Party leader is in the menus"]
+    pub const PARTIES_TOAST_LEADERTRAVELSTOMENU: &str = "parties.toast.leaderTravelsToMenu";
+    #[doc = "Party went to an unreachable server"]
+    pub const PARTIES_TOAST_LEADERTRAVELSTOUNREACHABLESERVER: &str =
+        "parties.toast.leaderTravelsToUnreachableServer";
     #[doc = "You joined the party"]
     pub const PARTIES_CHAT_JOINEDPARTY: &str = "parties.chat.joinedParty";
     #[doc = "%s is now the party leader"]
@@ -44069,6 +45729,10 @@ pub mod bedrock {
     pub const PARTIES_CHAT_STARTEDPARTY: &str = "parties.chat.startedParty";
     #[doc = "Not in a party or party chat not available"]
     pub const PARTIES_CHAT_UNAVAILABLE: &str = "parties.chat.unavailable";
+    #[doc = "You are not currently in a party"]
+    pub const PARTIES_CHAT_COMMAND_UNAVAILABLE: &str = "parties.chat.command.unavailable";
+    #[doc = "Sends a message in the party chat"]
+    pub const PARTIES_CHAT_COMMAND_DESCRIPTION: &str = "parties.chat.command.description";
     #[doc = "Party"]
     pub const PARTIES_WORLDCHAT_LABEL: &str = "parties.worldChat.label";
     #[doc = "Spears"]
@@ -44230,8 +45894,6 @@ pub mod bedrock {
     pub const SUBTITLES_BLOCK_CAULDRON_TAKE_POTION: &str = "subtitles.block.cauldron.take_potion";
     #[doc = "Chest closes"]
     pub const SUBTITLES_BLOCK_CHEST_CLOSE: &str = "subtitles.block.chest.close";
-    #[doc = "Chest locked"]
-    pub const SUBTITLES_BLOCK_CHEST_LOCKED: &str = "subtitles.block.chest.locked";
     #[doc = "Chest opens"]
     pub const SUBTITLES_BLOCK_CHEST_OPEN: &str = "subtitles.block.chest.open";
     #[doc = "Chorus Flower withers"]
@@ -44305,7 +45967,7 @@ pub mod bedrock {
     #[doc = "Windy sounds"]
     pub const SUBTITLES_BLOCK_DRY_GRASS_AMBIENT: &str = "subtitles.block.dry_grass.ambient";
     #[doc = "Enchanting Table used"]
-    pub const SUBTITLES_BLOCK_ENCHANTMENT_TABLE_USE: &str = "subtitles.block.enchantment_table.use";
+    pub const SUBTITLES_BLOCK_ENCHANTING_TABLE_USE: &str = "subtitles.block.enchanting_table.use";
     #[doc = "Eye of Ender attaches"]
     pub const SUBTITLES_BLOCK_END_PORTAL_FRAME_FILL: &str = "subtitles.block.end_portal_frame.fill";
     #[doc = "End Portal opens"]
@@ -44385,6 +46047,12 @@ pub mod bedrock {
     pub const SUBTITLES_BLOCK_PORTAL_TRAVEL: &str = "subtitles.block.portal.travel";
     #[doc = "Portal noise intensifies"]
     pub const SUBTITLES_BLOCK_PORTAL_TRIGGER: &str = "subtitles.block.portal.trigger";
+    #[doc = "Noxious gas appears"]
+    pub const SUBTITLES_BLOCK_POTENT_SULFUR_NOXIOUS_GAS: &str =
+        "subtitles.block.potent_sulfur.noxious_gas";
+    #[doc = "Sulfur Spring bursts"]
+    pub const SUBTITLES_BLOCK_POTENT_SULFUR_GEYSER_ERUPTION_START: &str =
+        "subtitles.block.potent_sulfur.geyser_eruption_start";
     #[doc = "Pressure Plate clicks"]
     pub const SUBTITLES_BLOCK_PRESSURE_PLATE_CLICK: &str = "subtitles.block.pressure_plate.click";
     #[doc = "Shears carve"]
@@ -44439,6 +46107,8 @@ pub mod bedrock {
     pub const SUBTITLES_BLOCK_SNIFFER_EGG_PLOP: &str = "subtitles.block.sniffer_egg.plop";
     #[doc = "Sponge sucks"]
     pub const SUBTITLES_BLOCK_SPONGE_ABSORB: &str = "subtitles.block.sponge.absorb";
+    #[doc = "Straw Bed breaks"]
+    pub const SUBTITLES_BLOCK_STRAW_BED_BREAK_LEAVE: &str = "subtitles.block.straw_bed.break_leave";
     #[doc = "Berries pop"]
     pub const SUBTITLES_BLOCK_SWEET_BERRY_BUSH_PICK_BERRIES: &str =
         "subtitles.block.sweet_berry_bush.pick_berries";
@@ -44601,6 +46271,32 @@ pub mod bedrock {
     pub const SUBTITLES_ENTITY_BAT_HURT: &str = "subtitles.entity.bat.hurt";
     #[doc = "Bat takes off"]
     pub const SUBTITLES_ENTITY_BAT_TAKEOFF: &str = "subtitles.entity.bat.takeoff";
+    #[doc = "Kitten meows"]
+    pub const SUBTITLES_ENTITY_BABY_CAT_AMBIENT: &str = "subtitles.entity.baby_cat.ambient";
+    #[doc = "Kitten dies"]
+    pub const SUBTITLES_ENTITY_BABY_CAT_DEATH: &str = "subtitles.entity.baby_cat.death";
+    #[doc = "Kitten eats"]
+    pub const SUBTITLES_ENTITY_BABY_CAT_EAT: &str = "subtitles.entity.baby_cat.eat";
+    #[doc = "Kitten hurts"]
+    pub const SUBTITLES_ENTITY_BABY_CAT_HURT: &str = "subtitles.entity.baby_cat.hurt";
+    #[doc = "Chick peeps"]
+    pub const SUBTITLES_ENTITY_BABY_CHICKEN_AMBIENT: &str = "subtitles.entity.baby_chicken.ambient";
+    #[doc = "Chick dies"]
+    pub const SUBTITLES_ENTITY_BABY_CHICKEN_DEATH: &str = "subtitles.entity.baby_chicken.death";
+    #[doc = "Chick hurts"]
+    pub const SUBTITLES_ENTITY_BABY_CHICKEN_HURT: &str = "subtitles.entity.baby_chicken.hurt";
+    #[doc = "Foal neighs"]
+    pub const SUBTITLES_ENTITY_BABY_HORSE_AMBIENT: &str = "subtitles.entity.baby_horse.ambient";
+    #[doc = "Foal neighs"]
+    pub const SUBTITLES_ENTITY_BABY_HORSE_ANGRY: &str = "subtitles.entity.baby_horse.angry";
+    #[doc = "Foal breathes"]
+    pub const SUBTITLES_ENTITY_BABY_HORSE_BREATHE: &str = "subtitles.entity.baby_horse.breathe";
+    #[doc = "Foal dies"]
+    pub const SUBTITLES_ENTITY_BABY_HORSE_DEATH: &str = "subtitles.entity.baby_horse.death";
+    #[doc = "Foal eats"]
+    pub const SUBTITLES_ENTITY_BABY_HORSE_EAT: &str = "subtitles.entity.baby_horse.eat";
+    #[doc = "Foal hurts"]
+    pub const SUBTITLES_ENTITY_BABY_HORSE_HURT: &str = "subtitles.entity.baby_horse.hurt";
     #[doc = "Baby Nautilus chitters"]
     pub const SUBTITLES_ENTITY_BABY_NAUTILUS_AMBIENT: &str =
         "subtitles.entity.baby_nautilus.ambient";
@@ -44619,6 +46315,26 @@ pub mod bedrock {
     #[doc = "Baby Nautilus hurts"]
     pub const SUBTITLES_ENTITY_BABY_NAUTILUS_HURT_LAND: &str =
         "subtitles.entity.baby_nautilus.hurt_land";
+    #[doc = "Baby Pig oinks"]
+    pub const SUBTITLES_ENTITY_BABY_PIG_AMBIENT: &str = "subtitles.entity.baby_pig.ambient";
+    #[doc = "Baby Pig dies"]
+    pub const SUBTITLES_ENTITY_BABY_PIG_DEATH: &str = "subtitles.entity.baby_pig.death";
+    #[doc = "Baby Pig eats"]
+    pub const SUBTITLES_ENTITY_BABY_PIG_EAT: &str = "subtitles.entity.baby_pig.eat";
+    #[doc = "Baby Pig hurts"]
+    pub const SUBTITLES_ENTITY_BABY_PIG_HURT: &str = "subtitles.entity.baby_pig.hurt";
+    #[doc = "Puppy yips"]
+    pub const SUBTITLES_ENTITY_BABY_WOLF_AMBIENT: &str = "subtitles.entity.baby_wolf.ambient";
+    #[doc = "Puppy dies"]
+    pub const SUBTITLES_ENTITY_BABY_WOLF_DEATH: &str = "subtitles.entity.baby_wolf.death";
+    #[doc = "Puppy growls"]
+    pub const SUBTITLES_ENTITY_BABY_WOLF_GROWL: &str = "subtitles.entity.baby_wolf.growl";
+    #[doc = "Puppy hurts"]
+    pub const SUBTITLES_ENTITY_BABY_WOLF_HURT: &str = "subtitles.entity.baby_wolf.hurt";
+    #[doc = "Puppy pants"]
+    pub const SUBTITLES_ENTITY_BABY_WOLF_PANT: &str = "subtitles.entity.baby_wolf.pant";
+    #[doc = "Puppy whines"]
+    pub const SUBTITLES_ENTITY_BABY_WOLF_WHINE: &str = "subtitles.entity.baby_wolf.whine";
     #[doc = "Bee buzzes"]
     pub const SUBTITLES_ENTITY_BEE_AMBIENT: &str = "subtitles.entity.bee.ambient";
     #[doc = "Bee dies"]
@@ -45159,24 +46875,6 @@ pub mod bedrock {
     pub const SUBTITLES_ENTITY_HUSK_DEATH: &str = "subtitles.entity.husk.death";
     #[doc = "Husk hurts"]
     pub const SUBTITLES_ENTITY_HUSK_HURT: &str = "subtitles.entity.husk.hurt";
-    #[doc = "Illusioner murmurs"]
-    pub const SUBTITLES_ENTITY_ILLUSIONER_AMBIENT: &str = "subtitles.entity.illusioner.ambient";
-    #[doc = "Illusioner casts spell"]
-    pub const SUBTITLES_ENTITY_ILLUSIONER_CAST_SPELL: &str =
-        "subtitles.entity.illusioner.cast_spell";
-    #[doc = "Illusioner dies"]
-    pub const SUBTITLES_ENTITY_ILLUSIONER_DEATH: &str = "subtitles.entity.illusioner.death";
-    #[doc = "Illusioner hurts"]
-    pub const SUBTITLES_ENTITY_ILLUSIONER_HURT: &str = "subtitles.entity.illusioner.hurt";
-    #[doc = "Illusioner displaces"]
-    pub const SUBTITLES_ENTITY_ILLUSIONER_MIRROR_MOVE: &str =
-        "subtitles.entity.illusioner.mirror_move";
-    #[doc = "Illusioner prepares blindness"]
-    pub const SUBTITLES_ENTITY_ILLUSIONER_PREPARE_BLINDNESS: &str =
-        "subtitles.entity.illusioner.prepare_blindness";
-    #[doc = "Illusioner prepares mirror image"]
-    pub const SUBTITLES_ENTITY_ILLUSIONER_PREPARE_MIRROR: &str =
-        "subtitles.entity.illusioner.prepare_mirror";
     #[doc = "Iron Golem attacks"]
     pub const SUBTITLES_ENTITY_IRON_GOLEM_ATTACK: &str = "subtitles.entity.iron_golem.attack";
     #[doc = "Iron Golem breaks"]
@@ -45706,6 +47404,22 @@ pub mod bedrock {
     pub const SUBTITLES_ENTITY_STRIDER_IDLE: &str = "subtitles.entity.strider.idle";
     #[doc = "Strider retreats"]
     pub const SUBTITLES_ENTITY_STRIDER_RETREAT: &str = "subtitles.entity.strider.retreat";
+    #[doc = "Sulfur Cube full"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_ABSORB: &str = "subtitles.entity.sulfur_cube.absorb";
+    #[doc = "Sulfur Cube bounces"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_BOUNCE: &str = "subtitles.entity.sulfur_cube.bounce";
+    #[doc = "Sulfur Cube dies"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_DEATH: &str = "subtitles.entity.sulfur_cube.death";
+    #[doc = "Block Removed"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_EJECT: &str = "subtitles.entity.sulfur_cube.eject";
+    #[doc = "Sulfur Cube hit"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_HIT: &str = "subtitles.entity.sulfur_cube.hit";
+    #[doc = "Sulfur Cube hurts"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_HURT: &str = "subtitles.entity.sulfur_cube.hurt";
+    #[doc = "Sulfur Cube pushed"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_PUSH: &str = "subtitles.entity.sulfur_cube.push";
+    #[doc = "Sulfur Cube bounces"]
+    pub const SUBTITLES_ENTITY_SULFUR_CUBE_SQUISH: &str = "subtitles.entity.sulfur_cube.squish";
     #[doc = "Tadpole dies"]
     pub const SUBTITLES_ENTITY_TADPOLE_DEATH: &str = "subtitles.entity.tadpole.death";
     #[doc = "Tadpole flops"]
@@ -46086,6 +47800,9 @@ pub mod bedrock {
     pub const SUBTITLES_ITEM_BUCKET_FILL_AXOLOTL: &str = "subtitles.item.bucket.fill_axolotl";
     #[doc = "Fish captured"]
     pub const SUBTITLES_ITEM_BUCKET_FILL_FISH: &str = "subtitles.item.bucket.fill_fish";
+    #[doc = "Sulfur Cube scooped"]
+    pub const SUBTITLES_ITEM_BUCKET_FILL_SULFUR_CUBE: &str =
+        "subtitles.item.bucket.fill_sulfur_cube";
     #[doc = "Tadpole captured"]
     pub const SUBTITLES_ITEM_BUCKET_FILL_TADPOLE: &str = "subtitles.item.bucket.fill_tadpole";
     #[doc = "Bundle empties"]
@@ -46261,6 +47978,8 @@ pub mod bedrock {
     #[doc = "Zombie Nautilus recovers"]
     pub const SUBTITLES_ENTITY_ZOMBIE_NAUTILUS_DASH_READY_LAND: &str =
         "subtitles.entity.zombie_nautilus.dash_ready_land";
+    #[doc = "Zombie Nautilus swims"]
+    pub const SUBTITLES_ENTITY_ZOMBIE_NAUTILUS_SWIM: &str = "subtitles.entity.zombie_nautilus.swim";
     #[doc = "Nautilus Armor equips"]
     pub const SUBTITLES_ITEM_ARMOR_EQUIP_NAUTILUS: &str = "subtitles.item.armor.equip_nautilus";
     #[doc = "Nautilus Armor unequips"]
@@ -46271,4 +47990,325 @@ pub mod bedrock {
     #[doc = "Saddle equips"]
     pub const SUBTITLES_ITEM_UNDERWATER_SADDLE_EQUIP: &str =
         "subtitles.item.underwater_saddle.equip";
+    #[doc = "Starting Server"]
+    pub const SERVER_STARTING: &str = "server.starting";
+    #[doc = "Stopping Server"]
+    pub const SERVER_STOPPING: &str = "server.stopping";
+    #[doc = "Chat Logging"]
+    pub const CHATLOGGING_TITLE: &str = "chatlogging.title";
+    #[doc = "Chat messages may be monitored or reviewed by your school or organization, or their service providers. Chat is here to help you work together and learn.  Be respectful, be helpful, and have fun building!"]
+    pub const CHATLOGGING_DESCRIPTION: &str = "chatlogging.description";
+    #[doc = "Press :_input_key.sneak: to get up"]
+    pub const ACTION_HINT_EXIT_CONSOLE_CUSHION: &str = "action.hint.exit.console.cushion";
+    #[doc = "Get Up"]
+    pub const ACTION_HINT_EXIT_SCHEME_CUSHION: &str = "action.hint.exit.scheme.cushion";
+    #[doc = "Sit"]
+    pub const ACTION_INTERACT_RIDE_CUSHION: &str = "action.interact.ride.cushion";
+    #[doc = "Cushion"]
+    pub const ENTITY_CUSHION_NAME: &str = "entity.cushion.name";
+    #[doc = "Poplar Boat"]
+    pub const ITEM_BOAT_POPLAR_NAME: &str = "item.boat.poplar.name";
+    #[doc = "Poplar Boat with Chest"]
+    pub const ITEM_CHEST_BOAT_POPLAR_NAME: &str = "item.chest_boat.poplar.name";
+    #[doc = "Black Cushion"]
+    pub const ITEM_CUSHION_BLACK_NAME: &str = "item.cushion.black.name";
+    #[doc = "Blue Cushion"]
+    pub const ITEM_CUSHION_BLUE_NAME: &str = "item.cushion.blue.name";
+    #[doc = "Brown Cushion"]
+    pub const ITEM_CUSHION_BROWN_NAME: &str = "item.cushion.brown.name";
+    #[doc = "Cyan Cushion"]
+    pub const ITEM_CUSHION_CYAN_NAME: &str = "item.cushion.cyan.name";
+    #[doc = "Gray Cushion"]
+    pub const ITEM_CUSHION_GRAY_NAME: &str = "item.cushion.gray.name";
+    #[doc = "Green Cushion"]
+    pub const ITEM_CUSHION_GREEN_NAME: &str = "item.cushion.green.name";
+    #[doc = "Light Blue Cushion"]
+    pub const ITEM_CUSHION_LIGHTBLUE_NAME: &str = "item.cushion.lightBlue.name";
+    #[doc = "Lime Cushion"]
+    pub const ITEM_CUSHION_LIME_NAME: &str = "item.cushion.lime.name";
+    #[doc = "Magenta Cushion"]
+    pub const ITEM_CUSHION_MAGENTA_NAME: &str = "item.cushion.magenta.name";
+    #[doc = "Orange Cushion"]
+    pub const ITEM_CUSHION_ORANGE_NAME: &str = "item.cushion.orange.name";
+    #[doc = "Pink Cushion"]
+    pub const ITEM_CUSHION_PINK_NAME: &str = "item.cushion.pink.name";
+    #[doc = "Purple Cushion"]
+    pub const ITEM_CUSHION_PURPLE_NAME: &str = "item.cushion.purple.name";
+    #[doc = "Red Cushion"]
+    pub const ITEM_CUSHION_RED_NAME: &str = "item.cushion.red.name";
+    #[doc = "Light Gray Cushion"]
+    pub const ITEM_CUSHION_SILVER_NAME: &str = "item.cushion.silver.name";
+    #[doc = "White Cushion"]
+    pub const ITEM_CUSHION_WHITE_NAME: &str = "item.cushion.white.name";
+    #[doc = "Yellow Cushion"]
+    pub const ITEM_CUSHION_YELLOW_NAME: &str = "item.cushion.yellow.name";
+    #[doc = "Poplar Door"]
+    pub const ITEM_POPLAR_DOOR_NAME: &str = "item.poplar_door.name";
+    #[doc = "Poplar Hanging Sign"]
+    pub const ITEM_POPLAR_HANGING_SIGN_NAME: &str = "item.poplar_hanging_sign.name";
+    #[doc = "Poplar Sign"]
+    pub const ITEM_POPLAR_SIGN_NAME: &str = "item.poplar_sign.name";
+    #[doc = "Cushions"]
+    pub const ITEMGROUP_NAME_CUSHION: &str = "itemGroup.name.cushion";
+    #[doc = "Poplar Button"]
+    pub const TILE_POPLAR_BUTTON_NAME: &str = "tile.poplar_button.name";
+    #[doc = "Poplar Double Slab"]
+    pub const TILE_POPLAR_DOUBLE_SLAB_NAME: &str = "tile.poplar_double_slab.name";
+    #[doc = "Poplar Fence"]
+    pub const TILE_POPLAR_FENCE_NAME: &str = "tile.poplar_fence.name";
+    #[doc = "Poplar Fence Gate"]
+    pub const TILE_POPLAR_FENCE_GATE_NAME: &str = "tile.poplar_fence_gate.name";
+    #[doc = "Poplar Log"]
+    pub const TILE_POPLAR_LOG_NAME: &str = "tile.poplar_log.name";
+    #[doc = "Poplar Planks"]
+    pub const TILE_POPLAR_PLANKS_NAME: &str = "tile.poplar_planks.name";
+    #[doc = "Poplar Pressure Plate"]
+    pub const TILE_POPLAR_PRESSURE_PLATE_NAME: &str = "tile.poplar_pressure_plate.name";
+    #[doc = "Poplar Slab"]
+    pub const TILE_POPLAR_SLAB_NAME: &str = "tile.poplar_slab.name";
+    #[doc = "Poplar Stairs"]
+    pub const TILE_POPLAR_STAIRS_NAME: &str = "tile.poplar_stairs.name";
+    #[doc = "Poplar Trapdoor"]
+    pub const TILE_POPLAR_TRAPDOOR_NAME: &str = "tile.poplar_trapdoor.name";
+    #[doc = "Poplar Wood"]
+    pub const TILE_POPLAR_WOOD_NAME: &str = "tile.poplar_wood.name";
+    #[doc = "Stripped Poplar Log"]
+    pub const TILE_STRIPPED_POPLAR_LOG_NAME: &str = "tile.stripped_poplar_log.name";
+    #[doc = "Stripped Poplar Wood"]
+    pub const TILE_STRIPPED_POPLAR_WOOD_NAME: &str = "tile.stripped_poplar_wood.name";
+    #[doc = "Poplar Door"]
+    pub const TILE_POPLAR_DOOR_NAME: &str = "tile.poplar_door.name";
+    #[doc = "Poplar Hanging Sign"]
+    pub const TILE_POPLAR_HANGING_SIGN_NAME: &str = "tile.poplar_hanging_sign.name";
+    #[doc = "Poplar Sign"]
+    pub const TILE_POPLAR_STANDING_SIGN_NAME: &str = "tile.poplar_standing_sign.name";
+    #[doc = "Poplar Wall Sign"]
+    pub const TILE_POPLAR_WALL_SIGN_NAME: &str = "tile.poplar_wall_sign.name";
+    #[doc = "Poplar Sapling"]
+    pub const TILE_POPLAR_SAPLING_NAME: &str = "tile.poplar_sapling.name";
+    #[doc = "Orange Poplar Leaves"]
+    pub const TILE_ORANGE_POPLAR_LEAVES_NAME: &str = "tile.orange_poplar_leaves.name";
+    #[doc = "Red Poplar Leaves"]
+    pub const TILE_RED_POPLAR_LEAVES_NAME: &str = "tile.red_poplar_leaves.name";
+    #[doc = "Yellow Poplar Leaves"]
+    pub const TILE_YELLOW_POPLAR_LEAVES_NAME: &str = "tile.yellow_poplar_leaves.name";
+    #[doc = "Poplar Shelf"]
+    pub const TILE_POPLAR_SHELF_NAME: &str = "tile.poplar_shelf.name";
+    #[doc = "Red Shrub"]
+    pub const TILE_RED_SHRUB_NAME: &str = "tile.red_shrub.name";
+    #[doc = "Shelf Mushroom"]
+    pub const TILE_SHELF_MUSHROOM_NAME: &str = "tile.shelf_mushroom.name";
+    #[doc = "Blue Wool Stairs"]
+    pub const TILE_BLUE_WOOL_STAIRS_NAME: &str = "tile.blue_wool_stairs.name";
+    #[doc = "Red Wool Stairs"]
+    pub const TILE_RED_WOOL_STAIRS_NAME: &str = "tile.red_wool_stairs.name";
+    #[doc = "White Wool Stairs"]
+    pub const TILE_WHITE_WOOL_STAIRS_NAME: &str = "tile.white_wool_stairs.name";
+    #[doc = "Orange Wool Stairs"]
+    pub const TILE_ORANGE_WOOL_STAIRS_NAME: &str = "tile.orange_wool_stairs.name";
+    #[doc = "Magenta Wool Stairs"]
+    pub const TILE_MAGENTA_WOOL_STAIRS_NAME: &str = "tile.magenta_wool_stairs.name";
+    #[doc = "Light Blue Wool Stairs"]
+    pub const TILE_LIGHT_BLUE_WOOL_STAIRS_NAME: &str = "tile.light_blue_wool_stairs.name";
+    #[doc = "Yellow Wool Stairs"]
+    pub const TILE_YELLOW_WOOL_STAIRS_NAME: &str = "tile.yellow_wool_stairs.name";
+    #[doc = "Lime Wool Stairs"]
+    pub const TILE_LIME_WOOL_STAIRS_NAME: &str = "tile.lime_wool_stairs.name";
+    #[doc = "Pink Wool Stairs"]
+    pub const TILE_PINK_WOOL_STAIRS_NAME: &str = "tile.pink_wool_stairs.name";
+    #[doc = "Gray Wool Stairs"]
+    pub const TILE_GRAY_WOOL_STAIRS_NAME: &str = "tile.gray_wool_stairs.name";
+    #[doc = "Light Gray Wool Stairs"]
+    pub const TILE_LIGHT_GRAY_WOOL_STAIRS_NAME: &str = "tile.light_gray_wool_stairs.name";
+    #[doc = "Cyan Wool Stairs"]
+    pub const TILE_CYAN_WOOL_STAIRS_NAME: &str = "tile.cyan_wool_stairs.name";
+    #[doc = "Purple Wool Stairs"]
+    pub const TILE_PURPLE_WOOL_STAIRS_NAME: &str = "tile.purple_wool_stairs.name";
+    #[doc = "Green Wool Stairs"]
+    pub const TILE_GREEN_WOOL_STAIRS_NAME: &str = "tile.green_wool_stairs.name";
+    #[doc = "Brown Wool Stairs"]
+    pub const TILE_BROWN_WOOL_STAIRS_NAME: &str = "tile.brown_wool_stairs.name";
+    #[doc = "Black Wool Stairs"]
+    pub const TILE_BLACK_WOOL_STAIRS_NAME: &str = "tile.black_wool_stairs.name";
+    #[doc = "White Wool Slab"]
+    pub const TILE_WHITE_WOOL_SLAB_NAME: &str = "tile.white_wool_slab.name";
+    #[doc = "Light Gray Wool Slab"]
+    pub const TILE_LIGHT_GRAY_WOOL_SLAB_NAME: &str = "tile.light_gray_wool_slab.name";
+    #[doc = "Gray Wool Slab"]
+    pub const TILE_GRAY_WOOL_SLAB_NAME: &str = "tile.gray_wool_slab.name";
+    #[doc = "Black Wool Slab"]
+    pub const TILE_BLACK_WOOL_SLAB_NAME: &str = "tile.black_wool_slab.name";
+    #[doc = "Brown Wool Slab"]
+    pub const TILE_BROWN_WOOL_SLAB_NAME: &str = "tile.brown_wool_slab.name";
+    #[doc = "Red Wool Slab"]
+    pub const TILE_RED_WOOL_SLAB_NAME: &str = "tile.red_wool_slab.name";
+    #[doc = "Orange Wool Slab"]
+    pub const TILE_ORANGE_WOOL_SLAB_NAME: &str = "tile.orange_wool_slab.name";
+    #[doc = "Yellow Wool Slab"]
+    pub const TILE_YELLOW_WOOL_SLAB_NAME: &str = "tile.yellow_wool_slab.name";
+    #[doc = "Lime Wool Slab"]
+    pub const TILE_LIME_WOOL_SLAB_NAME: &str = "tile.lime_wool_slab.name";
+    #[doc = "Green Wool Slab"]
+    pub const TILE_GREEN_WOOL_SLAB_NAME: &str = "tile.green_wool_slab.name";
+    #[doc = "Cyan Wool Slab"]
+    pub const TILE_CYAN_WOOL_SLAB_NAME: &str = "tile.cyan_wool_slab.name";
+    #[doc = "Light Blue Wool Slab"]
+    pub const TILE_LIGHT_BLUE_WOOL_SLAB_NAME: &str = "tile.light_blue_wool_slab.name";
+    #[doc = "Blue Wool Slab"]
+    pub const TILE_BLUE_WOOL_SLAB_NAME: &str = "tile.blue_wool_slab.name";
+    #[doc = "Purple Wool Slab"]
+    pub const TILE_PURPLE_WOOL_SLAB_NAME: &str = "tile.purple_wool_slab.name";
+    #[doc = "Magenta Wool Slab"]
+    pub const TILE_MAGENTA_WOOL_SLAB_NAME: &str = "tile.magenta_wool_slab.name";
+    #[doc = "Pink Wool Slab"]
+    pub const TILE_PINK_WOOL_SLAB_NAME: &str = "tile.pink_wool_slab.name";
+    #[doc = "White Wool Double Slab"]
+    pub const TILE_WHITE_WOOL_DOUBLE_SLAB_NAME: &str = "tile.white_wool_double_slab.name";
+    #[doc = "Light Gray Wool Double Slab"]
+    pub const TILE_LIGHT_GRAY_WOOL_DOUBLE_SLAB_NAME: &str = "tile.light_gray_wool_double_slab.name";
+    #[doc = "Gray Wool Double Slab"]
+    pub const TILE_GRAY_WOOL_DOUBLE_SLAB_NAME: &str = "tile.gray_wool_double_slab.name";
+    #[doc = "Black Wool Double Slab"]
+    pub const TILE_BLACK_WOOL_DOUBLE_SLAB_NAME: &str = "tile.black_wool_double_slab.name";
+    #[doc = "Brown Wool Double Slab"]
+    pub const TILE_BROWN_WOOL_DOUBLE_SLAB_NAME: &str = "tile.brown_wool_double_slab.name";
+    #[doc = "Red Wool Double Slab"]
+    pub const TILE_RED_WOOL_DOUBLE_SLAB_NAME: &str = "tile.red_wool_double_slab.name";
+    #[doc = "Orange Wool Double Slab"]
+    pub const TILE_ORANGE_WOOL_DOUBLE_SLAB_NAME: &str = "tile.orange_wool_double_slab.name";
+    #[doc = "Yellow Wool Double Slab"]
+    pub const TILE_YELLOW_WOOL_DOUBLE_SLAB_NAME: &str = "tile.yellow_wool_double_slab.name";
+    #[doc = "Lime Wool Double Slab"]
+    pub const TILE_LIME_WOOL_DOUBLE_SLAB_NAME: &str = "tile.lime_wool_double_slab.name";
+    #[doc = "Green Wool Double Slab"]
+    pub const TILE_GREEN_WOOL_DOUBLE_SLAB_NAME: &str = "tile.green_wool_double_slab.name";
+    #[doc = "Cyan Wool Double Slab"]
+    pub const TILE_CYAN_WOOL_DOUBLE_SLAB_NAME: &str = "tile.cyan_wool_double_slab.name";
+    #[doc = "Light Blue Wool Double Slab"]
+    pub const TILE_LIGHT_BLUE_WOOL_DOUBLE_SLAB_NAME: &str = "tile.light_blue_wool_double_slab.name";
+    #[doc = "Blue Wool Double Slab"]
+    pub const TILE_BLUE_WOOL_DOUBLE_SLAB_NAME: &str = "tile.blue_wool_double_slab.name";
+    #[doc = "Purple Wool Double Slab"]
+    pub const TILE_PURPLE_WOOL_DOUBLE_SLAB_NAME: &str = "tile.purple_wool_double_slab.name";
+    #[doc = "Magenta Wool Double Slab"]
+    pub const TILE_MAGENTA_WOOL_DOUBLE_SLAB_NAME: &str = "tile.magenta_wool_double_slab.name";
+    #[doc = "Pink Wool Double Slab"]
+    pub const TILE_PINK_WOOL_DOUBLE_SLAB_NAME: &str = "tile.pink_wool_double_slab.name";
+    #[doc = "Yellow Concrete Stairs"]
+    pub const TILE_YELLOW_CONCRETE_STAIRS_NAME: &str = "tile.yellow_concrete_stairs.name";
+    #[doc = "White Concrete Stairs"]
+    pub const TILE_WHITE_CONCRETE_STAIRS_NAME: &str = "tile.white_concrete_stairs.name";
+    #[doc = "Light Gray Concrete Stairs"]
+    pub const TILE_LIGHT_GRAY_CONCRETE_STAIRS_NAME: &str = "tile.light_gray_concrete_stairs.name";
+    #[doc = "Gray Concrete Stairs"]
+    pub const TILE_GRAY_CONCRETE_STAIRS_NAME: &str = "tile.gray_concrete_stairs.name";
+    #[doc = "Black Concrete Stairs"]
+    pub const TILE_BLACK_CONCRETE_STAIRS_NAME: &str = "tile.black_concrete_stairs.name";
+    #[doc = "Brown Concrete Stairs"]
+    pub const TILE_BROWN_CONCRETE_STAIRS_NAME: &str = "tile.brown_concrete_stairs.name";
+    #[doc = "Red Concrete Stairs"]
+    pub const TILE_RED_CONCRETE_STAIRS_NAME: &str = "tile.red_concrete_stairs.name";
+    #[doc = "Orange Concrete Stairs"]
+    pub const TILE_ORANGE_CONCRETE_STAIRS_NAME: &str = "tile.orange_concrete_stairs.name";
+    #[doc = "Lime Concrete Stairs"]
+    pub const TILE_LIME_CONCRETE_STAIRS_NAME: &str = "tile.lime_concrete_stairs.name";
+    #[doc = "Green Concrete Stairs"]
+    pub const TILE_GREEN_CONCRETE_STAIRS_NAME: &str = "tile.green_concrete_stairs.name";
+    #[doc = "Cyan Concrete Stairs"]
+    pub const TILE_CYAN_CONCRETE_STAIRS_NAME: &str = "tile.cyan_concrete_stairs.name";
+    #[doc = "Light Blue Concrete Stairs"]
+    pub const TILE_LIGHT_BLUE_CONCRETE_STAIRS_NAME: &str = "tile.light_blue_concrete_stairs.name";
+    #[doc = "Blue Concrete Stairs"]
+    pub const TILE_BLUE_CONCRETE_STAIRS_NAME: &str = "tile.blue_concrete_stairs.name";
+    #[doc = "Purple Concrete Stairs"]
+    pub const TILE_PURPLE_CONCRETE_STAIRS_NAME: &str = "tile.purple_concrete_stairs.name";
+    #[doc = "Magenta Concrete Stairs"]
+    pub const TILE_MAGENTA_CONCRETE_STAIRS_NAME: &str = "tile.magenta_concrete_stairs.name";
+    #[doc = "Pink Concrete Stairs"]
+    pub const TILE_PINK_CONCRETE_STAIRS_NAME: &str = "tile.pink_concrete_stairs.name";
+    #[doc = "White Concrete Slab"]
+    pub const TILE_WHITE_CONCRETE_SLAB_NAME: &str = "tile.white_concrete_slab.name";
+    #[doc = "Light Gray Concrete Slab"]
+    pub const TILE_LIGHT_GRAY_CONCRETE_SLAB_NAME: &str = "tile.light_gray_concrete_slab.name";
+    #[doc = "Gray Concrete Slab"]
+    pub const TILE_GRAY_CONCRETE_SLAB_NAME: &str = "tile.gray_concrete_slab.name";
+    #[doc = "Black Concrete Slab"]
+    pub const TILE_BLACK_CONCRETE_SLAB_NAME: &str = "tile.black_concrete_slab.name";
+    #[doc = "Brown Concrete Slab"]
+    pub const TILE_BROWN_CONCRETE_SLAB_NAME: &str = "tile.brown_concrete_slab.name";
+    #[doc = "Red Concrete Slab"]
+    pub const TILE_RED_CONCRETE_SLAB_NAME: &str = "tile.red_concrete_slab.name";
+    #[doc = "Orange Concrete Slab"]
+    pub const TILE_ORANGE_CONCRETE_SLAB_NAME: &str = "tile.orange_concrete_slab.name";
+    #[doc = "Yellow Concrete Slab"]
+    pub const TILE_YELLOW_CONCRETE_SLAB_NAME: &str = "tile.yellow_concrete_slab.name";
+    #[doc = "Lime Concrete Slab"]
+    pub const TILE_LIME_CONCRETE_SLAB_NAME: &str = "tile.lime_concrete_slab.name";
+    #[doc = "Green Concrete Slab"]
+    pub const TILE_GREEN_CONCRETE_SLAB_NAME: &str = "tile.green_concrete_slab.name";
+    #[doc = "Cyan Concrete Slab"]
+    pub const TILE_CYAN_CONCRETE_SLAB_NAME: &str = "tile.cyan_concrete_slab.name";
+    #[doc = "Light Blue Concrete Slab"]
+    pub const TILE_LIGHT_BLUE_CONCRETE_SLAB_NAME: &str = "tile.light_blue_concrete_slab.name";
+    #[doc = "Blue Concrete Slab"]
+    pub const TILE_BLUE_CONCRETE_SLAB_NAME: &str = "tile.blue_concrete_slab.name";
+    #[doc = "Purple Concrete Slab"]
+    pub const TILE_PURPLE_CONCRETE_SLAB_NAME: &str = "tile.purple_concrete_slab.name";
+    #[doc = "Magenta Concrete Slab"]
+    pub const TILE_MAGENTA_CONCRETE_SLAB_NAME: &str = "tile.magenta_concrete_slab.name";
+    #[doc = "Pink Concrete Slab"]
+    pub const TILE_PINK_CONCRETE_SLAB_NAME: &str = "tile.pink_concrete_slab.name";
+    #[doc = "White Concrete Double Slab"]
+    pub const TILE_WHITE_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.white_concrete_double_slab.name";
+    #[doc = "Light Gray Concrete Double Slab"]
+    pub const TILE_LIGHT_GRAY_CONCRETE_DOUBLE_SLAB_NAME: &str =
+        "tile.light_gray_concrete_double_slab.name";
+    #[doc = "Gray Concrete Double Slab"]
+    pub const TILE_GRAY_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.gray_concrete_double_slab.name";
+    #[doc = "Black Concrete Double Slab"]
+    pub const TILE_BLACK_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.black_concrete_double_slab.name";
+    #[doc = "Brown Concrete Double Slab"]
+    pub const TILE_BROWN_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.brown_concrete_double_slab.name";
+    #[doc = "Red Concrete Double Slab"]
+    pub const TILE_RED_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.red_concrete_double_slab.name";
+    #[doc = "Orange Concrete Double Slab"]
+    pub const TILE_ORANGE_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.orange_concrete_double_slab.name";
+    #[doc = "Yellow Concrete Double Slab"]
+    pub const TILE_YELLOW_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.yellow_concrete_double_slab.name";
+    #[doc = "Lime Concrete Double Slab"]
+    pub const TILE_LIME_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.lime_concrete_double_slab.name";
+    #[doc = "Green Concrete Double Slab"]
+    pub const TILE_GREEN_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.green_concrete_double_slab.name";
+    #[doc = "Cyan Concrete Double Slab"]
+    pub const TILE_CYAN_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.cyan_concrete_double_slab.name";
+    #[doc = "Light Blue Concrete Double Slab"]
+    pub const TILE_LIGHT_BLUE_CONCRETE_DOUBLE_SLAB_NAME: &str =
+        "tile.light_blue_concrete_double_slab.name";
+    #[doc = "Blue Concrete Double Slab"]
+    pub const TILE_BLUE_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.blue_concrete_double_slab.name";
+    #[doc = "Purple Concrete Double Slab"]
+    pub const TILE_PURPLE_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.purple_concrete_double_slab.name";
+    #[doc = "Magenta Concrete Double Slab"]
+    pub const TILE_MAGENTA_CONCRETE_DOUBLE_SLAB_NAME: &str =
+        "tile.magenta_concrete_double_slab.name";
+    #[doc = "Pink Concrete Double Slab"]
+    pub const TILE_PINK_CONCRETE_DOUBLE_SLAB_NAME: &str = "tile.pink_concrete_double_slab.name";
+    #[doc = "Straw Bed"]
+    pub const TILE_STRAW_BED_NAME: &str = "tile.straw_bed.name";
+    #[doc = "Straw Bed"]
+    pub const ITEM_STRAW_BED_NAME: &str = "item.straw_bed.name";
+    #[doc = "Leaves rustle"]
+    pub const SUBTITLES_BLOCK_POPLAR_LEAVES_AMBIENT: &str = "subtitles.block.poplar_leaves.ambient";
+    #[doc = "Jumping on Poplar Leaves"]
+    pub const SUBTITLES_BLOCK_POPLAR_LEAVES_JUMP: &str = "subtitles.block.poplar_leaves.jump";
+    #[doc = "Landing on Poplar Leaves"]
+    pub const SUBTITLES_BLOCK_POPLAR_LEAVES_LAND: &str = "subtitles.block.poplar_leaves.land";
+    #[doc = "Cushion breaks"]
+    pub const SUBTITLES_ENTITY_CUSHION_BREAK: &str = "subtitles.entity.cushion.break";
+    #[doc = "Cushion placed"]
+    pub const SUBTITLES_ENTITY_CUSHION_PLACE: &str = "subtitles.entity.cushion.place";
+    #[doc = "Gets up from Cushion"]
+    pub const SUBTITLES_ENTITY_CUSHION_GET_UP: &str = "subtitles.entity.cushion.get_up";
+    #[doc = "Sits on Cushion"]
+    pub const SUBTITLES_ENTITY_CUSHION_SIT: &str = "subtitles.entity.cushion.sit";
 }

@@ -1,16 +1,12 @@
+// Last verified for v2169
+
 use crate::{codec::var_ulong::VarULong, serial::PacketRead};
 use pumpkin_macros::packet;
-use std::io::{Error, Read};
 
+/// Sent by the client after receiving PlayStatus(PlayerSpawn) to signal that world initialization is complete.
+#[derive(PacketRead)]
 #[packet(113)]
 pub struct SSetLocalPlayerAsInitialized {
-    pub runtime_entity_id: VarULong,
-}
-
-impl PacketRead for SSetLocalPlayerAsInitialized {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        Ok(Self {
-            runtime_entity_id: VarULong::read(reader)?,
-        })
-    }
+    /// Runtime entity ID assigned to the player in `StartGame`.
+    pub player_id: VarULong,
 }

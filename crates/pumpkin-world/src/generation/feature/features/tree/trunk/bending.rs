@@ -31,21 +31,21 @@ impl BendingTrunkPlacer {
         below_trunk_provider: &BlockStateProvider,
         trunk_block: &BlockState,
     ) -> (Vec<TreeNode>, Vec<BlockPos>) {
-        let horizontal_directions = BlockDirection::horizontal();
-        let direction = horizontal_directions[random.next_bounded_i32(4) as usize];
+        let direction = BlockDirection::random_horizontal(random);
         let log_height = height as i32 - 1;
         let mut pos = start_pos;
 
-        TrunkPlacer::set_dirt(
+        let mut trunk_poses = Vec::new();
+        let mut nodes = Vec::new();
+        if TrunkPlacer::set_dirt(
             block_registry,
             chunk,
             random,
             &pos.down(),
             below_trunk_provider,
-        );
-
-        let mut trunk_poses = Vec::new();
-        let mut nodes = Vec::new();
+        ) {
+            trunk_poses.push(pos.down());
+        }
 
         for i in 0..=log_height {
             if i + 1 >= log_height + random.next_bounded_i32(2) {

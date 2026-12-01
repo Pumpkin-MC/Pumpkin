@@ -1,103 +1,22 @@
 use super::{ChunkLevel, ChunkPos, HashMapType, LevelChannel};
 use crate::chunk_system::chunk_state::StagedChunkEnum; // Fixed path
-use itertools::Itertools;
 use std::cmp::min;
-use std::collections::VecDeque;
 use std::collections::hash_map::Entry;
 use std::fmt::Write;
-use std::mem::swap;
+use std::mem::take;
 use std::sync::Arc;
 use tracing::debug;
-
-struct LevelCache(i32, i32, usize, [(i8, i8); 256 * 256]);
-
-#[expect(clippy::large_stack_arrays)]
-impl LevelCache {
-    const fn new() -> Self {
-        Self(0, 0, 0, [(0, 0); 256 * 256])
-    }
-}
-impl LevelCache {
-    fn clean(&mut self, pos: ChunkPos, level: i8) {
-        let dst = ChunkLoading::MAX_LEVEL - level + 1;
-        self.0 = pos.x - dst as i32;
-        self.1 = pos.y - dst as i32;
-        self.2 = (dst as usize) << 1 | 1;
-        self.3[..self.2 * self.2].fill((-127, -127));
-    }
-    fn get(&mut self, map: &ChunkLevel, pos: ChunkPos) -> i8 {
-        let dx = (pos.x - self.0) as usize;
-        let dy = (pos.y - self.1) as usize;
-        debug_assert!(pos.x >= self.0 && pos.y >= self.1);
-        let value = &mut self.3[dx * self.2 + dy];
-        if value.0 == -127 {
-            value.0 = *map.get(&pos).unwrap_or(&ChunkLoading::MAX_LEVEL);
-            value.1 = value.0;
-        }
-        value.1
-    }
-    fn set(&mut self, map: &ChunkLevel, pos: ChunkPos, level: i8) {
-        let dx = (pos.x - self.0) as usize;
-        let dy = (pos.y - self.1) as usize;
-        debug_assert!(pos.x >= self.0 && pos.y >= self.1);
-        let value = &mut self.3[dx * self.2 + dy];
-        if value.0 == -127 {
-            value.0 = *map.get(&pos).unwrap_or(&ChunkLoading::MAX_LEVEL);
-        }
-        value.1 = level;
-    }
-    fn write(
-        &self,
-        map: &mut ChunkLevel,
-        change: &mut HashMapType<ChunkPos, (StagedChunkEnum, StagedChunkEnum)>,
-    ) {
-        for i in 0..self.2 {
-            for j in 0..self.2 {
-                let value = self.3[i * self.2 + j];
-                if value.0 != value.1 {
-                    let pos = ChunkPos::new(i as i32 + self.0, j as i32 + self.1);
-                    if value.1 == ChunkLoading::MAX_LEVEL {
-                        map.remove(&pos);
-                    } else {
-                        map.insert(pos, value.1);
-                    }
-                    let value = (
-                        StagedChunkEnum::level_to_stage(value.0),
-                        StagedChunkEnum::level_to_stage(value.1),
-                    );
-                    if value.0 == value.1 {
-                        continue;
-                    }
-                    match change.entry(pos) {
-                        Entry::Occupied(mut entry) => {
-                            let i = entry.get_mut();
-                            debug_assert_eq!(i.1, value.0);
-                            if i.0 == value.1 {
-                                entry.remove();
-                            } else {
-                                i.1 = value.1;
-                            }
-                        }
-                        Entry::Vacant(entry) => {
-                            entry.insert(value);
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
 
 pub struct ChunkLoading {
     pub is_priority_dirty: bool,
     pub pos_level: ChunkLevel,
     change: HashMapType<ChunkPos, (StagedChunkEnum, StagedChunkEnum)>,
+    /// Levels written to `pos_level` since the last send, in order, with `MAX_LEVEL` for
+    /// removed entries.
+    level_change: Vec<(ChunkPos, i8)>,
     pub ticket: HashMapType<ChunkPos, Vec<i8>>, // TODO lifetime & id
     pub high_priority: Vec<ChunkPos>,
     pub sender: Arc<LevelChannel>,
-    pub increase_update: VecDeque<(ChunkPos, i8)>,
-    pub decrease_update: VecDeque<(ChunkPos, i8)>,
-    cache: LevelCache,
 }
 
 impl ChunkLoading {
@@ -110,13 +29,13 @@ impl ChunkLoading {
             let Some(&level) = levels.iter().min() else {
                 continue;
             };
-            let range = Self::MAX_LEVEL - level - 1;
-            for dx in -range..=range {
-                for dy in -range..=range {
+            let range = (Self::MAX_LEVEL - level - 1).max(0) as u8;
+            for r in 0..=range {
+                let ring_level = level + r as i8;
+                for &(dx, dy) in pumpkin_data::chunk_view_lut::get_chebyshev_ring(r) {
                     let new_pos = ticket_pos.add_raw(dx as i32, dy as i32);
-                    let level_from_source = level + dx.abs().max(dy.abs());
                     let i = temp.entry(new_pos).or_insert(Self::MAX_LEVEL);
-                    *i = min(*i, level_from_source);
+                    *i = min(*i, ring_level);
                 }
             }
         }
@@ -202,26 +121,55 @@ impl ChunkLoading {
             is_priority_dirty: true,
             pos_level: ChunkLevel::default(),
             change: HashMapType::default(),
+            level_change: Vec::new(),
             ticket: HashMapType::default(),
             high_priority: Vec::new(),
             sender,
-            increase_update: VecDeque::default(),
-            decrease_update: VecDeque::default(),
-            cache: LevelCache::new(),
+        }
+    }
+
+    fn record_change(
+        change: &mut HashMapType<ChunkPos, (StagedChunkEnum, StagedChunkEnum)>,
+        level_change: &mut Vec<(ChunkPos, i8)>,
+        pos: ChunkPos,
+        old_level: i8,
+        new_level: i8,
+    ) {
+        if old_level == new_level {
+            return;
+        }
+        level_change.push((pos, new_level));
+        let old_stage = StagedChunkEnum::level_to_stage(old_level);
+        let new_stage = StagedChunkEnum::level_to_stage(new_level);
+        if old_stage == new_stage {
+            return;
+        }
+        match change.entry(pos) {
+            Entry::Occupied(mut entry) => {
+                let i = entry.get_mut();
+                debug_assert_eq!(i.1, old_stage);
+                if i.0 == new_stage {
+                    entry.remove();
+                } else {
+                    i.1 = new_stage;
+                }
+            }
+            Entry::Vacant(entry) => {
+                entry.insert((old_stage, new_stage));
+            }
         }
     }
 
     pub fn send_change(&mut self) {
         // debug!("sending change");
-        if !self.change.is_empty() {
-            let mut tmp = HashMapType::default();
-            swap(&mut tmp, &mut self.change);
+        // Stage changes can cancel out while their level writes stay, so check both.
+        if !self.change.is_empty() || !self.level_change.is_empty() {
+            let change = (take(&mut self.change), take(&mut self.level_change));
             if self.is_priority_dirty {
                 self.is_priority_dirty = false;
-                self.sender
-                    .set_both((tmp, self.pos_level.clone()), self.high_priority.clone());
+                self.sender.set_both(change, self.high_priority.clone());
             } else {
-                self.sender.set_level((tmp, self.pos_level.clone()));
+                self.sender.set_level(change);
             }
         }
         if self.is_priority_dirty {
@@ -230,96 +178,22 @@ impl ChunkLoading {
         }
     }
 
-    fn run_increase_update(&mut self) {
-        while let Some((pos, level)) = self.increase_update.pop_front() {
-            debug_assert!(level < Self::MAX_LEVEL);
-            if level > self.cache.get(&self.pos_level, pos) {
-                continue;
-            }
-            debug_assert_eq!(level, self.cache.get(&self.pos_level, pos));
-            let spread_level = level + 1;
-            if spread_level >= Self::MAX_LEVEL {
-                continue;
-            }
-            for dx in -1..2 {
-                for dy in -1..2 {
-                    let new_pos = pos.add_raw(dx, dy);
-                    if new_pos != pos {
-                        self.check_then_push(new_pos, spread_level);
-                    }
-                }
-            }
-        }
-    }
-
-    fn check_then_push(&mut self, pos: ChunkPos, level: i8) {
-        debug_assert!(level < Self::MAX_LEVEL);
-        let old = self.cache.get(&self.pos_level, pos);
-        if old <= level {
-            return;
-        }
-        self.cache.set(&self.pos_level, pos, level);
-        self.increase_update.push_back((pos, level));
-    }
-
-    fn run_decrease_update(&mut self, pos: ChunkPos, range: i32) {
-        while let Some((pos, level)) = self.decrease_update.pop_front() {
-            debug_assert!(level < Self::MAX_LEVEL);
-            let spread_level = level + 1;
-            for dx in -1..2 {
-                for dy in -1..2 {
-                    let new_pos = pos.add_raw(dx, dy);
-                    if new_pos == pos {
-                        continue;
-                    }
-                    let new_pos_level = self.cache.get(&self.pos_level, new_pos);
-                    if new_pos_level == Self::MAX_LEVEL {
-                        continue;
-                    }
-                    debug_assert!(new_pos_level <= spread_level);
-                    if new_pos_level == spread_level {
-                        self.cache.set(&self.pos_level, new_pos, Self::MAX_LEVEL);
-                        if spread_level < Self::MAX_LEVEL {
-                            self.decrease_update.push_back((new_pos, spread_level));
-                        }
-                    } else {
-                        self.increase_update.push_back((new_pos, new_pos_level));
-                    }
-                }
-            }
-        }
-
-        for (ticket_pos, levels) in &self.ticket {
-            if (ticket_pos.x - pos.x).abs() <= range && (ticket_pos.y - pos.y).abs() <= range {
-                let Some(&level) = levels.iter().min() else {
-                    continue;
-                };
-                debug_assert!(level < Self::MAX_LEVEL);
-                let old = self.cache.get(&self.pos_level, *ticket_pos);
-                if old <= level {
-                    continue;
-                }
-                self.cache.set(&self.pos_level, *ticket_pos, level);
-                self.increase_update.push_back((*ticket_pos, level));
-            }
-        }
-        self.run_increase_update();
-    }
-
     pub fn add_force_ticket(&mut self, pos: ChunkPos) {
         // debug!("add force ticket at {pos:?}");
         self.high_priority.push(pos);
         self.is_priority_dirty = true;
         self.add_ticket(pos, Self::FULL_CHUNK_LEVEL);
     }
+
     pub fn remove_force_ticket(&mut self, pos: ChunkPos) {
         // debug!("remove force ticket at {pos:?}");
-        if let Some((index, _)) = self.high_priority.iter().find_position(|x| **x == pos) {
+        if let Some(index) = self.high_priority.iter().position(|x| *x == pos) {
             self.high_priority.remove(index);
         }
         self.is_priority_dirty = true;
         self.remove_ticket(pos, Self::FULL_CHUNK_LEVEL);
     }
+
     pub fn add_ticket(&mut self, pos: ChunkPos, level: i8) {
         // debug!("add ticket at {pos:?} level {level}");
         debug_assert!(level < Self::MAX_LEVEL);
@@ -336,15 +210,42 @@ impl ChunkLoading {
         if old <= level {
             return;
         }
-        self.cache.clean(pos, level);
-        self.cache.set(&self.pos_level, pos, level);
 
-        debug_assert!(self.increase_update.is_empty());
-        self.increase_update.push_back((pos, level));
-        self.run_increase_update();
-        self.cache.write(&mut self.pos_level, &mut self.change);
+        let max_range = (Self::MAX_LEVEL - level - 1).max(0) as u8;
+        for r in 0..=max_range {
+            let ring_level = level + r as i8;
+            for &(dx, dy) in pumpkin_data::chunk_view_lut::get_chebyshev_ring(r) {
+                let p = pos.add_raw(dx as i32, dy as i32);
+                match self.pos_level.entry(p) {
+                    Entry::Occupied(mut entry) => {
+                        let cur = *entry.get();
+                        if cur > ring_level {
+                            *entry.get_mut() = ring_level;
+                            Self::record_change(
+                                &mut self.change,
+                                &mut self.level_change,
+                                p,
+                                cur,
+                                ring_level,
+                            );
+                        }
+                    }
+                    Entry::Vacant(entry) => {
+                        entry.insert(ring_level);
+                        Self::record_change(
+                            &mut self.change,
+                            &mut self.level_change,
+                            p,
+                            Self::MAX_LEVEL,
+                            ring_level,
+                        );
+                    }
+                }
+            }
+        }
         debug_assert!(self.debug_check_error());
     }
+
     pub fn remove_ticket(&mut self, pos: ChunkPos, level: i8) {
         // debug!("remove ticket at {pos:?} level {level}");
         debug_assert!(level < Self::MAX_LEVEL);
@@ -352,28 +253,66 @@ impl ChunkLoading {
             // warn!("No ticket found at {pos:?}");
             return;
         };
-        let Some((index, _)) = vec.iter().find_position(|x| **x == level) else {
+        let Some(index) = vec.iter().position(|x| *x == level) else {
             // warn!("No ticket found at {pos:?}");
             return;
         };
         vec.remove(index);
-        match self.pos_level.entry(pos) {
-            Entry::Occupied(entry) => {
-                let old_level = *entry.get();
-                let source = *vec.iter().min().unwrap_or(&Self::MAX_LEVEL);
-                if vec.is_empty() {
-                    self.ticket.remove(&pos);
-                }
-                if level == old_level && source != level {
-                    self.cache.clean(pos, old_level);
-                    self.cache.set(&self.pos_level, pos, Self::MAX_LEVEL);
-                    debug_assert!(self.decrease_update.is_empty());
-                    self.decrease_update.push_back((pos, level));
-                    self.run_decrease_update(pos, (Self::MAX_LEVEL - level - 1) as i32);
-                    self.cache.write(&mut self.pos_level, &mut self.change);
+        let source = *vec.iter().min().unwrap_or(&Self::MAX_LEVEL);
+        if vec.is_empty() {
+            self.ticket.remove(&pos);
+        }
+
+        let old_level = *self.pos_level.get(&pos).unwrap_or(&Self::MAX_LEVEL);
+        if level != old_level || source == level {
+            debug_assert!(self.debug_check_error());
+            return;
+        }
+
+        let range = (Self::MAX_LEVEL - old_level - 1).max(0) as u8;
+
+        let nearby_tickets: Vec<(ChunkPos, i8)> = self
+            .ticket
+            .iter()
+            .filter_map(|(&t_pos, levels)| {
+                let &min_lvl = levels.iter().min()?;
+                let t_range = (Self::MAX_LEVEL - min_lvl - 1).max(0) as i32;
+                ((t_pos.x - pos.x).abs() <= range as i32 + t_range
+                    && (t_pos.y - pos.y).abs() <= range as i32 + t_range)
+                    .then_some((t_pos, min_lvl))
+            })
+            .collect();
+
+        for r in 0..=range {
+            let removed_contrib = old_level + r as i8;
+            for &(dx, dy) in pumpkin_data::chunk_view_lut::get_chebyshev_ring(r) {
+                let p = pos.add_raw(dx as i32, dy as i32);
+                let cur = *self.pos_level.get(&p).unwrap_or(&Self::MAX_LEVEL);
+                if cur == removed_contrib {
+                    let mut new_level = Self::MAX_LEVEL;
+                    for &(t_pos, t_level) in &nearby_tickets {
+                        let dist = (p.x - t_pos.x).abs().max((p.y - t_pos.y).abs()) as i8;
+                        let lvl = t_level + dist;
+                        if lvl < new_level {
+                            new_level = lvl;
+                        }
+                    }
+                    if new_level != cur {
+                        if new_level == Self::MAX_LEVEL {
+                            self.pos_level.remove(&p);
+                        } else {
+                            self.pos_level.insert(p, new_level);
+                        }
+                        Self::record_change(
+                            &mut self.change,
+                            &mut self.level_change,
+                            p,
+                            cur,
+                            new_level,
+                        );
+                    }
                 }
             }
-            Entry::Vacant(_) => panic!(),
         }
         debug_assert!(self.debug_check_error());
     }
@@ -435,4 +374,64 @@ fn test() {
 
         println!("\nloading level:\n{header}\n{grid}");
     }
+}
+
+// The scheduler rebuilds the level map from the sent deltas, so every send must leave its
+// copy equal to `pos_level`, including levels that changed without a stage change.
+#[test]
+fn level_deltas_rebuild_pos_level() {
+    let channel = Arc::new(LevelChannel::new());
+    let mut loading = ChunkLoading::new(channel.clone());
+    let mut mirror = ChunkLevel::default();
+    let mut sends = 0;
+
+    let steps: [(bool, (i32, i32), i8); 8] = [
+        (true, (0, 0), ChunkLoading::FULL_CHUNK_LEVEL),
+        // Also lowers levels near the center whose stage stays `Full`.
+        (true, (0, 0), 30),
+        (true, (3, 2), ChunkLoading::FULL_CHUNK_LEVEL),
+        (false, (0, 0), 30),
+        (true, (20, 20), 27),
+        (false, (0, 0), ChunkLoading::FULL_CHUNK_LEVEL),
+        (false, (20, 20), 27),
+        (false, (3, 2), ChunkLoading::FULL_CHUNK_LEVEL),
+    ];
+    for (add, pos, level) in steps {
+        if add {
+            loading.add_ticket(pos.into(), level);
+        } else {
+            loading.remove_ticket(pos.into(), level);
+        }
+        loading.send_change();
+        if let (Some((_, levels)), _) = channel.get() {
+            sends += 1;
+            for (pos, level) in levels {
+                if level >= ChunkLoading::MAX_LEVEL {
+                    mirror.remove(&pos);
+                } else {
+                    mirror.insert(pos, level);
+                }
+            }
+            assert_eq!(mirror, loading.pos_level);
+        }
+    }
+    assert_eq!(sends, 7);
+    assert!(mirror.is_empty());
+}
+
+// Adding and removing a ticket in one batch cancels its stage changes, but its level writes
+// still have to be sent, or they pile up until the next stage change.
+#[test]
+fn canceled_stage_changes_still_send_levels() {
+    let channel = Arc::new(LevelChannel::new());
+    let mut loading = ChunkLoading::new(channel.clone());
+    loading.add_ticket((0, 0).into(), ChunkLoading::FULL_CHUNK_LEVEL);
+    loading.remove_ticket((0, 0).into(), ChunkLoading::FULL_CHUNK_LEVEL);
+    loading.send_change();
+    let (Some((stages, levels)), _) = channel.get() else {
+        panic!("level writes were not sent");
+    };
+    assert!(stages.is_empty());
+    assert!(!levels.is_empty());
+    assert!(loading.level_change.is_empty());
 }
