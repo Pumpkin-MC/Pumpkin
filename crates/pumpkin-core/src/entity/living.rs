@@ -24,6 +24,7 @@ use uuid::Uuid;
 use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
 use crate::entity::NBTStorage;
+use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
@@ -101,8 +102,6 @@ pub struct LivingEntity {
     pub death_time: AtomicU8,
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
-    /// The distance the entity has been falling.
-    pub fall_distance: AtomicCell<f32>,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
@@ -201,7 +200,7 @@ impl EffectParticle {
     }
 }
 
-fn is_allowed_by_team_rules(
+pub(crate) fn is_allowed_by_team_rules(
     own_team: Option<&crate::world::scoreboard::Team>,
     their_team: Option<&crate::world::scoreboard::Team>,
 ) -> bool {
@@ -494,7 +493,6 @@ impl LivingEntity {
             remove_stinger_time: AtomicI32::new(0),
             last_damage_taken: AtomicCell::new(0.0),
             absorption: AtomicCell::new(0.0),
-            fall_distance: AtomicCell::new(0.0),
             death_time: AtomicU8::new(0),
             dead: AtomicBool::new(false),
             item_use_time: AtomicI32::new(0),
@@ -2119,7 +2117,7 @@ impl LivingEntity {
         if self.has_effect(&StatusEffect::SLOW_FALLING)
             || self.has_effect(&StatusEffect::LEVITATION)
         {
-            self.fall_distance.store(0.0);
+            self.entity.fall_distance.store(0.0);
         }
 
         // Vanilla Mob.isEffectiveAi / Mannequin.isEffectiveAi: non-effective AI entities don't travel.
@@ -2573,7 +2571,7 @@ impl LivingEntity {
 
     fn apply_climbing_speed(&self, caller: &dyn EntityBase) {
         if caller.on_climbable() {
-            self.fall_distance.store(0.0);
+            self.entity.fall_distance.store(0.0);
 
             let mut velo = self.entity.velocity.load();
 
@@ -2683,16 +2681,18 @@ impl LivingEntity {
         {
             return;
         }
+        // TODO: vanilla `Entity.checkFallDamage` adds the landing move's `ya` before the ground
+        // check, so it counts towards the fall.
         if ground {
-            let fall_distance = self.fall_distance.swap(0.0);
+            let fall_distance = self.entity.fall_distance.swap(0.0);
             if fall_distance > 0.0 {
                 self.on_changed_block(caller, self.entity.block_pos.load());
                 if let Some(player) = caller.get_player() {
                     let current_y = self.entity.pos.load().y;
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::FallFromHeight {
-                            distance_y: f64::from(fall_distance),
-                            from_y: current_y + f64::from(fall_distance),
+                            distance_y: fall_distance,
+                            from_y: current_y + fall_distance,
                             to_y: current_y,
                         },
                     );
@@ -2715,12 +2715,12 @@ impl LivingEntity {
             let new_fall_distance = if !self.should_prevent_fall_damage()
                 && !self.should_prevent_fall_damage_in_area()
             {
-                let distance = self.fall_distance.load();
-                distance - (height_difference as f32)
+                let distance = self.entity.fall_distance.load();
+                distance - f64::from(height_difference as f32)
             } else {
-                0f32
+                0.0
             };
-            self.fall_distance.store(new_fall_distance);
+            self.entity.fall_distance.store(new_fall_distance);
         }
     }
 
@@ -2728,19 +2728,26 @@ impl LivingEntity {
     pub fn handle_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
         caller.get_mob().map_or_else(
             || self.cause_fall_damage(caller, fall_distance, damage_modifier),
-            |mob| mob.cause_fall_damage(caller, fall_distance, damage_modifier),
+            |mob| {
+                crate::entity::mob::Mob::cause_fall_damage(
+                    mob,
+                    caller,
+                    fall_distance,
+                    damage_modifier,
+                )
+            },
         )
     }
 
     pub fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
         let may_fly = caller.get_player().is_some_and(|player| {
@@ -2782,9 +2789,7 @@ impl LivingEntity {
             self.current_impulse_impact_pos
                 .load()
                 .map_or(fall_distance, |impact_pos| {
-                    let effective = f64::from(fall_distance)
-                        .min(impact_pos.y - self.entity.pos.load().y)
-                        as f32;
+                    let effective = fall_distance.min(impact_pos.y - self.entity.pos.load().y);
                     if effective <= 0.0 {
                         self.reset_current_impulse_context();
                     } else {
@@ -2793,7 +2798,8 @@ impl LivingEntity {
                     effective
                 });
 
-        self.propagate_fall_to_passengers(effective_fall_distance, damage_modifier);
+        self.entity
+            .propagate_fall_to_passengers(effective_fall_distance, damage_modifier);
         let damage = self.calculate_fall_damage(caller, effective_fall_distance, damage_modifier);
         if damage <= 0 {
             return false;
@@ -2808,7 +2814,7 @@ impl LivingEntity {
     fn calculate_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
     ) -> i32 {
         caller.get_mob().map_or_else(
@@ -2817,30 +2823,16 @@ impl LivingEntity {
         )
     }
 
-    pub fn base_fall_damage(&self, fall_distance: f32, damage_modifier: f32) -> i32 {
+    pub fn base_fall_damage(&self, fall_distance: f64, damage_modifier: f32) -> i32 {
         if self.is_immune_to_fall_damage() {
             return 0;
         }
-        let fall_power = f64::from(fall_distance) + 1.0E-6
-            - self.get_attribute_value(&Attributes::SAFE_FALL_DISTANCE);
+        let fall_power =
+            fall_distance + 1.0E-6 - self.get_attribute_value(&Attributes::SAFE_FALL_DISTANCE);
         (fall_power
             * f64::from(damage_modifier)
             * self.get_attribute_value(&Attributes::FALL_DAMAGE_MULTIPLIER))
         .floor() as i32
-    }
-
-    pub fn propagate_fall_to_passengers(&self, fall_distance: f32, damage_modifier: f32) {
-        let passengers = self
-            .entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in passengers {
-            if let Some(living) = passenger.get_living_entity() {
-                living.handle_fall_damage(passenger.as_ref(), fall_distance, damage_modifier);
-            }
-        }
     }
 
     /// Vanilla `getFallDamageSound`.
@@ -3462,7 +3454,7 @@ impl LivingEntity {
     /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
     /// damage reduction, item durability loss, and attacker weapon disable cooldown.
     #[allow(clippy::too_many_lines)]
-    fn apply_item_blocking(
+    pub(crate) fn apply_item_blocking(
         &self,
         caller: &dyn EntityBase,
         world: &crate::world::World,
@@ -3848,7 +3840,7 @@ impl LivingEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
         // Clear fall/fire state
-        self.fall_distance.store(0f32);
+        self.entity.fall_distance.store(0.0);
         self.reset_current_impulse_context();
         self.death_time.store(0, Relaxed);
         self.entity.extinguish();
@@ -3905,12 +3897,9 @@ impl LivingEntity {
 impl LivingEntity {
     pub fn write_living_nbt(&self, nbt: &mut NbtCompound) {
         // Avoid persisting a lethal fall distance when the entity is dead to prevent death loops
-        let fall_distance = if self.dead.load(Relaxed) {
-            0.0
-        } else {
-            self.fall_distance.load()
-        };
-        nbt.put_double("fall_distance", f64::from(fall_distance));
+        if self.dead.load(Relaxed) {
+            nbt.put_double("fall_distance", 0.0);
+        }
         let invulnerable_time = self.hurt_cooldown.load(Relaxed);
         if invulnerable_time > 0 {
             nbt.put_int("invulnerable_time", invulnerable_time);
@@ -4033,16 +4022,9 @@ impl LivingEntity {
     }
 
     pub fn read_living_nbt_non_mut(&self, nbt: &NbtCompound) {
-        // Load fall distance, but if this entity is currently marked dead ensure we don't restore
-        // a lethal fall distance that would immediately re-kill on spawn.
-        let fall_distance = nbt
-            .get_numeric_float("fall_distance")
-            .or_else(|| nbt.get_numeric_float("FallDistance"))
-            .unwrap_or(0.0);
+        // A dead entity must not restore a lethal fall distance that re-kills it on spawn.
         if self.dead.load(Relaxed) {
-            self.fall_distance.store(0.0);
-        } else {
-            self.fall_distance.store(fall_distance);
+            self.entity.fall_distance.store(0.0);
         }
         self.hurt_cooldown
             .store(nbt.get_int("invulnerable_time").unwrap_or(0), Relaxed);
@@ -4619,7 +4601,7 @@ impl LivingEntity {
         if dmg_to_health > 0.0 || absorbed_damage > 0.0 {
             let current_tick = world.get_world_age();
             let fall_location = FallLocation::get_current_fall_location(self, &world);
-            let fall_distance = self.fall_distance.load();
+            let fall_distance = self.entity.fall_distance.load();
 
             {
                 let mut tracker = self
@@ -4642,6 +4624,39 @@ impl LivingEntity {
 
     pub fn damage(&self, caller: &dyn EntityBase, amount: f32, damage_type: DamageType) -> bool {
         self.damage_with_context(caller, amount, damage_type, None, None, None)
+    }
+
+    /// Vanilla `LivingEntity.knockback`.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn knockback(
+        &self,
+        caller: &dyn EntityBase,
+        strength: f64,
+        x: f64,
+        z: f64,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        damage: f32,
+    ) {
+        if caller.get_mob().is_some_and(|mob| {
+            mob.mob_knockback(
+                strength,
+                x,
+                z,
+                cause.or(source).map(EntityBase::get_entity),
+                damage,
+                false,
+            )
+        }) {
+            return;
+        }
+        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
+        self.entity.apply_knockback(
+            knockback_after_resistance(strength, resistance),
+            x,
+            z,
+            source.map(EntityBase::get_entity),
+        );
     }
 
     /// Vanilla `LivingEntity.dealDefaultKnockback`.
@@ -4667,25 +4682,7 @@ impl LivingEntity {
                     (pos.x - target_pos.x, pos.z - target_pos.z)
                 })
         };
-        if caller.get_mob().is_some_and(|mob| {
-            mob.mob_knockback(
-                0.4,
-                dx,
-                dz,
-                cause.or(source).map(EntityBase::get_entity),
-                damage,
-                false,
-            )
-        }) {
-            return;
-        }
-        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
-        self.entity.apply_knockback(
-            knockback_after_resistance(0.4, resistance),
-            dx,
-            dz,
-            source.map(EntityBase::get_entity),
-        );
+        self.knockback(caller, 0.4, dx, dz, source, cause, damage);
     }
 }
 
@@ -4910,18 +4907,7 @@ impl EntityBase for LivingEntity {
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
                 // Consume item
-                if let Some(food) = item.get_data_component::<FoodImpl>()
-                    && let Some(player) = caller.get_player()
-                {
-                    player
-                        .hunger_manager
-                        .eat(player, food.nutrition as u8, food.saturation);
-                    self.entity.world.load().play_bedrock_level_sound(
-                        "burp",
-                        &self.entity.pos.load(),
-                        -1,
-                    );
-                }
+                self.on_consume_food(caller, item);
 
                 if caller.get_player().is_none()
                     && item.get_data_component::<ConsumableImpl>().is_some()
@@ -5182,6 +5168,37 @@ impl LivingEntity {
         }
     }
 
+    fn on_consume_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        let Some(food) = item.get_data_component::<FoodImpl>() else {
+            return;
+        };
+        let world = self.entity.world.load();
+        let pos = self.entity.pos.load();
+        let mut rng = rand::rng();
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+            world.play_sound_event_fine(
+                &consumable.sound_event,
+                SoundCategory::Neutral,
+                &pos,
+                1.0,
+                rng.triangle(1.0, 0.4) as f32,
+            );
+        }
+        if let Some(player) = caller.get_player() {
+            player
+                .hunger_manager
+                .eat(player, food.nutrition as u8, food.saturation);
+            world.play_sound_fine(
+                Sound::EntityPlayerBurp,
+                SoundCategory::Players,
+                &pos,
+                0.5,
+                rng.random_range(0.9..1.0),
+            );
+            world.play_bedrock_level_sound("burp", &pos, -1);
+        }
+    }
+
     /// Applies data-driven `apply_effects` consume effects after an item completes use.
     /// Vanilla: `Consumable.onConsume` invokes every configured effect server-side.
     fn apply_consumable_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
@@ -5252,7 +5269,7 @@ impl LivingEntity {
 
                     let destination = self.entity.pos.load();
                     if destination != center {
-                        self.fall_distance.store(0.0);
+                        self.entity.fall_distance.store(0.0);
                         self.reset_current_impulse_context();
                         // Vanilla broadcasts entity event 46 (teleport particles) on success.
                         world.send_entity_status(

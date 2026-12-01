@@ -3,6 +3,7 @@ use metrics::{Gauge, Histogram, describe_gauge, describe_histogram, gauge, histo
 use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusRecorder};
 use std::{
     net::SocketAddr,
+    num::NonZeroUsize,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
@@ -97,7 +98,8 @@ fn exporter_builder() -> Result<PrometheusBuilder, metrics_exporter_prometheus::
 }
 
 pub fn start(server: &Arc<Server>) {
-    let configured_address = &server.advanced_config.monitoring.address;
+    let config = &server.advanced_config.monitoring;
+    let configured_address = &config.address;
     let address = match configured_address.parse::<SocketAddr>() {
         Ok(address) => address,
         Err(err) => {
@@ -127,7 +129,10 @@ pub fn start(server: &Arc<Server>) {
     let recorder = Arc::new(recorder);
     let (background, tick_collector) = metrics::with_local_recorder(recorder.as_ref(), || {
         server.set_monitoring(Monitoring::register());
-        (BackgroundMetrics::register(), TickCollector::register())
+        (
+            BackgroundMetrics::register(),
+            TickCollector::register(NonZeroUsize::from(config.tick_tail_window).get()),
+        )
     });
 
     info!("Prometheus metrics endpoint is listening on http://{address}/metrics");
