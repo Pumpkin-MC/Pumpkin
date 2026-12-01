@@ -133,13 +133,29 @@ pub struct PreferredBlock {
     pub chance: f32,
 }
 
+/// Sound selection used when launching a long jump.
+#[derive(Clone, Copy)]
+enum JumpSound {
+    Fixed(Sound),
+    Dynamic(fn(&dyn Mob) -> Sound),
+}
+
+impl JumpSound {
+    fn resolve(self, mob: &dyn Mob) -> Sound {
+        match self {
+            Self::Fixed(sound) => sound,
+            Self::Dynamic(resolver) => resolver(mob),
+        }
+    }
+}
+
 /// Jumps to a random reachable spot the mob could not simply walk to.
 pub struct LongJumpToRandomPos {
     time_between_long_jumps: TimeBetweenLongJumps,
     max_long_jump_height: i32,
     max_long_jump_width: i32,
     max_jump_velocity_multiplier: f32,
-    jump_sound: Sound,
+    jump_sound: JumpSound,
     acceptable_landing_spot: fn(&dyn Mob, BlockPos) -> bool,
     preferred: Option<PreferredBlock>,
     jump_candidates: Vec<PossibleJump>,
@@ -159,6 +175,48 @@ impl LongJumpToRandomPos {
         max_long_jump_width: i32,
         max_jump_velocity_multiplier: f32,
         jump_sound: Sound,
+        acceptable_landing_spot: fn(&dyn Mob, BlockPos) -> bool,
+        preferred: Option<PreferredBlock>,
+    ) -> Self {
+        Self::with_sound_source(
+            time_between_long_jumps,
+            max_long_jump_height,
+            max_long_jump_width,
+            max_jump_velocity_multiplier,
+            JumpSound::Fixed(jump_sound),
+            acceptable_landing_spot,
+            preferred,
+        )
+    }
+
+    /// Creates a long-jump behavior whose launch sound depends on mob state (e.g. screaming goats).
+    #[must_use]
+    pub const fn new_with_dynamic_sound(
+        time_between_long_jumps: TimeBetweenLongJumps,
+        max_long_jump_height: i32,
+        max_long_jump_width: i32,
+        max_jump_velocity_multiplier: f32,
+        jump_sound: fn(&dyn Mob) -> Sound,
+        acceptable_landing_spot: fn(&dyn Mob, BlockPos) -> bool,
+        preferred: Option<PreferredBlock>,
+    ) -> Self {
+        Self::with_sound_source(
+            time_between_long_jumps,
+            max_long_jump_height,
+            max_long_jump_width,
+            max_jump_velocity_multiplier,
+            JumpSound::Dynamic(jump_sound),
+            acceptable_landing_spot,
+            preferred,
+        )
+    }
+
+    const fn with_sound_source(
+        time_between_long_jumps: TimeBetweenLongJumps,
+        max_long_jump_height: i32,
+        max_long_jump_width: i32,
+        max_jump_velocity_multiplier: f32,
+        jump_sound: JumpSound,
         acceptable_landing_spot: fn(&dyn Mob, BlockPos) -> bool,
         preferred: Option<PreferredBlock>,
     ) -> Self {
@@ -377,7 +435,7 @@ impl Behavior for LongJumpToRandomPos {
                 .velocity
                 .store(chosen_jump * (length_with_jump_boost / length));
             tick.state.set(types::LONG_JUMP_MID_JUMP, true);
-            let sound = self.jump_sound;
+            let sound = self.jump_sound.resolve(tick.mob);
             let position = entity.pos.load();
             let world = tick.world.clone();
             tick.defer(move |mob| {

@@ -17,6 +17,7 @@ mod doors_trapdoors_gates_variants;
 mod entities_and_ai;
 mod fluids_and_sponge;
 mod furnace_smelting;
+mod goat;
 mod golems;
 mod lamps_bulbs_and_noteblocks_extended;
 mod leashed_bucket;
@@ -83,6 +84,9 @@ static REGISTER_BUILTIN_TEST_FUNCTIONS: Once = Once::new();
 pub fn ensure_builtin_test_functions_registered() {
     REGISTER_BUILTIN_TEST_FUNCTIONS.call_once(|| {
         register_test_function("pumpkin:allay_interaction", allay_interaction::test_allay_interaction);
+        register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);
+        register_test_function("pumpkin:goat_rams_target_with_damage_and_knockback", goat::test_goat_rams_target_with_damage_and_knockback);
+        register_test_function("pumpkin:goat_snaps_horn_on_block", goat::test_goat_snaps_horn_on_block);
         register_test_function("pumpkin:polar_bear_cub_defense_and_target_lifecycle", polar_bear::test_polar_bear_cub_defense_and_target_lifecycle);
         register_test_function("pumpkin:shearing_tool_loot_and_item_events", sheep_shearing::test_shearing_tool_loot_and_item_events);
         register_test_function("pumpkin:sign_authorization_click_commands_and_applicators", sign_authorization::test_sign_authorization_click_commands_and_applicators);
