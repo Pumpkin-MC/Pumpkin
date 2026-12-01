@@ -5,6 +5,7 @@ Build with `cargo build --locked -p pumpkin --features monitoring` to enable the
 ```toml
 [monitoring]
 address = "0.0.0.0:9090"
+tick_tail_window = 6000
 ```
 
 The exporter serves metrics at `/metrics` and also responds on other paths. It serves its health check at `/health`. The listener uses plain HTTP and has no authentication. If only a native scraper on the same host needs access, set the address to `127.0.0.1:9090`. An invalid address or bind failure is logged and the game server continues running.
@@ -28,7 +29,7 @@ Start Pumpkin on the Docker host with monitoring enabled and its default listene
 ./tools/monitoring/up.sh
 ```
 
-The first run uses OpenSSL to generate a Grafana admin password and saves it in `tools/monitoring/.env`. Later runs reuse that file. On the Docker host, open `http://127.0.0.1:3000` and sign in as `admin` with the saved password. Grafana reaches Prometheus over the Compose network at `http://prometheus:9090`. Prometheus has no published host port.
+The first run uses OpenSSL to generate a Grafana admin password and saves it in `tools/monitoring/.env`. Later runs reuse that file. On the Docker host, open `http://127.0.0.1:3000` and sign in as `admin` with the saved password. Grafana disables self-registration and anonymous access and marks session cookies as Secure. Grafana reaches Prometheus over the Compose network at `http://prometheus:9090`. Prometheus has no published host port.
 
 For public access, run an HTTPS reverse proxy on the Docker host and forward the Grafana domain to `http://127.0.0.1:3000`. Set `GRAFANA_ROOT_URL=https://grafana.example.com/` in `tools/monitoring/.env`, using your public Grafana URL, then run `up.sh` to apply it. Sign in using the HTTPS URL. Bind Pumpkin’s `/metrics` listener to a private host address that the Prometheus container can reach, and update the scrape target as needed. Forward only Grafana through the public proxy. [Grafana reverse proxy guide](https://grafana.com/tutorials/run-grafana-behind-a-proxy/)
 
@@ -46,6 +47,10 @@ Run `./tools/monitoring/down.sh` to stop the stack and keep its data and saved p
 
 Dashboard panels hide automatically when none of their queries return data for the selected time range. The grid closes the gaps as panels appear and disappear.
 
+Use the Grafana time picker to change the Peak tick time window. Prometheus records the number of ticks above five seconds from the difference between the two cumulative buckets. Until the selected range contains at least two recording samples, the panel uses the histogram estimate. For a standalone Prometheus setup, load `tick-rules.yml` through `rule_files` to enable overflow detection.
+
+To change the scrape cadence, set `scrape_interval` in `prometheus.yml`, the rule group `interval` in `tick-rules.yml`, and Grafana's datasource `timeInterval` in `grafana-datasource.yml` to the same value, then recreate the stack. To change the slow-tail averaging window, set `monitoring.tick_tail_window` in `pumpkin.toml` to a tick count from 1 to 65,535 and restart Pumpkin. It defaults to 6,000 captured ticks, or about five minutes at 20 TPS.
+
 ## Metrics
 
 | Metric | Meaning |
@@ -53,7 +58,7 @@ Dashboard panels hide automatically when none of their queries return data for t
 | `pumpkin_ticks_total` | Completed server ticks, including ticks while frozen or sprinting. |
 | `pumpkin_tick_duration_seconds` | Histogram of tick work time, using the same duration as Pumpkin's tick statistics. |
 | `pumpkin_tick_duration_min_seconds`, `pumpkin_tick_duration_max_seconds` | Shortest and longest completed ticks since the exporter started. |
-| `pumpkin_tick_duration_tail_mean_seconds` | Mean of the slowest 1% or 0.1% of the last 6,000 captured ticks, selected by the `tail` label. |
+| `pumpkin_tick_duration_tail_mean_seconds` | Mean of the slowest 1% or 0.1% of captured ticks in the configured tick window, selected by the `tail` label. |
 | `pumpkin_tick_overruns_total` | Ticks whose work exceeded 50 ms, independent of the configured tick rate. |
 | `pumpkin_tick_consecutive_overruns` | Current streak of completed ticks over 50 ms. |
 | `pumpkin_tick_budget_seconds` | Configured target period. Divide average tick work by this value for budget utilization, or subtract average work from it for headroom. |
