@@ -259,7 +259,7 @@ impl BedrockClient {
         #[cfg(feature = "monitoring")]
         let network_metrics = server
             .upgrade()
-            .and_then(|server| Some(server.monitoring.get()?.network.bedrock.clone()));
+            .and_then(|server| Some(server.monitoring()?.network.bedrock.clone()));
         #[cfg(feature = "monitoring")]
         let (writer, reader) = {
             let (mut writer, mut reader) = (writer, reader);

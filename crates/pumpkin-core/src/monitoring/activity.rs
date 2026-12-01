@@ -290,7 +290,7 @@ impl Population {
         self.block_entities.set(blocks as f64);
         self.islands.set(islands as f64);
         self.other_worlds.set(other_players as f64);
-        if let Some(metrics) = server.monitoring.get() {
+        if let Some(metrics) = server.monitoring() {
             metrics.activity.observe_players(online);
         }
     }

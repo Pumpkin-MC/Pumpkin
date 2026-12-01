@@ -9,8 +9,6 @@ services:
       - --storage.tsdb.retention.time=7d
     extra_hosts:
       - host.docker.internal:host-gateway
-    ports:
-      - "0.0.0.0:9091:9090"
     volumes:
       - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - prometheus-data:/prometheus
@@ -22,8 +20,9 @@ services:
     environment:
       GF_SECURITY_ADMIN_PASSWORD: "${GRAFANA_ADMIN_PASSWORD:?Run tools/monitoring/up.sh to generate a Grafana admin password}"
       GF_DASHBOARDS_DEFAULT_HOME_DASHBOARD_PATH: /etc/pumpkin/dashboards/overview.json
+      GF_SERVER_ROOT_URL: "${GRAFANA_ROOT_URL:-http://127.0.0.1:3000/}"
     ports:
-      - "0.0.0.0:3000:3000"
+      - "127.0.0.1:3000:3000"
     volumes:
       - ./grafana-datasource.yml:/etc/grafana/provisioning/datasources/prometheus.yml:ro
       - ./grafana-dashboards.yml:/etc/grafana/provisioning/dashboards/pumpkin.yml:ro
