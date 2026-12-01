@@ -7,6 +7,7 @@ use super::memory::position_tracker::PositionTracker;
 pub mod animal_make_love;
 pub mod animal_panic;
 pub mod baby_follow_adult;
+pub mod charge_attack;
 pub mod count_down_cooldown_ticks;
 pub mod crisis;
 pub mod croak;
@@ -37,6 +38,7 @@ pub mod stay_close_to_target;
 pub mod stop_attacking_if_target_invalid;
 pub mod swim;
 pub mod timed;
+pub mod transport_items_between_containers;
 pub mod try_find_land;
 pub mod try_find_liquid;
 pub mod try_lay_spawn_on_fluid_near_land;
@@ -46,6 +48,7 @@ pub mod work;
 
 pub use animal_make_love::AnimalMakeLove;
 pub use animal_panic::AnimalPanic;
+pub use charge_attack::ChargeAttack;
 pub use count_down_cooldown_ticks::CountDownCooldownTicks;
 pub use do_nothing::DoNothing;
 pub use follow_temptation::FollowTemptation;
@@ -87,3 +90,6 @@ pub fn required_memories_of(
 ) -> Box<[MemoryModuleId]> {
     conditions.iter().map(|(id, _)| *id).collect()
 }
+
+#[cfg(test)]
+mod villager_effects_tests;
