@@ -698,9 +698,18 @@ mod tests {
         equipment.put(&EquipmentSlot::CHEST, ItemStack::new(1, &Item::STONE));
         equipment.put(&EquipmentSlot::FEET, ItemStack::new(1, &Item::DIRT));
 
-        assert!(get_clicked_slot(1.0, false, &equipment) == EquipmentSlot::CHEST);
-        assert!(get_clicked_slot(0.2, false, &equipment) == EquipmentSlot::FEET);
-        assert!(get_clicked_slot(0.5, true, &equipment) == EquipmentSlot::CHEST);
+        assert_eq!(
+            get_clicked_slot(1.0, false, &equipment).get_slot_index(),
+            EquipmentSlot::CHEST.get_slot_index()
+        );
+        assert_eq!(
+            get_clicked_slot(0.2, false, &equipment).get_slot_index(),
+            EquipmentSlot::FEET.get_slot_index()
+        );
+        assert_eq!(
+            get_clicked_slot(0.5, true, &equipment).get_slot_index(),
+            EquipmentSlot::CHEST.get_slot_index()
+        );
     }
 
     #[test]
@@ -708,7 +717,10 @@ mod tests {
         let mut equipment = EntityEquipment::new();
         equipment.put(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::STONE));
 
-        assert!(get_clicked_slot(1.3, false, &equipment) == EquipmentSlot::OFF_HAND);
+        assert_eq!(
+            get_clicked_slot(1.3, false, &equipment).get_slot_index(),
+            EquipmentSlot::OFF_HAND.get_slot_index()
+        );
     }
 
     #[test]
