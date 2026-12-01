@@ -299,7 +299,7 @@ impl Population {
         self.islands.set(islands as f64);
         self.encoded_chunks.set(encoded_chunk_bytes as f64);
         self.other_worlds.set(other_players as f64);
-        if let Some(metrics) = server.monitoring.get() {
+        if let Some(metrics) = server.monitoring() {
             metrics.activity.observe_players(online);
         }
     }

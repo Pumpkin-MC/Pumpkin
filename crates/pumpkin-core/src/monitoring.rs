@@ -1,20 +1,13 @@
 use crate::{net::ClientPlatform, server::Server};
-use axum::{
-    Router,
-    extract::State,
-    http::{StatusCode, header},
-    response::IntoResponse,
-    routing::get,
-};
 use metrics::{Gauge, Histogram, describe_gauge, describe_histogram, gauge, histogram};
-use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusHandle, PrometheusRecorder};
+use metrics_exporter_prometheus::{PrometheusBuilder, PrometheusRecorder};
 use std::{
     net::SocketAddr,
     sync::{Arc, atomic::Ordering},
     time::Duration,
 };
 use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
-use tokio::{net::TcpListener, time::MissedTickBehavior};
+use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
 pub mod activity;
@@ -136,7 +129,7 @@ fn exporter_builder() -> Result<PrometheusBuilder, metrics_exporter_prometheus::
         )
 }
 
-pub async fn start(server: &Arc<Server>) {
+pub fn start(server: &Arc<Server>) {
     let configured_address = &server.advanced_config.monitoring.address;
     let address = match configured_address.parse::<SocketAddr>() {
         Ok(address) => address,
@@ -152,19 +145,22 @@ pub async fn start(server: &Arc<Server>) {
             return;
         }
     };
-    let listener = match TcpListener::bind(address).await {
-        Ok(listener) => listener,
+    let (recorder, exporter) = match builder
+        .with_http_listener(address)
+        .upkeep_timeout(Duration::from_secs(1))
+        .build()
+    {
+        Ok(exporter) => exporter,
         Err(err) => {
-            warn!("Failed to bind Prometheus endpoint at {address}: {err}");
+            warn!("Failed to start Prometheus endpoint at {address}: {err}");
             return;
         }
     };
 
-    let recorder = Arc::new(builder.build_recorder());
-    let handle = recorder.handle();
+    let recorder = Arc::new(recorder);
     let (background, tick_collector, cpu, population, memory) =
         metrics::with_local_recorder(recorder.as_ref(), || {
-            let _ = server.monitoring.set(Monitoring::register());
+            server.set_monitoring(Monitoring::register());
             (
                 BackgroundMetrics::register(),
                 TickCollector::register(),
@@ -174,23 +170,19 @@ pub async fn start(server: &Arc<Server>) {
             )
         });
 
-    if let Some(monitoring) = server.monitoring.get() {
+    if let Some(monitoring) = server.monitoring() {
         for world in server.worlds.load().iter() {
             world.level.attach_monitoring(&monitoring.world.metrics);
             let _ = world.monitoring_activity.set(monitoring.activity.clone());
         }
     }
-    let address = listener.local_addr().unwrap_or(address);
-    info!("Prometheus metrics listening at http://{address}/metrics");
+    info!("Prometheus metrics endpoint is listening on http://{address}/metrics");
     let stop = server.stop_token.clone();
-    let app = router(handle.clone());
     server.spawn_task(async move {
-        let serve =
-            axum::serve(listener, app).with_graceful_shutdown(stop.clone().cancelled_owned());
         tokio::select! {
-            result = serve => {
+            result = exporter => {
                 if let Err(err) = result {
-                    warn!("Prometheus endpoint stopped: {err}");
+                    warn!("Prometheus endpoint stopped: {err:?}");
                 }
             }
             () = stop.cancelled() => {}
@@ -198,7 +190,6 @@ pub async fn start(server: &Arc<Server>) {
     });
     server.spawn_task(collect_ticks(
         server.clone(),
-        handle,
         recorder.clone(),
         tick_collector,
     ));
@@ -212,35 +203,12 @@ pub async fn start(server: &Arc<Server>) {
     ));
 }
 
-fn router(handle: PrometheusHandle) -> Router {
-    Router::new()
-        .route("/metrics", get(scrape))
-        .with_state(handle)
-}
-
-async fn scrape(State(handle): State<PrometheusHandle>) -> Result<impl IntoResponse, StatusCode> {
-    let body = tokio::task::spawn_blocking(move || handle.render())
-        .await
-        .map_err(|err| {
-            warn!("Failed to render Prometheus metrics: {err}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-    Ok((
-        [(
-            header::CONTENT_TYPE,
-            "text/plain; version=0.0.4; charset=utf-8",
-        )],
-        body,
-    ))
-}
-
 async fn collect_ticks(
     server: Arc<Server>,
-    handle: PrometheusHandle,
     recorder: Arc<PrometheusRecorder>,
     mut collector: TickCollector,
 ) {
-    let Some(monitoring) = server.monitoring.get() else {
+    let Some(monitoring) = server.monitoring() else {
         return;
     };
     let mut interval = tokio::time::interval(Duration::from_secs(1));
@@ -255,7 +223,6 @@ async fn collect_ticks(
                 monitoring.network.collect();
                 monitoring.world.collect();
                 monitoring.activity.collect();
-                handle.run_upkeep();
             }
         }
     }
@@ -287,7 +254,7 @@ async fn collect_background(
             _ = interval.tick() => {}
         }
         metrics.collect_players(&server);
-        if let Some(monitoring) = server.monitoring.get() {
+        if let Some(monitoring) = server.monitoring() {
             monitoring.network.sample_queues(&server);
             let world = monitoring.world.clone();
             let snapshot = server.clone();
@@ -344,43 +311,5 @@ async fn collect_background(
                 }
             }
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
-
-    #[tokio::test]
-    async fn exposes_a_scrape_only_at_metrics() {
-        let recorder = exporter_builder().unwrap().build_recorder();
-        let metrics = metrics::with_local_recorder(&recorder, BackgroundMetrics::register);
-        metrics.players.set(2);
-
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let address = listener.local_addr().unwrap();
-        let app = router(recorder.handle());
-        let task = tokio::spawn(async move { axum::serve(listener, app).await });
-
-        for (path, expected_status) in [("/metrics", "200 OK"), ("/", "404 Not Found")] {
-            let mut stream = tokio::net::TcpStream::connect(address).await.unwrap();
-            let request =
-                format!("GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n");
-            stream.write_all(request.as_bytes()).await.unwrap();
-            let mut response = String::new();
-            tokio::time::timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
-                .await
-                .unwrap()
-                .unwrap();
-            assert!(response.starts_with(&format!("HTTP/1.1 {expected_status}\r\n")));
-            if path == "/metrics" {
-                assert!(
-                    response.contains("content-type: text/plain; version=0.0.4; charset=utf-8")
-                );
-                assert!(response.contains("pumpkin_players_online 2\n"));
-            }
-        }
-        task.abort();
     }
 }
