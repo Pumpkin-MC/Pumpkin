@@ -24,6 +24,7 @@ use uuid::Uuid;
 use super::experience_orb::ExperienceOrbEntity;
 use super::{Entity, EntityBase, GearDamage, NBTStorageInit};
 use crate::entity::NBTStorage;
+use crate::entity::ai::util::RandomExt;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
@@ -3612,7 +3613,7 @@ impl LivingEntity {
     /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
     /// damage reduction, item durability loss, and attacker weapon disable cooldown.
     #[allow(clippy::too_many_lines)]
-    fn apply_item_blocking(
+    pub(crate) fn apply_item_blocking(
         &self,
         caller: &dyn EntityBase,
         world: &crate::world::World,
@@ -4819,6 +4820,39 @@ impl LivingEntity {
         self.damage_with_context(caller, amount, damage_type, None, None, None)
     }
 
+    /// Vanilla `LivingEntity.knockback`.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn knockback(
+        &self,
+        caller: &dyn EntityBase,
+        strength: f64,
+        x: f64,
+        z: f64,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        damage: f32,
+    ) {
+        if caller.get_mob().is_some_and(|mob| {
+            mob.mob_knockback(
+                strength,
+                x,
+                z,
+                cause.or(source).map(EntityBase::get_entity),
+                damage,
+                false,
+            )
+        }) {
+            return;
+        }
+        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
+        self.entity.apply_knockback(
+            knockback_after_resistance(strength, resistance),
+            x,
+            z,
+            source.map(EntityBase::get_entity),
+        );
+    }
+
     /// Vanilla `LivingEntity.dealDefaultKnockback`.
     // Callers pass the hit point as `position` for projectiles, so the source entity goes first.
     pub(crate) fn deal_default_knockback(
@@ -4842,25 +4876,7 @@ impl LivingEntity {
                     (pos.x - target_pos.x, pos.z - target_pos.z)
                 })
         };
-        if caller.get_mob().is_some_and(|mob| {
-            mob.mob_knockback(
-                0.4,
-                dx,
-                dz,
-                cause.or(source).map(EntityBase::get_entity),
-                damage,
-                false,
-            )
-        }) {
-            return;
-        }
-        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
-        self.entity.apply_knockback(
-            knockback_after_resistance(0.4, resistance),
-            dx,
-            dz,
-            source.map(EntityBase::get_entity),
-        );
+        self.knockback(caller, 0.4, dx, dz, source, cause, damage);
     }
 }
 
@@ -5085,18 +5101,7 @@ impl EntityBase for LivingEntity {
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
                 // Consume item
-                if let Some(food) = item.get_data_component::<FoodImpl>()
-                    && let Some(player) = caller.get_player()
-                {
-                    player
-                        .hunger_manager
-                        .eat(player, food.nutrition as u8, food.saturation);
-                    self.entity.world.load().play_bedrock_level_sound(
-                        "burp",
-                        &self.entity.pos.load(),
-                        -1,
-                    );
-                }
+                self.on_consume_food(caller, item);
 
                 if caller.get_player().is_none()
                     && item.get_data_component::<ConsumableImpl>().is_some()
@@ -5354,6 +5359,37 @@ impl LivingEntity {
             None => {
                 world.play_sound_event_fine(&consumable.sound_event, category, &pos, volume, pitch);
             }
+        }
+    }
+
+    fn on_consume_food(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        let Some(food) = item.get_data_component::<FoodImpl>() else {
+            return;
+        };
+        let world = self.entity.world.load();
+        let pos = self.entity.pos.load();
+        let mut rng = rand::rng();
+        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+            world.play_sound_event_fine(
+                &consumable.sound_event,
+                SoundCategory::Neutral,
+                &pos,
+                1.0,
+                rng.triangle(1.0, 0.4) as f32,
+            );
+        }
+        if let Some(player) = caller.get_player() {
+            player
+                .hunger_manager
+                .eat(player, food.nutrition as u8, food.saturation);
+            world.play_sound_fine(
+                Sound::EntityPlayerBurp,
+                SoundCategory::Players,
+                &pos,
+                0.5,
+                rng.random_range(0.9..1.0),
+            );
+            world.play_bedrock_level_sound("burp", &pos, -1);
         }
     }
 
