@@ -4,8 +4,9 @@ use std::sync::Arc;
 use std::sync::Mutex;
 use uuid::Uuid;
 
-use crate::block::blocks::carved_pumpkin::find_golem_pattern;
+use crate::block::blocks::carved_pumpkin::can_spawn_golem;
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::block::blocks::redstone::rails::rails_tag_shape;
 use crate::block::blocks::tnt::TNTBlock;
 use crate::block::blocks::wither_skull::find_wither_pattern;
 use crate::block::registry::BlockActionResult;
@@ -13,17 +14,12 @@ use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, NormalUseArgs,
     OnNeighborUpdateArgs, OnPlaceArgs, OnScheduledTickArgs, PlacedArgs,
 };
-use crate::entity::ageable::AgeableMob;
 use crate::entity::decoration::armor_stand::ArmorStandEntity;
 use crate::entity::item::ItemEntity;
-use crate::entity::mob::skeleton::bogged::BoggedSkeletonEntity;
+use crate::entity::mob::Mob;
 use crate::entity::mob::sulfur_cube::{SulfurCubeEntity, is_swallowable_item};
 use crate::entity::passive::abstract_horse::try_equip_dispenser_chest;
-use crate::entity::passive::armadillo::ArmadilloEntity;
-use crate::entity::passive::copper_golem::CopperGolemEntity;
-use crate::entity::passive::mooshroom::MooshroomEntity;
-use crate::entity::passive::sheep::SheepEntity;
-use crate::entity::passive::snow_golem::SnowGolemEntity;
+use crate::entity::passive::armadillo::{ArmadilloEntity, BRUSH_DURABILITY_COST};
 use crate::entity::projectile::ThrownItemEntity;
 use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
 use crate::entity::projectile::egg::EggEntity;
@@ -37,7 +33,7 @@ use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEnti
 use crate::entity::tnt::TNTEntity;
 use crate::entity::r#type::from_type;
 use crate::entity::vehicle::boat::BoatEntity;
-use crate::entity::vehicle::minecart::MinecartEntity;
+use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase};
 use crate::item::ItemMetadata;
 use crate::item::items::boat::BoatItem;
@@ -47,15 +43,14 @@ use crate::item::items::bucket::{
 };
 use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
-use crate::item::items::minecart::MinecartItem;
 use crate::item::items::spawn_egg::prepare_egg_mob;
+use crate::plugin::api::events::block::block_shear_entity::BlockShearEntityEvent;
 use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
 use crate::block::entities::dispenser::DispenserBlockEntity;
 use pumpkin_data::block_properties::{
-    BeeNestLikeProperties, BlockProperties, EndRodLikeProperties, Facing,
-    PoweredRailLikeProperties, RailLikeProperties, RespawnAnchorLikeProperties,
+    BeeNestLikeProperties, EndRodLikeProperties, Facing, RespawnAnchorLikeProperties,
     SkeletonSkullLikeProperties,
 };
 use pumpkin_data::data_component::DataComponent;
@@ -309,7 +304,7 @@ impl DispenserBlock {
             item.item.registry_key.to_string(),
         );
         if let Some(server) = ctx.world.server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
             ctx.world
@@ -329,9 +324,9 @@ impl DispenserBlock {
             if !Self::dispense_boat(ctx, item) {
                 Self::drop_item(ctx, item);
             }
-        } else if MinecartItem::ids().contains(&item.item.id) {
+        } else if let Some(kind) = MinecartType::from_item(item.item) {
             // Minecarts
-            if !Self::dispense_minecart(ctx, item) {
+            if !Self::dispense_minecart(ctx, item, kind) {
                 Self::drop_item(ctx, item);
             }
         } else if item.item.id == Item::ARMOR_STAND.id {
@@ -528,7 +523,7 @@ impl DispenserBlock {
 
     fn dispense_boat(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target = Self::target_position(ctx);
-        let is_water = |id: u16| id == Fluid::WATER.id || id == Fluid::FLOWING_WATER.id;
+        let is_water = |id: u16| Fluid::same_fluid_type(id, Fluid::WATER.id);
 
         let spawn_pos = if is_water(ctx.world.get_fluid(&target).id) {
             target.to_f64()
@@ -955,7 +950,7 @@ impl DispenserBlock {
                 continue;
             };
             if armadillo.brush_off_scute(None, item) {
-                let _ = item.damage_item(16);
+                let _ = item.damage_item(BRUSH_DURABILITY_COST);
                 Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
                 return;
             }
@@ -989,30 +984,24 @@ impl DispenserBlock {
         }
     }
 
-    fn dispense_minecart(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
-        fn rail_is_ascending(world: &Arc<World>, pos: &BlockPos) -> Option<bool> {
-            let (block, state_id) = world.get_block_and_state_id(pos);
-            if !block.has_tag(&tag::Block::MINECRAFT_RAILS) {
-                return None;
-            }
-            Some(if PoweredRailLikeProperties::handles_block_id(block.id) {
-                PoweredRailLikeProperties::from_state_id(state_id)
-                    .shape
-                    .is_ascending()
-            } else {
-                RailLikeProperties::from_state_id(state_id)
-                    .shape
-                    .is_ascending()
-            })
-        }
+    /// Vanilla `MinecartDispenseItemBehavior.execute`.
+    fn dispense_minecart(
+        ctx: &DispenseContext<'_>,
+        item: &mut ItemStack,
+        kind: MinecartType,
+    ) -> bool {
+        let shape_at = |pos: &BlockPos| {
+            let (block, state_id) = ctx.world.get_block_and_state_id(pos);
+            rails_tag_shape(block, state_id)
+        };
 
         let target = Self::target_position(ctx);
-        let height = if let Some(ascending) = rail_is_ascending(ctx.world, &target) {
-            if ascending { 0.6 } else { 0.1 }
+        let height = if let Some(shape) = shape_at(&target) {
+            if shape.is_ascending() { 0.6 } else { 0.1 }
         } else if ctx.world.get_block_state(&target).is_air()
-            && let Some(ascending) = rail_is_ascending(ctx.world, &target.down())
+            && let Some(shape) = shape_at(&target.down())
         {
-            if ascending && ctx.facing != Facing::Down {
+            if shape.is_ascending() && ctx.facing != Facing::Down {
                 -0.4
             } else {
                 -0.9
@@ -1021,9 +1010,7 @@ impl DispenserBlock {
             return false;
         };
 
-        let entity_type = MinecartItem::item_to_entity(item.item);
         let dispensed = item.split(1);
-
         let normal = to_normal(ctx.facing);
         let center = ctx.position.to_centered_f64();
         let spawn_pos = Vector3::new(
@@ -1032,13 +1019,16 @@ impl DispenserBlock {
             normal.z.mul_add(1.125, center.z),
         );
 
-        let entity = Entity::new(ctx.world.clone(), spawn_pos, entity_type);
-        let minecart = Arc::new(MinecartEntity::new(entity));
-        crate::item::items::spawn_egg::apply_entity_variant(&dispensed, minecart.as_ref(), None);
+        let minecart = Arc::new(AbstractMinecart::create(
+            ctx.world.clone(),
+            spawn_pos,
+            kind,
+            &dispensed,
+            None,
+        ));
         ctx.world.spawn_entity(minecart);
 
-        ctx.world
-            .sync_world_event(WorldEvent::SoundDispenserDispense, *ctx.position, 0);
+        Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
         true
     }
 
@@ -1099,54 +1089,49 @@ impl DispenserBlock {
                 continue;
             }
 
-            if entity.get_entity().shear_off_all_leash_connections(false) {
-                return true;
+            match entity
+                .get_entity()
+                .shear_off_all_leash_connections(entity.as_ref(), None)
+            {
+                Some(true) => return true,
+                Some(false) => continue,
+                None => {}
             }
 
-            if !entity.get_entity().is_alive() {
+            // Vanilla `LivingEntity.isAlive` also needs health left, so mobs in their death animation are skipped.
+            if !entity.get_entity().is_alive()
+                || entity
+                    .get_living_entity()
+                    .is_some_and(|living| living.health.load() <= 0.0)
+            {
+                continue;
+            }
+            let Some(shearable) = entity.get_mob().and_then(Mob::as_shearable) else {
+                continue;
+            };
+            if !shearable.ready_for_shearing() {
                 continue;
             }
 
-            let any = entity.cast_any();
-            let sheared = if let Some(sheep) = any.downcast_ref::<SheepEntity>()
-                && sheep.ready_for_shearing()
-            {
-                sheep.shear(SoundCategory::Blocks, tool);
-                true
-            } else if let Some(mooshroom) = any.downcast_ref::<MooshroomEntity>()
-                && !mooshroom.is_baby()
-            {
-                mooshroom.shear(SoundCategory::Blocks, tool);
-                true
-            } else if let Some(snow_golem) = any.downcast_ref::<SnowGolemEntity>()
-                && snow_golem.ready_for_shearing()
-            {
-                snow_golem.shear(SoundCategory::Blocks, tool);
-                true
-            } else if let Some(sulfur_cube) = any.downcast_ref::<SulfurCubeEntity>()
-                && sulfur_cube.has_body_item()
-            {
-                sulfur_cube.shear();
-                true
-            } else if let Some(copper_golem) = any.downcast_ref::<CopperGolemEntity>()
-                && copper_golem.ready_for_shearing()
-            {
-                copper_golem.shear(SoundCategory::Blocks);
-                true
-            } else if let Some(bogged) = any.downcast_ref::<BoggedSkeletonEntity>()
-                && bogged.ready_for_shearing()
-            {
-                bogged.shear(SoundCategory::Blocks, tool);
-                true
-            } else {
-                false
-            };
-
-            if sheared {
-                ctx.world
-                    .emit_game_event(GameEvent::Shear.name(), target.to_centered_f64());
-                return true;
+            if let Some(server) = ctx.world.server.upgrade() {
+                let event = BlockShearEntityEvent::new(
+                    *ctx.position,
+                    ctx.world.clone(),
+                    entity.clone(),
+                    tool.clone(),
+                );
+                let event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled {
+                    continue;
+                }
             }
+
+            if !shearable.shear(SoundCategory::Blocks, tool) {
+                continue;
+            }
+            ctx.world
+                .emit_game_event(GameEvent::Shear.name(), target.to_centered_f64());
+            return true;
         }
 
         false
@@ -1182,7 +1167,7 @@ impl DispenserBlock {
         }
 
         let fluid = ctx.world.get_fluid(&target);
-        if fluid.id == Fluid::WATER.id || fluid.id == Fluid::FLOWING_WATER.id {
+        if fluid.matches_type(&Fluid::WATER) {
             Self::consume_with_remainder(ctx, dispenser, item, water_bottle());
             Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
             return true;
@@ -1280,7 +1265,7 @@ impl DispenserBlock {
             && if block == &Block::WITHER_SKELETON_SKULL {
                 find_wither_pattern(ctx.world, &target).is_some()
             } else {
-                find_golem_pattern(ctx.world, &target).is_some()
+                can_spawn_golem(ctx.world, &target)
             };
 
         if summons_mob {
@@ -1465,11 +1450,86 @@ impl DispenserBlock {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::ageable::AgeableMob;
     use crate::entity::ai::test_support::world;
+    use crate::entity::mob::skeleton::bogged::BoggedSkeletonEntity;
     use crate::entity::passive::abstract_horse::AbstractHorse;
+    use crate::entity::passive::copper_golem::CopperGolemEntity;
     use crate::entity::passive::copper_golem::EQUIPMENT_SLOT_ANTENNA;
     use crate::entity::passive::donkey::DonkeyEntity;
+    use crate::entity::passive::snow_golem::SnowGolemEntity;
+    use crate::entity::shearable::Shearable;
     use pumpkin_data::data_component_impl::SulfurCubeContentImpl;
+
+    #[tokio::test]
+    async fn dispenser_cuts_leash_connections_before_shearing_the_pumpkin()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let golem = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(1.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let holder = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(8.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let attached = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(10.5, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        let outside = SnowGolemEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(17.9, 64.0, 0.5),
+            &EntityType::SNOW_GOLEM,
+        ));
+        world.spawn_entity(golem.clone());
+        world.spawn_entity(holder.clone());
+        world.spawn_entity(attached.clone());
+        world.spawn_entity(outside.clone());
+        golem
+            .get_entity()
+            .attach_leash(&(holder as Arc<dyn EntityBase>));
+        let golem_base: Arc<dyn EntityBase> = golem.clone();
+        attached.get_entity().attach_leash(&golem_base);
+        outside.get_entity().attach_leash(&golem_base);
+        let position = BlockPos::new(0, 64, 0);
+        let ctx = DispenseContext {
+            world: &world,
+            position: &position,
+            facing: Facing::East,
+        };
+        let mut shears = ItemStack::new(1, &Item::SHEARS);
+        DispenserBlock::dispense_shears(&ctx, &mut shears);
+        assert!(golem.has_pumpkin());
+        assert!(golem.get_entity().get_leash_holder().is_none());
+        assert!(attached.get_entity().get_leash_holder().is_none());
+        assert!(outside.get_entity().get_leash_holder().is_some());
+        assert_eq!(shears.get_damage(), 1);
+        let leads: usize = world
+            .entities
+            .load()
+            .iter()
+            .filter_map(|entity| entity.cast_any().downcast_ref::<ItemEntity>())
+            .map(|item| {
+                let stack = item.get_item_stack().lock().unwrap();
+                if stack.item == &Item::LEAD {
+                    usize::from(stack.item_count)
+                } else {
+                    0
+                }
+            })
+            .sum();
+        assert_eq!(leads, 2);
+        DispenserBlock::dispense_shears(&ctx, &mut shears);
+        assert!(!golem.has_pumpkin());
+        assert_eq!(shears.get_damage(), 2);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 

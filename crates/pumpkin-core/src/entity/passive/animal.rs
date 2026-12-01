@@ -16,6 +16,8 @@ use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
+pub const DEFAULT_AMBIENT_SOUND_INTERVAL: i32 = 120;
+
 pub trait Animal: Mob {
     fn is_food(&self, item_stack: &ItemStack) -> bool;
 
@@ -36,6 +38,12 @@ pub trait Animal: Mob {
 
     /// Runs instead of spawning a baby when [`Self::spawns_offspring`] is `false`.
     /// `brain` is set when the animal's own brain behavior bred it.
+    /// Whether [`on_bred_without_offspring`] mutates `BrainState` and must run inside the Brain
+    /// lock rather than in the deferred effect phase.
+    fn bred_without_offspring_updates_brain(&self) -> bool {
+        false
+    }
+
     fn on_bred_without_offspring(&self, _brain: Option<&mut crate::entity::ai::brain::BrainState>) {
     }
 
@@ -80,6 +88,10 @@ pub trait Animal: Mob {
 
     fn play_eating_sound(&self) {}
 
+    fn use_player_item(&self, player: &Arc<Player>, item_stack: &mut ItemStack) {
+        item_stack.decrement_unless_creative(player.gamemode.load(), 1);
+    }
+
     fn write_animal_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
         let mob_entity = self.get_mob_entity();
         let in_love = mob_entity
@@ -107,8 +119,8 @@ pub trait Animal: Mob {
                 .age
                 .load(std::sync::atomic::Ordering::Relaxed);
 
-            if age >= 0 && mob_entity.is_breeding_ready() && self.can_fall_in_love() {
-                item_stack.decrement_unless_creative(player.gamemode.load(), 1);
+            if age == 0 && mob_entity.is_breeding_ready() && self.can_fall_in_love() {
+                self.use_player_item(player, item_stack);
                 if self.set_in_love(player) {
                     self.play_eating_sound();
                 }
@@ -118,7 +130,7 @@ pub trait Animal: Mob {
             if let Some(ageable) = self.as_ageable()
                 && ageable.can_age_up()
             {
-                item_stack.decrement_unless_creative(player.gamemode.load(), 1);
+                self.use_player_item(player, item_stack);
                 ageable.age_up(
                     crate::entity::ageable::get_speed_up_seconds_when_feeding(-age),
                     true,
@@ -137,7 +149,7 @@ pub trait Animal: Mob {
             }
         }
 
-        mob_entity.mob_interact(player, item_stack, self.can_be_leashed())
+        false
     }
 }
 

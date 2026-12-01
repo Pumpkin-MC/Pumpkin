@@ -1421,9 +1421,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pitch: f32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_name = format!("{sound:?}").to_lowercase().replace('_', ".");
-        let sound_data = pumpkin_data::sound::Sound::from_name(&sound_name)
-            .ok_or_else(|| wasmtime::Error::msg(format!("Unknown sound: {sound_name}")))?;
+        let sound_data = super::world::from_wit_sound(sound)?;
         let internal_category = super::world::from_wit_sound_category(category);
         let pos = player.position();
         player.play_sound(
@@ -1447,9 +1445,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pitch: f32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_name = format!("{sound:?}").to_lowercase().replace('_', ".");
-        let sound_data = pumpkin_data::sound::Sound::from_name(&sound_name)
-            .ok_or_else(|| wasmtime::Error::msg(format!("Unknown sound: {sound_name}")))?;
+        let sound_data = super::world::from_wit_sound(sound)?;
         let internal_category = super::world::from_wit_sound_category(category);
         player.play_sound(
             sound_data as u16,
@@ -1469,10 +1465,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         category: Option<pumpkin::plugin::sounds::SoundCategory>,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_rl = sound.and_then(|s| {
-            let sound_name = format!("{s:?}").to_lowercase().replace('_', ".");
-            pumpkin_data::sound::Sound::from_name(&sound_name).map(|s| s.to_name().into())
-        });
+        let sound_rl = sound
+            .map(super::world::from_wit_sound)
+            .transpose()?
+            .map(|s| s.to_name().into());
         let cat = category.map(super::world::from_wit_sound_category);
         player.stop_sound(sound_rl, cat);
         Ok(())
@@ -3231,15 +3227,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         player: Resource<Player>,
         host: String,
         port: u16,
-    ) -> wasmtime::Result<()> {
+    ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
-            client.try_send_packet(&pumpkin_protocol::java::client::play::CTransfer::new(
-                &host,
-                pumpkin_protocol::codec::var_int::VarInt(i32::from(port)),
-            ));
-        }
-        Ok(())
+        run_blocking(accessor, move || player.transfer(&host, port).is_some()).await
     }
 
     async fn open_ender_chest(
@@ -3324,7 +3314,10 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             blend: false,
         };
 
-        run_blocking(accessor, move || player.add_effect(effect)).await
+        run_blocking(accessor, move || {
+            player.add_effect(effect);
+        })
+        .await
     }
 
     async fn add_post_effect(
@@ -4026,7 +4019,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                         player.clone(),
                         protocol_dialog.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -4078,7 +4071,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                     pumpkin_core::plugin::api::events::dialog::dialog_clear::DialogClearEvent::new(
                         player.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -4136,7 +4129,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                         player_arc,
                         reason.clone().to_pretty_console(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -4579,7 +4572,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                         player_arc,
                         options.message.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }

@@ -46,6 +46,7 @@ pub(crate) enum CauldronDripFluid {
     Lava,
 }
 
+// TODO: randomTick, maybeTransferFluid (mud to clay, cauldron fill) and growth
 #[pumpkin_block_from_tag("minecraft:speleothems")]
 pub struct DripstoneBlock;
 
@@ -126,7 +127,7 @@ impl BlockBehaviour for DripstoneBlock {
             args.world.schedule_fluid_tick(
                 &Fluid::WATER,
                 *args.position,
-                Fluid::WATER.flow_speed as u8,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
                 TickPriority::Normal,
             );
         }
@@ -164,15 +165,13 @@ impl BlockBehaviour for DripstoneBlock {
             if props.vertical_direction == VerticalDirection::Up
                 && props.thickness == SpeleothemThickness::Tip
             {
-                if let Some(living) = args.entity.get_living_entity() {
-                    living.handle_fall_damage(args.entity, args.fall_distance + 2.5, 2.0);
-                }
+                args.entity
+                    .cause_fall_damage(args.entity, args.fall_distance + 2.5, 2.0);
                 return;
             }
         }
-        if let Some(living) = args.entity.get_living_entity() {
-            living.handle_fall_damage(args.entity, args.fall_distance, 1.0);
-        }
+        args.entity
+            .cause_fall_damage(args.entity, args.fall_distance, 1.0);
     }
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {

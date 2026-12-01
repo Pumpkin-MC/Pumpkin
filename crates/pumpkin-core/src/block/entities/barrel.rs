@@ -1,4 +1,4 @@
-use pumpkin_data::block_properties::BarrelLikeProperties;
+use pumpkin_data::block_properties::{BarrelLikeProperties, BlockProperties};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::{Block, FacingExt, item_stack::ItemStack};
 use pumpkin_nbt::compound::NbtCompound;
@@ -179,7 +179,10 @@ impl BarrelBlockEntity {
     }
 
     fn set_open(&self, world: &Arc<World>, open: bool) {
-        let state = world.get_block_state(&self.position);
+        let (block, state) = world.get_block_and_state(&self.position);
+        if !BarrelLikeProperties::handles_block_id(block.id) {
+            return;
+        }
         let mut properties = BarrelLikeProperties::from_state_id(state.id);
 
         properties.open = open;
@@ -194,7 +197,10 @@ impl BarrelBlockEntity {
     fn play_sound(&self, world: &Arc<World>, sound: Sound) {
         let mut rng = Xoroshiro::from_seed(get_seed());
 
-        let state = world.get_block_state(&self.position);
+        let (block, state) = world.get_block_and_state(&self.position);
+        if !BarrelLikeProperties::handles_block_id(block.id) {
+            return;
+        }
         let properties = BarrelLikeProperties::from_state_id(state.id);
         let direction = properties.facing.to_block_direction().to_offset();
         let position = Vector3::new(
@@ -264,6 +270,10 @@ impl Inventory for BarrelBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         items[slot] = stack;
         self.mark_dirty();
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }
 
     fn on_open(&self) {

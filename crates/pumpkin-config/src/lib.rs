@@ -34,6 +34,7 @@ pub use chat::{AntiSpamConfig, ChatConfig};
 pub use commands::{CommandOverride, CommandsConfig};
 pub use networking::auth::AuthenticationConfig;
 pub use networking::bedrock::BedrockConfig;
+pub use networking::book_size::BookSizeConfig;
 pub use networking::compression::CompressionConfig;
 pub use networking::java::JavaConfig;
 pub use networking::lan_broadcast::LANBroadcastConfig;
@@ -276,11 +277,23 @@ pub struct BasicConfiguration {
     #[serde(alias = "accepts-transfers", alias = "accepts_transfers")]
     #[toml(default = Self::default().accepts_transfers, alias = "accepts-transfers")]
     pub accepts_transfers: bool,
+    /// Whether players are allowed to fly in Survival mode or float in non-flying vehicles.
+    #[serde(alias = "allow-flight", alias = "allow_flight")]
+    #[toml(default = Self::default().allow_flight, alias = "allow-flight")]
+    pub allow_flight: bool,
     /// The radius of the spawn protection area around the world spawn point.
     /// Players without operator privileges cannot break or place blocks within this radius.
     /// Set to 0 to disable spawn protection.
     #[toml(default = Self::default().spawn_protection)]
     pub spawn_protection: u32,
+    /// Data packs a new world starts with, like vanilla's `initial-enabled-packs`.
+    /// Add `minecart_improvements`, `redstone_experiments` or `trade_rebalance` to create an
+    /// experimental world. Existing worlds keep the packs in their `level.dat`.
+    #[toml(default = Self::default().initial_enabled_packs)]
+    pub initial_enabled_packs: Vec<String>,
+    /// Data packs a new world starts without, like vanilla's `initial-disabled-packs`.
+    #[toml(default = Self::default().initial_disabled_packs)]
+    pub initial_disabled_packs: Vec<String>,
 }
 
 impl Default for BasicConfiguration {
@@ -303,7 +316,10 @@ impl Default for BasicConfiguration {
             white_list: false,
             enforce_whitelist: false,
             accepts_transfers: true,
+            allow_flight: false,
             spawn_protection: 16,
+            initial_enabled_packs: vec!["vanilla".to_string()],
+            initial_disabled_packs: Vec::new(),
         }
     }
 }
@@ -516,7 +532,7 @@ fn configuration_error(path: &Path, source: &str, error: &toml_spanner::Error) -
 mod tests {
     use toml::from_str;
 
-    use super::{BasicConfiguration, PumpkinConfig, parse_configuration};
+    use super::{BasicConfiguration, LoadConfiguration, PumpkinConfig, fs, parse_configuration};
     use pumpkin_util::GameMode;
 
     #[test]
@@ -564,6 +580,12 @@ mod tests {
                 "level = \"six\"",
                 GameMode::Creative,
                 "world.chunk.compression.level",
+            ),
+            (
+                "[networking.java.book_size]\npage_max = \"many\"\n",
+                "page_max = \"many\"",
+                GameMode::Survival,
+                "networking.java.book_size.page_max",
             ),
             (
                 "[update_checker]\nconnect_timeout = \"five seconds\"\n",
@@ -634,6 +656,9 @@ mod tests {
 seed = "-42"
 op_permission_level = 3
 accepts-transfers = false
+allow-flight = true
+initial_enabled_packs = ["vanilla", "minecart_improvements"]
+initial_disabled_packs = ["trade_rebalance"]
 [update_checker]
 enabled = false
 connect_timeout = 3000
@@ -643,6 +668,10 @@ enabled = true
 keep-alive-time = 25
 view_distance = 8
 address = "127.0.0.1:25566"
+[networking.java.book_size]
+enabled = false
+page-max = 1024
+total-multiplier = 0.75
 [networking.java.authentication]
 fallback_urls = ["https://example.com/auth"]
 [networking.java.authentication.player_profile]
@@ -727,6 +756,19 @@ enabled = true
         ));
     }
 
+    /// Parses as TOML, but `tps` is an `f32` and this gives it a string.
+    const BAD_FIELD_TYPE: &str = r#"
+default_level_name = "my-precious-world"
+hardcore = true
+allow_nether = false
+tps = "sixty"
+"#;
+
+    /// Valid, but leaves nearly every key for the defaults to fill in.
+    const MISSING_VALUES: &str = r#"
+default_level_name = "my-precious-world"
+"#;
+
     #[test]
     fn accepts_transfers_defaults_to_true() {
         let config: BasicConfiguration = BasicConfiguration::default();
@@ -740,5 +782,38 @@ enabled = true
 
         let config: BasicConfiguration = from_str("accepts_transfers = false").unwrap();
         assert!(!config.accepts_transfers);
+    }
+
+    #[test]
+    fn a_field_of_the_wrong_type_does_not_overwrite_the_file() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(PumpkinConfig::get_path());
+        fs::write(&path, BAD_FIELD_TYPE).expect("write config");
+
+        let config = PumpkinConfig::load(dir.path());
+
+        assert_eq!(config.basic.default_level_name, "my-precious-world");
+        assert!(config.basic.hardcore);
+        assert!(!config.basic.allow_nether);
+        assert_eq!(config.basic.tps, BasicConfiguration::default().tps);
+        assert_eq!(
+            fs::read_to_string(&path).expect("read config back"),
+            BAD_FIELD_TYPE
+        );
+    }
+
+    #[test]
+    fn missing_values_are_still_filled_in() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let path = dir.path().join(PumpkinConfig::get_path());
+        fs::write(&path, MISSING_VALUES).expect("write config");
+
+        let config = PumpkinConfig::load(dir.path());
+
+        assert_eq!(config.basic.default_level_name, "my-precious-world");
+
+        let on_disk = fs::read_to_string(&path).expect("read config back");
+        assert!(on_disk.contains("my-precious-world"), "{on_disk}");
+        assert!(on_disk.contains("allow_nether"), "{on_disk}");
     }
 }

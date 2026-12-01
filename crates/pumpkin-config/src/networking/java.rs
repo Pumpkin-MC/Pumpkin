@@ -1,4 +1,4 @@
-use crate::{AuthenticationConfig, CompressionConfig, PacketLimiterConfig};
+use crate::{AuthenticationConfig, BookSizeConfig, CompressionConfig, PacketLimiterConfig};
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::num::NonZero;
@@ -49,6 +49,9 @@ pub struct JavaConfig {
     /// Packet rate limiting settings.
     #[toml(default = Self::default().packet_limiter)]
     pub packet_limiter: PacketLimiterConfig,
+    /// Byte limits for books edited by clients.
+    #[toml(default = Self::default().book_size)]
+    pub book_size: BookSizeConfig,
 }
 
 impl Default for JavaConfig {
@@ -57,7 +60,7 @@ impl Default for JavaConfig {
             .parse()
             .unwrap_or_else(|_| std::net::SocketAddr::from(([0, 0, 0, 0], 25565)));
         let view_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
-        let simulation_distance = NonZero::new(10).unwrap_or(NonZero::<u8>::MIN);
+        let simulation_distance = NonZero::new(16).unwrap_or(NonZero::<u8>::MIN);
         Self {
             enabled: true,
             address,
@@ -71,6 +74,7 @@ impl Default for JavaConfig {
             motd: "A blazingly fast Pumpkin server!".to_string(),
             authentication: AuthenticationConfig::default(),
             packet_limiter: PacketLimiterConfig::default(),
+            book_size: BookSizeConfig::default(),
         }
     }
 }
