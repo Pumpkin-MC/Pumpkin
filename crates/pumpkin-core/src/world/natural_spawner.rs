@@ -577,6 +577,8 @@ pub fn get_random_pos_within(
     BlockPos::new(x, y, z)
 }
 
+/// Spawns the initial passive creatures for a newly generated chunk, like vanilla
+/// `NaturalSpawner::spawnMobsForChunkGeneration`.
 pub fn spawn_mobs_for_chunk_generation(
     world: &Arc<World>,
     cache: &mut dyn GenerationCache,
@@ -587,7 +589,7 @@ pub fn spawn_mobs_for_chunk_generation(
     let mob_settings = &biome.spawners;
     let creatures = &mob_settings.creature;
 
-    if creatures.is_empty() || !world.level_info.load().game_rules.spawn_mobs {
+    if !creatures.iter().any(|s| s.weight > 0) || !world.level_info.load().game_rules.spawn_mobs {
         return;
     }
 
@@ -595,7 +597,7 @@ pub fn spawn_mobs_for_chunk_generation(
     let zo = chunk_z << 4;
 
     while rand::random::<f32>() < biome.creature_spawn_probability {
-        let Some(spawner_data) = creatures.choose(&mut rand::rng()) else {
+        let Some(spawner_data) = choose_spawner(creatures, &mut rand::rng()) else {
             continue;
         };
 
@@ -649,14 +651,19 @@ pub fn spawn_mobs_for_chunk_generation(
                         entity
                             .get_entity()
                             .set_rotation(rand::random::<f32>() * 360.0, 0.0);
-                        group_data = finalize_spawn(
-                            &entity,
-                            world,
-                            crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
-                            group_data,
-                        );
-                        world.spawn_entity_non_save(entity);
-                        success = true;
+                        if entity
+                            .get_mob()
+                            .is_none_or(|mob| mob.check_spawn_obstruction(world))
+                        {
+                            group_data = finalize_spawn(
+                                &entity,
+                                world,
+                                crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
+                                group_data,
+                            );
+                            world.spawn_entity_non_save(entity);
+                            success = true;
+                        }
                     }
                 }
 
@@ -838,6 +845,7 @@ pub fn spawn_category_for_position(
                         let despawn_dist = f64::from(entity_type.category.despawn_distance);
                         !(player_distance_sq > despawn_dist * despawn_dist
                             && mob.remove_when_far_away(player_distance_sq))
+                            && mob.check_spawn_obstruction(world)
                     });
 
                     if is_valid_for_mob {
@@ -949,6 +957,8 @@ pub fn can_spawn_mob_at(
     })
 }
 
+/// Picks a weighted random spawner for `category` from the biome at `block_pos`, like
+/// vanilla `NaturalSpawner::getRandomSpawnMobAt`.
 #[must_use]
 pub fn get_random_spawn_mob_at(
     world: &Arc<World>,
@@ -962,7 +972,7 @@ pub fn get_random_spawn_mob_at(
     {
         None
     } else {
-        match category.id {
+        let spawners = match category.id {
             id if id == MobCategory::MONSTER.id => biome.spawners.monster,
             id if id == MobCategory::CREATURE.id => biome.spawners.creature,
             id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
@@ -974,9 +984,18 @@ pub fn get_random_spawn_mob_at(
             id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
             id if id == MobCategory::MISC.id => biome.spawners.misc,
             _ => biome.spawners.misc,
-        }
-        .choose(&mut rng())
+        };
+        choose_spawner(spawners, &mut rng())
     }
+}
+
+/// Picks a spawner in proportion to its weight, like vanilla `WeightedList::getRandom`.
+/// Returns `None` for an empty list or when every weight is zero.
+fn choose_spawner<'a, R: rand::Rng + ?Sized>(
+    spawners: &'a [Spawner],
+    rng: &mut R,
+) -> Option<&'a Spawner> {
+    spawners.choose_weighted(rng, |s| s.weight).ok()
 }
 
 #[must_use]
@@ -1242,5 +1261,46 @@ mod tests {
                 block.name
             );
         }
+    }
+
+    #[test]
+    fn spawners_are_picked_by_weight() {
+        use rand::{SeedableRng, rngs::StdRng};
+
+        let spawner = |r#type, weight| Spawner {
+            r#type,
+            min_count: 1,
+            max_count: 1,
+            weight,
+        };
+        let mut rng = StdRng::seed_from_u64(0);
+
+        let spawners = [
+            spawner("minecraft:common", 99),
+            spawner("minecraft:rare", 1),
+        ];
+        let rare = (0..10_000)
+            .filter(|_| {
+                choose_spawner(&spawners, &mut rng).map(|s| s.r#type) == Some("minecraft:rare")
+            })
+            .count();
+        // Expect about 100; a uniform pick would give about 5000.
+        assert!(
+            (50..=150).contains(&rare),
+            "rare spawner picked {rare} times"
+        );
+
+        let spawners = [
+            spawner("minecraft:never", 0),
+            spawner("minecraft:always", 1),
+        ];
+        for _ in 0..1_000 {
+            assert_eq!(
+                choose_spawner(&spawners, &mut rng).map(|s| s.r#type),
+                Some("minecraft:always")
+            );
+        }
+        assert!(choose_spawner(&spawners[..1], &mut rng).is_none());
+        assert!(choose_spawner(&[], &mut rng).is_none());
     }
 }

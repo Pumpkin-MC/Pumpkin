@@ -922,6 +922,31 @@ mod tests {
     }
 
     #[test]
+    fn lore_round_trip() {
+        assert_round_trip(
+            LoreImpl {
+                lines: vec![TextComponent::text("Unbreakable")],
+            },
+            LoreImpl::read_data,
+        );
+
+        // Styled lines must not be modified after becoming components instead of becoming a plain string
+        let styled = LoreImpl {
+            lines: vec![
+                TextComponent::text("hello color!")
+                    .color_named(NamedColor::Red)
+                    .italic(),
+            ],
+        };
+
+        assert!(matches!(
+            styled.write_data(),
+            NbtTag::List(lines) if matches!(lines.as_slice(), [NbtTag::Compound(_)])
+        ));
+        assert_round_trip(styled, LoreImpl::read_data);
+    }
+
+    #[test]
     fn enchantable_round_trip() {
         assert_round_trip(EnchantableImpl { value: 14 }, EnchantableImpl::read_data);
     }
