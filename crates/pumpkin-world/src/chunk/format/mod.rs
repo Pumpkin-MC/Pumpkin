@@ -889,10 +889,11 @@ impl ChunkData {
             .biome_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let custom_data = self
+        let mut custom_data = self
             .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::lighting::SkyLightHeightMigration::persist_locked(self, &mut custom_data);
         let preserved_tags = self
             .preserved_tags
             .lock()
@@ -2003,6 +2004,30 @@ mod tests {
         let mut v3_bytes = v2_bytes.to_vec();
         v3_bytes[4] = 3;
         assert!(ChunkData::internal_from_pump_bytes(&v3_bytes, Vector2::new(0, 0)).is_err());
+    }
+
+    #[test]
+    fn pump_format_persists_cached_sky_light_height() {
+        let chunk = chunk_with_sky(|_| LightContainer::Empty(15));
+        let _ = crate::lighting::SkyLightHeightMigration::get(&chunk);
+        chunk
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_tags
+            .clear();
+        let height = crate::lighting::SkyLightHeightMigration::get(&chunk);
+
+        let bytes = chunk.internal_to_pump_bytes();
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("reads v2");
+        assert!(crate::lighting::SkyLightHeightMigration::fast_load_flag(
+            &reloaded
+        ));
+        assert_eq!(
+            crate::lighting::SkyLightHeightMigration::get(&reloaded),
+            height
+        );
     }
 
     #[test]
