@@ -829,7 +829,10 @@ impl Server {
             .screen_handler_sync_handler
             .store_player(player.clone());
         if let Err((reason, message)) = self.admit_player(&world, &player) {
-            player.kick(reason, &TextComponent::text(message.clone()));
+            // A pending login may share a UUID with an admitted player.
+            player
+                .client
+                .try_kick(reason, &TextComponent::text(message.clone()));
             player.client.clear_player();
             return Err(message);
         }
