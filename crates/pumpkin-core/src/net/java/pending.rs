@@ -100,7 +100,7 @@ impl PendingConnection {
         #[cfg(all(feature = "monitoring", target_os = "linux"))]
         let probe = server
             .upgrade()
-            .and_then(|server| server.monitoring.get()?.network.tcp.track(&tcp_stream));
+            .and_then(|server| server.monitoring()?.network.tcp.track(&tcp_stream));
         let (read, write) = tcp_stream.into_split();
         let pending = Self::from_transport(
             Box::new(read),
@@ -133,7 +133,7 @@ impl PendingConnection {
         #[cfg(feature = "monitoring")]
         let network_metrics = server
             .upgrade()
-            .and_then(|server| Some(server.monitoring.get()?.network.java.clone()));
+            .and_then(|server| Some(server.monitoring()?.network.java.clone()));
         #[cfg(feature = "monitoring")]
         let (network_writer, network_reader) = {
             let (mut writer, mut reader) = (network_writer, network_reader);

@@ -412,7 +412,7 @@ impl PumpkinServer {
         }
 
         #[cfg(feature = "monitoring")]
-        monitoring::start(&server).await;
+        monitoring::start(&server);
 
         // Ticker
         {

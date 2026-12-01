@@ -410,11 +410,7 @@ impl PluginManager {
             let mut unloading = UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
             unloading.push((self.id, token));
             #[cfg(feature = "monitoring")]
-            let activity = context
-                .server
-                .monitoring
-                .get()
-                .map(|metrics| &metrics.activity);
+            let activity = context.server.monitoring().map(|metrics| &metrics.activity);
             #[cfg(feature = "monitoring")]
             let timer = activity.map(|activity| {
                 activity.timer(crate::monitoring::activity::Stage::PluginExecution)

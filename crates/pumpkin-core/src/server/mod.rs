@@ -184,11 +184,21 @@ pub struct Server {
     // world stuff which maybe should be put into a struct
     pub level_info: Arc<ArcSwap<LevelData>>,
     world_info_writer: Arc<dyn WorldInfoWriter>,
-    #[cfg(feature = "monitoring")]
-    pub(crate) monitoring: std::sync::OnceLock<crate::monitoring::Monitoring>,
+    // Type erasure keeps layout and destruction compatible across monitoring feature settings.
+    monitoring: std::sync::OnceLock<Box<dyn std::any::Any + Send + Sync>>,
 }
 
 impl Server {
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn set_monitoring(&self, monitoring: crate::monitoring::Monitoring) {
+        let _ = self.monitoring.set(Box::new(monitoring));
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub(crate) fn monitoring(&self) -> Option<&crate::monitoring::Monitoring> {
+        self.monitoring.get()?.downcast_ref()
+    }
+
     #[expect(clippy::too_many_lines)]
     pub async fn new(
         basic_config: BasicConfiguration,
@@ -348,7 +358,6 @@ impl Server {
         );
 
         let server = Self {
-            #[cfg(feature = "monitoring")]
             monitoring: std::sync::OnceLock::new(),
             basic_config,
             advanced_config,
@@ -587,12 +596,12 @@ impl Server {
         let level =
             pumpkin_world::dimension::into_level(dimension.clone(), &config, world_path, seed);
         #[cfg(feature = "monitoring")]
-        if let Some(monitoring) = self.monitoring.get() {
+        if let Some(monitoring) = self.monitoring() {
             level.attach_monitoring(&monitoring.world.metrics);
         }
         let world: World = World::load(level.clone(), l_info, dimension, registry, weak);
         #[cfg(feature = "monitoring")]
-        if let Some(monitoring) = self.monitoring.get() {
+        if let Some(monitoring) = self.monitoring() {
             let _ = world.monitoring_activity.set(monitoring.activity.clone());
         }
         let world = Arc::new(world);
@@ -648,7 +657,7 @@ impl Server {
             .world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path());
         #[cfg(feature = "monitoring")]
-        if let Some(monitoring) = self.monitoring.get() {
+        if let Some(monitoring) = self.monitoring() {
             monitoring.world_info_save.record(result.is_err());
         }
         result
@@ -1060,7 +1069,7 @@ impl Server {
         #[cfg(feature = "monitoring")]
         if admitted
             && !matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
-            && let Some(metrics) = self.monitoring.get()
+            && let Some(metrics) = self.monitoring()
         {
             let mut online = 0;
             self.for_each_player(|player| {
@@ -1076,7 +1085,7 @@ impl Server {
     /// Records the outcome of a plugin callback that returns a result.
     #[cfg(feature = "monitoring")]
     pub fn observe_plugin_result(&self, failed: bool) {
-        if let Some(metrics) = self.monitoring.get() {
+        if let Some(metrics) = self.monitoring() {
             metrics.activity.plugin_result(failed);
         }
     }
@@ -1084,7 +1093,7 @@ impl Server {
     /// Observes a WebAssembly guest transition reported by the plugin host.
     #[cfg(feature = "monitoring")]
     pub fn observe_wasm_transition(&self, elapsed: Option<std::time::Duration>, host_call: bool) {
-        if let Some(metrics) = self.monitoring.get() {
+        if let Some(metrics) = self.monitoring() {
             if let Some(elapsed) = elapsed {
                 metrics
                     .activity

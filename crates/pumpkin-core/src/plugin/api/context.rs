@@ -54,7 +54,7 @@ pub struct Context {
 impl Context {
     #[cfg(feature = "monitoring")]
     fn observe_api_call(&self) {
-        if let Some(metrics) = self.server.monitoring.get() {
+        if let Some(metrics) = self.server.monitoring() {
             metrics.activity.native_api_calls.increment(1);
         }
     }

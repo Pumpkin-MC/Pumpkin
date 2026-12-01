@@ -362,7 +362,7 @@ impl Population {
         self.other_worlds.set(other_players as f64);
         self.plugins
             .set(server.plugin_manager.loaded_plugin_count() as f64);
-        if let Some(metrics) = server.monitoring.get() {
+        if let Some(metrics) = server.monitoring() {
             metrics.activity.observe_players(online);
         }
     }

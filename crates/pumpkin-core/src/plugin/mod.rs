@@ -63,11 +63,7 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
 /// Bump this whenever the public plugin API or any event layout changes in a way
 /// that makes old binary plugins incompatible.
-///
-/// The high bit gives each layout a distinct ABI version.
-/// The native loader rejects a mismatch before the plugin runs,
-/// so native plugins must be built with the same monitoring setting as the server.
-pub const PLUGIN_API_VERSION: u32 = 0x000a | ((cfg!(feature = "monitoring") as u32) << 31);
+pub const PLUGIN_API_VERSION: u32 = 11;
 
 const PLUGIN_DIR: &str = "./plugins";
 
@@ -1057,7 +1053,7 @@ impl PluginManager {
 
         let task = server.spawn_task(async move {
             #[cfg(feature = "monitoring")]
-            let activity = context.server.monitoring.get().map(|m| &m.activity);
+            let activity = context.server.monitoring().map(|m| &m.activity);
             #[cfg(feature = "monitoring")]
             let initialization = activity.map(|m| m.plugin_timer(crate::monitoring::activity::Stage::PluginInitialization));
             // A panic must still reach the failure path, or the plugin stays Loading forever
@@ -1318,7 +1314,7 @@ impl PluginManager {
                 if loader.can_load(&path) {
                     let loaded = loader.load(&path).await;
                     #[cfg(feature = "monitoring")]
-                    if let Some(m) = server.monitoring.get() {
+                    if let Some(m) = server.monitoring() {
                         m.activity.plugin_result(loaded.is_err());
                     }
                     match loaded {
@@ -1635,7 +1631,7 @@ impl PluginManager {
 
                 let loaded = loader.load(path).await;
                 #[cfg(feature = "monitoring")]
-                if let Some(m) = server.monitoring.get() {
+                if let Some(m) = server.monitoring() {
                     m.activity.plugin_result(loaded.is_err());
                 }
                 let (instance, metadata, loader_data) = match loaded {
@@ -2276,7 +2272,7 @@ impl PluginManager {
         handlers: &[Arc<dyn DynEventHandler>],
     ) -> E {
         #[cfg(feature = "monitoring")]
-        let activity = server.monitoring.get().map(|m| &m.activity);
+        let activity = server.monitoring().map(|m| &m.activity);
         #[cfg(feature = "monitoring")]
         let _dispatch =
             activity.map(|m| m.timer(crate::monitoring::activity::Stage::PluginDispatch));
@@ -2386,8 +2382,7 @@ impl PluginManager {
                 target_plugin
                     .context
                     .server
-                    .monitoring
-                    .get()
+                    .monitoring()
                     .map(|m| m.activity.clone()),
             );
             instance

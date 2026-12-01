@@ -2034,7 +2034,7 @@ impl World {
 
         let total_elapsed = start.elapsed();
         #[cfg(feature = "monitoring")]
-        if let Some(monitoring) = server.monitoring.get() {
+        if let Some(monitoring) = server.monitoring() {
             monitoring.tick.record_world(
                 self,
                 total_elapsed,
