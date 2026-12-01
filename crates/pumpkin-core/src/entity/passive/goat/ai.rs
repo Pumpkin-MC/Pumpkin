@@ -274,7 +274,7 @@ fn long_jump_activity() -> ActivityData {
             ),
             (
                 1,
-                Box::new(Timed::new(LongJumpToRandomPos::new_with_dynamic_sound(
+                Box::new(Timed::new(LongJumpToRandomPos::new(
                     TIME_BETWEEN_LONG_JUMPS,
                     MAX_LONG_JUMP_HEIGHT,
                     MAX_LONG_JUMP_WIDTH,

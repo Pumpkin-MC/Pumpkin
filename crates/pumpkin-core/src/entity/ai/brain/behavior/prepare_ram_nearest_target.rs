@@ -192,9 +192,7 @@ impl Behavior for PrepareRamNearestTarget {
     }
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
-        if !tick.state.has_memory_value(types::RAM_TARGET.id())
-            && !tick.state.has_memory_value(types::RAM_COOLDOWN_TICKS.id())
-        {
+        if !tick.state.has_memory_value(types::RAM_TARGET.id()) {
             defer_entity_status(tick, EntityStatus::EndRam);
             tick.state.set(
                 types::RAM_COOLDOWN_TICKS,

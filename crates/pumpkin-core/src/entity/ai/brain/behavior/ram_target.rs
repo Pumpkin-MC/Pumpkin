@@ -307,9 +307,7 @@ impl Behavior for RamTarget {
                     .test(tick.world, Some(tick.mob), candidate.as_ref())
             });
 
-        if let Some(target) = ram_target
-            && target.get_living_entity().is_some()
-        {
+        if let Some(target) = ram_target {
             self.defer_impact_target(tick, target);
         } else if has_rammed_horn_breaking_block(tick.world, tick.mob) {
             self.defer_horn_break(tick);

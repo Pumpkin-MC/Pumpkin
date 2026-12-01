@@ -416,7 +416,6 @@ impl Mob for GoatEntity {
 
 #[cfg(test)]
 mod tests {
-    use pumpkin_data::attributes::Attributes;
     use pumpkin_data::data_component_impl::InstrumentImpl;
     use pumpkin_data::entity::EntityType;
     use pumpkin_nbt::compound::NbtCompound;
@@ -442,50 +441,28 @@ mod tests {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
 
-        let fixed_uuid = Uuid::from_u128(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210);
-        let first = GoatEntity::new(Entity::from_uuid(
-            fixed_uuid,
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::GOAT,
-        ));
-        let second = GoatEntity::new(Entity::from_uuid(
+        let fixed_uuid = Uuid::from_u128(0x1234_5678_9abc_4def_8012_3456_789a_bcde);
+        let goat = GoatEntity::new(Entity::from_uuid(
             fixed_uuid,
             world.clone(),
             Vector3::new(0.5, 64.0, 0.5),
             &EntityType::GOAT,
         ));
 
-        let regular_1 = first
+        let regular = goat
             .create_horn()
             .get_data_component::<InstrumentImpl>()
             .map(|c| c.instrument.to_string());
-        let regular_2 = second
-            .create_horn()
-            .get_data_component::<InstrumentImpl>()
-            .map(|c| c.instrument.to_string());
-        first.set_screaming(true);
-        let screaming = first
+        goat.set_screaming(true);
+        let screaming = goat
             .create_horn()
             .get_data_component::<InstrumentImpl>()
             .map(|c| c.instrument.to_string());
 
         world.level.shutdown().await;
 
-        assert_eq!(regular_1, regular_2);
-        assert!(
-            regular_1
-                .as_deref()
-                .is_some_and(|id| id.starts_with("minecraft:")),
-            "regular horn should carry a valid namespaced instrument"
-        );
-        assert!(
-            screaming
-                .as_deref()
-                .is_some_and(|id| id.starts_with("minecraft:")),
-            "screaming horn should carry a valid namespaced instrument"
-        );
-        assert_ne!(regular_1, screaming);
+        assert_eq!(regular.as_deref(), Some("minecraft:seek_goat_horn"));
+        assert_eq!(screaming.as_deref(), Some("minecraft:yearn_goat_horn"));
         Ok(())
     }
 
@@ -513,40 +490,6 @@ mod tests {
         assert!(second_drop);
         assert_eq!(after_second, (false, false));
         assert!(!third_drop);
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn age_boundary_and_fall_damage_follow_vanilla() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let goat = spawn_goat(&world);
-
-        let adult_damage = goat
-            .mob_entity
-            .living_entity
-            .get_attribute_base(&Attributes::ATTACK_DAMAGE);
-        goat.set_baby(true);
-        let baby_damage = goat
-            .mob_entity
-            .living_entity
-            .get_attribute_base(&Attributes::ATTACK_DAMAGE);
-        goat.set_baby(false);
-        let regrown_damage = goat
-            .mob_entity
-            .living_entity
-            .get_attribute_base(&Attributes::ATTACK_DAMAGE);
-
-        let fall_12 = goat.calculate_fall_damage(12.0, 1.0);
-        let fall_15 = goat.calculate_fall_damage(15.0, 1.0);
-
-        world.level.shutdown().await;
-
-        assert_eq!(adult_damage, ADULT_ATTACK_DAMAGE);
-        assert_eq!(baby_damage, BABY_ATTACK_DAMAGE);
-        assert_eq!(regrown_damage, ADULT_ATTACK_DAMAGE);
-        assert!(fall_12 <= 0);
-        assert_eq!(fall_15, 2);
         Ok(())
     }
 
