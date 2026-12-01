@@ -16,6 +16,7 @@ use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Or
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
+use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
@@ -288,8 +289,8 @@ use pumpkin_protocol::java::client::play::{
     CPlayerSpawnPosition, CRespawn, CSetCamera, CSetContainerContent, CSetContainerProperty,
     CSetContainerSlot, CSetCursorItem, CSetExperience, CSetHealth, CSetPlayerInventory,
     CSetSelectedSlot, CSoundEffect, CStopSound, CSubtitle, CSystemChatMessage, CTabList,
-    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateMobEffect, CUpdateTime, GameEvent, MapIcon,
-    MapPatch, PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
+    CTitleAnimation, CTitleText, CUnloadChunk, CUpdateTime, GameEvent, MapIcon, MapPatch,
+    PlayerAction, PlayerInfoFlags, PlayerSpawnData, PreviousMessage, Statistic,
 };
 use pumpkin_protocol::java::server::play::{
     SClickSlot, SContainerButtonClick, SRenameItem, SlotActionType,
@@ -1782,7 +1783,7 @@ impl Player {
             && can_smash_attack(&self.living_entity);
         // Vanilla adds the weapon's damage bonus before the critical hit multiplier.
         if is_mace_smash {
-            let fall_distance = f64::from(self.living_entity.fall_distance.load());
+            let fall_distance = self.living_entity.entity.fall_distance.load();
             let mut smash_bonus_per_block = 0.0f64;
             if let Some(enchantments) = item_stack.get_data_component::<EnchantmentsImpl>() {
                 for (enchantment, level) in enchantments.enchantment.iter() {
@@ -1834,7 +1835,7 @@ impl Player {
             self.living_entity
                 .set_ignore_fall_damage_from_current_impulse(true, impact_pos);
 
-            let fall_distance = self.living_entity.fall_distance.load();
+            let fall_distance = self.living_entity.entity.fall_distance.load();
             let sound = if victim_entity.on_ground.load(Ordering::Relaxed) {
                 self.spawn_extra_particles_on_fall
                     .store(true, Ordering::Relaxed);
@@ -1858,7 +1859,7 @@ impl Player {
         );
 
         if is_mace_smash_living {
-            self.living_entity.fall_distance.store(0.0);
+            self.living_entity.entity.fall_distance.store(0.0);
         }
 
         player_attack_sound(&pos, &world, attack_type);
@@ -3150,7 +3151,7 @@ impl Player {
         let entity = self.get_entity();
         let Some(velocity) = self.fire_velocity_event(entity.velocity.load()) else {
             // Cancelled -> back to the motion the client has, watchers get that instead
-            entity.velocity.store(entity.known_movement());
+            entity.velocity.store(entity.movement.load());
             entity.velocity_dirty.store(true, Ordering::SeqCst);
             return;
         };
@@ -3367,6 +3368,18 @@ impl Player {
         }
     }
 
+    fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
+        if entity.get_entity().has_no_gravity() {
+            return i32::MAX;
+        }
+        let gravity = entity.get_gravity();
+        if gravity < f64::from(1.0e-5f32) {
+            return i32::MAX;
+        }
+        let gravity_ratio = 0.08 / gravity;
+        (80.0 * gravity_ratio.max(1.0)).ceil() as i32
+    }
+
     /// Inbound packets go first, for all players, so every tick sees this tick's moves.
     #[expect(clippy::too_many_lines)]
     pub fn tick<'a>(&'a self, server: &'a Server) {
@@ -3375,14 +3388,101 @@ impl Player {
         }
         self.tick_shoulders();
 
-        // Vanilla ServerGamePacketListenerImpl#tick: this.lastVehicle = this.player.getRootVehicle()
+        // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
-            let root_id = self
-                .living_entity
-                .entity
-                .get_root_vehicle()
-                .map(|vehicle| vehicle.get_entity().entity_id);
-            client.last_vehicle_id.store(root_id);
+            let allow_flight = server
+                .management_hub
+                .settings
+                .allow_flight
+                .load(Ordering::Relaxed);
+            let may_fly = self
+                .abilities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .allow_flying;
+            if client.client_is_floating.load(Ordering::Relaxed)
+                && !allow_flight
+                && !may_fly
+                && !self.is_spectator()
+                && !self.is_sleeping()
+                && !self.living_entity.entity.has_vehicle()
+                && !self.living_entity.is_dead_or_dying()
+            {
+                let ticks = client
+                    .above_ground_tick_count
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                if ticks > Self::get_maximum_flying_ticks(self) {
+                    self.kick(
+                        DisconnectReason::Kicked,
+                        &TextComponent::translate(
+                            pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                            [],
+                        ),
+                    );
+                    client.reset_flying_ticks();
+                    if client.is_closed() {
+                        warn!(
+                            "{} was kicked for floating too long!",
+                            self.gameprofile.name
+                        );
+                        return;
+                    }
+                }
+            } else {
+                client.client_is_floating.store(false, Ordering::Relaxed);
+                client.above_ground_tick_count.store(0, Ordering::Relaxed);
+            }
+
+            let root_vehicle = self.living_entity.entity.get_root_vehicle();
+            let root_id = root_vehicle.as_ref().map(|v| v.get_entity().entity_id);
+            let previous_vehicle_id = client.last_vehicle_id.swap(root_id);
+            if previous_vehicle_id != root_id {
+                client
+                    .client_vehicle_is_floating
+                    .store(false, Ordering::Relaxed);
+                client
+                    .above_ground_vehicle_tick_count
+                    .store(0, Ordering::Relaxed);
+            }
+
+            if let Some(vehicle) = root_vehicle
+                && !allow_flight
+                && client.client_vehicle_is_floating.load(Ordering::Relaxed)
+                && vehicle
+                    .get_controlling_passenger()
+                    .map(|p| p.get_entity().entity_id)
+                    == Some(self.entity_id())
+            {
+                let ticks = client
+                    .above_ground_vehicle_tick_count
+                    .fetch_add(1, Ordering::Relaxed)
+                    + 1;
+                if ticks > Self::get_maximum_flying_ticks(vehicle.as_ref()) {
+                    self.kick(
+                        DisconnectReason::Kicked,
+                        &TextComponent::translate(
+                            pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
+                            [],
+                        ),
+                    );
+                    client.reset_flying_ticks();
+                    if client.is_closed() {
+                        warn!(
+                            "{} was kicked for floating a vehicle too long!",
+                            self.gameprofile.name
+                        );
+                        return;
+                    }
+                }
+            } else {
+                client
+                    .client_vehicle_is_floating
+                    .store(false, Ordering::Relaxed);
+                client
+                    .above_ground_vehicle_tick_count
+                    .store(0, Ordering::Relaxed);
+            }
         }
 
         if self.is_spectator() {
@@ -3906,8 +4006,8 @@ impl Player {
         }
         // Vanilla `checkFallDistanceAccumulation`: only a steep dive builds it up. In the tick,
         // so a landing move has already taken its damage.
-        if entity.movement.load().y > -0.5 && self.living_entity.fall_distance.load() > 1.0 {
-            self.living_entity.fall_distance.store(1.0);
+        if entity.movement.load().y > -0.5 && self.living_entity.entity.fall_distance.load() > 1.0 {
+            self.living_entity.entity.fall_distance.store(1.0);
         }
         if !self.can_glide() {
             if self.glide_stop_allowed() {
@@ -3961,7 +4061,7 @@ impl Player {
         {
             return;
         }
-        let fall_distance = self.living_entity.fall_distance.load();
+        let fall_distance = self.living_entity.entity.fall_distance.load();
         if self.spawn_extra_particles_on_fall.load(Ordering::Relaxed)
             && on_ground
             && fall_distance > 0.0
@@ -3973,7 +4073,7 @@ impl Player {
                 f64::from(pos.0.y) + 1.0,
                 f64::from(pos.0.z) + 0.5,
             );
-            let particles = (50.0 * f64::from(fall_distance)).clamp(0.0, 200.0) as i32;
+            let particles = (50.0 * fall_distance).clamp(0.0, 200.0) as i32;
             self.world().spawn_block_particle(
                 centered,
                 Vector3::new(0.3, 0.3, 0.3),
@@ -5396,6 +5496,7 @@ impl Player {
         self.expect_teleport_confirm(teleport_id, position);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
+                client.reset_flying_ticks();
                 // TODO: vanilla sends the entity's delta movement here, so
                 // portals and similar transitions keep the velocity.
                 let packet = CPlayerPosition::new(
@@ -5874,6 +5975,7 @@ impl Player {
         }
     }
 
+    // TODO: port vanilla `BadOmenMobEffect` (peaceful/raid level checks, player pos, no fallback).
     pub fn tick_raid_omen(&self) {
         if self.is_spectator() {
             return;
@@ -5970,7 +6072,7 @@ impl Player {
 
     pub fn set_flying(&self, flying: bool) {
         if flying {
-            self.living_entity.fall_distance.store(0.0);
+            self.living_entity.entity.fall_distance.store(0.0);
         }
         self.abilities
             .lock()
@@ -6304,7 +6406,7 @@ impl Player {
                 entity.set_sneaking(false);
             }
             entity.on_ground.store(false, Ordering::Relaxed);
-            self.living_entity.fall_distance.store(0.0);
+            self.living_entity.entity.fall_distance.store(0.0);
         }
 
         if gamemode != GameMode::Spectator && self.camera_target_id.load().is_some() {
@@ -6993,39 +7095,12 @@ impl Player {
      * It won't be tracked on the server.
      */
     pub fn send_effect(&self, effect: &Effect) {
-        let mut flag: i8 = 0;
-
-        if effect.ambient {
-            flag |= 1;
-        }
-        if effect.show_particles {
-            flag |= 2;
-        }
-        if effect.show_icon {
-            flag |= 4;
-        }
-        if effect.blend {
-            flag |= 8;
-        }
-
-        let effect_id = VarInt(i32::from(effect.effect_type.id));
-        let je_packet = CUpdateMobEffect::new(
-            self.entity_id().into(),
-            effect_id,
-            effect.amplifier.into(),
-            effect.duration.into(),
-            flag,
+        let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+            self.entity_id(),
+            effect,
+            effect.blend,
+            pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
         );
-        let be_packet = pumpkin_protocol::bedrock::client::CMobEffect {
-            target_runtime_id: VarULong(self.entity_id() as u64),
-            event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-            effect_id: VarInt(effect.effect_type.to_bedrock_id()),
-            effect_amplifier: VarInt(i32::from(effect.amplifier)),
-            show_particles: effect.show_particles,
-            effect_duration_ticks: VarInt(effect.duration),
-            tick: VarULong(0),
-            ambient: effect.ambient,
-        };
         self.try_enqueue_packet_editioned(&je_packet, &be_packet);
     }
 
@@ -7429,13 +7504,14 @@ impl Player {
         }
     }
 
-    /// Opens the inventory of the vehicle this player rides (horses, chest boats, etc.).
+    /// Opens the inventory of the vehicle this player rides (horses, nautiluses, chest boats, etc.).
     pub fn open_vehicle_inventory(self: &Arc<Self>) -> bool {
         let Some(vehicle) = self.get_entity().get_vehicle() else {
             return false;
         };
-        if let Some(horse) = vehicle.get_mob().and_then(|mob| mob.as_abstract_horse()) {
-            horse.open_custom_inventory_screen(self);
+        if let Some(mob) = vehicle.get_mob()
+            && mob.mob_open_custom_inventory_screen(self)
+        {
             return true;
         }
         if let Some(boat) = vehicle
@@ -7447,7 +7523,7 @@ impl Player {
         false
     }
 
-    /// Only rears and plays the sound; the rider's client simulates the jump itself.
+    /// Only rears/dashes and plays the sound; the rider's client simulates the jump itself.
     pub fn start_riding_jump(&self, server: &Arc<Server>, jump_scale: i32) {
         let Some(vehicle) = self.get_entity().get_vehicle() else {
             return;
@@ -7458,20 +7534,23 @@ impl Player {
         {
             return;
         }
-        let Some(horse) = vehicle.get_mob().and_then(|mob| mob.as_abstract_horse()) else {
+        let Some(mob) = vehicle.get_mob() else {
             return;
         };
-        if !horse.can_jump() || jump_scale <= 0 {
+        if !mob.mob_can_jump() || jump_scale <= 0 {
             return;
         }
-        let mut event = HorseJumpEvent::new(
-            vehicle.get_entity().entity_id,
-            player_jump_pending_scale(jump_scale),
-        );
-        event = server.plugin_manager.fire_blocking(server, event);
-        if !event.cancelled {
-            horse.handle_start_jump(jump_scale);
+        if mob.as_abstract_horse().is_some() {
+            let mut event = HorseJumpEvent::new(
+                vehicle.get_entity().entity_id,
+                player_jump_pending_scale(jump_scale),
+            );
+            event = server.plugin_manager.fire_blocking(server, event);
+            if event.cancelled {
+                return;
+            }
         }
+        mob.mob_handle_start_jump(jump_scale);
     }
 
     pub fn open_mount_screen(
@@ -8428,6 +8507,10 @@ impl NBTStorage for EnderChestInventory {
 impl NBTStorageInit for EnderChestInventory {}
 
 impl EntityBase for Player {
+    fn get_gravity(&self) -> f64 {
+        self.living_entity.get_gravity()
+    }
+
     fn can_hit(&self) -> bool {
         !self.is_spectator() && !self.get_entity().is_removed()
     }
@@ -8740,6 +8823,9 @@ impl EntityBase for Player {
             "spawn_extra_particles_on_fall",
             self.spawn_extra_particles_on_fall.load(Ordering::Relaxed),
         );
+        if let Some(pos) = self.raid_omen_position.load() {
+            nbt.put("raid_omen_position", block_pos_to_tag(pos));
+        }
         nbt.put_bool(
             "HasPlayedBefore",
             self.has_played_before.load(Ordering::Relaxed),
@@ -8876,6 +8962,8 @@ impl EntityBase for Player {
                 .unwrap_or(false),
             Ordering::Relaxed,
         );
+        self.raid_omen_position
+            .store(nbt.get("raid_omen_position").and_then(block_pos_from_tag));
 
         let gamemode = nbt
             .get_int("playerGameType")

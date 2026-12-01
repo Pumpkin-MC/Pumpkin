@@ -58,6 +58,7 @@ impl HappyGhastEntity {
     pub const STILL_TIMEOUT_ON_LOAD_GRACE_PERIOD: i32 = 60;
     pub const MAX_STILL_TIMEOUT: i32 = 10;
     pub const SPEED_MULTIPLIER_WHEN_PANICKING: f32 = 2.0;
+    pub const MAX_SCALE: f32 = 1.0;
 
     pub fn new(entity: Entity) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
@@ -204,12 +205,12 @@ impl HappyGhastEntity {
     }
 
     fn continuous_heal(&self) {
-        let entity = self.get_entity();
-        if entity.is_alive() {
-            let living = &self.mob_entity.living_entity;
+        let living = &self.mob_entity.living_entity;
+        if living.is_alive() && living.death_time.load(Ordering::Relaxed) == 0 {
             let current_health = living.health.load();
             let max_health = living.get_max_health();
             if current_health < max_health {
+                let entity = self.get_entity();
                 let world = entity.world.load();
                 let is_fast_healing =
                     entity.is_in_clouds() || world.has_precipitation_at(&entity.block_pos.load());
@@ -231,7 +232,7 @@ impl HappyGhastEntity {
             .mob_entity
             .navigator
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Navigator::flying();
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Navigator::ground();
         *self
             .mob_entity
             .move_control
@@ -438,7 +439,7 @@ impl Mob for HappyGhastEntity {
 
     fn can_use_slot(&self, slot: &EquipmentSlot) -> bool {
         if *slot == EquipmentSlot::BODY {
-            self.get_entity().is_alive() && !self.is_baby()
+            self.mob_entity.living_entity.is_alive() && !self.is_baby()
         } else {
             true
         }
@@ -469,7 +470,7 @@ impl Mob for HappyGhastEntity {
     fn cause_fall_damage(
         &self,
         _caller: &dyn EntityBase,
-        _fall_distance: f32,
+        _fall_distance: f64,
         _damage_modifier: f32,
     ) -> bool {
         false
@@ -491,6 +492,10 @@ impl Mob for HappyGhastEntity {
         Self::MAX_PASSENGERS
     }
 
+    fn mob_is_flying_vehicle(&self) -> bool {
+        !self.is_baby()
+    }
+
     fn mob_leash_snap_distance(&self) -> f64 {
         LEASH_SNAP_DISTANCE
     }
@@ -499,18 +504,13 @@ impl Mob for HappyGhastEntity {
         LEASH_ELASTIC_DISTANCE
     }
 
-    fn mob_dismount_location_for_passenger(
-        &self,
-        _passenger: &dyn EntityBase,
-    ) -> Option<Vector3<f64>> {
-        let entity = self.get_entity();
-        let pos = entity.pos.load();
-        let bb = entity.bounding_box.load();
-        Some(Vector3::new(pos.x, bb.max.y, pos.z))
+    /// Vanilla `HappyGhast.getDismountLocationForPassenger`: on top, not the `Animal` rule.
+    fn mob_dismount_location_for_passenger(&self, _passenger: &dyn EntityBase) -> Vector3<f64> {
+        crate::entity::dismount_helper::vehicle_top(self.get_entity())
     }
 
     fn mob_is_collidable(&self, entity: Option<&dyn EntityBase>) -> bool {
-        if self.is_baby() || !self.get_entity().is_alive() {
+        if self.is_baby() || !self.mob_entity.living_entity.is_alive() {
             return false;
         }
         if let Some(other) = entity
@@ -589,11 +589,27 @@ impl Mob for HappyGhastEntity {
         );
     }
 
+    fn sanitize_scale(&self, scale: f32) -> f32 {
+        scale.min(Self::MAX_SCALE)
+    }
+
+    fn tick_body_rotation(&self, mob: &dyn Mob) {
+        let entity = self.get_entity();
+        if entity.has_passengers() {
+            let yaw = entity.yaw.load();
+            entity.head_yaw.store(yaw);
+            entity.body_yaw.store(yaw);
+        }
+        self.mob_entity
+            .body_rotation_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .client_tick(mob);
+    }
+
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.age_boundary_reached();
-        if let Some(timeout) = nbt.get_int("still_timeout") {
-            self.set_server_still_timeout(timeout);
-        }
+        self.set_server_still_timeout(nbt.get_int("still_timeout").unwrap_or(0));
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
@@ -771,7 +787,7 @@ mod tests {
         let dismount = ghast.dismount_location_for_passenger(ghast.as_ref());
         let pos = ghast.get_entity().pos.load();
         let bb = ghast.get_entity().bounding_box.load();
-        assert_eq!(dismount, Some(Vector3::new(pos.x, bb.max.y, pos.z)));
+        assert_eq!(dismount, Vector3::new(pos.x, bb.max.y, pos.z));
 
         // Yaw snapping: e.g. 85.0 should snap to 90.0, 190.0 should snap to 180.0
         let entity = ghast.get_entity();
