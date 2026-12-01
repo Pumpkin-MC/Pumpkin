@@ -2,6 +2,7 @@
 
 use super::{DECODE_SAFETY_MARGIN, SPREAD_SCALES, SkyLightTier};
 use crate::ProtoChunk;
+use crate::chunk::palette::BlockPalette;
 use crate::chunk::{ChunkData, ChunkHeightmapType};
 use crate::lighting::occlusion;
 use pumpkin_data::BlockStateId;
@@ -217,7 +218,7 @@ impl SkyLightHeight {
     ///
     /// Starts from the already-maintained `WorldSurface` heightmap and walks down. The
     /// heightmap value alone is not usable:
-    /// not air -> light needs "opacity > 0" or an occluding top/bottom face
+    /// not air -> light needs "opacity > 0" or two touching faces that occlude together
     /// glass and leaves sit above their real ceiling and would make the cut too high
     fn column_opaque_ceiling(
         chunk: &ChunkData,
@@ -226,16 +227,16 @@ impl SkyLightHeight {
         from_y: i32,
     ) -> i32 {
         let min_y = chunk.section.min_y;
-        let mut y = from_y;
-        while y >= min_y {
-            if let Some(id) = chunk.section.get_block_absolute_y(local_x, y, local_z)
-                && let Some(ceiling) = occlusion::sky_ceiling_of(id, y)
-            {
-                return ceiling;
-            }
-            y -= 1;
-        }
-        min_y - 1
+        chunk.section.with_blocks(|sections| {
+            occlusion::sky_ceiling(from_y, min_y, |y| {
+                let rel_y = (y - min_y) as usize;
+                sections
+                    .get(rel_y / BlockPalette::SIZE)
+                    .map_or(BlockStateId::AIR, |section| {
+                        section.get(local_x, rel_y % BlockPalette::SIZE, local_z)
+                    })
+            })
+        })
     }
 
     /// Derives the cut height and the 4 quadrant divergence flags from this chunk.
@@ -335,17 +336,10 @@ impl SkyLightHeight {
         from_y: i32,
     ) -> i32 {
         let min_y = i32::from(proto.bottom_y());
-        let mut y = from_y.min(min_y + i32::from(proto.height()) - 1);
-        while y >= min_y {
-            let id = proto.get_block_state_raw(local_x, y - min_y, local_z);
-            if id != BlockStateId::AIR
-                && let Some(ceiling) = occlusion::sky_ceiling_of(id, y)
-            {
-                return ceiling;
-            }
-            y -= 1;
-        }
-        min_y - 1
+        let top_y = from_y.min(min_y + i32::from(proto.height()) - 1);
+        occlusion::sky_ceiling(top_y, min_y, |y| {
+            proto.get_block_state_raw(local_x, y - min_y, local_z)
+        })
     }
 
     /// Worldgen variant of [`Self::compute_from_chunk`].

@@ -27,6 +27,48 @@ pub trait LightProvider {
     fn propagate_level(current_level: u8, opacity: u8, dir: BlockDirection) -> u8;
     /// Vanilla `maxPossibleNewToLevel`: opacity 0, skip the block read.
     fn max_possible(current_level: u8, dir: BlockDirection) -> u8;
+
+    /// Light of one proto cell, [`Self::PROTO_MISSING`] where the section is absent.
+    #[inline]
+    #[must_use]
+    fn get_light_proto(
+        chunk: &ProtoChunk,
+        section_idx: usize,
+        lx: usize,
+        ly: usize,
+        lz: usize,
+    ) -> u8 {
+        light_in(
+            Self::proto_sections(chunk),
+            section_idx,
+            lx,
+            ly,
+            lz,
+            Self::PROTO_MISSING,
+        )
+    }
+
+    /// Vanilla `propagateIncrease` for one neighbour: the level `incoming` light raises a cell
+    /// holding `stored` to, or `None` when the cell keeps its light. `state` is only read
+    /// when the light could rise at all.
+    #[inline]
+    fn raised_level(
+        stored: u8,
+        incoming: u8,
+        from: BlockStateId,
+        dir: BlockDirection,
+        state: impl FnOnce() -> BlockStateId,
+    ) -> Option<u8> {
+        if stored >= Self::max_possible(incoming, dir) {
+            return None;
+        }
+        let state_id = state();
+        if occlusion::shape_occludes(from, state_id, dir) {
+            return None;
+        }
+        let new_level = Self::propagate_level(incoming, opacity_of(state_id), dir);
+        (new_level > stored).then_some(new_level)
+    }
 }
 
 /// Light of one cell, with the layer's default where the section is absent.
@@ -314,38 +356,25 @@ impl<P: LightProvider> LightPropagator<P> {
     ) -> Option<u8> {
         match chunk {
             Chunk::Proto(c) => {
-                let max_possible = P::max_possible(current_light, dir);
-                let stored = light_in(
-                    P::proto_sections(c),
+                let stored = P::get_light_proto(
+                    c,
                     cell.section_idx,
                     cell.local_x,
                     cell.local_y,
                     cell.local_z,
-                    P::PROTO_MISSING,
                 );
-                if stored >= max_possible {
-                    return None;
-                }
-                let state_id =
-                    c.get_block_state_raw(cell.local_x as i32, cell.rel_y(), cell.local_z as i32);
-                if occlusion::shape_occludes(from_id, state_id, dir) {
-                    return None;
-                }
-                let new_level = P::propagate_level(current_light, opacity_of(state_id), dir);
-                if new_level <= stored {
-                    return None;
-                }
-                if !set_light_in(
+                let new_level = P::raised_level(stored, current_light, from_id, dir, || {
+                    c.get_block_state_raw(cell.local_x as i32, cell.rel_y(), cell.local_z as i32)
+                })?;
+                set_light_in(
                     P::proto_sections_mut(c),
                     cell.section_idx,
                     cell.local_x,
                     cell.local_y,
                     cell.local_z,
                     new_level,
-                ) {
-                    return None;
-                }
-                Some(new_level)
+                )
+                .then_some(new_level)
             }
             Chunk::Level(lvl) => ChunkCursor::raise_light::<P>(
                 lvl,
@@ -713,22 +742,10 @@ impl SkyLightPropagator {
             (1..17)
                 .flat_map(|lx: usize| (1..17).map(move |lz: usize| surface_heights[lx * 18 + lz]))
         };
-        let sky_fill = match &mut cache.chunks[center_idx] {
-            Chunk::Proto(c) => {
-                let fill = SkyFill::from_surface(center_tops(), bottom_y, c.light.sky_light.len());
-                fill.mark(&mut c.light.sky_light);
-                fill
-            }
-            Chunk::Level(c) => {
-                let mut light = c
-                    .light_engine
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let fill = SkyFill::from_surface(center_tops(), bottom_y, light.sky_light.len());
-                fill.mark(&mut light.sky_light);
-                fill
-            }
-        };
+        // The centre is always a proto chunk: `bottom_y` above already requires it.
+        let center = cache.get_center_chunk_mut();
+        let sky_fill = SkyFill::from_surface(center_tops(), bottom_y, center.light.sky_light.len());
+        sky_fill.mark(&mut center.light.sky_light);
 
         Self::fill_and_descend(
             cache,
@@ -934,11 +951,8 @@ impl SkyLightPropagator {
                             .light_engine
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let fill_end = if is_center {
-                            sky_fill.fill_end()
-                        } else {
-                            light_engine.sky_light.len()
-                        };
+                        // Only a rim chunk can be a level chunk.
+                        let fill_end = light_engine.sky_light.len();
                         fill_sky_above(
                             &mut light_engine.sky_light,
                             local_x,

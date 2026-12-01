@@ -859,10 +859,7 @@ impl ChunkData {
                 .heightmap
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let highest_non_empty_subchunk = self.get_highest_non_empty_subchunk();
-            for (x, z) in changed_columns {
-                self.populate_heightmaps(&mut heightmap, highest_non_empty_subchunk, x, z);
-            }
+            self.scan_heightmap_columns(&mut heightmap, changed_columns);
         }
 
         results
@@ -945,8 +942,21 @@ impl ChunkData {
 
     /// Rebuilds every heightmap from the blocks.
     pub fn calculate_heightmap(&self) -> ChunkHeightmaps {
-        let min_y = self.section.min_y;
         let mut heightmaps = ChunkHeightmaps::default();
+        self.scan_heightmap_columns(
+            &mut heightmaps,
+            (0..16).flat_map(|x| (0..16).map(move |z| (x, z))),
+        );
+        heightmaps
+    }
+
+    /// Sets every heightmap of the given columns from their highest matching block.
+    fn scan_heightmap_columns(
+        &self,
+        heightmaps: &mut ChunkHeightmaps,
+        columns: impl IntoIterator<Item = (usize, usize)>,
+    ) {
+        let min_y = self.section.min_y;
         self.section.with_blocks(|sections| {
             // Top down. An all-air section holds no column top, so it is never walked.
             let filled: Vec<(i32, &BlockPalette)> = sections
@@ -957,103 +967,40 @@ impl ChunkData {
                 .map(|(index, section)| (min_y + (index * BlockPalette::SIZE) as i32, section))
                 .collect();
 
-            for x in 0..16 {
-                for z in 0..16 {
-                    let mut found = [false; ChunkHeightmapType::ALL.len()];
-                    'column: for &(base_y, section) in &filled {
-                        for y in (0..BlockPalette::SIZE).rev() {
-                            let state_id = section.get(x, y, z);
-                            if is_air(state_id) {
-                                continue;
+            for (x, z) in columns {
+                let mut found = [false; ChunkHeightmapType::ALL.len()];
+                'column: for &(base_y, section) in &filled {
+                    for y in (0..BlockPalette::SIZE).rev() {
+                        let state_id = section.get(x, y, z);
+                        if is_air(state_id) {
+                            continue;
+                        }
+                        let state = BlockState::from_id(state_id);
+                        for hm_type in ChunkHeightmapType::ALL {
+                            let idx = hm_type as usize;
+                            if !found[idx] && hm_type.is_opaque(state) {
+                                heightmaps.set(
+                                    hm_type,
+                                    x as i32,
+                                    z as i32,
+                                    base_y + y as i32,
+                                    min_y,
+                                );
+                                found[idx] = true;
                             }
-                            let state = BlockState::from_id(state_id);
-                            for hm_type in ChunkHeightmapType::ALL {
-                                let idx = hm_type as usize;
-                                if !found[idx] && hm_type.is_opaque(state) {
-                                    heightmaps.set(
-                                        hm_type,
-                                        x as i32,
-                                        z as i32,
-                                        base_y + y as i32,
-                                        min_y,
-                                    );
-                                    found[idx] = true;
-                                }
-                            }
-                            if found.iter().all(|&f| f) {
-                                break 'column;
-                            }
+                        }
+                        if found.iter().all(|&f| f) {
+                            break 'column;
                         }
                     }
-                    for hm_type in ChunkHeightmapType::ALL {
-                        if !found[hm_type as usize] {
-                            heightmaps.set(hm_type, x as i32, z as i32, min_y - 1, min_y);
-                        }
+                }
+                for hm_type in ChunkHeightmapType::ALL {
+                    if !found[hm_type as usize] {
+                        heightmaps.set(hm_type, x as i32, z as i32, min_y - 1, min_y);
                     }
                 }
             }
         });
-        heightmaps
-    }
-
-    #[inline]
-    fn populate_heightmaps(
-        &self,
-        heightmaps: &mut ChunkHeightmaps,
-        start_sub_chunk: usize,
-        x: usize,
-        z: usize,
-    ) {
-        let start_height = (start_sub_chunk as i32) * 16 - self.section.min_y.abs() + 15;
-        let mut has_found = [false, false, false];
-
-        for y in (self.section.min_y..=start_height).rev() {
-            let Some(state_id) = self.section.get_block_absolute_y(x, y, z) else {
-                continue;
-            };
-            let block_state = BlockState::from_id(state_id);
-
-            for hm_type in [
-                ChunkHeightmapType::WorldSurface,
-                ChunkHeightmapType::MotionBlocking,
-                ChunkHeightmapType::MotionBlockingNoLeaves,
-            ] {
-                let idx = hm_type as usize;
-                if !has_found[idx] && hm_type.is_opaque(block_state) {
-                    heightmaps.set(hm_type, x as i32, z as i32, y, self.section.min_y);
-                    has_found[idx] = true;
-                }
-            }
-
-            if has_found.iter().all(|&found| found) {
-                return;
-            }
-        }
-
-        for (idx, is_set) in has_found.iter().enumerate() {
-            if !(*is_set) && let Ok(hm_type) = idx.try_into() {
-                heightmaps.set(
-                    hm_type,
-                    x as i32,
-                    z as i32,
-                    self.section.min_y - 1,
-                    self.section.min_y,
-                );
-            }
-        }
-    }
-
-    #[must_use]
-    pub fn get_highest_non_empty_subchunk(&self) -> usize {
-        self.section
-            .block_sections
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .iter()
-            .enumerate()
-            .rev()
-            .find(|(_, sub)| !sub.has_only_air())
-            .map_or(0, |(idx, _)| idx)
     }
 }
 

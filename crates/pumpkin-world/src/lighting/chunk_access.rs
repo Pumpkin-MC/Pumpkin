@@ -268,7 +268,8 @@ impl<'a> ChunkCursor<'a> {
         Some((result, written))
     }
 
-    /// One light lock: `max_possible` skip, shape occlusion, raise. Lock order: light then section.
+    /// One light lock for [`LightProvider::raised_level`] and the write. Lock order: light then
+    /// section.
     pub(super) fn raise_light<P: LightProvider>(
         chunk: &ChunkData,
         cell: VerticalInChunk,
@@ -292,23 +293,13 @@ impl<'a> ChunkCursor<'a> {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let section = P::level_sections_mut(&mut engine).get_mut(section_index)?;
         let stored = section.get(local_x, y_in_section, local_z);
-        if stored >= P::max_possible(incoming, dir) {
-            return None;
-        }
-
-        let state_id = chunk.section.with_blocks(|sections| {
-            sections
-                .get(section_index)
-                .map_or(BlockStateId::AIR, |s| s.get(local_x, y_in_section, local_z))
-        });
-        if crate::lighting::occlusion::shape_occludes(from, state_id, dir) {
-            return None;
-        }
-
-        let new_level = P::propagate_level(incoming, crate::lighting::opacity_of(state_id), dir);
-        if new_level <= stored {
-            return None;
-        }
+        let new_level = P::raised_level(stored, incoming, from, dir, || {
+            chunk.section.with_blocks(|sections| {
+                sections
+                    .get(section_index)
+                    .map_or(BlockStateId::AIR, |s| s.get(local_x, y_in_section, local_z))
+            })
+        })?;
 
         section.set(local_x, y_in_section, local_z, new_level);
         drop(engine);

@@ -32,6 +32,9 @@ struct Increase {
     from_emission: bool,
 }
 
+/// One propagation step for a popped queue entry.
+type Propagate<T> = fn(&DynamicLightEngine, &mut ChunkCursor, &BlockPos, T);
+
 pub struct DynamicLightEngine {
     block_decrease: SegQueue<(BlockPos, u8)>,
     block_increase: SegQueue<(BlockPos, Increase)>,
@@ -58,18 +61,9 @@ impl DynamicLightEngine {
             propagate_lock: Mutex::new(FxHashSet::with_hasher(FxBuildHasher)),
         }
     }
-}
-impl Default for DynamicLightEngine {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-impl DynamicLightEngine {
+
     /// Open sky above `pos`, which holds `state`. Scan only to `WorldSurface` (air above it).
     fn has_open_sky_above(cursor: &mut ChunkCursor, pos: &BlockPos, state: BlockStateId) -> bool {
-        if occlusion::face_occludes(state, BlockDirection::Up) {
-            return false;
-        }
         let Some(chunk) = cursor.chunk_for(pos) else {
             return false;
         };
@@ -91,30 +85,25 @@ impl DynamicLightEngine {
                 )
                 .min(min_y + SkyLightHeight::chunk_height(chunk) - 1)
         };
-        if surface <= pos.0.y {
-            return true;
-        }
 
-        let blocked = chunk.section.with_blocks(|sections| {
-            for y in (pos.0.y + 1)..=surface {
+        // Every block above has to let the sky through, and so does the face `pos` shares
+        // with the cell above it. `pos`'s own opacity dims the light but leaves it direct.
+        chunk.section.with_blocks(|sections| {
+            let mut above = BlockStateId::AIR;
+            for y in ((pos.0.y + 1)..=surface).rev() {
                 let rel_y = (y - min_y) as usize;
-                let blocks = sections
+                let block = sections
                     .get(rel_y / BlockPalette::SIZE)
-                    .is_some_and(|section| {
-                        occlusion::sky_ceiling_of(
-                            section.get(local_x, rel_y % BlockPalette::SIZE, local_z),
-                            y,
-                        )
-                        .is_some()
+                    .map_or(BlockStateId::AIR, |section| {
+                        section.get(local_x, rel_y % BlockPalette::SIZE, local_z)
                     });
-                if blocks {
-                    return true;
+                if occlusion::blocks_sky_into(above, block) {
+                    return false;
                 }
+                above = block;
             }
-            false
-        });
-
-        !blocked
+            !occlusion::shape_occludes(above, state, BlockDirection::Down)
+        })
     }
 
     /// 3-Tier culling for the open-sky question, backed by the cached per-chunk cut height.
@@ -254,6 +243,8 @@ impl DynamicLightEngine {
         budget: &mut i32,
         seen: &mut FxHashSet<BlockPos>,
     ) {
+        let config = cursor.level.lighting_config;
+        let has_skylight = cursor.level.world_gen.load().dimension().has_skylight;
         while *budget > 0 {
             let Some(pos) = self.nodes_to_check.pop() else {
                 break;
@@ -262,16 +253,30 @@ impl DynamicLightEngine {
                 continue;
             }
             *budget -= 1;
-            // Block light needs its luminance, sky light its opacity, and nothing in between
-            // changes the block. Fullbright and dark never look at it -> skip the fetch.
-            let state = match cursor.level.lighting_config {
-                LightingEngineConfig::Default => cursor.block_state(&pos),
-                _ => pumpkin_data::Block::VOID_AIR.default_state,
-            };
-            self.check_block_light_updates_with_cursor(cursor, pos, state);
-            // Must run before the sky pass: the pass reads the cut height this may invalidate.
-            Self::refresh_sky_cut_after_change(cursor, &pos);
-            self.check_sky_light_updates_with_cursor(cursor, pos, state);
+            match config {
+                LightingEngineConfig::Default => {
+                    // Block light needs its luminance, sky light its opacity, and nothing in
+                    // between changes the block.
+                    let state = cursor.block_state(&pos);
+                    self.check_block_node(cursor, pos, state);
+                    // Must run before the sky pass: it reads the cut height this may invalidate.
+                    Self::refresh_sky_cut_after_change(cursor, &pos);
+                    if has_skylight {
+                        self.check_sky_node(cursor, pos, state);
+                    }
+                }
+                // Pumpkin config, not vanilla: whole world fullbright / pitch black.
+                LightingEngineConfig::Full | LightingEngineConfig::Dark => {
+                    let level = if config == LightingEngineConfig::Full {
+                        15
+                    } else {
+                        0
+                    };
+                    cursor.set_block_light(&pos, level);
+                    Self::refresh_sky_cut_after_change(cursor, &pos);
+                    cursor.set_sky_light(&pos, level);
+                }
+            }
         }
     }
 
@@ -292,8 +297,18 @@ impl DynamicLightEngine {
             // Vanilla trims `blockNodesToCheck` back to 512 after a burst.
             seen.clear();
             seen.shrink_to(SEEN_RETAINED_CAPACITY);
-            self.perform_block_light_updates(&mut cursor, &mut budget);
-            self.perform_sky_light_updates(&mut cursor, &mut budget);
+            self.drain_alternating(
+                &mut cursor,
+                &mut budget,
+                (&self.block_decrease, Self::propagate_block_light_decrease),
+                (&self.block_increase, Self::propagate_block_light_increase),
+            );
+            self.drain_alternating(
+                &mut cursor,
+                &mut budget,
+                (&self.sky_decrease, Self::propagate_sky_light_decrease),
+                (&self.sky_increase, Self::propagate_sky_light_increase),
+            );
         }
     }
 
@@ -339,32 +354,35 @@ impl DynamicLightEngine {
         ));
     }
 
-    /// Vanilla `LightEngine.propagateIncreases`: the level an increase spreads, or `None` when
-    /// the cell has moved off the queued level since, so the entry is stale. A newer entry
-    /// covers a cell that rose, and a cell a decrease zeroed has nothing left to spread.
-    fn increase_source_level(
+    /// Vanilla `LightEngine.propagateIncreases`: the level an increase spreads and the block it
+    /// spreads from, or `None` when the cell has moved off the queued level since, so the entry
+    /// is stale. A newer entry covers a cell that rose, and a cell a decrease zeroed has nothing
+    /// left to spread.
+    fn increase_source(
         cursor: &mut ChunkCursor,
         pos: &BlockPos,
         entry: Increase,
         block_light: bool,
-    ) -> Option<u8> {
+    ) -> Option<(u8, BlockStateId)> {
+        let (chunk, cell) = cursor.resolve(pos)?;
         let mut stored = if block_light {
-            cursor.block_light(pos)?
+            ChunkCursor::block_light_at(chunk, cell)?
         } else {
-            cursor.sky_light(pos)
+            ChunkCursor::sky_light_at(chunk, cell)
         };
+        let state_id = ChunkCursor::state_id_at(chunk, cell);
         if entry.from_emission && stored < entry.level {
             // Vanilla drains every queue in one run, so its emitter is still there. The budget
             // can carry this entry into a later tick, after the emitter is gone.
-            if cursor.block_state(pos).luminance < entry.level {
+            if crate::lighting::luminance_of(state_id) < entry.level {
                 return None;
             }
-            if !cursor.set_block_light(pos, entry.level) {
+            if !ChunkCursor::write_light_at(chunk, cell, entry.level, true) {
                 return None;
             }
             stored = entry.level;
         }
-        (stored == entry.level).then_some(stored)
+        (stored == entry.level).then_some((stored, state_id))
     }
 
     /// Runs `visit` for the six neighbours of `pos` that sit in a loaded chunk.
@@ -393,7 +411,7 @@ impl DynamicLightEngine {
         queue: &SegQueue<(BlockPos, T)>,
         cursor: &mut ChunkCursor,
         budget: &mut i32,
-        propagate: fn(&Self, &mut ChunkCursor, &BlockPos, T),
+        propagate: Propagate<T>,
     ) -> i32 {
         let mut updates = 0;
         while *budget > 0 {
@@ -407,21 +425,17 @@ impl DynamicLightEngine {
         updates
     }
 
-    /// Alternates the decrease and the increase queue until neither moves any more.
-    fn perform_block_light_updates(&self, cursor: &mut ChunkCursor, budget: &mut i32) {
+    /// Alternates a decrease and an increase queue until neither moves any more.
+    fn drain_alternating<D, I>(
+        &self,
+        cursor: &mut ChunkCursor,
+        budget: &mut i32,
+        decrease: (&SegQueue<(BlockPos, D)>, Propagate<D>),
+        increase: (&SegQueue<(BlockPos, I)>, Propagate<I>),
+    ) {
         while *budget > 0 {
-            let decreased = self.drain_queue(
-                &self.block_decrease,
-                cursor,
-                budget,
-                Self::propagate_block_light_decrease,
-            );
-            let increased = self.drain_queue(
-                &self.block_increase,
-                cursor,
-                budget,
-                Self::propagate_block_light_increase,
-            );
+            let decreased = self.drain_queue(decrease.0, cursor, budget, decrease.1);
+            let increased = self.drain_queue(increase.0, cursor, budget, increase.1);
             if decreased == 0 && increased == 0 {
                 break;
             }
@@ -434,14 +448,9 @@ impl DynamicLightEngine {
         pos: &BlockPos,
         entry: Increase,
     ) {
-        let Some(light_level) = Self::increase_source_level(cursor, pos, entry, true) else {
+        let Some((light_level, from_id)) = Self::increase_source(cursor, pos, entry, true) else {
             return;
         };
-        let from_id = cursor
-            .resolve(pos)
-            .map_or(BlockStateId::AIR, |(chunk, cell)| {
-                ChunkCursor::state_id_at(chunk, cell)
-            });
         Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
             if let Some(new_light) = ChunkCursor::raise_light::<BlockLightProvider>(
                 chunk,
@@ -502,25 +511,13 @@ impl DynamicLightEngine {
         }
     }
 
-    fn check_block_light_updates_with_cursor(
+    /// Vanilla `BlockLightEngine.checkNode`.
+    fn check_block_node(
         &self,
         cursor: &mut ChunkCursor,
         pos: BlockPos,
         state: &'static pumpkin_data::BlockState,
     ) {
-        match cursor.level.lighting_config {
-            // Pumpkin config, not vanilla: whole world fullbright / pitch black.
-            LightingEngineConfig::Full => {
-                cursor.set_block_light(&pos, 15);
-                return;
-            }
-            LightingEngineConfig::Dark => {
-                cursor.set_block_light(&pos, 0);
-                return;
-            }
-            LightingEngineConfig::Default => {}
-        }
-
         // An unloaded chunk keeps the previous behaviour on purpose: it reads as void air,
         // so nothing is written and the neighbour pass below still runs.
         let current_light = cursor
@@ -535,19 +532,15 @@ impl DynamicLightEngine {
             cursor.set_block_light(&pos, 0);
             self.queue_block_light_decrease(pos, current_light);
         } else {
-            self.check_neighbors_light_updates_with_cursor(cursor, pos, expected_light);
+            self.pull_block_light_in(cursor, pos, expected_light);
         }
         if expected_light > 0 {
             self.queue_block_light_emission(pos, expected_light);
         }
     }
 
-    fn check_neighbors_light_updates_with_cursor(
-        &self,
-        cursor: &mut ChunkCursor,
-        pos: BlockPos,
-        current_light: u8,
-    ) {
+    /// Vanilla `PULL_LIGHT_IN_ENTRY`: brighter neighbours spread into the cell again.
+    fn pull_block_light_in(&self, cursor: &mut ChunkCursor, pos: BlockPos, current_light: u8) {
         for dir in BlockDirection::all() {
             let neighbor_pos = pos.offset(dir.to_offset());
             if let Some(neighbor_light) = cursor.block_light(&neighbor_pos)
@@ -558,41 +551,15 @@ impl DynamicLightEngine {
         }
     }
 
-    /// Alternates the decrease and the increase queue until neither moves any more.
-    fn perform_sky_light_updates(&self, cursor: &mut ChunkCursor, budget: &mut i32) {
-        while *budget > 0 {
-            let decreased = self.drain_queue(
-                &self.sky_decrease,
-                cursor,
-                budget,
-                Self::propagate_sky_light_decrease,
-            );
-            let increased = self.drain_queue(
-                &self.sky_increase,
-                cursor,
-                budget,
-                Self::propagate_sky_light_increase,
-            );
-            if decreased == 0 && increased == 0 {
-                break;
-            }
-        }
-    }
-
     fn propagate_sky_light_increase(
         &self,
         cursor: &mut ChunkCursor,
         pos: &BlockPos,
         entry: Increase,
     ) {
-        let Some(light_level) = Self::increase_source_level(cursor, pos, entry, false) else {
+        let Some((light_level, from_id)) = Self::increase_source(cursor, pos, entry, false) else {
             return;
         };
-        let from_id = cursor
-            .resolve(pos)
-            .map_or(BlockStateId::AIR, |(chunk, cell)| {
-                ChunkCursor::state_id_at(chunk, cell)
-            });
         Self::for_each_neighbor(cursor, pos, |chunk, cell, neighbor_pos, dir| {
             if let Some(new_light) =
                 ChunkCursor::raise_light::<SkyLightProvider>(chunk, cell, from_id, dir, light_level)
@@ -639,28 +606,13 @@ impl DynamicLightEngine {
         });
     }
 
-    fn check_sky_light_updates_with_cursor(
+    /// Vanilla `SkyLightEngine.checkNode`.
+    fn check_sky_node(
         &self,
         cursor: &mut ChunkCursor,
         pos: BlockPos,
         state: &'static pumpkin_data::BlockState,
     ) {
-        match cursor.level.lighting_config {
-            LightingEngineConfig::Full => {
-                cursor.set_sky_light(&pos, 15);
-                return;
-            }
-            LightingEngineConfig::Dark => {
-                cursor.set_sky_light(&pos, 0);
-                return;
-            }
-            LightingEngineConfig::Default => {}
-        }
-
-        if !cursor.level.world_gen.load().dimension().has_skylight {
-            return;
-        }
-
         // An unloaded chunk keeps the previous behaviour on purpose: dark, and void air
         // for the opacity.
         let current_light = cursor
@@ -768,6 +720,12 @@ impl DynamicLightEngine {
         } else {
             Err("chunk not loaded or Y outside chunk height".to_string())
         }
+    }
+}
+
+impl Default for DynamicLightEngine {
+    fn default() -> Self {
+        Self::new()
     }
 }
 
