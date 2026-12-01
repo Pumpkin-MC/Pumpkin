@@ -1,0 +1,8 @@
+groups:
+  - name: pumpkin-tick
+    interval: 15s
+    rules:
+      - record: pumpkin_tick_duration_overflow_total
+        expr: |
+          pumpkin_tick_duration_seconds_bucket{job="pumpkin",le="+Inf"}
+          - ignoring(le) pumpkin_tick_duration_seconds_bucket{job="pumpkin",le=~"5|5[.]0"}
