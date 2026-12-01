@@ -16,7 +16,6 @@ use std::{
 const OVERRUN_THRESHOLD: Duration = Duration::from_millis(50);
 pub(super) const TICK_SAMPLE_CAPACITY: usize = 8192;
 const WORLD_SAMPLE_CAPACITY: usize = 4096;
-const TAIL_WINDOW: usize = 6000;
 const MAX_WORLD_SERIES: usize = 32;
 const SUBSYSTEMS: [&str; 5] = ["packets", "chunks", "players", "entities", "block_entities"];
 const WORLD_TICK_DURATION: &str = "pumpkin_world_tick_duration_seconds";
@@ -201,6 +200,7 @@ pub(super) struct TickCollector {
     budget: Gauge,
     worst_percent: Gauge,
     worst_tenth: Gauge,
+    tail_window: usize,
     recent: VecDeque<Duration>,
     ranked: Vec<Duration>,
     worlds: HashMap<String, HashMap<&'static str, Histogram>>,
@@ -210,7 +210,7 @@ pub(super) struct TickCollector {
 }
 
 impl TickCollector {
-    pub(super) fn register() -> Self {
+    pub(super) fn register(tail_window: usize) -> Self {
         describe_histogram!(
             "pumpkin_tick_duration_seconds",
             "Completed tick work time in seconds."
@@ -237,7 +237,7 @@ impl TickCollector {
         );
         describe_gauge!(
             TAIL_AVERAGE,
-            "Mean duration of the slowest fraction of the last 6000 recorded ticks, in seconds."
+            "Mean duration of the slowest fraction of the configured window of recent recorded ticks, in seconds."
         );
         describe_histogram!(
             WORLD_TICK_DURATION,
@@ -257,8 +257,9 @@ impl TickCollector {
             budget: gauge!("pumpkin_tick_budget_seconds"),
             worst_percent: gauge!(TAIL_AVERAGE, "tail" => "1%"),
             worst_tenth: gauge!(TAIL_AVERAGE, "tail" => "0.1%"),
-            recent: VecDeque::with_capacity(TAIL_WINDOW),
-            ranked: Vec::with_capacity(TAIL_WINDOW),
+            tail_window,
+            recent: VecDeque::with_capacity(tail_window),
+            ranked: Vec::with_capacity(tail_window),
             worlds: HashMap::new(),
             world_series: 0,
             other_worlds: histogram!(WORLD_TICK_DURATION, "world" => "other", "dimension" => ""),
@@ -285,7 +286,7 @@ impl TickCollector {
                     histogram.record(value);
                 }
             }
-            if self.recent.len() == TAIL_WINDOW {
+            if self.recent.len() == self.tail_window {
                 self.recent.pop_front();
             }
             self.recent.push_back(sample.work);
@@ -386,7 +387,7 @@ mod tests {
     fn overflow_keeps_extrema_catch_ups_and_strict_overrun_streaks_exact() {
         let recorder = super::super::exporter_builder().unwrap().build_recorder();
         let (metrics, mut collector) = metrics::with_local_recorder(&recorder, || {
-            (TickMetrics::register(2), TickCollector::register())
+            (TickMetrics::register(2), TickCollector::register(2))
         });
         for (millis, catch_up) in [(50, false), (51, true), (55, true), (49, false)] {
             metrics.record(TickSample {
@@ -426,10 +427,29 @@ mod tests {
     }
 
     #[test]
+    fn tail_means_use_the_configured_window() {
+        let recorder = super::super::exporter_builder().unwrap().build_recorder();
+        let (metrics, mut collector) = metrics::with_local_recorder(&recorder, || {
+            (TickMetrics::register(3), TickCollector::register(2))
+        });
+        for seconds in [9, 2, 1] {
+            metrics.record(TickSample {
+                work: Duration::from_secs(seconds),
+                ..TickSample::default()
+            });
+        }
+
+        collector.collect(&metrics, 50_000_000);
+        let scrape = recorder.handle().render();
+        assert!(scrape.contains("pumpkin_tick_duration_tail_mean_seconds{tail=\"1%\"} 2\n"));
+        assert!(scrape.contains("pumpkin_tick_duration_tail_mean_seconds{tail=\"0.1%\"} 2\n"));
+    }
+
+    #[test]
     fn world_series_are_bounded_across_new_dimension_names() {
         let recorder = super::super::exporter_builder().unwrap().build_recorder();
         metrics::with_local_recorder(&recorder, || {
-            let mut collector = TickCollector::register();
+            let mut collector = TickCollector::register(1);
             for index in 0..MAX_WORLD_SERIES {
                 collector
                     .world_histogram(&index.to_string(), "minecraft:overworld")

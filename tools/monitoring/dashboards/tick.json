@@ -499,7 +499,7 @@
         "spec": {
           "id": 7,
           "title": "Average duration of the slowest ticks",
-          "description": "Mean of the slowest fraction of the latest 6,000 captured ticks.",
+          "description": "Mean of the slowest fraction of the latest captured ticks. The monitoring setting tick_tail_window controls how many ticks are retained.",
           "links": [],
           "data": {
             "kind": "QueryGroup",

@@ -776,7 +776,7 @@
         "spec": {
           "id": 11,
           "title": "Peak tick time",
-          "description": "Estimated longest tick in the selected time range. The stat shows >5 s if any tick exceeds the highest finite histogram bucket. Click the value to view the server’s running minimum and maximum tick durations over the same range.",
+          "description": "Estimated longest captured tick in the selected time range. The stat shows >5 s when the recorded overflow counter increases. Click the value to view the server’s running minimum and maximum tick durations over the same range.",
           "links": [],
           "data": {
             "kind": "QueryGroup",
@@ -793,7 +793,7 @@
                         "name": "prometheus"
                       },
                       "spec": {
-                        "expr": "(-1 * ((increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\",le=\"+Inf\"}[$__range]) - ignoring(le) increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\",le=~\"5|5[.]0\"}[$__range])) > bool 0) < 0) or (1000 * histogram_quantile(1, increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\"}[$__range])) >= 0)",
+                        "expr": "(-1 * (increase(pumpkin_tick_duration_overflow_total{job=\"pumpkin\"}[$__range]) > bool 0) < 0) or (1000 * histogram_quantile(1, increase(pumpkin_tick_duration_seconds_bucket{job=\"pumpkin\"}[$__range])) >= 0)",
                         "instant": true,
                         "legendFormat": "Peak tick time",
                         "range": false
