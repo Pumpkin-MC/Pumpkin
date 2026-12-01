@@ -182,22 +182,25 @@ pub struct AdvancedConfiguration {
     pub advancement: AdvancementConfig,
     /// Update checker configuration.
     pub update_checker: UpdateCheckerConfig,
-    /// Prometheus scrape endpoint configuration.
+    /// Prometheus monitoring configuration.
     pub monitoring: MonitoringConfig,
 }
 
-/// Configuration for the Prometheus scrape endpoint.
+/// Configuration for Prometheus monitoring.
 #[derive(Deserialize, Serialize)]
 #[serde(default)]
 pub struct MonitoringConfig {
     /// The socket address serving `/metrics`.
     pub address: String,
+    /// Number of captured ticks retained for the slow-tail averages.
+    pub tick_tail_window: NonZero<u16>,
 }
 
 impl Default for MonitoringConfig {
     fn default() -> Self {
         Self {
             address: "0.0.0.0:9090".into(),
+            tick_tail_window: NonZero::new(6000).unwrap_or(NonZero::<u16>::MIN),
         }
     }
 }

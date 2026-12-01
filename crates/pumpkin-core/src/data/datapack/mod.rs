@@ -2333,6 +2333,19 @@ pub fn merge_damage_type_entries<S: std::hash::BuildHasher>(
     merged
 }
 
+fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
+    let mut json = fs::read_to_string(path)?;
+    strip_json_bom(&mut json);
+    Ok(json)
+}
+
+// Gson's `JsonReader` skips one leading byte order mark.
+fn strip_json_bom(json: &mut String) {
+    if json.starts_with('\u{feff}') {
+        json.remove(0);
+    }
+}
+
 /// Vanilla `PackSource` of the packs a world can select.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PackSource {
@@ -2611,10 +2624,9 @@ fn mcmeta_features(pack_path: &Path) -> Result<Vec<&'static str>, PackMetaError>
             "pack.mcmeta is larger than {MAX_PACK_MCMETA_BYTES} bytes"
         )));
     }
-    // Gson's `JsonReader` skips a leading byte order mark.
-    let content = content.strip_prefix('\u{feff}').unwrap_or(&content);
-    let meta: serde_json::Value =
-        serde_json::from_str(content).map_err(|error| PackMetaError::Invalid(error.to_string()))?;
+    strip_json_bom(&mut content);
+    let meta: serde_json::Value = serde_json::from_str(&content)
+        .map_err(|error| PackMetaError::Invalid(error.to_string()))?;
     let meta = meta
         .as_object()
         .ok_or_else(|| PackMetaError::Invalid("pack.mcmeta is not a JSON object".to_owned()))?;
@@ -2668,7 +2680,7 @@ fn mcmeta_features(pack_path: &Path) -> Result<Vec<&'static str>, PackMetaError>
 
 fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
     let mcmeta_path = pack_path.join("pack.mcmeta");
-    if let Ok(content) = fs::read_to_string(mcmeta_path)
+    if let Ok(content) = read_json_file(mcmeta_path)
         && let Ok(val) = serde_json::from_str::<serde_json::Value>(&content)
     {
         let pack = val.get("pack");
@@ -2759,7 +2771,7 @@ fn load_recipes_recursive(
                 .to_string_lossy()
                 .replace('\\', "/");
 
-            if let Ok(content) = fs::read_to_string(&path)
+            if let Ok(content) = read_json_file(&path)
                 && let Some(recipe) = recipe_loader::parse_recipe(namespace, &recipe_name, &content)
             {
                 all_recipes.push(recipe);
