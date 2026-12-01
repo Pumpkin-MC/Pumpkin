@@ -9,6 +9,7 @@ use super::{CreakingEntity, ai};
 use crate::{
     entity::{EntityBase, mob::Mob, player::Player},
     plugin::api::events::entity::entity_target::TargetReason,
+    world::World,
 };
 
 pub(super) const MAX_GAZE_RANGE: f64 = 128.0;
@@ -74,7 +75,7 @@ impl CreakingEntity {
             })
     }
 
-    fn check_can_move(&self) -> bool {
+    fn check_can_move(&self, world: &World) -> bool {
         let active = self.is_active();
         let position = self.get_entity().pos.load();
         let mut has_potential_target = false;
@@ -91,41 +92,58 @@ impl CreakingEntity {
             }
             if position.squared_distance_to_vec(&player.get_entity().pos.load())
                 < ACTIVATION_DISTANCE_SQUARED
-                && self.set_mob_target(Some(player), TargetReason::ClosestPlayer)
-                && self.mob_entity.stored_target().is_some()
             {
-                self.emit_entity_action();
-                self.make_sound(Sound::EntityCreakingActivate);
-                self.set_is_active(true);
-                return false;
+                let accepted = self.set_mob_target(Some(player), TargetReason::ClosestPlayer);
+                if !self.is_live_in_world(world) {
+                    return self.can_move();
+                }
+                if accepted && self.mob_entity.stored_target().is_some() {
+                    self.update_active_state(world, true, Sound::EntityCreakingActivate);
+                    return false;
+                }
             }
         }
 
-        if !has_potential_target
-            && active
-            && self.set_mob_target(None, TargetReason::ForgotTarget)
-            && self.mob_entity.stored_target().is_none()
-        {
-            self.emit_entity_action();
-            self.make_sound(Sound::EntityCreakingDeactivate);
-            self.set_is_active(false);
+        if !has_potential_target && active {
+            let accepted = self.set_mob_target(None, TargetReason::ForgotTarget);
+            if self.is_live_in_world(world) && accepted && self.mob_entity.stored_target().is_none()
+            {
+                self.update_active_state(world, false, Sound::EntityCreakingDeactivate);
+            }
         }
         true
     }
 
+    fn update_active_state(&self, world: &World, active: bool, sound: Sound) {
+        self.emit_entity_action();
+        if !self.is_live_in_world(world) {
+            return;
+        }
+        self.make_sound(sound);
+        if self.is_live_in_world(world) {
+            self.set_is_active(active);
+        }
+    }
+
     pub(super) fn update_gaze(&self) {
-        let now_can_move = self.check_can_move();
-        if now_can_move == self.can_move() {
+        let world = self.get_entity().world.load_full();
+        let now_can_move = self.check_can_move(&world);
+        if now_can_move == self.can_move() || !self.is_live_in_world(&world) {
             return;
         }
         self.emit_entity_action();
+        if !self.is_live_in_world(&world) {
+            return;
+        }
         if now_can_move {
             self.make_sound(Sound::EntityCreakingUnfreeze);
         } else {
             self.mob_entity.stop_in_place();
             self.make_sound(Sound::EntityCreakingFreeze);
         }
-        self.set_can_move(now_can_move);
+        if self.is_live_in_world(&world) {
+            self.set_can_move(now_can_move);
+        }
     }
 
     pub fn player_is_stuck_in_you(&self) -> bool {
@@ -144,5 +162,141 @@ impl CreakingEntity {
     pub(super) fn emit_entity_action(&self) {
         self.get_entity()
             .emit_own_game_event(self, GameEvent::EntityAction);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::AtomicUsize;
+
+    use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::GameMode;
+    use pumpkin_world::chunk::ChunkData;
+
+    use super::*;
+    use crate::{
+        entity::{
+            Entity,
+            ai::{brain::memory::types, test_support::server},
+        },
+        plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{
+                EventPriority, entity::entity_target::EntityTargetEvent,
+                world::generic_game::GenericGameEvent,
+            },
+        },
+        server::Server,
+    };
+
+    #[derive(Default)]
+    struct GazeObserver {
+        actions: AtomicUsize,
+    }
+
+    impl EventRwHandler<EntityTargetEvent> for GazeObserver {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut EntityTargetEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+                if let Some(entity) = world.get_entity_by_id(event.entity_id) {
+                    if event.reason == TargetReason::ForgotTarget {
+                        world.remove_entity(entity.as_ref());
+                    } else if let Some(living) = entity.get_living_entity() {
+                        living.set_health(0.0);
+                    }
+                }
+            })
+        }
+    }
+
+    impl EventRwHandler<GenericGameEvent> for GazeObserver {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut GenericGameEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.event_key.ends_with("entity_action") {
+                    self.actions.fetch_add(1, Relaxed);
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn gaze_stops_when_target_listener_invalidates_the_creaking()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let chunk = position.to_block_pos().chunk_position();
+        world
+            .level
+            .loaded_chunks
+            .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        let viewer = server
+            .spawn_simulated_player(
+                &world,
+                "Notch",
+                position.add_raw(0.0, 0.0, -4.0),
+                GameMode::Survival,
+            )
+            .await?;
+        viewer.player().get_entity().head_yaw.store(0.0);
+        viewer.player().get_entity().pitch.store(0.0);
+        let creaking =
+            CreakingEntity::new(Entity::new(world.clone(), position, &EntityType::CREAKING));
+        world.add_entity_silent(creaking.clone());
+        creaking.mob_entity.with_brain(creaking.as_ref(), |brain| {
+            brain.set(types::NEAREST_PLAYERS, vec![viewer.player().clone()]);
+        });
+        assert!(creaking.is_looking_at_me(viewer.player()));
+        assert!(!creaking.is_active());
+        assert!(creaking.can_move());
+
+        let observer = Arc::new(GazeObserver::default());
+        server
+            .plugin_manager
+            .register_blocking::<EntityTargetEvent, _>(
+                observer.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        server
+            .plugin_manager
+            .register_blocking::<GenericGameEvent, _>(
+                observer.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        creaking.update_gaze();
+        let activation_actions = observer.actions.swap(0, Relaxed);
+
+        let deactivating =
+            CreakingEntity::new(Entity::new(world.clone(), position, &EntityType::CREAKING));
+        world.add_entity_silent(deactivating.clone());
+        deactivating.set_is_active(true);
+        deactivating.set_can_move(false);
+        deactivating
+            .mob_entity
+            .set_target(Some(viewer.player().clone()));
+        assert!(deactivating.mob_entity.stored_target().is_some());
+        deactivating.update_gaze();
+        let deactivation_actions = observer.actions.load(Relaxed);
+        server.shutdown().await;
+
+        assert!(creaking.mob_entity.living_entity.is_dead_or_dying());
+        assert!(deactivating.get_entity().is_removed());
+        assert_eq!((activation_actions, deactivation_actions), (0, 0));
+        assert!(!creaking.is_active());
+        assert!(creaking.can_move());
+        assert!(deactivating.is_active());
+        assert!(!deactivating.can_move());
+        Ok(())
     }
 }

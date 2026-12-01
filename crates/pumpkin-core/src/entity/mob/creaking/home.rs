@@ -195,6 +195,17 @@ mod tests {
         let ambient = &creaking.mob_entity.ambient_sound_time;
         assert_eq!(ambient.load(Relaxed), 0);
         assert!(!creaking.prepare_mob_tick());
+        assert!(
+            world
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .ticket
+                .get(&chunk_pos)
+                .is_some_and(|levels| levels.contains(&ChunkLoading::FULL_CHUNK_LEVEL)),
+            "waiting for the heart must request the full home chunk"
+        );
         assert!(creaking.mob_entity.living_entity.is_alive());
         assert!(creaking.pending_home_feedback.load().is_some());
 

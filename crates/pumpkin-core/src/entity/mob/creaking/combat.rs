@@ -70,13 +70,15 @@ impl CreakingEntity {
         self.attack_animation_remaining_ticks
             .store(ATTACK_ANIMATION_DURATION, Relaxed);
         let entity = self.get_entity();
+        let world = entity.world.load_full();
         // Vanilla sends the attack status even when the damage is rejected.
-        entity.world.load().broadcast_entity_event(
-            entity,
-            EntityStatus::StartAttacking,
-            ActorEventID::None,
-        );
-        self.mob_entity.try_attack(self, target)
+        world.broadcast_entity_event(entity, EntityStatus::StartAttacking, ActorEventID::None);
+        // A synchronous packet listener can invalidate either participant before damage.
+        let victim = target.get_entity();
+        self.is_live_in_world(&world)
+            && !victim.is_removed()
+            && Arc::ptr_eq(&victim.world.load(), &world)
+            && self.mob_entity.try_attack(self, target)
     }
 
     pub(super) fn hurt_transient(
@@ -257,20 +259,28 @@ impl CustomSound for CreakingEntity {
 
 #[cfg(test)]
 mod tests {
+    use pumpkin_data::{dimension::Dimension, packet::clientbound::play::ENTITY_EVENT};
     use pumpkin_nbt::compound::NbtCompound;
     use pumpkin_util::math::position::BlockPos;
-    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::{
+        chunk::ChunkData, cylindrical_chunk_iterator::Cylindrical, world::BlockFlags,
+    };
 
     use super::*;
     use crate::{
         block::entities::BlockEntity,
         entity::{
             Entity,
-            ai::test_support::world,
+            ai::test_support::{java_sound_recipient, server, world},
             passive::{cow::CowEntity, iron_golem::IronGolemEntity, wolf::WolfEntity},
             projectile::{ProjectileHit, arrow::ArrowEntity},
             vehicle::minecart::{AbstractMinecart, MinecartType},
         },
+        plugin::{
+            BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
+        },
+        server::Server,
     };
 
     fn add_linked_creaking(world: &Arc<World>) -> Arc<CreakingEntity> {
@@ -295,6 +305,103 @@ mod tests {
         nbt.put_uuid("creaking", creaking.get_entity().entity_uuid);
         world.add_block_entity(Arc::new(CreakingHeartBlockEntity::from_nbt(&nbt, home)));
         creaking
+    }
+
+    struct OnAttackStatus<F> {
+        attacker_id: i32,
+        invalidate: F,
+    }
+
+    impl<F: Fn() + Send + Sync> EventRwHandler<PacketSentEvent> for OnAttackStatus<F> {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == ENTITY_EVENT.0
+                    && let [a, b, c, d, status] = event.payload.as_ref()
+                    && i32::from_be_bytes([*a, *b, *c, *d]) == self.attacker_id
+                    && i8::from_be_bytes([*status]) == EntityStatus::StartAttacking as i8
+                {
+                    (self.invalidate)();
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creaking_cannot_hit_after_attack_status_invalidates_a_participant()
+    -> Result<(), Box<dyn std::error::Error>> {
+        for transfer_victim in [false, true] {
+            let folder = tempfile::tempdir()?;
+            let server = server(&folder).await?;
+            let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+            let creaking = add_linked_creaking(&world);
+            let (player, _peer) = java_sound_recipient(&server, &world, "Notch")?;
+            player.get_entity().set_pos(Vector3::new(8.5, 64.0, 8.5));
+            let chunk = Vector2::new(0, 0);
+            player.watched_section.store(Cylindrical::new(
+                chunk,
+                std::num::NonZeroU8::new(8).ok_or("Missing view distance")?,
+            ));
+            player
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .mark_sent_out_of_band(chunk);
+            world.add_entity_silent(creaking.clone());
+            assert!(world.is_tracked_by_any_player(creaking.get_entity()));
+            let cow = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(11.5, 64.0, 8.5),
+                &EntityType::COW,
+            ));
+            let health = &cow.get_mob_entity().living_entity.health;
+            let before = health.load();
+            assert!(creaking.mob_entity.living_entity.is_alive());
+            let destination = server.create_world(
+                "melee-target-destination".into(),
+                Dimension::THE_NETHER.clone(),
+            );
+            assert!(destination.server.upgrade().is_some());
+            assert!(!Arc::ptr_eq(&world, &destination));
+            server.plugin_manager.register_blocking(
+                Arc::new(OnAttackStatus {
+                    attacker_id: creaking.get_entity().entity_id,
+                    invalidate: {
+                        let creaking = creaking.clone();
+                        let cow = cow.clone();
+                        let destination = destination.clone();
+                        move || {
+                            if transfer_victim {
+                                cow.get_entity().set_world(destination.clone());
+                            } else {
+                                creaking.mob_entity.living_entity.set_health(0.0);
+                            }
+                        }
+                    },
+                }),
+                EventPriority::Normal,
+                None,
+            );
+            let hit = creaking.attack_target(cow.as_ref());
+            let after = health.load();
+            server.shutdown().await;
+
+            if transfer_victim {
+                assert!(Arc::ptr_eq(&cow.get_entity().world.load(), &destination));
+                assert!(creaking.is_live_in_world(&world));
+            } else {
+                assert!(creaking.mob_entity.living_entity.is_dead_or_dying());
+            }
+            assert_eq!(
+                after, before,
+                "victim health changed with transfer_victim={transfer_victim}"
+            );
+            assert!(!hit);
+        }
+        Ok(())
     }
 
     fn assert_protected_melee(creaking: &CreakingEntity, attacker: &dyn Mob) {
