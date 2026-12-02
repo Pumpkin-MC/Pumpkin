@@ -128,10 +128,17 @@ impl Behavior for CrossbowAttack {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clone();
+                // Vanilla plays these from `CrossbowItem.onUseTick`, which Pumpkin only runs
+                // for players.
+                let pos = mob.get_entity().pos.load();
+                if let Some(stack) = &use_item {
+                    CrossbowItem::play_charging_progress_sounds(tick.world, &pos, stack, pull_time);
+                }
                 if let Some(mut stack) = use_item
                     && pull_time >= CrossbowItem::get_charge_duration(&stack)
                 {
                     if CrossbowItem::load_mob_default_projectiles(&mut stack) {
+                        CrossbowItem::play_loading_end_sound(tick.world, &pos, mob.sound_source());
                         let slot = match *living
                             .active_hand
                             .lock()
@@ -180,8 +187,7 @@ impl Behavior for CrossbowAttack {
         if let Some(crossbow_mob) = tick.mob.as_crossbow_attack_mob() {
             crossbow_mob.set_charging_crossbow(false);
         }
-        self.state = CrossbowState::Uncharged;
-        self.attack_delay = 0;
+        // Vanilla keeps the state, so a charged crossbow still fires after a short break.
     }
 
     fn debug_name(&self) -> &'static str {

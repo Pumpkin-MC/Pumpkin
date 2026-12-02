@@ -73,49 +73,16 @@ impl ItemBehaviour for CrossbowItem {
             return;
         }
 
-        let charge_time =
-            crate::enchantment::EnchantmentHelper::modify_crossbow_charge_time(&stack, 25).max(1);
         let use_ticks = Self::USE_DURATION - remaining_use_ticks;
-        let prev_percent = (use_ticks - 1) as f32 / charge_time as f32;
-        let tick_percent = use_ticks as f32 / charge_time as f32;
+        let world = player.world();
+        let pos = player.position();
+        Self::play_charging_progress_sounds(&world, &pos, &stack, use_ticks);
 
-        if prev_percent < 0.2 && tick_percent >= 0.2 {
-            let start_sound = match Self::quick_charge_level(&stack) {
-                1 => Sound::ItemCrossbowQuickCharge1,
-                2 => Sound::ItemCrossbowQuickCharge2,
-                3.. => Sound::ItemCrossbowQuickCharge3,
-                _ => Sound::ItemCrossbowLoadingStart,
-            };
-            player.world().play_sound_fine(
-                start_sound,
-                SoundCategory::Players,
-                &player.position(),
-                0.5,
-                1.0,
-            );
-        }
-
-        if prev_percent < 0.5 && tick_percent >= 0.5 && Self::quick_charge_level(&stack) == 0 {
-            player.world().play_sound_fine(
-                Sound::ItemCrossbowLoadingMiddle,
-                SoundCategory::Players,
-                &player.position(),
-                0.5,
-                1.0,
-            );
-        }
-
-        if tick_percent >= 1.0
+        if use_ticks >= Self::get_charge_duration(&stack)
             && !Self::is_charged(&stack)
             && Self::try_load_projectiles(player, hand, &mut stack)
         {
-            player.world().play_sound_fine(
-                Sound::ItemCrossbowLoadingEnd,
-                SoundCategory::Players,
-                &player.position(),
-                1.0,
-                1.0 / (rand::random::<f32>() * 0.5 + 1.0) + 0.2,
-            );
+            Self::play_loading_end_sound(&world, &pos, SoundCategory::Players);
         }
     }
 
@@ -165,6 +132,54 @@ impl CrossbowItem {
     #[must_use]
     pub fn get_charge_duration(stack: &ItemStack) -> i32 {
         crate::enchantment::EnchantmentHelper::modify_crossbow_charge_time(stack, 25).max(1)
+    }
+
+    /// Start and middle charging sounds from vanilla `CrossbowItem.onUseTick`, played once
+    /// as the charge crosses 20% and 50%.
+    pub fn play_charging_progress_sounds(
+        world: &crate::world::World,
+        pos: &Vector3<f64>,
+        stack: &ItemStack,
+        use_ticks: i32,
+    ) {
+        let charge_time = Self::get_charge_duration(stack) as f32;
+        let prev_percent = (use_ticks - 1) as f32 / charge_time;
+        let tick_percent = use_ticks as f32 / charge_time;
+        let quick_charge = Self::quick_charge_level(stack);
+
+        if prev_percent < 0.2 && tick_percent >= 0.2 {
+            let start_sound = match quick_charge {
+                1 => Sound::ItemCrossbowQuickCharge1,
+                2 => Sound::ItemCrossbowQuickCharge2,
+                3.. => Sound::ItemCrossbowQuickCharge3,
+                _ => Sound::ItemCrossbowLoadingStart,
+            };
+            world.play_sound_fine(start_sound, SoundCategory::Players, pos, 0.5, 1.0);
+        }
+
+        if prev_percent < 0.5 && tick_percent >= 0.5 && quick_charge == 0 {
+            world.play_sound_fine(
+                Sound::ItemCrossbowLoadingMiddle,
+                SoundCategory::Players,
+                pos,
+                0.5,
+                1.0,
+            );
+        }
+    }
+
+    pub fn play_loading_end_sound(
+        world: &crate::world::World,
+        pos: &Vector3<f64>,
+        category: SoundCategory,
+    ) {
+        world.play_sound_fine(
+            Sound::ItemCrossbowLoadingEnd,
+            category,
+            pos,
+            1.0,
+            1.0 / (rand::random::<f32>() * 0.5 + 1.0) + 0.2,
+        );
     }
 
     pub fn clear_charged_projectiles(stack: &mut ItemStack) {

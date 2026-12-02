@@ -86,11 +86,9 @@ impl BlockBehaviour for ShulkerBoxBlock {
             block: args.block,
             position: args.position,
             player: args.player,
-        }) && args
-            .player
-            .open_handled_screen(factory.as_ref(), Some(*args.position))
-            .is_some()
-        {
+        }) {
+            args.player
+                .open_handled_screen(factory.as_ref(), Some(*args.position));
             args.player.increment_stat(
                 pumpkin_data::statistic::StatisticCategory::Custom,
                 pumpkin_data::statistic::CustomStatistic::OpenShulkerBox as i32,

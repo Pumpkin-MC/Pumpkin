@@ -625,16 +625,18 @@ impl Mob for PiglinEntity {
         }
     }
 
-    fn on_damage(
+    fn on_damage_with_context(
         &self,
         _damage_type: pumpkin_data::damage::DamageType,
         source: Option<&dyn EntityBase>,
-    ) {
-        if let Some(attacker) = source
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        if let Some(attacker) = cause.or(source)
             && attacker.get_living_entity().is_some()
         {
             PiglinAi::was_hurt_by(self, attacker);
         }
+        true
     }
 
     fn can_use_non_melee_weapon(&self, stack: &ItemStack) -> bool {

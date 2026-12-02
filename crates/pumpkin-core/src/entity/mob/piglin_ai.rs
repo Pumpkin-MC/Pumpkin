@@ -633,7 +633,9 @@ impl PiglinAi {
     }
 
     fn throw_items_toward_pos(piglin: &PiglinEntity, items: Vec<ItemStack>, target: Vector3<f64>) {
-        if !items.iter().any(|item| !item.is_empty()) {
+        // Vanilla checks the list, not the stacks, so an empty leftover from
+        // `put_in_inventory` still swings the off hand.
+        if items.is_empty() {
             return;
         }
         piglin.mob_entity.living_entity.swing_off_hand();
@@ -864,10 +866,10 @@ impl PiglinAi {
         brain: &mut BrainState,
         world: &Arc<World>,
         target: &dyn EntityBase,
-    ) -> bool {
+    ) {
         let ctx = Self::visibility_ctx(piglin, brain, world);
         if !is_entity_attackable_ignoring_line_of_sight(&ctx, target) {
-            return false;
+            return;
         }
         brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
         let target_entity = target.get_entity();
@@ -890,7 +892,6 @@ impl PiglinAi {
                 i64::from(Self::ANGER_DURATION),
             );
         }
-        true
     }
 
     fn set_anger_target_to_nearest_targetable_player_if_found(
@@ -900,12 +901,11 @@ impl PiglinAi {
         fallback: &dyn EntityBase,
     ) {
         let nearest = brain.get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYER).cloned();
-        if let Some(player) = nearest
-            && Self::set_anger_target(piglin, brain, world, player.as_ref())
-        {
-            return;
+        if let Some(player) = nearest {
+            Self::set_anger_target(piglin, brain, world, player.as_ref());
+        } else {
+            Self::set_anger_target(piglin, brain, world, fallback);
         }
-        Self::set_anger_target(piglin, brain, world, fallback);
     }
 
     fn set_anger_target_if_closer_than_current(
@@ -1764,10 +1764,15 @@ fn start_hunting_hoglin() -> OneShot {
             };
             PiglinAi::set_anger_target(tick.mob, tick.state, tick.world, hoglin.as_ref());
             PiglinAi::dont_kill_any_more_hoglins_for_a_while(tick.mob, tick.state);
+            let nearby_adults = tick
+                .state
+                .get(types::NEARBY_ADULT_PIGLINS)
+                .cloned()
+                .unwrap_or_default();
 
             let world = Arc::clone(tick.world);
             tick.defer(move |mob| {
-                PiglinAi::broadcast_anger_target(mob, &world, hoglin.as_ref(), &visible_adults);
+                PiglinAi::broadcast_anger_target(mob, &world, hoglin.as_ref(), &nearby_adults);
                 for other in visible_adults {
                     if let Some(other_mob) = other.get_mob() {
                         other_mob.get_mob_entity().with_brain(other_mob, |brain| {
