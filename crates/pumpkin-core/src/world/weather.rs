@@ -86,6 +86,24 @@ pub struct WeatherSetup {
     pub enabled: Option<bool>,
 }
 
+impl WeatherSetup {
+    /// Whether a world of this dimension has weather, and the levels it starts with.
+    pub(super) fn prepare(&self, dimension: &Dimension) -> (bool, Weather) {
+        let enabled = self.enabled.unwrap_or_else(|| can_have_weather(dimension));
+        let weather = if enabled {
+            Weather::prepared(
+                &self
+                    .data
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner),
+            )
+        } else {
+            Weather::default()
+        };
+        (enabled, weather)
+    }
+}
+
 pub type SharedWeatherData = Arc<Mutex<WeatherData>>;
 
 impl WeatherData {

@@ -487,19 +487,7 @@ impl World {
             let _ = level.rt_handle.set(server_arc.runtime.clone());
         }
 
-        let weather_enabled = weather_setup
-            .enabled
-            .unwrap_or_else(|| weather::can_have_weather(&dimension));
-        let weather = if weather_enabled {
-            Weather::prepared(
-                &weather_setup
-                    .data
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )
-        } else {
-            Weather::default()
-        };
+        let (weather_enabled, weather) = weather_setup.prepare(&dimension);
 
         let forced_chunks: FxHashSet<_> =
             pumpkin_world::world_info::data_files::read_forced_chunks(
