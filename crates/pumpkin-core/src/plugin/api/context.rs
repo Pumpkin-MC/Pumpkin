@@ -331,6 +331,26 @@ impl Context {
             .unregister_namespace(&self.metadata.name);
     }
 
+    /// Removes the worldgen overlays this plugin added to any world.
+    pub(crate) fn unregister_worldgen_overlays(&self) {
+        use pumpkin_world::generation::generator::WorldGenerator;
+
+        let owner = self.metadata.name.as_str();
+        for world in self.server.worlds.load().iter() {
+            world.level.world_gen.rcu(|current| {
+                let WorldGenerator::Hybrid(hybrid) = &**current else {
+                    return Arc::clone(current);
+                };
+                hybrid
+                    .without_overlays(|overlay| overlay.owner.as_deref() == Some(owner))
+                    .map_or_else(
+                        || Arc::clone(current),
+                        |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
+                    )
+            });
+        }
+    }
+
     /// Reloads (resends) all commands for all currently online players.
     pub fn reload_commands_for_everyone(&self) {
         for world in self.server.worlds.load().iter() {

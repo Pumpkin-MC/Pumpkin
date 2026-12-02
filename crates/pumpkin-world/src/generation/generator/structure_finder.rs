@@ -394,7 +394,7 @@ mod test {
     #[test]
     fn nether_fortress_is_where_chunk_generation_starts_one() {
         let nether = || {
-            WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
                 Seed(0),
                 Dimension::THE_NETHER,
             )))

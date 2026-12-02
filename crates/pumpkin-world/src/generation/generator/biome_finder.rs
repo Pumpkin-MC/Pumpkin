@@ -46,7 +46,7 @@ pub fn find_closest_biome_3d(
             horizontal_step,
             vertical_step,
         ),
-        WorldGenerator::Hybrid(hybrid) if hybrid.phases.biomes == super::PhaseMode::Vanilla => {
+        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => {
             hybrid.vanilla.as_deref().and_then(|generator| {
                 find_in_noise_world(
                     generator,
@@ -229,7 +229,7 @@ mod test {
     fn finds_known_biome() {
         // Seed 13579 has a desert around block (-96, 4, 32); see
         // `biome::test::biome_desert`.
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(13579),
             Dimension::OVERWORLD,
         )));
@@ -249,7 +249,7 @@ mod test {
 
     #[test]
     fn short_circuits_impossible_dimension_biomes() {
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(13579),
             Dimension::OVERWORLD,
         )));
