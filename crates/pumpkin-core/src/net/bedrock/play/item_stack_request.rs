@@ -37,6 +37,7 @@ impl BedrockClient {
         let (
             responses,
             inventory_updated,
+            recover_partial_request,
             sync,
             screen,
             epoch,
@@ -79,6 +80,8 @@ impl BedrockClient {
                 let request_epoch = screen_handler.get_behaviour().sync_epoch();
                 let mut created_item: Option<ItemStack> = None;
                 let mut crafting_inputs_consumed = false;
+                let is_stonecutter = screen_handler.window_type()
+                    == Some(pumpkin_data::screen::WindowType::Stonecutter);
                 let mut updates = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
@@ -146,8 +149,12 @@ impl BedrockClient {
                             source,
                             destination,
                         } => {
-                            let mut source_stack =
-                                get_slot_stack(&*screen_handler, &source, created_item.as_ref());
+                            let (mut source_stack, virtual_source) = request_source_stack(
+                                &*screen_handler,
+                                &source,
+                                created_item.as_ref(),
+                                is_stonecutter && crafting_inputs_consumed,
+                            );
                             if source_stack.is_empty() && created_item.is_none() {
                                 tracing::debug!("Source stack is empty in Take/Place");
                                 result = 1;
@@ -260,7 +267,7 @@ impl BedrockClient {
 
                                 if let Some(out_slot) =
                                     get_output_screen_slot(&*screen_handler, &source)
-                                    && !virtual_craft_source(&source, created_item.as_ref())
+                                    && !virtual_source
                                 {
                                     let slot =
                                         screen_handler.get_behaviour().slots[out_slot].clone();
@@ -282,6 +289,7 @@ impl BedrockClient {
                                     &mut updates,
                                     &source,
                                     &source_stack,
+                                    virtual_source,
                                 );
                                 update_slot_stack(
                                     &mut *screen_handler,
@@ -331,15 +339,19 @@ impl BedrockClient {
                             source,
                             randomly: _,
                         } => {
-                            let mut source_stack =
-                                get_slot_stack(&*screen_handler, &source, created_item.as_ref());
+                            let (mut source_stack, virtual_source) = request_source_stack(
+                                &*screen_handler,
+                                &source,
+                                created_item.as_ref(),
+                                is_stonecutter && crafting_inputs_consumed,
+                            );
                             if source_stack.is_empty() {
                                 result = 1;
                                 break;
                             }
                             if let Some(out_slot) =
                                 get_output_screen_slot(&*screen_handler, &source)
-                                && !virtual_craft_source(&source, created_item.as_ref())
+                                && !virtual_source
                             {
                                 let slot = screen_handler.get_behaviour().slots[out_slot].clone();
                                 if !slot.can_take_items(player.as_ref()) {
@@ -362,6 +374,7 @@ impl BedrockClient {
                                     &mut updates,
                                     &source,
                                     &source_stack,
+                                    virtual_source,
                                 );
                                 screen_handler.get_behaviour_mut().drop_item(
                                     player.as_ref(),
@@ -404,8 +417,12 @@ impl BedrockClient {
                                 continue;
                             }
 
-                            let mut source_stack =
-                                get_slot_stack(&*screen_handler, &source, created_item.as_ref());
+                            let (mut source_stack, virtual_source) = request_source_stack(
+                                &*screen_handler,
+                                &source,
+                                created_item.as_ref(),
+                                is_stonecutter && crafting_inputs_consumed,
+                            );
                             if source_stack.is_empty() {
                                 result = 1;
                                 break;
@@ -419,6 +436,7 @@ impl BedrockClient {
                                     &mut updates,
                                     &source,
                                     &source_stack,
+                                    virtual_source,
                                 );
                             }
                         }
@@ -477,7 +495,8 @@ impl BedrockClient {
                                     break;
                                 };
                                 let input_stack = handler.input_inventory.get_stack(0);
-                                if input_stack.is_empty() {
+                                let reps = repetitions.max(1);
+                                if input_stack.is_empty() || reps > input_stack.item_count {
                                     result = 1;
                                     break;
                                 }
@@ -511,7 +530,10 @@ impl BedrockClient {
                                             .then_some(recipe_id.0 as usize)
                                     });
 
-                                let Some(idx) = recipe_idx else {
+                                let Some((idx, output_count)) = recipe_idx.and_then(|idx| {
+                                    let count = available.get(idx)?.assemble().item_count;
+                                    count.checked_mul(reps).map(|total| (idx, total))
+                                }) else {
                                     result = 1;
                                     break;
                                 };
@@ -526,10 +548,8 @@ impl BedrockClient {
                                     break;
                                 }
 
-                                let reps = repetitions.max(1);
                                 let mut total_crafted = output_stack.clone();
-                                total_crafted.item_count =
-                                    total_crafted.item_count.saturating_mul(reps);
+                                total_crafted.item_count = output_count;
                                 created_item = Some(total_crafted);
 
                                 for _ in 0..reps {
@@ -927,10 +947,12 @@ impl BedrockClient {
                 });
             }
 
-            if recover_partial_request || beacon_payment_changed {
-                screen_handler.sync_state();
-            } else {
-                screen_handler.send_content_updates();
+            if !recover_partial_request {
+                if beacon_payment_changed {
+                    screen_handler.sync_state();
+                } else {
+                    screen_handler.send_content_updates();
+                }
             }
 
             // Collect inventory updates if we modified player inventory
@@ -963,6 +985,7 @@ impl BedrockClient {
             (
                 responses,
                 inventory_updated,
+                recover_partial_request,
                 sync,
                 current_screen_handler,
                 epoch,
@@ -981,10 +1004,14 @@ impl BedrockClient {
             &response,
             Some(owner),
         );
-        if current {
-            player.flush_screen_updates(&screen, epoch, sync, true);
-        } else {
+        if !current {
             resync_stack_request_screens(player);
+        } else if recover_partial_request {
+            // An acknowledgement without slot data can remain valid when its
+            // observers change the inventory. Capture recovery after they run.
+            player.resync_active_inventory_screen();
+        } else {
+            player.flush_screen_updates(&screen, epoch, sync, true);
         }
         for effect in effects {
             effect.publish(player.as_ref());
@@ -1089,9 +1116,19 @@ impl BedrockClient {
         let Some(invalid) = invalid.into_inner() else {
             return true;
         };
+        self.enqueue_stack_request_fallback(response, invalid, protocol);
+        false
+    }
+
+    fn enqueue_stack_request_fallback(
+        &self,
+        response: &CItemStackResponse,
+        invalid: Vec<bool>,
+        protocol: u32,
+    ) {
         // These are status acknowledgements of already committed actions. Send them
         // through normal protocol translation, and follow with authoritative slots.
-        self.try_enqueue_client_packet(&CItemStackResponse {
+        let fallback = CItemStackResponse {
             responses: response
                 .responses
                 .iter()
@@ -1102,8 +1139,44 @@ impl BedrockClient {
                     containers: Vec::new(),
                 })
                 .collect(),
-        });
-        false
+        };
+        match self.serialize_packet(&fallback) {
+            Ok(data) => {
+                let statuses: rustc_hash::FxHashMap<_, _> = fallback
+                    .responses
+                    .iter()
+                    .map(|response| (response.client_request_id.0, response.result))
+                    .collect();
+                let mut acknowledged = rustc_hash::FxHashSet::default();
+                self.try_enqueue_packet_data_projecting(
+                    data,
+                    || statuses,
+                    |data, _, statuses| {
+                        // A legacy translator can supply the fallback through an extra.
+                        // Accept each expected status only once and reject stale slot data.
+                        let mut retained = rustc_hash::FxHashSet::default();
+                        let data = filter_stack_response_packet(
+                            data,
+                            protocol,
+                            |request, status, has_containers| {
+                                statuses.get(&request).is_none_or(|expected| {
+                                    *expected == status
+                                        && !has_containers
+                                        && !acknowledged.contains(&request)
+                                        && retained.insert(request)
+                                })
+                            },
+                        )?;
+                        acknowledged.extend(retained);
+                        Some(data)
+                    },
+                    |_, _, _| {},
+                );
+            }
+            Err(err) => {
+                tracing::error!(%err, "Failed to serialize Bedrock stack response fallback");
+            }
+        }
     }
 }
 
@@ -1111,6 +1184,16 @@ fn filter_stale_stack_response_extra(
     data: bytes::Bytes,
     protocol: u32,
     request_ids: &rustc_hash::FxHashSet<i32>,
+) -> Option<bytes::Bytes> {
+    filter_stack_response_packet(data, protocol, |request, _, _| {
+        !request_ids.contains(&request)
+    })
+}
+
+fn filter_stack_response_packet(
+    data: bytes::Bytes,
+    protocol: u32,
+    mut retain: impl FnMut(i32, u8, bool) -> bool,
 ) -> Option<bytes::Bytes> {
     use pumpkin_protocol::Packet;
 
@@ -1120,9 +1203,11 @@ fn filter_stale_stack_response_extra(
     if i32::from(id) != CItemStackResponse::PACKET_ID {
         return Some(data);
     }
-    match CItemStackResponse::without_requests(&payload, protocol, |request| {
-        request_ids.contains(&request.0)
-    }) {
+    match CItemStackResponse::retain_responses(
+        &payload,
+        protocol,
+        |request, status, has_containers| retain(request.0, status, has_containers),
+    ) {
         Ok(Some(std::borrow::Cow::Owned(payload))) => {
             super::super::frame_raw_packet(i32::from(id), &payload)
         }
@@ -1167,8 +1252,9 @@ fn final_acknowledged_slots(
                 *expected = final_stack.clone();
             }
         }
-        if failed {
-            // Failed requests contribute writes for coalescing, but acknowledge no slots.
+        if response.containers.is_empty() {
+            // A status-only acknowledgement has no slots to validate. Its writes
+            // still contribute to the final expectations for earlier requests.
             request.clear();
         }
     }
@@ -1573,33 +1659,52 @@ fn record_consumed_source(
     updates: &mut Vec<SlotUpdate>,
     source: &ItemStackRequestSlotInfo,
     stack: &ItemStack,
+    virtual_source: bool,
 ) {
-    let physical = !virtual_craft_source(source, created_item.as_ref());
     let stack = if stack.is_empty() {
         ItemStack::EMPTY
     } else {
         stack
     };
-    if physical {
-        update_slot_stack(screen, source, stack.clone());
-    } else {
+    if virtual_source {
         *created_item = (!stack.is_empty()).then(|| stack.clone());
+    } else {
+        update_slot_stack(screen, source, stack.clone());
     }
     record_slot_update(
         updates,
         source.container_name.clone(),
         source.slot_id,
         stack,
-        if physical {
-            SlotRecord::Write
-        } else {
+        if virtual_source {
             SlotRecord::Virtual
+        } else {
+            SlotRecord::Write
         },
     );
 }
 
-fn virtual_craft_source(slot: &ItemStackRequestSlotInfo, created_item: Option<&ItemStack>) -> bool {
-    slot.container_name.container_name == ContainerName::CreatedOutput && created_item.is_some()
+fn request_source_stack(
+    screen: &dyn ScreenHandler,
+    slot: &ItemStackRequestSlotInfo,
+    created_item: Option<&ItemStack>,
+    stonecutter_paid: bool,
+) -> (ItemStack, bool) {
+    let name = slot.container_name.container_name;
+    // Both names refer to the paid output for this stonecutter request.
+    // An exhausted output must not fall through to the next physical preview.
+    let virtual_source = (stonecutter_paid
+        && matches!(
+            name,
+            ContainerName::CreatedOutput | ContainerName::StonecutterResultPreview
+        ))
+        || (name == ContainerName::CreatedOutput && created_item.is_some());
+    let stack = if virtual_source {
+        created_item.unwrap_or(ItemStack::EMPTY).clone()
+    } else {
+        get_slot_stack(screen, slot, None)
+    };
+    (stack, virtual_source)
 }
 
 fn get_slot_stack(
@@ -2116,7 +2221,10 @@ mod tests {
         let mut responses = std::array::from_fn::<_, 2, _>(|id| ItemStackResponseInfo {
             result: 0,
             client_request_id: (id as i32).into(),
-            containers: Vec::new(),
+            containers: vec![ItemStackResponseContainerInfo {
+                full_container_name: requests[id][0].0.container_name.clone(),
+                slots: Vec::new(),
+            }],
         });
         let requests = final_acknowledged_slots(&handler, requests, &mut responses);
         assert_eq!(requests[0][0].0.stack_id, first.uid.get());

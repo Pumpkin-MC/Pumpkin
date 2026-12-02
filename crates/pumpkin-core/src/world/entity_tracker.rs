@@ -224,6 +224,13 @@ struct EquipmentPairing<'a> {
     session: EquipmentSession,
 }
 
+struct EquipmentPairingRetry {
+    player: Arc<Player>,
+    session: EquipmentSession,
+    slots: Vec<EquipmentSlot>,
+    needs_snapshot: bool,
+}
+
 impl Drop for EquipmentPairing<'_> {
     fn drop(&mut self) {
         let mut pairings = self.tracker.lock_equipment_pairings();
@@ -1215,8 +1222,8 @@ impl TrackedEntity {
         for _ in 0..if bedrock { 2 } else { 1 } {
             match self.send_pairing_passenger_snapshot(entity, player, session, paired_rider) {
                 PassengerSnapshot::Changed if bedrock => {}
-                PassengerSnapshot::Finished | PassengerSnapshot::Changed => return,
-                PassengerSnapshot::Busy => break,
+                PassengerSnapshot::Finished => return,
+                PassengerSnapshot::Busy | PassengerSnapshot::Changed => break,
             }
         }
         if let Some(_pairing) = self.lock_pairing_session(session) {
@@ -1311,7 +1318,8 @@ impl TrackedEntity {
                 if let Ok(data) = client.serialize_packet(&packet) {
                     client.try_enqueue_packet_data_filtering(data, lock_current, |data| {
                         let version = client.version.load();
-                        let actor_removed = session_invalid.get()
+                        let invalid = session_invalid.get();
+                        let actor_removed = invalid
                             && (Self::java_passenger_update_overlaps(
                                 &data,
                                 version,
@@ -1319,14 +1327,20 @@ impl TrackedEntity {
                                 &[VarInt(self.entity_id)],
                             ) || Self::java_pairing_actor(&data, version)
                                 .is_some_and(|(_, actor)| actor == self.entity_id));
-                        (!actor_removed
-                            && !Self::java_passenger_update_overlaps(
+                        if actor_removed
+                            || Self::java_passenger_update_overlaps(
                                 &data,
                                 version,
                                 carrier.entity_id,
                                 &ids,
-                            ))
-                        .then_some(data)
+                            )
+                        {
+                            None
+                        } else if invalid {
+                            Self::without_java_removal(data, version, self.entity_id)
+                        } else {
+                            Some(data)
+                        }
                     });
                 }
             }
@@ -1519,23 +1533,13 @@ impl TrackedEntity {
         true
     }
 
-    pub(crate) fn viewers_snapshot(&self) -> Vec<Arc<Player>> {
-        // A packet observer may remove this entity and take the write lock.
-        self.seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .values()
-            .map(|viewer| viewer.player.clone())
-            .collect()
-    }
-
     fn lock_equipment_pairings(&self) -> std::sync::MutexGuard<'_, EquipmentPairings> {
         self.pairing_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn equipment_viewers(&self) -> Vec<TrackingViewer> {
+    fn tracking_viewers(&self) -> Vec<TrackingViewer> {
         self.seen_by
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -1700,10 +1704,6 @@ impl TrackedEntity {
         let Some(living) = self.entity.get_living_entity() else {
             return;
         };
-        let Some(snapshot) = self.try_equipment_snapshot(living) else {
-            self.equipment_retry_pending.store(true, Relaxed);
-            return;
-        };
         let pending = self
             .lock_equipment_pairings()
             .iter_mut()
@@ -1712,26 +1712,46 @@ impl TrackedEntity {
             })
             .map(|(&viewer, state)| {
                 state.retry_in_flight = true;
-                let mut slots = std::mem::take(&mut state.pending);
-                if std::mem::take(&mut state.needs_snapshot) {
-                    for slot in Self::occupied_slots(&snapshot) {
+                EquipmentPairingRetry {
+                    player: state.viewer.clone(),
+                    session: EquipmentSession {
+                        viewer,
+                        generation: state.generation,
+                    },
+                    slots: std::mem::take(&mut state.pending),
+                    needs_snapshot: std::mem::take(&mut state.needs_snapshot),
+                }
+            })
+            .collect::<Vec<_>>();
+        if pending.is_empty() {
+            return;
+        }
+        // A newly paired viewer needs a snapshot at least as recent as its claimed retry.
+        let snapshot = self.try_equipment_snapshot(living);
+        for EquipmentPairingRetry {
+            player,
+            session,
+            mut slots,
+            needs_snapshot,
+        } in pending
+        {
+            if let Some(snapshot) = &snapshot {
+                if needs_snapshot {
+                    for slot in Self::occupied_slots(snapshot) {
                         if !slots.contains(&slot) {
                             slots.push(slot);
                         }
                     }
                 }
-                (
-                    state.viewer.clone(),
-                    EquipmentSession {
-                        viewer,
-                        generation: state.generation,
-                    },
-                    slots,
-                )
-            })
-            .collect::<Vec<_>>();
-        for (player, session, slots) in pending {
-            self.send_equipment_pairing(living, &player, session, snapshot.clone(), slots, 1);
+                self.send_equipment_pairing(
+                    living,
+                    &player,
+                    session,
+                    snapshot.clone(),
+                    std::mem::take(&mut slots),
+                    1,
+                );
+            }
             let _pairing = EquipmentPairing {
                 tracker: self,
                 session,
@@ -1739,6 +1759,14 @@ impl TrackedEntity {
             if let Some(state) =
                 Self::current_equipment_pairing(&mut self.lock_equipment_pairings(), session)
             {
+                if snapshot.is_none() {
+                    state.needs_snapshot |= needs_snapshot;
+                    for slot in slots {
+                        if !state.pending.contains(&slot) {
+                            state.pending.push(slot);
+                        }
+                    }
+                }
                 state.retry_in_flight = false;
                 if state.needs_snapshot || !state.pending.is_empty() {
                     self.equipment_retry_pending.store(true, Relaxed);
@@ -2135,7 +2163,7 @@ impl TrackedEntity {
         living: &LivingEntity,
         equipment: &[(EquipmentSlot, ItemStack)],
     ) {
-        let viewers = self.equipment_viewers();
+        let viewers = self.tracking_viewers();
         let java = viewers
             .iter()
             .any(|viewer| viewer.player.client.java().is_some())
@@ -2185,8 +2213,47 @@ impl TrackedEntity {
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
-        let seen_by = self.viewers_snapshot();
-        World::broadcast_java_players(packet, seen_by.iter());
+        self.broadcast_tracking_java(packet, self.tracking_viewers().iter());
+    }
+
+    fn broadcast_tracking_java<'a, P: ClientPacket>(
+        &self,
+        packet: &P,
+        viewers: impl Iterator<Item = &'a TrackingViewer>,
+    ) {
+        let mut packet_data = None;
+        for viewer in viewers {
+            let Some(client) = viewer.player.client.java() else {
+                continue;
+            };
+            let data = match &packet_data {
+                Some(data) => data,
+                None => {
+                    match JavaClient::serialize_packet_for_version(packet, CURRENT_MC_VERSION) {
+                        Ok(data) => packet_data.insert(data),
+                        Err(pumpkin_protocol::ser::WritingError::UnsupportedVersion(_)) => return,
+                        Err(err) => {
+                            tracing::error!(
+                                "Failed to serialize tracked packet {}: {}",
+                                std::any::type_name::<P>(),
+                                err
+                            );
+                            return;
+                        }
+                    }
+                }
+            };
+            let session = EquipmentSession {
+                viewer: viewer.player.gameprofile.id,
+                generation: viewer.generation,
+            };
+            // Translation can change the pairing. Keep the guard only while queuing its output.
+            client.try_enqueue_packet_data_filtering(
+                data.clone(),
+                || self.lock_pairing_session(session),
+                |_| None,
+            );
+        }
     }
 
     pub fn send_to_tracking_players_bedrock<P: BClientPacket + Sync>(
@@ -2213,15 +2280,17 @@ impl TrackedEntity {
         be_packet: &B,
         _world: &World,
     ) {
-        let seen_by = self.viewers_snapshot();
-        World::broadcast_java_players(je_packet, seen_by.iter());
+        let seen_by = self.tracking_viewers();
+        self.broadcast_tracking_java(je_packet, seen_by.iter());
         if self.has_bedrock_watchers() {
             World::broadcast_bedrock_grouped(
                 be_packet,
-                seen_by.iter().filter_map(|p| match p.client.as_ref() {
-                    ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
-                }),
+                seen_by
+                    .iter()
+                    .filter_map(|viewer| match viewer.player.client.as_ref() {
+                        ClientPlatform::Bedrock(be_client) => Some(be_client),
+                        ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
+                    }),
             );
         }
     }
@@ -2258,8 +2327,11 @@ impl TrackedEntity {
         _world: &World,
         filter: F,
     ) {
-        let seen_by = self.viewers_snapshot();
-        World::broadcast_java_players(packet, seen_by.iter().filter(|p| filter(p)));
+        let seen_by = self.tracking_viewers();
+        self.broadcast_tracking_java(
+            packet,
+            seen_by.iter().filter(|viewer| filter(&viewer.player)),
+        );
     }
 
     pub fn send_to_tracking_players_filtered_editioned<
@@ -2273,24 +2345,22 @@ impl TrackedEntity {
         _world: &World,
         filter: F,
     ) {
-        let seen_by = self.viewers_snapshot();
-        if seen_by.is_empty() {
-            return;
-        }
+        let seen_by = self.tracking_viewers();
+        let viewers = seen_by.iter().filter(|viewer| filter(&viewer.player));
         if !self.has_bedrock_watchers() {
-            World::broadcast_java_players(je_packet, seen_by.iter().filter(|p| filter(p)));
+            self.broadcast_tracking_java(je_packet, viewers);
             return;
         }
         let mut java_recipients = Vec::new();
         let mut bedrock_recipients = Vec::new();
-        for p in seen_by.iter().filter(|p| filter(p)) {
-            match p.client.as_ref() {
-                ClientPlatform::Java(java_client) => java_recipients.push(java_client),
+        for viewer in viewers {
+            match viewer.player.client.as_ref() {
+                ClientPlatform::Java(_) => java_recipients.push(viewer),
                 ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
                 ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
-        World::broadcast_java_clients(je_packet, java_recipients.into_iter());
+        self.broadcast_tracking_java(je_packet, java_recipients.into_iter());
         World::broadcast_bedrock_grouped(be_packet, bedrock_recipients.into_iter());
     }
 }
@@ -2548,21 +2618,31 @@ mod tests {
     };
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tracked_head_rotation_listener_can_forget_its_viewer() -> TestResult {
-        struct ForgetViewer(Arc<TrackedEntity>, AtomicU32);
+    async fn tracked_head_rotation_drops_the_old_viewers_packet_batch() -> TestResult {
+        use pumpkin_protocol::java::client::play::CSpawnEntity;
 
-        impl EventRwHandler<PacketSentEvent> for ForgetViewer {
+        const BROADCAST_YAW: u8 = 64;
+        struct RepairViewer(Arc<TrackedEntity>, AtomicU32);
+
+        impl EventRwHandler<PacketSentEvent> for RepairViewer {
             fn handle<'a>(
                 &'a self,
                 _server: &'a Arc<Server>,
                 event: &'a mut PacketSentEvent,
             ) -> BoxFuture<'a, ()> {
                 Box::pin(async {
-                    if event.packet_id == CHeadRot::to_id(CURRENT_MC_VERSION) {
-                        self.1.fetch_add(1, Relaxed);
+                    if event.packet_id == CHeadRot::to_id(CURRENT_MC_VERSION)
+                        && CHeadRot::read(&mut event.payload.as_ref(), &CURRENT_MC_VERSION)
+                            .is_ok_and(|packet| packet.head_yaw == BROADCAST_YAW)
+                        && self.1.fetch_add(1, Relaxed) == 0
+                    {
                         // A regression would otherwise block the sending thread.
                         if self.0.seen_by.try_write().is_ok() {
                             self.0.forget_player(&event.player);
+                            self.0.add_pairing(&event.player);
+                            event
+                                .extra_packets
+                                .push((event.packet_id, event.payload.clone()));
                         }
                     }
                 })
@@ -2577,21 +2657,35 @@ mod tests {
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let actor =
             crate::entity::r#type::from_type(&EntityType::ZOMBIE, CENTER, &world, Uuid::new_v4());
+        actor.get_entity().head_yaw.store(0.0);
         let tracked = Arc::new(TrackedEntity::new(actor, 8, 3, true));
         let viewer_id = viewer.gameprofile.id;
-        assert!(tracked.insert_viewer(&viewer).is_some());
+        let session = tracked.insert_viewer(&viewer).ok_or("New viewer")?;
         assert!(tracked.is_seen_by(&viewer_id));
-        let observer = Arc::new(ForgetViewer(tracked.clone(), AtomicU32::new(0)));
+        let observer = Arc::new(RepairViewer(tracked.clone(), AtomicU32::new(0)));
         server
             .plugin_manager
             .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
 
-        let packet = CHeadRot::new(VarInt(tracked.entity_id), 0);
+        let packet = CHeadRot::new(VarInt(tracked.entity_id), BROADCAST_YAW);
         tracked.send_to_tracking_players(&packet, &world);
         assert_eq!(observer.1.load(Relaxed), 1);
-        assert!(!tracked.is_seen_by(&viewer_id));
+        assert!(tracked.is_seen_by(&viewer_id));
+        assert!(tracked.lock_pairing_session(session).is_none());
+        let packets = queued_packets(client, &mut decoder).await?;
+        assert!(
+            packets
+                .iter()
+                .any(|packet| packet.id == CSpawnEntity::to_id(CURRENT_MC_VERSION))
+        );
+        let rotations = packets
+            .iter()
+            .filter(|packet| packet.id == CHeadRot::to_id(CURRENT_MC_VERSION))
+            .map(|packet| CHeadRot::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION))
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(rotations, [CHeadRot::new(VarInt(tracked.entity_id), 0)]);
         tracked.send_to_tracking_players(&packet, &world);
-        assert_eq!(observer.1.load(Relaxed), 1);
+        assert_eq!(observer.1.load(Relaxed), 2);
         assert_eq!(
             queued_packets(client, &mut decoder)
                 .await?
@@ -3201,11 +3295,8 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn passenger_pairing_filters_extras_for_the_removed_rider() -> TestResult {
-        use crate::entity::{
-            passive::pig::PigEntity,
-            vehicle::minecart::{AbstractMinecart, MinecartType},
-        };
-
+        use crate::entity::passive::pig::PigEntity;
+        use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
         const UNRELATED: VarInt = VarInt(98_765);
         struct RemoveRider(Arc<PigEntity>, i32, AtomicBool);
         impl EventRwHandler<PacketSentEvent> for RemoveRider {
@@ -3237,6 +3328,15 @@ mod tests {
                                 .extra_packets
                                 .push((CSetPassengers::to_id(CURRENT_MC_VERSION), payload.into()));
                         }
+                        let mut payload = Vec::new();
+                        assert!(
+                            CRemoveEntities::new(&[VarInt(rider.entity_id), UNRELATED])
+                                .write_packet_data(&mut payload, &CURRENT_MC_VERSION)
+                                .is_ok()
+                        );
+                        event
+                            .extra_packets
+                            .push((CRemoveEntities::to_id(CURRENT_MC_VERSION), payload.into()));
                     }
                 })
             }
@@ -3274,6 +3374,7 @@ mod tests {
         assert!(observer.2.load(Relaxed));
         assert!(rider.get_entity().is_removed());
         let mut extras = Vec::new();
+        let mut unrelated_removal = false;
         for packet in queued_packets(client, &mut decoder).await? {
             if packet.id == CSetPassengers::to_id(CURRENT_MC_VERSION) {
                 let mut payload = packet.payload.as_ref();
@@ -3281,9 +3382,19 @@ mod tests {
                 if payload.get_var_int()?.0 > 0 {
                     extras.push(vehicle);
                 }
+            } else if packet.id == CRemoveEntities::to_id(CURRENT_MC_VERSION) {
+                let mut payload = packet.payload.as_ref();
+                let ids = (0..payload.get_var_int()?.0)
+                    .map(|_| payload.get_var_int())
+                    .collect::<Result<Vec<_>, _>>()?;
+                if ids.contains(&UNRELATED) {
+                    assert_eq!(ids, [UNRELATED]);
+                    unrelated_removal = true;
+                }
             }
         }
         assert_eq!(extras, [UNRELATED]);
+        assert!(unrelated_removal);
         world.level.shutdown().await;
         Ok(())
     }
@@ -3292,6 +3403,26 @@ mod tests {
     async fn java_pairing_retries_a_contended_passenger_snapshot() -> TestResult {
         use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 
+        struct AttachOnLink(Arc<AbstractMinecart>, Arc<Player>, AtomicBool);
+        impl EventRwHandler<PacketSentEvent> for AttachOnLink {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut PacketSentEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    let mut payload = event.payload.as_ref();
+                    let cart = self.0.get_entity();
+                    if event.packet_id == CSetPassengers::to_id(CURRENT_MC_VERSION)
+                        && payload.get_var_int().is_ok_and(|id| id.0 == cart.entity_id)
+                        && !self.2.swap(true, Relaxed)
+                    {
+                        cart.add_passenger_silently(self.0.clone(), self.1.clone());
+                    }
+                })
+            }
+        }
+
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
         let (viewer, peer) = java_rider(&server, &world, "Notch")?;
@@ -3299,6 +3430,9 @@ mod tests {
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let (rider, _rider_peer) = java_rider(&server, &world, "jeb_")?;
+        let rider_id = rider.entity_id();
+        let (second, _second_peer) = java_rider(&server, &world, "Dinnerbone")?;
+        let second_id = second.entity_id();
         let cart = Arc::new(AbstractMinecart::new(
             world.clone(),
             CENTER,
@@ -3320,14 +3454,29 @@ mod tests {
             tracker.passenger_retry_pending.load(Relaxed)
         };
         assert!(retry_pending);
+        let observer = Arc::new(AttachOnLink(cart, second, AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+        tracker.flush_pairing_passengers();
+        assert!(observer.2.load(Relaxed));
+        assert!(tracker.passenger_retry_pending.load(Relaxed));
         tracker.flush_pairing_passengers();
 
-        assert!(
-            queued_packets(client, &mut decoder)
-                .await?
-                .iter()
-                .any(|packet| packet.id == CSetPassengers::to_id(CURRENT_MC_VERSION))
-        );
+        let packets = queued_packets(client, &mut decoder).await?;
+        let mut passengers = packets
+            .iter()
+            .filter(|packet| packet.id == CSetPassengers::to_id(CURRENT_MC_VERSION));
+        let mut payload = passengers
+            .next()
+            .ok_or("Changed snapshot retry")?
+            .payload
+            .as_ref();
+        assert_eq!(payload.get_var_int()?.0, tracker.entity_id);
+        assert_eq!(payload.get_var_int()?.0, 2);
+        assert_eq!(payload.get_var_int()?.0, rider_id);
+        assert_eq!(payload.get_var_int()?.0, second_id);
+        assert!(passengers.next().is_none());
         world.level.shutdown().await;
         Ok(())
     }
@@ -3701,6 +3850,16 @@ mod tests {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         tracked.send_pairing_equipment(&mob.living_entity, &viewer, session);
+        tracked.flush_pairing_equipment();
+        assert!(tracked.equipment_retry_pending.load(Relaxed));
+        let (needs_snapshot, retry_in_flight) = {
+            let mut pairings = tracked.lock_equipment_pairings();
+            let state = TrackedEntity::current_equipment_pairing(&mut pairings, session)
+                .ok_or("Busy retry must retain its pairing")?;
+            (state.needs_snapshot, state.retry_in_flight)
+        };
+        assert!(needs_snapshot);
+        assert!(!retry_in_flight);
         drop(equipment);
         assert!(tracked.equipment_retry_pending.load(Relaxed));
         assert!(

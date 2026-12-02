@@ -104,16 +104,30 @@ impl CItemStackResponse {
     /// # Errors
     /// Returns an error if the translated payload cannot be decoded for the recipient.
     pub fn without_requests(
-        mut input: &[u8],
+        input: &[u8],
         protocol: u32,
         is_superseded: impl Fn(VarInt) -> bool,
+    ) -> Result<Option<Cow<'_, [u8]>>, Error> {
+        Self::retain_responses(input, protocol, |request, _, _| !is_superseded(request))
+    }
+
+    /// Keeps selected translated responses and preserves their original wire bytes.
+    /// The predicate receives the request ID, status, and whether it carries container data.
+    ///
+    /// # Errors
+    /// Returns an error if the translated payload cannot be decoded for the recipient.
+    pub fn retain_responses(
+        mut input: &[u8],
+        protocol: u32,
+        mut keep: impl FnMut(VarInt, u8, bool) -> bool,
     ) -> Result<Option<Cow<'_, [u8]>>, Error> {
         let payload = input;
         let count = VarUInt::read(&mut input)?.0;
         if count > MAX_RESPONSES {
             return Err(Error::other("Too many item stack responses"));
         }
-        let mut entries = Vec::new();
+        let mut spans = Vec::new();
+        let mut kept_span = input;
         let mut kept = 0;
         for _ in 0..count {
             let start = input;
@@ -124,12 +138,16 @@ impl CItemStackResponse {
             } else {
                 read_response_presence(&mut input, protocol)?
             };
-            if has_containers {
-                skip_response_containers(&mut input, protocol)?;
-            }
-            if !is_superseded(request) {
+            let carries_containers =
+                has_containers && skip_response_containers(&mut input, protocol)?;
+            if keep(request, status, carries_containers) {
                 kept += 1;
-                entries.extend_from_slice(&start[..start.len() - input.len()]);
+            } else {
+                let preceding = &kept_span[..kept_span.len() - start.len()];
+                if !preceding.is_empty() {
+                    spans.push(preceding);
+                }
+                kept_span = input;
             }
         }
         if !input.is_empty() {
@@ -143,7 +161,10 @@ impl CItemStackResponse {
         }
         let mut projected = Vec::with_capacity(payload.len());
         VarUInt(kept).write(&mut projected)?;
-        projected.extend_from_slice(&entries);
+        for span in spans {
+            projected.extend_from_slice(span);
+        }
+        projected.extend_from_slice(kept_span);
         Ok(Some(Cow::Owned(projected)))
     }
 }
@@ -157,7 +178,7 @@ fn read_response_presence(input: &mut &[u8], protocol: u32) -> Result<bool, Erro
     Ok(present)
 }
 
-fn skip_response_containers(input: &mut &[u8], protocol: u32) -> Result<(), Error> {
+fn skip_response_containers(input: &mut &[u8], protocol: u32) -> Result<bool, Error> {
     let containers = VarUInt::read(input)?.0;
     for _ in 0..containers {
         u8::read(input)?;
@@ -178,7 +199,7 @@ fn skip_response_containers(input: &mut &[u8], protocol: u32) -> Result<(), Erro
             VarInt::read(input)?;
         }
     }
-    Ok(())
+    Ok(containers != 0)
 }
 
 impl PacketWrite for CItemStackResponse {
@@ -281,6 +302,26 @@ mod tests {
                 )
                 .is_err()
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn response_projection_recognizes_status_only_success_with_an_empty_list() -> Result<(), Error>
+    {
+        // Request -1 succeeded without slot updates. Legacy success always carries
+        // the list count, while newer layouts can send an absent or empty list.
+        for (protocol, payload) in [
+            (671, [1, 0, 1, 0].as_slice()),
+            (2169, [1, 0, 1, 1, 1, 0].as_slice()),
+            (2225, [1, 0, 1, 1, 0].as_slice()),
+        ] {
+            let projected = CItemStackResponse::retain_responses(
+                payload,
+                protocol,
+                |id, status, has_containers| id.0 == -1 && status == 0 && !has_containers,
+            )?;
+            assert!(matches!(projected, Some(Cow::Borrowed(bytes)) if bytes == payload));
         }
         Ok(())
     }

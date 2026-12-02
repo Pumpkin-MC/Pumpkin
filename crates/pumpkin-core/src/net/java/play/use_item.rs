@@ -135,9 +135,14 @@ impl JavaClient {
             return;
         }
 
+        let revision = player.living_entity.item_use_revision();
         player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
         let current = player.inventory().get_stack_in_hand(hand);
-        if current.uid != held.uid || !current.are_equal(held) {
+        if current.uid != held.uid
+            || !current.are_equal(held)
+            || player.is_on_cooldown(&group)
+            || player.living_entity.item_use_revision() != revision
+        {
             return;
         }
         let kinetic = !native_use
@@ -152,10 +157,14 @@ impl JavaClient {
             && held
                 .get_data_component::<FoodImpl>()
                 .is_none_or(|food| player.can_eat(food.can_always_eat))
+            && !player.living_entity.start_active_hand_if_current(
+                hand,
+                held.clone(),
+                held.get_max_use_time(),
+                revision,
+            )
         {
-            player
-                .living_entity
-                .set_active_hand(hand, held.clone(), held.get_max_use_time());
+            return;
         }
         server
             .item_registry

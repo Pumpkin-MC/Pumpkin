@@ -729,6 +729,7 @@ pub struct Player {
     screen_handler_generation: AtomicU64,
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
     pub inventory_changed: Arc<AtomicBool>,
+    pub(crate) java_personal_content_repair_pending: AtomicBool,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
     pub tab_list_header: Mutex<TextComponent>,
     pub tab_list_footer: Mutex<TextComponent>,
@@ -1078,6 +1079,7 @@ impl Player {
             screen_handler_generation: AtomicU64::new(0),
             screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
             inventory_changed,
+            java_personal_content_repair_pending: AtomicBool::new(false),
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
             tab_list_header: Mutex::new(TextComponent::text("")),
             tab_list_footer: Mutex::new(TextComponent::text("")),
@@ -3809,6 +3811,9 @@ impl Player {
             }
         }
 
+        if let Some(java) = self.client.java() {
+            java.retry_personal_content(self);
+        }
         if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
             let current_screen_handler = current_screen_handler_guard.clone();
             drop(current_screen_handler_guard);
@@ -6860,12 +6865,12 @@ impl Player {
             }
         }
         let (main_hand_item, off_hand_item) = self.inventory.swap_item();
+        self.living_entity.clear_active_hand();
         let equipment = &[
             (EquipmentSlot::MAIN_HAND, main_hand_item),
             (EquipmentSlot::OFF_HAND, off_hand_item),
         ];
         self.living_entity.send_equipment_changes(equipment);
-        // todo this.player.stopUsingItem();
     }
 
     #[must_use]

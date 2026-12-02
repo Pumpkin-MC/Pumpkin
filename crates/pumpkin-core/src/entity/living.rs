@@ -1059,22 +1059,45 @@ impl LivingEntity {
     }
 
     pub fn set_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        self.start_active_hand(hand, stack, duration, true);
+        self.start_active_hand(hand, stack, duration, true, None);
     }
 
     pub(crate) fn start_blocking_if_idle(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        self.start_active_hand(hand, stack, duration, false);
+        self.start_active_hand(hand, stack, duration, false, None);
     }
 
-    fn start_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32, replace: bool) {
+    pub(crate) fn item_use_revision(&self) -> u64 {
+        self.item_use_revision.load(Relaxed)
+    }
+
+    pub(crate) fn start_active_hand_if_current(
+        &self,
+        hand: Hand,
+        stack: ItemStack,
+        duration: i32,
+        revision: u64,
+    ) -> bool {
+        self.start_active_hand(hand, stack, duration, true, Some(revision))
+    }
+
+    fn start_active_hand(
+        &self,
+        hand: Hand,
+        stack: ItemStack,
+        duration: i32,
+        replace: bool,
+        expected_revision: Option<u64>,
+    ) -> bool {
         let blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some();
         let vibrates = Self::use_vibration_enabled(&stack);
         let mut item_in_use = self
             .item_in_use
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !replace && self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0 {
-            return;
+        if expected_revision.is_some_and(|revision| self.item_use_revision() != revision)
+            || (!replace && self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0)
+        {
+            return false;
         }
         let revision = self.item_use_revision.fetch_add(1, Relaxed).wrapping_add(1);
         self.item_use_time.store(duration, Relaxed);
@@ -1097,6 +1120,7 @@ impl LivingEntity {
         if self.item_use_revision.load(Relaxed) == revision {
             self.send_living_bedrock_flags();
         }
+        true
     }
 
     fn set_living_flag(&self, flag: u8, value: bool) {
@@ -1265,26 +1289,26 @@ impl LivingEntity {
         self.clear_active_hand_if(self.item_use_revision.load(Relaxed));
     }
 
-    pub(crate) fn stop_using_main_hand(&self) {
-        let revision = {
-            let _active = self
-                .item_in_use
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let flags = self.livings_flags.load(Relaxed);
+    pub(crate) fn select_hotbar_slot(&self, player: &Player, slot: u8) {
+        self.stop_using_if(|flags| {
+            let inventory = player.inventory();
+            if inventory.get_selected_slot() == slot {
+                return false;
+            }
+            // Finish listeners see the hand where a successor use can remain active.
+            inventory.set_selected_slot(slot);
             if flags & Self::OFF_HAND_ACTIVE_FLAG != 0 {
-                return;
+                return false;
             }
             if flags & Self::USING_ITEM_FLAG == 0 {
                 self.recent_kinetic_enemies
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .clear();
-                return;
+                return false;
             }
-            self.item_use_revision.load(Relaxed)
-        };
-        self.clear_active_hand_if(revision);
+            true
+        });
     }
 
     pub(crate) fn release_active_hand(
@@ -1331,19 +1355,24 @@ impl LivingEntity {
     }
 
     fn clear_active_hand_if(&self, revision: u64) {
+        self.stop_using_if(|_| self.item_use_revision() == revision);
+    }
+
+    fn stop_using_if(&self, should_stop: impl FnOnce(u8) -> bool) {
         let (vibrates, stopping_revision) = {
             let item_in_use = self
                 .item_in_use
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.item_use_revision.load(Relaxed) != revision {
+            let flags = self.livings_flags.load(Relaxed);
+            if !should_stop(flags) {
                 return;
             }
-            let vibrates = self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0
+            let vibrates = flags & Self::USING_ITEM_FLAG != 0
                 && item_in_use
                     .as_ref()
                     .is_some_and(Self::use_vibration_enabled);
-            let stopping_revision = revision.wrapping_add(1);
+            let stopping_revision = self.item_use_revision().wrapping_add(1);
             self.item_use_revision.store(stopping_revision, Relaxed);
             self.recent_kinetic_enemies
                 .lock()
@@ -3654,6 +3683,7 @@ impl LivingEntity {
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
     ) -> f32 {
+        let use_revision = self.item_use_revision.load(Relaxed);
         if amount <= 0.0 || !self.is_blocking() {
             return 0.0;
         }
@@ -3665,18 +3695,48 @@ impl LivingEntity {
             return 0.0;
         }
 
-        let Some((blocks_attacks, use_revision)) = ({
+        let Some((blocks_attacks, item_id, uid, hand)) = ({
             let item_in_use = self
                 .item_in_use
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            item_in_use
-                .as_ref()
-                .and_then(|stack| stack.get_data_component::<BlocksAttacksImpl>().cloned())
-                .map(|blocks_attacks| (blocks_attacks, self.item_use_revision.load(Relaxed)))
+            if self.item_use_revision.load(Relaxed) != use_revision {
+                return 0.0;
+            }
+            let hand = *self
+                .active_hand
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            item_in_use.as_ref().and_then(|stack| {
+                let blocks_attacks = stack.get_data_component::<BlocksAttacksImpl>()?;
+                Some((blocks_attacks.clone(), stack.item.id, stack.uid, hand?))
+            })
         }) else {
             return 0.0;
         };
+
+        let slot = crate::entity::hand_equipment_slot(hand);
+        let player = caller.get_player();
+        let blocking_slot = if let Some(player) = player {
+            let inventory = player.inventory();
+            let Some(index) = inventory.equipment_slot_index(&slot) else {
+                return 0.0;
+            };
+            let stack = inventory.get_slot(index);
+            if stack.is_empty()
+                || stack.item.id != item_id
+                || stack.uid != uid
+                || inventory.equipment_slot_index(&slot) != Some(index)
+            {
+                return 0.0;
+            }
+            Some((index, stack))
+        } else {
+            None
+        };
+        if self.item_use_revision.load(Relaxed) != use_revision {
+            return 0.0;
+        }
 
         if blocks_attacks
             .bypassed_by
@@ -3710,7 +3770,7 @@ impl LivingEntity {
         }
         world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
 
-        if let Some(player) = caller.get_player()
+        if let Some(player) = player
             && damage_blocked < f32::MAX
         {
             player.increment_stat(
@@ -3720,37 +3780,20 @@ impl LivingEntity {
             );
         }
 
-        let active_hand = *self
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(hand) = active_hand
-            && self.item_use_revision.load(Relaxed) == use_revision
-        {
-            let slot = if hand == Hand::Left {
-                EquipmentSlot::OFF_HAND
-            } else {
-                EquipmentSlot::MAIN_HAND
-            };
-
-            let mut blocking_item_key = None;
+        if self.item_use_revision.load(Relaxed) == use_revision {
             let durability_damage = blocks_attacks.item_damage.apply(damage_blocked);
-            if let Some(player) = caller.get_player() {
-                let stack_before = player.inventory.get_stack_in_hand(hand);
-                if !stack_before.is_empty() {
-                    blocking_item_key = Some(stack_before.item.registry_key.to_string());
-                    if durability_damage > 0 {
-                        player.increment_stat(
-                            StatisticCategory::Used,
-                            i32::from(stack_before.item.id),
-                            1,
-                        );
-                    }
-                }
+            if let Some((player, (index, expected))) = player.zip(blocking_slot.as_ref()) {
                 if durability_damage > 0 {
-                    let broke = player.damage_item_in_slot(&slot, durability_damage);
-                    let empty = player.inventory.get_stack_in_hand(hand).is_empty();
-                    if broke && empty {
+                    player.increment_stat(StatisticCategory::Used, i32::from(expected.item.id), 1);
+                    if self.item_use_revision.load(Relaxed) == use_revision
+                        && player.damage_item_in_slot_matching(
+                            &slot,
+                            *index,
+                            expected,
+                            durability_damage,
+                        )
+                        && player.inventory().get_slot(*index).is_empty()
+                    {
                         self.clear_active_hand_if(use_revision);
                     }
                 }
@@ -3810,10 +3853,9 @@ impl LivingEntity {
                     };
                 let cooldown_ticks = blocks_attacks.disable_blocking_for_ticks(disable_seconds);
                 if cooldown_ticks > 0 {
-                    if let Some(player) = caller.get_player()
-                        && let Some(blocking_key) = blocking_item_key
-                    {
-                        player.start_cooldown(blocking_key, cooldown_ticks);
+                    if let Some((player, (_, expected))) = player.zip(blocking_slot.as_ref()) {
+                        player
+                            .start_cooldown(expected.item.registry_key.to_string(), cooldown_ticks);
                     }
                     self.clear_active_hand_if(use_revision);
                     if let Some(ref disabled_sound) = blocks_attacks.disabled_sound {
@@ -5088,37 +5130,34 @@ impl EntityBase for LivingEntity {
 
         self.tick_effects();
 
-        let remaining_use_ticks = self.item_use_time.load(Ordering::Relaxed);
-        if remaining_use_ticks > 0 {
-            let item_in_use = self
+        let ticking_use = {
+            let active = self
                 .item_in_use
                 .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            if let Some(item) = item_in_use.as_ref() {
-                server
-                    .item_registry
-                    .on_use_tick(item, caller, remaining_use_ticks);
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let remaining_ticks = self.item_use_time.load(Relaxed);
+            if remaining_ticks > 0 && self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0
+            {
+                active
+                    .as_ref()
+                    .map(|item| (item.clone(), remaining_ticks, self.item_use_revision()))
+            } else {
+                None
             }
-        }
-
-        if caller.get_player().is_none() {
-            let remaining_use_ticks = self.item_use_time.load(Ordering::Relaxed);
-            if remaining_use_ticks > 0 {
-                let item_in_use = self
-                    .item_in_use
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                if let Some(item) = item_in_use
-                    && item
-                        .get_data_component::<ConsumableImpl>()
-                        .is_some_and(|consumable| {
-                            consumable.should_emit_particles_and_sounds(remaining_use_ticks)
-                        })
-                {
-                    self.play_consume_sound(caller, &item);
-                }
+        };
+        if let Some((item, remaining_ticks, revision)) = ticking_use {
+            server
+                .item_registry
+                .on_use_tick(&item, caller, remaining_ticks);
+            if caller.get_player().is_none()
+                && self.item_use_revision() == revision
+                && item
+                    .get_data_component::<ConsumableImpl>()
+                    .is_some_and(|consumable| {
+                        consumable.should_emit_particles_and_sounds(remaining_ticks)
+                    })
+            {
+                self.play_consume_sound(caller, &item);
             }
         }
 
