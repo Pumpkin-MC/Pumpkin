@@ -385,12 +385,8 @@ impl LivingEntity {
         }
     }
 
-    const PREVENT_AREA_FALL_DAMAGE_BLOCKS: [&'static Block; 4] = [
-        &Block::COBWEB,
-        &Block::LADDER,
-        &Block::POWDER_SNOW,
-        &Block::SLIME_BLOCK,
-    ];
+    const PREVENT_AREA_FALL_DAMAGE_BLOCKS: [&'static Block; 3] =
+        [&Block::COBWEB, &Block::LADDER, &Block::POWDER_SNOW];
 
     fn hurt_sound_for_entity(entity_type: &'static EntityType) -> Sound {
         entity_type.hurt_sound.unwrap_or(Sound::EntityGenericHurt)
@@ -1995,7 +1991,7 @@ impl LivingEntity {
             .has_tag(&tag::EntityType::MINECRAFT_FALL_DAMAGE_IMMUNE)
     }
 
-    fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
+    pub(crate) fn get_effective_gravity(&self, caller: &dyn EntityBase) -> f64 {
         let final_gravity = if self.entity.has_no_gravity() {
             0.0
         } else {
@@ -2130,7 +2126,7 @@ impl LivingEntity {
             self.travel(caller);
         }
 
-        let suffocating = self.entity.tick_block_collisions(caller);
+        let suffocating = self.entity.apply_effects_from_blocks(caller);
 
         if suffocating && self.entity.pose.load() != EntityPose::Sleeping {
             caller.damage(caller, 1.0, DamageType::IN_WALL);
@@ -2237,6 +2233,14 @@ impl LivingEntity {
         f64::from((1.0 - (1.0 - friction) * modifier).clamp(0.0, 1.0))
     }
 
+    /// Vanilla `LivingEntity.getAirDrag`.
+    pub(crate) fn get_air_drag(&self, caller: &dyn EntityBase) -> f64 {
+        Self::compute_modified_friction(
+            if caller.is_flutterer() { 0.91 } else { 0.98 },
+            self.get_attribute_value(&Attributes::AIR_DRAG_MODIFIER) as f32,
+        )
+    }
+
     /// `getFrictionInfluencedSpeed`.
     pub(crate) fn friction_influenced_speed(speed: f64, block_friction: f64) -> f64 {
         if block_friction > Self::FRICTION_SPEED_THRESHOLD {
@@ -2250,8 +2254,9 @@ impl LivingEntity {
         if self.entity.on_ground.load(Relaxed) {
             Self::compute_modified_friction(
                 self.entity
-                    .get_block_with_y_offset(0.500_001)
-                    .1
+                    .world
+                    .load()
+                    .get_block(&self.entity.get_block_pos_below_that_affects_my_movement())
                     .slipperiness,
                 self.get_attribute_value(&Attributes::FRICTION_MODIFIER) as f32,
             )
@@ -2498,10 +2503,10 @@ impl LivingEntity {
             let x_hit = (velo.x - moved.x).abs() >= 1.0e-5;
             let z_hit = (velo.z - moved.z).abs() >= 1.0e-5;
             if x_hit || z_hit {
-                let bounce = if self.entity.is_sneaking() {
+                let bounce = if caller.is_suppressing_bounce() {
                     0.0
                 } else {
-                    -self.get_attribute_value(&Attributes::BOUNCINESS)
+                    -super::bouncy::entity_bounciness(caller)
                 };
                 if x_hit {
                     velo.x *= bounce;
@@ -2707,7 +2712,7 @@ impl LivingEntity {
                 return;
             }
             let world = self.entity.world.load();
-            let block = world.get_block(&self.entity.get_pos_with_y_offset(0.2).0);
+            let block = world.get_block(&self.entity.get_on_pos_legacy());
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
@@ -4790,7 +4795,7 @@ impl EntityBase for LivingEntity {
                 }
             }
 
-            let suffocating = self.entity.tick_block_collisions(caller);
+            let suffocating = self.entity.apply_effects_from_blocks(caller);
             // Vanilla `LivingEntity.isInWall`: sleeping entities are never in a wall.
             if suffocating
                 && !caller
@@ -4818,40 +4823,6 @@ impl EntityBase for LivingEntity {
             }
         } else if self.is_auto_spin_attack() {
             self.stop_auto_spin_attack();
-        }
-
-        // Fetch supporting blocks for players or other entities
-        let supporting_pos = caller.get_player().map_or_else(
-            || self.entity.get_supporting_block_pos(),
-            super::player::Player::get_supporting_block_pos,
-        );
-
-        // Notify the block under the entity each tick if a supporting block position is found
-        if self.entity.is_affected_by_blocks()
-            && let Some(supporting) = supporting_pos
-        {
-            let world = self.entity.world.load_full();
-            let (block, state) = world.get_block_and_state(&supporting);
-
-            world
-                .block_registry
-                .on_entity_step(block, &world, caller, &supporting, state, false);
-
-            // Check slightly below supporting_pos for additional supporting blocks (blocks under carpets and the like)
-            if !block.is_solid() {
-                let below_supporting = supporting.down();
-                let (below_block, below_state) = world.get_block_and_state(&below_supporting);
-
-                // If block is not air, notify it as well
-                world.block_registry.on_entity_step(
-                    below_block,
-                    &world,
-                    caller,
-                    &below_supporting,
-                    below_state,
-                    true, // below supporting block
-                );
-            }
         }
 
         let current_block_pos = self.entity.block_pos.load();

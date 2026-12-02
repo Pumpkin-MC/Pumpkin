@@ -33,7 +33,7 @@ use uuid::Uuid;
 use crate::entity::projectile::abstract_arrow::is_abstract_arrow;
 use crate::entity::vehicle::vehicle::{VehicleEntity, creative_attacker};
 use crate::entity::velocity_transfer::{self, CartClass, ExchangeRule, Motion};
-use crate::entity::{Entity, EntityBase, living::LivingEntity, player::Player};
+use crate::entity::{Entity, EntityBase, MoverType, living::LivingEntity, player::Player};
 use crate::server::Server;
 use crate::world::World;
 use behavior::MinecartBehavior;
@@ -510,6 +510,10 @@ impl EntityBase for AbstractMinecart {
         }
     }
 
+    fn get_air_drag(&self) -> f64 {
+        f64::from(0.95f32)
+    }
+
     fn passenger_attachment_point(
         &self,
         passenger: &dyn EntityBase,
@@ -809,17 +813,20 @@ impl EntityBase for AbstractMinecart {
     }
 
     /// Vanilla `AbstractMinecart.move`.
-    fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+    fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
         let entity = &self.vehicle.entity;
         match self.behavior {
             // Old movement: block effects follow every move.
             MinecartBehavior::Old => {
-                entity.move_entity(caller, motion);
-                entity.tick_block_collisions(caller);
+                entity.move_by(caller, mover, motion);
+                entity.apply_effects_from_blocks(caller);
             }
-            // TODO: vanilla clears `onRails` after a `MoverType.PISTON` move; needs piston
-            // entity moves to tell their mover type apart.
-            MinecartBehavior::New(_) => self.move_new(caller, motion),
+            MinecartBehavior::New(_) => {
+                self.move_new(caller, mover, motion);
+                if mover == MoverType::Piston {
+                    self.on_rails.store(false, Ordering::Relaxed);
+                }
+            }
         }
     }
 

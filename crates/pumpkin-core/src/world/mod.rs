@@ -1,4 +1,6 @@
+use crate::block::entities::piston::PistonBlockEntity;
 use crate::block::entities::{BlockEntity, block_entity_from_nbt};
+use crate::world::redstone::moving_blocks::MovingBlocks;
 use crossbeam::channel::Receiver;
 use dashmap::DashMap;
 use pumpkin_data::chunk::Biome;
@@ -39,6 +41,7 @@ pub mod poi_scan;
 pub mod portal;
 pub mod raid;
 pub mod random_sequences;
+pub mod redstone;
 pub mod stopwatches;
 pub mod time;
 pub mod village_siege;
@@ -343,6 +346,8 @@ pub struct World {
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
+    /// Moving blocks, for their tick order and collisions.
+    pub(crate) moving_blocks: redstone::moving_blocks::MovingBlocks,
     pending_block_entity_migrations: crossbeam::queue::SegQueue<Vector2<i32>>,
     /// Persistent custom data for the world (matching Bukkit's `PersistentDataHolder`)
     pub custom_data: std::sync::Mutex<NbtCompound>,
@@ -539,6 +544,7 @@ impl World {
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
             block_entities: DashMap::new(),
+            moving_blocks: redstone::moving_blocks::MovingBlocks::default(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
             custom_data: std::sync::Mutex::new(custom_data),
             custom_block_entity_data: DashMap::new(),
@@ -2109,11 +2115,17 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
-        block_entities.par_chunks(16).for_each(|batch| {
+        let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
+            .iter()
+            .cloned()
+            .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
+        other_block_entities.par_chunks(16).for_each(|batch| {
             for be in batch {
                 be.tick(self);
             }
         });
+        // Moving blocks push entities, so they tick one at a time like vanilla.
+        self.moving_blocks.tick(self, moving_blocks);
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
         let block_entity_elapsed = t_be.elapsed();
@@ -2797,6 +2809,10 @@ impl World {
             let block = Block::from_state_id(state.id);
             let mut collided = false;
 
+            if block == &Block::MOVING_PISTON {
+                // Added from the moving block below, its shape can leave the cell.
+                continue;
+            }
             if block == &Block::POWDER_SNOW {
                 if let Some(shape) =
                     crate::block::blocks::powder_snow::collision_shape_for_entity(entity, &pos)
@@ -2827,6 +2843,27 @@ impl World {
                 }
             }
 
+            if collided {
+                positions.push((collisions.len(), pos));
+            }
+        }
+
+        // Vanilla `MovingPistonBlock.getCollisionShape`: the moved block at its current offset.
+        for pos in self.moving_blocks.near(&bounding_box) {
+            let Some(block_entity) = self.get_live_block_entity(&pos) else {
+                continue;
+            };
+            let Some(moving) = block_entity.as_any().downcast_ref::<PistonBlockEntity>() else {
+                continue;
+            };
+            let mut collided = false;
+            for shape in moving.collision_shapes() {
+                let shape = shape.at_pos(pos);
+                if shape.intersects(&bounding_box) {
+                    collided = true;
+                    collisions.push(shape);
+                }
+            }
             if collided {
                 positions.push((collisions.len(), pos));
             }
@@ -7594,11 +7631,22 @@ impl World {
         if let Some(weak) = self.weak_self() {
             entity.set_world(weak);
         }
+        if MovingBlocks::is_moving_block(entity.as_ref()) {
+            self.moving_blocks.track_restored(*block_pos);
+        }
         self.block_entities
             .entry(chunk_pos)
             .or_default()
             .insert(*block_pos, entity.clone());
         Some(entity)
+    }
+
+    /// The block entity at `block_pos` if it is live, without restoring it from the chunk.
+    #[must_use]
+    pub fn get_live_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
+        self.block_entities
+            .get(&block_pos.chunk_position())
+            .and_then(|entities| entities.get(block_pos).cloned())
     }
 
     fn bedrock_block_entity_data(
@@ -7687,6 +7735,9 @@ impl World {
             self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
         }
 
+        if MovingBlocks::is_moving_block(block_entity.as_ref()) {
+            self.moving_blocks.track(block_pos);
+        }
         self.block_entities
             .entry(chunk_pos)
             .or_default()
@@ -7748,6 +7799,7 @@ impl World {
                 .is_some_and(|mut chunk_block_entities| {
                     chunk_block_entities.remove(block_pos).is_some()
                 });
+        self.moving_blocks.untrack(block_pos);
         if removed || removed_pending {
             self.custom_block_entity_data.remove(block_pos);
             // Drop the chunk's map once its last block entity is gone.

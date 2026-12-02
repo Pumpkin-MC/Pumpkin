@@ -533,7 +533,7 @@ impl ItemEntity {
         let entity = &self.entity;
 
         entity.move_entity(caller, move_velo);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         // air drag
         let air_drag = 0.98;

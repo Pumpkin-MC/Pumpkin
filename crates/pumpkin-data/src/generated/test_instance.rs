@@ -273,6 +273,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:heavy_weighted_pressure_plate_signal_1" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/heavy_weighted_pressure_plate_signal_1.json"
         )),
+        "pumpkin:honey_pushed_sideways_drags_entities" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/honey_pushed_sideways_drags_entities.json"
+        )),
         "pumpkin:hopper_chain_three_hoppers_to_chest" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hopper_chain_three_hoppers_to_chest.json"
         )),
@@ -558,6 +561,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:simulated_player_lifecycle" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_lifecycle.json"
         )),
+        "pumpkin:slime_pushed_up_launches_entities" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/slime_pushed_up_launches_entities.json"
+        )),
         "pumpkin:smoker_cooks_raw_beef" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/smoker_cooks_raw_beef.json"
         )),
@@ -792,6 +798,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:goat_snaps_horn_on_block",
         "pumpkin:hanging_lantern_breaks_when_ceiling_removed",
         "pumpkin:heavy_weighted_pressure_plate_signal_1",
+        "pumpkin:honey_pushed_sideways_drags_entities",
         "pumpkin:hopper_chain_three_hoppers_to_chest",
         "pumpkin:hopper_feeds_furnace_top_and_side",
         "pumpkin:hopper_locked_by_redstone_stops_transfer",
@@ -887,6 +894,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:simulated_player_actions",
         "pumpkin:simulated_player_is_ephemeral",
         "pumpkin:simulated_player_lifecycle",
+        "pumpkin:slime_pushed_up_launches_entities",
         "pumpkin:smoker_cooks_raw_beef",
         "pumpkin:snow_golem_horizontal_pattern_spawns",
         "pumpkin:snow_golem_pattern_spawns",
