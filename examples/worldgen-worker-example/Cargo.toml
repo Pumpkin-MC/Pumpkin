@@ -7,6 +7,6 @@ edition = "2024"
 crate-type = ["cdylib"]
 
 [dependencies]
-wit-bindgen = "0.63.0"
+pumpkin-worldgen-api = { path = "../../crates/pumpkin-worldgen-api" }
 
 [workspace]

@@ -149,14 +149,27 @@ impl PhaseMode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct GeneratorPhases {
     pub biomes: PhaseMode,
     pub noise: PhaseMode,
     pub surface: PhaseMode,
     pub carvers: PhaseMode,
     pub features: PhaseMode,
-    pub structures: PhaseMode,
+    pub vanilla_structures: bool,
+}
+
+impl Default for GeneratorPhases {
+    fn default() -> Self {
+        Self {
+            biomes: PhaseMode::Vanilla,
+            noise: PhaseMode::Vanilla,
+            surface: PhaseMode::Vanilla,
+            carvers: PhaseMode::Vanilla,
+            features: PhaseMode::Vanilla,
+            vanilla_structures: true,
+        }
+    }
 }
 
 impl GeneratorPhases {
@@ -168,7 +181,7 @@ impl GeneratorPhases {
             || !self.surface.is_skip()
             || !self.carvers.is_skip()
             || !self.features.is_skip()
-            || self.structures.is_vanilla()
+            || self.vanilla_structures
     }
 }
 
@@ -211,7 +224,7 @@ impl WorldGenerator {
     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.can_locate_structure(set_index, key),
-            Self::Hybrid(hybrid) if hybrid.phases.structures.is_vanilla() => hybrid
+            Self::Hybrid(hybrid) if hybrid.phases.vanilla_structures => hybrid
                 .vanilla
                 .as_deref()
                 .is_none_or(|v| v.can_locate_structure(set_index, key)),
@@ -229,7 +242,7 @@ impl WorldGenerator {
     ) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(pos, wanted),
-            Self::Hybrid(hybrid) if hybrid.phases.structures.is_vanilla() => hybrid
+            Self::Hybrid(hybrid) if hybrid.phases.vanilla_structures => hybrid
                 .vanilla
                 .as_deref()
                 .is_some_and(|v| v.has_structure_piece_at(pos, wanted)),
@@ -248,7 +261,7 @@ impl WorldGenerator {
             Self::Hybrid(hybrid) => hybrid
                 .vanilla
                 .as_deref()
-                .filter(|_| hybrid.phases.structures.is_vanilla())
+                .filter(|_| hybrid.phases.vanilla_structures)
                 .map(|v| &v.global_structure_cache)
                 .or_else(|| hybrid.custom.global_structure_cache()),
         }
@@ -617,7 +630,7 @@ mod tests {
             surface: PhaseMode::Skip,
             carvers: PhaseMode::Skip,
             features: PhaseMode::Skip,
-            structures: PhaseMode::Skip,
+            vanilla_structures: false,
         };
         assert!(!all_skip.uses_vanilla());
 
@@ -632,6 +645,6 @@ mod tests {
         assert!(mixed.surface.is_custom());
         assert!(mixed.carvers.is_skip());
         assert!(mixed.features.is_custom());
-        assert!(mixed.structures.is_vanilla());
+        assert!(mixed.vanilla_structures);
     }
 }

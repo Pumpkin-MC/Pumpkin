@@ -172,6 +172,32 @@ impl WasiView for WorkerState {
 
 impl pumpkin::plugin::biomes::Host for WorkerState {}
 
+impl pumpkin::plugin::logging::Host for WorkerState {
+    fn log(&mut self, level: pumpkin::plugin::logging::Level, message: String) {
+        match level {
+            pumpkin::plugin::logging::Level::Trace => {
+                tracing::trace!("[worldgen-worker] {message}");
+            }
+            pumpkin::plugin::logging::Level::Debug => {
+                tracing::debug!("[worldgen-worker] {message}");
+            }
+            pumpkin::plugin::logging::Level::Info => {
+                tracing::info!("[worldgen-worker] {message}");
+            }
+            pumpkin::plugin::logging::Level::Warn => {
+                tracing::warn!("[worldgen-worker] {message}");
+            }
+            pumpkin::plugin::logging::Level::Error => {
+                tracing::error!("[worldgen-worker] {message}");
+            }
+        }
+    }
+
+    fn log_tracing(&mut self, event: Vec<u8>) {
+        pumpkin_wasm_host_common::logging::log_tracing(&event);
+    }
+}
+
 #[inline]
 fn block_state_from_u16(state_id: u16) -> &'static pumpkin_data::BlockState {
     pumpkin_data::BlockState::from_id(
@@ -817,6 +843,22 @@ impl WitChunkBuffer for WorkerState {
         Ok(())
     }
 
+    fn get_biome(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        x: u8,
+        y: i32,
+        z: u8,
+    ) -> Option<pumpkin::plugin::biomes::Biome> {
+        let id = self.get_biome_id(this, x, y, z);
+        let biome = pumpkin_data::biome::Biome::from_id(id)?;
+        let index = pumpkin_data::biome::Biome::ALL
+            .binary_search_by_key(&biome.registry_id, |b| b.registry_id)
+            .ok()?;
+        // SAFETY: The WIT `biome` enum is generated in alphabetical order matching `Biome::ALL`.
+        Some(unsafe { std::mem::transmute::<u8, pumpkin::plugin::biomes::Biome>(index as u8) })
+    }
+
     fn get_biome_id(
         &mut self,
         this: Resource<HostWorldgenChunkBuffer>,
@@ -853,6 +895,12 @@ impl WitChunkBuffer for WorkerState {
         if x >= 16 || z >= 16 {
             return;
         }
+        let Some(biome_id) = pumpkin_data::biome::Biome::ALL
+            .get(biome as usize)
+            .map(|b| b.id)
+        else {
+            return;
+        };
         let Ok(buf) = self.table.get_mut(&this) else {
             return;
         };
@@ -863,7 +911,7 @@ impl WitChunkBuffer for WorkerState {
         if biome_y >= 0 && (biome_y as usize) < (usize::from(proto.height()) / 4) {
             let index = proto.local_biome_pos_to_biome_index(biome_x, biome_y, biome_z);
             if index < proto.flat_biome_map.len() {
-                proto.flat_biome_map[index] = biome as u8;
+                proto.flat_biome_map[index] = biome_id;
             }
         }
     }
@@ -873,10 +921,16 @@ impl WitChunkBuffer for WorkerState {
         this: Resource<HostWorldgenChunkBuffer>,
         biome: pumpkin::plugin::biomes::Biome,
     ) {
+        let Some(biome_id) = pumpkin_data::biome::Biome::ALL
+            .get(biome as usize)
+            .map(|b| b.id)
+        else {
+            return;
+        };
         let Ok(buf) = self.table.get_mut(&this) else {
             return;
         };
-        buf.center_chunk_mut().flat_biome_map.fill(biome as u8);
+        buf.center_chunk_mut().flat_biome_map.fill(biome_id);
     }
 
     fn get_biomes_grid(&mut self, this: Resource<HostWorldgenChunkBuffer>) -> Vec<u8> {

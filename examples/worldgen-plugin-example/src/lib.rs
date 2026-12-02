@@ -72,7 +72,7 @@ impl Plugin for WorldgenExamplePlugin {
             surface: PhaseMode::Custom,
             carvers: PhaseMode::Vanilla,
             features: PhaseMode::Custom,
-            structures: PhaseMode::Vanilla,
+            vanilla_structures: true,
         };
         let _hybrid = server
             .create_world_with_worker(
@@ -91,7 +91,7 @@ impl Plugin for WorldgenExamplePlugin {
             surface: PhaseMode::Skip,
             carvers: PhaseMode::Skip,
             features: PhaseMode::Skip,
-            structures: PhaseMode::Skip,
+            vanilla_structures: false,
         };
         let _plots = server
             .create_world_with_worker(

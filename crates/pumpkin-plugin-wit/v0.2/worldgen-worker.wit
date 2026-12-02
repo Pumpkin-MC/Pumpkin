@@ -107,6 +107,7 @@ interface worldgen-chunk {
         set-block-entity-nbt: func(x: u8, y: s32, z: u8, nbt: list<u8>) -> result<_, string>;
 
         // Biome queries and edits.
+        get-biome: func(x: u8, y: s32, z: u8) -> option<biome>;
         get-biome-id: func(x: u8, y: s32, z: u8) -> u8;
         set-biome: func(x: u8, y: s32, z: u8, biome: biome);
         fill-biome: func(biome: biome);
@@ -123,6 +124,7 @@ interface worldgen-chunk {
 
 /// Synchronous worldgen worker world without server, event, or I/O imports.
 world worldgen-worker {
+    import logging;
     import worldgen-chunk;
     use worldgen-chunk.{worldgen-phase, worldgen-chunk-buffer};
 

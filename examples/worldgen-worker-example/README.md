@@ -23,7 +23,7 @@ let phases = GeneratorPhases {
     surface: PhaseMode::Custom,
     carvers: PhaseMode::Vanilla,
     features: PhaseMode::Custom,
-    structures: PhaseMode::Vanilla,
+    vanilla_structures: true,
 };
 
 world.set_worldgen_worker(&wasm_bytes, &config, phases)?;
