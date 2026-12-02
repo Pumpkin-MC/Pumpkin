@@ -470,7 +470,7 @@ impl Mob for HappyGhastEntity {
     fn cause_fall_damage(
         &self,
         _caller: &dyn EntityBase,
-        _fall_distance: f32,
+        _fall_distance: f64,
         _damage_modifier: f32,
     ) -> bool {
         false
@@ -492,6 +492,10 @@ impl Mob for HappyGhastEntity {
         Self::MAX_PASSENGERS
     }
 
+    fn mob_is_flying_vehicle(&self) -> bool {
+        !self.is_baby()
+    }
+
     fn mob_leash_snap_distance(&self) -> f64 {
         LEASH_SNAP_DISTANCE
     }
@@ -500,14 +504,9 @@ impl Mob for HappyGhastEntity {
         LEASH_ELASTIC_DISTANCE
     }
 
-    fn mob_dismount_location_for_passenger(
-        &self,
-        _passenger: &dyn EntityBase,
-    ) -> Option<Vector3<f64>> {
-        let entity = self.get_entity();
-        let pos = entity.pos.load();
-        let bb = entity.bounding_box.load();
-        Some(Vector3::new(pos.x, bb.max.y, pos.z))
+    /// Vanilla `HappyGhast.getDismountLocationForPassenger`: on top, not the `Animal` rule.
+    fn mob_dismount_location_for_passenger(&self, _passenger: &dyn EntityBase) -> Vector3<f64> {
+        crate::entity::dismount_helper::vehicle_top(self.get_entity())
     }
 
     fn mob_is_collidable(&self, entity: Option<&dyn EntityBase>) -> bool {
@@ -788,7 +787,7 @@ mod tests {
         let dismount = ghast.dismount_location_for_passenger(ghast.as_ref());
         let pos = ghast.get_entity().pos.load();
         let bb = ghast.get_entity().bounding_box.load();
-        assert_eq!(dismount, Some(Vector3::new(pos.x, bb.max.y, pos.z)));
+        assert_eq!(dismount, Vector3::new(pos.x, bb.max.y, pos.z));
 
         // Yaw snapping: e.g. 85.0 should snap to 90.0, 190.0 should snap to 180.0
         let entity = ghast.get_entity();

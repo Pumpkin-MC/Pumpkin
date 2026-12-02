@@ -927,15 +927,63 @@ pub fn is_right_distance_to_player_and_spawn_point(
                 .contains_block(pos.0.x, pos.0.z))
 }
 
-#[must_use]
-pub fn can_spawn_mob_at(
-    world: &World,
+fn structure_spawn_override_at(
+    bounds: &[pumpkin_world::chunk::ChunkStructureBounds],
     category: &'static MobCategory,
-    spawner_type: &'static str,
     pos: &BlockPos,
-) -> bool {
+    below_is_nether_bricks: bool,
+) -> Option<&'static [Spawner]> {
+    use pumpkin_data::structures::{BoundingBoxType, Structure, StructureKeys};
+
+    if category == &MobCategory::MONSTER
+        && below_is_nether_bricks
+        && bounds
+            .iter()
+            .any(|b| b.structure == StructureKeys::Fortress && b.bounding_box.contains_pos(&pos.0))
+    {
+        return Structure::FORTRESS
+            .spawn_overrides
+            .iter()
+            .find(|o| o.category == &MobCategory::MONSTER)
+            .map(|o| o.spawns);
+    }
+
+    for entry in bounds {
+        let Some(override_entry) = Structure::get(&entry.structure)
+            .spawn_overrides
+            .iter()
+            .find(|o| o.category == category)
+        else {
+            continue;
+        };
+        let in_bounds = match override_entry.bounding_box {
+            BoundingBoxType::Full => entry.bounding_box.contains_pos(&pos.0),
+            BoundingBoxType::Piece => entry.pieces.iter().any(|p| p.contains_pos(&pos.0)),
+        };
+        if in_bounds {
+            return Some(override_entry.spawns);
+        }
+    }
+    None
+}
+
+fn mobs_at(world: &World, category: &'static MobCategory, pos: &BlockPos) -> &'static [Spawner] {
+    if let Some(Some(spawns)) = world.level.with_structure_spawn_bounds(pos, |bounds| {
+        if bounds.is_empty() {
+            return None;
+        }
+        let below_is_nether_bricks = category.id == MobCategory::MONSTER.id
+            && bounds
+                .iter()
+                .any(|b| b.structure == pumpkin_data::structures::StructureKeys::Fortress)
+            && world.get_block(&pos.down()).id == Block::NETHER_BRICKS.id;
+        structure_spawn_override_at(bounds, category, pos, below_is_nether_bricks)
+    }) {
+        return spawns;
+    }
+
     let biome = world.level.get_rough_biome(pos);
-    let spawners = match category.id {
+    match category.id {
         id if id == MobCategory::MONSTER.id => biome.spawners.monster,
         id if id == MobCategory::CREATURE.id => biome.spawners.creature,
         id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
@@ -947,7 +995,17 @@ pub fn can_spawn_mob_at(
         id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
         id if id == MobCategory::MISC.id => biome.spawners.misc,
         _ => biome.spawners.misc,
-    };
+    }
+}
+
+#[must_use]
+pub fn can_spawn_mob_at(
+    world: &World,
+    category: &'static MobCategory,
+    spawner_type: &'static str,
+    pos: &BlockPos,
+) -> bool {
+    let spawners = mobs_at(world, category, pos);
     let target = spawner_type
         .strip_prefix("minecraft:")
         .unwrap_or(spawner_type);
@@ -957,8 +1015,8 @@ pub fn can_spawn_mob_at(
     })
 }
 
-/// Picks a weighted random spawner for `category` from the biome at `block_pos`, like
-/// vanilla `NaturalSpawner::getRandomSpawnMobAt`.
+/// Picks a weighted random spawner for `category` at `block_pos`, checking structure spawn
+/// overrides before falling back to the biome spawners.
 #[must_use]
 pub fn get_random_spawn_mob_at(
     world: &Arc<World>,
@@ -972,20 +1030,7 @@ pub fn get_random_spawn_mob_at(
     {
         None
     } else {
-        let spawners = match category.id {
-            id if id == MobCategory::MONSTER.id => biome.spawners.monster,
-            id if id == MobCategory::CREATURE.id => biome.spawners.creature,
-            id if id == MobCategory::AMBIENT.id => biome.spawners.ambient,
-            id if id == MobCategory::AXOLOTLS.id => biome.spawners.axolotls,
-            id if id == MobCategory::UNDERGROUND_WATER_CREATURE.id => {
-                biome.spawners.underground_water_creature
-            }
-            id if id == MobCategory::WATER_CREATURE.id => biome.spawners.water_creature,
-            id if id == MobCategory::WATER_AMBIENT.id => biome.spawners.water_ambient,
-            id if id == MobCategory::MISC.id => biome.spawners.misc,
-            _ => biome.spawners.misc,
-        };
-        choose_spawner(spawners, &mut rng())
+        choose_spawner(mobs_at(world, category, block_pos), &mut rng())
     }
 }
 
@@ -1302,5 +1347,98 @@ mod tests {
         }
         assert!(choose_spawner(&spawners[..1], &mut rng).is_none());
         assert!(choose_spawner(&[], &mut rng).is_none());
+    }
+
+    #[test]
+    fn structure_spawn_overrides_match_piece_and_full_bounds() {
+        use pumpkin_data::structures::StructureKeys;
+        use pumpkin_util::math::block_box::BlockBox;
+        use pumpkin_world::chunk::ChunkStructureBounds;
+
+        let fortress = [ChunkStructureBounds {
+            structure: StructureKeys::Fortress,
+            bounding_box: BlockBox::new(0, 40, 0, 31, 80, 31),
+            pieces: Box::new([BlockBox::new(4, 50, 4, 12, 60, 12)]),
+        }];
+
+        // Inside a fortress piece: returns fortress monster overrides with 26.3 counts.
+        let in_piece = structure_spawn_override_at(
+            &fortress,
+            &MobCategory::MONSTER,
+            &BlockPos::new(8, 55, 8),
+            false,
+        )
+        .expect("fortress piece override");
+        let wither = in_piece
+            .iter()
+            .find(|s| s.r#type == "minecraft:wither_skeleton")
+            .expect("wither skeleton");
+        assert_eq!(
+            (wither.weight, wither.min_count, wither.max_count),
+            (8, 5, 5)
+        );
+        let skeleton = in_piece
+            .iter()
+            .find(|s| s.r#type == "minecraft:skeleton")
+            .expect("skeleton");
+        assert_eq!(
+            (skeleton.weight, skeleton.min_count, skeleton.max_count),
+            (2, 5, 5)
+        );
+        let blaze = in_piece
+            .iter()
+            .find(|s| s.r#type == "minecraft:blaze")
+            .expect("blaze");
+        assert_eq!((blaze.weight, blaze.min_count, blaze.max_count), (10, 2, 3));
+
+        // Outside pieces but inside outer fortress bounds: only overrides on nether bricks.
+        let outside_piece = BlockPos::new(20, 55, 20);
+        assert!(
+            structure_spawn_override_at(&fortress, &MobCategory::MONSTER, &outside_piece, false)
+                .is_none()
+        );
+        assert!(
+            structure_spawn_override_at(&fortress, &MobCategory::MONSTER, &outside_piece, true)
+                .is_some()
+        );
+
+        // Ancient City full bounds suppresses monster spawning with an empty slice (not None).
+        let ancient_city = [ChunkStructureBounds {
+            structure: StructureKeys::AncientCity,
+            bounding_box: BlockBox::new(0, -50, 0, 15, -20, 15),
+            pieces: Box::new([]),
+        }];
+        let suppressed = structure_spawn_override_at(
+            &ancient_city,
+            &MobCategory::MONSTER,
+            &BlockPos::new(5, -35, 5),
+            false,
+        );
+        assert!(matches!(suppressed, Some(&[])));
+
+        // Swamp hut piece overrides both monster (witch) and creature (cat).
+        let swamp_hut = [ChunkStructureBounds {
+            structure: StructureKeys::SwampHut,
+            bounding_box: BlockBox::new(0, 60, 0, 10, 70, 10),
+            pieces: Box::new([BlockBox::new(2, 62, 2, 8, 68, 8)]),
+        }];
+        let hut_monsters = structure_spawn_override_at(
+            &swamp_hut,
+            &MobCategory::MONSTER,
+            &BlockPos::new(5, 64, 5),
+            false,
+        )
+        .expect("swamp hut monster");
+        assert_eq!(hut_monsters.len(), 1);
+        assert_eq!(hut_monsters[0].r#type, "minecraft:witch");
+        let hut_creatures = structure_spawn_override_at(
+            &swamp_hut,
+            &MobCategory::CREATURE,
+            &BlockPos::new(5, 64, 5),
+            false,
+        )
+        .expect("swamp hut creature");
+        assert_eq!(hut_creatures.len(), 1);
+        assert_eq!(hut_creatures[0].r#type, "minecraft:cat");
     }
 }
