@@ -1215,12 +1215,14 @@ interface %world {
         spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
     }
 
-    /// Controls whether a chunk generation stage uses vanilla, custom, or both.
+    /// Controls how a chunk generation stage is executed.
     enum phase-mode {
+        /// Run vanilla generation directly without invoking the worker.
         vanilla,
+        /// Delegate to the worker, which may optionally call `chunk.run-vanilla()`.
         custom,
-        vanilla-then-custom,
-        custom-then-vanilla,
+        /// Skip this stage completely.
+        skip,
     }
 
     /// Per-stage routing configuration for a hybrid chunk generator.

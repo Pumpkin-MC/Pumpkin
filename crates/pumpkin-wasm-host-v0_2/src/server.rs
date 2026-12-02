@@ -692,11 +692,8 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
             pumpkin::plugin::world::PhaseMode::Custom => {
                 pumpkin_world::generation::generator::PhaseMode::Custom
             }
-            pumpkin::plugin::world::PhaseMode::VanillaThenCustom => {
-                pumpkin_world::generation::generator::PhaseMode::VanillaThenCustom
-            }
-            pumpkin::plugin::world::PhaseMode::CustomThenVanilla => {
-                pumpkin_world::generation::generator::PhaseMode::CustomThenVanilla
+            pumpkin::plugin::world::PhaseMode::Skip => {
+                pumpkin_world::generation::generator::PhaseMode::Skip
             }
         };
         let internal_phases = pumpkin_world::generation::generator::GeneratorPhases {

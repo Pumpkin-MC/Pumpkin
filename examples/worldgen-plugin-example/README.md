@@ -2,8 +2,8 @@
 
 A v0.2 Pumpkin plugin that embeds the compiled `worldgen-worker-example` component and registers two worlds from the same worker using different config bytes and phase modes:
 
-- `hybrid_example` (`/hybridtp`): vanilla biomes, noise, carvers, and structures with custom surface and 3x3 cross-chunk crystal spire features (`PhaseMode::VanillaThenCustom`).
-- `plot_example` (`/plottp`): full-custom 32x32 plot grid with roads, slab borders, and corner lanterns (`PhaseMode::Custom` across all stages, without initializing a `VanillaGenerator`).
+- `hybrid_example` (`/hybridtp`): vanilla biomes, noise, carvers, and structures with custom surface and 3x3 cross-chunk crystal spire features (`PhaseMode::Custom` calling `chunk.run_vanilla()` before applying overlays).
+- `plot_example` (`/plottp`): full-custom 32x32 plot grid with roads, slab borders, and corner lanterns (`PhaseMode::Custom` for biomes/noise and `PhaseMode::Skip` for unused stages).
 
 ## Build & Test
 
