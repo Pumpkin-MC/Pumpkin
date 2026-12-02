@@ -1062,6 +1062,10 @@ impl Level {
             };
             let references = crate::ProtoChunk::structure_references_in_chunk(
                 noise_gen,
+                &mut crate::generation::structure::height_sampler::NoiseHeightSampler::new(
+                    noise_gen,
+                ),
+                &noise_gen.biome_supplier,
                 chunk.x,
                 chunk.z,
                 chunk.section.min_y,

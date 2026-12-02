@@ -49,10 +49,12 @@ use crate::generation::noise::router::{
 };
 use crate::generation::noise::{CHUNK_DIM, ChunkNoiseGenerator, LAVA_BLOCK, WATER_BLOCK};
 use crate::generation::section_coords::section_to_block;
+use crate::generation::structure::height_sampler::NoiseHeightSampler;
 use crate::generation::structure::lazily_generate_structure;
 use crate::generation::structure::placement::should_generate_structure;
 use crate::generation::structure::structures::{
-    StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
+    HeightSampler, StructureGeneratorContext, StructureInstance, StructurePiecesCollector,
+    create_chunk_random,
 };
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::{
@@ -1653,17 +1655,28 @@ impl ProtoChunk {
 
     /// Creates the structure starts owned by this chunk.
     pub fn set_structure_starts(&mut self, generator: &super::generator::VanillaGenerator) {
+        self.set_structure_starts_from(
+            generator,
+            &mut NoiseHeightSampler::new(generator),
+            &generator.biome_supplier,
+        );
+    }
+
+    /// Creates the structure starts owned by this chunk, placing them on the terrain
+    /// `height_sampler` describes and checking biomes against `biome_supplier`.
+    pub fn set_structure_starts_from(
+        &mut self,
+        generator: &super::generator::VanillaGenerator,
+        height_sampler: &mut dyn HeightSampler,
+        biome_supplier: &dyn BiomeSupplier,
+    ) {
         debug_assert_eq!(self.stage, StagedChunkEnum::Biomes);
         let random_config = &generator.random_config;
-        let settings = generator.settings;
         let global_cache = &generator.global_structure_cache;
         let calculator = &generator.structure_calculator;
 
         let seed = random_config.seed;
 
-        let mut height_sampler: Option<
-            crate::generation::structure::height_sampler::NoiseHeightSampler,
-        > = None;
         let mut multi_noise_sampler: Option<MultiNoiseSampler<'_>> = None;
 
         for (i, set) in StructureSet::ALL.iter().enumerate() {
@@ -1680,10 +1693,10 @@ impl ProtoChunk {
                 if let Some(entry) = set.structures.first() {
                     self.try_set_structure_start(
                         global_cache,
-                        settings.sea_level,
                         entry,
                         generator,
-                        &mut height_sampler,
+                        height_sampler,
+                        biome_supplier,
                         &mut multi_noise_sampler,
                     );
                 }
@@ -1693,10 +1706,10 @@ impl ProtoChunk {
             for entry in Self::weighted_structure_order(set.structures, seed, self.x, self.z) {
                 if self.try_set_structure_start(
                     global_cache,
-                    settings.sea_level,
                     &entry,
                     generator,
-                    &mut height_sampler,
+                    height_sampler,
+                    biome_supplier,
                     &mut multi_noise_sampler,
                 ) {
                     break;
@@ -1710,12 +1723,10 @@ impl ProtoChunk {
     fn try_set_structure_start<'a>(
         &mut self,
         global_cache: &GlobalStructureCache,
-        sea_level: i32,
         entry: &WeightedEntry,
         generator: &'a super::generator::VanillaGenerator,
-        height_sampler: &mut Option<
-            crate::generation::structure::height_sampler::NoiseHeightSampler<'a>,
-        >,
+        height_sampler: &mut dyn HeightSampler,
+        biome_supplier: &dyn BiomeSupplier,
         multi_noise_sampler: &mut Option<MultiNoiseSampler<'a>>,
     ) -> bool {
         let chunk_x = self.x;
@@ -1724,9 +1735,6 @@ impl ProtoChunk {
         let height = self.generation_height().min(self.height());
         let position =
             global_cache.get_or_compute_structure_start(entry.structure, chunk_x, chunk_z, || {
-                let hs = height_sampler.get_or_insert_with(|| {
-                    crate::generation::structure::height_sampler::NoiseHeightSampler::new(generator)
-                });
                 let mns = multi_noise_sampler.get_or_insert_with(|| {
                     MultiNoiseSampler::generate(&generator.base_router.multi_noise)
                 });
@@ -1740,19 +1748,13 @@ impl ProtoChunk {
                         chunk_x,
                         chunk_z,
                     ),
-                    sea_level,
+                    sea_level: generator.settings.sea_level,
                     min_y,
                     height,
-                    height_sampler: Some(hs),
+                    height_sampler: Some(height_sampler),
                     structure_key: Some(entry.structure),
                 };
-                lazily_generate_structure(
-                    &entry.structure,
-                    structure,
-                    context,
-                    &generator.biome_supplier,
-                    mns,
-                )
+                lazily_generate_structure(&entry.structure, structure, context, biome_supplier, mns)
             });
 
         if let Some(pos) = position {
@@ -1766,8 +1768,11 @@ impl ProtoChunk {
     /// Every `wanted` structure start, from this chunk or up to 8 chunks away, that reaches
     /// into the chunk at `chunk_x`, `chunk_z`.
     #[expect(clippy::too_many_lines)]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn structure_references_in_chunk(
         generator: &super::generator::VanillaGenerator,
+        height_sampler: &mut dyn HeightSampler,
+        biome_supplier: &dyn BiomeSupplier,
         chunk_x: i32,
         chunk_z: i32,
         chunk_min_y: i32,
@@ -1787,11 +1792,9 @@ impl ProtoChunk {
 
         let seed = random_config.seed as i64;
 
-        let base_supplier: &dyn BiomeSupplier = &generator.biome_supplier;
         let blender = Blender::empty();
-        let biome_supplier = blender.get_biome_supplier(base_supplier);
+        let biome_supplier = blender.get_biome_supplier(biome_supplier);
         let mut multi_noise_sampler = None;
-        let mut height_sampler = None;
 
         let mut references = Vec::new();
         let mut candidate_chunks = Vec::with_capacity(4);
@@ -1874,11 +1877,6 @@ impl ProtoChunk {
                         candidate_chunk_x,
                         candidate_chunk_z,
                         || {
-                            let hs = height_sampler.get_or_insert_with(|| {
-                                crate::generation::structure::height_sampler::NoiseHeightSampler::new(
-                                    generator,
-                                )
-                            });
                             let mns = multi_noise_sampler.get_or_insert_with(|| {
                                 MultiNoiseSampler::generate(&noise_router.multi_noise)
                             });
@@ -1894,7 +1892,7 @@ impl ProtoChunk {
                                 sea_level: settings.sea_level,
                                 min_y: chunk_min_y,
                                 height: chunk_height,
-                                height_sampler: Some(hs),
+                                height_sampler: Some(&mut *height_sampler),
                                 structure_key: Some(entry.structure),
                             };
                             lazily_generate_structure(
@@ -1926,6 +1924,21 @@ impl ProtoChunk {
 
     /// Adds references to nearby structure starts that intersect this chunk.
     pub fn set_structure_references(&mut self, generator: &super::generator::VanillaGenerator) {
+        self.set_structure_references_from(
+            generator,
+            &mut NoiseHeightSampler::new(generator),
+            &generator.biome_supplier,
+        );
+    }
+
+    /// Adds references to nearby structure starts that intersect this chunk, with the starts
+    /// placed on the terrain `height_sampler` describes and biomes from `biome_supplier`.
+    pub fn set_structure_references_from(
+        &mut self,
+        generator: &super::generator::VanillaGenerator,
+        height_sampler: &mut dyn HeightSampler,
+        biome_supplier: &dyn BiomeSupplier,
+    ) {
         debug_assert_eq!(self.stage, StagedChunkEnum::StructureStart);
         // Matches vanilla WorldGenerationContext:
         // minY = Math.max(heightAccessor.getMinY(), generator.getMinY())
@@ -1934,6 +1947,8 @@ impl ProtoChunk {
         let chunk_height = self.generation_height().min(self.height());
         let references = Self::structure_references_in_chunk(
             generator,
+            height_sampler,
+            biome_supplier,
             self.x,
             self.z,
             chunk_min_y,
