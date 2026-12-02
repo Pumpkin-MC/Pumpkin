@@ -74,6 +74,10 @@ pub trait CustomChunkGenerator: Send + Sync {
 
     fn set_structure_starts(&self, _chunk: &mut ProtoChunk) {}
     fn set_structure_references(&self, _chunk: &mut ProtoChunk) {}
+
+    fn find_spawn_position(&self) -> Option<pumpkin_util::math::position::BlockPos> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -82,17 +86,29 @@ pub enum PhaseMode {
     Vanilla,
     Custom,
     VanillaThenCustom,
+    CustomThenVanilla,
 }
 
 impl PhaseMode {
     #[must_use]
     pub const fn runs_vanilla(self) -> bool {
-        matches!(self, Self::Vanilla | Self::VanillaThenCustom)
+        matches!(
+            self,
+            Self::Vanilla | Self::VanillaThenCustom | Self::CustomThenVanilla
+        )
     }
 
     #[must_use]
     pub const fn runs_custom(self) -> bool {
-        matches!(self, Self::Custom | Self::VanillaThenCustom)
+        matches!(
+            self,
+            Self::Custom | Self::VanillaThenCustom | Self::CustomThenVanilla
+        )
+    }
+
+    #[must_use]
+    pub const fn custom_first(self) -> bool {
+        matches!(self, Self::CustomThenVanilla)
     }
 }
 
@@ -204,13 +220,20 @@ impl WorldGenerator {
     pub fn find_spawn_position(&self) -> pumpkin_util::math::position::BlockPos {
         match self {
             Self::Noise(noise_gen) => noise_gen.find_spawn_position(),
+            Self::Custom(custom_gen) => custom_gen
+                .find_spawn_position()
+                .unwrap_or(pumpkin_util::math::position::BlockPos::ZERO),
             Self::Hybrid(hybrid) => hybrid
-                .vanilla
-                .as_deref()
-                .map_or(pumpkin_util::math::position::BlockPos::ZERO, |v| {
-                    v.find_spawn_position()
-                }),
-            _ => pumpkin_util::math::position::BlockPos::ZERO,
+                .custom
+                .find_spawn_position()
+                .or_else(|| {
+                    hybrid
+                        .vanilla
+                        .as_deref()
+                        .map(VanillaGenerator::find_spawn_position)
+                })
+                .unwrap_or(pumpkin_util::math::position::BlockPos::ZERO),
+            Self::Flat(_) => pumpkin_util::math::position::BlockPos::ZERO,
         }
     }
 }

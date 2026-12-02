@@ -1,9 +1,13 @@
+use std::io::Cursor;
 use std::ptr::NonNull;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use crossbeam::queue::SegQueue;
 use pumpkin_data::dimension::Dimension;
+use pumpkin_data::tag::Taggable;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
@@ -22,10 +26,15 @@ wasmtime::component::bindgen!({
     },
 });
 
-use pumpkin::plugin::worldgen_chunk::{Host, HostWorldgenChunkBuffer as WitChunkBuffer};
+use pumpkin::plugin::worldgen_chunk::{
+    BlockMirror, BlockRotation, HeightmapKind, Host, HostWorldgenChunkBuffer as WitChunkBuffer,
+};
 
 /// Per-worker Wasm linear memory limit (64 MiB).
 const WORKER_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
+
+/// Per-invocation Wasm fuel budget to prevent runaway loops from stalling chunk threads.
+const WORKER_PHASE_FUEL_BUDGET: u64 = 500_000_000;
 
 /// Borrowed target valid strictly for the duration of a single synchronous `generate-phase` call.
 enum ChunkTarget {
@@ -43,6 +52,7 @@ pub struct HostWorldgenChunkBuffer {
     z: i32,
     min_y: i32,
     height: u32,
+    dimension: String,
     target: ChunkTarget,
 }
 
@@ -134,6 +144,105 @@ impl WasiView for WorkerState {
 
 impl pumpkin::plugin::biomes::Host for WorkerState {}
 
+#[inline]
+fn block_state_from_u16(state_id: u16) -> &'static pumpkin_data::BlockState {
+    pumpkin_data::BlockState::from_id(
+        pumpkin_data::BlockStateId::new(state_id).unwrap_or(pumpkin_data::BlockStateId::AIR),
+    )
+}
+
+fn rotate_cardinal(dir: &str, rotation: BlockRotation) -> &str {
+    match rotation {
+        BlockRotation::None => dir,
+        BlockRotation::Clockwise90 => match dir {
+            "north" => "east",
+            "east" => "south",
+            "south" => "west",
+            "west" => "north",
+            other => other,
+        },
+        BlockRotation::Clockwise180 => match dir {
+            "north" => "south",
+            "south" => "north",
+            "east" => "west",
+            "west" => "east",
+            other => other,
+        },
+        BlockRotation::Counterclockwise90 => match dir {
+            "north" => "west",
+            "west" => "south",
+            "south" => "east",
+            "east" => "north",
+            other => other,
+        },
+    }
+}
+
+fn mirror_cardinal(dir: &str, mirror: BlockMirror) -> &str {
+    match mirror {
+        BlockMirror::None => dir,
+        BlockMirror::LeftRight => match dir {
+            "north" => "south",
+            "south" => "north",
+            other => other,
+        },
+        BlockMirror::FrontBack => match dir {
+            "east" => "west",
+            "west" => "east",
+            other => other,
+        },
+    }
+}
+
+fn transform_block_state_props(state_id: u16, transform: impl Fn(&str, &str) -> String) -> u16 {
+    let Some(id) = pumpkin_data::BlockStateId::new(state_id) else {
+        return state_id;
+    };
+    let block = pumpkin_data::Block::from_state_id(id);
+    let Some(props) = block.properties(id) else {
+        return state_id;
+    };
+    let pairs: Vec<(String, String)> = props
+        .to_props()
+        .into_iter()
+        .map(|prop| {
+            let k = prop.key_str().to_string();
+            let new_v = transform(&k, prop.value_str());
+            (k, new_v)
+        })
+        .collect();
+    let parsed: Vec<pumpkin_data::Property> = pairs
+        .iter()
+        .filter_map(|(k, v)| pumpkin_data::Property::from_str_pair(k, v))
+        .collect();
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        block.from_properties(&parsed).to_state_id(block).as_u16()
+    }))
+    .unwrap_or(state_id)
+}
+
+fn matches_heightmap(state_id: u16, kind: HeightmapKind) -> bool {
+    if state_id == 0 {
+        return false;
+    }
+    let state = block_state_from_u16(state_id);
+    if state.is_air() {
+        return false;
+    }
+    match kind {
+        HeightmapKind::WorldSurface => true,
+        HeightmapKind::OceanFloor => state.is_solid() && !state.is_liquid(),
+        HeightmapKind::MotionBlocking => state.is_solid() || state.is_liquid(),
+        HeightmapKind::MotionBlockingNoLeaves => {
+            if !(state.is_solid() || state.is_liquid()) {
+                return false;
+            }
+            let block = pumpkin_data::Block::from_state_id(state.id);
+            !block.is_tagged_with("minecraft:leaves").unwrap_or(false)
+        }
+    }
+}
+
 impl Host for WorkerState {
     fn get_default_block_state(&mut self, name: String) -> Option<u16> {
         let stripped = name.strip_prefix("minecraft:").unwrap_or(&name);
@@ -159,13 +268,67 @@ impl Host for WorkerState {
         }))
         .ok()
     }
-}
 
-#[inline]
-fn block_state_from_u16(state_id: u16) -> &'static pumpkin_data::BlockState {
-    pumpkin_data::BlockState::from_id(
-        pumpkin_data::BlockStateId::new(state_id).unwrap_or(pumpkin_data::BlockStateId::AIR),
-    )
+    fn is_block_in_tag(&mut self, state_id: u16, tag: String) -> bool {
+        let Some(id) = pumpkin_data::BlockStateId::new(state_id) else {
+            return false;
+        };
+        let clean_tag = tag.strip_prefix('#').unwrap_or(&tag);
+        let block = pumpkin_data::Block::from_state_id(id);
+        block.is_tagged_with(clean_tag).unwrap_or(false)
+    }
+
+    fn rotate_block_state(&mut self, state_id: u16, rotation: BlockRotation) -> u16 {
+        if matches!(rotation, BlockRotation::None) {
+            return state_id;
+        }
+        transform_block_state_props(state_id, |k, v| match k {
+            "facing" => rotate_cardinal(v, rotation).to_string(),
+            "axis" => match (v, rotation) {
+                ("x", BlockRotation::Clockwise90 | BlockRotation::Counterclockwise90) => {
+                    "z".to_string()
+                }
+                ("z", BlockRotation::Clockwise90 | BlockRotation::Counterclockwise90) => {
+                    "x".to_string()
+                }
+                _ => v.to_string(),
+            },
+            "rotation" => v
+                .parse::<u8>()
+                .map(|r| {
+                    let delta = match rotation {
+                        BlockRotation::None => 0,
+                        BlockRotation::Clockwise90 => 4,
+                        BlockRotation::Clockwise180 => 8,
+                        BlockRotation::Counterclockwise90 => 12,
+                    };
+                    ((r + delta) % 16).to_string()
+                })
+                .unwrap_or_else(|_| v.to_string()),
+            _ => v.to_string(),
+        })
+    }
+
+    fn mirror_block_state(&mut self, state_id: u16, mirror: BlockMirror) -> u16 {
+        if matches!(mirror, BlockMirror::None) {
+            return state_id;
+        }
+        transform_block_state_props(state_id, |k, v| match k {
+            "facing" => mirror_cardinal(v, mirror).to_string(),
+            "rotation" => v
+                .parse::<u8>()
+                .map(|r| {
+                    let mirrored = match mirror {
+                        BlockMirror::None => r,
+                        BlockMirror::LeftRight => (8u8.wrapping_sub(r)) & 15,
+                        BlockMirror::FrontBack => (16u8.wrapping_sub(r)) & 15,
+                    };
+                    mirrored.to_string()
+                })
+                .unwrap_or_else(|_| v.to_string()),
+            _ => v.to_string(),
+        })
+    }
 }
 
 impl WitChunkBuffer for WorkerState {
@@ -183,6 +346,18 @@ impl WitChunkBuffer for WorkerState {
 
     fn get_height(&mut self, this: Resource<HostWorldgenChunkBuffer>) -> u32 {
         self.table.get(&this).map_or(0, |buf| buf.height)
+    }
+
+    fn get_sea_level(&mut self, this: Resource<HostWorldgenChunkBuffer>) -> i32 {
+        self.table
+            .get(&this)
+            .map_or(63, |buf| buf.center_chunk().get_sea_level())
+    }
+
+    fn get_dimension(&mut self, this: Resource<HostWorldgenChunkBuffer>) -> String {
+        self.table
+            .get(&this)
+            .map_or_else(|_| String::new(), |buf| buf.dimension.clone())
     }
 
     fn set_block_state_id(
@@ -234,6 +409,16 @@ impl WitChunkBuffer for WorkerState {
         block_state_from_u16(state_id).is_air()
     }
 
+    fn is_solid(&mut self, this: Resource<HostWorldgenChunkBuffer>, x: u8, y: i32, z: u8) -> bool {
+        let state_id = self.get_block_state_id(this, x, y, z);
+        block_state_from_u16(state_id).is_solid()
+    }
+
+    fn is_liquid(&mut self, this: Resource<HostWorldgenChunkBuffer>, x: u8, y: i32, z: u8) -> bool {
+        let state_id = self.get_block_state_id(this, x, y, z);
+        block_state_from_u16(state_id).is_liquid()
+    }
+
     fn replace_block(
         &mut self,
         this: Resource<HostWorldgenChunkBuffer>,
@@ -272,6 +457,16 @@ impl WitChunkBuffer for WorkerState {
     }
 
     fn get_top_y(&mut self, this: Resource<HostWorldgenChunkBuffer>, x: u8, z: u8) -> i32 {
+        self.get_top_y_by_kind(this, x, z, HeightmapKind::WorldSurface)
+    }
+
+    fn get_top_y_by_kind(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        x: u8,
+        z: u8,
+        kind: HeightmapKind,
+    ) -> i32 {
         let Ok(buf) = self.table.get(&this) else {
             return 0;
         };
@@ -282,11 +477,10 @@ impl WitChunkBuffer for WorkerState {
         let bottom_y = i32::from(proto.bottom_y());
         let height = i32::from(proto.height());
         for local_y in (0..height).rev() {
-            if proto
+            let state_id = proto
                 .get_block_state_raw(i32::from(x), local_y, i32::from(z))
-                .as_u16()
-                != 0
-            {
+                .as_u16();
+            if matches_heightmap(state_id, kind) {
                 return bottom_y + local_y;
             }
         }
@@ -294,6 +488,14 @@ impl WitChunkBuffer for WorkerState {
     }
 
     fn get_heightmap(&mut self, this: Resource<HostWorldgenChunkBuffer>) -> Vec<i32> {
+        self.get_heightmap_by_kind(this, HeightmapKind::WorldSurface)
+    }
+
+    fn get_heightmap_by_kind(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        kind: HeightmapKind,
+    ) -> Vec<i32> {
         let Ok(buf) = self.table.get(&this) else {
             return Vec::new();
         };
@@ -304,7 +506,8 @@ impl WitChunkBuffer for WorkerState {
         for x in 0..16 {
             for z in 0..16 {
                 for local_y in (0..height).rev() {
-                    if proto.get_block_state_raw(x, local_y, z).as_u16() != 0 {
+                    let state_id = proto.get_block_state_raw(x, local_y, z).as_u16();
+                    if matches_heightmap(state_id, kind) {
                         out[(x as usize) * 16 + (z as usize)] = bottom_y + local_y;
                         break;
                     }
@@ -534,6 +737,36 @@ impl WitChunkBuffer for WorkerState {
         }
     }
 
+    fn set_block_entity_nbt(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        x: u8,
+        y: i32,
+        z: u8,
+        nbt: Vec<u8>,
+    ) -> Result<(), String> {
+        if x >= 16 || z >= 16 {
+            return Err("block coordinates out of chunk bounds".to_string());
+        }
+        let Ok(buf) = self.table.get_mut(&this) else {
+            return Err("invalid chunk buffer handle".to_string());
+        };
+        let mut cursor = Cursor::new(nbt.as_slice());
+        let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+            pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+        );
+        let mut compound: NbtCompound = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+            .map_err(|err| format!("failed to decode block entity NBT: {err}"))?
+            .root_tag;
+        let world_x = chunk_pos::start_block_x(buf.x) + i32::from(x);
+        let world_z = chunk_pos::start_block_z(buf.z) + i32::from(z);
+        compound.put_int("x", world_x);
+        compound.put_int("y", y);
+        compound.put_int("z", world_z);
+        buf.center_chunk_mut().pending_block_entities.push(compound);
+        Ok(())
+    }
+
     fn get_biome_id(
         &mut self,
         this: Resource<HostWorldgenChunkBuffer>,
@@ -724,6 +957,7 @@ impl SyncWasmWorldgen {
     ) -> wasmtime::Result<Self> {
         let mut cfg = Config::new();
         cfg.wasm_component_model(true);
+        cfg.consume_fuel(true);
         let cache_dir = std::path::Path::new("./plugins/cache");
         if std::fs::create_dir_all(cache_dir).is_ok() {
             let mut cache_config = CacheConfig::new();
@@ -773,6 +1007,7 @@ impl SyncWasmWorldgen {
             },
         );
         store.limiter(|state| &mut state.limits);
+        store.set_fuel(WORKER_PHASE_FUEL_BUDGET)?;
         let instance = self.instance_pre.instantiate(&mut store)?;
         instance.call_init(&mut store, self.seed, &self.config)?;
         Ok(PooledWorker { store, instance })
@@ -786,6 +1021,11 @@ impl SyncWasmWorldgen {
                 return;
             }
         };
+
+        if let Err(err) = worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET) {
+            tracing::error!("Failed to reset worldgen worker fuel: {err}");
+            return;
+        }
 
         let res = match worker.store.data_mut().table.push(buffer) {
             Ok(res) => res,
@@ -822,6 +1062,7 @@ impl SyncWasmWorldgen {
             z: proto_chunk.z,
             min_y: i32::from(proto_chunk.bottom_y()),
             height: u32::from(proto_chunk.height()),
+            dimension: self.dimension.minecraft_name.to_string(),
             target: ChunkTarget::Single(NonNull::from(proto_chunk)),
         };
         self.run_with_target(phase, buffer);
@@ -843,6 +1084,7 @@ impl SyncWasmWorldgen {
             z,
             min_y,
             height,
+            dimension: self.dimension.minecraft_name.to_string(),
             target: ChunkTarget::Region(NonNull::from(cache)),
         };
         self.run_with_target(WorldgenPhase::Features, buffer);
@@ -856,6 +1098,22 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
 
     fn seed(&self) -> u64 {
         self.seed
+    }
+
+    fn find_spawn_position(&self) -> Option<BlockPos> {
+        let mut worker = self.checkout().ok()?;
+        worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET).ok()?;
+        let result = worker.instance.call_find_spawn_position(&mut worker.store);
+        match result {
+            Ok(pos) => {
+                self.pool.push(worker);
+                pos.map(|(x, y, z)| BlockPos::new(x, y, z))
+            }
+            Err(err) => {
+                tracing::error!("Worldgen worker trapped in find_spawn_position: {err}");
+                None
+            }
+        }
     }
 
     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {

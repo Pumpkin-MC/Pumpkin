@@ -1220,6 +1220,7 @@ interface %world {
         vanilla,
         custom,
         vanilla-then-custom,
+        custom-then-vanilla,
     }
 
     /// Per-stage routing configuration for a hybrid chunk generator.
