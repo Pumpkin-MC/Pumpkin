@@ -105,7 +105,7 @@ impl CrashReport {
     #[allow(clippy::print_stderr)]
     pub fn print_to_console(&self) {
         const RED: Color = Color::Named(NamedColor::Red);
-
+        println!("PANIC at {:?}: {:?}", self.panic_location.as_ref().map(ToString::to_string), self.payload); // REMOVE THIS BEFORE OPENING PR
         error!(
             "{}",
             TextComponent::text("Pumpkin has encountered a panic!")
