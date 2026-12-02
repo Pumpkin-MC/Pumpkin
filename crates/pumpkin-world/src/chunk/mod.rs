@@ -206,8 +206,7 @@ impl RandomlyTickingMask {
     pub fn get(&self, section_index: usize) -> bool {
         let word = section_index >> 6;
         let bit = section_index & 63;
-        word < 4
-            && (self.0[word].load(std::sync::atomic::Ordering::Relaxed) & (1u64 << bit)) != 0
+        word < 4 && (self.0[word].load(std::sync::atomic::Ordering::Relaxed) & (1u64 << bit)) != 0
     }
 
     #[inline]
@@ -233,7 +232,6 @@ pub struct ChunkSections {
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
-
 
 #[derive(Default, Clone, Copy)]
 pub struct RandomTickSectionCache {
@@ -461,7 +459,6 @@ impl ChunkSections {
             (None, [0; 4])
         }
     }
-
 
     #[must_use]
     pub fn new(num_sections: usize, min_y: i32) -> Self {

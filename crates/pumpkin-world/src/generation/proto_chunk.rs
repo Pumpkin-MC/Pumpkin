@@ -212,26 +212,25 @@ impl ProtoChunk {
     #[must_use]
     pub fn new(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
         let dimension = generator.dimension();
-let height = dimension.height as u16;
-let bottom_y = dimension.min_y as i16;
-let section_count = (height as usize) / 16;
+        let height = dimension.height as u16;
+        let bottom_y = dimension.min_y as i16;
+        let section_count = (height as usize) / 16;
 
-let (generation_height, generation_bottom_y, sea_level) = match generator {
-    super::generator::WorldGenerator::Noise(noise_gen) => {
-        let shape = noise_gen.settings.shape.trim_height(
-            bottom_y.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8,
-            (dimension.min_y + dimension.height) as u16,
-        );
-        (
-            shape.height,
-            i16::from(shape.min_y),
-            noise_gen.settings.sea_level,
-        )
-    }
-    super::generator::WorldGenerator::Flat(_)
-    | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
-};
-
+        let (generation_height, generation_bottom_y, sea_level) = match generator {
+            super::generator::WorldGenerator::Noise(noise_gen) => {
+                let shape = noise_gen.settings.shape.trim_height(
+                    bottom_y.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8,
+                    (dimension.min_y + dimension.height) as u16,
+                );
+                (
+                    shape.height,
+                    i16::from(shape.min_y),
+                    noise_gen.settings.sea_level,
+                )
+            }
+            super::generator::WorldGenerator::Flat(_)
+            | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
+        };
 
         let default_block = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.default_block,
@@ -246,7 +245,7 @@ let (generation_height, generation_bottom_y, sea_level) = match generator {
             super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.biome_mixer_seed(),
         };
 
-        let default_heightmap = [(bottom_y as i16) - 1; CHUNK_AREA];
+        let default_heightmap = [bottom_y - 1; CHUNK_AREA];
         let unprimed_wg_heightmap = [i16::MIN; CHUNK_AREA];
         Self {
             x,
@@ -621,10 +620,11 @@ let (generation_height, generation_bottom_y, sea_level) = match generator {
     }
 
     pub fn prime_heightmaps(&mut self) {
+        let chunk_bottom_y = self.bottom_y() as i32;
         let bottom_y = self.generation_bottom_y() as i32;
-        let max_populated_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
+        let max_populated_y = chunk_bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
         let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
-        let default_y = (self.bottom_y() as i32 - 1) as i16;
+        let default_y = (chunk_bottom_y - 1) as i16;
 
         for lx in 0..16 {
             for lz in 0..16 {
@@ -646,7 +646,7 @@ let (generation_height, generation_bottom_y, sea_level) = match generator {
                 self.flat_motion_blocking_no_leaves_height_map[index] = default_y;
 
                 for y in (bottom_y..=col_top_y).rev() {
-                    let block_index = Self::local_pos_to_block_index(lx, y - bottom_y, lz);
+                    let block_index = Self::local_pos_to_block_index(lx, y - chunk_bottom_y, lz);
                     let Some(&state_id) = self.flat_block_map.get(block_index) else {
                         continue;
                     };

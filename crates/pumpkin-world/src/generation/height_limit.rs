@@ -58,4 +58,3 @@ impl HeightLimitView for ProtoChunk {
         self.bottom_y()
     }
 }
-

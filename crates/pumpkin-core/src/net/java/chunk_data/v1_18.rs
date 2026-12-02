@@ -212,7 +212,7 @@ pub fn write_chunk_data(
         write_compound_nbt(&mut write, &client_nbt, *version)?;
     }
 
-        {
+    {
         // Light masks include sections from -1 (below world) to num_sections (above world)
         // This means we need to account for 2 extra sections in the bitset
         let light_engine = chunk
