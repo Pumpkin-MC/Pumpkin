@@ -174,21 +174,66 @@ pub struct ChunkEntityData {
 
     pub dirty: AtomicBool,
 }
+/// Bitmask tracking which chunk sections contain randomly ticking blocks or fluids.
+/// Supports up to 256 sections (4096 blocks tall, covering the 4064-block Minecraft height limit).
+#[derive(Default)]
+pub struct RandomlyTickingMask([std::sync::atomic::AtomicU64; 4]);
 
-/// Represents pure block data for a chunk.
-/// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
-/// There are currently 24 subchunks per chunk.
-///
-/// A chunk can be:
-/// - Subchunks: 24 separate subchunks are stored.
+impl RandomlyTickingMask {
+    #[must_use]
+    pub const fn new(bits: [u64; 4]) -> Self {
+        Self([
+            std::sync::atomic::AtomicU64::new(bits[0]),
+            std::sync::atomic::AtomicU64::new(bits[1]),
+            std::sync::atomic::AtomicU64::new(bits[2]),
+            std::sync::atomic::AtomicU64::new(bits[3]),
+        ])
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn any(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.0[0].load(Relaxed)
+            | self.0[1].load(Relaxed)
+            | self.0[2].load(Relaxed)
+            | self.0[3].load(Relaxed))
+            != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get(&self, section_index: usize) -> bool {
+        let word = section_index >> 6;
+        let bit = section_index & 63;
+        word < 4
+            && (self.0[word].load(std::sync::atomic::Ordering::Relaxed) & (1u64 << bit)) != 0
+    }
+
+    #[inline]
+    pub fn set(&self, section_index: usize, active: bool) {
+        let word = section_index >> 6;
+        let bit = section_index & 63;
+        if word < 4 {
+            let mask = 1u64 << bit;
+            if active {
+                self.0[word].fetch_or(mask, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                self.0[word].fetch_and(!mask, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
-    pub randomly_ticking_mask: std::sync::atomic::AtomicU32,
+    pub randomly_ticking_mask: RandomlyTickingMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
+
 
 #[derive(Default, Clone, Copy)]
 pub struct RandomTickSectionCache {
@@ -386,8 +431,8 @@ impl ChunkSections {
     #[must_use]
     pub fn build_random_tick_sections_cache(
         block_sections: &[BlockPalette],
-    ) -> (Option<Box<[RandomTickSectionCache]>>, u32) {
-        let mut mask = 0;
+    ) -> (Option<Box<[RandomTickSectionCache]>>, [u64; 4]) {
+        let mut mask = [0u64; 4];
         let mut has_ticks = false;
         let cache = block_sections
             .iter()
@@ -396,7 +441,10 @@ impl ChunkSections {
                 let (random_ticking_block_count, random_ticking_fluid_count) =
                     section.random_ticking_counts();
                 if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
-                    mask |= 1 << i;
+                    let word = i >> 6;
+                    if word < 4 {
+                        mask[word] |= 1u64 << (i & 63);
+                    }
                     has_ticks = true;
                 }
                 RandomTickSectionCache {
@@ -410,9 +458,10 @@ impl ChunkSections {
         if has_ticks {
             (Some(cache), mask)
         } else {
-            (None, 0)
+            (None, [0; 4])
         }
     }
+
 
     #[must_use]
     pub fn new(num_sections: usize, min_y: i32) -> Self {
@@ -425,7 +474,7 @@ impl ChunkSections {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomlyTickingMask::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -450,7 +499,7 @@ impl ChunkSections {
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomlyTickingMask::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -631,16 +680,8 @@ impl ChunkSections {
                 }
 
                 // Update the bitmask
-                let mut mask = self
-                    .randomly_ticking_mask
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                if random_tick_cache.is_randomly_ticking() {
-                    mask |= 1 << section_index;
-                } else {
-                    mask &= !(1 << section_index);
-                }
                 self.randomly_ticking_mask
-                    .store(mask, std::sync::atomic::Ordering::Relaxed);
+                    .set(section_index, random_tick_cache.is_randomly_ticking());
             }
 
             return Some(replaced_block_state_id);
@@ -848,18 +889,9 @@ impl ChunkData {
                                 .saturating_add(1);
                         }
 
-                        let mut mask = self
-                            .section
-                            .randomly_ticking_mask
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        if random_tick_cache.is_randomly_ticking() {
-                            mask |= 1 << section_index;
-                        } else {
-                            mask &= !(1 << section_index);
-                        }
                         self.section
                             .randomly_ticking_mask
-                            .store(mask, std::sync::atomic::Ordering::Relaxed);
+                            .set(section_index, random_tick_cache.is_randomly_ticking());
                     }
                 }
                 results.push((rel_x, y, rel_z, replaced_id));

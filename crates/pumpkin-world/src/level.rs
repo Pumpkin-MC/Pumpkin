@@ -624,8 +624,7 @@ impl Level {
                 let section_count = chunk.section.count;
 
                 // Use the bitmask to skip sections
-                let mask = chunk.section.randomly_ticking_mask.load(Ordering::Relaxed);
-                if mask != 0 {
+                if chunk.section.randomly_ticking_mask.any() {
                     let sections = chunk
                         .section
                         .block_sections
@@ -634,9 +633,10 @@ impl Level {
                     let min_y = chunk.section.min_y;
 
                     for i in 0..section_count {
-                        if (mask & (1 << i)) == 0 {
+                        if !chunk.section.randomly_ticking_mask.get(i) {
                             continue;
                         }
+
                         let y_base = min_y + (i as i32 * 16);
                         for _ in 0..samples_per_section {
                             let r = rand::random::<u32>();
