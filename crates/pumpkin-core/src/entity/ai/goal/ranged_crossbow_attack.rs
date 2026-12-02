@@ -1,17 +1,16 @@
 use std::sync::Arc;
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
-use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_util::Hand;
 
+use crate::entity::EntityBase;
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::Mob;
-use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
-use crate::entity::{Entity, EntityBase};
+use crate::item::items::crossbow::CrossbowItem;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CrossbowState {
@@ -67,86 +66,7 @@ impl RangedCrossbowAttackGoal {
     }
 
     fn shoot(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
-        let entity = mob.get_entity();
-        let world = entity.world.load();
-        let world_full = entity.world.load_full();
-
-        let mob_pos = entity.pos.load();
-        let target_entity = target.get_entity();
-        let target_pos = target_entity.pos.load();
-
-        let equipment_guard = mob
-            .get_mob_entity()
-            .living_entity
-            .entity_equipment
-            .try_lock();
-        let weapon_opt = equipment_guard
-            .as_ref()
-            .ok()
-            .map(|eq| eq.get(&EquipmentSlot::MAIN_HAND));
-
-        let arrow_entity = Entity::new(world.clone(), mob_pos, &EntityType::ARROW);
-        let projectile = ItemStack::new(1, &Item::ARROW);
-        let arrow = if let Some(ref weapon) = weapon_opt {
-            ArrowEntity::new_shot_with_weapon(
-                arrow_entity,
-                entity,
-                &projectile,
-                weapon,
-                ArrowPickup::Allowed,
-            )
-        } else {
-            ArrowEntity::new_shot(arrow_entity, entity, &projectile, ArrowPickup::Allowed)
-        };
-
-        if let Some(ref item) = weapon_opt {
-            arrow.set_pierce_level(
-                crate::enchantment::EnchantmentHelper::process_projectile_piercing(item, 0),
-            );
-        }
-        arrow.apply_on_projectile_spawned(&projectile);
-        if entity.is_on_fire() {
-            arrow.set_flame(true);
-        }
-
-        let dx = target_pos.x - mob_pos.x;
-        let dy = (target_pos.y + f64::from(target_entity.entity_dimension.load().height) / 3.0)
-            - arrow.entity.pos.load().y;
-        let dz = target_pos.z - mob_pos.z;
-        let horizontal_distance = dx.hypot(dz);
-
-        let difficulty = world.level_info.load().difficulty as i32;
-        let divergence = f64::from(14 - difficulty * 4);
-
-        arrow.set_velocity(
-            dx,
-            horizontal_distance.mul_add(0.2, dy),
-            dz,
-            Self::ARROW_SPEED,
-            divergence,
-        );
-
-        world.play_sound(Sound::ItemCrossbowShoot, SoundCategory::Hostile, &mob_pos);
-
-        let arrow: Arc<dyn EntityBase> = Arc::new(arrow);
-        let entity_id = entity.entity_id;
-        if let Some(server) = world_full.server.upgrade() {
-            let mut event =
-                crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
-                    entity_id,
-                    "minecraft:crossbow".to_string(),
-                    1.0,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
-        }
-        world_full.spawn_entity(arrow);
-
-        if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
-            crossbow_mob.on_crossbow_attack_performed();
-        }
+        CrossbowItem::perform_mob_crossbow_attack(mob, target.as_ref(), Self::ARROW_SPEED as f32);
     }
 }
 

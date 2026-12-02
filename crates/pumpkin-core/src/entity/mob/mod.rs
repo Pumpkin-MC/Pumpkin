@@ -56,6 +56,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use uuid::Uuid;
 
+pub mod abstract_piglin;
 pub mod bat;
 pub mod blaze;
 pub mod breeze;
@@ -2712,6 +2713,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn as_crossbow_attack_mob(&self) -> Option<&dyn crossbow_attack_mob::CrossbowAttackMob> {
         None
+    }
+
+    fn as_hoglin(&self) -> Option<&crate::entity::mob::hoglin::HoglinEntity> {
+        None
+    }
+
+    fn as_piglin(&self) -> Option<&crate::entity::mob::piglin::PiglinEntity> {
+        None
+    }
+
+    /// Resolves the actual mount target before riding starts (e.g., baby piglin stacking).
+    fn resolve_ride_target(&self, vehicle: Arc<dyn EntityBase>) -> Arc<dyn EntityBase> {
+        vehicle
     }
 
     /// Vanilla `Mob.finalizeSpawn`, run before the mob enters the world on spawns that

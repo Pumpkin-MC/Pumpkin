@@ -186,10 +186,42 @@ pub fn is_other_target_much_further_away_than_current_attack_target(
     dist_to_other > dist_to_current + how_much_further_away * how_much_further_away
 }
 
-// Melee reach only, the ranged weapon branch is not ported.
 #[must_use]
 pub fn is_within_attack_range(body: &dyn Mob, target: &dyn EntityBase) -> bool {
-    body.get_mob_entity().is_in_attack_range(target)
+    is_within_attack_range_with_margin(body, target, 0)
+}
+
+#[must_use]
+pub fn is_within_attack_range_with_margin(
+    body: &dyn Mob,
+    target: &dyn EntityBase,
+    projectile_attack_range_margin: i32,
+) -> bool {
+    let mob_entity = body.get_mob_entity();
+    let main_hand = mob_entity.living_entity.held_item(body);
+    let default_range = if main_hand.item.id == pumpkin_data::item::Item::CROSSBOW.id {
+        Some(8)
+    } else if main_hand.item.id == pumpkin_data::item::Item::BOW.id {
+        Some(15)
+    } else {
+        None
+    };
+    if let Some(range) = default_range
+        && body.can_use_non_melee_weapon(&main_hand)
+    {
+        let max_allowed = f64::from(range - projectile_attack_range_margin);
+        if max_allowed <= 0.0 {
+            return false;
+        }
+        return mob_entity
+            .living_entity
+            .entity
+            .pos
+            .load()
+            .squared_distance_to_vec(&target.get_entity().pos.load())
+            < max_allowed * max_allowed;
+    }
+    mob_entity.is_in_attack_range(target)
 }
 
 #[must_use]
