@@ -4,6 +4,8 @@ A v0.2 Pumpkin plugin that embeds the compiled `worldgen-worker-example` compone
 
 - `hybrid_example` (`/hybridtp`): vanilla biomes, noise, carvers, and structures with custom surface and 3x3 cross-chunk crystal spire features (`PhaseMode::Custom` calling `chunk.run_vanilla()` before applying overlays).
 - `plot_example` (`/plottp`): full-custom 32x32 plot grid with roads, slab borders, and corner lanterns (`PhaseMode::Custom` for biomes/noise and `PhaseMode::Skip` for unused stages).
+- `sky_islands` (`/skytp`): full-custom floating sky islands with a stone-brick spawn sanctuary and cherry, meadow, and crystal islands.
+- `terra_overworld` (`/terratp`): full-custom Terra-inspired overworld with ridged alpine mountains, slope-aware cliffs, winding river gorges, terraced red canyons, giant redwood trees, sakura valleys, and autumn forests.
 
 ## Build & Test
 
