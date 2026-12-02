@@ -1,7 +1,7 @@
 interface server {
     use player.{player, ban-player-options, ban-ip-options, server-link, known-server-link, server-link-label};
     use common.{game-mode};
-    use %world.{%world};
+    use %world.{%world, generator-phases};
     use text.{text-component};
     use uuid.{uuid};
     use recipe.{recipe-manager};
@@ -220,6 +220,17 @@ interface server {
         /// Creates or loads a world by its name and dimension.
         /// If a world with the given name already exists, it will be returned.
         create-world: async func(name: string, dimension: dimension) -> %world;
+
+        /// Creates or loads a world with an optional custom seed and attaches a hybrid worldgen worker
+        /// before any chunks are generated.
+        create-world-with-worker: async func(
+            name: string,
+            dimension: dimension,
+            seed: option<s64>,
+            wasm-bytes: list<u8>,
+            config: list<u8>,
+            phases: generator-phases,
+        ) -> result<%world, string>;
 
         /// Unloads and saves a world by its name or dimension.
         /// Returns an error if the world cannot be found, is the primary/default world, or still has players inside.

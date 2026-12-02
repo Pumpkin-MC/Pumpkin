@@ -1167,6 +1167,9 @@ interface %world {
         /// Sets a custom chunk generator for this world using a registered generator ID.
         set-chunk-generator: func(generator-id: u32);
 
+        /// Sets a dedicated synchronous worldgen worker component with per-phase vanilla/custom routing.
+        set-worldgen-worker: func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
+
         /// Sets a namespaced custom data value on this world.
         set-custom-data: func(namespace: string, key: string, value: nbt-tree);
         /// Returns a namespaced custom data value from this world, if set.
@@ -1210,6 +1213,23 @@ interface %world {
 
         /// Spawns an experience orb entity with an explicit UUID, XP value, position, and rotation.
         spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+    }
+
+    /// Controls whether a chunk generation stage uses vanilla, custom, or both.
+    enum phase-mode {
+        vanilla,
+        custom,
+        vanilla-then-custom,
+    }
+
+    /// Per-stage routing configuration for a hybrid chunk generator.
+    record generator-phases {
+        biomes: phase-mode,
+        noise: phase-mode,
+        surface: phase-mode,
+        carvers: phase-mode,
+        features: phase-mode,
+        structures: phase-mode,
     }
 
     /// Generation phase for custom chunk generation.

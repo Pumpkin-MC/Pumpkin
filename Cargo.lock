@@ -3440,6 +3440,7 @@ name = "pumpkin-wasm-host-v0_2"
 version = "0.2.2+26.3-26.63"
 dependencies = [
  "bytes",
+ "crossbeam",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
@@ -3459,6 +3460,7 @@ dependencies = [
  "tracing",
  "uuid",
  "wasmtime",
+ "wasmtime-wasi",
 ]
 
 [[package]]

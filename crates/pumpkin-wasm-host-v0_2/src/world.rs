@@ -1566,6 +1566,66 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(())
     }
 
+    fn set_worldgen_worker(
+        &mut self,
+        world: Resource<World>,
+        wasm_bytes: Vec<u8>,
+        config: Vec<u8>,
+        phases: pumpkin::plugin::world::GeneratorPhases,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let world_ref = self.get(&world)?.clone();
+        let convert_mode = |mode: pumpkin::plugin::world::PhaseMode| match mode {
+            pumpkin::plugin::world::PhaseMode::Vanilla => {
+                pumpkin_world::generation::generator::PhaseMode::Vanilla
+            }
+            pumpkin::plugin::world::PhaseMode::Custom => {
+                pumpkin_world::generation::generator::PhaseMode::Custom
+            }
+            pumpkin::plugin::world::PhaseMode::VanillaThenCustom => {
+                pumpkin_world::generation::generator::PhaseMode::VanillaThenCustom
+            }
+        };
+        let internal_phases = pumpkin_world::generation::generator::GeneratorPhases {
+            biomes: convert_mode(phases.biomes),
+            noise: convert_mode(phases.noise),
+            surface: convert_mode(phases.surface),
+            carvers: convert_mode(phases.carvers),
+            features: convert_mode(phases.features),
+            structures: convert_mode(phases.structures),
+        };
+
+        let worker = match crate::worldgen_worker::SyncWasmWorldgen::new(
+            &wasm_bytes,
+            world_ref.dimension.clone(),
+            world_ref.level.seed.0,
+            config,
+        ) {
+            Ok(worker) => Arc::new(worker),
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+
+        let vanilla = internal_phases.uses_vanilla().then(|| {
+            Box::new(
+                pumpkin_world::generation::generator::VanillaGenerator::new_with_settings(
+                    world_ref.level.seed,
+                    world_ref.dimension.clone(),
+                    None,
+                ),
+            )
+        });
+
+        let hybrid = pumpkin_world::generation::generator::HybridChunkGenerator {
+            vanilla,
+            custom: worker,
+            phases: internal_phases,
+        };
+
+        world_ref.level.set_world_gen(Arc::new(
+            pumpkin_world::generation::generator::WorldGenerator::Hybrid(Box::new(hybrid)),
+        ));
+        Ok(Ok(()))
+    }
+
     fn get_name(&mut self, world: Resource<World>) -> wasmtime::Result<String> {
         Ok(self.get(&world)?.get_world_name().to_string())
     }

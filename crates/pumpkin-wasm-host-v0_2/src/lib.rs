@@ -53,6 +53,7 @@ pub mod status_effect;
 pub mod text;
 pub mod uuid;
 pub mod world;
+pub mod worldgen_worker;
 
 pub use crate::bindings::pumpkin;
 

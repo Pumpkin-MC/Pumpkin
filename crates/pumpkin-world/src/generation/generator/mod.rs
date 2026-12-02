@@ -76,10 +76,59 @@ pub trait CustomChunkGenerator: Send + Sync {
     fn set_structure_references(&self, _chunk: &mut ProtoChunk) {}
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum PhaseMode {
+    #[default]
+    Vanilla,
+    Custom,
+    VanillaThenCustom,
+}
+
+impl PhaseMode {
+    #[must_use]
+    pub const fn runs_vanilla(self) -> bool {
+        matches!(self, Self::Vanilla | Self::VanillaThenCustom)
+    }
+
+    #[must_use]
+    pub const fn runs_custom(self) -> bool {
+        matches!(self, Self::Custom | Self::VanillaThenCustom)
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct GeneratorPhases {
+    pub biomes: PhaseMode,
+    pub noise: PhaseMode,
+    pub surface: PhaseMode,
+    pub carvers: PhaseMode,
+    pub features: PhaseMode,
+    pub structures: PhaseMode,
+}
+
+impl GeneratorPhases {
+    #[must_use]
+    pub const fn uses_vanilla(self) -> bool {
+        self.biomes.runs_vanilla()
+            || self.noise.runs_vanilla()
+            || self.surface.runs_vanilla()
+            || self.carvers.runs_vanilla()
+            || self.features.runs_vanilla()
+            || self.structures.runs_vanilla()
+    }
+}
+
+pub struct HybridChunkGenerator {
+    pub vanilla: Option<Box<VanillaGenerator>>,
+    pub custom: Arc<dyn CustomChunkGenerator>,
+    pub phases: GeneratorPhases,
+}
+
 pub enum WorldGenerator {
     Noise(Box<VanillaGenerator>),
     Flat(Box<flat::FlatGenerator>),
     Custom(Arc<dyn CustomChunkGenerator>),
+    Hybrid(Box<HybridChunkGenerator>),
 }
 
 impl WorldGenerator {
@@ -89,6 +138,7 @@ impl WorldGenerator {
             Self::Noise(noise_gen) => &noise_gen.dimension,
             Self::Flat(flat_gen) => &flat_gen.dimension,
             Self::Custom(custom_gen) => custom_gen.dimension(),
+            Self::Hybrid(hybrid) => hybrid.custom.dimension(),
         }
     }
 
@@ -98,6 +148,7 @@ impl WorldGenerator {
             Self::Noise(noise_gen) => noise_gen.random_config.seed,
             Self::Flat(flat_gen) => flat_gen.seed,
             Self::Custom(custom_gen) => custom_gen.seed(),
+            Self::Hybrid(hybrid) => hybrid.custom.seed(),
         }
     }
 
@@ -106,7 +157,11 @@ impl WorldGenerator {
     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.can_locate_structure(set_index, key),
-            Self::Flat(_) | Self::Custom(_) => true,
+            Self::Hybrid(hybrid) if hybrid.phases.structures.runs_vanilla() => hybrid
+                .vanilla
+                .as_deref()
+                .is_none_or(|v| v.can_locate_structure(set_index, key)),
+            Self::Flat(_) | Self::Custom(_) | Self::Hybrid(_) => true,
         }
     }
 
@@ -120,7 +175,11 @@ impl WorldGenerator {
     ) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(pos, wanted),
-            Self::Flat(_) | Self::Custom(_) => false,
+            Self::Hybrid(hybrid) if hybrid.phases.structures.runs_vanilla() => hybrid
+                .vanilla
+                .as_deref()
+                .is_some_and(|v| v.has_structure_piece_at(pos, wanted)),
+            Self::Flat(_) | Self::Custom(_) | Self::Hybrid(_) => false,
         }
     }
 
@@ -132,6 +191,12 @@ impl WorldGenerator {
             Self::Noise(noise_gen) => Some(&noise_gen.global_structure_cache),
             Self::Flat(_) => None,
             Self::Custom(custom_gen) => custom_gen.global_structure_cache(),
+            Self::Hybrid(hybrid) => hybrid
+                .vanilla
+                .as_deref()
+                .filter(|_| hybrid.phases.structures.runs_vanilla())
+                .map(|v| &v.global_structure_cache)
+                .or_else(|| hybrid.custom.global_structure_cache()),
         }
     }
 
@@ -139,6 +204,12 @@ impl WorldGenerator {
     pub fn find_spawn_position(&self) -> pumpkin_util::math::position::BlockPos {
         match self {
             Self::Noise(noise_gen) => noise_gen.find_spawn_position(),
+            Self::Hybrid(hybrid) => hybrid
+                .vanilla
+                .as_deref()
+                .map_or(pumpkin_util::math::position::BlockPos::ZERO, |v| {
+                    v.find_spawn_position()
+                }),
             _ => pumpkin_util::math::position::BlockPos::ZERO,
         }
     }
@@ -475,5 +546,31 @@ mod tests {
             );
         let sampled_biome = desert_gen.biome_supplier.biome(0, 64, 0, &mut sampler);
         assert_eq!(sampled_biome.registry_id, "desert");
+    }
+
+    #[test]
+    fn hybrid_generator_phase_routing() {
+        let all_custom = GeneratorPhases {
+            biomes: PhaseMode::Custom,
+            noise: PhaseMode::Custom,
+            surface: PhaseMode::Custom,
+            carvers: PhaseMode::Custom,
+            features: PhaseMode::Custom,
+            structures: PhaseMode::Custom,
+        };
+        assert!(!all_custom.uses_vanilla());
+
+        let mixed = GeneratorPhases {
+            surface: PhaseMode::Custom,
+            features: PhaseMode::VanillaThenCustom,
+            ..GeneratorPhases::default()
+        };
+        assert!(mixed.uses_vanilla());
+        assert!(mixed.biomes.runs_vanilla());
+        assert!(!mixed.biomes.runs_custom());
+        assert!(!mixed.surface.runs_vanilla());
+        assert!(mixed.surface.runs_custom());
+        assert!(mixed.features.runs_vanilla());
+        assert!(mixed.features.runs_custom());
     }
 }
