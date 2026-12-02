@@ -126,7 +126,7 @@ fn can_place_at<T: GenerationCache>(chunk: &T, pos: BlockPos) -> bool {
 
 fn find_air<T: GenerationCache>(chunk: &T, pos: BlockPos, mut limit: i32) -> Option<BlockPos> {
     let mut cursor = pos;
-    while cursor.0.y < chunk.top_y() as i32 && limit > 0 {
+    while cursor.0.y < chunk.top_y() && limit > 0 {
         limit -= 1;
         let state = GenerationCache::get_block_state(chunk, &cursor.0);
         if is_cannot_place_on(state.to_block_id()) {

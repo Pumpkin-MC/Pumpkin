@@ -218,15 +218,13 @@ impl ProtoChunk {
 
         let (generation_height, generation_bottom_y, sea_level) = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => {
-                let shape = noise_gen.settings.shape.trim_height(
-                    bottom_y.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8,
-                    (dimension.min_y + dimension.height) as u16,
-                );
-                (
-                    shape.height,
-                    i16::from(shape.min_y),
-                    noise_gen.settings.sea_level,
-                )
+                let shape = &noise_gen.settings.shape;
+                let trimmed_min_y = i16::from(shape.min_y).max(bottom_y);
+                let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+                let dim_top_y = i32::from(bottom_y) + i32::from(height);
+                let trimmed_top_y = shape_top_y.min(dim_top_y);
+                let trimmed_height = (trimmed_top_y - i32::from(trimmed_min_y)).max(0) as u16;
+                (trimmed_height, trimmed_min_y, noise_gen.settings.sea_level)
             }
             super::generator::WorldGenerator::Flat(_)
             | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),

@@ -43,7 +43,7 @@ impl HugeFungusFeature {
             total_height *= 2;
         }
 
-        if !self.planted && pos.0.y + total_height + 1 >= chunk.top_y() as i32 {
+        if !self.planted && pos.0.y + total_height + 1 >= chunk.top_y() {
             return false;
         }
 

@@ -7,33 +7,24 @@ pub trait HeightLimitView {
 
     fn bottom_y(&self) -> i16;
 
-    fn top_y(&self) -> u16 {
-        if self.bottom_y() >= 0 {
-            self.height() + self.bottom_y() as u16
-        } else {
-            self.height() - self.bottom_y().unsigned_abs()
-        }
+    fn top_y(&self) -> i32 {
+        i32::from(self.bottom_y()) + i32::from(self.height())
     }
 
     fn vertical_section_count(&self) -> u16 {
-        let bottom_section = self.bottom_section_coord();
-        if bottom_section >= 0 {
-            self.top_section_coord() - self.bottom_section_coord() as u16
-        } else {
-            self.top_section_coord() + self.bottom_section_coord().unsigned_abs()
-        }
+        (self.top_section_coord() - i32::from(self.bottom_section_coord())) as u16
     }
 
     fn bottom_section_coord(&self) -> i16 {
-        section_coords::block_to_section(self.bottom_y() as i32) as i16
+        section_coords::block_to_section(i32::from(self.bottom_y())) as i16
     }
 
-    fn top_section_coord(&self) -> u16 {
-        section_coords::block_to_section(self.top_y() as i32 - 1) as u16 + 1
+    fn top_section_coord(&self) -> i32 {
+        section_coords::block_to_section(self.top_y() - 1) + 1
     }
 
     fn out_of_height(&self, height: i16) -> bool {
-        height < self.bottom_y() || height as i32 >= self.top_y() as i32
+        height < self.bottom_y() || i32::from(height) >= self.top_y()
     }
 
     fn section_index(&self, y: i32) -> usize {

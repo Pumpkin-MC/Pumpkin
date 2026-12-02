@@ -36,7 +36,7 @@ impl NetherForestVegetationFeature {
         }
 
         // Origin must be within (minY + 1, maxY - 1) inclusive.
-        if origin_pos.0.y <= chunk.bottom_y() as i32 || origin_pos.0.y > chunk.top_y() as i32 {
+        if origin_pos.0.y <= chunk.bottom_y() as i32 || origin_pos.0.y > chunk.top_y() {
             return false;
         }
 

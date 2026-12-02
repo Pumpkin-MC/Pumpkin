@@ -76,10 +76,13 @@ fn with_dimension_properties(
         dimension.min_y = min_y;
     }
     if let Some(height) = root.get_int("height") {
-        if !(16..=4064).contains(&height) || height % 16 != 0 || dimension.min_y + height > 2032 {
+        if !(16..=4064).contains(&height) || height % 16 != 0 {
             return Err("height");
         }
         dimension.height = height;
+    }
+    if dimension.min_y + dimension.height > 2032 {
+        return Err("height");
     }
     if let Some(logical_height) = root.get_int("logical_height") {
         if !(0..=dimension.height).contains(&logical_height) {
