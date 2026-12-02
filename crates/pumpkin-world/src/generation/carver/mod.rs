@@ -87,7 +87,7 @@ impl CarvingContext<'_> {
         steep: bool,
     ) -> Option<&'static BlockState> {
         let mut context = MaterialRuleContext::new(
-            self.min_y,
+            self.min_y.into(),
             self.height,
             &self.random_config.base_random_deriver,
             self.random_config.legacy_random_source,
