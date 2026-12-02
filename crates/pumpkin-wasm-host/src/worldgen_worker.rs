@@ -27,6 +27,7 @@ use crate::world::{from_wit_biome, to_wit_biome};
 wasmtime::component::bindgen!({
     path: "../pumpkin-plugin-wit/v0.2",
     world: "worldgen-worker",
+    exports: { default: async },
     with: {
         "pumpkin:plugin/worldgen-chunk.worldgen-chunk-buffer": HostWorldgenChunkBuffer,
         "pumpkin:plugin/biomes": crate::pumpkin::plugin::biomes,
@@ -42,6 +43,9 @@ const WORKER_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Per-invocation Wasm fuel budget to prevent runaway loops from stalling chunk threads.
 const WORKER_PHASE_FUEL_BUDGET: u64 = 500_000_000;
+
+/// Fuel doesn't tick while the guest waits on a timer or stream, so the wait is capped here.
+const WORKER_CALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// What one synchronous `generate-phase` call works on: the chunk (or the 3x3 region during
 /// `features`) and the vanilla step for that phase.
@@ -1289,8 +1293,7 @@ struct PooledWorker {
     instance: WorldgenWorker,
 }
 
-/// RAII guard ensuring the scoped `HostWorldgenChunkBuffer` resource (and its borrowed pointers)
-/// is unconditionally removed from the worker's `ResourceTable` on return, trap, or unwind.
+/// Deletes the chunk buffer from the table when the phase ends, even on a trap.
 struct ScopedChunkGuard<'a> {
     worker: &'a mut PooledWorker,
     rep: u32,
@@ -1307,10 +1310,11 @@ impl Drop for ScopedChunkGuard<'_> {
     }
 }
 
-/// Synchronous, pooled Wasm worldgen runtime executing directly on Rayon chunk-generation threads.
+/// Pool of Wasm worldgen workers shared by the chunk generation threads.
 pub struct SyncWasmWorldgen {
     engine: Engine,
     instance_pre: WorldgenWorkerPre<WorkerState>,
+    tokio_handle: tokio::runtime::Handle,
     dimension: Dimension,
     seed: u64,
     config: Arc<[u8]>,
@@ -1329,6 +1333,7 @@ impl SyncWasmWorldgen {
     ) -> wasmtime::Result<Self> {
         let mut cfg = Config::new();
         cfg.wasm_component_model(true);
+        cfg.wasm_component_model_async(true);
         cfg.consume_fuel(true);
         let cache_dir = std::path::Path::new("./plugins/cache");
         if std::fs::create_dir_all(cache_dir).is_ok() {
@@ -1341,15 +1346,22 @@ impl SyncWasmWorldgen {
         let engine = Engine::new(&cfg)?;
 
         let mut linker = Linker::<WorkerState>::new(&engine);
-        wasmtime_wasi::p2::add_to_linker_sync(&mut linker)?;
+        wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
+        wasmtime_wasi::p3::add_to_linker(&mut linker)?;
         WorldgenWorker::add_to_linker::<_, HasSelf<_>>(&mut linker, |state| state)?;
 
         let component = Component::new(&engine, wasm_bytes)?;
         let instance_pre = WorldgenWorkerPre::new(linker.instantiate_pre(&component)?)?;
 
+        // WASI timers and I/O run on the server runtime while a chunk thread waits on the call.
+        let tokio_handle = tokio::runtime::Handle::try_current().map_err(|_| {
+            wasmtime::Error::msg("worldgen workers must be created inside the server runtime")
+        })?;
+
         Ok(Self {
             engine,
             instance_pre,
+            tokio_handle,
             dimension,
             seed,
             config: config.into(),
@@ -1362,6 +1374,23 @@ impl SyncWasmWorldgen {
     #[must_use]
     pub fn workers_created(&self) -> usize {
         self.workers_created.load(Ordering::Relaxed)
+    }
+
+    /// Blocks the current thread until the worker call finishes.
+    ///
+    /// Panics on a Tokio worker thread. Chunk generation threads and `spawn_blocking` are fine.
+    fn block_on<T>(
+        &self,
+        call: impl std::future::Future<Output = wasmtime::Result<T>>,
+    ) -> wasmtime::Result<T> {
+        // `timeout` needs the runtime context to create its timer.
+        self.tokio_handle
+            .block_on(async { tokio::time::timeout(WORKER_CALL_TIMEOUT, call).await })
+            .map_err(|_| {
+                wasmtime::Error::msg(format!(
+                    "worldgen worker call waited longer than {WORKER_CALL_TIMEOUT:?}"
+                ))
+            })?
     }
 
     fn checkout(&self) -> wasmtime::Result<PooledWorker> {
@@ -1381,8 +1410,8 @@ impl SyncWasmWorldgen {
         );
         store.limiter(|state| &mut state.limits);
         store.set_fuel(WORKER_PHASE_FUEL_BUDGET)?;
-        let instance = self.instance_pre.instantiate(&mut store)?;
-        instance.call_init(&mut store, self.seed, &self.config)?;
+        let instance = self.block_on(self.instance_pre.instantiate_async(&mut store))?;
+        self.block_on(instance.call_init(&mut store, self.seed, &self.config))?;
         Ok(PooledWorker { store, instance })
     }
 
@@ -1422,11 +1451,11 @@ impl SyncWasmWorldgen {
                 worker: &mut worker,
                 rep,
             };
-            guard.worker.instance.call_generate_phase(
+            self.block_on(guard.worker.instance.call_generate_phase(
                 &mut guard.worker.store,
                 phase,
                 Resource::new_borrow(guard.rep),
-            )
+            ))
         };
 
         match call_result {
@@ -1501,7 +1530,7 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
             .inspect_err(|err| self.disable("init", err))
             .ok()?;
         worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET).ok()?;
-        let result = worker.instance.call_find_spawn_position(&mut worker.store);
+        let result = self.block_on(worker.instance.call_find_spawn_position(&mut worker.store));
         match result {
             Ok(pos) => {
                 self.pool.push(worker);
@@ -1571,8 +1600,7 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
         self.invoke_phase(WorldgenPhase::Carvers, chunk, vanilla, run_vanilla);
-        // Features read the `*_WG` heightmaps, so snapshot after the worker's edits even when it
-        // never ran vanilla carvers.
+        chunk.prime_heightmaps();
         chunk.snapshot_wg_heightmaps();
         chunk.stage = StagedChunkEnum::Carvers;
     }

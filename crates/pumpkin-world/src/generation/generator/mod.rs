@@ -59,6 +59,7 @@ pub trait CustomChunkGenerator: Send + Sync {
     }
 
     fn step_to_carvers(&self, chunk: &mut ProtoChunk) {
+        chunk.prime_heightmaps();
         chunk.snapshot_wg_heightmaps();
         chunk.stage = StagedChunkEnum::Carvers;
     }
@@ -682,5 +683,43 @@ mod tests {
         assert!(mixed.carvers.is_skip());
         assert!(mixed.features.is_custom());
         assert!(mixed.vanilla_structures);
+    }
+
+    #[test]
+    fn custom_carvers_step_updates_wg_heightmaps_after_carving_surface() {
+        struct NoopGenerator {
+            dimension: Dimension,
+        }
+
+        impl CustomChunkGenerator for NoopGenerator {
+            fn dimension(&self) -> &Dimension {
+                &self.dimension
+            }
+
+            fn seed(&self) -> u64 {
+                0
+            }
+        }
+
+        let custom = Arc::new(NoopGenerator {
+            dimension: Dimension::OVERWORLD,
+        });
+        let generator = WorldGenerator::Custom(custom.clone());
+        let mut chunk = ProtoChunk::new(0, 0, &generator);
+        let stone = pumpkin_data::Block::STONE.default_state;
+        let air = pumpkin_data::Block::AIR.default_state;
+
+        // Setting air doesn't lower the heightmaps, only `step_to_carvers` re-primes them.
+        for y in 0..=80 {
+            chunk.set_block_state(4, y, 4, stone);
+        }
+        for y in 65..=80 {
+            chunk.set_block_state(4, y, 4, air);
+        }
+
+        custom.step_to_carvers(&mut chunk);
+
+        assert_eq!(chunk.top_block_wg_height_exclusive(4, 4), 65);
+        assert_eq!(chunk.ocean_floor_wg_height_exclusive(4, 4), 65);
     }
 }
