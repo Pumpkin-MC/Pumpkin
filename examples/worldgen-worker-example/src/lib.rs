@@ -1,7 +1,12 @@
+mod sky_islands;
+mod terra_overworld;
+
 use pumpkin_worldgen_api::{
     Biome, HeightmapKind, WorldgenChunkBuffer, WorldgenGenerator, get_default_block_state,
     register_worldgen_worker,
 };
+use sky_islands::SkyIslands;
+use terra_overworld::TerraOverworld;
 
 enum WorkerMode {
     HybridCrystal {
@@ -24,6 +29,8 @@ enum WorkerMode {
         border_top: u16,
         corner_light: u16,
     },
+    SkyIslands(Box<SkyIslands>),
+    TerraOverworld(Box<TerraOverworld>),
 }
 
 struct ExampleWorldgenWorker {
@@ -49,6 +56,8 @@ impl WorldgenGenerator for ExampleWorldgenWorker {
                 border_top: block_or("minecraft:smooth_stone_slab", 1),
                 corner_light: block_or("minecraft:sea_lantern", 1),
             },
+            2 => WorkerMode::SkyIslands(Box::new(SkyIslands::new(seed))),
+            3 => WorkerMode::TerraOverworld(Box::new(TerraOverworld::new(seed))),
             _ => WorkerMode::HybridCrystal {
                 lowland_surface: block_or("minecraft:moss_block", 1),
                 subsurface: block_or("minecraft:blackstone", 1),
@@ -64,12 +73,26 @@ impl WorldgenGenerator for ExampleWorldgenWorker {
     }
 
     fn generate_biomes(&mut self, chunk: &WorldgenChunkBuffer) {
-        if matches!(self.mode, WorkerMode::PlotGrid { .. }) {
-            chunk.fill_biome(Biome::Plains);
+        match &self.mode {
+            WorkerMode::PlotGrid { .. } => chunk.fill_biome(Biome::Plains),
+            WorkerMode::SkyIslands(sky) => sky.generate_biomes(chunk),
+            WorkerMode::TerraOverworld(terra) => terra.generate_biomes(chunk),
+            WorkerMode::HybridCrystal { .. } => {}
         }
     }
 
     fn generate_noise(&mut self, chunk: &WorldgenChunkBuffer) {
+        match &self.mode {
+            WorkerMode::SkyIslands(sky) => {
+                sky.generate_noise(chunk);
+                return;
+            }
+            WorkerMode::TerraOverworld(terra) => {
+                terra.generate_noise(chunk);
+                return;
+            }
+            _ => {}
+        }
         let WorkerMode::PlotGrid {
             bedrock,
             stone,
@@ -128,6 +151,17 @@ impl WorldgenGenerator for ExampleWorldgenWorker {
     }
 
     fn generate_surface(&mut self, chunk: &WorldgenChunkBuffer) {
+        match &self.mode {
+            WorkerMode::SkyIslands(sky) => {
+                sky.generate_surface(chunk);
+                return;
+            }
+            WorkerMode::TerraOverworld(terra) => {
+                terra.generate_surface(chunk);
+                return;
+            }
+            _ => {}
+        }
         let WorkerMode::HybridCrystal {
             lowland_surface,
             subsurface,
@@ -178,6 +212,17 @@ impl WorldgenGenerator for ExampleWorldgenWorker {
     }
 
     fn generate_features(&mut self, chunk: &WorldgenChunkBuffer) {
+        match &self.mode {
+            WorkerMode::SkyIslands(sky) => {
+                sky.generate_features(chunk);
+                return;
+            }
+            WorkerMode::TerraOverworld(terra) => {
+                terra.generate_features(chunk);
+                return;
+            }
+            _ => {}
+        }
         let WorkerMode::HybridCrystal {
             peak_surface,
             spire_body,
@@ -232,8 +277,10 @@ impl WorldgenGenerator for ExampleWorldgenWorker {
     }
 
     fn find_spawn_position(&mut self) -> Option<(i32, i32, i32)> {
-        match self.mode {
+        match &self.mode {
             WorkerMode::PlotGrid { .. } => Some((16, 65, 16)),
+            WorkerMode::SkyIslands(_) => Some((0, 102, 0)),
+            WorkerMode::TerraOverworld(terra) => Some(terra.spawn_position()),
             WorkerMode::HybridCrystal { .. } => None,
         }
     }

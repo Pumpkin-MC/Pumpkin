@@ -18,6 +18,8 @@ const WORKER_WASM: &[u8] = include_bytes!(
 
 const HYBRID_WORLD: &str = "hybrid_example";
 const PLOT_WORLD: &str = "plot_example";
+const SKY_WORLD: &str = "sky_islands";
+const TERRA_WORLD: &str = "terra_overworld";
 
 struct WorldgenExamplePlugin;
 
@@ -104,6 +106,44 @@ impl Plugin for WorldgenExamplePlugin {
             )
             .await?;
 
+        let sky_phases = GeneratorPhases {
+            biomes: PhaseMode::Custom,
+            noise: PhaseMode::Custom,
+            surface: PhaseMode::Custom,
+            carvers: PhaseMode::Skip,
+            features: PhaseMode::Custom,
+            vanilla_structures: false,
+        };
+        let _sky = server
+            .create_world_with_worker(
+                SKY_WORLD.to_string(),
+                Dimension::Overworld,
+                None,
+                WORKER_WASM.to_vec(),
+                vec![2],
+                sky_phases,
+            )
+            .await?;
+
+        let terra_phases = GeneratorPhases {
+            biomes: PhaseMode::Custom,
+            noise: PhaseMode::Custom,
+            surface: PhaseMode::Custom,
+            carvers: PhaseMode::Skip,
+            features: PhaseMode::Custom,
+            vanilla_structures: false,
+        };
+        let _terra = server
+            .create_world_with_worker(
+                TERRA_WORLD.to_string(),
+                Dimension::Overworld,
+                None,
+                WORKER_WASM.to_vec(),
+                vec![3],
+                terra_phases,
+            )
+            .await?;
+
         for (node, desc) in [
             (
                 "worldgen-plugin-example:hybridtp",
@@ -112,6 +152,14 @@ impl Plugin for WorldgenExamplePlugin {
             (
                 "worldgen-plugin-example:plottp",
                 "Allow teleporting to plot_example",
+            ),
+            (
+                "worldgen-plugin-example:skytp",
+                "Allow teleporting to sky_islands",
+            ),
+            (
+                "worldgen-plugin-example:terratp",
+                "Allow teleporting to terra_overworld",
             ),
         ] {
             context
@@ -143,6 +191,26 @@ impl Plugin for WorldgenExamplePlugin {
             pos: (16.5, 66.0, 16.5),
         });
         context.register_command(plot_cmd, "worldgen-plugin-example:plottp");
+
+        let sky_cmd = Command::new(
+            &["skytp".to_string()],
+            "Teleport to the floating sky islands example world",
+        )
+        .execute(TeleportWorld {
+            world_name: SKY_WORLD,
+            pos: (0.5, 102.0, 0.5),
+        });
+        context.register_command(sky_cmd, "worldgen-plugin-example:skytp");
+
+        let terra_cmd = Command::new(
+            &["terratp".to_string()],
+            "Teleport to the full-custom Terra-style overworld",
+        )
+        .execute(TeleportWorld {
+            world_name: TERRA_WORLD,
+            pos: (0.5, 130.0, 0.5),
+        });
+        context.register_command(terra_cmd, "worldgen-plugin-example:terratp");
 
         Ok(())
     }
