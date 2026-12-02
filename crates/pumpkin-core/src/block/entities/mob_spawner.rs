@@ -121,6 +121,16 @@ fn reset_spawner_delay<F: FnOnce()>(
     on_reset();
 }
 
+fn is_near_player(world: &World, position: BlockPos, required_player_range: i32) -> bool {
+    let center = position.to_centered_f64();
+    let max_player_dist_sq = f64::from(required_player_range).powi(2);
+    world.players.load().iter().any(|p| {
+        p.gamemode.load() != pumpkin_util::GameMode::Spectator
+            && p.living_entity.health.load() > 0.0
+            && p.get_entity().pos.load().squared_distance_to_vec(&center) < max_player_dist_sq
+    })
+}
+
 pub(crate) fn tick_spawner<F: FnOnce()>(
     world: &Arc<World>,
     position: BlockPos,
@@ -132,14 +142,9 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         return;
     };
 
-    let center = position.to_centered_f64();
-    let max_player_dist_sq = f64::from(params.required_player_range).powi(2);
-    let player_nearby =
-        world.players.load().iter().any(|p| {
-            p.get_entity().pos.load().squared_distance_to_vec(&center) <= max_player_dist_sq
-        });
-
-    if !player_nearby {
+    if !world.level_info.load().game_rules.spawner_blocks_work
+        || !is_near_player(world, position, params.required_player_range)
+    {
         return;
     }
 
@@ -152,21 +157,26 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         return;
     }
 
-    let search_radius_horiz = f64::from(params.spawn_range * 2);
-    let search_radius_vert = 4.0;
+    let inflate = f64::from(params.spawn_range);
+    let search_box = pumpkin_util::math::boundingbox::BoundingBox::new(
+        Vector3::new(
+            f64::from(position.0.x) - inflate,
+            f64::from(position.0.y) - inflate,
+            f64::from(position.0.z) - inflate,
+        ),
+        Vector3::new(
+            f64::from(position.0.x + 1) + inflate,
+            f64::from(position.0.y + 1) + inflate,
+            f64::from(position.0.z + 1) + inflate,
+        ),
+    );
     let nearby_count = world
         .entities
         .load()
         .iter()
         .filter(|e| {
             let ent = e.get_entity();
-            if ent.entity_type.id != entity_type.id {
-                return false;
-            }
-            let pos = ent.pos.load();
-            (pos.x - center.x).abs() <= search_radius_horiz
-                && (pos.z - center.z).abs() <= search_radius_horiz
-                && (pos.y - center.y).abs() <= search_radius_vert
+            ent.entity_type.id == entity_type.id && ent.bounding_box.load().intersects(&search_box)
         })
         .count();
 
