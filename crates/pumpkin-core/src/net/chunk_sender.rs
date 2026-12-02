@@ -637,7 +637,7 @@ impl ChunkSender {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued
                 }
-                ClientPlatform::SimulatedPlayer(_) => true,
+                ClientPlatform::SimulatedPlayer(_) => Enqueued::Queued,
             };
             match enqueued {
                 Enqueued::Queued => {
