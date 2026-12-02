@@ -883,6 +883,7 @@ impl Cache {
                             }
                         }
                         generator::PhaseMode::Skip => {
+                            chunk.prime_heightmaps();
                             chunk.snapshot_wg_heightmaps();
                         }
                     }
