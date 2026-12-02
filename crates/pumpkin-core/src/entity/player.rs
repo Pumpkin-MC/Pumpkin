@@ -4719,11 +4719,23 @@ impl Player {
         self.send_scoreboard();
     }
 
+    pub(crate) fn can_receive_scoreboard_updates(&self) -> bool {
+        self.client.java().is_none()
+            || self
+                .world()
+                .server
+                .upgrade()
+                .is_none_or(|server| server.has_scoreboard_recipient(self))
+    }
+
     pub fn send_scoreboard(&self) {
         let guard = self
             .custom_scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !self.can_receive_scoreboard_updates() {
+            return;
+        }
         match guard.as_ref() {
             Some(CustomScoreboard::Java(custom))
                 if matches!(self.client.as_ref(), ClientPlatform::Java(_)) =>

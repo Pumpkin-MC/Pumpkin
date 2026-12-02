@@ -5,6 +5,7 @@ use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
+use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
@@ -132,7 +133,7 @@ pub struct Server {
     pub bossbars: std::sync::Mutex<CustomBossbars>,
     /// The scoreboard of the whole server. Every world holds this one.
     pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
-    /// The admitted players, whichever world holds them. A player that changes worlds is in
+    /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
     /// neither world's list for a moment, and scoreboard packets must still reach it, as
     /// vanilla sends them to every player of its `PlayerList`.
     pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
@@ -1042,8 +1043,7 @@ impl Server {
         self.forget_player(player);
     }
 
-    /// Adds player to the server's players and to `world` unless shutdown already closed
-    /// admission.
+    /// Adds the player to `world` unless shutdown already closed admission.
     pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
         let closed = self
             .admission_closed
@@ -1052,18 +1052,51 @@ impl Server {
         if *closed {
             return false;
         }
-        // The server's players first, as in vanilla's `PlayerList.placeNewPlayer`, which adds
-        // the player there before the level does.
-        self.players.rcu(|players| {
-            let mut players = (**players).clone();
-            players.push(player.clone());
-            players
-        });
         let admitted = world.add_player(player).is_ok();
-        if !admitted {
-            self.forget_player(player);
+        if admitted && player.client.java().is_none() {
+            self.track_scoreboard_player(player);
         }
         admitted
+    }
+
+    pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
+        self.players
+            .load()
+            .iter()
+            .any(|other| std::ptr::eq(other.as_ref(), player))
+    }
+
+    /// Enqueues the first scoreboard snapshot after Java's login packet has been sent.
+    pub(crate) fn initialize_java_scoreboard(&self, player: &Arc<Player>) {
+        let custom = player
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let shared = self
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if player.client.closed() || self.has_scoreboard_recipient(player) {
+            return;
+        }
+
+        let board = match custom.as_ref() {
+            Some(CustomScoreboard::Java(board)) => board,
+            _ => &shared,
+        };
+        board.send_to_player(player);
+        // Subscribe before releasing either lock, so a change is in the snapshot or follows it.
+        self.track_scoreboard_player(player);
+    }
+
+    fn track_scoreboard_player(&self, player: &Arc<Player>) {
+        self.players.rcu(|players| {
+            let mut players = (**players).clone();
+            if !player.client.closed() {
+                players.push(player.clone());
+            }
+            players
+        });
     }
 
     /// Takes `player` out of the server's players.

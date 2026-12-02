@@ -102,6 +102,12 @@ struct Client {
 
 impl Client {
     fn join(server: &Arc<Server>, world: &Arc<World>, id: u8) -> Result<Self, String> {
+        let client = Self::admit(server, world, id)?;
+        server.initialize_java_scoreboard(&client.player);
+        Ok(client)
+    }
+
+    fn admit(server: &Arc<Server>, world: &Arc<World>, id: u8) -> Result<Self, String> {
         let (transport, peer) = tokio::io::duplex(1 << 16);
         let (read, write) = tokio::io::split(transport);
         let pending = PendingConnection::from_transport(
@@ -132,7 +138,6 @@ impl Client {
         if !server.admit_player(world, &player) {
             return Err("the server did not admit the player".to_string());
         }
-        player.send_scoreboard();
         Ok(Self {
             player,
             packets: TCPNetworkDecoder::new(peer),
@@ -213,6 +218,32 @@ impl ClientScoreboard {
         }
         Ok(())
     }
+}
+
+#[tokio::test]
+async fn scoreboard_snapshot_precedes_live_updates_during_login() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [overworld, nether] = &worlds[..] else {
+        return Err("an overworld and a nether".into());
+    };
+    let mut client = Client::admit(&server, overworld, 1)?;
+
+    scoreboard(nether).add_team(nether, team("red", &[]));
+    assert!(client.team_changes().await?.is_empty());
+
+    server.initialize_java_scoreboard(&client.player);
+    scoreboard(nether).add_player_to_team(nether, "red", "player1".to_string());
+    assert_eq!(
+        client.team_changes().await?,
+        [
+            ("red".to_string(), TeamMethod::Create as u8),
+            ("red".to_string(), TeamMethod::AddPlayers as u8),
+        ]
+    );
+    shutdown(&server).await;
+    Ok(())
 }
 
 #[tokio::test]
