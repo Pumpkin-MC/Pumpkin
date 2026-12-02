@@ -1179,7 +1179,8 @@ interface %world {
         surface: phase-mode,
         carvers: phase-mode,
         features: phase-mode,
-        structures: phase-mode,
+        /// Whether vanilla structure placement runs for this world.
+        vanilla-structures: bool,
     }
 
     /// Generation phase for custom chunk generation.

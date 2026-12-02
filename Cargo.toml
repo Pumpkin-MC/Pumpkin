@@ -16,6 +16,7 @@ members = [
     "crates/pumpkin-nbt",
     "crates/pumpkin-plugin-api",
     "crates/pumpkin-plugin-api-v0_2",
+    "crates/pumpkin-worldgen-api",
     "crates/pumpkin-plugin-runtime",
     "crates/pumpkin-plugin-utils",
     "crates/pumpkin-protocol",

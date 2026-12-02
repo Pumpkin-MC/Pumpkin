@@ -1484,7 +1484,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             surface: convert_mode(phases.surface),
             carvers: convert_mode(phases.carvers),
             features: convert_mode(phases.features),
-            structures: convert_mode(phases.structures),
+            vanilla_structures: phases.vanilla_structures,
         };
 
         let worker = match crate::worldgen_worker::SyncWasmWorldgen::new(
