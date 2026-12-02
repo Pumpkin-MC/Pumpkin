@@ -1378,19 +1378,27 @@ impl SyncWasmWorldgen {
 
     /// Blocks the current thread until the worker call finishes.
     ///
-    /// Panics on a Tokio worker thread. Chunk generation threads and `spawn_blocking` are fine.
+    /// On a Tokio worker thread, such as the world tick asking whether a structure covers a block,
+    /// it moves off the runtime with `block_in_place` first.
     fn block_on<T>(
         &self,
         call: impl std::future::Future<Output = wasmtime::Result<T>>,
     ) -> wasmtime::Result<T> {
         // `timeout` needs the runtime context to create its timer.
-        self.tokio_handle
-            .block_on(async { tokio::time::timeout(WORKER_CALL_TIMEOUT, call).await })
-            .map_err(|_| {
-                wasmtime::Error::msg(format!(
-                    "worldgen worker call waited longer than {WORKER_CALL_TIMEOUT:?}"
-                ))
-            })?
+        let run = || {
+            self.tokio_handle
+                .block_on(async { tokio::time::timeout(WORKER_CALL_TIMEOUT, call).await })
+        };
+        let result = if tokio::runtime::Handle::try_current().is_ok() {
+            tokio::task::block_in_place(run)
+        } else {
+            run()
+        };
+        result.map_err(|_| {
+            wasmtime::Error::msg(format!(
+                "worldgen worker call waited longer than {WORKER_CALL_TIMEOUT:?}"
+            ))
+        })?
     }
 
     fn checkout(&self) -> wasmtime::Result<PooledWorker> {
@@ -1461,6 +1469,32 @@ impl SyncWasmWorldgen {
         match call_result {
             Ok(()) => self.pool.push(worker),
             Err(err) => self.disable(&format!("phase {phase:?}"), &err),
+        }
+    }
+
+    /// Runs a query export on a pooled worker. An error disables the worker, as a failed phase does.
+    fn query<T>(
+        &self,
+        name: &str,
+        call: impl FnOnce(&mut PooledWorker) -> wasmtime::Result<T>,
+    ) -> Option<T> {
+        if self.disabled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut worker = self
+            .checkout()
+            .inspect_err(|err| self.disable("init", err))
+            .ok()?;
+        worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET).ok()?;
+        match call(&mut worker) {
+            Ok(value) => {
+                self.pool.push(worker);
+                Some(value)
+            }
+            Err(err) => {
+                self.disable(name, &err);
+                None
+            }
         }
     }
 
@@ -1541,6 +1575,34 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
                 None
             }
         }
+    }
+
+    fn structure_surface(&self, x: i32, z: i32) -> Option<i32> {
+        self.query("structure_surface", |worker| {
+            self.block_on(
+                worker
+                    .instance
+                    .call_structure_surface(&mut worker.store, x, z),
+            )
+        })
+        .flatten()
+    }
+
+    fn structure_biome(
+        &self,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<&'static pumpkin_data::chunk::Biome> {
+        self.query("structure_biome", |worker| {
+            self.block_on(
+                worker
+                    .instance
+                    .call_structure_biome(&mut worker.store, x, y, z),
+            )
+        })
+        .flatten()
+        .and_then(|biome| from_wit_biome(biome).ok())
     }
 
     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {

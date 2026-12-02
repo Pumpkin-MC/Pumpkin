@@ -96,6 +96,18 @@ pub trait WorldgenGenerator: 'static {
     fn find_spawn_position(&mut self) -> Option<(i32, i32, i32)> {
         None
     }
+
+    /// Top solid block this worker generates at `(x, z)`, so vanilla structures land on its
+    /// terrain. Return `None` to keep vanilla's estimate.
+    fn structure_surface(&mut self, x: i32, z: i32) -> Option<i32> {
+        None
+    }
+
+    /// Biome this worker gives the block at `(x, y, z)`, for vanilla structure biome checks.
+    /// Return `None` to keep the vanilla biome source.
+    fn structure_biome(&mut self, x: i32, y: i32, z: i32) -> Option<Biome> {
+        None
+    }
 }
 
 #[doc(hidden)]
@@ -136,6 +148,24 @@ pub mod runtime {
                 .and_then(|worker| worker.find_spawn_position())
         })
     }
+
+    #[must_use]
+    pub fn structure_surface(x: i32, z: i32) -> Option<i32> {
+        WORKER.with(|cell| {
+            cell.borrow_mut()
+                .as_mut()
+                .and_then(|worker| worker.structure_surface(x, z))
+        })
+    }
+
+    #[must_use]
+    pub fn structure_biome(x: i32, y: i32, z: i32) -> Option<super::Biome> {
+        WORKER.with(|cell| {
+            cell.borrow_mut()
+                .as_mut()
+                .and_then(|worker| worker.structure_biome(x, y, z))
+        })
+    }
 }
 
 /// Registers a type as the worldgen worker and exports the `worldgen-worker` world from the final
@@ -167,6 +197,18 @@ macro_rules! register_worldgen_worker {
 
                 fn find_spawn_position() -> ::core::option::Option<(i32, i32, i32)> {
                     $crate::runtime::find_spawn_position()
+                }
+
+                fn structure_surface(x: i32, z: i32) -> ::core::option::Option<i32> {
+                    $crate::runtime::structure_surface(x, z)
+                }
+
+                fn structure_biome(
+                    x: i32,
+                    y: i32,
+                    z: i32,
+                ) -> ::core::option::Option<$crate::Biome> {
+                    $crate::runtime::structure_biome(x, y, z)
                 }
             }
 
