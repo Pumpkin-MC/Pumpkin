@@ -135,7 +135,7 @@ impl MeleeAttackGoal {
 }
 
 impl Goal for MeleeAttackGoal {
-    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
         let links = mob
             .get_mob_entity()
             .get_target()
@@ -143,11 +143,7 @@ impl Goal for MeleeAttackGoal {
             .into_iter()
             .collect();
         Some(GoalReach {
-            speed: if running || mob.get_mob_entity().get_target().is_some() {
-                self.speed
-            } else {
-                0.0
-            },
+            speed: self.speed,
             links,
             ..GoalReach::default()
         })

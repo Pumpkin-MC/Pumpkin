@@ -13,6 +13,7 @@ use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
+use crate::entity::ageable::AgeableMob;
 use crate::entity::mob::Mob;
 use crate::entity::passive::fox::FoxEntity;
 use crate::entity::{Entity, EntityBase};
@@ -143,11 +144,14 @@ pub(super) async fn test_fox_berry_harvesting_and_bush_immunity(
         .await?;
 
     let world = server_world(&test)?;
-    let bush_fox = FoxEntity::new(Entity::new(
-        world.clone(),
-        test.absolute_vec(Vector3::new(2.5, 1.0, 3.5)),
-        &EntityType::FOX,
-    ));
+    let bush_start = test.absolute_vec(Vector3::new(2.1, 1.0, 3.5));
+    let bush_across = test.absolute_vec(Vector3::new(2.9, 1.0, 3.5));
+    let bush_fox = FoxEntity::new(Entity::new(world.clone(), bush_start, &EntityType::FOX));
+    // Slide horizontally across the bush cell so SweetBerryBushBlock::on_entity_collision
+    // exercises its horizontal-movement damage path.
+    bush_fox
+        .get_entity()
+        .set_velocity((bush_across - bush_start).normalize() * 0.25);
     let vine_fox = FoxEntity::new(Entity::new(
         world.clone(),
         test.absolute_vec(Vector3::new(4.5, 1.0, 3.5)),
@@ -170,6 +174,10 @@ pub(super) async fn test_fox_berry_harvesting_and_bush_immunity(
     test.succeed_when(move |test| {
         let bush_fox = bush_fox.clone();
         async move {
+            test.assert_true(
+                (bush_fox.get_entity().pos.load() - bush_start).horizontal_length_squared() > 0.01,
+                "Fox should move horizontally through the sweet berry bush",
+            )?;
             test.assert_true(
                 (bush_fox.mob_entity.living_entity.health.load() - 10.0).abs() < 0.01,
                 "Fox should be immune to sweet berry bush collision damage",
@@ -260,7 +268,7 @@ pub(super) async fn test_fox_trust_and_breeding_inheritance(
                         && entity
                             .get_mob()
                             .and_then(|m| m.cast_any().downcast_ref::<FoxEntity>())
-                            .is_some_and(|baby| baby.trusts(player_uuid))
+                            .is_some_and(|baby| baby.is_baby() && baby.trusts(player_uuid))
                 });
                 test.assert_true(
                     has_trusted_baby,
