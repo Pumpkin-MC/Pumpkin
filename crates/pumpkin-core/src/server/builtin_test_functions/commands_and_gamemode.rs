@@ -1,4 +1,4 @@
-use pumpkin_data::{Block, item::Item};
+use pumpkin_data::{Block, block_properties::is_air, item::Item};
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::{
     GameMode, PermissionLvl,
@@ -130,6 +130,50 @@ pub(super) async fn test_team_join_moves_membership(test: GameTestContext) -> Ga
         "The destination should contain the player once",
     )?;
     test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_spreadplayers_loads_landing_chunk(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(3, 3, 3).await?;
+    test.build_floor(3, 3, &Block::STONE).await?;
+    let player = test
+        .spawn_simulated_player(
+            "SpreadTester",
+            Vector3::new(1.5, 1.0, 1.5),
+            GameMode::Creative,
+        )
+        .await?;
+    player.set_permission_level(PermissionLvl::Four)?;
+    player.run_command("spreadplayers 10000 10000 0 32 false @s")?;
+
+    test.succeed_when(move |test| {
+        let player = player.clone();
+        async move {
+            let world = server_world(&test)?;
+            let feet = BlockPos::floored_v(player.position());
+            test.assert_true(
+                (9968..=10032).contains(&feet.0.x) && (9968..=10032).contains(&feet.0.z),
+                "The player has not reached the spread area",
+            )?;
+            test.assert_true(
+                feet.0.y > world.min_y + 1,
+                format!("The player landed at the world floor at {feet:?}"),
+            )?;
+
+            // The simulated player may not keep the destination chunk loaded after teleporting.
+            let ground = BlockPos::new(feet.0.x, feet.0.y - 1, feet.0.z);
+            test.assert_true(
+                !is_air(world.get_block_state_id_async(&ground).await),
+                format!("The player landed without ground below their feet at {feet:?}"),
+            )?;
+            test.assert_true(
+                is_air(world.get_block_state_id_async(&feet).await),
+                format!("The player landed inside a block at {feet:?}"),
+            )
+        }
+    })?;
     Ok(())
 }
 

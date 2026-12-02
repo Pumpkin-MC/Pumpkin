@@ -582,6 +582,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:sponge_does_not_absorb_lava" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sponge_does_not_absorb_lava.json"
         )),
+        "pumpkin:spreadplayers_loads_landing_chunk" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spreadplayers_loads_landing_chunk.json"
+        )),
         "pumpkin:stairs_inner_left_and_inner_right_shapes" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/stairs_inner_left_and_inner_right_shapes.json"
         )),
@@ -898,6 +901,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:sponge_absorbs_multi_block_water_pool",
         "pumpkin:sponge_absorbs_water",
         "pumpkin:sponge_does_not_absorb_lava",
+        "pumpkin:spreadplayers_loads_landing_chunk",
         "pumpkin:stairs_inner_left_and_inner_right_shapes",
         "pumpkin:stairs_outer_left_and_outer_right_shapes",
         "pumpkin:stairs_revert_to_straight_when_neighbor_removed",
