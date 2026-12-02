@@ -182,6 +182,53 @@ impl DynamicRegistryManager {
         }
     }
 
+    /// Registers or updates a single entry in a synced dynamic registry (e.g.
+    /// `"minecraft:worldgen/biome"`) and returns its assigned network raw ID.
+    pub fn register_entry(&self, registry_id: &str, entry_id: String, data: Box<[u8]>) -> u32 {
+        let reg_id = if registry_id.contains(':') {
+            registry_id.to_string()
+        } else {
+            format!("minecraft:{registry_id}")
+        };
+        let normalized_entry = if entry_id.contains(':') {
+            entry_id
+        } else {
+            format!("minecraft:{entry_id}")
+        };
+
+        let mut reg_guard = self
+            .registries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut order_guard = self
+            .synced_order
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+
+        let reg = reg_guard.entry(reg_id.clone()).or_insert_with(|| {
+            order_guard.push(reg_id.clone());
+            DynamicRegistry::new(reg_id.clone(), Vec::new())
+        });
+
+        if let Some(existing_id) = reg.get_raw_id(&normalized_entry) {
+            if let Some(slot) = reg.entries.get_mut(existing_id as usize) {
+                slot.data = Some(data);
+            }
+            return existing_id;
+        }
+
+        let new_idx = reg.entries.len();
+        reg.entries.push(RegistryEntryData {
+            entry_id: normalized_entry.clone(),
+            data: Some(data),
+        });
+        reg.id_to_index.insert(normalized_entry.clone(), new_idx);
+        if let Some(stripped) = normalized_entry.strip_prefix("minecraft:") {
+            reg.id_to_index.insert(stripped.to_string(), new_idx);
+        }
+        new_idx as u32
+    }
+
     fn find_registry<'a>(
         reg_guard: &'a HashMap<String, DynamicRegistry>,
         registry_id: &str,
