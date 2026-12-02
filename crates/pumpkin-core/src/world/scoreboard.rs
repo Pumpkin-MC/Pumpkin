@@ -540,26 +540,28 @@ impl Scoreboard {
         team_name: &str,
         player: String,
     ) {
-        let Some(team) = self.teams.get_mut(team_name) else {
+        if !self.teams.contains_key(team_name) {
             warn!(
                 "Tried to add player to Team which does not exist, {}",
                 team_name
             );
             return;
-        };
-
-        if team.players.contains(&player) {
-            return;
         }
 
-        target.send_je(&CSetPlayerTeam {
-            team_name: team_name.to_string(),
-            method: TeamMethod::AddPlayers,
-            parameters: None,
-            players: vec![player.clone()].into(),
-        });
+        // Vanilla removes the current membership before adding, even for a same-team join.
+        if let Some(previous_team) = self.get_entity_team(&player).map(|team| team.name.clone()) {
+            self.remove_player_from_team(target, &previous_team, &player);
+        }
 
-        team.players.push(player);
+        if let Some(team) = self.teams.get_mut(team_name) {
+            team.players.push(player.clone());
+            target.send_je(&CSetPlayerTeam {
+                team_name: team_name.to_string(),
+                method: TeamMethod::AddPlayers,
+                parameters: None,
+                players: vec![player].into(),
+            });
+        }
     }
 
     pub fn remove_player_from_team(
