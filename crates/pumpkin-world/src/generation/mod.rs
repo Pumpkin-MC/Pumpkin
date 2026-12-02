@@ -74,7 +74,7 @@ pub fn get_world_gen_with_all_settings(
             generator::flat::FlatGenerator::new(seed, dimension, flat_layers, flat_biome),
         )))
     } else {
-        Box::new(generator::WorldGenerator::Noise(Box::new(
+        Box::new(generator::WorldGenerator::Noise(std::sync::Arc::new(
             VanillaGenerator::new_with_all_settings(
                 seed,
                 dimension,

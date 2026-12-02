@@ -1145,9 +1145,26 @@ interface %world {
         set-chunk-generator: func(generator-id: u32);
 
         /// Sets a dedicated synchronous worldgen worker component with per-phase vanilla/custom routing.
+        /// It replaces the world's base generator and keeps its overlays.
         /// Chunks that are already generated keep their terrain; prefer `server.create-world-with-worker`
         /// for new worlds.
         set-worldgen-worker: async func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
+
+        /// Adds a worldgen worker as an overlay and returns its ID.
+        /// The world's base generator still decides every phase, including vanilla ones. Overlays
+        /// run after it in the phases they pick, lowest `priority` first, ties in the order added.
+        /// Their `run-vanilla` always returns false. Fails on flat worlds.
+        /// Chunks that are already generated don't get the overlay. Overlays are removed when the
+        /// plugin that added them unloads.
+        add-worldgen-worker: async func(
+            priority: s32,
+            wasm-bytes: list<u8>,
+            config: list<u8>,
+            phases: overlay-phases,
+        ) -> result<u32, string>;
+
+        /// Removes an overlay this plugin added with `add-worldgen-worker`.
+        remove-worldgen-worker: async func(id: u32) -> result<_, string>;
 
         /// Sets a namespaced custom data value on this world.
         set-custom-data: func(namespace: string, key: string, value: nbt-tree);
@@ -1172,6 +1189,15 @@ interface %world {
         custom,
         /// Skip this stage completely.
         skip,
+    }
+
+    /// Phases a worldgen overlay runs in, after the world's base generator.
+    record overlay-phases {
+        biomes: bool,
+        noise: bool,
+        surface: bool,
+        carvers: bool,
+        features: bool,
     }
 
     /// Per-stage routing configuration for a hybrid chunk generator.
