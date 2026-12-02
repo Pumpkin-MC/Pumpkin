@@ -128,6 +128,7 @@ pub mod runtime {
         });
     }
 
+    #[must_use]
     pub fn find_spawn_position() -> Option<(i32, i32, i32)> {
         WORKER.with(|cell| {
             cell.borrow_mut()
