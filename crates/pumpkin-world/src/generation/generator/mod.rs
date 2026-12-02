@@ -451,6 +451,8 @@ impl HybridChunkGenerator {
                 &mut BaseHeightSampler::new(vanilla, base),
                 &BaseBiomeSupplier::new(vanilla, base),
             );
+        } else {
+            chunk.stage = StagedChunkEnum::StructureStart;
         }
     }
 
@@ -464,6 +466,8 @@ impl HybridChunkGenerator {
                 &mut BaseHeightSampler::new(vanilla, base),
                 &BaseBiomeSupplier::new(vanilla, base),
             );
+        } else {
+            chunk.stage = StagedChunkEnum::StructureReferences;
         }
     }
 
@@ -551,6 +555,9 @@ impl HybridChunkGenerator {
         };
         match (self.phases.features, vanilla, &self.base) {
             (PhaseMode::Vanilla, Some(vanilla), _) => run_vanilla_features(cache, vanilla),
+            (PhaseMode::Skip, Some(vanilla), _) if self.uses_vanilla_structures() => {
+                ProtoChunk::generate_structures(cache, block_registry, &vanilla.random_config);
+            }
             (PhaseMode::Custom, Some(vanilla), Some(base)) => {
                 let run_vanilla = |c: &mut crate::chunk_system::generation_cache::Cache| {
                     run_vanilla_features(c, vanilla);
@@ -1112,15 +1119,15 @@ mod tests {
         let generator = WorldGenerator::Custom(custom.clone());
         let mut chunk = ProtoChunk::new(0, 0, &generator);
         let stone = pumpkin_data::Block::STONE.default_state;
-        let air = pumpkin_data::Block::AIR.default_state;
 
-        // Setting air doesn't lower the heightmaps, only `step_to_carvers` re-primes them.
-        for y in 0..=80 {
+        for y in 0..=64 {
             chunk.set_block_state(4, y, 4, stone);
         }
-        for y in 65..=80 {
-            chunk.set_block_state(4, y, 4, air);
-        }
+        // A carver that edits the block map directly leaves the live heightmaps stale.
+        let index = ProtoChunk::local_position_to_height_map_index(4, 4);
+        chunk.flat_surface_height_map[index] = 80;
+        chunk.flat_ocean_floor_height_map[index] = 80;
+        assert_eq!(chunk.top_block_height_exclusive(4, 4), 81);
 
         custom.step_to_carvers(&mut chunk);
 

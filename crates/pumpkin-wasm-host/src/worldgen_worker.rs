@@ -18,7 +18,7 @@ use pumpkin_world::generation::positions::chunk_pos;
 use pumpkin_world::generation::structure::template::{BlockStateResolver, StructureTemplate};
 use pumpkin_world::world::WorldPortalExt;
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
-use wasmtime::{CacheConfig, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
+use wasmtime::{CacheConfig, Config, Engine, ResourceLimiter, Store};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
 use crate::pumpkin::plugin::biomes::Biome as WitBiome;
@@ -38,7 +38,7 @@ use pumpkin::plugin::worldgen_chunk::{
     BlockMirror, BlockRotation, HeightmapKind, Host, HostWorldgenChunkBuffer as WitChunkBuffer,
 };
 
-/// Per-worker Wasm linear memory limit (64 MiB).
+/// Linear memory one worker can hold across all of its memories (64 MiB).
 const WORKER_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
 /// Per-invocation Wasm fuel budget to prevent runaway loops from stalling chunk threads.
@@ -163,6 +163,29 @@ pub struct HostWorldgenChunkBuffer {
     vanilla_ran: bool,
 }
 
+/// Offset of block `y` from the bottom of `proto`, or `None` when `y` is outside its height.
+fn local_y(proto: &ProtoChunk, y: i32) -> Option<i32> {
+    let local = i64::from(y) - i64::from(proto.bottom_y());
+    if (0..i64::from(proto.height())).contains(&local) {
+        i32::try_from(local).ok()
+    } else {
+        None
+    }
+}
+
+/// `min_y..=max_y` clipped to the height of `proto`.
+fn clip_y(proto: &ProtoChunk, min_y: i32, max_y: i32) -> std::ops::RangeInclusive<i32> {
+    let bottom = i32::from(proto.bottom_y());
+    let top = bottom + i32::from(proto.height()) - 1;
+    min_y.max(bottom)..=max_y.min(top)
+}
+
+/// Whether `id` belongs to a vanilla biome or one registered at runtime.
+fn is_known_biome_id(id: u8) -> bool {
+    pumpkin_data::biome::Biome::from_id(id).is_some()
+        || pumpkin_world::biome::custom::name(id).is_some()
+}
+
 impl HostWorldgenChunkBuffer {
     fn center_chunk(&self) -> &ProtoChunk {
         match self.borrows.target() {
@@ -195,14 +218,23 @@ impl HostWorldgenChunkBuffer {
         Some((tx * cache.size + tz) as usize)
     }
 
-    fn neighbor_chunk(&self, offset_cx: i32, offset_cz: i32) -> Option<&ProtoChunk> {
+    /// Block at `(dx, y, dz)` from the center chunk's origin, also reading neighbours that
+    /// already finished generating.
+    fn neighbor_block_state(&self, dx: i32, y: i32, dz: i32) -> Option<u16> {
+        let local_y = local_y(self.center_chunk(), y)?;
+        let (offset_cx, offset_cz) = (dx.div_euclid(16), dz.div_euclid(16));
+        let (x, z) = (dx.rem_euclid(16), dz.rem_euclid(16));
         match self.borrows.target() {
-            TargetRef::Single(chunk) => (offset_cx == 0 && offset_cz == 0).then_some(chunk),
+            TargetRef::Single(chunk) => (offset_cx == 0 && offset_cz == 0)
+                .then(|| chunk.get_block_state_raw(x, local_y, z).as_u16()),
             TargetRef::Region(cache) => {
                 let idx = Self::neighbor_index(cache, offset_cx, offset_cz)?;
                 match cache.chunks.get(idx)? {
-                    Chunk::Proto(proto) => Some(proto),
-                    Chunk::Level(_) => None,
+                    Chunk::Proto(proto) => Some(proto.get_block_state_raw(x, local_y, z).as_u16()),
+                    Chunk::Level(level) => level
+                        .section
+                        .get_block_absolute_y(x as usize, y, z as usize)
+                        .map(pumpkin_data::BlockStateId::as_u16),
                 }
             }
         }
@@ -225,7 +257,7 @@ impl HostWorldgenChunkBuffer {
 struct WorkerState {
     wasi: WasiCtx,
     table: ResourceTable,
-    limits: StoreLimits,
+    limits: MemoryBudget,
 }
 
 impl WasiView for WorkerState {
@@ -551,8 +583,10 @@ impl WitChunkBuffer for WorkerState {
         };
         let world_x = chunk_pos::start_block_x(buf.x) + i32::from(x);
         let world_z = chunk_pos::start_block_z(buf.z) + i32::from(z);
-        buf.center_chunk_mut()
-            .set_block_state(world_x, y, world_z, block_state_from_u16(state_id));
+        let proto = buf.center_chunk_mut();
+        if local_y(proto, y).is_some() {
+            proto.set_block_state(world_x, y, world_z, block_state_from_u16(state_id));
+        }
     }
 
     fn get_block_state_id(
@@ -569,14 +603,11 @@ impl WitChunkBuffer for WorkerState {
             return 0;
         };
         let proto = buf.center_chunk();
-        let local_y = y - i32::from(proto.bottom_y());
-        if local_y >= 0 && local_y < i32::from(proto.height()) {
+        local_y(proto, y).map_or(0, |local_y| {
             proto
                 .get_block_state_raw(i32::from(x), local_y, i32::from(z))
                 .as_u16()
-        } else {
-            0
-        }
+        })
     }
 
     fn is_air(&mut self, this: Resource<HostWorldgenChunkBuffer>, x: u8, y: i32, z: u8) -> bool {
@@ -610,10 +641,9 @@ impl WitChunkBuffer for WorkerState {
             return false;
         };
         let proto = buf.center_chunk();
-        let local_y = y - i32::from(proto.bottom_y());
-        if local_y < 0 || local_y >= i32::from(proto.height()) {
+        let Some(local_y) = local_y(proto, y) else {
             return false;
-        }
+        };
         let current = proto
             .get_block_state_raw(i32::from(x), local_y, i32::from(z))
             .as_u16();
@@ -707,23 +737,20 @@ impl WitChunkBuffer for WorkerState {
             return Vec::new();
         };
         let proto = buf.center_chunk();
-        let bottom_y = i32::from(proto.bottom_y());
-        let height = i32::from(proto.height());
-        let count = (max_y - min_y + 1) as usize;
-        let mut out = Vec::with_capacity(count);
-        for y in min_y..=max_y {
-            let local_y = y - bottom_y;
-            if local_y >= 0 && local_y < height {
-                out.push(
+        // Air pads the part outside the chunk, so cap the request at one chunk height.
+        let count = i64::from(max_y) - i64::from(min_y) + 1;
+        if count > i64::from(proto.height()) {
+            return Vec::new();
+        }
+        (min_y..=max_y)
+            .map(|y| {
+                local_y(proto, y).map_or(0, |local_y| {
                     proto
                         .get_block_state_raw(i32::from(x), local_y, i32::from(z))
-                        .as_u16(),
-                );
-            } else {
-                out.push(0);
-            }
-        }
-        out
+                        .as_u16()
+                })
+            })
+            .collect()
     }
 
     fn set_column_blocks(
@@ -743,13 +770,10 @@ impl WitChunkBuffer for WorkerState {
         let world_x = chunk_pos::start_block_x(buf.x) + i32::from(x);
         let world_z = chunk_pos::start_block_z(buf.z) + i32::from(z);
         let proto = buf.center_chunk_mut();
-        for (i, state_id) in states.into_iter().enumerate() {
-            proto.set_block_state(
-                world_x,
-                min_y + i as i32,
-                world_z,
-                block_state_from_u16(state_id),
-            );
+        for (y, state_id) in (min_y..).zip(states) {
+            if local_y(proto, y).is_some() {
+                proto.set_block_state(world_x, y, world_z, block_state_from_u16(state_id));
+            }
         }
     }
 
@@ -765,7 +789,7 @@ impl WitChunkBuffer for WorkerState {
         let start_z = chunk_pos::start_block_z(buf.z);
         let proto = buf.center_chunk_mut();
         for (x, y, z, state_id) in blocks {
-            if x < 16 && z < 16 {
+            if x < 16 && z < 16 && local_y(proto, y).is_some() {
                 proto.set_block_state(
                     start_x + i32::from(x),
                     y,
@@ -785,13 +809,14 @@ impl WitChunkBuffer for WorkerState {
             return Vec::new();
         };
         let proto = buf.center_chunk();
-        let bottom_y = i32::from(proto.bottom_y());
-        let height = i32::from(proto.height());
-        let base_local_y = section_y * 16 - bottom_y;
         let mut out = vec![0u16; 4096];
-        if base_local_y < 0 || base_local_y + 16 > height {
+        let Some(base_local_y) = section_y
+            .checked_mul(16)
+            .filter(|&base_y| local_y(proto, base_y + 15).is_some())
+            .and_then(|base_y| local_y(proto, base_y))
+        else {
             return out;
-        }
+        };
         for dy in 0..16 {
             let ly = base_local_y + dy;
             let y_off = (dy as usize) * 256;
@@ -819,8 +844,12 @@ impl WitChunkBuffer for WorkerState {
         };
         let start_x = chunk_pos::start_block_x(buf.x);
         let start_z = chunk_pos::start_block_z(buf.z);
-        let base_y = section_y * 16;
         let proto = buf.center_chunk_mut();
+        let Some(base_y) = section_y.checked_mul(16).filter(|&base_y| {
+            local_y(proto, base_y).is_some() && local_y(proto, base_y + 15).is_some()
+        }) else {
+            return;
+        };
         for dy in 0..16 {
             let y = base_y + dy;
             let y_off = (dy as usize) * 256;
@@ -847,6 +876,9 @@ impl WitChunkBuffer for WorkerState {
         let start_z = chunk_pos::start_block_z(buf.z);
         let block_state = block_state_from_u16(state_id);
         let proto = buf.center_chunk_mut();
+        if local_y(proto, y).is_none() {
+            return;
+        }
         for x in 0..16 {
             for z in 0..16 {
                 proto.set_block_state(start_x + x, y, start_z + z, block_state);
@@ -873,7 +905,7 @@ impl WitChunkBuffer for WorkerState {
         let world_z = chunk_pos::start_block_z(buf.z) + i32::from(z);
         let block_state = block_state_from_u16(state_id);
         let proto = buf.center_chunk_mut();
-        for y in min_y..=max_y {
+        for y in clip_y(proto, min_y, max_y) {
             proto.set_block_state(world_x, y, world_z, block_state);
         }
     }
@@ -898,8 +930,9 @@ impl WitChunkBuffer for WorkerState {
         let max_x = max_x.min(15);
         let max_z = max_z.min(15);
         let proto = buf.center_chunk_mut();
+        let ys = clip_y(proto, min_y, max_y);
         for x in min_x..=max_x {
-            for y in min_y..=max_y {
+            for y in ys.clone() {
                 for z in min_z..=max_z {
                     proto.set_block_state(
                         start_x + i32::from(x),
@@ -926,6 +959,9 @@ impl WitChunkBuffer for WorkerState {
         let Ok(buf) = self.table.get_mut(&this) else {
             return Err("invalid chunk buffer handle".to_string());
         };
+        if local_y(buf.center_chunk(), y).is_none() {
+            return Err("block coordinates out of chunk bounds".to_string());
+        }
         let mut cursor = Cursor::new(nbt.as_slice());
         let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
             pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
@@ -1009,13 +1045,10 @@ impl WitChunkBuffer for WorkerState {
         let proto = buf.center_chunk();
         let biome_x = i32::from(x) / 4;
         let biome_z = i32::from(z) / 4;
-        let biome_y = (y - i32::from(proto.bottom_y())) / 4;
-        if biome_y >= 0 && (biome_y as usize) < (usize::from(proto.height()) / 4) {
-            let index = proto.local_biome_pos_to_biome_index(biome_x, biome_y, biome_z);
+        local_y(proto, y).map_or(0, |local_y| {
+            let index = proto.local_biome_pos_to_biome_index(biome_x, local_y / 4, biome_z);
             proto.flat_biome_map.get(index).copied().unwrap_or(0)
-        } else {
-            0
-        }
+        })
     }
 
     fn set_biome(
@@ -1038,8 +1071,7 @@ impl WitChunkBuffer for WorkerState {
         let proto = buf.center_chunk_mut();
         let biome_x = i32::from(x) / 4;
         let biome_z = i32::from(z) / 4;
-        let biome_y = (y - i32::from(proto.bottom_y())) / 4;
-        if biome_y >= 0 && (biome_y as usize) < (usize::from(proto.height()) / 4) {
+        if let Some(biome_y) = local_y(proto, y).map(|local_y| local_y / 4) {
             let index = proto.local_biome_pos_to_biome_index(biome_x, biome_y, biome_z);
             if index < proto.flat_biome_map.len() {
                 proto.flat_biome_map[index] = biome_id;
@@ -1055,7 +1087,7 @@ impl WitChunkBuffer for WorkerState {
         z: u8,
         biome_id: u8,
     ) {
-        if x >= 16 || z >= 16 {
+        if x >= 16 || z >= 16 || !is_known_biome_id(biome_id) {
             return;
         }
         let Ok(buf) = self.table.get_mut(&this) else {
@@ -1064,8 +1096,7 @@ impl WitChunkBuffer for WorkerState {
         let proto = buf.center_chunk_mut();
         let biome_x = i32::from(x) / 4;
         let biome_z = i32::from(z) / 4;
-        let biome_y = (y - i32::from(proto.bottom_y())) / 4;
-        if biome_y >= 0 && (biome_y as usize) < (usize::from(proto.height()) / 4) {
+        if let Some(biome_y) = local_y(proto, y).map(|local_y| local_y / 4) {
             let index = proto.local_biome_pos_to_biome_index(biome_x, biome_y, biome_z);
             if index < proto.flat_biome_map.len() {
                 proto.flat_biome_map[index] = biome_id;
@@ -1084,6 +1115,9 @@ impl WitChunkBuffer for WorkerState {
     }
 
     fn fill_biome_id(&mut self, this: Resource<HostWorldgenChunkBuffer>, biome_id: u8) {
+        if !is_known_biome_id(biome_id) {
+            return;
+        }
         let Ok(buf) = self.table.get_mut(&this) else {
             return;
         };
@@ -1102,7 +1136,7 @@ impl WitChunkBuffer for WorkerState {
             return;
         };
         let map = &mut buf.center_chunk_mut().flat_biome_map;
-        if biomes.len() == map.len() {
+        if biomes.len() == map.len() && biomes.iter().all(|&id| is_known_biome_id(id)) {
             map.copy_from_slice(&biomes);
         }
     }
@@ -1120,22 +1154,11 @@ impl WitChunkBuffer for WorkerState {
         y: i32,
         dz: i32,
     ) -> u16 {
-        let Ok(buf) = self.table.get(&this) else {
-            return 0;
-        };
-        let offset_cx = dx.div_euclid(16);
-        let offset_cz = dz.div_euclid(16);
-        let Some(proto) = buf.neighbor_chunk(offset_cx, offset_cz) else {
-            return 0;
-        };
-        let local_y = y - i32::from(proto.bottom_y());
-        if local_y >= 0 && local_y < i32::from(proto.height()) {
-            proto
-                .get_block_state_raw(dx.rem_euclid(16), local_y, dz.rem_euclid(16))
-                .as_u16()
-        } else {
-            0
-        }
+        self.table
+            .get(&this)
+            .ok()
+            .and_then(|buf| buf.neighbor_block_state(dx, y, dz))
+            .unwrap_or(0)
     }
 
     fn set_neighbor_block(
@@ -1156,6 +1179,9 @@ impl WitChunkBuffer for WorkerState {
         let Some(proto) = buf.neighbor_chunk_mut(offset_cx, offset_cz) else {
             return;
         };
+        if local_y(proto, y).is_none() {
+            return;
+        }
         let world_x = chunk_pos::start_block_x(center_x) + dx;
         let world_z = chunk_pos::start_block_z(center_z) + dz;
         proto.set_block_state(world_x, y, world_z, block_state_from_u16(state_id));
@@ -1176,7 +1202,9 @@ impl WitChunkBuffer for WorkerState {
         for (dx, y, dz, state_id) in blocks {
             let offset_cx = dx.div_euclid(16);
             let offset_cz = dz.div_euclid(16);
-            if let Some(proto) = buf.neighbor_chunk_mut(offset_cx, offset_cz) {
+            if let Some(proto) = buf.neighbor_chunk_mut(offset_cx, offset_cz)
+                && local_y(proto, y).is_some()
+            {
                 proto.set_block_state(
                     start_x + dx,
                     y,
@@ -1203,7 +1231,7 @@ impl WitChunkBuffer for WorkerState {
                 let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
                     pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
                 );
-                let compound = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+                let compound = pumpkin_nbt::Nbt::read(&mut reader)
                     .map_err(|e| format!("failed to parse structure NBT: {e}"))?
                     .root_tag;
                 StructureTemplate::from_nbt_compound(&compound)
@@ -1261,10 +1289,14 @@ impl WitChunkBuffer for WorkerState {
 
             let rel_x = dx + tx;
             let rel_z = dz + tz;
-            let target_y = y + ry;
+            let Some(target_y) = y.checked_add(ry) else {
+                continue;
+            };
             let offset_cx = rel_x.div_euclid(16);
             let offset_cz = rel_z.div_euclid(16);
-            if let Some(proto) = buf.neighbor_chunk_mut(offset_cx, offset_cz) {
+            if let Some(proto) = buf.neighbor_chunk_mut(offset_cx, offset_cz)
+                && local_y(proto, target_y).is_some()
+            {
                 let world_x = start_x + rel_x;
                 let world_z = start_z + rel_z;
                 proto.set_block_state(world_x, target_y, world_z, block_state);
@@ -1307,6 +1339,37 @@ impl Drop for ScopedChunkGuard<'_> {
             .data_mut()
             .table
             .delete(Resource::<HostWorldgenChunkBuffer>::new_own(self.rep));
+    }
+}
+
+/// Caps the total size of a worker's linear memories, since a component can have more than one.
+#[derive(Default)]
+struct MemoryBudget {
+    used: usize,
+}
+
+impl ResourceLimiter for MemoryBudget {
+    fn memory_growing(
+        &mut self,
+        current: usize,
+        desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        let used = self.used - current + desired;
+        if used > WORKER_MEMORY_LIMIT_BYTES {
+            return Ok(false);
+        }
+        self.used = used;
+        Ok(true)
+    }
+
+    fn table_growing(
+        &mut self,
+        _current: usize,
+        _desired: usize,
+        _maximum: Option<usize>,
+    ) -> wasmtime::Result<bool> {
+        Ok(true)
     }
 }
 
@@ -1411,9 +1474,7 @@ impl SyncWasmWorldgen {
             WorkerState {
                 wasi: WasiCtxBuilder::new().build(),
                 table: ResourceTable::new(),
-                limits: StoreLimitsBuilder::new()
-                    .memory_size(WORKER_MEMORY_LIMIT_BYTES)
-                    .build(),
+                limits: MemoryBudget::default(),
             },
         );
         store.limiter(|state| &mut state.limits);
@@ -1424,51 +1485,77 @@ impl SyncWasmWorldgen {
     }
 
     fn disable(&self, context: &str, err: &wasmtime::Error) {
-        if !self.disabled.swap(true, Ordering::Relaxed) {
+        if !self.disabled.swap(true, Ordering::SeqCst) {
             tracing::error!("Worldgen worker failed in {context}, disabling it: {err}");
+        }
+        while self.pool.pop().is_some() {}
+    }
+
+    /// Returns a store to the pool. Once the worker is disabled, idle stores are dropped instead.
+    fn release(&self, worker: PooledWorker) {
+        self.pool.push(worker);
+        // `disable` may have drained the pool between the call finishing and this push.
+        if self.disabled.load(Ordering::SeqCst) {
+            while self.pool.pop().is_some() {}
         }
     }
 
-    fn run_with_target(&self, phase: WorldgenPhase, buffer: HostWorldgenChunkBuffer) {
+    /// Runs `phase` on a pooled worker. Returns whether the worker failed or is disabled without
+    /// having run the vanilla step, so the caller should run that step in its place.
+    fn run_with_target(&self, phase: WorldgenPhase, buffer: HostWorldgenChunkBuffer) -> bool {
         if self.disabled.load(Ordering::Relaxed) {
-            return;
+            return true;
         }
         let mut worker = match self.checkout() {
             Ok(worker) => worker,
             Err(err) => {
                 self.disable("init", &err);
-                return;
+                return true;
             }
         };
 
         if let Err(err) = worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET) {
             tracing::error!("Failed to reset worldgen worker fuel: {err}");
-            return;
+            return true;
         }
 
         let res = match worker.store.data_mut().table.push(buffer) {
             Ok(res) => res,
             Err(err) => {
                 tracing::error!("Failed to allocate worldgen chunk buffer: {err}");
-                return;
+                return true;
             }
         };
         let rep = res.rep();
-        let call_result = {
+        let (call_result, vanilla_ran) = {
             let guard = ScopedChunkGuard {
                 worker: &mut worker,
                 rep,
             };
-            self.block_on(guard.worker.instance.call_generate_phase(
+            let result = self.block_on(guard.worker.instance.call_generate_phase(
                 &mut guard.worker.store,
                 phase,
                 Resource::new_borrow(guard.rep),
-            ))
+            ));
+            let vanilla_ran = guard
+                .worker
+                .store
+                .data()
+                .table
+                .get(&Resource::<HostWorldgenChunkBuffer>::new_borrow(guard.rep))
+                .is_ok_and(|buf| buf.vanilla_ran);
+            (result, vanilla_ran)
         };
 
         match call_result {
-            Ok(()) => self.pool.push(worker),
-            Err(err) => self.disable(&format!("phase {phase:?}"), &err),
+            Ok(()) => {
+                self.release(worker);
+                false
+            }
+            Err(err) => {
+                self.disable(&format!("phase {phase:?}"), &err);
+                !vanilla_ran
+            }
         }
     }
 
@@ -1488,7 +1575,7 @@ impl SyncWasmWorldgen {
         worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET).ok()?;
         match call(&mut worker) {
             Ok(value) => {
-                self.pool.push(worker);
+                self.release(worker);
                 Some(value)
             }
             Err(err) => {
@@ -1511,10 +1598,15 @@ impl SyncWasmWorldgen {
             min_y: i32::from(proto_chunk.bottom_y()),
             height: u32::from(proto_chunk.height()),
             dimension: self.dimension.minecraft_name.to_string(),
-            borrows: ErasedBorrows::new(Target::Single(proto_chunk, run_vanilla), vanilla),
+            borrows: ErasedBorrows::new(Target::Single(&mut *proto_chunk, run_vanilla), vanilla),
             vanilla_ran: false,
         };
-        self.run_with_target(phase, buffer);
+        // A broken worker shouldn't leave the chunk without this phase when vanilla can do it.
+        if self.run_with_target(phase, buffer)
+            && let Some(run_vanilla) = run_vanilla
+        {
+            run_vanilla(proto_chunk);
+        }
     }
 
     fn invoke_features(
@@ -1539,10 +1631,14 @@ impl SyncWasmWorldgen {
             min_y,
             height,
             dimension: self.dimension.minecraft_name.to_string(),
-            borrows: ErasedBorrows::new(Target::Region(cache, run_vanilla), vanilla),
+            borrows: ErasedBorrows::new(Target::Region(&mut *cache, run_vanilla), vanilla),
             vanilla_ran: false,
         };
-        self.run_with_target(WorldgenPhase::Features, buffer);
+        if self.run_with_target(WorldgenPhase::Features, buffer)
+            && let Some(run_vanilla) = run_vanilla
+        {
+            run_vanilla(cache);
+        }
     }
 }
 
@@ -1556,25 +1652,11 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
     }
 
     fn find_spawn_position(&self) -> Option<BlockPos> {
-        if self.disabled.load(Ordering::Relaxed) {
-            return None;
-        }
-        let mut worker = self
-            .checkout()
-            .inspect_err(|err| self.disable("init", err))
-            .ok()?;
-        worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET).ok()?;
-        let result = self.block_on(worker.instance.call_find_spawn_position(&mut worker.store));
-        match result {
-            Ok(pos) => {
-                self.pool.push(worker);
-                pos.map(|(x, y, z)| BlockPos::new(x, y, z))
-            }
-            Err(err) => {
-                self.disable("find_spawn_position", &err);
-                None
-            }
-        }
+        self.query("find_spawn_position", |worker| {
+            self.block_on(worker.instance.call_find_spawn_position(&mut worker.store))
+        })
+        .flatten()
+        .map(|(x, y, z)| BlockPos::new(x, y, z))
     }
 
     fn structure_surface(&self, x: i32, z: i32) -> Option<i32> {

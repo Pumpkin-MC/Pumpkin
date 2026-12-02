@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 use std::sync::RwLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::registry::{Registry, RegistryEntryData};
@@ -96,10 +97,33 @@ impl DynamicRegistry {
 /// Provides fast bidirectional lookup between resource IDs and raw network IDs.
 #[derive(Debug)]
 pub struct DynamicRegistryManager {
+    // Lock order: `registries`, then `synced_order`, then `runtime_entries`.
     registries: RwLock<HashMap<String, DynamicRegistry>>,
     synced_order: RwLock<Vec<String>>,
+    /// Entries added with `register_entry`, kept so a datapack reload doesn't drop them.
+    runtime_entries: RwLock<Vec<RuntimeEntry>>,
+    /// Set once any client received the registries. A client only gets them during
+    /// configuration, so it would never learn about entries added later.
+    sent_to_client: AtomicBool,
     base_registries: HashMap<String, DynamicRegistry>,
     base_synced_order: Vec<String>,
+}
+
+/// Why [`DynamicRegistryManager::register_entry`] refused an entry.
+#[derive(Debug, PartialEq, Eq)]
+pub enum RegisterEntryError {
+    /// A client already received the registries.
+    SentToClient,
+    /// A new entry would get a raw ID above the limit.
+    RawIdLimit,
+}
+
+#[derive(Debug)]
+struct RuntimeEntry {
+    registry_id: String,
+    entry_id: String,
+    data: Box<[u8]>,
+    max_raw_id: u32,
 }
 
 impl Default for DynamicRegistryManager {
@@ -131,6 +155,8 @@ impl DynamicRegistryManager {
             base_synced_order: synced_order.clone(),
             registries: RwLock::new(registries),
             synced_order: RwLock::new(synced_order),
+            runtime_entries: RwLock::default(),
+            sent_to_client: AtomicBool::new(false),
         }
     }
 
@@ -180,20 +206,43 @@ impl DynamicRegistryManager {
                 order_guard.push(reg_id);
             }
         }
+
+        let runtime_entries = self
+            .runtime_entries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entry in runtime_entries.iter() {
+            if Self::insert_entry(
+                &mut reg_guard,
+                &mut order_guard,
+                &entry.registry_id,
+                &entry.entry_id,
+                entry.data.clone(),
+                entry.max_raw_id,
+            )
+            .is_none()
+            {
+                tracing::warn!(
+                    "Dropped runtime registry entry {} from {}: no raw ID left after the reload",
+                    entry.entry_id,
+                    entry.registry_id
+                );
+            }
+        }
     }
 
     /// Registers or updates a single entry in a synced dynamic registry (e.g.
     /// `"minecraft:worldgen/biome"`) and returns its assigned network raw ID.
     ///
-    /// Returns `None` without changing the registry if a new entry would get a raw ID above
-    /// `max_raw_id`.
+    /// Fails without changing the registry once a client received the registries, or if a new
+    /// entry would get a raw ID above `max_raw_id`.
     pub fn register_entry(
         &self,
         registry_id: &str,
         entry_id: String,
         data: Box<[u8]>,
         max_raw_id: u32,
-    ) -> Option<u32> {
+    ) -> Result<u32, RegisterEntryError> {
         let reg_id = if registry_id.contains(':') {
             registry_id.to_string()
         } else {
@@ -213,13 +262,55 @@ impl DynamicRegistryManager {
             .synced_order
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Checked under the write lock, see `get_synced_registries_for_client`.
+        if self.sent_to_client.load(Ordering::SeqCst) {
+            return Err(RegisterEntryError::SentToClient);
+        }
 
-        let reg = reg_guard.entry(reg_id.clone()).or_insert_with(|| {
-            order_guard.push(reg_id.clone());
-            DynamicRegistry::new(reg_id.clone(), Vec::new())
+        let raw_id = Self::insert_entry(
+            &mut reg_guard,
+            &mut order_guard,
+            &reg_id,
+            &normalized_entry,
+            data.clone(),
+            max_raw_id,
+        )
+        .ok_or(RegisterEntryError::RawIdLimit)?;
+
+        let mut runtime_entries = self
+            .runtime_entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = runtime_entries
+            .iter_mut()
+            .find(|e| e.registry_id == reg_id && e.entry_id == normalized_entry)
+        {
+            entry.data = data;
+        } else {
+            runtime_entries.push(RuntimeEntry {
+                registry_id: reg_id,
+                entry_id: normalized_entry,
+                data,
+                max_raw_id,
+            });
+        }
+        Ok(raw_id)
+    }
+
+    fn insert_entry(
+        reg_guard: &mut HashMap<String, DynamicRegistry>,
+        order_guard: &mut Vec<String>,
+        reg_id: &str,
+        normalized_entry: &str,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Option<u32> {
+        let reg = reg_guard.entry(reg_id.to_string()).or_insert_with(|| {
+            order_guard.push(reg_id.to_string());
+            DynamicRegistry::new(reg_id.to_string(), Vec::new())
         });
 
-        if let Some(existing_id) = reg.get_raw_id(&normalized_entry) {
+        if let Some(existing_id) = reg.get_raw_id(normalized_entry) {
             if let Some(slot) = reg.entries.get_mut(existing_id as usize) {
                 slot.data = Some(data);
             }
@@ -231,10 +322,11 @@ impl DynamicRegistryManager {
             return None;
         }
         reg.entries.push(RegistryEntryData {
-            entry_id: normalized_entry.clone(),
+            entry_id: normalized_entry.to_string(),
             data: Some(data),
         });
-        reg.id_to_index.insert(normalized_entry.clone(), new_idx);
+        reg.id_to_index
+            .insert(normalized_entry.to_string(), new_idx);
         if let Some(stripped) = normalized_entry.strip_prefix("minecraft:") {
             reg.id_to_index.insert(stripped.to_string(), new_idx);
         }
@@ -314,14 +406,23 @@ impl DynamicRegistryManager {
         })
     }
 
+    /// The synced registries as sent to a client. No entries can be registered after this.
+    #[must_use]
+    pub fn get_synced_registries_for_client(&self) -> Vec<Registry> {
+        // A registration that saw the flag unset still holds the write lock, so the snapshot
+        // below waits for it and includes its entry.
+        self.sent_to_client.store(true, Ordering::SeqCst);
+        self.get_synced_registries()
+    }
+
     #[must_use]
     pub fn get_synced_registries(&self) -> Vec<Registry> {
-        let order_guard = self
-            .synced_order
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let reg_guard = self
             .registries
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let order_guard = self
+            .synced_order
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
@@ -371,21 +472,48 @@ mod tests {
         let next_id = manager.get_registry_entries(registry).len() as u32;
 
         let first = manager.register_entry(registry, "test:first".into(), Box::new([1]), next_id);
-        assert_eq!(first, Some(next_id));
+        assert_eq!(first, Ok(next_id));
 
         let over_limit =
             manager.register_entry(registry, "test:second".into(), Box::new([2]), next_id);
-        assert_eq!(over_limit, None);
+        assert_eq!(over_limit, Err(RegisterEntryError::RawIdLimit));
         assert_eq!(manager.get_raw_id(registry, "test:second"), None);
 
         let updated = manager.register_entry(registry, "test:first".into(), Box::new([3]), next_id);
-        assert_eq!(updated, Some(next_id));
+        assert_eq!(updated, Ok(next_id));
         assert_eq!(
             manager.get_registry_entries(registry)[next_id as usize]
                 .data
                 .as_deref(),
             Some(&[3][..])
         );
+    }
+
+    #[test]
+    fn runtime_entries_survive_datapack_reapply() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let registry = "minecraft:worldgen/biome";
+        let id = manager.register_entry(registry, "test:kept".into(), Box::new([1]), u32::MAX);
+
+        manager
+            .apply_custom_registries(&HashMap::<String, HashMap<String, RegistryEntryData>>::new());
+
+        assert_eq!(manager.get_raw_id(registry, "test:kept"), id.ok());
+    }
+
+    #[test]
+    fn register_entry_refuses_after_clients_got_registries() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let _ = manager.get_synced_registries_for_client();
+
+        let result = manager.register_entry(
+            "minecraft:worldgen/biome",
+            "test:late".into(),
+            Box::new([1]),
+            u32::MAX,
+        );
+
+        assert_eq!(result, Err(RegisterEntryError::SentToClient));
     }
 
     #[test]
