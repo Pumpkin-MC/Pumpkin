@@ -496,7 +496,7 @@ impl FoxEntity {
         let thrown_item = Arc::new(ItemEntity::new(item, stack));
         thrown_item.set_pickup_delay(SPIT_ITEM_PICKUP_DELAY);
         thrown_item.set_thrower(entity.entity_uuid);
-        entity.play_sound(Sound::EntityFoxSpit);
+        self.play_entity_sound(Sound::EntityFoxSpit, 1.0, 1.0);
         world.spawn_entity(thrown_item);
     }
 }
@@ -795,10 +795,11 @@ impl Mob for FoxEntity {
             }
 
             if (self.is_crouching() || self.is_interested())
-                && self
-                    .mob_entity
-                    .get_target()
-                    .is_none_or(|target| !target.get_entity().is_alive())
+                && self.mob_entity.get_target().is_none_or(|target| {
+                    !target
+                        .get_living_entity()
+                        .is_some_and(LivingEntity::is_alive)
+                })
             {
                 self.set_crouching(false);
                 self.set_interested(false);
@@ -814,7 +815,7 @@ impl Mob for FoxEntity {
 
     fn mob_ai_step(&self) {
         if self.is_defending() && self.get_random().random::<f32>() < 0.05 {
-            self.get_entity().play_sound(Sound::EntityFoxAggro);
+            self.play_entity_sound(Sound::EntityFoxAggro, 1.0, 1.0);
         }
     }
 
@@ -932,7 +933,7 @@ impl Mob for FoxEntity {
 
         let is_baby = entity.age.load(Ordering::Relaxed) < 0;
         if is_baby {
-            entity.set_synced_data(pumpkin_data::tracked_data::fox::BABY_ID, true);
+            entity.set_synced_data(pumpkin_data::tracked_data::fox::DATA_BABY_ID, true);
         }
         entity.set_synced_data(
             pumpkin_data::tracked_data::fox::TYPE_ID,

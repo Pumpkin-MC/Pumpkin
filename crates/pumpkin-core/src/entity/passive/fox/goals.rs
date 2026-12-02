@@ -142,11 +142,6 @@ impl Goal for FoxFloatGoal {
     }
 
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        mob.get_mob_entity()
-            .navigator
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_can_float(true);
         Self::is_in_floatable_fluid(mob)
     }
 
@@ -1186,8 +1181,7 @@ impl FoxEatBerriesGoal {
         if count > 0 {
             world.drop_stack(&pos, ItemStack::new(count as u8, &Item::SWEET_BERRIES));
         }
-        mob.get_entity()
-            .play_sound(Sound::BlockSweetBerryBushPickBerries);
+        mob.play_entity_sound(Sound::BlockSweetBerryBushPickBerries, 1.0, 1.0);
         world.set_block_state(
             &pos,
             props.to_state_id(&Block::SWEET_BERRY_BUSH),
@@ -1250,7 +1244,7 @@ impl Goal for FoxEatBerriesGoal {
                 self.ticks_waited += 1;
             }
         } else if mob.get_random().random::<f32>() < 0.05 {
-            mob.get_entity().play_sound(Sound::EntityFoxSniff);
+            mob.play_entity_sound(Sound::EntityFoxSniff, 1.0, 1.0);
         }
         self.inner.tick(mob);
     }
