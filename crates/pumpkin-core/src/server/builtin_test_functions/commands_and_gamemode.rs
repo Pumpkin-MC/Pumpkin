@@ -157,6 +157,16 @@ pub(super) async fn test_spreadplayers_lands_under_height_limit(
     player.set_permission_level(PermissionLvl::Four)?;
     let start = BlockPos::floored_v(player.position());
     let landing = test.absolute_pos(&BlockPos::new(3, 1, 3));
+    let world = server_world(&test)?;
+    let floor_limit = player.run_command(&format!(
+        "spreadplayers {} {} 0 1 under {} false @s",
+        landing.0.x, landing.0.z, world.min_y
+    ));
+    test.assert_true(
+        matches!(floor_limit, Err(GameTestError::World(message)) if message.contains("Could not spread")),
+        "Spreading at the world-floor limit did not immediately report a spread failure",
+    )?;
+
     player.run_command(&format!(
         "spreadplayers {} {} 0 1 under {} false @s",
         landing.0.x, landing.0.z, landing.0.y
@@ -175,7 +185,6 @@ pub(super) async fn test_spreadplayers_lands_under_height_limit(
     .await
     .map_err(|_| GameTestError::World("Spread did not teleport the player within 30s".into()))?;
 
-    let world = server_world(&test)?;
     test.assert_true(
         feet.0.x.abs_diff(landing.0.x) <= 1 && feet.0.z.abs_diff(landing.0.z) <= 1,
         format!("The player landed outside the spread area at {feet:?}"),
