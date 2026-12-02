@@ -191,14 +191,356 @@ impl GeneratorPhases {
     }
 }
 
+/// Phases an overlay runs in. Overlays always run after the base generator of the phase.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct OverlayPhases {
+    pub biomes: bool,
+    pub noise: bool,
+    pub surface: bool,
+    pub carvers: bool,
+    pub features: bool,
+}
+
+/// A custom generator layered on top of a world's base generator.
+#[derive(Clone)]
+pub struct WorldgenOverlay {
+    pub id: u32,
+    pub priority: i32,
+    /// Plugin that added the overlay, so its overlays can be dropped when it unloads.
+    pub owner: Option<Arc<str>>,
+    pub generator: Arc<dyn CustomChunkGenerator>,
+    pub phases: OverlayPhases,
+}
+
+/// A world generator made of an optional vanilla generator, a base generator that decides how
+/// every phase runs, and overlays that add to the result.
+///
+/// Only the base can skip a phase or run vanilla. Overlays run after it in priority order
+/// (lower first, ties in the order they were added) and get no `run_vanilla`.
+#[derive(Clone)]
 pub struct HybridChunkGenerator {
-    pub vanilla: Option<Box<VanillaGenerator>>,
-    pub custom: Arc<dyn CustomChunkGenerator>,
+    pub vanilla: Option<Arc<VanillaGenerator>>,
+    pub base: Option<Arc<dyn CustomChunkGenerator>>,
     pub phases: GeneratorPhases,
+    pub overlays: Vec<WorldgenOverlay>,
+    next_overlay_id: u32,
+}
+
+impl HybridChunkGenerator {
+    #[must_use]
+    pub const fn new(
+        vanilla: Option<Arc<VanillaGenerator>>,
+        base: Option<Arc<dyn CustomChunkGenerator>>,
+        phases: GeneratorPhases,
+    ) -> Self {
+        Self {
+            vanilla,
+            base,
+            phases,
+            overlays: Vec::new(),
+            next_overlay_id: 0,
+        }
+    }
+
+    /// Wraps an existing world generator so overlays can be added to it. Returns `None` for flat
+    /// worlds, which have no phases to layer on.
+    #[must_use]
+    pub fn from_world_generator(generator: &WorldGenerator) -> Option<Self> {
+        match generator {
+            WorldGenerator::Noise(vanilla) => Some(Self::new(
+                Some(vanilla.clone()),
+                None,
+                GeneratorPhases::default(),
+            )),
+            WorldGenerator::Custom(custom) => Some(Self::new(
+                None,
+                Some(custom.clone()),
+                GeneratorPhases {
+                    biomes: PhaseMode::Custom,
+                    noise: PhaseMode::Custom,
+                    surface: PhaseMode::Custom,
+                    carvers: PhaseMode::Custom,
+                    features: PhaseMode::Custom,
+                    vanilla_structures: false,
+                },
+            )),
+            WorldGenerator::Hybrid(hybrid) => Some((**hybrid).clone()),
+            WorldGenerator::Flat(_) => None,
+        }
+    }
+
+    /// Replaces the vanilla and base generators and keeps the overlays.
+    #[must_use]
+    pub fn with_base(
+        &self,
+        vanilla: Option<Arc<VanillaGenerator>>,
+        base: Option<Arc<dyn CustomChunkGenerator>>,
+        phases: GeneratorPhases,
+    ) -> Self {
+        Self {
+            vanilla,
+            base,
+            phases,
+            overlays: self.overlays.clone(),
+            next_overlay_id: self.next_overlay_id,
+        }
+    }
+
+    /// Adds an overlay and returns the new generator with the overlay's ID.
+    #[must_use]
+    pub fn with_overlay(
+        &self,
+        priority: i32,
+        owner: Option<Arc<str>>,
+        generator: Arc<dyn CustomChunkGenerator>,
+        phases: OverlayPhases,
+    ) -> (Self, u32) {
+        let id = self.next_overlay_id;
+        let mut next = self.clone();
+        next.next_overlay_id = id.wrapping_add(1);
+        next.overlays.push(WorldgenOverlay {
+            id,
+            priority,
+            owner,
+            generator,
+            phases,
+        });
+        // Stable, so equal priorities keep the order they were added in.
+        next.overlays.sort_by_key(|overlay| overlay.priority);
+        (next, id)
+    }
+
+    /// Removes the overlays matching `remove`, or returns `None` if none match.
+    #[must_use]
+    pub fn without_overlays(&self, remove: impl Fn(&WorldgenOverlay) -> bool) -> Option<Self> {
+        if !self.overlays.iter().any(&remove) {
+            return None;
+        }
+        let mut next = self.clone();
+        next.overlays.retain(|overlay| !remove(overlay));
+        Some(next)
+    }
+
+    #[must_use]
+    pub const fn uses_vanilla_structures(&self) -> bool {
+        self.phases.vanilla_structures
+    }
+
+    #[must_use]
+    pub fn uses_vanilla_biomes_only(&self) -> bool {
+        self.phases.biomes.is_vanilla() && !self.overlays.iter().any(|o| o.phases.biomes)
+    }
+
+    #[must_use]
+    pub fn dimension(&self) -> &Dimension {
+        match (&self.vanilla, &self.base) {
+            (Some(vanilla), _) => &vanilla.dimension,
+            (None, Some(base)) => base.dimension(),
+            (None, None) => self
+                .overlays
+                .first()
+                .map_or(&Dimension::OVERWORLD, |o| o.generator.dimension()),
+        }
+    }
+
+    #[must_use]
+    pub fn seed(&self) -> u64 {
+        match (&self.vanilla, &self.base) {
+            (Some(vanilla), _) => vanilla.random_config.seed,
+            (None, Some(base)) => base.seed(),
+            (None, None) => self.overlays.first().map_or(0, |o| o.generator.seed()),
+        }
+    }
+
+    #[must_use]
+    pub fn default_block(&self) -> &'static BlockState {
+        match (&self.vanilla, &self.base) {
+            (Some(vanilla), _) => vanilla.default_block,
+            (None, Some(base)) => base.default_block(),
+            (None, None) => pumpkin_data::Block::AIR.default_state,
+        }
+    }
+
+    #[must_use]
+    pub fn biome_mixer_seed(&self) -> i64 {
+        match (&self.vanilla, &self.base) {
+            (Some(vanilla), _) => vanilla.biome_mixer_seed,
+            (None, Some(base)) => base.biome_mixer_seed(),
+            (None, None) => 0,
+        }
+    }
+
+    #[must_use]
+    pub fn find_spawn_position(&self) -> Option<pumpkin_util::math::position::BlockPos> {
+        self.base
+            .as_ref()
+            .and_then(|base| base.find_spawn_position())
+            .or_else(|| {
+                self.vanilla
+                    .as_deref()
+                    .map(VanillaGenerator::find_spawn_position)
+            })
+    }
+
+    /// Runs one single-chunk phase: the base as `mode` says, then every overlay in `overlay_on`.
+    fn run_chunk_stage(
+        &self,
+        chunk: &mut ProtoChunk,
+        mode: PhaseMode,
+        overlay_on: impl Fn(OverlayPhases) -> bool,
+        run_vanilla_fn: impl Fn(&VanillaGenerator, &mut ProtoChunk),
+        run_custom_fn: impl Fn(
+            &(dyn CustomChunkGenerator + 'static),
+            &mut ProtoChunk,
+            Option<&VanillaGenerator>,
+            Option<&dyn Fn(&mut ProtoChunk)>,
+        ),
+    ) {
+        let vanilla = self.vanilla.as_deref();
+        match (mode, vanilla, &self.base) {
+            (PhaseMode::Vanilla, Some(vanilla), _) => run_vanilla_fn(vanilla, chunk),
+            (PhaseMode::Custom, Some(vanilla), Some(base)) => {
+                let run_vanilla = |c: &mut ProtoChunk| run_vanilla_fn(vanilla, c);
+                run_custom_fn(base.as_ref(), chunk, Some(vanilla), Some(&run_vanilla));
+            }
+            (PhaseMode::Custom, None, Some(base)) => {
+                run_custom_fn(base.as_ref(), chunk, None, None);
+            }
+            _ => {}
+        }
+        for overlay in self.overlays.iter().filter(|o| overlay_on(o.phases)) {
+            run_custom_fn(overlay.generator.as_ref(), chunk, vanilla, None);
+        }
+    }
+
+    pub(crate) fn run_structure_starts(&self, chunk: &mut ProtoChunk) {
+        if self.uses_vanilla_structures()
+            && let Some(vanilla) = self.vanilla.as_deref()
+        {
+            chunk.set_structure_starts(vanilla);
+        }
+    }
+
+    pub(crate) fn run_structure_references(&self, chunk: &mut ProtoChunk) {
+        if self.uses_vanilla_structures()
+            && let Some(vanilla) = self.vanilla.as_deref()
+        {
+            chunk.set_structure_references(vanilla);
+        }
+    }
+
+    pub(crate) fn run_biomes(&self, chunk: &mut ProtoChunk) {
+        self.run_chunk_stage(
+            chunk,
+            self.phases.biomes,
+            |p| p.biomes,
+            |v, c| c.step_to_biomes(v),
+            CustomChunkGenerator::step_to_biomes_with_vanilla,
+        );
+        chunk.stage = StagedChunkEnum::Biomes;
+    }
+
+    pub(crate) fn run_noise(&self, chunk: &mut ProtoChunk) {
+        self.run_chunk_stage(
+            chunk,
+            self.phases.noise,
+            |p| p.noise,
+            |v, c| c.step_to_noise(v),
+            CustomChunkGenerator::step_to_noise_with_vanilla,
+        );
+        chunk.stage = StagedChunkEnum::Noise;
+    }
+
+    pub(crate) fn run_surface(
+        &self,
+        chunk: &mut ProtoChunk,
+        surface_biomes: Option<&crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood>,
+    ) {
+        // Vanilla surface needs the biome neighborhood, which only exists for this phase.
+        match surface_biomes {
+            Some(surface_biomes) => self.run_chunk_stage(
+                chunk,
+                self.phases.surface,
+                |p| p.surface,
+                |v, c| c.step_to_surface(v, surface_biomes),
+                CustomChunkGenerator::step_to_surface_with_vanilla,
+            ),
+            None => self.run_chunk_stage(
+                chunk,
+                if self.phases.surface.is_custom() {
+                    PhaseMode::Custom
+                } else {
+                    PhaseMode::Skip
+                },
+                |p| p.surface,
+                |_, _| {},
+                |generator, c, vanilla, _| {
+                    generator.step_to_surface_with_vanilla(c, vanilla, None);
+                },
+            ),
+        }
+        chunk.stage = StagedChunkEnum::Surface;
+    }
+
+    pub(crate) fn run_carvers(&self, chunk: &mut ProtoChunk) {
+        self.run_chunk_stage(
+            chunk,
+            self.phases.carvers,
+            |p| p.carvers,
+            |v, c| c.step_to_carvers(v),
+            CustomChunkGenerator::step_to_carvers_with_vanilla,
+        );
+        if self.phases.carvers.is_skip() {
+            chunk.prime_heightmaps();
+            chunk.snapshot_wg_heightmaps();
+        }
+        chunk.stage = StagedChunkEnum::Carvers;
+    }
+
+    pub(crate) fn run_features(
+        &self,
+        cache: &mut crate::chunk_system::generation_cache::Cache,
+        block_registry: &dyn crate::world::WorldPortalExt,
+    ) {
+        let vanilla = self.vanilla.as_deref();
+        let run_vanilla_features = |cache: &mut crate::chunk_system::generation_cache::Cache,
+                                    vanilla: &VanillaGenerator| {
+            ProtoChunk::generate_features_and_structure(
+                cache,
+                block_registry,
+                &vanilla.random_config,
+            );
+        };
+        match (self.phases.features, vanilla, &self.base) {
+            (PhaseMode::Vanilla, Some(vanilla), _) => run_vanilla_features(cache, vanilla),
+            (PhaseMode::Custom, Some(vanilla), Some(base)) => {
+                let run_vanilla = |c: &mut crate::chunk_system::generation_cache::Cache| {
+                    run_vanilla_features(c, vanilla);
+                };
+                base.step_to_features_with_vanilla(
+                    cache,
+                    block_registry,
+                    Some(vanilla),
+                    Some(&run_vanilla),
+                );
+            }
+            (PhaseMode::Custom, None, Some(base)) => {
+                base.step_to_features_with_vanilla(cache, block_registry, None, None);
+            }
+            _ => {}
+        }
+        for overlay in self.overlays.iter().filter(|o| o.phases.features) {
+            overlay
+                .generator
+                .step_to_features_with_vanilla(cache, block_registry, vanilla, None);
+        }
+        let mid = ((cache.size * cache.size) >> 1) as usize;
+        cache.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
+    }
 }
 
 pub enum WorldGenerator {
-    Noise(Box<VanillaGenerator>),
+    Noise(Arc<VanillaGenerator>),
     Flat(Box<flat::FlatGenerator>),
     Custom(Arc<dyn CustomChunkGenerator>),
     Hybrid(Box<HybridChunkGenerator>),
@@ -211,7 +553,7 @@ impl WorldGenerator {
             Self::Noise(noise_gen) => &noise_gen.dimension,
             Self::Flat(flat_gen) => &flat_gen.dimension,
             Self::Custom(custom_gen) => custom_gen.dimension(),
-            Self::Hybrid(hybrid) => hybrid.custom.dimension(),
+            Self::Hybrid(hybrid) => hybrid.dimension(),
         }
     }
 
@@ -221,7 +563,7 @@ impl WorldGenerator {
             Self::Noise(noise_gen) => noise_gen.random_config.seed,
             Self::Flat(flat_gen) => flat_gen.seed,
             Self::Custom(custom_gen) => custom_gen.seed(),
-            Self::Hybrid(hybrid) => hybrid.custom.seed(),
+            Self::Hybrid(hybrid) => hybrid.seed(),
         }
     }
 
@@ -230,7 +572,7 @@ impl WorldGenerator {
     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.can_locate_structure(set_index, key),
-            Self::Hybrid(hybrid) if hybrid.phases.vanilla_structures => hybrid
+            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => hybrid
                 .vanilla
                 .as_deref()
                 .is_none_or(|v| v.can_locate_structure(set_index, key)),
@@ -248,7 +590,7 @@ impl WorldGenerator {
     ) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(pos, wanted),
-            Self::Hybrid(hybrid) if hybrid.phases.vanilla_structures => hybrid
+            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => hybrid
                 .vanilla
                 .as_deref()
                 .is_some_and(|v| v.has_structure_piece_at(pos, wanted)),
@@ -267,9 +609,24 @@ impl WorldGenerator {
             Self::Hybrid(hybrid) => hybrid
                 .vanilla
                 .as_deref()
-                .filter(|_| hybrid.phases.vanilla_structures)
+                .filter(|_| hybrid.uses_vanilla_structures())
                 .map(|v| &v.global_structure_cache)
-                .or_else(|| hybrid.custom.global_structure_cache()),
+                .or_else(|| {
+                    hybrid
+                        .base
+                        .as_ref()
+                        .and_then(|base| base.global_structure_cache())
+                }),
+        }
+    }
+
+    /// The vanilla generator of a noise or hybrid world, to share when the world gets a new one.
+    #[must_use]
+    pub fn vanilla(&self) -> Option<&Arc<VanillaGenerator>> {
+        match self {
+            Self::Noise(noise_gen) => Some(noise_gen),
+            Self::Hybrid(hybrid) => hybrid.vanilla.as_ref(),
+            Self::Flat(_) | Self::Custom(_) => None,
         }
     }
 
@@ -281,14 +638,7 @@ impl WorldGenerator {
                 .find_spawn_position()
                 .unwrap_or(pumpkin_util::math::position::BlockPos::ZERO),
             Self::Hybrid(hybrid) => hybrid
-                .custom
                 .find_spawn_position()
-                .or_else(|| {
-                    hybrid
-                        .vanilla
-                        .as_deref()
-                        .map(VanillaGenerator::find_spawn_position)
-                })
                 .unwrap_or(pumpkin_util::math::position::BlockPos::ZERO),
             Self::Flat(_) => pumpkin_util::math::position::BlockPos::ZERO,
         }
@@ -616,7 +966,7 @@ mod tests {
     fn other_dimensions_do_not_calculate_overworld_strongholds() {
         for dimension in [Dimension::THE_NETHER, Dimension::THE_END] {
             let generator = VanillaGenerator::new(Seed(42), dimension);
-            let world_gen = WorldGenerator::Noise(Box::new(generator));
+            let world_gen = WorldGenerator::Noise(std::sync::Arc::new(generator));
             let mut chunk = ProtoChunk::new(0, 0, &world_gen);
             let WorldGenerator::Noise(generator) = &world_gen else {
                 unreachable!()
@@ -721,5 +1071,113 @@ mod tests {
 
         assert_eq!(chunk.top_block_wg_height_exclusive(4, 4), 65);
         assert_eq!(chunk.ocean_floor_wg_height_exclusive(4, 4), 65);
+    }
+
+    #[test]
+    fn hybrid_base_runs_first_and_overlays_follow_in_priority_order() {
+        use std::sync::{Mutex, PoisonError};
+
+        struct Recorder {
+            id: &'static str,
+            log: Arc<Mutex<Vec<(&'static str, bool)>>>,
+        }
+
+        impl CustomChunkGenerator for Recorder {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+
+            fn seed(&self) -> u64 {
+                0
+            }
+
+            fn step_to_noise_with_vanilla(
+                &self,
+                chunk: &mut ProtoChunk,
+                _vanilla: Option<&VanillaGenerator>,
+                run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+            ) {
+                if let Some(run_vanilla) = run_vanilla {
+                    run_vanilla(chunk);
+                }
+                self.log
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push((self.id, run_vanilla.is_some()));
+            }
+        }
+
+        let log = Arc::new(Mutex::new(Vec::new()));
+        let recorder = |id| {
+            Arc::new(Recorder {
+                id,
+                log: log.clone(),
+            })
+        };
+        let noise_only = OverlayPhases {
+            noise: true,
+            ..OverlayPhases::default()
+        };
+
+        let base = HybridChunkGenerator::new(
+            Some(Arc::new(VanillaGenerator::new(
+                Seed(0),
+                Dimension::OVERWORLD,
+            ))),
+            Some(recorder("base")),
+            GeneratorPhases {
+                noise: PhaseMode::Custom,
+                ..GeneratorPhases::default()
+            },
+        );
+        let (hybrid, _) = base.with_overlay(10, None, recorder("p10_first"), noise_only);
+        let (hybrid, _) = hybrid.with_overlay(-5, None, recorder("p-5"), noise_only);
+        let (hybrid, _) = hybrid.with_overlay(10, None, recorder("p10_second"), noise_only);
+        let (hybrid, _) =
+            hybrid.with_overlay(0, None, recorder("features_only"), OverlayPhases::default());
+
+        let world_gen = WorldGenerator::Hybrid(Box::new(hybrid));
+        let mut chunk = ProtoChunk::new(0, 0, &world_gen);
+        let WorldGenerator::Hybrid(hybrid) = &world_gen else {
+            unreachable!()
+        };
+
+        let vanilla_calls = std::cell::Cell::new(0u32);
+        hybrid.run_chunk_stage(
+            &mut chunk,
+            hybrid.phases.noise,
+            |p| p.noise,
+            |_, _| vanilla_calls.set(vanilla_calls.get() + 1),
+            CustomChunkGenerator::step_to_noise_with_vanilla,
+        );
+
+        // Only the base gets `run_vanilla`; overlays run after it, ties in the order added.
+        assert_eq!(
+            *log.lock().unwrap_or_else(PoisonError::into_inner),
+            vec![
+                ("base", true),
+                ("p-5", false),
+                ("p10_first", false),
+                ("p10_second", false),
+            ]
+        );
+        assert_eq!(vanilla_calls.get(), 1);
+    }
+
+    #[test]
+    fn overlays_on_a_vanilla_world_keep_every_phase_vanilla() {
+        let vanilla = WorldGenerator::Noise(Arc::new(VanillaGenerator::new(
+            Seed(0),
+            Dimension::OVERWORLD,
+        )));
+        let Some(hybrid) = HybridChunkGenerator::from_world_generator(&vanilla) else {
+            panic!("a noise world can take overlays");
+        };
+
+        assert_eq!(hybrid.phases, GeneratorPhases::default());
+        let (WorldGenerator::Noise(original), Some(shared)) = (&vanilla, &hybrid.vanilla) else {
+            unreachable!()
+        };
+        assert!(Arc::ptr_eq(original, shared));
     }
 }
