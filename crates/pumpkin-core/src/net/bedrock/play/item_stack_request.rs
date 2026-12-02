@@ -383,6 +383,21 @@ impl BedrockClient {
                                 );
                             }
                         }
+                        ItemStackRequestAction::Consume { source, .. }
+                            if is_stonecutter
+                                && crafting_inputs_consumed
+                                && source.container_name.container_name
+                                    == ContainerName::StonecutterInput =>
+                        {
+                            // The craft already charged this input. Acknowledge the client's slot.
+                            let stack = get_slot_stack(&*screen_handler, &source, None);
+                            record_physical_read(
+                                &mut updates,
+                                source.container_name,
+                                source.slot_id,
+                                &stack,
+                            );
+                        }
                         ItemStackRequestAction::Destroy { count, source }
                         | ItemStackRequestAction::Consume { count, source } => {
                             if screen_handler.window_type()

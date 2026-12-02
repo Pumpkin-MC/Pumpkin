@@ -3162,6 +3162,108 @@ async fn java_container_drop_observer_sees_the_committed_slot() -> TestResult {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_stonecutter_craft_with_explicit_consume_spends_one_input() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::{
+        inventory::Inventory, screen_handler::ScreenHandler,
+        stonecutter_screen_handler::StonecutterScreenHandler,
+    };
+    use pumpkin_protocol::{
+        bedrock::server::item_stack_request::SItemStackRequest, serial::PacketRead,
+    };
+    use pumpkin_util::text::TextComponent;
+
+    // Bedrock 26.65: craft recipe 1470 once, consume 1 from StonecutterInput[3],
+    // then take 8 from CreatedOutput[50] to Cursor[0].
+    const TAKE: &[u8] = &[
+        0x01, 0x35, 0x03, 0x0a, 0x0c, 0xbe, 0x0b, 0x01, 0x05, 0x05, 0x01, 0x35, 0x00, 0x03, 0x9e,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x08, 0x3c, 0x00, 0x32, 0xe5, 0xff, 0xff, 0xff, 0x3b, 0x00,
+        0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xff, 0xff, 0xff, 0xff,
+    ];
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, mut packets) = bedrock_player(&server, &world, "jeb_").await?;
+    let screen = StonecutterScreenHandler::new(1, player.inventory(), None);
+    let input = screen.input_inventory.clone();
+    let cursor = screen.get_behaviour().cursor_stack.clone();
+    player.open_handled_screen_direct(
+        Arc::new(Mutex::new(screen)),
+        &TextComponent::text("Stonecutter"),
+    );
+    let client = player.client.bedrock().ok_or("Bedrock player")?;
+    for count in [3, 1] {
+        input.set_stack(0, ItemStack::new(count, &Item::COPPER_BLOCK));
+        while packets.try_recv().is_ok() {}
+        let mut wire = TAKE;
+        let request = SItemStackRequest::read(&mut wire)?;
+        assert!(wire.is_empty());
+        client.handle_item_stack_request(&player, request);
+        let remaining = input.get_stack(0);
+        assert_eq!(remaining.item_count, count - 1);
+        let net_id = (!remaining.is_empty()).then(|| remaining.uid.get());
+        assert_stonecutter_input_response(&mut packets, count - 1, net_id)?;
+        let mut carried = cursor.lock().unwrap_or_else(PoisonError::into_inner);
+        assert_eq!(carried.item, &Item::CUT_COPPER_SLAB);
+        assert_eq!(carried.item_count, 8);
+        *carried = ItemStack::EMPTY.clone();
+    }
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn assert_stonecutter_input_response(
+    packets: &mut BedrockQueue,
+    count: u8,
+    net_id: Option<i32>,
+) -> TestResult {
+    use pumpkin_protocol::{
+        Packet,
+        bedrock::{
+            client::item_stack_response::CItemStackResponse,
+            network_item::{ContainerName, FullContainerName},
+        },
+        codec::{var_int::VarInt, var_uint::VarUInt},
+        serial::PacketRead,
+    };
+
+    let payload = std::iter::from_fn(|| packets.try_recv().ok())
+        .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+        .find_map(|(id, payload)| {
+            (i32::from(id) == CItemStackResponse::PACKET_ID).then_some(payload)
+        })
+        .ok_or("Stonecutter acknowledgement")?;
+    let mut wire = payload.as_ref();
+    assert_eq!(VarUInt::read(&mut wire)?.0, 1);
+    assert_eq!(u8::read(&mut wire)?, 0);
+    assert_eq!(VarInt::read(&mut wire)?.0, -27);
+    assert!(bool::read(&mut wire)?);
+    let mut input_slot = None;
+    for _ in 0..VarUInt::read(&mut wire)?.0 {
+        let container = FullContainerName::read(&mut wire)?;
+        for _ in 0..VarUInt::read(&mut wire)?.0 {
+            let [requested, slot, amount] = <[u8; 3]>::read(&mut wire)?;
+            let stack_id = if bool::read(&mut wire)? {
+                Some(VarInt::read(&mut wire)?.0)
+            } else {
+                None
+            };
+            String::read(&mut wire)?;
+            if bool::read(&mut wire)? {
+                String::read(&mut wire)?;
+            }
+            VarInt::read(&mut wire)?;
+            if container.container_name == ContainerName::StonecutterInput && requested == 3 {
+                assert!(input_slot.replace((slot, amount, stack_id)).is_none());
+            }
+        }
+    }
+    assert!(wire.is_empty());
+    assert_eq!(input_slot, Some((3, count, net_id)));
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_stonecutter_preview_spends_the_paid_output_once() -> TestResult {
     use pumpkin_data::{item::Item, item_stack::ItemStack};
     use pumpkin_inventory::{
