@@ -13,11 +13,48 @@ interface worldgen-chunk {
         features,
     }
 
+    /// Heightmap filter used by `get-top-y-by-kind` and `get-heightmap-by-kind`.
+    enum heightmap-kind {
+        /// Highest non-air block (including liquids and leaves).
+        world-surface,
+        /// Highest solid, non-liquid block (skips water and lava).
+        ocean-floor,
+        /// Highest solid or liquid block.
+        motion-blocking,
+        /// Highest solid or liquid block, skipping leaves.
+        motion-blocking-no-leaves,
+    }
+
+    /// 90-degree step rotation around the vertical Y axis.
+    enum block-rotation {
+        none,
+        clockwise-90,
+        clockwise-180,
+        counterclockwise-90,
+    }
+
+    /// Axis mirror transformation.
+    enum block-mirror {
+        none,
+        left-right,
+        front-back,
+    }
+
     /// Resolves a block's default state ID by registry name (e.g. "minecraft:moss_block" or "moss_block").
     get-default-block-state: func(name: string) -> option<u16>;
 
     /// Resolves a block state ID by registry name and property key-value pairs.
     resolve-block-state: func(name: string, properties: list<tuple<string, string>>) -> option<u16>;
+
+    /// Returns whether the block belonging to `state-id` is a member of `tag`
+    /// (e.g. "#minecraft:base_stone_overworld" or "minecraft:leaves").
+    is-block-in-tag: func(state-id: u16, tag: string) -> bool;
+
+    /// Rotates directional properties (`facing`, `axis`, `rotation`) of `state-id`.
+    rotate-block-state: func(state-id: u16, rotation: block-rotation) -> u16;
+
+    /// Mirrors directional properties (`facing`, `rotation`) of `state-id`.
+    mirror-block-state: func(state-id: u16, mirror: block-mirror) -> u16;
 
     /// Mutable 16x16 chunk column exposed during a single generation stage.
     /// During the `features` phase, 3x3 neighbor chunk access is available via the `*-neighbor-*` methods.
@@ -26,19 +63,27 @@ interface worldgen-chunk {
         get-z: func() -> s32;
         get-min-y: func() -> s32;
         get-height: func() -> u32;
+        get-sea-level: func() -> s32;
+        get-dimension: func() -> string;
 
         // Block queries and edits within the center chunk (x, z in 0..16).
         set-block-state-id: func(x: u8, y: s32, z: u8, state-id: u16);
         get-block-state-id: func(x: u8, y: s32, z: u8) -> u16;
         is-air: func(x: u8, y: s32, z: u8) -> bool;
+        is-solid: func(x: u8, y: s32, z: u8) -> bool;
+        is-liquid: func(x: u8, y: s32, z: u8) -> bool;
         /// Replaces the block at `(x, y, z)` only if its current state equals `expected-state`.
         replace-block: func(x: u8, y: s32, z: u8, expected-state: u16, new-state: u16) -> bool;
-        /// Returns the highest non-air Y coordinate at `(x, z)`, or `min-y - 1` if the column is empty.
+        /// Returns the highest non-air Y coordinate at `(x, z)`, or `min-y - 1` if empty.
         get-top-y: func(x: u8, z: u8) -> s32;
+        /// Returns the highest Y coordinate matching `kind` at `(x, z)`, or `min-y - 1` if empty.
+        get-top-y-by-kind: func(x: u8, z: u8, kind: heightmap-kind) -> s32;
 
         // Column, section, and batch block operations.
         /// Returns 256 top non-air Y coordinates indexed as `x * 16 + z` (`min-y - 1` if empty).
         get-heightmap: func() -> list<s32>;
+        /// Returns 256 top Y coordinates matching `kind` indexed as `x * 16 + z` (`min-y - 1` if empty).
+        get-heightmap-by-kind: func(kind: heightmap-kind) -> list<s32>;
         /// Reads block state IDs in the vertical range `min-y..=max-y` at `(x, z)`.
         get-column-blocks: func(x: u8, z: u8, min-y: s32, max-y: s32) -> list<u16>;
         /// Writes block state IDs starting at `(x, min-y, z)` going upward.
@@ -53,6 +98,9 @@ interface worldgen-chunk {
         fill-layer: func(y: s32, state-id: u16);
         fill-range: func(x: u8, min-y: s32, max-y: s32, z: u8, state-id: u16);
         fill-cuboid: func(min-x: u8, min-y: s32, min-z: u8, max-x: u8, max-y: s32, max-z: u8, state-id: u16);
+
+        /// Queues a pending block entity from raw NBT bytes at `(x, y, z)` in the center chunk.
+        set-block-entity-nbt: func(x: u8, y: s32, z: u8, nbt: list<u8>) -> result<_, string>;
 
         // Biome queries and edits.
         get-biome-id: func(x: u8, y: s32, z: u8) -> u8;
@@ -79,4 +127,7 @@ world worldgen-worker {
 
     /// Invoked synchronously on a chunk generation worker thread for each enabled phase.
     export generate-phase: func(phase: worldgen-phase, chunk: borrow<worldgen-chunk-buffer>);
+
+    /// Optional spawn position override `(x, y, z)` for this world. Return `none` to fall back to vanilla/origin.
+    export find-spawn-position: func() -> option<tuple<s32, s32, s32>>;
 }

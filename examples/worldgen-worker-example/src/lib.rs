@@ -6,7 +6,7 @@ wit_bindgen::generate!({
 });
 
 use pumpkin::plugin::biomes::Biome;
-use pumpkin::plugin::worldgen_chunk;
+use pumpkin::plugin::worldgen_chunk::{self, HeightmapKind};
 
 enum WorkerMode {
     HybridCrystal {
@@ -95,16 +95,17 @@ impl Guest for ExampleWorldgenWorker {
                 } => match phase {
                     WorldgenPhase::Surface => {
                         let min_y = chunk.get_min_y();
-                        let heightmap = chunk.get_heightmap();
+                        let sea_level = chunk.get_sea_level();
+                        let heightmap = chunk.get_heightmap_by_kind(HeightmapKind::OceanFloor);
                         let mut batch = Vec::with_capacity(768);
 
                         for x in 0..16u8 {
                             for z in 0..16u8 {
                                 let top_y = heightmap[(x as usize) * 16 + (z as usize)];
-                                if top_y < 63 || top_y < min_y {
+                                if top_y < sea_level || top_y < min_y {
                                     continue;
                                 }
-                                if chunk.get_block_state_id(x, top_y, z) == *water_state {
+                                if chunk.is_liquid(x, top_y + 1, z) {
                                     continue;
                                 }
 
@@ -230,6 +231,13 @@ impl Guest for ExampleWorldgenWorker {
                 },
             }
         });
+    }
+
+    fn find_spawn_position() -> Option<(i32, i32, i32)> {
+        CONFIG.with(|cell| match cell.borrow().as_ref().map(|cfg| &cfg.mode) {
+            Some(WorkerMode::PlotGrid { .. }) => Some((16, 65, 16)),
+            _ => None,
+        })
     }
 }
 
