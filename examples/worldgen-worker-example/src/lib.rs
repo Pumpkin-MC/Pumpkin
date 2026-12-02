@@ -57,7 +57,10 @@ impl WorldgenGenerator for ExampleWorldgenWorker {
                 corner_light: block_or("minecraft:sea_lantern", 1),
             },
             2 => WorkerMode::SkyIslands(Box::new(SkyIslands::new(seed))),
-            3 => WorkerMode::TerraOverworld(Box::new(TerraOverworld::new(seed))),
+            3 => WorkerMode::TerraOverworld(Box::new(TerraOverworld::new(
+                seed,
+                config.get(1..).unwrap_or(&[]),
+            ))),
             _ => WorkerMode::HybridCrystal {
                 lowland_surface: block_or("minecraft:moss_block", 1),
                 subsurface: block_or("minecraft:blackstone", 1),

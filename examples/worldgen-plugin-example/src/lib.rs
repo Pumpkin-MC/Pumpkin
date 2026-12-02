@@ -6,7 +6,7 @@ use pumpkin_plugin_api_v0_2::{
     host::{
         command::{Command, CommandError, CommandSender, ConsumedArgs},
         permission::{Permission, PermissionDefault},
-        server::Dimension,
+        server::{CustomBiomeConfig, Dimension},
         world::{GeneratorPhases, PhaseMode},
     },
     register_plugin,
@@ -125,6 +125,55 @@ impl Plugin for WorldgenExamplePlugin {
             )
             .await?;
 
+        let sakura_biome_id = server.register_custom_biome(&CustomBiomeConfig {
+            id: "worldgen_example:sakura_valley".to_string(),
+            has_precipitation: true,
+            temperature: 0.75,
+            downfall: 0.8,
+            sky_color: 0xC4B5FD,
+            fog_color: Some(0xEDE9FE),
+            water_color: 0x2DD4BF,
+            water_fog_color: Some(0x0F766E),
+            grass_color: Some(0x5CE67A),
+            foliage_color: Some(0xFF99CC),
+        })?;
+        let autumn_biome_id = server.register_custom_biome(&CustomBiomeConfig {
+            id: "worldgen_example:autumn_forest".to_string(),
+            has_precipitation: true,
+            temperature: 0.65,
+            downfall: 0.55,
+            sky_color: 0x93C5FD,
+            fog_color: Some(0xFDE68A),
+            water_color: 0x2563EB,
+            water_fog_color: Some(0x1E3A8A),
+            grass_color: Some(0xC89D3C),
+            foliage_color: Some(0xD95D24),
+        })?;
+        let canyon_biome_id = server.register_custom_biome(&CustomBiomeConfig {
+            id: "worldgen_example:red_canyon".to_string(),
+            has_precipitation: false,
+            temperature: 1.8,
+            downfall: 0.0,
+            sky_color: 0x6EB1FF,
+            fog_color: Some(0xE8B490),
+            water_color: 0x1FB6A6,
+            water_fog_color: Some(0x0E5A52),
+            grass_color: Some(0xB88B4A),
+            foliage_color: Some(0x9E814D),
+        })?;
+        let alpine_biome_id = server.register_custom_biome(&CustomBiomeConfig {
+            id: "worldgen_example:snowy_alpine".to_string(),
+            has_precipitation: true,
+            temperature: -0.5,
+            downfall: 0.9,
+            sky_color: 0x5B8DEF,
+            fog_color: Some(0xD8ECFF),
+            water_color: 0x1E5AA8,
+            water_fog_color: Some(0x0B2545),
+            grass_color: Some(0x76B39D),
+            foliage_color: Some(0x4F8A6E),
+        })?;
+
         let terra_phases = GeneratorPhases {
             biomes: PhaseMode::Custom,
             noise: PhaseMode::Custom,
@@ -139,7 +188,13 @@ impl Plugin for WorldgenExamplePlugin {
                 Dimension::Overworld,
                 None,
                 WORKER_WASM.to_vec(),
-                vec![3],
+                vec![
+                    3,
+                    sakura_biome_id,
+                    autumn_biome_id,
+                    canyon_biome_id,
+                    alpine_biome_id,
+                ],
                 terra_phases,
             )
             .await?;
