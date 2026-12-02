@@ -18,6 +18,7 @@ mod entities_and_ai;
 mod fluids_and_sponge;
 mod fox;
 mod furnace_smelting;
+mod goat;
 mod golems;
 mod lamps_bulbs_and_noteblocks_extended;
 mod leashed_bucket;
@@ -87,6 +88,9 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
         register_test_function("pumpkin:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);
         register_test_function("pumpkin:fox_trust_and_breeding_inheritance", fox::test_fox_trust_and_breeding_inheritance);
+        register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);
+        register_test_function("pumpkin:goat_rams_target_with_damage_and_knockback", goat::test_goat_rams_target_with_damage_and_knockback);
+        register_test_function("pumpkin:goat_snaps_horn_on_block", goat::test_goat_snaps_horn_on_block);
         register_test_function("pumpkin:polar_bear_cub_defense_and_target_lifecycle", polar_bear::test_polar_bear_cub_defense_and_target_lifecycle);
         register_test_function("pumpkin:shearing_tool_loot_and_item_events", sheep_shearing::test_shearing_tool_loot_and_item_events);
         register_test_function("pumpkin:sign_authorization_click_commands_and_applicators", sign_authorization::test_sign_authorization_click_commands_and_applicators);

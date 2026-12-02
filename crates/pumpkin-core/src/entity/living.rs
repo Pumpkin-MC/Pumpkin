@@ -3458,7 +3458,7 @@ impl LivingEntity {
     /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
     /// damage reduction, item durability loss, and attacker weapon disable cooldown.
     #[allow(clippy::too_many_lines)]
-    fn apply_item_blocking(
+    pub(crate) fn apply_item_blocking(
         &self,
         caller: &dyn EntityBase,
         world: &crate::world::World,
@@ -4630,6 +4630,39 @@ impl LivingEntity {
         self.damage_with_context(caller, amount, damage_type, None, None, None)
     }
 
+    /// Vanilla `LivingEntity.knockback`.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn knockback(
+        &self,
+        caller: &dyn EntityBase,
+        strength: f64,
+        x: f64,
+        z: f64,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        damage: f32,
+    ) {
+        if caller.get_mob().is_some_and(|mob| {
+            mob.mob_knockback(
+                strength,
+                x,
+                z,
+                cause.or(source).map(EntityBase::get_entity),
+                damage,
+                false,
+            )
+        }) {
+            return;
+        }
+        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
+        self.entity.apply_knockback(
+            knockback_after_resistance(strength, resistance),
+            x,
+            z,
+            source.map(EntityBase::get_entity),
+        );
+    }
+
     /// Vanilla `LivingEntity.dealDefaultKnockback`.
     // Callers pass the hit point as `position` for projectiles, so the source entity goes first.
     pub(crate) fn deal_default_knockback(
@@ -4653,25 +4686,7 @@ impl LivingEntity {
                     (pos.x - target_pos.x, pos.z - target_pos.z)
                 })
         };
-        if caller.get_mob().is_some_and(|mob| {
-            mob.mob_knockback(
-                0.4,
-                dx,
-                dz,
-                cause.or(source).map(EntityBase::get_entity),
-                damage,
-                false,
-            )
-        }) {
-            return;
-        }
-        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
-        self.entity.apply_knockback(
-            knockback_after_resistance(0.4, resistance),
-            dx,
-            dz,
-            source.map(EntityBase::get_entity),
-        );
+        self.knockback(caller, 0.4, dx, dz, source, cause, damage);
     }
 }
 
