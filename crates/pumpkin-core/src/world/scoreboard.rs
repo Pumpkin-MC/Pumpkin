@@ -1,4 +1,4 @@
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
@@ -966,6 +966,19 @@ impl BedrockObjectivePacket {
 }
 
 impl BedrockScoreboard {
+    pub(crate) fn remove_from_bedrock_client(&self, client: &BedrockClient) {
+        let names: FxHashSet<_> = self
+            .objectives
+            .keys()
+            .chain(self.display_slots.values())
+            .collect();
+        for name in names {
+            client.try_enqueue_client_packet(&BRemoveObjective {
+                objective_name: name.clone(),
+            });
+        }
+    }
+
     fn insert_objective(&mut self, objective: BedrockObjective) -> String {
         let name = objective.name.clone();
         if matches!(self.sidebar, BedrockSidebar::Unassigned)

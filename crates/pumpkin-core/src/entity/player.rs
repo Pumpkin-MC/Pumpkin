@@ -155,13 +155,30 @@ impl BedrockPlayer<'_> {
     }
 
     pub fn set_scoreboard(&self, scoreboard: Option<BedrockScoreboard>) {
-        *self
-            .0
+        let player = self.0;
+        let world = player.world();
+        let shared = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut custom = player
             .custom_scoreboard
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            scoreboard.map(CustomScoreboard::Bedrock);
-        self.0.send_scoreboard();
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let ready = player.can_receive_scoreboard_updates();
+        if ready
+            && let Some(CustomScoreboard::Bedrock(previous)) = custom.as_ref()
+            && let Some(client) = player.client.bedrock()
+        {
+            previous.remove_from_bedrock_client(client);
+        }
+        *custom = scoreboard.map(CustomScoreboard::Bedrock);
+        if ready {
+            match custom.as_ref() {
+                Some(CustomScoreboard::Bedrock(board)) => board.send_to_player(player),
+                _ => shared.send_to_player(player),
+            }
+        }
     }
 
     pub fn reset_scoreboard(&self) {
@@ -4829,6 +4846,10 @@ impl Player {
     pub fn reset_scoreboard(&self) {
         if let Some(java) = self.as_java() {
             java.reset_scoreboard();
+            return;
+        }
+        if let Some(bedrock) = self.as_bedrock() {
+            bedrock.reset_scoreboard();
             return;
         }
         *self

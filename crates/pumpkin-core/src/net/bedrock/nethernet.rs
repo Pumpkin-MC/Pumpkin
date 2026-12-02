@@ -18,6 +18,7 @@ mod scoreboard_tests {
     use std::sync::Arc;
 
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+    use pumpkin_protocol::bedrock::client::remove_objective::CRemoveObjective;
     use pumpkin_protocol::bedrock::client::set_display_objective::CSetDisplayObjective;
     use pumpkin_protocol::bedrock::client::set_score::CSetScore;
     use pumpkin_protocol::bedrock::server::set_local_player_as_initialized::SSetLocalPlayerAsInitialized;
@@ -31,9 +32,10 @@ mod scoreboard_tests {
     use crate::command::CommandSender;
     use crate::data::VanillaData;
     use crate::entity::player::Player;
-    use crate::net::bedrock::BedrockClient;
+    use crate::net::bedrock::{BedrockClient, OutgoingPacket};
     use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
     use crate::server::Server;
+    use crate::world::scoreboard::{BedrockScoreboardBuilder, BedrockSortOrder};
 
     struct TestPeerHandler;
 
@@ -77,6 +79,47 @@ mod scoreboard_tests {
         let value = i32::read(&mut payload)?;
         assert_eq!(String::read(&mut payload)?, "Steve");
         Ok((id, value))
+    }
+
+    fn assert_private_scoreboard_reset(
+        player: &Player,
+        queue: &mut tokio::sync::mpsc::UnboundedReceiver<OutgoingPacket>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let bedrock = player.as_bedrock().ok_or("a Bedrock client")?;
+        let private = BedrockScoreboardBuilder::new()
+            .objective("private", "Private", BedrockSortOrder::Ascending)
+            .build();
+        bedrock.set_scoreboard(Some(private));
+        let mut sidebar_seen = false;
+        while let Ok(packet) = queue.try_recv() {
+            let mut payload = packet.data.as_ref();
+            if VarUInt::read(&mut payload)?.0 as i32 == CSetDisplayObjective::PACKET_ID
+                && String::read(&mut payload)? == "sidebar"
+                && String::read(&mut payload)? == "private"
+            {
+                sidebar_seen = true;
+            }
+        }
+        assert!(sidebar_seen);
+
+        player.reset_scoreboard();
+        let packet = queue.try_recv()?;
+        let mut payload = packet.data.as_ref();
+        assert_eq!(
+            VarUInt::read(&mut payload)?.0 as i32,
+            CRemoveObjective::PACKET_ID
+        );
+        assert_eq!(String::read(&mut payload)?, "private");
+
+        let packet = queue.try_recv()?;
+        let mut payload = packet.data.as_ref();
+        assert_eq!(
+            VarUInt::read(&mut payload)?.0 as i32,
+            CSetDisplayObjective::PACKET_ID
+        );
+        assert_eq!(String::read(&mut payload)?, "list");
+        assert_eq!(String::read(&mut payload)?, "kills");
+        Ok(())
     }
 
     #[tokio::test]
@@ -177,6 +220,9 @@ mod scoreboard_tests {
             return Err(format!("expected snapshot and live scores, got {scores:?}").into());
         };
         assert_eq!(snapshot_id, live_id);
+        run("scoreboard objectives setdisplay sidebar")?;
+        run("scoreboard objectives setdisplay list kills")?;
+        assert_private_scoreboard_reset(&player, &mut queue)?;
         client.session.close().await;
         world.level.shutdown().await;
         Ok(())
