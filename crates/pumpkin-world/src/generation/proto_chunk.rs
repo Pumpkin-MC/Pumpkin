@@ -224,6 +224,17 @@ impl ProtoChunk {
                     .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
                 (shape.height, shape.min_y, noise_gen.settings.sea_level)
             }
+            super::generator::WorldGenerator::Hybrid(hybrid) => {
+                if let Some(noise_gen) = hybrid.vanilla.as_deref() {
+                    let shape = noise_gen
+                        .settings
+                        .shape
+                        .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+                    (shape.height, shape.min_y, noise_gen.settings.sea_level)
+                } else {
+                    (height, bottom_y, 63)
+                }
+            }
             super::generator::WorldGenerator::Flat(_)
             | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
         };
@@ -232,6 +243,10 @@ impl ProtoChunk {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.default_block,
             super::generator::WorldGenerator::Flat(_) => Block::AIR.default_state,
             super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.default_block(),
+            super::generator::WorldGenerator::Hybrid(hybrid) => hybrid
+                .vanilla
+                .as_deref()
+                .map_or_else(|| hybrid.custom.default_block(), |v| v.default_block),
         };
         let biome_mixer_seed = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.biome_mixer_seed,
@@ -239,6 +254,10 @@ impl ProtoChunk {
                 crate::biome::hash_seed(flat_gen.seed)
             }
             super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.biome_mixer_seed(),
+            super::generator::WorldGenerator::Hybrid(hybrid) => hybrid
+                .vanilla
+                .as_deref()
+                .map_or_else(|| hybrid.custom.biome_mixer_seed(), |v| v.biome_mixer_seed),
         };
 
         let default_heightmap = [(bottom_y as i16) - 1; CHUNK_AREA];

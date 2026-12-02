@@ -556,6 +556,91 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
             .map_err(|_| wasmtime::Error::msg("failed to add world resource"))
     }
 
+    async fn create_world_with_worker(
+        accessor: &Accessor<PluginHostState, Self>,
+        _rep: Resource<Server>,
+        name: String,
+        dimension: Dimension,
+        seed: Option<i64>,
+        wasm_bytes: Vec<u8>,
+        config: Vec<u8>,
+        phases: pumpkin::plugin::world::GeneratorPhases,
+    ) -> wasmtime::Result<Result<Resource<pumpkin::plugin::world::World>, String>> {
+        let server = accessor.server()?;
+
+        let internal_dim = match dimension {
+            Dimension::Overworld => pumpkin_data::dimension::Dimension::OVERWORLD,
+            Dimension::Nether => pumpkin_data::dimension::Dimension::THE_NETHER,
+            Dimension::End => pumpkin_data::dimension::Dimension::THE_END,
+        };
+        let convert_mode = |mode: pumpkin::plugin::world::PhaseMode| match mode {
+            pumpkin::plugin::world::PhaseMode::Vanilla => {
+                pumpkin_world::generation::generator::PhaseMode::Vanilla
+            }
+            pumpkin::plugin::world::PhaseMode::Custom => {
+                pumpkin_world::generation::generator::PhaseMode::Custom
+            }
+            pumpkin::plugin::world::PhaseMode::VanillaThenCustom => {
+                pumpkin_world::generation::generator::PhaseMode::VanillaThenCustom
+            }
+        };
+        let internal_phases = pumpkin_world::generation::generator::GeneratorPhases {
+            biomes: convert_mode(phases.biomes),
+            noise: convert_mode(phases.noise),
+            surface: convert_mode(phases.surface),
+            carvers: convert_mode(phases.carvers),
+            features: convert_mode(phases.features),
+            structures: convert_mode(phases.structures),
+        };
+
+        let resolved_seed =
+            seed.unwrap_or_else(|| server.level_info.load().world_gen_settings.seed);
+        let seed_u64 = resolved_seed as u64;
+
+        let worker = match run_blocking(accessor, move || {
+            crate::worldgen_worker::SyncWasmWorldgen::new(
+                &wasm_bytes,
+                internal_dim.clone(),
+                seed_u64,
+                config,
+            )
+            .map(|worker| (worker, internal_dim))
+        })
+        .await?
+        {
+            Ok((worker, dim)) => (std::sync::Arc::new(worker), dim),
+            Err(err) => return Ok(Err(err.to_string())),
+        };
+
+        let (worker, dim) = worker;
+        let world = run_blocking(accessor, move || {
+            let vanilla = internal_phases.uses_vanilla().then(|| {
+                Box::new(
+                    pumpkin_world::generation::generator::VanillaGenerator::new_with_settings(
+                        pumpkin_util::world_seed::Seed(seed_u64),
+                        dim.clone(),
+                        None,
+                    ),
+                )
+            });
+            let hybrid = pumpkin_world::generation::generator::HybridChunkGenerator {
+                vanilla,
+                custom: worker,
+                phases: internal_phases,
+            };
+            let world_gen = std::sync::Arc::new(
+                pumpkin_world::generation::generator::WorldGenerator::Hybrid(Box::new(hybrid)),
+            );
+            server.create_world_with_generator(name, dim, Some(resolved_seed), Some(world_gen))
+        })
+        .await?;
+
+        let res = accessor
+            .add_res(world)
+            .map_err(|_| wasmtime::Error::msg("failed to add world resource"))?;
+        Ok(Ok(res))
+    }
+
     async fn unload_world(
         accessor: &Accessor<PluginHostState, Self>,
         _rep: Resource<Server>,

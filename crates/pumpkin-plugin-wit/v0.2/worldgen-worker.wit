@@ -1,0 +1,82 @@
+package pumpkin:plugin@0.2.0;
+
+/// Chunk-buffer interface exposed to parallel worldgen workers.
+interface worldgen-chunk {
+    use biomes.{biome};
+
+    /// Generation stage passed to a worldgen worker.
+    enum worldgen-phase {
+        biomes,
+        noise,
+        surface,
+        carvers,
+        features,
+    }
+
+    /// Resolves a block's default state ID by registry name (e.g. "minecraft:moss_block" or "moss_block").
+    get-default-block-state: func(name: string) -> option<u16>;
+
+    /// Resolves a block state ID by registry name and property key-value pairs.
+    resolve-block-state: func(name: string, properties: list<tuple<string, string>>) -> option<u16>;
+
+    /// Mutable 16x16 chunk column exposed during a single generation stage.
+    /// During the `features` phase, 3x3 neighbor chunk access is available via the `*-neighbor-*` methods.
+    resource worldgen-chunk-buffer {
+        get-x: func() -> s32;
+        get-z: func() -> s32;
+        get-min-y: func() -> s32;
+        get-height: func() -> u32;
+
+        // Block queries and edits within the center chunk (x, z in 0..16).
+        set-block-state-id: func(x: u8, y: s32, z: u8, state-id: u16);
+        get-block-state-id: func(x: u8, y: s32, z: u8) -> u16;
+        is-air: func(x: u8, y: s32, z: u8) -> bool;
+        /// Replaces the block at `(x, y, z)` only if its current state equals `expected-state`.
+        replace-block: func(x: u8, y: s32, z: u8, expected-state: u16, new-state: u16) -> bool;
+        /// Returns the highest non-air Y coordinate at `(x, z)`, or `min-y - 1` if the column is empty.
+        get-top-y: func(x: u8, z: u8) -> s32;
+
+        // Column, section, and batch block operations.
+        /// Returns 256 top non-air Y coordinates indexed as `x * 16 + z` (`min-y - 1` if empty).
+        get-heightmap: func() -> list<s32>;
+        /// Reads block state IDs in the vertical range `min-y..=max-y` at `(x, z)`.
+        get-column-blocks: func(x: u8, z: u8, min-y: s32, max-y: s32) -> list<u16>;
+        /// Writes block state IDs starting at `(x, min-y, z)` going upward.
+        set-column-blocks: func(x: u8, z: u8, min-y: s32, states: list<u16>);
+        /// Writes a batch of `(x, y, z, state-id)` entries into the center chunk.
+        set-blocks-batch: func(blocks: list<tuple<u8, s32, u8, u16>>);
+        /// Reads a 16x16x16 section (4096 state IDs ordered `local_y * 256 + z * 16 + x`).
+        get-section-blocks: func(section-y: s32) -> list<u16>;
+        /// Writes a 16x16x16 section (4096 state IDs ordered `local_y * 256 + z * 16 + x`).
+        set-section-blocks: func(section-y: s32, states: list<u16>);
+
+        fill-layer: func(y: s32, state-id: u16);
+        fill-range: func(x: u8, min-y: s32, max-y: s32, z: u8, state-id: u16);
+        fill-cuboid: func(min-x: u8, min-y: s32, min-z: u8, max-x: u8, max-y: s32, max-z: u8, state-id: u16);
+
+        // Biome queries and edits.
+        get-biome-id: func(x: u8, y: s32, z: u8) -> u8;
+        set-biome: func(x: u8, y: s32, z: u8, biome: biome);
+        fill-biome: func(biome: biome);
+        get-biomes-grid: func() -> list<u8>;
+        set-biomes-grid: func(biomes: list<u8>);
+
+        // 3x3 neighbor chunk access during `features` (dx, dz in -16..32 relative to center chunk).
+        has-neighbor-access: func() -> bool;
+        get-neighbor-block: func(dx: s32, y: s32, dz: s32) -> u16;
+        set-neighbor-block: func(dx: s32, y: s32, dz: s32, state-id: u16);
+        set-neighbor-blocks-batch: func(blocks: list<tuple<s32, s32, s32, u16>>);
+    }
+}
+
+/// Synchronous worldgen worker world without server, event, or I/O imports.
+world worldgen-worker {
+    import worldgen-chunk;
+    use worldgen-chunk.{worldgen-phase, worldgen-chunk-buffer};
+
+    /// Invoked once per pooled worker instance with the world seed and initial configuration bytes.
+    export init: func(seed: u64, config: list<u8>);
+
+    /// Invoked synchronously on a chunk generation worker thread for each enabled phase.
+    export generate-phase: func(phase: worldgen-phase, chunk: borrow<worldgen-chunk-buffer>);
+}
