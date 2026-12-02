@@ -583,6 +583,9 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
             pumpkin::plugin::world::PhaseMode::VanillaThenCustom => {
                 pumpkin_world::generation::generator::PhaseMode::VanillaThenCustom
             }
+            pumpkin::plugin::world::PhaseMode::CustomThenVanilla => {
+                pumpkin_world::generation::generator::PhaseMode::CustomThenVanilla
+            }
         };
         let internal_phases = pumpkin_world::generation::generator::GeneratorPhases {
             biomes: convert_mode(phases.biomes),

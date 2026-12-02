@@ -547,12 +547,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[index].get_proto_chunk_mut();
-                    if hybrid.phases.structures.runs_vanilla()
+                    let mode = hybrid.phases.structures;
+                    if mode.custom_first() {
+                        hybrid.custom.set_structure_starts(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.set_structure_starts(noise_gen);
                     }
-                    if hybrid.phases.structures.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.set_structure_starts(chunk);
                     }
                 }
@@ -569,12 +573,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[index].get_proto_chunk_mut();
-                    if hybrid.phases.structures.runs_vanilla()
+                    let mode = hybrid.phases.structures;
+                    if mode.custom_first() {
+                        hybrid.custom.set_structure_references(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.set_structure_references(noise_gen);
                     }
-                    if hybrid.phases.structures.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.set_structure_references(chunk);
                     }
                 }
@@ -593,12 +601,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[index].get_proto_chunk_mut();
-                    if hybrid.phases.biomes.runs_vanilla()
+                    let mode = hybrid.phases.biomes;
+                    if mode.custom_first() {
+                        hybrid.custom.step_to_biomes(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.step_to_biomes(noise_gen);
                     }
-                    if hybrid.phases.biomes.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.step_to_biomes(chunk);
                     }
                     chunk.stage = StagedChunkEnum::Biomes;
@@ -677,12 +689,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    if hybrid.phases.structures.runs_vanilla()
+                    let mode = hybrid.phases.structures;
+                    if mode.custom_first() {
+                        hybrid.custom.set_structure_starts(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.set_structure_starts(noise_gen);
                     }
-                    if hybrid.phases.structures.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.set_structure_starts(chunk);
                     }
                     chunk.stage = StagedChunkEnum::StructureStart;
@@ -705,12 +721,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    if hybrid.phases.structures.runs_vanilla()
+                    let mode = hybrid.phases.structures;
+                    if mode.custom_first() {
+                        hybrid.custom.set_structure_references(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.set_structure_references(noise_gen);
                     }
-                    if hybrid.phases.structures.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.set_structure_references(chunk);
                     }
                     chunk.stage = StagedChunkEnum::StructureReferences;
@@ -730,12 +750,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    if hybrid.phases.biomes.runs_vanilla()
+                    let mode = hybrid.phases.biomes;
+                    if mode.custom_first() {
+                        hybrid.custom.step_to_biomes(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.step_to_biomes(noise_gen);
                     }
-                    if hybrid.phases.biomes.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.step_to_biomes(chunk);
                     }
                     chunk.stage = StagedChunkEnum::Biomes;
@@ -755,12 +779,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    if hybrid.phases.noise.runs_vanilla()
+                    let mode = hybrid.phases.noise;
+                    if mode.custom_first() {
+                        hybrid.custom.step_to_noise(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.step_to_noise(noise_gen);
                     }
-                    if hybrid.phases.noise.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.step_to_noise(chunk);
                     }
                     chunk.stage = StagedChunkEnum::Noise;
@@ -783,7 +811,12 @@ impl Cache {
                     custom_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
-                    if hybrid.phases.surface.runs_vanilla()
+                    let mode = hybrid.phases.surface;
+                    if mode.custom_first() {
+                        let chunk = self.chunks[mid].get_proto_chunk_mut();
+                        hybrid.custom.step_to_surface(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         let surface_biomes = self
@@ -795,7 +828,7 @@ impl Cache {
                             .step_to_surface(noise_gen, &surface_biomes);
                     }
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    if hybrid.phases.surface.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.step_to_surface(chunk);
                     }
                     chunk.stage = StagedChunkEnum::Surface;
@@ -815,12 +848,16 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    if hybrid.phases.carvers.runs_vanilla()
+                    let mode = hybrid.phases.carvers;
+                    if mode.custom_first() {
+                        hybrid.custom.step_to_carvers(chunk);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         chunk.step_to_carvers(noise_gen);
                     }
-                    if hybrid.phases.carvers.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.step_to_carvers(chunk);
                     }
                     chunk.stage = StagedChunkEnum::Carvers;
@@ -841,7 +878,11 @@ impl Cache {
                     custom_gen.step_to_features(self, block_registry);
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
-                    if hybrid.phases.features.runs_vanilla()
+                    let mode = hybrid.phases.features;
+                    if mode.custom_first() {
+                        hybrid.custom.step_to_features(self, block_registry);
+                    }
+                    if mode.runs_vanilla()
                         && let Some(noise_gen) = hybrid.vanilla.as_deref()
                     {
                         ProtoChunk::generate_features_and_structure(
@@ -850,7 +891,7 @@ impl Cache {
                             &noise_gen.random_config,
                         );
                     }
-                    if hybrid.phases.features.runs_custom() {
+                    if mode.runs_custom() && !mode.custom_first() {
                         hybrid.custom.step_to_features(self, block_registry);
                     }
                     self.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
