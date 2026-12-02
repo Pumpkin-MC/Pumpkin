@@ -873,9 +873,17 @@ impl HostMob for PluginHostState {
         match holder {
             Some(h) => {
                 let holder = self.take(h)?;
+                if !Arc::ptr_eq(
+                    &entity.get_entity().world.load_full(),
+                    &holder.get_entity().world.load_full(),
+                ) {
+                    return Ok(());
+                }
                 entity.get_entity().leash_to(holder);
             }
-            None => entity.get_entity().unleash(),
+            None => {
+                entity.get_entity().unleash();
+            }
         }
         Ok(())
     }
