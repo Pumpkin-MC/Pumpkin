@@ -86,6 +86,53 @@ pub(super) async fn test_commands_gamemode_give_setblock(
     Ok(())
 }
 
+pub(super) async fn test_team_join_moves_membership(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(3, 3, 3).await?;
+    test.build_floor(3, 3, &Block::STONE).await?;
+    let player = test
+        .spawn_simulated_player(
+            "TeamTester",
+            Vector3::new(1.5, 1.0, 1.5),
+            GameMode::Survival,
+        )
+        .await?;
+    player.set_permission_level(PermissionLvl::Four)?;
+
+    let red = format!("red_{}", player.name());
+    let blue = format!("blue_{}", player.name());
+    player.run_command(&format!("team add {red}"))?;
+    player.run_command(&format!("team add {blue}"))?;
+    player.run_command(&format!("team join {red} @s"))?;
+    player.run_command(&format!("team join {blue} @s"))?;
+    player.run_command(&format!("team join {blue} @s"))?;
+
+    let world = server_world(&test)?;
+    let (red_empty, blue_has_player_once) = {
+        let scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            scoreboard
+                .get_team(&red)
+                .is_some_and(|team| team.players.is_empty()),
+            scoreboard.get_team(&blue).is_some_and(
+                |team| matches!(team.players.as_slice(), [name] if name == player.name()),
+            ),
+        )
+    };
+    player.run_command(&format!("team remove {red}"))?;
+    player.run_command(&format!("team remove {blue}"))?;
+
+    test.assert_true(red_empty, "The previous team still has a member")?;
+    test.assert_true(
+        blue_has_player_once,
+        "The destination should contain the player once",
+    )?;
+    test.succeed();
+    Ok(())
+}
+
 pub(super) async fn test_list_counts_visible_simulated_players(
     test: GameTestContext,
 ) -> GameTestResult<()> {
