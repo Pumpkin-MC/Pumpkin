@@ -61,11 +61,15 @@ enum VanillaRunner {
 }
 
 unsafe fn invoke_single_runner(data: *const (), chunk: &mut ProtoChunk) {
+    // SAFETY: `data` points to a stack-resident `&dyn Fn(&mut ProtoChunk)` in `invoke_phase`
+    // that outlives the synchronous `generate-phase` call.
     let runner = unsafe { *data.cast::<&dyn Fn(&mut ProtoChunk)>() };
     runner(chunk);
 }
 
 unsafe fn invoke_region_runner(data: *const (), cache: &mut Cache) {
+    // SAFETY: `data` points to a stack-resident `&dyn Fn(&mut Cache)` in `invoke_features`
+    // that outlives the synchronous `generate-phase` call.
     let runner = unsafe { *data.cast::<&dyn Fn(&mut Cache)>() };
     runner(cache);
 }
@@ -74,12 +78,16 @@ unsafe fn invoke_region_runner(data: *const (), cache: &mut Cache) {
 /// of a single synchronous `generate-phase` call.
 struct VanillaSamplerPtr(*const VanillaGenerator);
 
-// SAFETY: `HostWorldgenChunkBuffer` is only ever constructed on the Rayon thread executing
-// `invoke_phase` / `invoke_features`, accessed exclusively inside that synchronous call, and
-// unconditionally removed from the store's `ResourceTable` by `ScopedChunkGuard` before any
-// borrowed reference expires.
+// SAFETY: `ChunkTarget` is only constructed on the Rayon thread executing `invoke_phase` /
+// `invoke_features`, accessed exclusively inside that synchronous call, and removed from the
+// store's `ResourceTable` by `ScopedChunkGuard` before the borrowed reference expires.
 unsafe impl Send for ChunkTarget {}
+
+// SAFETY: `VanillaRunner` shares the same thread-confined synchronous lifetime as `ChunkTarget`.
 unsafe impl Send for VanillaRunner {}
+
+// SAFETY: `VanillaSamplerPtr` points to a `Sync` `VanillaGenerator` for the duration of the
+// synchronous call and is removed by `ScopedChunkGuard` before the borrow expires.
 unsafe impl Send for VanillaSamplerPtr {}
 
 pub struct HostWorldgenChunkBuffer {
@@ -96,22 +104,28 @@ pub struct HostWorldgenChunkBuffer {
 impl HostWorldgenChunkBuffer {
     fn center_chunk(&self) -> &ProtoChunk {
         match self.target {
-            ChunkTarget::Single(ptr) => unsafe { ptr.as_ref() },
+            ChunkTarget::Single(ptr) => {
+                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
+                unsafe { ptr.as_ref() }
+            }
             ChunkTarget::Region(ptr) => {
+                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
                 let cache = unsafe { ptr.as_ref() };
                 let mid = ((cache.size * cache.size) >> 1) as usize;
-                match &cache.chunks[mid] {
-                    Chunk::Proto(proto) => proto,
-                    Chunk::Level(_) => unreachable!("center chunk during features must be proto"),
-                }
+                cache.chunks[mid].get_proto_chunk()
             }
         }
     }
 
+    #[allow(clippy::needless_pass_by_ref_mut)]
     fn center_chunk_mut(&mut self) -> &mut ProtoChunk {
-        match self.target {
-            ChunkTarget::Single(mut ptr) => unsafe { ptr.as_mut() },
-            ChunkTarget::Region(mut ptr) => {
+        match &mut self.target {
+            ChunkTarget::Single(ptr) => {
+                // SAFETY: `&mut self` guarantees exclusive access to the scoped `ProtoChunk`.
+                unsafe { ptr.as_mut() }
+            }
+            ChunkTarget::Region(ptr) => {
+                // SAFETY: `&mut self` guarantees exclusive access to the scoped `Cache`.
                 let cache = unsafe { ptr.as_mut() };
                 let mid = ((cache.size * cache.size) >> 1) as usize;
                 cache.chunks[mid].get_proto_chunk_mut()
@@ -122,9 +136,11 @@ impl HostWorldgenChunkBuffer {
     fn neighbor_chunk(&self, offset_cx: i32, offset_cz: i32) -> Option<&ProtoChunk> {
         match self.target {
             ChunkTarget::Single(ptr) => {
-                (offset_cx == 0 && offset_cz == 0).then(|| unsafe { ptr.as_ref() })
+                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
+                (offset_cx == 0 && offset_cz == 0).then_some(unsafe { ptr.as_ref() })
             }
             ChunkTarget::Region(ptr) => {
+                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
                 let cache = unsafe { ptr.as_ref() };
                 let half = cache.size / 2;
                 let tx = half + offset_cx;
@@ -141,12 +157,15 @@ impl HostWorldgenChunkBuffer {
         }
     }
 
+    #[allow(clippy::needless_pass_by_ref_mut)]
     fn neighbor_chunk_mut(&mut self, offset_cx: i32, offset_cz: i32) -> Option<&mut ProtoChunk> {
-        match self.target {
-            ChunkTarget::Single(mut ptr) => {
-                (offset_cx == 0 && offset_cz == 0).then(|| unsafe { ptr.as_mut() })
+        match &mut self.target {
+            ChunkTarget::Single(ptr) => {
+                // SAFETY: `&mut self` guarantees exclusive access to the scoped `ProtoChunk`.
+                (offset_cx == 0 && offset_cz == 0).then_some(unsafe { ptr.as_mut() })
             }
-            ChunkTarget::Region(mut ptr) => {
+            ChunkTarget::Region(ptr) => {
+                // SAFETY: `&mut self` guarantees exclusive access to the scoped `Cache`.
                 let cache = unsafe { ptr.as_mut() };
                 let half = cache.size / 2;
                 let tx = half + offset_cx;
@@ -356,9 +375,9 @@ impl Host for WorkerState {
                 }
                 _ => v.to_string(),
             },
-            "rotation" => v
-                .parse::<u8>()
-                .map(|r| {
+            "rotation" => v.parse::<u8>().map_or_else(
+                |_| v.to_string(),
+                |r| {
                     let delta = match rotation {
                         BlockRotation::None => 0,
                         BlockRotation::Clockwise90 => 4,
@@ -366,8 +385,8 @@ impl Host for WorkerState {
                         BlockRotation::Counterclockwise90 => 12,
                     };
                     ((r + delta) % 16).to_string()
-                })
-                .unwrap_or_else(|_| v.to_string()),
+                },
+            ),
             _ => v.to_string(),
         })
     }
@@ -378,17 +397,17 @@ impl Host for WorkerState {
         }
         transform_block_state_props(state_id, |k, v| match k {
             "facing" => mirror_cardinal(v, mirror).to_string(),
-            "rotation" => v
-                .parse::<u8>()
-                .map(|r| {
+            "rotation" => v.parse::<u8>().map_or_else(
+                |_| v.to_string(),
+                |r| {
                     let mirrored = match mirror {
                         BlockMirror::None => r,
                         BlockMirror::LeftRight => (8u8.wrapping_sub(r)) & 15,
                         BlockMirror::FrontBack => (16u8.wrapping_sub(r)) & 15,
                     };
                     mirrored.to_string()
-                })
-                .unwrap_or_else(|_| v.to_string()),
+                },
+            ),
             _ => v.to_string(),
         })
     }
@@ -432,12 +451,18 @@ impl WitChunkBuffer for WorkerState {
         };
         match (&mut buf.target, runner) {
             (ChunkTarget::Single(ptr), VanillaRunner::Single { data, call }) => {
+                // SAFETY: `buf` is exclusively borrowed and `data` points to a live stack callback
+                // holding only shared vanilla generator references.
                 let proto = unsafe { ptr.as_mut() };
+                // SAFETY: `call` and `data` were paired in `invoke_phase` for this synchronous call.
                 unsafe { call(data, proto) };
                 true
             }
             (ChunkTarget::Region(ptr), VanillaRunner::Region { data, call }) => {
+                // SAFETY: `buf` is exclusively borrowed and `data` points to a live stack callback
+                // holding only shared vanilla generator references.
                 let cache = unsafe { ptr.as_mut() };
+                // SAFETY: `call` and `data` were paired in `invoke_features` for this synchronous call.
                 unsafe { call(data, cache) };
                 true
             }
@@ -454,6 +479,7 @@ impl WitChunkBuffer for WorkerState {
     ) -> Option<u8> {
         let buf = self.table.get(&this).ok()?;
         let ptr = buf.vanilla_sampler.as_ref()?.0;
+        // SAFETY: `ptr` points to the world's `VanillaGenerator` for the duration of this call.
         let vanilla = unsafe { &*ptr };
         Some(vanilla.sample_biome_id(x, y, z))
     }
@@ -482,6 +508,7 @@ impl WitChunkBuffer for WorkerState {
     ) -> Option<i32> {
         let buf = self.table.get(&this).ok()?;
         let ptr = buf.vanilla_sampler.as_ref()?.0;
+        // SAFETY: `ptr` points to the world's `VanillaGenerator` for the duration of this call.
         let vanilla = unsafe { &*ptr };
         Some(vanilla.sample_surface_height(x, z))
     }

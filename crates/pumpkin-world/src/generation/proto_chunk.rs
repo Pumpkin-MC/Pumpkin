@@ -216,28 +216,28 @@ impl ProtoChunk {
         let bottom_y = dimension.min_y as i8;
         let section_count = (height as usize) / 16;
 
-        let (generation_height, generation_bottom_y, sea_level) = match generator {
-            super::generator::WorldGenerator::Noise(noise_gen) => {
-                let shape = noise_gen
-                    .settings
-                    .shape
-                    .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-                (shape.height, shape.min_y, noise_gen.settings.sea_level)
-            }
-            super::generator::WorldGenerator::Hybrid(hybrid) => {
-                if let Some(noise_gen) = hybrid.vanilla.as_deref() {
+        let (generation_height, generation_bottom_y, sea_level) =
+            match generator {
+                super::generator::WorldGenerator::Noise(noise_gen) => {
                     let shape = noise_gen
                         .settings
                         .shape
                         .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
                     (shape.height, shape.min_y, noise_gen.settings.sea_level)
-                } else {
-                    (height, bottom_y, 63)
                 }
-            }
-            super::generator::WorldGenerator::Flat(_)
-            | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
-        };
+                super::generator::WorldGenerator::Hybrid(hybrid) => hybrid
+                    .vanilla
+                    .as_deref()
+                    .map_or((height, bottom_y, 63), |noise_gen| {
+                        let shape = noise_gen
+                            .settings
+                            .shape
+                            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+                        (shape.height, shape.min_y, noise_gen.settings.sea_level)
+                    }),
+                super::generator::WorldGenerator::Flat(_)
+                | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
+            };
 
         let default_block = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.default_block,
