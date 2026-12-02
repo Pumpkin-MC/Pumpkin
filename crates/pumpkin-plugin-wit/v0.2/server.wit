@@ -10,6 +10,27 @@ interface server {
     use advancement.{advancement-info};
     use datapack.{datapack-manager, datapack-info};
 
+    /// Configuration for registering a custom biome in `minecraft:worldgen/biome`.
+    record custom-biome-config {
+        /// Namespaced biome identifier (e.g. `"myplugin:crimson_highlands"`).
+        id: string,
+        has-precipitation: bool,
+        temperature: f32,
+        downfall: f32,
+        /// RGB hex color (`0xRRGGBB`) for the sky.
+        sky-color: u32,
+        /// Optional RGB hex color (`0xRRGGBB`) for atmospheric fog.
+        fog-color: option<u32>,
+        /// RGB hex color (`0xRRGGBB`) for water.
+        water-color: u32,
+        /// Optional RGB hex color (`0xRRGGBB`) for underwater fog.
+        water-fog-color: option<u32>,
+        /// Optional RGB hex color (`0xRRGGBB`) overriding grass tint.
+        grass-color: option<u32>,
+        /// Optional RGB hex color (`0xRRGGBB`) overriding foliage tint.
+        foliage-color: option<u32>,
+    }
+
     /// Represents an operator entry in the ops configuration.
     record op-entry {
         uuid: uuid,
@@ -325,6 +346,13 @@ interface server {
 
         /// Returns the global datapack manager for inspecting, enabling, disabling, and reloading datapacks.
         get-datapack-manager: func() -> datapack-manager;
+
+        /// Registers a custom biome in `minecraft:worldgen/biome` and returns its network biome ID (`u8`).
+        /// Clients joining afterwards automatically receive the biome via `RegistryData` during Configuration.
+        register-custom-biome: func(config: custom-biome-config) -> result<u8, string>;
+
+        /// Returns the numeric network biome ID (`u8`) for any vanilla or registered custom biome ID.
+        get-biome-raw-id: func(id: string) -> option<u8>;
 
         /// Broadcasts custom server links to all connected players (displayed in the client Esc pause menu in 1.21+).
         set-server-links: func(links: list<server-link>);
