@@ -915,6 +915,9 @@ impl Mob for FoxEntity {
         entity
             .synched_data
             .define(pumpkin_data::tracked_data::fox::DATA_BABY_ID, false);
+        entity
+            .synched_data
+            .define(pumpkin_data::tracked_data::fox::AGE_LOCKED, false);
         entity.synched_data.define(
             pumpkin_data::tracked_data::fox::TYPE_ID,
             VarInt(FoxVariant::DEFAULT.id()),
@@ -934,6 +937,9 @@ impl Mob for FoxEntity {
         let is_baby = entity.age.load(Ordering::Relaxed) < 0;
         if is_baby {
             entity.set_synced_data(pumpkin_data::tracked_data::fox::DATA_BABY_ID, true);
+        }
+        if self.is_age_locked() {
+            entity.set_synced_data(pumpkin_data::tracked_data::fox::AGE_LOCKED, true);
         }
         entity.set_synced_data(
             pumpkin_data::tracked_data::fox::TYPE_ID,

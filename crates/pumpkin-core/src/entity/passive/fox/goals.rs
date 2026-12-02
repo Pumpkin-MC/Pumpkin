@@ -30,6 +30,7 @@ use crate::entity::ai::goal::{Controls, Goal, GoalReach, ParentHandle, to_goal_t
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::ai::target_predicate::TargetPredicate;
+use crate::entity::living::LivingEntity;
 use crate::entity::mob::Mob;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::Player;
@@ -239,7 +240,7 @@ fn bite(mob: &dyn Mob, target: &dyn EntityBase) {
     if mob.get_mob_entity().try_attack(mob.get_entity(), target) {
         mob.on_attack(target);
     }
-    mob.get_entity().play_sound(Sound::EntityFoxBite);
+    mob.play_entity_sound(Sound::EntityFoxBite, 1.0, 1.0);
 }
 
 fn look_at(mob: &dyn Mob, target: &Arc<dyn EntityBase>, max_yaw: f32, max_pitch: f32) {
@@ -255,9 +256,11 @@ fn stop_navigation(mob: &dyn Mob) {
 }
 
 fn living_target(mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
-    mob.get_mob_entity()
-        .get_target()
-        .filter(|target| target.get_entity().is_alive())
+    mob.get_mob_entity().get_target().filter(|target| {
+        target
+            .get_living_entity()
+            .is_some_and(LivingEntity::is_alive)
+    })
 }
 
 /// Vanilla `Fox.isPathClear`: room to leap at six points along the way.
@@ -459,7 +462,7 @@ impl Goal for DefendTrustedTargetGoal {
             self.timestamp = living.get_last_hurt_by_mob_timestamp();
         }
         if let Some(fox) = as_fox(mob) {
-            fox.get_entity().play_sound(Sound::EntityFoxAggro);
+            fox.play_entity_sound(Sound::EntityFoxAggro, 1.0, 1.0);
             fox.set_defending(true);
             fox.set_sleeping(false);
         }
@@ -531,15 +534,10 @@ impl StalkPreyGoal {
 }
 
 impl Goal for StalkPreyGoal {
-    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
         let target = living_target(mob);
-        let speed = if running || target.is_some() {
-            1.5
-        } else {
-            0.0
-        };
         Some(GoalReach {
-            speed,
+            speed: 1.5,
             links: target
                 .map(|t| t.get_entity().entity_id)
                 .into_iter()
