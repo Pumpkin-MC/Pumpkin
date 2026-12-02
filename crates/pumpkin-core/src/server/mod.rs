@@ -113,6 +113,8 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
+    /// Worlds `create_world_with_generator` is loading, by name and dimension.
+    worlds_being_created: std::sync::Mutex<rustc_hash::FxHashSet<(String, String)>>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -361,6 +363,7 @@ impl Server {
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
+            worlds_being_created: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -574,10 +577,23 @@ impl Server {
         seed_override: Option<i64>,
         generator: Arc<pumpkin_world::generation::generator::WorldGenerator>,
     ) -> Option<Arc<World>> {
-        if self.find_world(&name, &dimension).is_some() {
-            return None;
+        let key = (name.clone(), dimension.minecraft_name.to_string());
+        {
+            let mut creating = self
+                .worlds_being_created
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.find_world(&name, &dimension).is_some() || !creating.insert(key.clone()) {
+                return None;
+            }
         }
-        Some(self.load_world(name, dimension, seed_override, Some(generator)))
+        // Not held while loading: `WorldInitEvent` handlers may create other worlds.
+        let world = self.load_world(name, dimension, seed_override, Some(generator));
+        self.worlds_being_created
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&key);
+        Some(world)
     }
 
     fn find_world(&self, name: &str, dimension: &Dimension) -> Option<Arc<World>> {

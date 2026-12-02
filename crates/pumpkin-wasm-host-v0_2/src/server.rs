@@ -33,6 +33,7 @@ use crate::{
     uuid::UuidExt,
 };
 use pumpkin_core::data::SaveJSONConfiguration;
+use pumpkin_core::data::datapack::dynamic_registry_manager::RegisterEntryError;
 use pumpkin_core::plugin::permissions;
 use pumpkin_wasm_host_common::state::PluginHostState;
 
@@ -419,14 +420,6 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
             ));
         }
 
-        // Clients only receive registries during configuration, so players already in play would
-        // get chunks with a biome ID they don't know.
-        if !server.get_all_players().is_empty() {
-            return Ok(Err(
-                "custom biomes must be registered before any player joins".to_string(),
-            ));
-        }
-
         let fmt_hex = |rgb: u32| format!("#{:06x}", rgb & 0x00FF_FFFF);
 
         let mut effects = pumpkin_nbt::compound::NbtCompound::new();
@@ -462,15 +455,22 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
             .into_boxed_slice();
 
         // Chunks store biomes as `u8`, so the registry cannot grow past 256 entries.
-        let raw_id = server
-            .datapack_manager
-            .register_dynamic_registry_entry(
-                "minecraft:worldgen/biome",
-                id.clone(),
-                nbt_bytes,
-                u32::from(u8::MAX),
-            )
-            .and_then(|raw_id| u8::try_from(raw_id).ok());
+        let raw_id = server.datapack_manager.register_dynamic_registry_entry(
+            "minecraft:worldgen/biome",
+            id.clone(),
+            nbt_bytes,
+            u32::from(u8::MAX),
+        );
+        let raw_id = match raw_id {
+            Ok(raw_id) => u8::try_from(raw_id).ok(),
+            // Clients only receive registries once, during configuration.
+            Err(RegisterEntryError::SentToClient) => {
+                return Ok(Err(
+                    "custom biomes must be registered before any player joins".to_string(),
+                ));
+            }
+            Err(RegisterEntryError::RawIdLimit) => None,
+        };
         let Some(raw_id) = raw_id else {
             return Ok(Err("biome registry is full (256 biomes)".to_string()));
         };

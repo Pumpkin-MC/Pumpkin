@@ -1937,6 +1937,19 @@ impl PluginManager {
         plugins.iter().any(|p| p.metadata.name == name)
     }
 
+    /// Whether the plugin called `name` is loaded and not past its unload's last cleanup sweep, so
+    /// what it registers now still gets removed when it unloads.
+    #[must_use]
+    pub fn accepts_registrations(&self, name: &str) -> bool {
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plugins
+            .iter()
+            .any(|p| p.metadata.name == name && !p.context.is_sealed())
+    }
+
     /// Get list of loaded plugins
     #[must_use]
     pub fn loaded_plugins(&self) -> Vec<PluginMetadata> {
