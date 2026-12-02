@@ -184,7 +184,16 @@ impl DynamicRegistryManager {
 
     /// Registers or updates a single entry in a synced dynamic registry (e.g.
     /// `"minecraft:worldgen/biome"`) and returns its assigned network raw ID.
-    pub fn register_entry(&self, registry_id: &str, entry_id: String, data: Box<[u8]>) -> u32 {
+    ///
+    /// Returns `None` without changing the registry if a new entry would get a raw ID above
+    /// `max_raw_id`.
+    pub fn register_entry(
+        &self,
+        registry_id: &str,
+        entry_id: String,
+        data: Box<[u8]>,
+        max_raw_id: u32,
+    ) -> Option<u32> {
         let reg_id = if registry_id.contains(':') {
             registry_id.to_string()
         } else {
@@ -214,10 +223,13 @@ impl DynamicRegistryManager {
             if let Some(slot) = reg.entries.get_mut(existing_id as usize) {
                 slot.data = Some(data);
             }
-            return existing_id;
+            return Some(existing_id);
         }
 
         let new_idx = reg.entries.len();
+        if u32::try_from(new_idx).map_or(true, |id| id > max_raw_id) {
+            return None;
+        }
         reg.entries.push(RegistryEntryData {
             entry_id: normalized_entry.clone(),
             data: Some(data),
@@ -226,7 +238,7 @@ impl DynamicRegistryManager {
         if let Some(stripped) = normalized_entry.strip_prefix("minecraft:") {
             reg.id_to_index.insert(stripped.to_string(), new_idx);
         }
-        new_idx as u32
+        Some(new_idx as u32)
     }
 
     fn find_registry<'a>(
@@ -350,6 +362,30 @@ mod tests {
         assert_eq!(ashen_id, Some(0));
         let pale_id = manager.get_raw_id("minecraft:wolf_variant", "pale");
         assert_eq!(pale_id, Some(3));
+    }
+
+    #[test]
+    fn register_entry_stops_at_max_raw_id_and_updates_existing() {
+        let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
+        let registry = "minecraft:worldgen/biome";
+        let next_id = manager.get_registry_entries(registry).len() as u32;
+
+        let first = manager.register_entry(registry, "test:first".into(), Box::new([1]), next_id);
+        assert_eq!(first, Some(next_id));
+
+        let over_limit =
+            manager.register_entry(registry, "test:second".into(), Box::new([2]), next_id);
+        assert_eq!(over_limit, None);
+        assert_eq!(manager.get_raw_id(registry, "test:second"), None);
+
+        let updated = manager.register_entry(registry, "test:first".into(), Box::new([3]), next_id);
+        assert_eq!(updated, Some(next_id));
+        assert_eq!(
+            manager.get_registry_entries(registry)[next_id as usize]
+                .data
+                .as_deref(),
+            Some(&[3][..])
+        );
     }
 
     #[test]

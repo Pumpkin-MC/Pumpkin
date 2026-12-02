@@ -1145,7 +1145,9 @@ interface %world {
         set-chunk-generator: func(generator-id: u32);
 
         /// Sets a dedicated synchronous worldgen worker component with per-phase vanilla/custom routing.
-        set-worldgen-worker: func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
+        /// Chunks that are already generated keep their terrain; prefer `server.create-world-with-worker`
+        /// for new worlds.
+        set-worldgen-worker: async func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
 
         /// Sets a namespaced custom data value on this world.
         set-custom-data: func(namespace: string, key: string, value: nbt-tree);
