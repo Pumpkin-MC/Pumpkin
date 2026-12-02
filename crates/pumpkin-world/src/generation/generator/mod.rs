@@ -75,6 +75,7 @@ pub trait CustomChunkGenerator: Send + Sync {
     fn step_to_biomes_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        _vanilla: Option<&VanillaGenerator>,
         _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
         self.step_to_biomes(chunk);
@@ -83,6 +84,7 @@ pub trait CustomChunkGenerator: Send + Sync {
     fn step_to_noise_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        _vanilla: Option<&VanillaGenerator>,
         _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
         self.step_to_noise(chunk);
@@ -91,6 +93,7 @@ pub trait CustomChunkGenerator: Send + Sync {
     fn step_to_surface_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        _vanilla: Option<&VanillaGenerator>,
         _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
         self.step_to_surface(chunk);
@@ -99,6 +102,7 @@ pub trait CustomChunkGenerator: Send + Sync {
     fn step_to_carvers_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        _vanilla: Option<&VanillaGenerator>,
         _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
         self.step_to_carvers(chunk);
@@ -108,6 +112,7 @@ pub trait CustomChunkGenerator: Send + Sync {
         &self,
         cache: &mut crate::chunk_system::generation_cache::Cache,
         block_registry: &dyn crate::world::WorldPortalExt,
+        _vanilla: Option<&VanillaGenerator>,
         _run_vanilla: Option<&dyn Fn(&mut crate::chunk_system::generation_cache::Cache)>,
     ) {
         self.step_to_features(cache, block_registry);
@@ -354,6 +359,37 @@ impl VanillaGenerator {
                 .iter()
                 .any(|piece| piece.bounding_box().contains_pos(&pos.0))
         })
+    }
+
+    #[must_use]
+    pub fn sample_biome_id(&self, block_x: i32, block_y: i32, block_z: i32) -> u8 {
+        use crate::biome::BiomeSupplier;
+
+        let mut sampler =
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+                &self.base_router.multi_noise,
+            );
+        self.biome_supplier
+            .biome(block_x >> 2, block_y >> 2, block_z >> 2, &mut sampler)
+            .id
+    }
+
+    #[must_use]
+    pub fn sample_surface_height(&self, block_x: i32, block_z: i32) -> i32 {
+        use crate::generation::noise::router::surface_height_sampler::{
+            SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
+        };
+
+        let shape = &self.settings.shape;
+        let mut estimator = SurfaceHeightEstimateSampler::generate(
+            &self.base_router.surface_estimator,
+            &SurfaceHeightSamplerBuilderOptions::new(
+                i32::from(shape.min_y),
+                i32::from(shape.max_y()),
+                shape.vertical_cell_block_count() as usize,
+            ),
+        );
+        estimator.estimate_height(block_x, block_z)
     }
 
     #[must_use]

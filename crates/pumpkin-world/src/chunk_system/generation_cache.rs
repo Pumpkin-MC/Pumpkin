@@ -604,11 +604,13 @@ impl Cache {
                         generator::PhaseMode::Custom => {
                             if let Some(noise_gen) = hybrid.vanilla.as_deref() {
                                 let run_vanilla = |c: &mut ProtoChunk| c.step_to_biomes(noise_gen);
-                                hybrid
-                                    .custom
-                                    .step_to_biomes_with_vanilla(chunk, Some(&run_vanilla));
+                                hybrid.custom.step_to_biomes_with_vanilla(
+                                    chunk,
+                                    Some(noise_gen),
+                                    Some(&run_vanilla),
+                                );
                             } else {
-                                hybrid.custom.step_to_biomes_with_vanilla(chunk, None);
+                                hybrid.custom.step_to_biomes_with_vanilla(chunk, None, None);
                             }
                         }
                         generator::PhaseMode::Skip => {}
@@ -745,11 +747,13 @@ impl Cache {
                         generator::PhaseMode::Custom => {
                             if let Some(noise_gen) = hybrid.vanilla.as_deref() {
                                 let run_vanilla = |c: &mut ProtoChunk| c.step_to_biomes(noise_gen);
-                                hybrid
-                                    .custom
-                                    .step_to_biomes_with_vanilla(chunk, Some(&run_vanilla));
+                                hybrid.custom.step_to_biomes_with_vanilla(
+                                    chunk,
+                                    Some(noise_gen),
+                                    Some(&run_vanilla),
+                                );
                             } else {
-                                hybrid.custom.step_to_biomes_with_vanilla(chunk, None);
+                                hybrid.custom.step_to_biomes_with_vanilla(chunk, None, None);
                             }
                         }
                         generator::PhaseMode::Skip => {}
@@ -780,11 +784,13 @@ impl Cache {
                         generator::PhaseMode::Custom => {
                             if let Some(noise_gen) = hybrid.vanilla.as_deref() {
                                 let run_vanilla = |c: &mut ProtoChunk| c.step_to_noise(noise_gen);
-                                hybrid
-                                    .custom
-                                    .step_to_noise_with_vanilla(chunk, Some(&run_vanilla));
+                                hybrid.custom.step_to_noise_with_vanilla(
+                                    chunk,
+                                    Some(noise_gen),
+                                    Some(&run_vanilla),
+                                );
                             } else {
-                                hybrid.custom.step_to_noise_with_vanilla(chunk, None);
+                                hybrid.custom.step_to_noise_with_vanilla(chunk, None, None);
                             }
                         }
                         generator::PhaseMode::Skip => {}
@@ -830,11 +836,17 @@ impl Cache {
                                 let run_vanilla = |c: &mut ProtoChunk| {
                                     c.step_to_surface(noise_gen, surface_biomes);
                                 };
-                                hybrid
-                                    .custom
-                                    .step_to_surface_with_vanilla(chunk, Some(&run_vanilla));
+                                hybrid.custom.step_to_surface_with_vanilla(
+                                    chunk,
+                                    Some(noise_gen),
+                                    Some(&run_vanilla),
+                                );
                             } else {
-                                hybrid.custom.step_to_surface_with_vanilla(chunk, None);
+                                hybrid.custom.step_to_surface_with_vanilla(
+                                    chunk,
+                                    hybrid.vanilla.as_deref(),
+                                    None,
+                                );
                             }
                         }
                         generator::PhaseMode::Skip => {}
@@ -865,11 +877,15 @@ impl Cache {
                         generator::PhaseMode::Custom => {
                             if let Some(noise_gen) = hybrid.vanilla.as_deref() {
                                 let run_vanilla = |c: &mut ProtoChunk| c.step_to_carvers(noise_gen);
+                                hybrid.custom.step_to_carvers_with_vanilla(
+                                    chunk,
+                                    Some(noise_gen),
+                                    Some(&run_vanilla),
+                                );
+                            } else {
                                 hybrid
                                     .custom
-                                    .step_to_carvers_with_vanilla(chunk, Some(&run_vanilla));
-                            } else {
-                                hybrid.custom.step_to_carvers_with_vanilla(chunk, None);
+                                    .step_to_carvers_with_vanilla(chunk, None, None);
                             }
                         }
                         generator::PhaseMode::Skip => {
@@ -916,12 +932,14 @@ impl Cache {
                                 hybrid.custom.step_to_features_with_vanilla(
                                     self,
                                     block_registry,
+                                    Some(noise_gen),
                                     Some(&run_vanilla),
                                 );
                             } else {
                                 hybrid.custom.step_to_features_with_vanilla(
                                     self,
                                     block_registry,
+                                    None,
                                     None,
                                 );
                             }

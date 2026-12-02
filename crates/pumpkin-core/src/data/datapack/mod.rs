@@ -902,6 +902,16 @@ impl DatapackManager {
             .get_registry_entries(registry_id)
     }
 
+    pub fn register_dynamic_registry_entry(
+        &self,
+        registry_id: &str,
+        entry_id: String,
+        data: Box<[u8]>,
+    ) -> u32 {
+        self.dynamic_registry_manager
+            .register_entry(registry_id, entry_id, data)
+    }
+
     #[must_use]
     pub fn has_dynamic_registry_entry(&self, registry_id: &str, entry_id: &str) -> bool {
         self.dynamic_registry_manager

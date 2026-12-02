@@ -70,6 +70,13 @@ interface worldgen-chunk {
         /// Returns `true` if vanilla ran, or `false` if already run or unavailable.
         run-vanilla: func() -> bool;
 
+        /// Samples the vanilla biome ID at world coordinates `(x, y, z)`, if a vanilla generator is attached.
+        sample-vanilla-biome-id: func(x: s32, y: s32, z: s32) -> option<u8>;
+        /// Samples the vanilla biome at world coordinates `(x, y, z)`, if a vanilla generator is attached.
+        sample-vanilla-biome: func(x: s32, y: s32, z: s32) -> option<biome>;
+        /// Samples the vanilla preliminary surface Y height at world coordinates `(x, z)`, if available.
+        sample-vanilla-height: func(x: s32, z: s32) -> option<s32>;
+
         // Block queries and edits within the center chunk (x, z in 0..16).
         set-block-state-id: func(x: u8, y: s32, z: u8, state-id: u16);
         get-block-state-id: func(x: u8, y: s32, z: u8) -> u16;
@@ -106,11 +113,26 @@ interface worldgen-chunk {
         /// Queues a pending block entity from raw NBT bytes at `(x, y, z)` in the center chunk.
         set-block-entity-nbt: func(x: u8, y: s32, z: u8, nbt: list<u8>) -> result<_, string>;
 
+        /// Queues an initial entity to spawn when this chunk finishes generation.
+        /// `entity-type` is a namespaced ID (e.g. `"minecraft:villager"` or `"sheep"`).
+        /// `nbt` is optional unnamed Java NBT merged into the entity compound.
+        spawn-initial-entity: func(
+            entity-type: string,
+            x: f64,
+            y: f64,
+            z: f64,
+            nbt: option<list<u8>>,
+        ) -> result<_, string>;
+
         // Biome queries and edits.
         get-biome: func(x: u8, y: s32, z: u8) -> option<biome>;
         get-biome-id: func(x: u8, y: s32, z: u8) -> u8;
         set-biome: func(x: u8, y: s32, z: u8, biome: biome);
+        /// Sets a raw network biome ID (supports custom biomes registered via `server.register-custom-biome`).
+        set-biome-id: func(x: u8, y: s32, z: u8, biome-id: u8);
         fill-biome: func(biome: biome);
+        /// Fills the entire chunk with a raw network biome ID (vanilla or custom).
+        fill-biome-id: func(biome-id: u8);
         get-biomes-grid: func() -> list<u8>;
         set-biomes-grid: func(biomes: list<u8>);
 
@@ -119,6 +141,17 @@ interface worldgen-chunk {
         get-neighbor-block: func(dx: s32, y: s32, dz: s32) -> u16;
         set-neighbor-block: func(dx: s32, y: s32, dz: s32, state-id: u16);
         set-neighbor-blocks-batch: func(blocks: list<tuple<s32, s32, s32, u16>>);
+        /// Pastes a vanilla `.nbt` structure template (gzipped or uncompressed) at `(dx, y, dz)`
+        /// relative to the center chunk, applying `rotation` and `mirror`.
+        /// Returns the number of blocks placed.
+        place-structure-nbt: func(
+            dx: s32,
+            y: s32,
+            dz: s32,
+            nbt-bytes: list<u8>,
+            rotation: block-rotation,
+            mirror: block-mirror,
+        ) -> result<u32, string>;
     }
 }
 

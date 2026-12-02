@@ -6,13 +6,16 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crossbeam::queue::SegQueue;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::tag::Taggable;
+use pumpkin_data::{Mirror, Rotation};
 use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
-use pumpkin_world::generation::generator::CustomChunkGenerator;
+use pumpkin_world::generation::generator::{CustomChunkGenerator, VanillaGenerator};
 use pumpkin_world::generation::positions::chunk_pos;
+use pumpkin_world::generation::structure::template::{BlockStateResolver, StructureTemplate};
 use pumpkin_world::world::WorldPortalExt;
 use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{CacheConfig, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
@@ -67,12 +70,17 @@ unsafe fn invoke_region_runner(data: *const (), cache: &mut Cache) {
     runner(cache);
 }
 
+/// Borrowed read-only pointer to the world's `VanillaGenerator`, valid strictly for the duration
+/// of a single synchronous `generate-phase` call.
+struct VanillaSamplerPtr(*const VanillaGenerator);
+
 // SAFETY: `HostWorldgenChunkBuffer` is only ever constructed on the Rayon thread executing
 // `invoke_phase` / `invoke_features`, accessed exclusively inside that synchronous call, and
 // unconditionally removed from the store's `ResourceTable` by `ScopedChunkGuard` before any
 // borrowed reference expires.
 unsafe impl Send for ChunkTarget {}
 unsafe impl Send for VanillaRunner {}
+unsafe impl Send for VanillaSamplerPtr {}
 
 pub struct HostWorldgenChunkBuffer {
     x: i32,
@@ -81,6 +89,7 @@ pub struct HostWorldgenChunkBuffer {
     height: u32,
     dimension: String,
     target: ChunkTarget,
+    vanilla_sampler: Option<VanillaSamplerPtr>,
     vanilla_runner: Option<VanillaRunner>,
 }
 
@@ -434,6 +443,47 @@ impl WitChunkBuffer for WorkerState {
             }
             _ => false,
         }
+    }
+
+    fn sample_vanilla_biome_id(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<u8> {
+        let buf = self.table.get(&this).ok()?;
+        let ptr = buf.vanilla_sampler.as_ref()?.0;
+        let vanilla = unsafe { &*ptr };
+        Some(vanilla.sample_biome_id(x, y, z))
+    }
+
+    fn sample_vanilla_biome(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        x: i32,
+        y: i32,
+        z: i32,
+    ) -> Option<pumpkin::plugin::biomes::Biome> {
+        let id = self.sample_vanilla_biome_id(this, x, y, z)?;
+        let biome = pumpkin_data::biome::Biome::from_id(id)?;
+        let index = pumpkin_data::biome::Biome::ALL
+            .binary_search_by_key(&biome.registry_id, |b| b.registry_id)
+            .ok()?;
+        // SAFETY: The WIT `biome` enum is generated in alphabetical order matching `Biome::ALL`.
+        Some(unsafe { std::mem::transmute::<u8, pumpkin::plugin::biomes::Biome>(index as u8) })
+    }
+
+    fn sample_vanilla_height(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        x: i32,
+        z: i32,
+    ) -> Option<i32> {
+        let buf = self.table.get(&this).ok()?;
+        let ptr = buf.vanilla_sampler.as_ref()?.0;
+        let vanilla = unsafe { &*ptr };
+        Some(vanilla.sample_surface_height(x, z))
     }
 
     fn set_block_state_id(
@@ -843,6 +893,46 @@ impl WitChunkBuffer for WorkerState {
         Ok(())
     }
 
+    fn spawn_initial_entity(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        entity_type: String,
+        x: f64,
+        y: f64,
+        z: f64,
+        nbt: Option<Vec<u8>>,
+    ) -> Result<(), String> {
+        let buf = self
+            .table
+            .get_mut(&this)
+            .map_err(|e| format!("invalid chunk buffer: {e}"))?;
+
+        let mut compound = if let Some(bytes) = nbt {
+            let mut cursor = Cursor::new(&bytes[..]);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+            );
+            pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+                .map_err(|e| format!("failed to parse entity NBT: {e}"))?
+                .root_tag
+        } else {
+            NbtCompound::new()
+        };
+
+        let full_id = if entity_type.contains(':') {
+            entity_type
+        } else {
+            format!("minecraft:{entity_type}")
+        };
+        compound.put_string("id", full_id);
+        compound.put_list(
+            "Pos",
+            vec![NbtTag::Double(x), NbtTag::Double(y), NbtTag::Double(z)],
+        );
+        buf.center_chunk_mut().add_structure_entity(compound);
+        Ok(())
+    }
+
     fn get_biome(
         &mut self,
         this: Resource<HostWorldgenChunkBuffer>,
@@ -916,6 +1006,32 @@ impl WitChunkBuffer for WorkerState {
         }
     }
 
+    fn set_biome_id(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        x: u8,
+        y: i32,
+        z: u8,
+        biome_id: u8,
+    ) {
+        if x >= 16 || z >= 16 {
+            return;
+        }
+        let Ok(buf) = self.table.get_mut(&this) else {
+            return;
+        };
+        let proto = buf.center_chunk_mut();
+        let biome_x = i32::from(x) / 4;
+        let biome_z = i32::from(z) / 4;
+        let biome_y = (y - i32::from(proto.bottom_y())) / 4;
+        if biome_y >= 0 && (biome_y as usize) < (usize::from(proto.height()) / 4) {
+            let index = proto.local_biome_pos_to_biome_index(biome_x, biome_y, biome_z);
+            if index < proto.flat_biome_map.len() {
+                proto.flat_biome_map[index] = biome_id;
+            }
+        }
+    }
+
     fn fill_biome(
         &mut self,
         this: Resource<HostWorldgenChunkBuffer>,
@@ -927,6 +1043,13 @@ impl WitChunkBuffer for WorkerState {
         else {
             return;
         };
+        let Ok(buf) = self.table.get_mut(&this) else {
+            return;
+        };
+        buf.center_chunk_mut().flat_biome_map.fill(biome_id);
+    }
+
+    fn fill_biome_id(&mut self, this: Resource<HostWorldgenChunkBuffer>, biome_id: u8) {
         let Ok(buf) = self.table.get_mut(&this) else {
             return;
         };
@@ -1028,6 +1151,101 @@ impl WitChunkBuffer for WorkerState {
                 );
             }
         }
+    }
+
+    fn place_structure_nbt(
+        &mut self,
+        this: Resource<HostWorldgenChunkBuffer>,
+        dx: i32,
+        y: i32,
+        dz: i32,
+        nbt_bytes: Vec<u8>,
+        rotation: BlockRotation,
+        mirror: BlockMirror,
+    ) -> Result<u32, String> {
+        let template = StructureTemplate::from_nbt_bytes(&nbt_bytes)
+            .or_else(|_| {
+                let mut cursor = Cursor::new(&nbt_bytes[..]);
+                let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                    pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+                );
+                let compound = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+                    .map_err(|e| format!("failed to parse structure NBT: {e}"))?
+                    .root_tag;
+                StructureTemplate::from_nbt_compound(&compound)
+                    .map_err(|e| format!("invalid structure template: {e}"))
+            })
+            .map_err(|e| format!("failed to load structure template: {e}"))?;
+
+        let rot = match rotation {
+            BlockRotation::None => Rotation::None,
+            BlockRotation::Clockwise90 => Rotation::Clockwise90,
+            BlockRotation::Clockwise180 => Rotation::Rotate180,
+            BlockRotation::Counterclockwise90 => Rotation::CounterClockwise90,
+        };
+        let mir = match mirror {
+            BlockMirror::None => Mirror::None,
+            BlockMirror::LeftRight => Mirror::LeftRight,
+            BlockMirror::FrontBack => Mirror::FrontBack,
+        };
+
+        let buf = self
+            .table
+            .get_mut(&this)
+            .map_err(|e| format!("invalid chunk buffer: {e}"))?;
+        let center_x = buf.x;
+        let center_z = buf.z;
+        let start_x = chunk_pos::start_block_x(center_x);
+        let start_z = chunk_pos::start_block_z(center_z);
+
+        let mut placed = 0u32;
+        for block in &template.blocks {
+            let Some(palette) = template.palette.get(block.state as usize) else {
+                continue;
+            };
+            if palette.name == "minecraft:structure_void" {
+                continue;
+            }
+            let Some(block_state) = BlockStateResolver::resolve(palette, rot, mir) else {
+                continue;
+            };
+
+            let mut rx = block.pos.x;
+            let ry = block.pos.y;
+            let mut rz = block.pos.z;
+            match mir {
+                Mirror::LeftRight => rz = -rz,
+                Mirror::FrontBack => rx = -rx,
+                Mirror::None => {}
+            }
+            let (tx, tz) = match rot {
+                Rotation::None => (rx, rz),
+                Rotation::Clockwise90 => (-rz, rx),
+                Rotation::Rotate180 => (-rx, -rz),
+                Rotation::CounterClockwise90 => (rz, -rx),
+            };
+
+            let rel_x = dx + tx;
+            let rel_z = dz + tz;
+            let target_y = y + ry;
+            let offset_cx = rel_x.div_euclid(16);
+            let offset_cz = rel_z.div_euclid(16);
+            if let Some(proto) = buf.neighbor_chunk_mut(offset_cx, offset_cz) {
+                let world_x = start_x + rel_x;
+                let world_z = start_z + rel_z;
+                proto.set_block_state(world_x, target_y, world_z, block_state);
+                if let Some(be_nbt) = &block.nbt {
+                    let mut nbt = be_nbt.clone();
+                    nbt.put_int("x", world_x);
+                    nbt.put_int("y", target_y);
+                    nbt.put_int("z", world_z);
+                    proto.add_block_entity(nbt);
+                }
+                placed += 1;
+            }
+        }
+
+        Ok(placed)
     }
 
     fn drop(&mut self, rep: Resource<HostWorldgenChunkBuffer>) -> wasmtime::Result<()> {
@@ -1181,6 +1399,7 @@ impl SyncWasmWorldgen {
         &self,
         phase: WorldgenPhase,
         proto_chunk: &mut ProtoChunk,
+        vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
         let vanilla_runner = run_vanilla.as_ref().map(|f| VanillaRunner::Single {
@@ -1194,12 +1413,18 @@ impl SyncWasmWorldgen {
             height: u32::from(proto_chunk.height()),
             dimension: self.dimension.minecraft_name.to_string(),
             target: ChunkTarget::Single(NonNull::from(proto_chunk)),
+            vanilla_sampler: vanilla.map(|v| VanillaSamplerPtr(std::ptr::from_ref(v))),
             vanilla_runner,
         };
         self.run_with_target(phase, buffer);
     }
 
-    fn invoke_features(&self, cache: &mut Cache, run_vanilla: Option<&dyn Fn(&mut Cache)>) {
+    fn invoke_features(
+        &self,
+        cache: &mut Cache,
+        vanilla: Option<&VanillaGenerator>,
+        run_vanilla: Option<&dyn Fn(&mut Cache)>,
+    ) {
         let mid = ((cache.size * cache.size) >> 1) as usize;
         let (x, z, min_y, height) = {
             let chunk = cache.chunks[mid].get_proto_chunk_mut();
@@ -1221,6 +1446,7 @@ impl SyncWasmWorldgen {
             height,
             dimension: self.dimension.minecraft_name.to_string(),
             target: ChunkTarget::Region(NonNull::from(cache)),
+            vanilla_sampler: vanilla.map(|v| VanillaSamplerPtr(std::ptr::from_ref(v))),
             vanilla_runner,
         };
         self.run_with_target(WorldgenPhase::Features, buffer);
@@ -1253,58 +1479,62 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
     }
 
     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
-        self.step_to_biomes_with_vanilla(chunk, None);
+        self.step_to_biomes_with_vanilla(chunk, None, None);
     }
 
     fn step_to_noise(&self, chunk: &mut ProtoChunk) {
-        self.step_to_noise_with_vanilla(chunk, None);
+        self.step_to_noise_with_vanilla(chunk, None, None);
     }
 
     fn step_to_surface(&self, chunk: &mut ProtoChunk) {
-        self.step_to_surface_with_vanilla(chunk, None);
+        self.step_to_surface_with_vanilla(chunk, None, None);
     }
 
     fn step_to_carvers(&self, chunk: &mut ProtoChunk) {
-        self.step_to_carvers_with_vanilla(chunk, None);
+        self.step_to_carvers_with_vanilla(chunk, None, None);
     }
 
     fn step_to_features(&self, cache: &mut Cache, block_registry: &dyn WorldPortalExt) {
-        self.step_to_features_with_vanilla(cache, block_registry, None);
+        self.step_to_features_with_vanilla(cache, block_registry, None, None);
     }
 
     fn step_to_biomes_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
-        self.invoke_phase(WorldgenPhase::Biomes, chunk, run_vanilla);
+        self.invoke_phase(WorldgenPhase::Biomes, chunk, vanilla, run_vanilla);
         chunk.stage = StagedChunkEnum::Biomes;
     }
 
     fn step_to_noise_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
-        self.invoke_phase(WorldgenPhase::Noise, chunk, run_vanilla);
+        self.invoke_phase(WorldgenPhase::Noise, chunk, vanilla, run_vanilla);
         chunk.stage = StagedChunkEnum::Noise;
     }
 
     fn step_to_surface_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
-        self.invoke_phase(WorldgenPhase::Surface, chunk, run_vanilla);
+        self.invoke_phase(WorldgenPhase::Surface, chunk, vanilla, run_vanilla);
         chunk.stage = StagedChunkEnum::Surface;
     }
 
     fn step_to_carvers_with_vanilla(
         &self,
         chunk: &mut ProtoChunk,
+        vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
-        self.invoke_phase(WorldgenPhase::Carvers, chunk, run_vanilla);
+        self.invoke_phase(WorldgenPhase::Carvers, chunk, vanilla, run_vanilla);
         chunk.stage = StagedChunkEnum::Carvers;
     }
 
@@ -1312,9 +1542,10 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         &self,
         cache: &mut Cache,
         _block_registry: &dyn WorldPortalExt,
+        vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut Cache)>,
     ) {
-        self.invoke_features(cache, run_vanilla);
+        self.invoke_features(cache, vanilla, run_vanilla);
         let mid = ((cache.size * cache.size) >> 1) as usize;
         cache.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
     }
