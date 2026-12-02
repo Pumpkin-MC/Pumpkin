@@ -160,6 +160,7 @@ world worldgen-worker {
     import logging;
     import worldgen-chunk;
     use worldgen-chunk.{worldgen-phase, worldgen-chunk-buffer};
+    use biomes.{biome};
 
     /// Invoked once per pooled worker instance with the world seed and initial configuration bytes.
     export init: func(seed: u64, config: list<u8>);
@@ -169,4 +170,12 @@ world worldgen-worker {
 
     /// Optional spawn position override `(x, y, z)` for this world. Return `none` to fall back to vanilla/origin.
     export find-spawn-position: func() -> option<tuple<s32, s32, s32>>;
+
+    /// Top solid block this worker generates at `(x, z)`, so vanilla structures are placed on its
+    /// terrain. Return `none` to keep vanilla's estimate, e.g. when the worker doesn't make terrain.
+    export structure-surface: func(x: s32, z: s32) -> option<s32>;
+
+    /// Biome this worker gives the block at `(x, y, z)`, used for vanilla structure biome checks.
+    /// Return `none` to keep the vanilla biome source.
+    export structure-biome: func(x: s32, y: s32, z: s32) -> option<biome>;
 }

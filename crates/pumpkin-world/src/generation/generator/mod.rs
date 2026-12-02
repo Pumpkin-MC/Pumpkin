@@ -1,15 +1,22 @@
 use pumpkin_data::BlockState;
+use pumpkin_data::chunk::Biome;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::material_rule::MaterialRule;
 use pumpkin_data::noise_router::BaseNoiseRouters;
 use pumpkin_data::noise_settings::NoiseSettings;
 
 use super::noise::router::proto_noise_router::ProtoNoiseRouters;
+use crate::biome::BiomeSupplier;
 use crate::generation::proto_chunk::TerrainCache;
+use crate::generation::structure::height_sampler::NoiseHeightSampler;
+use crate::generation::structure::structures::HeightSampler;
 use crate::generation::{GlobalRandomConfig, Seed};
 
+mod base_structure_terrain;
 pub mod biome_finder;
 pub mod structure_finder;
+
+use base_structure_terrain::{BaseBiomeSupplier, BaseHeightSampler};
 
 pub trait GeneratorInit {
     fn new(seed: Seed, dimension: Dimension) -> Self;
@@ -123,6 +130,18 @@ pub trait CustomChunkGenerator: Send + Sync {
     fn set_structure_references(&self, _chunk: &mut ProtoChunk) {}
 
     fn find_spawn_position(&self) -> Option<pumpkin_util::math::position::BlockPos> {
+        None
+    }
+
+    /// Top solid block this generator makes at `(x, z)`, so vanilla structures are placed on its
+    /// terrain. `None` keeps vanilla's estimate.
+    fn structure_surface(&self, _x: i32, _z: i32) -> Option<i32> {
+        None
+    }
+
+    /// Biome this generator gives the block at `(x, y, z)`, for vanilla structure biome checks.
+    /// `None` keeps the vanilla biome source.
+    fn structure_biome(&self, _x: i32, _y: i32, _z: i32) -> Option<&'static Biome> {
         None
     }
 }
@@ -413,11 +432,25 @@ impl HybridChunkGenerator {
         }
     }
 
+    /// The base generator, when it makes the terrain vanilla structures are placed on.
+    fn terrain_base(&self) -> Option<&dyn CustomChunkGenerator> {
+        self.phases
+            .noise
+            .is_custom()
+            .then_some(self.base.as_deref())
+            .flatten()
+    }
+
     pub(crate) fn run_structure_starts(&self, chunk: &mut ProtoChunk) {
         if self.uses_vanilla_structures()
             && let Some(vanilla) = self.vanilla.as_deref()
         {
-            chunk.set_structure_starts(vanilla);
+            let base = self.terrain_base();
+            chunk.set_structure_starts_from(
+                vanilla,
+                &mut BaseHeightSampler::new(vanilla, base),
+                &BaseBiomeSupplier::new(vanilla, base),
+            );
         }
     }
 
@@ -425,7 +458,12 @@ impl HybridChunkGenerator {
         if self.uses_vanilla_structures()
             && let Some(vanilla) = self.vanilla.as_deref()
         {
-            chunk.set_structure_references(vanilla);
+            let base = self.terrain_base();
+            chunk.set_structure_references_from(
+                vanilla,
+                &mut BaseHeightSampler::new(vanilla, base),
+                &BaseBiomeSupplier::new(vanilla, base),
+            );
         }
     }
 
@@ -589,11 +627,23 @@ impl WorldGenerator {
         wanted: &[StructureKeys],
     ) -> bool {
         match self {
-            Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(pos, wanted),
-            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => hybrid
-                .vanilla
-                .as_deref()
-                .is_some_and(|v| v.has_structure_piece_at(pos, wanted)),
+            Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(
+                pos,
+                wanted,
+                &mut NoiseHeightSampler::new(noise_gen),
+                &noise_gen.biome_supplier,
+            ),
+            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => {
+                hybrid.vanilla.as_deref().is_some_and(|vanilla| {
+                    let base = hybrid.terrain_base();
+                    vanilla.has_structure_piece_at(
+                        pos,
+                        wanted,
+                        &mut BaseHeightSampler::new(vanilla, base),
+                        &BaseBiomeSupplier::new(vanilla, base),
+                    )
+                })
+            }
             Self::Flat(_) | Self::Custom(_) | Self::Hybrid(_) => false,
         }
     }
@@ -678,12 +728,15 @@ impl VanillaGenerator {
                 .any(|biome| self.possible_biomes.contains(biome))
     }
 
-    /// Whether a piece of one of the `wanted` structures covers `pos`.
+    /// Whether a piece of one of the `wanted` structures covers `pos`, with structures placed on
+    /// the terrain `height_sampler` describes and biomes from `biome_supplier`.
     #[must_use]
     pub fn has_structure_piece_at(
         &self,
         pos: pumpkin_util::math::position::BlockPos,
         wanted: &[StructureKeys],
+        height_sampler: &mut dyn HeightSampler,
+        biome_supplier: &dyn BiomeSupplier,
     ) -> bool {
         let dimension = &self.dimension;
         let bottom_y = dimension.min_y as i8;
@@ -695,6 +748,8 @@ impl VanillaGenerator {
         let height = shape.height.min(dimension.height as u16);
         ProtoChunk::structure_references_in_chunk(
             self,
+            height_sampler,
+            biome_supplier,
             pos.0.x >> 4,
             pos.0.z >> 4,
             min_y,
