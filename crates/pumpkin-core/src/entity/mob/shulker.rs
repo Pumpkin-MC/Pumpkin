@@ -1522,13 +1522,15 @@ mod tests {
             Block::STONE.default_state.id,
             BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
         );
-        let vehicle = Arc::new(Entity::new(
+        let vehicle = Arc::new(crate::entity::vehicle::boat::BoatEntity::new(Entity::new(
             world.clone(),
             candidate.to_f64().add_raw(0.5, 0.0, 0.5),
             &EntityType::OAK_BOAT,
-        ));
+        )));
         world.spawn_entity(vehicle.clone());
-        vehicle.add_passenger_silently(vehicle.clone(), shulker.clone());
+        vehicle
+            .get_entity()
+            .add_passenger_silently(vehicle.clone(), shulker.clone());
         assert_eq!(
             shulker.find_teleport_attachment(&candidate),
             Some(BlockDirection::Down)
