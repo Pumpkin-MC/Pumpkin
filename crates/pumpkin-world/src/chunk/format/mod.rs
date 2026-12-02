@@ -212,7 +212,10 @@ fn extract_u8_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[u8]>> {
                     pumpkin_nbt::tag::NbtTag::Short(x) => *x as u8,
                     pumpkin_nbt::tag::NbtTag::String(s) => {
                         let name = s.strip_prefix("minecraft:").unwrap_or(s);
-                        pumpkin_data::biome::Biome::from_name(name).map_or(0, |b| b.id)
+                        pumpkin_data::biome::Biome::from_name(name)
+                            .map(|b| b.id)
+                            .or_else(|| crate::biome::custom::id(s))
+                            .unwrap_or(0)
                     }
                     _ => 0,
                 })
@@ -662,6 +665,9 @@ impl ChunkData {
                 .palette
                 .iter()
                 .map(|&val| {
+                    if let Some(custom) = crate::biome::custom::name(val) {
+                        return NbtTag::String(custom);
+                    }
                     let name = pumpkin_data::biome::Biome::from_id(val)
                         .map_or("plains", |b| b.registry_id);
                     let full_name = if name.starts_with("minecraft:") {
@@ -1737,6 +1743,17 @@ mod tests {
             ])
             .to_state_id(&Block::REPEATER);
         assert_eq!(result[1], repeater_state);
+    }
+
+    #[test]
+    fn extract_u8_array_resolves_runtime_biome_names() {
+        crate::biome::custom::register(250, "pumpkin_test:custom_biome");
+        let list_tag = NbtTag::List(vec![NbtTag::String(
+            "pumpkin_test:custom_biome".to_string().into(),
+        )]);
+        let result = extract_u8_array(&list_tag).expect("should extract biome palette");
+
+        assert_eq!(&*result, &[250]);
     }
 
     #[test]

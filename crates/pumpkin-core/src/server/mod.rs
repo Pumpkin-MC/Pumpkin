@@ -559,30 +559,42 @@ impl Server {
     }
 
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
-        self.create_world_with_generator(name, dimension, None, None)
+        self.find_world(&name, &dimension)
+            .unwrap_or_else(|| self.load_world(name, dimension, None, None))
     }
 
+    /// Creates a world with its own seed and generator.
+    ///
+    /// Returns `None` if a world with this name and dimension is already loaded, because swapping
+    /// the generator of a live world would mix two generators in partly generated chunks.
     pub fn create_world_with_generator(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed_override: Option<i64>,
+        generator: Arc<pumpkin_world::generation::generator::WorldGenerator>,
+    ) -> Option<Arc<World>> {
+        if self.find_world(&name, &dimension).is_some() {
+            return None;
+        }
+        Some(self.load_world(name, dimension, seed_override, Some(generator)))
+    }
+
+    fn find_world(&self, name: &str, dimension: &Dimension) -> Option<Arc<World>> {
+        self.worlds
+            .load()
+            .iter()
+            .find(|w| w.get_world_name() == name && w.dimension == *dimension)
+            .cloned()
+    }
+
+    fn load_world(
         self: &Arc<Self>,
         name: String,
         dimension: Dimension,
         seed_override: Option<i64>,
         generator: Option<Arc<pumpkin_world::generation::generator::WorldGenerator>>,
     ) -> Arc<World> {
-        {
-            let worlds = self.worlds.load();
-            let world = worlds
-                .iter()
-                .find(|w| w.get_world_name() == name && w.dimension == dimension)
-                .cloned();
-            if let Some(world) = world {
-                if let Some(gen_override) = generator {
-                    world.level.set_world_gen(gen_override);
-                }
-                return world;
-            }
-        }
-
         let world_path = self.basic_config.get_world_path().join(name);
         let registry = self.block_registry.clone();
         let l_info = self.level_info.clone();

@@ -242,8 +242,9 @@ interface server {
         /// If a world with the given name already exists, it will be returned.
         create-world: async func(name: string, dimension: dimension) -> %world;
 
-        /// Creates or loads a world with an optional custom seed and attaches a hybrid worldgen worker
+        /// Creates a world with an optional custom seed and attaches a hybrid worldgen worker
         /// before any chunks are generated.
+        /// Returns an error if a world with this name and dimension is already loaded.
         create-world-with-worker: async func(
             name: string,
             dimension: dimension,
@@ -348,7 +349,8 @@ interface server {
         get-datapack-manager: func() -> datapack-manager;
 
         /// Registers a custom biome in `minecraft:worldgen/biome` and returns its network biome ID (`u8`).
-        /// Clients joining afterwards automatically receive the biome via `RegistryData` during Configuration.
+        /// Clients receive the biome via `RegistryData` during configuration, so this fails once any
+        /// player has joined. It also fails when the registry already holds 256 biomes.
         register-custom-biome: func(config: custom-biome-config) -> result<u8, string>;
 
         /// Returns the numeric network biome ID (`u8`) for any vanilla or registered custom biome ID.

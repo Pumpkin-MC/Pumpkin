@@ -90,6 +90,7 @@ define_v0_2_bindings! {
         "pumpkin:plugin/world@0.2.0.[method]world.set-block-state": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.set-raining": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.set-thundering": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.set-worldgen-worker": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.spawn-entity": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.spawn-entity-with-uuid": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.spawn-experience-orb-with-uuid": async | store | trappable,

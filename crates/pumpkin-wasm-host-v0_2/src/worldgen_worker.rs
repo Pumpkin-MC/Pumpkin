@@ -1,7 +1,7 @@
 use std::io::Cursor;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crossbeam::queue::SegQueue;
 use pumpkin_data::dimension::Dimension;
@@ -21,11 +21,15 @@ use wasmtime::component::{Component, HasSelf, Linker, Resource, ResourceTable};
 use wasmtime::{CacheConfig, Config, Engine, Store, StoreLimits, StoreLimitsBuilder};
 use wasmtime_wasi::{WasiCtx, WasiCtxBuilder, WasiCtxView, WasiView};
 
+use crate::pumpkin::plugin::biomes::Biome as WitBiome;
+use crate::world::{from_wit_biome, to_wit_biome};
+
 wasmtime::component::bindgen!({
     path: "../pumpkin-plugin-wit/v0.2",
     world: "worldgen-worker",
     with: {
         "pumpkin:plugin/worldgen-chunk.worldgen-chunk-buffer": HostWorldgenChunkBuffer,
+        "pumpkin:plugin/biomes": crate::pumpkin::plugin::biomes,
     },
 });
 
@@ -198,7 +202,7 @@ impl WasiView for WorkerState {
     }
 }
 
-impl pumpkin::plugin::biomes::Host for WorkerState {}
+impl crate::pumpkin::plugin::biomes::Host for WorkerState {}
 
 impl pumpkin::plugin::logging::Host for WorkerState {
     fn log(&mut self, level: pumpkin::plugin::logging::Level, message: String) {
@@ -490,14 +494,9 @@ impl WitChunkBuffer for WorkerState {
         x: i32,
         y: i32,
         z: i32,
-    ) -> Option<pumpkin::plugin::biomes::Biome> {
+    ) -> Option<WitBiome> {
         let id = self.sample_vanilla_biome_id(this, x, y, z)?;
-        let biome = pumpkin_data::biome::Biome::from_id(id)?;
-        let index = pumpkin_data::biome::Biome::ALL
-            .binary_search_by_key(&biome.registry_id, |b| b.registry_id)
-            .ok()?;
-        // SAFETY: The WIT `biome` enum is generated in alphabetical order matching `Biome::ALL`.
-        Some(unsafe { std::mem::transmute::<u8, pumpkin::plugin::biomes::Biome>(index as u8) })
+        to_wit_biome(pumpkin_data::biome::Biome::from_id(id)?).ok()
     }
 
     fn sample_vanilla_height(
@@ -966,14 +965,9 @@ impl WitChunkBuffer for WorkerState {
         x: u8,
         y: i32,
         z: u8,
-    ) -> Option<pumpkin::plugin::biomes::Biome> {
+    ) -> Option<WitBiome> {
         let id = self.get_biome_id(this, x, y, z);
-        let biome = pumpkin_data::biome::Biome::from_id(id)?;
-        let index = pumpkin_data::biome::Biome::ALL
-            .binary_search_by_key(&biome.registry_id, |b| b.registry_id)
-            .ok()?;
-        // SAFETY: The WIT `biome` enum is generated in alphabetical order matching `Biome::ALL`.
-        Some(unsafe { std::mem::transmute::<u8, pumpkin::plugin::biomes::Biome>(index as u8) })
+        to_wit_biome(pumpkin_data::biome::Biome::from_id(id)?).ok()
     }
 
     fn get_biome_id(
@@ -1007,15 +1001,12 @@ impl WitChunkBuffer for WorkerState {
         x: u8,
         y: i32,
         z: u8,
-        biome: pumpkin::plugin::biomes::Biome,
+        biome: WitBiome,
     ) {
         if x >= 16 || z >= 16 {
             return;
         }
-        let Some(biome_id) = pumpkin_data::biome::Biome::ALL
-            .get(biome as usize)
-            .map(|b| b.id)
-        else {
+        let Ok(biome_id) = from_wit_biome(biome).map(|b| b.id) else {
             return;
         };
         let Ok(buf) = self.table.get_mut(&this) else {
@@ -1059,15 +1050,8 @@ impl WitChunkBuffer for WorkerState {
         }
     }
 
-    fn fill_biome(
-        &mut self,
-        this: Resource<HostWorldgenChunkBuffer>,
-        biome: pumpkin::plugin::biomes::Biome,
-    ) {
-        let Some(biome_id) = pumpkin_data::biome::Biome::ALL
-            .get(biome as usize)
-            .map(|b| b.id)
-        else {
+    fn fill_biome(&mut self, this: Resource<HostWorldgenChunkBuffer>, biome: WitBiome) {
+        let Ok(biome_id) = from_wit_biome(biome).map(|b| b.id) else {
             return;
         };
         let Ok(buf) = self.table.get_mut(&this) else {
@@ -1313,6 +1297,8 @@ pub struct SyncWasmWorldgen {
     config: Arc<[u8]>,
     pool: SegQueue<PooledWorker>,
     workers_created: AtomicUsize,
+    /// Set after the first trap so a broken worker isn't re-instantiated and logged for every chunk.
+    disabled: AtomicBool,
 }
 
 impl SyncWasmWorldgen {
@@ -1350,6 +1336,7 @@ impl SyncWasmWorldgen {
             config: config.into(),
             pool: SegQueue::new(),
             workers_created: AtomicUsize::new(0),
+            disabled: AtomicBool::new(false),
         })
     }
 
@@ -1380,11 +1367,20 @@ impl SyncWasmWorldgen {
         Ok(PooledWorker { store, instance })
     }
 
+    fn disable(&self, context: &str, err: &wasmtime::Error) {
+        if !self.disabled.swap(true, Ordering::Relaxed) {
+            tracing::error!("Worldgen worker failed in {context}, disabling it: {err}");
+        }
+    }
+
     fn run_with_target(&self, phase: WorldgenPhase, buffer: HostWorldgenChunkBuffer) {
+        if self.disabled.load(Ordering::Relaxed) {
+            return;
+        }
         let mut worker = match self.checkout() {
             Ok(worker) => worker,
             Err(err) => {
-                tracing::error!("Failed to initialize worldgen worker: {err}");
+                self.disable("init", &err);
                 return;
             }
         };
@@ -1416,9 +1412,7 @@ impl SyncWasmWorldgen {
 
         match call_result {
             Ok(()) => self.pool.push(worker),
-            Err(err) => {
-                tracing::error!("Worldgen worker trapped in phase {phase:?}: {err}");
-            }
+            Err(err) => self.disable(&format!("phase {phase:?}"), &err),
         }
     }
 
@@ -1490,7 +1484,13 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
     }
 
     fn find_spawn_position(&self) -> Option<BlockPos> {
-        let mut worker = self.checkout().ok()?;
+        if self.disabled.load(Ordering::Relaxed) {
+            return None;
+        }
+        let mut worker = self
+            .checkout()
+            .inspect_err(|err| self.disable("init", err))
+            .ok()?;
         worker.store.set_fuel(WORKER_PHASE_FUEL_BUDGET).ok()?;
         let result = worker.instance.call_find_spawn_position(&mut worker.store);
         match result {
@@ -1499,7 +1499,7 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
                 pos.map(|(x, y, z)| BlockPos::new(x, y, z))
             }
             Err(err) => {
-                tracing::error!("Worldgen worker trapped in find_spawn_position: {err}");
+                self.disable("find_spawn_position", &err);
                 None
             }
         }
@@ -1562,6 +1562,9 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
         self.invoke_phase(WorldgenPhase::Carvers, chunk, vanilla, run_vanilla);
+        // Features read the `*_WG` heightmaps, so snapshot after the worker's edits even when it
+        // never ran vanilla carvers.
+        chunk.snapshot_wg_heightmaps();
         chunk.stage = StagedChunkEnum::Carvers;
     }
 
