@@ -7,6 +7,7 @@ use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME
 
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
 pub mod cached_chunk_resolver;
+pub mod custom;
 pub mod end;
 pub mod multi_noise;
 pub mod position_finder;

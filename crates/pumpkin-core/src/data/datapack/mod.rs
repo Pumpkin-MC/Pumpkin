@@ -907,9 +907,10 @@ impl DatapackManager {
         registry_id: &str,
         entry_id: String,
         data: Box<[u8]>,
-    ) -> u32 {
+        max_raw_id: u32,
+    ) -> Option<u32> {
         self.dynamic_registry_manager
-            .register_entry(registry_id, entry_id, data)
+            .register_entry(registry_id, entry_id, data, max_raw_id)
     }
 
     #[must_use]
