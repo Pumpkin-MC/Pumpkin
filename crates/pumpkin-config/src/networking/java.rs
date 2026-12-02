@@ -2,6 +2,7 @@ use crate::{AuthenticationConfig, BookSizeConfig, CompressionConfig, PacketLimit
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::num::NonZero;
+use toml_spanner::{Context, Failed, FromToml, Item};
 
 /// Configuration for Java Edition client connections.
 #[derive(Deserialize, Serialize, Clone, toml_spanner::Toml)]
@@ -77,6 +78,28 @@ impl Default for JavaConfig {
             book_size: BookSizeConfig::default(),
         }
     }
+}
+
+pub(crate) fn from_toml<'de>(
+    ctx: &mut Context<'de>,
+    item: &Item<'de>,
+) -> Result<JavaConfig, Failed> {
+    let mut config = JavaConfig::from_toml(ctx, item)?;
+    let table = item.require_table(ctx)?;
+    if config.online_mode
+        && !config.encryption
+        && table
+            .get("online_mode")
+            .is_none_or(|value| value.as_bool().is_none())
+        && let Some(encryption) = table.get("encryption")
+    {
+        ctx.report_custom_error(
+            "encryption must be enabled when online_mode defaults to true; using default encryption",
+            encryption,
+        );
+        config.encryption = JavaConfig::default().encryption;
+    }
+    Ok(config)
 }
 
 #[cfg(test)]

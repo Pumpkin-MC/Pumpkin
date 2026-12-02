@@ -637,6 +637,66 @@ mod tests {
     }
 
     #[test]
+    fn recovered_online_mode_enables_encryption_without_rewriting_config() {
+        for settings in [
+            "online_mode = \"false\"\nencryption = false\n",
+            "online_mode = falsee\nencryption = false\n",
+            "encryption = false\nonline_mode = falsee\n",
+            "encryption = false\n",
+        ] {
+            let source = format!(
+                "default_level_name = \"kids\"\n[networking.java]\nmotd = \"Family server\"\n{settings}"
+            );
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join(PumpkinConfig::get_path());
+            fs::write(&path, &source).unwrap();
+
+            let (config, changed, diagnostics) =
+                parse_configuration::<PumpkinConfig>(&source, &path);
+            assert!(config.advanced.networking.java.online_mode);
+            assert!(
+                config.advanced.networking.java.encryption,
+                "{source}\n{diagnostics:?}"
+            );
+            assert!(!changed);
+            assert!(
+                diagnostics.iter().any(|diagnostic| {
+                    diagnostic.contains("Invalid setting `networking.java.encryption`")
+                        && diagnostic.contains("online_mode")
+                        && diagnostic.contains("encryption = false")
+                }),
+                "{diagnostics:?}"
+            );
+
+            let loaded = PumpkinConfig::load(dir.path());
+            assert!(loaded.advanced.networking.java.online_mode);
+            assert!(loaded.advanced.networking.java.encryption);
+            assert_eq!(loaded.basic.default_level_name, "kids");
+            assert_eq!(loaded.advanced.networking.java.motd, "Family server");
+            assert_eq!(fs::read_to_string(&path).unwrap(), source);
+        }
+    }
+
+    #[test]
+    fn valid_offline_mode_keeps_encryption_disabled() {
+        for extra in ["", "max_players = \"six\"\n"] {
+            let source =
+                format!("[networking.java]\nonline_mode = false\nencryption = false\n{extra}");
+            let (config, _, diagnostics) =
+                parse_configuration::<PumpkinConfig>(&source, std::path::Path::new("pumpkin.toml"));
+            assert!(!config.advanced.networking.java.online_mode);
+            assert!(!config.advanced.networking.java.encryption);
+            assert_eq!(diagnostics.is_empty(), extra.is_empty());
+            assert!(
+                diagnostics.iter().all(|diagnostic| !diagnostic
+                    .contains("Invalid setting `networking.java.encryption`")),
+                "{diagnostics:?}"
+            );
+            config.validate();
+        }
+    }
+
+    #[test]
     fn spanner_reads_the_existing_generated_configuration() {
         let expected = PumpkinConfig::default();
         let source = toml::to_string(&expected).unwrap();
