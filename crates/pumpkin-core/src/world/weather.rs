@@ -137,7 +137,7 @@ impl WeatherData {
     }
 
     /// Vanilla `MinecraftServer.setWeatherParameters`.
-    pub const fn set_parameters(
+    pub const fn set_weather_parameters(
         &mut self,
         clear_time: i32,
         rain_time: i32,
@@ -152,7 +152,7 @@ impl WeatherData {
     }
 
     /// Vanilla `ServerLevel.resetWeatherCycle`; the clear time is kept.
-    pub fn reset_cycle(&mut self) {
+    pub fn reset_weather_cycle(&mut self) {
         self.rain_time = 0;
         self.raining = false;
         self.thunder_time = 0;
@@ -251,7 +251,7 @@ impl WeatherData {
     }
 
     /// One tick of the cycle (vanilla `ServerLevel.advanceWeatherCycle`).
-    pub fn advance_cycle(&mut self) {
+    pub fn advance_weather_cycle(&mut self) {
         let mut rng = rand::rng();
         if self.clear_weather_time > 0 {
             self.clear_weather_time -= 1;
@@ -576,33 +576,16 @@ pub fn own_weather_folder(level: &Level, dimension: &Dimension) -> PathBuf {
 }
 
 impl World {
-    #[must_use]
-    pub const fn can_have_weather(&self) -> bool {
-        self.weather_enabled
-    }
-
     fn lock_weather_data(&self) -> std::sync::MutexGuard<'_, WeatherData> {
         self.weather_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn lock_weather(&self) -> std::sync::MutexGuard<'_, Weather> {
+    pub(super) fn lock_weather(&self) -> std::sync::MutexGuard<'_, Weather> {
         self.weather
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-    }
-
-    /// Vanilla `Level.isRaining`.
-    #[must_use]
-    pub fn is_raining(&self) -> bool {
-        self.can_have_weather() && self.lock_weather().is_raining()
-    }
-
-    /// Vanilla `Level.isThundering`.
-    #[must_use]
-    pub fn is_thundering(&self) -> bool {
-        self.can_have_weather() && self.lock_weather().is_thundering()
     }
 
     /// The profile timing this world's weather cycle.
@@ -646,12 +629,12 @@ impl World {
             let cancelled = match flag {
                 Flag::Rain => {
                     let mut event = WeatherChangeEvent::new(self.clone(), to, cause);
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     event.cancelled
                 }
                 Flag::Thunder => {
                     let mut event = ThunderChangeEvent::new(self.clone(), to, cause);
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     event.cancelled
                 }
                 Flag::Phase(i) => {
@@ -660,7 +643,7 @@ impl World {
                     };
                     let mut event =
                         WeatherPhaseChangeEvent::new(self.clone(), phase.id.clone(), to, cause);
-                    server.plugin_manager.fire_blocking(&server, &mut event);
+                    event = server.plugin_manager.fire_blocking(&server, event);
                     event.cancelled
                 }
             };
@@ -677,26 +660,6 @@ impl World {
         }
     }
 
-    /// Starts or stops rain in this world's weather cycle.
-    pub fn set_raining(self: &Arc<Self>, raining: bool) {
-        self.change_weather(WeatherCause::Plugin, |data| {
-            if data.raining != raining {
-                let thundering = data.thundering;
-                data.set_parameters(0, 0, raining, thundering);
-            }
-        });
-    }
-
-    /// Starts or stops thunder in this world's weather cycle.
-    pub fn set_thundering(self: &Arc<Self>, thundering: bool) {
-        self.change_weather(WeatherCause::Plugin, |data| {
-            if data.thundering != thundering {
-                let raining = data.raining;
-                data.set_parameters(0, 0, raining, thundering);
-            }
-        });
-    }
-
     /// Sets the weather like `/weather` does.
     pub fn set_weather(
         self: &Arc<Self>,
@@ -707,7 +670,7 @@ impl World {
         thundering: bool,
     ) {
         self.change_weather(cause, |data| {
-            data.set_parameters(clear_time, rain_time, raining, thundering);
+            data.set_weather_parameters(clear_time, rain_time, raining, thundering);
         });
     }
 
@@ -765,10 +728,8 @@ impl World {
             return;
         }
 
-        if self.level_info.load().game_rules.advance_weather
-            && !matches!(self.weather_cycle, WeatherCycle::Fixed { .. })
-        {
-            self.change_weather(WeatherCause::Natural, WeatherData::advance_cycle);
+        if self.should_advance_cycle() {
+            self.change_weather(WeatherCause::Natural, WeatherData::advance_weather_cycle);
         }
         let tick = {
             let data = self.lock_weather_data();
@@ -786,6 +747,11 @@ impl World {
         if tick.raining_changed {
             self.announce_raining(&tick);
         }
+    }
+
+    pub(super) fn should_advance_cycle(&self) -> bool {
+        self.level_info.load().game_rules.advance_weather
+            && !matches!(self.weather_cycle, WeatherCycle::Fixed { .. })
     }
 
     /// Runs `send` for every world following the same weather cycle as this one. Like
@@ -838,6 +804,7 @@ impl World {
                 player.try_send_client_packet(&rain_je);
                 player.try_send_client_packet(&thunder_je);
             }
+            ClientPlatform::SimulatedPlayer(_) => {}
             ClientPlatform::Bedrock(client) => {
                 for packet in [rain_be, thunder_be] {
                     if let Ok(data) = client.serialize_packet(&packet) {
@@ -845,16 +812,6 @@ impl World {
                     }
                 }
             }
-        }
-    }
-
-    /// Vanilla's wake-up weather reset: sleeping through a night ends the rain.
-    pub fn reset_weather_after_sleep(self: &Arc<Self>) {
-        if self.level_info.load().game_rules.advance_weather
-            && !matches!(self.weather_cycle, WeatherCycle::Fixed { .. })
-            && self.is_raining()
-        {
-            self.change_weather(WeatherCause::Sleep, WeatherData::reset_cycle);
         }
     }
 
@@ -876,8 +833,10 @@ impl World {
 }
 
 #[cfg(test)]
-mod test {
+mod tests {
     use super::*;
+    use crate::entity::ai::test_support::world;
+    use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 
     #[test]
     fn clear_time_stops_the_weather() {
@@ -887,7 +846,7 @@ mod test {
             thundering: true,
             ..WeatherData::default()
         };
-        data.advance_cycle();
+        data.advance_weather_cycle();
         assert_eq!(data.clear_weather_time, 1);
         assert!(!data.raining && !data.thundering);
         // The timers are set so the weather flips back once the clear time is over.
@@ -901,9 +860,9 @@ mod test {
             thunder_time: 1,
             ..WeatherData::default()
         };
-        data.advance_cycle();
+        data.advance_weather_cycle();
         assert!(data.raining && data.thundering);
-        data.advance_cycle();
+        data.advance_weather_cycle();
         assert!((12_000..=24_000).contains(&data.rain_time));
         assert!((3_600..=15_600).contains(&data.thunder_time));
     }
@@ -911,9 +870,9 @@ mod test {
     #[test]
     fn reset_keeps_the_clear_time() {
         let mut data = WeatherData::default();
-        data.set_parameters(50, 100, true, true);
+        data.set_weather_parameters(50, 100, true, true);
         assert_eq!(data.thunder_time, 100);
-        data.reset_cycle();
+        data.reset_weather_cycle();
         assert_eq!(data.clear_weather_time, 50);
         assert!(!data.raining && !data.thundering);
     }
@@ -968,17 +927,17 @@ mod test {
     #[test]
     fn custom_phase_runs_its_own_cycle() {
         let mut data = blood_moon();
-        data.advance_cycle(); // rolls the delay
+        data.advance_weather_cycle(); // rolls the delay
         assert_eq!(data.phases[0].time, 5);
         for _ in 0..5 {
-            data.advance_cycle();
+            data.advance_weather_cycle();
         }
         assert!(data.phases[0].active);
         // The storm shows to clients although the vanilla cycle is dry.
         assert_eq!(data.effective(), (true, true));
         assert!(!data.raining && !data.thundering);
         for _ in 0..4 {
-            data.advance_cycle();
+            data.advance_weather_cycle();
         }
         assert!(!data.phases[0].active);
     }
@@ -989,7 +948,7 @@ mod test {
         data.set_phase("blood_moon", true, Some(100)).unwrap();
         assert_eq!((data.phases[0].active, data.phases[0].time), (true, 100));
         assert!(data.set_phase("nope", true, None).is_err());
-        data.reset_cycle();
+        data.reset_weather_cycle();
         assert!(!data.phases[0].active);
     }
 
@@ -1015,7 +974,7 @@ mod test {
     fn restore_keeps_handler_edits() {
         let mut data = WeatherData::default();
         let before = data.flags();
-        data.set_parameters(0, 99, true, false);
+        data.set_weather_parameters(0, 99, true, false);
         let mark = data.writes.next();
         let profile = data.profile.clone();
         // A handler sets the same duration the command did while the event runs.
@@ -1073,5 +1032,29 @@ mod test {
         assert!(can_have_weather(&Dimension::OVERWORLD));
         assert!(!can_have_weather(&Dimension::THE_NETHER));
         assert!(!can_have_weather(&Dimension::THE_END));
+    }
+
+    #[tokio::test]
+    async fn countdowns_follow_advance_weather_rule() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world.set_weather(WeatherCause::Command, 0, 2, true, true);
+
+        world.set_game_rule(&GameRule::AdvanceWeather, GameRuleValue::Bool(false));
+        world.tick_weather();
+        let state = world.weather_state();
+        assert_eq!((state.rain_time, state.thunder_time), (2, 2));
+        assert!(state.rain_level > 0.0 && state.thunder_level > 0.0);
+
+        world.set_game_rule(&GameRule::AdvanceWeather, GameRuleValue::Bool(true));
+        world.tick_weather();
+        let state = world.weather_state();
+        assert_eq!((state.rain_time, state.thunder_time), (1, 1));
+        world.tick_weather();
+        let state = world.weather_state();
+        assert!(!state.raining && !state.thundering);
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }

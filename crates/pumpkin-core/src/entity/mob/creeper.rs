@@ -129,7 +129,7 @@ impl Mob for CreeperEntity {
     fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
         let damaged =
@@ -244,9 +244,7 @@ impl Mob for CreeperEntity {
 
     fn mob_interact(&self, player: &Arc<Player>, item_stack: &mut ItemStack) -> bool {
         if item_stack.item.id != Item::FLINT_AND_STEEL.id {
-            return self
-                .mob_entity
-                .mob_interact(player, item_stack, self.can_be_leashed());
+            return false;
         }
 
         let entity = &self.mob_entity.living_entity.entity;
