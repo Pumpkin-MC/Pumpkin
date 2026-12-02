@@ -1,4 +1,4 @@
-//! Datapack `dimension_type` attributes, read once when a level is created.
+//! Datapack `dimension_type` attributes and properties, read once when a level is created.
 
 use pumpkin_data::dimension::{BedRule, BedRuleOption, Dimension};
 use pumpkin_nbt::{Nbt, compound::NbtCompound, tag::NbtTag};
@@ -31,7 +31,7 @@ const BOOL_ATTRIBUTES: [(&str, bool, BoolField); 7] = [
 const BED_RULE: &str = "gameplay/bed_rule";
 
 impl DatapackManager {
-    /// `dimension` with the attributes of its datapack `dimension_type` entry.
+    /// `dimension` with the properties and attributes of its datapack `dimension_type` entry.
     ///
     /// A datapack entry replaces the whole dimension type, so attributes it leaves out
     /// take their default. Invalid entries keep `dimension` and are logged.
@@ -51,10 +51,8 @@ impl DatapackManager {
             error!("Unreadable dimension_type {}", dimension.minecraft_name);
             return dimension;
         };
-        let empty = NbtCompound::new();
-        let attributes = root.get_compound("attributes").unwrap_or(&empty);
         // TODO: vanilla refuses to start when a datapack fails to load instead of keeping the built-in type.
-        match with_attributes(dimension.clone(), attributes) {
+        match with_dimension_properties(dimension.clone(), &root) {
             Ok(resolved) => resolved,
             Err(key) => {
                 error!(
@@ -65,6 +63,36 @@ impl DatapackManager {
             }
         }
     }
+}
+
+fn with_dimension_properties(
+    mut dimension: Dimension,
+    root: &NbtCompound,
+) -> Result<Dimension, &'static str> {
+    if let Some(min_y) = root.get_int("min_y") {
+        if !(-2032..=2032).contains(&min_y) || min_y % 16 != 0 {
+            return Err("min_y");
+        }
+        dimension.min_y = min_y;
+    }
+    if let Some(height) = root.get_int("height") {
+        if !(16..=4064).contains(&height) || height % 16 != 0 || dimension.min_y + height > 2032 {
+            return Err("height");
+        }
+        dimension.height = height;
+    }
+    if let Some(logical_height) = root.get_int("logical_height") {
+        if !(0..=dimension.height).contains(&logical_height) {
+            return Err("logical_height");
+        }
+        dimension.logical_height = logical_height;
+    } else if dimension.logical_height > dimension.height {
+        dimension.logical_height = dimension.height;
+    }
+
+    let empty = NbtCompound::new();
+    let attributes = root.get_compound("attributes").unwrap_or(&empty);
+    with_attributes(dimension, attributes)
 }
 
 fn with_attributes(
