@@ -43,56 +43,111 @@ const WORKER_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 /// Per-invocation Wasm fuel budget to prevent runaway loops from stalling chunk threads.
 const WORKER_PHASE_FUEL_BUDGET: u64 = 500_000_000;
 
-/// Borrowed target valid strictly for the duration of a single synchronous `generate-phase` call.
-enum ChunkTarget {
-    Single(NonNull<ProtoChunk>),
-    Region(NonNull<Cache>),
+/// What one synchronous `generate-phase` call works on: the chunk (or the 3x3 region during
+/// `features`) and the vanilla step for that phase.
+enum Target<'a> {
+    Single(&'a mut ProtoChunk, Option<&'a dyn Fn(&mut ProtoChunk)>),
+    Region(&'a mut Cache, Option<&'a dyn Fn(&mut Cache)>),
 }
 
-/// Borrowed vanilla phase callback valid strictly for the duration of a single synchronous
-/// `generate-phase` call. Holds a type-erased pointer to a stack-resident `&dyn Fn` that captures
-/// only shared references to vanilla generator state; the mutable chunk/cache reference is passed
-/// in at invocation time from `ChunkTarget`.
-enum VanillaRunner {
-    Single {
-        data: *const (),
-        call: unsafe fn(*const (), &mut ProtoChunk),
-    },
-    Region {
-        data: *const (),
-        call: unsafe fn(*const (), &mut Cache),
-    },
+enum TargetRef<'a> {
+    Single(&'a ProtoChunk),
+    Region(&'a Cache),
 }
 
-unsafe fn invoke_single_runner(data: *const (), chunk: &mut ProtoChunk) {
-    // SAFETY: `data` points to a stack-resident `&dyn Fn(&mut ProtoChunk)` in `invoke_phase`
-    // that outlives the synchronous `generate-phase` call.
-    let runner = unsafe { *data.cast::<&dyn Fn(&mut ProtoChunk)>() };
-    runner(chunk);
+/// Runs the vanilla step of the current phase on `T`.
+type VanillaStep<T> = dyn Fn(&mut T);
+
+enum ErasedTarget {
+    Single(
+        NonNull<ProtoChunk>,
+        Option<NonNull<VanillaStep<ProtoChunk>>>,
+    ),
+    Region(NonNull<Cache>, Option<NonNull<VanillaStep<Cache>>>),
 }
 
-unsafe fn invoke_region_runner(data: *const (), cache: &mut Cache) {
-    // SAFETY: `data` points to a stack-resident `&dyn Fn(&mut Cache)` in `invoke_features`
-    // that outlives the synchronous `generate-phase` call.
-    let runner = unsafe { *data.cast::<&dyn Fn(&mut Cache)>() };
-    runner(cache);
+/// The borrows of one `generate-phase` call with their lifetimes erased, so they can sit in the
+/// worker's `ResourceTable`, which only holds `'static + Send` values.
+///
+/// They are built in `invoke_phase` / `invoke_features` on the chunk generation thread and only
+/// read during that synchronous call. `ScopedChunkGuard` removes them from the table before the
+/// call returns, so no pointer outlives the borrow it came from or leaves that thread.
+struct ErasedBorrows {
+    target: ErasedTarget,
+    vanilla: Option<NonNull<VanillaGenerator>>,
 }
 
-/// Borrowed read-only pointer to the world's `VanillaGenerator`, valid strictly for the duration
-/// of a single synchronous `generate-phase` call.
-struct VanillaSamplerPtr(*const VanillaGenerator);
+#[expect(
+    clippy::non_send_fields_in_send_ty,
+    reason = "the pointers never leave the thread that created them"
+)]
+// SAFETY: see `ErasedBorrows`; the pointers are never used outside the thread that created them.
+unsafe impl Send for ErasedBorrows {}
 
-// SAFETY: `ChunkTarget` is only constructed on the Rayon thread executing `invoke_phase` /
-// `invoke_features`, accessed exclusively inside that synchronous call, and removed from the
-// store's `ResourceTable` by `ScopedChunkGuard` before the borrowed reference expires.
-unsafe impl Send for ChunkTarget {}
+impl ErasedBorrows {
+    fn new(target: Target<'_>, vanilla: Option<&VanillaGenerator>) -> Self {
+        let target = match target {
+            Target::Single(chunk, run_vanilla) => ErasedTarget::Single(
+                NonNull::from(chunk),
+                run_vanilla.map(|f| {
+                    // SAFETY: only the trait object lifetime changes, see `ErasedBorrows`.
+                    unsafe {
+                        std::mem::transmute::<
+                            NonNull<dyn Fn(&mut ProtoChunk) + '_>,
+                            NonNull<VanillaStep<ProtoChunk>>,
+                        >(NonNull::from(f))
+                    }
+                }),
+            ),
+            Target::Region(cache, run_vanilla) => ErasedTarget::Region(
+                NonNull::from(cache),
+                run_vanilla.map(|f| {
+                    // SAFETY: only the trait object lifetime changes, see `ErasedBorrows`.
+                    unsafe {
+                        std::mem::transmute::<
+                            NonNull<dyn Fn(&mut Cache) + '_>,
+                            NonNull<VanillaStep<Cache>>,
+                        >(NonNull::from(f))
+                    }
+                }),
+            ),
+        };
+        Self {
+            target,
+            vanilla: vanilla.map(NonNull::from),
+        }
+    }
 
-// SAFETY: `VanillaRunner` shares the same thread-confined synchronous lifetime as `ChunkTarget`.
-unsafe impl Send for VanillaRunner {}
+    const fn target(&self) -> TargetRef<'_> {
+        // SAFETY: the pointers are live for the current call, see `ErasedBorrows`.
+        unsafe {
+            match &self.target {
+                ErasedTarget::Single(chunk, _) => TargetRef::Single(chunk.as_ref()),
+                ErasedTarget::Region(cache, _) => TargetRef::Region(cache.as_ref()),
+            }
+        }
+    }
 
-// SAFETY: `VanillaSamplerPtr` points to a `Sync` `VanillaGenerator` for the duration of the
-// synchronous call and is removed by `ScopedChunkGuard` before the borrow expires.
-unsafe impl Send for VanillaSamplerPtr {}
+    fn target_mut(&mut self) -> Target<'_> {
+        // SAFETY: the pointers are live for the current call and `&mut self` makes this the only
+        // access to them, see `ErasedBorrows`.
+        unsafe {
+            match &mut self.target {
+                ErasedTarget::Single(chunk, run_vanilla) => {
+                    Target::Single(chunk.as_mut(), run_vanilla.map(|f| &*f.as_ptr()))
+                }
+                ErasedTarget::Region(cache, run_vanilla) => {
+                    Target::Region(cache.as_mut(), run_vanilla.map(|f| &*f.as_ptr()))
+                }
+            }
+        }
+    }
+
+    fn vanilla(&self) -> Option<&VanillaGenerator> {
+        // SAFETY: the generator outlives the current call, see `ErasedBorrows`.
+        self.vanilla.map(|vanilla| unsafe { vanilla.as_ref() })
+    }
+}
 
 pub struct HostWorldgenChunkBuffer {
     x: i32,
@@ -100,59 +155,47 @@ pub struct HostWorldgenChunkBuffer {
     min_y: i32,
     height: u32,
     dimension: String,
-    target: ChunkTarget,
-    vanilla_sampler: Option<VanillaSamplerPtr>,
-    vanilla_runner: Option<VanillaRunner>,
+    borrows: ErasedBorrows,
+    vanilla_ran: bool,
 }
 
 impl HostWorldgenChunkBuffer {
     fn center_chunk(&self) -> &ProtoChunk {
-        match self.target {
-            ChunkTarget::Single(ptr) => {
-                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
-                unsafe { ptr.as_ref() }
-            }
-            ChunkTarget::Region(ptr) => {
-                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
-                let cache = unsafe { ptr.as_ref() };
+        match self.borrows.target() {
+            TargetRef::Single(chunk) => chunk,
+            TargetRef::Region(cache) => {
                 let mid = ((cache.size * cache.size) >> 1) as usize;
                 cache.chunks[mid].get_proto_chunk()
             }
         }
     }
 
-    #[allow(clippy::needless_pass_by_ref_mut)]
     fn center_chunk_mut(&mut self) -> &mut ProtoChunk {
-        match &mut self.target {
-            ChunkTarget::Single(ptr) => {
-                // SAFETY: `&mut self` guarantees exclusive access to the scoped `ProtoChunk`.
-                unsafe { ptr.as_mut() }
-            }
-            ChunkTarget::Region(ptr) => {
-                // SAFETY: `&mut self` guarantees exclusive access to the scoped `Cache`.
-                let cache = unsafe { ptr.as_mut() };
+        match self.borrows.target_mut() {
+            Target::Single(chunk, _) => chunk,
+            Target::Region(cache, _) => {
                 let mid = ((cache.size * cache.size) >> 1) as usize;
                 cache.chunks[mid].get_proto_chunk_mut()
             }
         }
     }
 
+    /// Index of the chunk at `(offset_cx, offset_cz)` from the center inside the 3x3 region.
+    const fn neighbor_index(cache: &Cache, offset_cx: i32, offset_cz: i32) -> Option<usize> {
+        let half = cache.size / 2;
+        let tx = half + offset_cx;
+        let tz = half + offset_cz;
+        if tx < 0 || tx >= cache.size || tz < 0 || tz >= cache.size {
+            return None;
+        }
+        Some((tx * cache.size + tz) as usize)
+    }
+
     fn neighbor_chunk(&self, offset_cx: i32, offset_cz: i32) -> Option<&ProtoChunk> {
-        match self.target {
-            ChunkTarget::Single(ptr) => {
-                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
-                (offset_cx == 0 && offset_cz == 0).then_some(unsafe { ptr.as_ref() })
-            }
-            ChunkTarget::Region(ptr) => {
-                // SAFETY: `ptr` is valid for the duration of the scoped synchronous host call.
-                let cache = unsafe { ptr.as_ref() };
-                let half = cache.size / 2;
-                let tx = half + offset_cx;
-                let tz = half + offset_cz;
-                if tx < 0 || tx >= cache.size || tz < 0 || tz >= cache.size {
-                    return None;
-                }
-                let idx = (tx * cache.size + tz) as usize;
+        match self.borrows.target() {
+            TargetRef::Single(chunk) => (offset_cx == 0 && offset_cz == 0).then_some(chunk),
+            TargetRef::Region(cache) => {
+                let idx = Self::neighbor_index(cache, offset_cx, offset_cz)?;
                 match cache.chunks.get(idx)? {
                     Chunk::Proto(proto) => Some(proto),
                     Chunk::Level(_) => None,
@@ -161,23 +204,11 @@ impl HostWorldgenChunkBuffer {
         }
     }
 
-    #[allow(clippy::needless_pass_by_ref_mut)]
     fn neighbor_chunk_mut(&mut self, offset_cx: i32, offset_cz: i32) -> Option<&mut ProtoChunk> {
-        match &mut self.target {
-            ChunkTarget::Single(ptr) => {
-                // SAFETY: `&mut self` guarantees exclusive access to the scoped `ProtoChunk`.
-                (offset_cx == 0 && offset_cz == 0).then_some(unsafe { ptr.as_mut() })
-            }
-            ChunkTarget::Region(ptr) => {
-                // SAFETY: `&mut self` guarantees exclusive access to the scoped `Cache`.
-                let cache = unsafe { ptr.as_mut() };
-                let half = cache.size / 2;
-                let tx = half + offset_cx;
-                let tz = half + offset_cz;
-                if tx < 0 || tx >= cache.size || tz < 0 || tz >= cache.size {
-                    return None;
-                }
-                let idx = (tx * cache.size + tz) as usize;
+        match self.borrows.target_mut() {
+            Target::Single(chunk, _) => (offset_cx == 0 && offset_cz == 0).then_some(chunk),
+            Target::Region(cache, _) => {
+                let idx = Self::neighbor_index(cache, offset_cx, offset_cz)?;
                 match cache.chunks.get_mut(idx)? {
                     Chunk::Proto(proto) => Some(proto),
                     Chunk::Level(_) => None,
@@ -450,28 +481,22 @@ impl WitChunkBuffer for WorkerState {
         let Ok(buf) = self.table.get_mut(&this) else {
             return false;
         };
-        let Some(runner) = buf.vanilla_runner.take() else {
+        if buf.vanilla_ran {
             return false;
-        };
-        match (&mut buf.target, runner) {
-            (ChunkTarget::Single(ptr), VanillaRunner::Single { data, call }) => {
-                // SAFETY: `buf` is exclusively borrowed and `data` points to a live stack callback
-                // holding only shared vanilla generator references.
-                let proto = unsafe { ptr.as_mut() };
-                // SAFETY: `call` and `data` were paired in `invoke_phase` for this synchronous call.
-                unsafe { call(data, proto) };
+        }
+        let ran = match buf.borrows.target_mut() {
+            Target::Single(chunk, Some(run_vanilla)) => {
+                run_vanilla(chunk);
                 true
             }
-            (ChunkTarget::Region(ptr), VanillaRunner::Region { data, call }) => {
-                // SAFETY: `buf` is exclusively borrowed and `data` points to a live stack callback
-                // holding only shared vanilla generator references.
-                let cache = unsafe { ptr.as_mut() };
-                // SAFETY: `call` and `data` were paired in `invoke_features` for this synchronous call.
-                unsafe { call(data, cache) };
+            Target::Region(cache, Some(run_vanilla)) => {
+                run_vanilla(cache);
                 true
             }
             _ => false,
-        }
+        };
+        buf.vanilla_ran = ran;
+        ran
     }
 
     fn sample_vanilla_biome_id(
@@ -482,10 +507,7 @@ impl WitChunkBuffer for WorkerState {
         z: i32,
     ) -> Option<u8> {
         let buf = self.table.get(&this).ok()?;
-        let ptr = buf.vanilla_sampler.as_ref()?.0;
-        // SAFETY: `ptr` points to the world's `VanillaGenerator` for the duration of this call.
-        let vanilla = unsafe { &*ptr };
-        Some(vanilla.sample_biome_id(x, y, z))
+        Some(buf.borrows.vanilla()?.sample_biome_id(x, y, z))
     }
 
     fn sample_vanilla_biome(
@@ -506,10 +528,7 @@ impl WitChunkBuffer for WorkerState {
         z: i32,
     ) -> Option<i32> {
         let buf = self.table.get(&this).ok()?;
-        let ptr = buf.vanilla_sampler.as_ref()?.0;
-        // SAFETY: `ptr` points to the world's `VanillaGenerator` for the duration of this call.
-        let vanilla = unsafe { &*ptr };
-        Some(vanilla.sample_surface_height(x, z))
+        Some(buf.borrows.vanilla()?.sample_surface_height(x, z))
     }
 
     fn set_block_state_id(
@@ -1087,7 +1106,7 @@ impl WitChunkBuffer for WorkerState {
     fn has_neighbor_access(&mut self, this: Resource<HostWorldgenChunkBuffer>) -> bool {
         self.table
             .get(&this)
-            .is_ok_and(|buf| matches!(buf.target, ChunkTarget::Region(_)))
+            .is_ok_and(|buf| matches!(buf.borrows.target, ErasedTarget::Region(..)))
     }
 
     fn get_neighbor_block(
@@ -1423,19 +1442,14 @@ impl SyncWasmWorldgen {
         vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
-        let vanilla_runner = run_vanilla.as_ref().map(|f| VanillaRunner::Single {
-            data: std::ptr::from_ref(f).cast::<()>(),
-            call: invoke_single_runner,
-        });
         let buffer = HostWorldgenChunkBuffer {
             x: proto_chunk.x,
             z: proto_chunk.z,
             min_y: i32::from(proto_chunk.bottom_y()),
             height: u32::from(proto_chunk.height()),
             dimension: self.dimension.minecraft_name.to_string(),
-            target: ChunkTarget::Single(NonNull::from(proto_chunk)),
-            vanilla_sampler: vanilla.map(|v| VanillaSamplerPtr(std::ptr::from_ref(v))),
-            vanilla_runner,
+            borrows: ErasedBorrows::new(Target::Single(proto_chunk, run_vanilla), vanilla),
+            vanilla_ran: false,
         };
         self.run_with_target(phase, buffer);
     }
@@ -1456,19 +1470,14 @@ impl SyncWasmWorldgen {
                 u32::from(chunk.height()),
             )
         };
-        let vanilla_runner = run_vanilla.as_ref().map(|f| VanillaRunner::Region {
-            data: std::ptr::from_ref(f).cast::<()>(),
-            call: invoke_region_runner,
-        });
         let buffer = HostWorldgenChunkBuffer {
             x,
             z,
             min_y,
             height,
             dimension: self.dimension.minecraft_name.to_string(),
-            target: ChunkTarget::Region(NonNull::from(cache)),
-            vanilla_sampler: vanilla.map(|v| VanillaSamplerPtr(std::ptr::from_ref(v))),
-            vanilla_runner,
+            borrows: ErasedBorrows::new(Target::Region(cache, run_vanilla), vanilla),
+            vanilla_ran: false,
         };
         self.run_with_target(WorldgenPhase::Features, buffer);
     }
