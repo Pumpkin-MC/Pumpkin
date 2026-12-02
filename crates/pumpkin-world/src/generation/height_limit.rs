@@ -5,13 +5,13 @@ use super::section_coords;
 pub trait HeightLimitView {
     fn height(&self) -> u16;
 
-    fn bottom_y(&self) -> i8;
+    fn bottom_y(&self) -> i16;
 
     fn top_y(&self) -> u16 {
         if self.bottom_y() >= 0 {
             self.height() + self.bottom_y() as u16
         } else {
-            self.height() - self.bottom_y().unsigned_abs() as u16
+            self.height() - self.bottom_y().unsigned_abs()
         }
     }
 
@@ -20,12 +20,12 @@ pub trait HeightLimitView {
         if bottom_section >= 0 {
             self.top_section_coord() - self.bottom_section_coord() as u16
         } else {
-            self.top_section_coord() + self.bottom_section_coord().unsigned_abs() as u16
+            self.top_section_coord() + self.bottom_section_coord().unsigned_abs()
         }
     }
 
-    fn bottom_section_coord(&self) -> i8 {
-        section_coords::block_to_section(self.bottom_y() as i32) as i8
+    fn bottom_section_coord(&self) -> i16 {
+        section_coords::block_to_section(self.bottom_y() as i32) as i16
     }
 
     fn top_section_coord(&self) -> u16 {
@@ -33,7 +33,7 @@ pub trait HeightLimitView {
     }
 
     fn out_of_height(&self, height: i16) -> bool {
-        height < self.bottom_y() as i16 || height as i32 >= self.top_y() as i32
+        height < self.bottom_y() || height as i32 >= self.top_y() as i32
     }
 
     fn section_index(&self, y: i32) -> usize {
@@ -54,7 +54,8 @@ impl HeightLimitView for ProtoChunk {
         self.height()
     }
 
-    fn bottom_y(&self) -> i8 {
+    fn bottom_y(&self) -> i16 {
         self.bottom_y()
     }
 }
+

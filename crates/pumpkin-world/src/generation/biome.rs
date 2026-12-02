@@ -6,7 +6,7 @@ use super::biome_coords;
 
 // This blends biome boundaries, returning which biome to populate the surface on based on the seed
 pub fn get_biome_blend(
-    bottom_y: i8,
+    bottom_y: i16,
     height: u16,
     seed: i64,
     x: i32,

@@ -151,9 +151,9 @@ pub struct ProtoChunk {
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
 
     height: u16,
-    bottom_y: i8,
+    bottom_y: i16,
     generation_height: u16,
-    generation_bottom_y: i8,
+    generation_bottom_y: i16,
     sea_level: i32,
     pub stage: StagedChunkEnum,
     pub light: ChunkLight,
@@ -212,21 +212,26 @@ impl ProtoChunk {
     #[must_use]
     pub fn new(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
         let dimension = generator.dimension();
-        let height = dimension.height as u16;
-        let bottom_y = dimension.min_y as i8;
-        let section_count = (height as usize) / 16;
+let height = dimension.height as u16;
+let bottom_y = dimension.min_y as i16;
+let section_count = (height as usize) / 16;
 
-        let (generation_height, generation_bottom_y, sea_level) = match generator {
-            super::generator::WorldGenerator::Noise(noise_gen) => {
-                let shape = noise_gen
-                    .settings
-                    .shape
-                    .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-                (shape.height, shape.min_y, noise_gen.settings.sea_level)
-            }
-            super::generator::WorldGenerator::Flat(_)
-            | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
-        };
+let (generation_height, generation_bottom_y, sea_level) = match generator {
+    super::generator::WorldGenerator::Noise(noise_gen) => {
+        let shape = noise_gen.settings.shape.trim_height(
+            bottom_y.clamp(i16::from(i8::MIN), i16::from(i8::MAX)) as i8,
+            (dimension.min_y + dimension.height) as u16,
+        );
+        (
+            shape.height,
+            i16::from(shape.min_y),
+            noise_gen.settings.sea_level,
+        )
+    }
+    super::generator::WorldGenerator::Flat(_)
+    | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
+};
+
 
         let default_block = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.default_block,
@@ -459,7 +464,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
-    pub const fn bottom_y(&self) -> i8 {
+    pub const fn bottom_y(&self) -> i16 {
         self.bottom_y
     }
 
@@ -469,7 +474,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
-    pub const fn generation_bottom_y(&self) -> i8 {
+    pub const fn generation_bottom_y(&self) -> i16 {
         self.generation_bottom_y
     }
 
