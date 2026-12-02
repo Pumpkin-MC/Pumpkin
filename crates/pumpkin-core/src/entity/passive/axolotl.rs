@@ -18,6 +18,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use rand::{Rng, RngExt, seq::IndexedRandom};
 
+use crate::entity::living::ends_within;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob, BABY_START_AGE},
@@ -150,20 +151,16 @@ fn plays_dead_when_hurt<R: Rng + ?Sized>(rng: &mut R, hit: &HurtCheck) -> bool {
         && !hit.playing_dead
 }
 
-// A stronger regeneration stays: adding an effect here replaces the active one, vanilla keeps the stronger.
-fn supporting_regeneration_duration(current: Option<(i32, i32)>) -> Option<i32> {
-    if current.is_some_and(|(_, amplifier)| amplifier > 0) {
-        return None;
-    }
-    let left = current.map(|(left, _)| left);
-    let renewed = left.is_none_or(|left| (0..REGEN_BUFF_MAX_DURATION).contains(&left));
+fn supporting_regeneration_duration(left: Option<i32>) -> Option<i32> {
+    // Vanilla `regenEffect.endsWithin(2399)`.
+    let renewed = left.is_none_or(|left| ends_within(left, REGEN_BUFF_MAX_DURATION - 1));
     renewed.then_some((REGEN_BUFF_BASE_DURATION + left.unwrap_or(0)).min(REGEN_BUFF_MAX_DURATION))
 }
 
 fn apply_supporting_effects(player: &Player, source: &dyn crate::entity::EntityBase) {
     let current = player
         .get_effect(&StatusEffect::REGENERATION)
-        .map(|effect| (effect.duration, i32::from(effect.amplifier)));
+        .map(|effect| effect.duration);
     if let Some(duration) = supporting_regeneration_duration(current) {
         player.add_effect_with_source(
             Effect {

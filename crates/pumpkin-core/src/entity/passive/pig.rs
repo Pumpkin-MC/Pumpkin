@@ -235,10 +235,15 @@ impl Mob for PigEntity {
     }
 
     fn mob_ai_step(&self) {
-        if self
-            .mob_controlling_passenger()
-            .is_some_and(|rider| rider.get_player().is_some())
+        if let Some(rider) = self.mob_controlling_passenger()
+            && let Some(player) = rider.get_player()
         {
+            let entity = player.get_entity();
+            let yaw = entity.yaw.load();
+            self.get_entity()
+                .set_rotation(yaw, entity.pitch.load() * 0.5);
+            self.get_entity().body_yaw.store(yaw);
+            self.get_entity().head_yaw.store(yaw);
             self.steering.tick_boost();
         }
     }
@@ -265,6 +270,9 @@ impl Mob for PigEntity {
         if is_baby {
             entity.set_synced_data(pumpkin_data::tracked_data::pig::DATA_BABY_ID, true);
         }
+        entity
+            .synched_data
+            .define(pumpkin_data::tracked_data::pig::DATA_BOOST_TIME, VarInt(0));
         entity.set_synced_data(
             pumpkin_data::tracked_data::pig::DATA_VARIANT_ID,
             VarInt(self.variant.load(Ordering::Relaxed) as i32),
@@ -301,20 +309,11 @@ impl Mob for PigEntity {
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.mob_entity
             .read_legacy_saddle(nbt.get_bool("Saddle") == Some(true));
-        if let Some(variant_str) = nbt.get_string("variant")
-            && let Some(id) =
-                self.resolve_dynamic_raw_id("minecraft:pig_variant", variant_str, |n| {
-                    PigVariant::from_name(n).map(|v| u32::from(v.id()))
-                })
-            && let Ok(variant_id) = u8::try_from(id)
-        {
-            self.variant.store(variant_id, Ordering::Relaxed);
+        if let Some(variant_str) = nbt.get_string("variant") {
+            self.mob_set_variant_name(variant_str);
         }
-        if let Some(sound_str) = nbt.get_string("sound_variant")
-            && let Some(sound_variant) = PigSoundVariant::from_name(sound_str)
-        {
-            self.sound_variant
-                .store(sound_variant as u8, Ordering::Relaxed);
+        if let Some(sound_str) = nbt.get_string("sound_variant") {
+            self.mob_set_sound_variant_name(sound_str);
         }
     }
 
@@ -392,5 +391,45 @@ impl ItemSteerable for PigEntity {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use pumpkin_util::math::vector3::Vector3;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn read_nbt_syncs_variant_and_sound_variant() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let pig = PigEntity::new(Entity::new(
+            world,
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIG,
+        ));
+        pig.mob_init_data_tracker();
+        pig.get_entity().synched_data.clear_dirty();
+
+        let mut variant_nbt = NbtCompound::new();
+        variant_nbt.put_string("variant", "minecraft:cold".to_string());
+        pig.mob_read_nbt(&variant_nbt);
+        assert_eq!(pig.variant.load(Ordering::Relaxed), PigVariant::Cold.id());
+        assert!(pig.get_entity().synched_data.is_dirty());
+
+        pig.get_entity().synched_data.clear_dirty();
+
+        let mut sound_nbt = NbtCompound::new();
+        sound_nbt.put_string("sound_variant", "minecraft:big".to_string());
+        pig.mob_read_nbt(&sound_nbt);
+        assert_eq!(
+            pig.sound_variant.load(Ordering::Relaxed),
+            PigSoundVariant::Big as u8
+        );
+        assert!(pig.get_entity().synched_data.is_dirty());
+        Ok(())
     }
 }

@@ -44,9 +44,11 @@ pub enum SensorType {
     NearestItems,
     FoodTemptations,
     FrogTemptations,
+    NautilusTemptations,
     FrogAttackables,
     IsInWater,
     NearestAdult,
+    NearestAdultAnyType,
     NearestBed,
     VillagerBabies,
     VillagerHostiles,
@@ -67,9 +69,11 @@ impl SensorType {
             Self::NearestItems => "minecraft:nearest_items",
             Self::FoodTemptations => "minecraft:food_temptations",
             Self::FrogTemptations => "minecraft:frog_temptations",
+            Self::NautilusTemptations => "minecraft:nautilus_temptations",
             Self::FrogAttackables => "minecraft:frog_attackables",
             Self::IsInWater => "minecraft:is_in_water",
             Self::NearestAdult => "minecraft:nearest_adult",
+            Self::NearestAdultAnyType => "minecraft:nearest_adult_any_type",
             Self::NearestBed => "minecraft:nearest_bed",
             Self::VillagerBabies => "minecraft:villager_babies",
             Self::VillagerHostiles => "minecraft:villager_hostiles",
@@ -90,9 +94,11 @@ impl SensorType {
             | Self::NearestItems
             | Self::FoodTemptations
             | Self::FrogTemptations
+            | Self::NautilusTemptations
             | Self::FrogAttackables
             | Self::IsInWater
             | Self::NearestAdult
+            | Self::NearestAdultAnyType
             | Self::NearestBed
             | Self::VillagerBabies
             | Self::VillagerHostiles
@@ -112,9 +118,11 @@ impl SensorType {
             Self::NearestItems => Box::new(nearest_items::NearestItemSensor),
             Self::FoodTemptations => Box::new(tempting::TemptingSensor::for_animal()),
             Self::FrogTemptations => Box::new(tempting::TemptingSensor::for_frog()),
+            Self::NautilusTemptations => Box::new(tempting::TemptingSensor::for_nautilus()),
             Self::FrogAttackables => Box::new(frog_attackables::FrogAttackablesSensor),
             Self::IsInWater => Box::new(is_in_water::IsInWaterSensor),
             Self::NearestAdult => Box::new(adult::AdultSensor),
+            Self::NearestAdultAnyType => Box::new(adult::AdultSensorAnyType),
             Self::NearestBed => Box::<nearest_bed::NearestBedSensor>::default(),
             Self::VillagerBabies => Box::new(villager_babies::VillagerBabiesSensor),
             Self::VillagerHostiles => Box::new(villager_hostiles::VillagerHostilesSensor),
