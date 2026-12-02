@@ -908,7 +908,7 @@ impl DatapackManager {
         entry_id: String,
         data: Box<[u8]>,
         max_raw_id: u32,
-    ) -> Option<u32> {
+    ) -> Result<u32, dynamic_registry_manager::RegisterEntryError> {
         self.dynamic_registry_manager
             .register_entry(registry_id, entry_id, data, max_raw_id)
     }
@@ -921,7 +921,9 @@ impl DatapackManager {
 
     #[must_use]
     pub fn get_all_synced_registries(&self) -> Vec<pumpkin_data::registry::Registry> {
-        let mut registries = self.dynamic_registry_manager.get_synced_registries();
+        let mut registries = self
+            .dynamic_registry_manager
+            .get_synced_registries_for_client();
         if let Some(test_instances) = registries
             .iter_mut()
             .find(|registry| registry.registry_id == "minecraft:test_instance")

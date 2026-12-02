@@ -218,28 +218,34 @@ impl ProtoChunk {
         let bottom_y = dimension.min_y as i8;
         let section_count = (height as usize) / 16;
 
-        let (generation_height, generation_bottom_y, sea_level) =
-            match generator {
-                super::generator::WorldGenerator::Noise(noise_gen) => {
-                    let shape = noise_gen
-                        .settings
-                        .shape
-                        .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-                    (shape.height, shape.min_y, noise_gen.settings.sea_level)
-                }
-                super::generator::WorldGenerator::Hybrid(hybrid) => hybrid
-                    .vanilla
-                    .as_deref()
-                    .map_or((height, bottom_y, 63), |noise_gen| {
+        let (generation_height, generation_bottom_y, sea_level) = match generator {
+            super::generator::WorldGenerator::Noise(noise_gen) => {
+                let shape = noise_gen
+                    .settings
+                    .shape
+                    .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+                (shape.height, shape.min_y, noise_gen.settings.sea_level)
+            }
+            super::generator::WorldGenerator::Hybrid(hybrid) => {
+                hybrid.vanilla.as_deref().map_or_else(
+                    || {
+                        let sea_level =
+                            pumpkin_data::noise_settings::NoiseSettings::from_dimension(dimension)
+                                .sea_level;
+                        (height, bottom_y, sea_level)
+                    },
+                    |noise_gen| {
                         let shape = noise_gen
                             .settings
                             .shape
                             .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
                         (shape.height, shape.min_y, noise_gen.settings.sea_level)
-                    }),
-                super::generator::WorldGenerator::Flat(_)
-                | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
-            };
+                    },
+                )
+            }
+            super::generator::WorldGenerator::Flat(_)
+            | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
+        };
 
         let default_block = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.default_block,
@@ -1409,6 +1415,31 @@ impl ProtoChunk {
                     );
                 }
             }
+        }
+    }
+
+    /// Places the structure pieces that reach into the center chunk, without decorating it.
+    pub fn generate_structures<T: GenerationCache>(
+        cache: &mut T,
+        block_registry: &dyn WorldPortalExt,
+        random_config: &GlobalRandomConfig,
+    ) {
+        let (center_x, center_z) = {
+            let chunk = cache.get_center_chunk();
+            (chunk.x, chunk.z)
+        };
+        let start_block_x = chunk_pos::start_block_x(center_x);
+        let start_block_z = chunk_pos::start_block_z(center_z);
+        let population_seed =
+            WorldgenRandom::get_population_seed(random_config.seed, start_block_x, start_block_z);
+        for step in 0..11 {
+            Self::generate_structure_step(
+                cache,
+                block_registry,
+                step,
+                population_seed,
+                random_config.seed as i64,
+            );
         }
     }
 

@@ -1,5 +1,6 @@
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
+use crate::RequireServer;
 
 use pumpkin_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use pumpkin_data::block_state::PistonBehavior;
@@ -1582,10 +1583,11 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<u32, String>> {
         use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
-        let (world, owner) = accessor.with(|mut host| {
+        let (world, owner, server) = accessor.with(|mut host| {
             let state = host.get();
+            let server = state.require_server()?.clone();
             world_from_state(state, &world)
-                .map(|world| (world, state.name.as_deref().map(Arc::<str>::from)))
+                .map(|world| (world, state.name.as_deref().map(Arc::<str>::from), server))
         })?;
         run_blocking(accessor, move || {
             let worker: Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> =
@@ -1601,7 +1603,16 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             let phases = convert_overlay_phases(phases);
             let mut id = Err("flat worlds can't take worldgen overlays".to_string());
             world.level.world_gen.rcu(|current| {
+                // Checked per attempt, so an overlay can't land after the unload's last sweep.
+                if !owner
+                    .as_deref()
+                    .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
+                {
+                    id = Err("the plugin is unloading".to_string());
+                    return Arc::clone(current);
+                }
                 let Some(hybrid) = HybridChunkGenerator::from_world_generator(current) else {
+                    id = Err("flat worlds can't take worldgen overlays".to_string());
                     return Arc::clone(current);
                 };
                 let (next, overlay_id) =
@@ -3031,8 +3042,10 @@ fn build_worker_base(
     let worker =
         crate::worldgen_worker::SyncWasmWorldgen::new(wasm_bytes, dimension.clone(), seed, config)
             .map_err(|err| err.to_string())?;
-    let vanilla = phases.uses_vanilla().then(|| {
-        existing_vanilla.unwrap_or_else(|| {
+    // An existing world keeps its vanilla generator even when no phase uses it now, so a later
+    // worker that does use it gets the world's own noise settings back.
+    let vanilla = existing_vanilla.or_else(|| {
+        phases.uses_vanilla().then(|| {
             Arc::new(
                 pumpkin_world::generation::generator::VanillaGenerator::new_with_settings(
                     pumpkin_util::world_seed::Seed(seed),
