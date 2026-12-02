@@ -459,12 +459,9 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
             id,
             nbt_bytes,
         );
-        match u8::try_from(raw_id) {
-            Ok(id_u8) => Ok(Ok(id_u8)),
-            Err(_) => Ok(Err(format!(
-                "biome registry raw ID {raw_id} exceeds maximum u8 biome ID (255)"
-            ))),
-        }
+        Ok(u8::try_from(raw_id).map_err(|_| {
+            format!("biome registry raw ID {raw_id} exceeds maximum u8 biome ID (255)")
+        }))
     }
 
     fn get_biome_raw_id(
