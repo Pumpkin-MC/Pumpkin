@@ -17,6 +17,7 @@ use super::*;
 use crate::command::CommandSender;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::data::VanillaData;
+use crate::entity::player::CustomScoreboard;
 use crate::net::java::JavaClient;
 use crate::net::java::pending::PendingConnection;
 use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
@@ -103,7 +104,7 @@ struct Client {
 impl Client {
     fn join(server: &Arc<Server>, world: &Arc<World>, id: u8) -> Result<Self, String> {
         let client = Self::admit(server, world, id)?;
-        server.initialize_java_scoreboard(&client.player);
+        server.initialize_scoreboard(&client.player);
         Ok(client)
     }
 
@@ -233,7 +234,7 @@ async fn scoreboard_snapshot_precedes_live_updates_during_login() -> TestResult 
     scoreboard(nether).add_team(nether, team("red", &[]));
     assert!(client.team_changes().await?.is_empty());
 
-    server.initialize_java_scoreboard(&client.player);
+    server.initialize_scoreboard(&client.player);
     scoreboard(nether).add_player_to_team(nether, "red", "player1".to_string());
     assert_eq!(
         client.team_changes().await?,
@@ -347,6 +348,67 @@ async fn a_player_between_two_worlds_gets_the_scoreboard_packets() -> TestResult
     scoreboard(nether).add_team(nether, team("red", &[]));
     let created = ("red".to_string(), TeamMethod::Create as u8);
     assert_eq!(traveller.team_changes().await?, [created]);
+    shutdown(&server).await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn a_plugin_scoreboard_is_isolated_from_shared_updates() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let server = server(&folder).await?;
+    let worlds = server.worlds.load();
+    let [overworld, ..] = &worlds[..] else {
+        return Err("an overworld".into());
+    };
+    let mut private = Client::join(&server, overworld, 1)?;
+    let mut shared = Client::join(&server, overworld, 2)?;
+    run(&server, overworld, "scoreboard objectives add deaths dummy")
+        .map_err(|error| error.message.get_text())?;
+    let mut private_state = ClientScoreboard::default();
+    private_state.apply(&private.received().await?)?;
+    assert!(private_state.objectives.contains("deaths"));
+
+    match private.player.lock_or_create_java_scoreboard().as_mut() {
+        Some(CustomScoreboard::Java(board)) => {
+            board.add_objective(private.player.as_ref(), objective("kills"));
+            board.add_team(private.player.as_ref(), team("red", &[]));
+        }
+        _ => return Err("a plugin Java scoreboard".into()),
+    }
+    private_state.apply(&private.received().await?)?;
+    assert!(!private_state.objectives.contains("deaths"));
+    assert!(private_state.objectives.contains("kills"));
+    assert!(private_state.teams.contains("red"));
+
+    for input in [
+        "execute in minecraft:the_nether run scoreboard objectives add kills dummy",
+        "execute in minecraft:the_nether run scoreboard players set Steve kills 5",
+        "execute in minecraft:the_nether run team add red",
+    ] {
+        run(&server, overworld, input).map_err(|error| error.message.get_text())?;
+    }
+
+    let packets = private.received().await?;
+    private_state.apply(&packets)?;
+    assert!(
+        !packets
+            .iter()
+            .any(|packet| packet.id == CUpdateScore::to_id(CURRENT_MC_VERSION))
+    );
+    let mut shared_state = ClientScoreboard::default();
+    shared_state.apply(&shared.received().await?)?;
+    assert!(shared_state.objectives.contains("kills"));
+    assert!(shared_state.teams.contains("red"));
+
+    private.player.reset_scoreboard();
+    private_state.apply(&private.received().await?)?;
+    assert_eq!(private_state.objectives, shared_state.objectives);
+    assert_eq!(private_state.teams, shared_state.teams);
+
+    run(&server, overworld, "scoreboard objectives remove kills")
+        .map_err(|error| error.message.get_text())?;
+    private_state.apply(&private.received().await?)?;
+    assert!(!private_state.objectives.contains("kills"));
     shutdown(&server).await;
     Ok(())
 }

@@ -1053,7 +1053,7 @@ impl Server {
             return false;
         }
         let admitted = world.add_player(player).is_ok();
-        if admitted && player.client.java().is_none() {
+        if admitted && matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             self.track_scoreboard_player(player);
         }
         admitted
@@ -1066,25 +1066,29 @@ impl Server {
             .any(|other| std::ptr::eq(other.as_ref(), player))
     }
 
-    /// Enqueues the first scoreboard snapshot after Java's login packet has been sent.
-    pub(crate) fn initialize_java_scoreboard(&self, player: &Arc<Player>) {
-        let custom = player
-            .custom_scoreboard
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+    /// Enqueues the first scoreboard snapshot once the client can receive play packets.
+    pub(crate) fn initialize_scoreboard(&self, player: &Arc<Player>) {
         let shared = self
             .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let custom = player
+            .custom_scoreboard
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if player.client.closed() || self.has_scoreboard_recipient(player) {
             return;
         }
 
-        let board = match custom.as_ref() {
-            Some(CustomScoreboard::Java(board)) => board,
-            _ => &shared,
-        };
-        board.send_to_player(player);
+        match (player.client.as_ref(), custom.as_ref()) {
+            (ClientPlatform::Java(_), Some(CustomScoreboard::Java(board))) => {
+                board.send_to_player(player);
+            }
+            (ClientPlatform::Bedrock(_), Some(CustomScoreboard::Bedrock(board))) => {
+                board.send_to_player(player);
+            }
+            _ => shared.send_to_player(player),
+        }
         // Subscribe before releasing either lock, so a change is in the snapshot or follows it.
         self.track_scoreboard_player(player);
     }
