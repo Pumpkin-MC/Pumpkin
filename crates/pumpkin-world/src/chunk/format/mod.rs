@@ -520,6 +520,7 @@ impl ChunkData {
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
             custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
+            structure_spawn_bounds: std::sync::OnceLock::new(),
         })
     }
 
@@ -1215,6 +1216,7 @@ impl ChunkData {
             inhabited_time: AtomicU64::new(inhabited_time),
             custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
+            structure_spawn_bounds: std::sync::OnceLock::new(),
         })
     }
 
