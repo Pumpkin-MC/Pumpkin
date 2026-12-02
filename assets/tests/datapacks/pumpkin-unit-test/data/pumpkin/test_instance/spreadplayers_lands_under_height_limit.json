@@ -2,7 +2,7 @@
   "type": "minecraft:function",
   "environment": "minecraft:default",
   "structure": "minecraft:empty",
-  "function": "pumpkin:spreadplayers_loads_landing_chunk",
-  "max_ticks": 400,
+  "function": "pumpkin:spreadplayers_lands_under_height_limit",
+  "max_ticks": 20,
   "setup_ticks": 0
 }
