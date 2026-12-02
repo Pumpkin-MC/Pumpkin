@@ -1351,10 +1351,17 @@ impl GenerationSchedule {
                 self.garbage_collect_dependencies();
                 self.process_unload_queue();
             }
-            if level.should_save.swap(false, Relaxed) {
+            let save_requested = level.should_save.swap(false, Relaxed);
+            let shutting_down = level.shut_down_chunk_system.load(Relaxed);
+            if (save_requested || shutting_down)
+                && let Some(world) = level.world_portal.load().as_ref()
+            {
+                world.save_scoreboard_teams();
+            }
+            if save_requested {
                 self.save_all_chunk(false);
             }
-            if level.shut_down_chunk_system.load(Relaxed) {
+            if shutting_down {
                 info!("Saving chunks before shutdown...");
                 self.garbage_collect_dependencies();
                 self.process_unload_queue();
