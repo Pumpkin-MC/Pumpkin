@@ -191,6 +191,39 @@ impl CrossbowItem {
         true
     }
 
+    fn read_mob_crossbow_ammo(
+        living: &crate::entity::living::LivingEntity,
+    ) -> Option<(EquipmentSlot, ItemStack, Vec<ItemStack>)> {
+        let equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = if equipment.get(&EquipmentSlot::MAIN_HAND).item.id == Item::CROSSBOW.id {
+            EquipmentSlot::MAIN_HAND
+        } else if equipment.get(&EquipmentSlot::OFF_HAND).item.id == Item::CROSSBOW.id {
+            EquipmentSlot::OFF_HAND
+        } else {
+            return None;
+        };
+        let stack = equipment.get(&slot);
+        if stack.is_empty() {
+            return None;
+        }
+        let charged_projectiles: Vec<ItemStack> = stack
+            .get_data_component::<ChargedProjectilesImpl>()
+            .map(|c| {
+                c.projectiles
+                    .iter()
+                    .filter_map(ItemStack::read_item_stack)
+                    .collect()
+            })
+            .filter(|list: &Vec<ItemStack>| !list.is_empty())
+            .unwrap_or_else(|| {
+                ProjectileWeaponItem::draw(&stack, &ItemStack::new(1, &Item::ARROW), false)
+            });
+        Some((slot, stack, charged_projectiles))
+    }
+
     /// Fires a mob's crossbow toward `target`, matching vanilla `CrossbowItem.performShooting`
     /// and `CrossbowAttackMob.performCrossbowAttack`.
     pub fn perform_mob_crossbow_attack(mob: &dyn Mob, target: &dyn EntityBase, power: f32) {
@@ -200,45 +233,10 @@ impl CrossbowItem {
         let world = entity.world.load_full();
         let mob_pos = entity.pos.load();
 
-        let (slot, weapon, charged_projectiles) = {
-            let mut equipment = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let slot = if equipment.get(&EquipmentSlot::MAIN_HAND).item.id == Item::CROSSBOW.id {
-                EquipmentSlot::MAIN_HAND
-            } else if equipment.get(&EquipmentSlot::OFF_HAND).item.id == Item::CROSSBOW.id {
-                EquipmentSlot::OFF_HAND
-            } else {
-                return;
-            };
-            let mut stack = equipment.get(&slot);
-            if stack.is_empty() {
-                return;
-            }
-            let charged_projectiles: Vec<ItemStack> = stack
-                .get_data_component::<ChargedProjectilesImpl>()
-                .map(|c| {
-                    c.projectiles
-                        .iter()
-                        .filter_map(ItemStack::read_item_stack)
-                        .collect()
-                })
-                .filter(|list: &Vec<ItemStack>| !list.is_empty())
-                .unwrap_or_else(|| {
-                    ProjectileWeaponItem::draw(&stack, &ItemStack::new(1, &Item::ARROW), false)
-                });
-            if stack
-                .get_data_component::<ChargedProjectilesImpl>()
-                .is_some()
-            {
-                Self::clear_charged_projectiles(&mut stack);
-                equipment.put(&slot, stack.clone());
-            }
-            (slot, stack, charged_projectiles)
+        let Some((slot, mut weapon, charged_projectiles)) = Self::read_mob_crossbow_ammo(living)
+        else {
+            return;
         };
-
-        living.send_equipment_changes(&[(slot, weapon.clone())]);
 
         if let Some(server) = world.server.upgrade() {
             let mut event =
@@ -253,8 +251,20 @@ impl CrossbowItem {
             }
         }
 
+        if weapon
+            .get_data_component::<ChargedProjectilesImpl>()
+            .is_some()
+        {
+            Self::clear_charged_projectiles(&mut weapon);
+            living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(&slot, weapon.clone());
+            living.send_equipment_changes(&[(slot, weapon.clone())]);
+        }
+
         let target_entity = target.get_entity();
-        let target_pos = target_entity.pos.load();
         let difficulty = world.level_info.load().difficulty as i32;
         let uncertainty = f64::from(14 - difficulty * 4);
 
@@ -276,23 +286,16 @@ impl CrossbowItem {
             let angle = angle_offset + direction * (i.div_ceil(2) as f32) * angle_step;
             direction = -direction;
 
-            let arrow = ProjectileWeaponItem::create_projectile(
-                world.clone(),
+            let spawned = Self::create_mob_crossbow_projectile(
+                &world,
                 entity,
+                target_entity,
                 &weapon,
                 projectile,
-                false,
-                false,
+                angle,
+                power,
+                uncertainty,
             );
-            let dx = target_pos.x - mob_pos.x;
-            let dz = target_pos.z - mob_pos.z;
-            let horizontal_distance = dx.hypot(dz);
-            let dy = (target_pos.y + f64::from(target_entity.entity_dimension.load().height) / 3.0)
-                - arrow.entity.pos.load().y
-                + horizontal_distance * 0.2;
-            let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
-            arrow.set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
-
             let pitch = if i == 0 {
                 1.0
             } else {
@@ -307,11 +310,64 @@ impl CrossbowItem {
                 1.0,
                 pitch,
             );
-            world.spawn_entity(Arc::new(arrow) as Arc<dyn EntityBase>);
+            world.spawn_entity(spawned);
         }
 
         if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
             crossbow_mob.on_crossbow_attack_performed();
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn create_mob_crossbow_projectile(
+        world: &Arc<crate::world::World>,
+        shooter: &crate::entity::Entity,
+        target: &crate::entity::Entity,
+        weapon: &ItemStack,
+        projectile: &ItemStack,
+        angle: f32,
+        power: f32,
+        uncertainty: f64,
+    ) -> Arc<dyn EntityBase> {
+        let mob_pos = shooter.pos.load();
+        let target_pos = target.pos.load();
+        let dx = target_pos.x - mob_pos.x;
+        let dz = target_pos.z - mob_pos.z;
+        let horizontal_distance = dx.hypot(dz);
+        let target_y = target_pos.y + f64::from(target.entity_dimension.load().height) / 3.0;
+
+        if projectile.item.id == Item::FIREWORK_ROCKET.id {
+            let spawn_y = shooter.get_eye_y() - 0.15;
+            let rocket_entity = crate::entity::Entity::new(
+                world.clone(),
+                Vector3::new(mob_pos.x, spawn_y, mob_pos.z),
+                &pumpkin_data::entity::EntityType::FIREWORK_ROCKET,
+            );
+            let rocket =
+                crate::entity::projectile::firework_rocket::FireworkRocketEntity::new_shot_at_angle(
+                    rocket_entity,
+                    shooter,
+                    projectile.copy_with_count(1),
+                );
+            let dy = target_y - spawn_y + horizontal_distance * 0.2;
+            let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
+            rocket
+                .entity
+                .set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
+            Arc::new(rocket)
+        } else {
+            let arrow = ProjectileWeaponItem::create_projectile(
+                world.clone(),
+                shooter,
+                weapon,
+                projectile,
+                false,
+                false,
+            );
+            let dy = target_y - arrow.entity.pos.load().y + horizontal_distance * 0.2;
+            let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
+            arrow.set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
+            Arc::new(arrow)
         }
     }
 

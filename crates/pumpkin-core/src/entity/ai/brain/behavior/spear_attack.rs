@@ -157,7 +157,11 @@ impl Behavior for SpearAttack {
         mob_entity.living_entity.clear_active_hand();
         tick.state.erase(types::SPEAR_CHARGE_POSITION.id());
         tick.state.erase(types::SPEAR_ENGAGE_TIME.id());
-        tick.state.set(types::SPEAR_STATUS, SpearStatus::Retreat);
+        if able_to_attack(tick) {
+            tick.state.set(types::SPEAR_STATUS, SpearStatus::Retreat);
+        } else {
+            tick.state.erase(types::SPEAR_STATUS.id());
+        }
     }
 
     fn debug_name(&self) -> &'static str {

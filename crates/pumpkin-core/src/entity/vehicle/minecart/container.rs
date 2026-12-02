@@ -239,7 +239,7 @@ pub fn open(
         });
     }
 
-    player
+    let opened = player
         .open_handled_screen(
             &MinecartScreenFactory {
                 inventory: inventory.clone(),
@@ -248,7 +248,12 @@ pub fn open(
             },
             None,
         )
-        .is_some()
+        .is_some();
+    if opened {
+        let world = entity.world.load();
+        crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
+    }
+    opened
 }
 
 /// Vanilla `AbstractMinecartContainer.applyNaturalSlowdown`: fuller carts roll further.

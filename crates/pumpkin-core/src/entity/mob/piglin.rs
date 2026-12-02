@@ -326,12 +326,10 @@ impl PiglinEntity {
             .inventory
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(target) = inv.get_mut(index) {
+        inv.get_mut(index).is_some_and(|target| {
             *target = stack;
             true
-        } else {
-            false
-        }
+        })
     }
 
     #[must_use]
@@ -388,10 +386,9 @@ impl PiglinEntity {
                 .first()
                 .cloned()
         };
-        match first_passenger {
-            Some(passenger) => Self::get_top_passenger(passenger, counter - 1),
-            None => vehicle,
-        }
+        first_passenger.map_or(vehicle, |passenger| {
+            Self::get_top_passenger(passenger, counter - 1)
+        })
     }
 
     fn finish_conversion(&self) {
@@ -711,7 +708,6 @@ mod tests {
     use pumpkin_data::effect::StatusEffect;
     use pumpkin_protocol::bedrock::client::set_actor_data::{entity_data_flag, entity_data_key};
     use pumpkin_protocol::java::client::play::Metadata;
-    use pumpkin_util::GameMode;
     use pumpkin_util::math::vector3::Vector3;
     use pumpkin_util::version::JavaMinecraftVersion;
 
@@ -952,18 +948,20 @@ mod tests {
             .iter()
             .find(|entity| entity.get_entity().entity_type == &EntityType::ZOMBIFIED_PIGLIN)
             .ok_or("Expected converted ZombifiedPiglin")?;
-        let effects = zombified
-            .get_living_entity()
-            .ok_or("Expected LivingEntity on ZombifiedPiglin")?
-            .active_effects
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let nausea = effects
-            .get(&StatusEffect::NAUSEA)
-            .ok_or("Expected Nausea effect after zombification")?;
-        assert_eq!(nausea.duration, abstract_piglin::NAUSEA_DURATION_TICKS);
-        assert_eq!(nausea.amplifier, 0);
-        drop(effects);
+        let (nausea_duration, nausea_amplifier) = {
+            let effects = zombified
+                .get_living_entity()
+                .ok_or("Expected LivingEntity on ZombifiedPiglin")?
+                .active_effects
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let nausea = effects
+                .get(&StatusEffect::NAUSEA)
+                .ok_or("Expected Nausea effect after zombification")?;
+            (nausea.duration, nausea.amplifier)
+        };
+        assert_eq!(nausea_duration, abstract_piglin::NAUSEA_DURATION_TICKS);
+        assert_eq!(nausea_amplifier, 0);
 
         let dropped_gold = entities.iter().any(|entity| {
             entity.get_item_entity().is_some_and(|item_entity| {
@@ -1083,9 +1081,12 @@ mod tests {
 
         let t3 = p3.resolve_ride_target(hoglin.clone());
         assert_eq!(t3.get_entity().entity_id, p2.get_entity().entity_id);
+        let _ = p2.get_entity().add_passenger(p2.clone(), p3.clone());
 
-        // Creative/dummy player check ensures entity_id check stays valid even when unrelated.
-        let _ = GameMode::Survival;
+        let p4 = piglin_in(&world);
+        p4.set_baby(true);
+        let t4 = p4.resolve_ride_target(hoglin.clone());
+        assert_eq!(t4.get_entity().entity_id, p2.get_entity().entity_id);
 
         world.level.shutdown().await;
         Ok(())

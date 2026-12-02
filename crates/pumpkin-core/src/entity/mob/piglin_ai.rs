@@ -667,6 +667,18 @@ impl PiglinAi {
         });
     }
 
+    pub fn on_guarded_block_broken(
+        world: &Arc<World>,
+        block: &pumpkin_data::Block,
+        cause: Option<&Arc<Player>>,
+    ) {
+        if let Some(player) = cause
+            && block.has_tag(&tag::Block::MINECRAFT_GUARDED_BY_PIGLINS)
+        {
+            Self::anger_nearby_piglins(world, player, false);
+        }
+    }
+
     /// Angers nearby idle piglins when a player opens/breaks guarded blocks or containers.
     pub fn anger_nearby_piglins(
         world: &Arc<World>,
@@ -760,10 +772,10 @@ impl PiglinAi {
             }
 
             if let Some(visible) = brain.get(types::NEAREST_VISIBLE_ADULT_PIGLINS) {
-                visible_adult_piglins = visible.clone();
+                visible_adult_piglins.clone_from(visible);
             }
             if let Some(nearby) = brain.get(types::NEARBY_ADULT_PIGLINS) {
-                nearby_adult_piglins = nearby.clone();
+                nearby_adult_piglins.clone_from(nearby);
             }
 
             if piglin.is_baby() {
@@ -852,10 +864,10 @@ impl PiglinAi {
         brain: &mut BrainState,
         world: &Arc<World>,
         target: &dyn EntityBase,
-    ) {
+    ) -> bool {
         let ctx = Self::visibility_ctx(piglin, brain, world);
         if !is_entity_attackable_ignoring_line_of_sight(&ctx, target) {
-            return;
+            return false;
         }
         brain.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
         let target_entity = target.get_entity();
@@ -878,6 +890,7 @@ impl PiglinAi {
                 i64::from(Self::ANGER_DURATION),
             );
         }
+        true
     }
 
     fn set_anger_target_to_nearest_targetable_player_if_found(
@@ -887,10 +900,12 @@ impl PiglinAi {
         fallback: &dyn EntityBase,
     ) {
         let nearest = brain.get(types::NEAREST_VISIBLE_ATTACKABLE_PLAYER).cloned();
-        match nearest {
-            Some(player) => Self::set_anger_target(piglin, brain, world, player.as_ref()),
-            None => Self::set_anger_target(piglin, brain, world, fallback),
+        if let Some(player) = nearest
+            && Self::set_anger_target(piglin, brain, world, player.as_ref())
+        {
+            return;
         }
+        Self::set_anger_target(piglin, brain, world, fallback);
     }
 
     fn set_anger_target_if_closer_than_current(
@@ -1382,12 +1397,11 @@ fn init_retreat_activity() -> ActivityData {
 }
 
 fn init_ride_hoglin_activity() -> ActivityData {
-    let mut look_one_shots: Vec<(OneShot, i32)> = create_look_one_shots().into_iter().collect();
-    look_one_shots.push((OneShot::new("KeepRiding", Vec::new(), |_| true), 1));
     let look_gate = one_shot::trigger_one_shuffled(
         "RideLookBehaviors",
-        look_one_shots
+        create_look_one_shots()
             .into_iter()
+            .chain([(OneShot::new("KeepRiding", Vec::new(), |_| true), 1)])
             .map(|(shot, weight)| {
                 let mut shot = shot;
                 let trigger: crate::entity::ai::brain::behavior::Trigger =
@@ -1595,7 +1609,9 @@ fn stop_holding_item_if_no_longer_admiring() -> OneShot {
                 return false;
             }
             tick.defer(|mob| {
-                if let Some(piglin) = mob.as_piglin() {
+                if let Some(piglin) = mob.as_piglin()
+                    && !PiglinAi::is_admiring_item(piglin)
+                {
                     PiglinAi::stop_holding_off_hand_item(piglin, true);
                 }
             });

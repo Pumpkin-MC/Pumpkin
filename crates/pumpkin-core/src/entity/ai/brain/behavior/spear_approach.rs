@@ -129,7 +129,11 @@ impl Behavior for SpearApproach {
 
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
         tick.mob.get_mob_entity().steered().navigator().stop();
-        tick.state.set(types::SPEAR_STATUS, SpearStatus::Charging);
+        if able_to_attack(tick) {
+            tick.state.set(types::SPEAR_STATUS, SpearStatus::Charging);
+        } else {
+            tick.state.erase(types::SPEAR_STATUS.id());
+        }
     }
 
     fn debug_name(&self) -> &'static str {

@@ -104,17 +104,15 @@ pub(super) async fn test_piglin_parity(test: GameTestContext) -> GameTestResult<
     let player_entity = world
         .get_player_by_id(player.entity_id())
         .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
-    {
-        let mut eq = player_entity
-            .living_entity
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        eq.put(
+    player_entity
+        .living_entity
+        .entity_equipment
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .put(
             &EquipmentSlot::CHEST,
             ItemStack::new(1, &Item::GOLDEN_CHESTPLATE),
         );
-    }
 
     let barter_handle = test.spawn_entity("minecraft:piglin", barter_rel).await?;
     let barter_entity = find_piglin(&world, barter_handle.entity_id())

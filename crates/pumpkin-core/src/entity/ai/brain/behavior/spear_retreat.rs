@@ -82,6 +82,14 @@ impl Behavior for SpearRetreat {
     fn start(&mut self, tick: &mut BrainTick<'_>) {
         tick.mob.get_mob_entity().set_attacking(true);
         tick.state.set(types::SPEAR_FLEEING_TIME, 0);
+        if let Some(&flee_pos) = tick.state.get(types::SPEAR_FLEEING_POSITION) {
+            let speed_modifier = mount_charge_speed_modifier(tick.mob);
+            move_to(
+                tick.mob,
+                flee_pos,
+                speed_modifier * self.speed_modifier_when_repositioning,
+            );
+        }
     }
 
     fn can_still_use(&mut self, tick: &mut BrainTick<'_>) -> bool {

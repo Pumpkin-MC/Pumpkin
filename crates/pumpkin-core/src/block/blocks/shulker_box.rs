@@ -86,14 +86,16 @@ impl BlockBehaviour for ShulkerBoxBlock {
             block: args.block,
             position: args.position,
             player: args.player,
-        }) {
+        }) && args
+            .player
+            .open_handled_screen(factory.as_ref(), Some(*args.position))
+            .is_some()
+        {
             args.player.increment_stat(
                 pumpkin_data::statistic::StatisticCategory::Custom,
                 pumpkin_data::statistic::CustomStatistic::OpenShulkerBox as i32,
                 1,
             );
-            args.player
-                .open_handled_screen(factory.as_ref(), Some(*args.position));
             crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
                 args.world,
                 args.player,

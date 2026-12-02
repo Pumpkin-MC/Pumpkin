@@ -108,7 +108,8 @@ pub fn tick_overworld_conversion(
     }
     let world = entity.world.load();
     if data.is_converting(mob_entity, &world) {
-        let time = data.time_in_overworld.fetch_add(1, Ordering::Relaxed) + 1;
+        let time = data.time_in_overworld().saturating_add(1);
+        data.set_time_in_overworld(time);
         if time > CONVERSION_TIME {
             if world.level_info.load().difficulty != Difficulty::Peaceful {
                 play_converted_sound();

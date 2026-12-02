@@ -177,9 +177,7 @@ impl Behavior for CrossbowAttack {
         if Self::is_using_item(tick.mob) {
             living.clear_active_hand();
         }
-        if Self::holding_crossbow(tick.mob).is_some()
-            && let Some(crossbow_mob) = tick.mob.as_crossbow_attack_mob()
-        {
+        if let Some(crossbow_mob) = tick.mob.as_crossbow_attack_mob() {
             crossbow_mob.set_charging_crossbow(false);
         }
         self.state = CrossbowState::Uncharged;
