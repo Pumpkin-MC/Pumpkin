@@ -20,9 +20,9 @@ config.extend_from_slice(&ore_state_id.to_le_bytes());
 let phases = GeneratorPhases {
     biomes: PhaseMode::Vanilla,
     noise: PhaseMode::Vanilla,
-    surface: PhaseMode::VanillaThenCustom,
+    surface: PhaseMode::Custom,
     carvers: PhaseMode::Vanilla,
-    features: PhaseMode::VanillaThenCustom,
+    features: PhaseMode::Custom,
     structures: PhaseMode::Vanilla,
 };
 

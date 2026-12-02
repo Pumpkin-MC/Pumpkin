@@ -72,6 +72,47 @@ pub trait CustomChunkGenerator: Send + Sync {
         cache.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
     }
 
+    fn step_to_biomes_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.step_to_biomes(chunk);
+    }
+
+    fn step_to_noise_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.step_to_noise(chunk);
+    }
+
+    fn step_to_surface_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.step_to_surface(chunk);
+    }
+
+    fn step_to_carvers_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        _run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.step_to_carvers(chunk);
+    }
+
+    fn step_to_features_with_vanilla(
+        &self,
+        cache: &mut crate::chunk_system::generation_cache::Cache,
+        block_registry: &dyn crate::world::WorldPortalExt,
+        _run_vanilla: Option<&dyn Fn(&mut crate::chunk_system::generation_cache::Cache)>,
+    ) {
+        self.step_to_features(cache, block_registry);
+    }
+
     fn set_structure_starts(&self, _chunk: &mut ProtoChunk) {}
     fn set_structure_references(&self, _chunk: &mut ProtoChunk) {}
 
@@ -82,33 +123,29 @@ pub trait CustomChunkGenerator: Send + Sync {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum PhaseMode {
+    /// Run vanilla generation directly without invoking the custom generator.
     #[default]
     Vanilla,
+    /// Delegate to the custom generator, which may optionally invoke `run_vanilla()`.
     Custom,
-    VanillaThenCustom,
-    CustomThenVanilla,
+    /// Skip this stage completely.
+    Skip,
 }
 
 impl PhaseMode {
     #[must_use]
-    pub const fn runs_vanilla(self) -> bool {
-        matches!(
-            self,
-            Self::Vanilla | Self::VanillaThenCustom | Self::CustomThenVanilla
-        )
+    pub const fn is_vanilla(self) -> bool {
+        matches!(self, Self::Vanilla)
     }
 
     #[must_use]
-    pub const fn runs_custom(self) -> bool {
-        matches!(
-            self,
-            Self::Custom | Self::VanillaThenCustom | Self::CustomThenVanilla
-        )
+    pub const fn is_custom(self) -> bool {
+        matches!(self, Self::Custom)
     }
 
     #[must_use]
-    pub const fn custom_first(self) -> bool {
-        matches!(self, Self::CustomThenVanilla)
+    pub const fn is_skip(self) -> bool {
+        matches!(self, Self::Skip)
     }
 }
 
@@ -123,14 +160,15 @@ pub struct GeneratorPhases {
 }
 
 impl GeneratorPhases {
+    /// Whether any stage may invoke vanilla generation (either directly or via `run_vanilla()`).
     #[must_use]
     pub const fn uses_vanilla(self) -> bool {
-        self.biomes.runs_vanilla()
-            || self.noise.runs_vanilla()
-            || self.surface.runs_vanilla()
-            || self.carvers.runs_vanilla()
-            || self.features.runs_vanilla()
-            || self.structures.runs_vanilla()
+        !self.biomes.is_skip()
+            || !self.noise.is_skip()
+            || !self.surface.is_skip()
+            || !self.carvers.is_skip()
+            || !self.features.is_skip()
+            || self.structures.is_vanilla()
     }
 }
 
@@ -173,7 +211,7 @@ impl WorldGenerator {
     pub fn can_locate_structure(&self, set_index: usize, key: StructureKeys) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.can_locate_structure(set_index, key),
-            Self::Hybrid(hybrid) if hybrid.phases.structures.runs_vanilla() => hybrid
+            Self::Hybrid(hybrid) if hybrid.phases.structures.is_vanilla() => hybrid
                 .vanilla
                 .as_deref()
                 .is_none_or(|v| v.can_locate_structure(set_index, key)),
@@ -191,7 +229,7 @@ impl WorldGenerator {
     ) -> bool {
         match self {
             Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(pos, wanted),
-            Self::Hybrid(hybrid) if hybrid.phases.structures.runs_vanilla() => hybrid
+            Self::Hybrid(hybrid) if hybrid.phases.structures.is_vanilla() => hybrid
                 .vanilla
                 .as_deref()
                 .is_some_and(|v| v.has_structure_piece_at(pos, wanted)),
@@ -210,7 +248,7 @@ impl WorldGenerator {
             Self::Hybrid(hybrid) => hybrid
                 .vanilla
                 .as_deref()
-                .filter(|_| hybrid.phases.structures.runs_vanilla())
+                .filter(|_| hybrid.phases.structures.is_vanilla())
                 .map(|v| &v.global_structure_cache)
                 .or_else(|| hybrid.custom.global_structure_cache()),
         }
@@ -573,27 +611,27 @@ mod tests {
 
     #[test]
     fn hybrid_generator_phase_routing() {
-        let all_custom = GeneratorPhases {
-            biomes: PhaseMode::Custom,
-            noise: PhaseMode::Custom,
-            surface: PhaseMode::Custom,
-            carvers: PhaseMode::Custom,
-            features: PhaseMode::Custom,
-            structures: PhaseMode::Custom,
+        let all_skip = GeneratorPhases {
+            biomes: PhaseMode::Skip,
+            noise: PhaseMode::Skip,
+            surface: PhaseMode::Skip,
+            carvers: PhaseMode::Skip,
+            features: PhaseMode::Skip,
+            structures: PhaseMode::Skip,
         };
-        assert!(!all_custom.uses_vanilla());
+        assert!(!all_skip.uses_vanilla());
 
         let mixed = GeneratorPhases {
             surface: PhaseMode::Custom,
-            features: PhaseMode::VanillaThenCustom,
+            carvers: PhaseMode::Skip,
+            features: PhaseMode::Custom,
             ..GeneratorPhases::default()
         };
         assert!(mixed.uses_vanilla());
-        assert!(mixed.biomes.runs_vanilla());
-        assert!(!mixed.biomes.runs_custom());
-        assert!(!mixed.surface.runs_vanilla());
-        assert!(mixed.surface.runs_custom());
-        assert!(mixed.features.runs_vanilla());
-        assert!(mixed.features.runs_custom());
+        assert!(mixed.biomes.is_vanilla());
+        assert!(mixed.surface.is_custom());
+        assert!(mixed.carvers.is_skip());
+        assert!(mixed.features.is_custom());
+        assert!(mixed.structures.is_vanilla());
     }
 }

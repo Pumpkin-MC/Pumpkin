@@ -94,6 +94,8 @@ impl Guest for ExampleWorldgenWorker {
                     water_state,
                 } => match phase {
                     WorldgenPhase::Surface => {
+                        chunk.run_vanilla();
+
                         let min_y = chunk.get_min_y();
                         let sea_level = chunk.get_sea_level();
                         let heightmap = chunk.get_heightmap_by_kind(HeightmapKind::OceanFloor);
@@ -130,6 +132,8 @@ impl Guest for ExampleWorldgenWorker {
                         chunk.set_blocks_batch(&batch);
                     }
                     WorldgenPhase::Features => {
+                        chunk.run_vanilla();
+
                         let cx = chunk.get_x() as u64;
                         let cz = chunk.get_z() as u64;
                         let hash = cfg.seed.wrapping_mul(0x9E37_79B9_7F4A_7C15)

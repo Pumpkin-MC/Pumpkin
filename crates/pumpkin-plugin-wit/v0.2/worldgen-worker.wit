@@ -66,6 +66,10 @@ interface worldgen-chunk {
         get-sea-level: func() -> s32;
         get-dimension: func() -> string;
 
+        /// Executes the vanilla generator for the current phase on this chunk (at most once per phase).
+        /// Returns `true` if vanilla ran, or `false` if already run or unavailable.
+        run-vanilla: func() -> bool;
+
         // Block queries and edits within the center chunk (x, z in 0..16).
         set-block-state-id: func(x: u8, y: s32, z: u8, state-id: u16);
         get-block-state-id: func(x: u8, y: s32, z: u8) -> u16;
