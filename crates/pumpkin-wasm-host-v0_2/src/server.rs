@@ -702,7 +702,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
             surface: convert_mode(phases.surface),
             carvers: convert_mode(phases.carvers),
             features: convert_mode(phases.features),
-            structures: convert_mode(phases.structures),
+            vanilla_structures: phases.vanilla_structures,
         };
 
         let resolved_seed =

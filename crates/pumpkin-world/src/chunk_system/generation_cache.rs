@@ -546,17 +546,12 @@ impl Cache {
                     custom_gen.set_structure_starts(self.chunks[index].get_proto_chunk_mut());
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
-                    let chunk = self.chunks[index].get_proto_chunk_mut();
-                    match hybrid.phases.structures {
-                        generator::PhaseMode::Vanilla => {
-                            if let Some(noise_gen) = hybrid.vanilla.as_deref() {
-                                chunk.set_structure_starts(noise_gen);
-                            }
-                        }
-                        generator::PhaseMode::Custom => {
-                            hybrid.custom.set_structure_starts(chunk);
-                        }
-                        generator::PhaseMode::Skip => {}
+                    if hybrid.phases.vanilla_structures
+                        && let Some(noise_gen) = hybrid.vanilla.as_deref()
+                    {
+                        self.chunks[index]
+                            .get_proto_chunk_mut()
+                            .set_structure_starts(noise_gen);
                     }
                 }
             },
@@ -571,17 +566,12 @@ impl Cache {
                     custom_gen.set_structure_references(self.chunks[index].get_proto_chunk_mut());
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
-                    let chunk = self.chunks[index].get_proto_chunk_mut();
-                    match hybrid.phases.structures {
-                        generator::PhaseMode::Vanilla => {
-                            if let Some(noise_gen) = hybrid.vanilla.as_deref() {
-                                chunk.set_structure_references(noise_gen);
-                            }
-                        }
-                        generator::PhaseMode::Custom => {
-                            hybrid.custom.set_structure_references(chunk);
-                        }
-                        generator::PhaseMode::Skip => {}
+                    if hybrid.phases.vanilla_structures
+                        && let Some(noise_gen) = hybrid.vanilla.as_deref()
+                    {
+                        self.chunks[index]
+                            .get_proto_chunk_mut()
+                            .set_structure_references(noise_gen);
                     }
                 }
             },
@@ -693,16 +683,10 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    match hybrid.phases.structures {
-                        generator::PhaseMode::Vanilla => {
-                            if let Some(noise_gen) = hybrid.vanilla.as_deref() {
-                                chunk.set_structure_starts(noise_gen);
-                            }
-                        }
-                        generator::PhaseMode::Custom => {
-                            hybrid.custom.set_structure_starts(chunk);
-                        }
-                        generator::PhaseMode::Skip => {}
+                    if hybrid.phases.vanilla_structures
+                        && let Some(noise_gen) = hybrid.vanilla.as_deref()
+                    {
+                        chunk.set_structure_starts(noise_gen);
                     }
                     chunk.stage = StagedChunkEnum::StructureStart;
                 }
@@ -724,16 +708,10 @@ impl Cache {
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
                     let chunk = self.chunks[mid].get_proto_chunk_mut();
-                    match hybrid.phases.structures {
-                        generator::PhaseMode::Vanilla => {
-                            if let Some(noise_gen) = hybrid.vanilla.as_deref() {
-                                chunk.set_structure_references(noise_gen);
-                            }
-                        }
-                        generator::PhaseMode::Custom => {
-                            hybrid.custom.set_structure_references(chunk);
-                        }
-                        generator::PhaseMode::Skip => {}
+                    if hybrid.phases.vanilla_structures
+                        && let Some(noise_gen) = hybrid.vanilla.as_deref()
+                    {
+                        chunk.set_structure_references(noise_gen);
                     }
                     chunk.stage = StagedChunkEnum::StructureReferences;
                 }

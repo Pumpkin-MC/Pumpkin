@@ -3499,6 +3499,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "pumpkin-worldgen-api"
+version = "0.2.2+26.3-26.63"
+dependencies = [
+ "postcard",
+ "tracing",
+ "tracing-serde-structured",
+ "wit-bindgen 0.63.0",
+]
+
+[[package]]
 name = "quinn-udp"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
