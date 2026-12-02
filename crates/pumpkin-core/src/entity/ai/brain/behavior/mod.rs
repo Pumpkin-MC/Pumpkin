@@ -7,11 +7,13 @@ use super::memory::position_tracker::PositionTracker;
 pub mod animal_make_love;
 pub mod animal_panic;
 pub mod baby_follow_adult;
+pub mod charge_attack;
 pub mod count_down_cooldown_ticks;
 pub mod crisis;
 pub mod croak;
 pub mod do_nothing;
 pub mod door;
+pub mod erase_memory_if;
 pub mod follow_temptation;
 pub mod gate;
 pub mod go_and_give_items_to_target;
@@ -20,13 +22,17 @@ pub mod interact;
 pub mod job_site;
 pub mod long_jump;
 pub mod look_at_target_sink;
+pub mod melee_attack;
 pub mod move_to_target_sink;
 pub mod one_shot;
 pub mod poi_walk;
+pub mod prepare_ram_nearest_target;
+pub mod ram_target;
 pub mod random_look_around;
 pub mod random_stroll;
 pub mod rest;
 pub mod set_entity_look_target_sometimes;
+pub mod set_walk_target_from_attack_target_if_target_out_of_reach;
 pub mod set_walk_target_from_look_target;
 pub mod shuffling_list;
 pub mod start_attacking;
@@ -34,7 +40,9 @@ pub mod stay_close_to_target;
 pub mod stop_attacking_if_target_invalid;
 pub mod swim;
 pub mod timed;
+pub mod transport_items_between_containers;
 pub mod try_find_land;
+pub mod try_find_liquid;
 pub mod try_lay_spawn_on_fluid_near_land;
 pub mod update_activity_from_schedule;
 pub mod utils;
@@ -42,6 +50,7 @@ pub mod work;
 
 pub use animal_make_love::AnimalMakeLove;
 pub use animal_panic::AnimalPanic;
+pub use charge_attack::ChargeAttack;
 pub use count_down_cooldown_ticks::CountDownCooldownTicks;
 pub use do_nothing::DoNothing;
 pub use follow_temptation::FollowTemptation;
@@ -83,3 +92,6 @@ pub fn required_memories_of(
 ) -> Box<[MemoryModuleId]> {
     conditions.iter().map(|(id, _)| *id).collect()
 }
+
+#[cfg(test)]
+mod villager_effects_tests;

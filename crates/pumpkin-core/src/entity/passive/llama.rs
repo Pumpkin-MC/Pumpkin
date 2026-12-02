@@ -54,7 +54,7 @@ const MAX_STRENGTH: i32 = 5;
 const MAX_TEMPER: i32 = 30;
 const FOLLOW_CARAVAN_SPEED: f64 = 2.1;
 const FOLLOW_LEASH_SPEED: f64 = 2.0;
-const LLAMA_SAFE_FALL_DISTANCE: f32 = 6.0;
+const LLAMA_SAFE_FALL_DISTANCE: f64 = 6.0;
 const BEDROCK_CONTAINER_STRENGTH_MODIFIER: i32 = 3;
 
 /// Vanilla `Wolf.avoidLlama`: the stronger the llama, the likelier a wolf flees.
@@ -319,8 +319,9 @@ impl Animal for LlamaEntity {
         {
             self.set_offspring_attributes(partner, baby.as_ref());
             let mut rng = self.get_random();
+            // A summoned llama has strength 0, which would make the range empty.
             let mut strength =
-                rng.random_range(0..self.get_strength().max(other.get_strength())) + 1;
+                rng.random_range(0..self.get_strength().max(other.get_strength()).max(1)) + 1;
             if rng.random::<f32>() < 0.03 {
                 strength += 1;
             }
@@ -496,7 +497,7 @@ impl Mob for LlamaEntity {
     fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
         let damage = self.calculate_fall_damage(fall_distance, damage_modifier);
@@ -506,7 +507,9 @@ impl Mob for LlamaEntity {
         let living = &self.mob_entity.living_entity;
         if fall_distance >= LLAMA_SAFE_FALL_DISTANCE {
             living.damage(caller, damage as f32, DamageType::FALL);
-            living.propagate_fall_to_passengers(fall_distance, damage_modifier);
+            living
+                .entity
+                .propagate_fall_to_passengers(fall_distance, damage_modifier);
         }
         living.play_block_fall_sound(caller);
         true
