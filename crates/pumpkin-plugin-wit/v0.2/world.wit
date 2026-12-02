@@ -1162,12 +1162,14 @@ interface %world {
         set-game-rule: func(rule: game-rule, value: game-rule-value);
     }
 
-    /// Controls whether a chunk generation stage uses vanilla, custom, or both.
+    /// Controls how a chunk generation stage is executed.
     enum phase-mode {
+        /// Run vanilla generation directly without invoking the worker.
         vanilla,
+        /// Delegate to the worker, which may optionally call `chunk.run-vanilla()`.
         custom,
-        vanilla-then-custom,
-        custom-then-vanilla,
+        /// Skip this stage completely.
+        skip,
     }
 
     /// Per-stage routing configuration for a hybrid chunk generator.

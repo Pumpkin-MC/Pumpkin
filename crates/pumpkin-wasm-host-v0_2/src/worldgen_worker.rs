@@ -42,10 +42,19 @@ enum ChunkTarget {
     Region(NonNull<Cache>),
 }
 
+/// Borrowed vanilla phase callback valid strictly for the duration of a single synchronous
+/// `generate-phase` call. Holds only shared references to vanilla generator state; the mutable
+/// chunk/cache reference is passed in at invocation time from `ChunkTarget`.
+enum VanillaRunner {
+    Single(*const (dyn Fn(&mut ProtoChunk) + 'static)),
+    Region(*const (dyn Fn(&mut Cache) + 'static)),
+}
+
 // SAFETY: `HostWorldgenChunkBuffer` is only ever constructed on the Rayon thread executing
 // `invoke_phase` / `invoke_features`, accessed exclusively inside that synchronous call, and
-// unconditionally removed from the store's `ResourceTable` before the reference expires.
+// unconditionally removed from the store's `ResourceTable` before the references expire.
 unsafe impl Send for ChunkTarget {}
+unsafe impl Send for VanillaRunner {}
 
 pub struct HostWorldgenChunkBuffer {
     x: i32,
@@ -54,6 +63,7 @@ pub struct HostWorldgenChunkBuffer {
     height: u32,
     dimension: String,
     target: ChunkTarget,
+    vanilla_runner: Option<VanillaRunner>,
 }
 
 impl HostWorldgenChunkBuffer {
@@ -358,6 +368,30 @@ impl WitChunkBuffer for WorkerState {
         self.table
             .get(&this)
             .map_or_else(|_| String::new(), |buf| buf.dimension.clone())
+    }
+
+    fn run_vanilla(&mut self, this: Resource<HostWorldgenChunkBuffer>) -> bool {
+        let Ok(buf) = self.table.get_mut(&this) else {
+            return false;
+        };
+        let Some(runner) = buf.vanilla_runner.take() else {
+            return false;
+        };
+        match (&mut buf.target, runner) {
+            (ChunkTarget::Single(ptr), VanillaRunner::Single(fn_ptr)) => {
+                let proto = unsafe { ptr.as_mut() };
+                let runner = unsafe { &*fn_ptr };
+                runner(proto);
+                true
+            }
+            (ChunkTarget::Region(ptr), VanillaRunner::Region(fn_ptr)) => {
+                let cache = unsafe { ptr.as_mut() };
+                let runner = unsafe { &*fn_ptr };
+                runner(cache);
+                true
+            }
+            _ => false,
+        }
     }
 
     fn set_block_state_id(
@@ -1056,7 +1090,19 @@ impl SyncWasmWorldgen {
         }
     }
 
-    fn invoke_phase(&self, phase: WorldgenPhase, proto_chunk: &mut ProtoChunk) {
+    fn invoke_phase(
+        &self,
+        phase: WorldgenPhase,
+        proto_chunk: &mut ProtoChunk,
+        run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        let vanilla_runner = run_vanilla.map(|f| {
+            // SAFETY: Erased lifetime is strictly bounded to `run_with_target`, which deletes
+            // `HostWorldgenChunkBuffer` from the worker's `ResourceTable` before returning.
+            let erased: *const (dyn Fn(&mut ProtoChunk) + 'static) =
+                unsafe { std::mem::transmute::<*const dyn Fn(&mut ProtoChunk), _>(f) };
+            VanillaRunner::Single(erased)
+        });
         let buffer = HostWorldgenChunkBuffer {
             x: proto_chunk.x,
             z: proto_chunk.z,
@@ -1064,11 +1110,12 @@ impl SyncWasmWorldgen {
             height: u32::from(proto_chunk.height()),
             dimension: self.dimension.minecraft_name.to_string(),
             target: ChunkTarget::Single(NonNull::from(proto_chunk)),
+            vanilla_runner,
         };
         self.run_with_target(phase, buffer);
     }
 
-    fn invoke_features(&self, cache: &mut Cache) {
+    fn invoke_features(&self, cache: &mut Cache, run_vanilla: Option<&dyn Fn(&mut Cache)>) {
         let mid = ((cache.size * cache.size) >> 1) as usize;
         let (x, z, min_y, height) = {
             let chunk = cache.chunks[mid].get_proto_chunk_mut();
@@ -1079,6 +1126,13 @@ impl SyncWasmWorldgen {
                 u32::from(chunk.height()),
             )
         };
+        let vanilla_runner = run_vanilla.map(|f| {
+            // SAFETY: Erased lifetime is strictly bounded to `run_with_target`, which deletes
+            // `HostWorldgenChunkBuffer` from the worker's `ResourceTable` before returning.
+            let erased: *const (dyn Fn(&mut Cache) + 'static) =
+                unsafe { std::mem::transmute::<*const dyn Fn(&mut Cache), _>(f) };
+            VanillaRunner::Region(erased)
+        });
         let buffer = HostWorldgenChunkBuffer {
             x,
             z,
@@ -1086,6 +1140,7 @@ impl SyncWasmWorldgen {
             height,
             dimension: self.dimension.minecraft_name.to_string(),
             target: ChunkTarget::Region(NonNull::from(cache)),
+            vanilla_runner,
         };
         self.run_with_target(WorldgenPhase::Features, buffer);
     }
@@ -1117,27 +1172,68 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
     }
 
     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
-        self.invoke_phase(WorldgenPhase::Biomes, chunk);
-        chunk.stage = StagedChunkEnum::Biomes;
+        self.step_to_biomes_with_vanilla(chunk, None);
     }
 
     fn step_to_noise(&self, chunk: &mut ProtoChunk) {
-        self.invoke_phase(WorldgenPhase::Noise, chunk);
-        chunk.stage = StagedChunkEnum::Noise;
+        self.step_to_noise_with_vanilla(chunk, None);
     }
 
     fn step_to_surface(&self, chunk: &mut ProtoChunk) {
-        self.invoke_phase(WorldgenPhase::Surface, chunk);
-        chunk.stage = StagedChunkEnum::Surface;
+        self.step_to_surface_with_vanilla(chunk, None);
     }
 
     fn step_to_carvers(&self, chunk: &mut ProtoChunk) {
-        self.invoke_phase(WorldgenPhase::Carvers, chunk);
+        self.step_to_carvers_with_vanilla(chunk, None);
+    }
+
+    fn step_to_features(&self, cache: &mut Cache, block_registry: &dyn WorldPortalExt) {
+        self.step_to_features_with_vanilla(cache, block_registry, None);
+    }
+
+    fn step_to_biomes_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.invoke_phase(WorldgenPhase::Biomes, chunk, run_vanilla);
+        chunk.stage = StagedChunkEnum::Biomes;
+    }
+
+    fn step_to_noise_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.invoke_phase(WorldgenPhase::Noise, chunk, run_vanilla);
+        chunk.stage = StagedChunkEnum::Noise;
+    }
+
+    fn step_to_surface_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.invoke_phase(WorldgenPhase::Surface, chunk, run_vanilla);
+        chunk.stage = StagedChunkEnum::Surface;
+    }
+
+    fn step_to_carvers_with_vanilla(
+        &self,
+        chunk: &mut ProtoChunk,
+        run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
+    ) {
+        self.invoke_phase(WorldgenPhase::Carvers, chunk, run_vanilla);
         chunk.stage = StagedChunkEnum::Carvers;
     }
 
-    fn step_to_features(&self, cache: &mut Cache, _block_registry: &dyn WorldPortalExt) {
-        self.invoke_features(cache);
+    fn step_to_features_with_vanilla(
+        &self,
+        cache: &mut Cache,
+        _block_registry: &dyn WorldPortalExt,
+        run_vanilla: Option<&dyn Fn(&mut Cache)>,
+    ) {
+        self.invoke_features(cache, run_vanilla);
         let mid = ((cache.size * cache.size) >> 1) as usize;
         cache.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
     }

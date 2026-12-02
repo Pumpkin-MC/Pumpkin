@@ -69,9 +69,9 @@ impl Plugin for WorldgenExamplePlugin {
         let hybrid_phases = GeneratorPhases {
             biomes: PhaseMode::Vanilla,
             noise: PhaseMode::Vanilla,
-            surface: PhaseMode::VanillaThenCustom,
+            surface: PhaseMode::Custom,
             carvers: PhaseMode::Vanilla,
-            features: PhaseMode::VanillaThenCustom,
+            features: PhaseMode::Custom,
             structures: PhaseMode::Vanilla,
         };
         let _hybrid = server
@@ -88,10 +88,10 @@ impl Plugin for WorldgenExamplePlugin {
         let plot_phases = GeneratorPhases {
             biomes: PhaseMode::Custom,
             noise: PhaseMode::Custom,
-            surface: PhaseMode::Custom,
-            carvers: PhaseMode::Custom,
-            features: PhaseMode::Custom,
-            structures: PhaseMode::Custom,
+            surface: PhaseMode::Skip,
+            carvers: PhaseMode::Skip,
+            features: PhaseMode::Skip,
+            structures: PhaseMode::Skip,
         };
         let _plots = server
             .create_world_with_worker(
