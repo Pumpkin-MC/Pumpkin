@@ -182,7 +182,8 @@ impl<'a> PistonHandler<'a> {
                 || (!self.retracted
                     && block_pos2 == self.pos_from.offset(self.piston_direction.to_offset()))
             {
-                return true;
+                // An unloaded cell reads as air, a block moved into it would be lost.
+                return self.world.is_loaded(&block_pos2);
             }
             if !self.is_pushable(&block_pos2, block, block_state, true, self.motion_direction)
                 || self.is_piston_head_or_base(block_pos2)

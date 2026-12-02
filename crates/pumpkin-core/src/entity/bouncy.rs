@@ -128,5 +128,9 @@ pub fn restitute_movement_after_collisions(
         base.velocity_dirty.store(true, Ordering::Relaxed);
     }
 
-    base.velocity.store(after);
+    // Vanilla `setDeltaMovement` drops a non-finite vector. A piston pushing a bouncy entity
+    // without vertical speed into a ceiling divides by zero above.
+    if after.y.is_finite() {
+        base.velocity.store(after);
+    }
 }

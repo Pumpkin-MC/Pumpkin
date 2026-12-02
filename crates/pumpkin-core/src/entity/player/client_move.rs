@@ -394,6 +394,12 @@ impl Player {
             true,
             false,
         );
+        // The client's next move can repeat this position, which skips the update there.
+        if let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            chunker::update_position(&player);
+        }
+        // TODO: The client keeps this displacement as velocity and slides on with friction.
+        // It needs a correction that moves the player once, like `CCorrectPlayerMovePrediction`.
         if self.client.bedrock().is_some() {
             entity
                 .push_impulse

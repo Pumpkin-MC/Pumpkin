@@ -2848,16 +2848,9 @@ impl World {
             }
         }
 
-        // Vanilla `MovingPistonBlock.getCollisionShape`: the moved block at its current offset.
         for pos in self.moving_blocks.near(&bounding_box) {
-            let Some(block_entity) = self.get_live_block_entity(&pos) else {
-                continue;
-            };
-            let Some(moving) = block_entity.as_any().downcast_ref::<PistonBlockEntity>() else {
-                continue;
-            };
             let mut collided = false;
-            for shape in moving.collision_shapes() {
+            for shape in self.moving_piston_collision_shapes(&pos) {
                 let shape = shape.at_pos(pos);
                 if shape.intersects(&bounding_box) {
                     collided = true;
@@ -7639,6 +7632,20 @@ impl World {
             .or_default()
             .insert(*block_pos, entity.clone());
         Some(entity)
+    }
+
+    /// Vanilla `MovingPistonBlock.getCollisionShape`, block-local: the moved block at its
+    /// current offset.
+    #[must_use]
+    pub fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
+        self.get_live_block_entity(pos)
+            .and_then(|block_entity| {
+                block_entity
+                    .as_any()
+                    .downcast_ref::<PistonBlockEntity>()
+                    .map(PistonBlockEntity::collision_shapes)
+            })
+            .unwrap_or_default()
     }
 
     /// The block entity at `block_pos` if it is live, without restoring it from the chunk.

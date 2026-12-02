@@ -17,7 +17,7 @@ impl BlockBehaviour for SlimeBlock {
     }
 
     fn launches_entities_when_moved(&self) -> bool {
-        false
+        true
     }
 
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {

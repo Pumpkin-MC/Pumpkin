@@ -132,7 +132,7 @@ impl BlockBehaviour for HoneyBlock {
     }
 
     fn is_sticky_for_entities(&self) -> bool {
-        false
+        true
     }
 
     fn on_landed_upon(&self, args: OnLandedUponArgs<'_>) {

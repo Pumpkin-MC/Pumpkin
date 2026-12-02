@@ -232,11 +232,17 @@ impl BoatEntity {
                     }
                     let pos = BlockPos::new(x, y, z);
                     let (block, state) = world.get_block_and_state(&pos);
-                    if block != &Block::LILY_PAD
-                        && state
-                            .get_block_collision_shapes_at(&pos)
-                            .any(|shape| shape.at_pos(pos).intersects(&area))
-                    {
+                    let supports = |shape: BoundingBox| shape.at_pos(pos).intersects(&area);
+                    let supported = if block == &Block::MOVING_PISTON {
+                        world
+                            .moving_piston_collision_shapes(&pos)
+                            .into_iter()
+                            .any(supports)
+                    } else {
+                        block != &Block::LILY_PAD
+                            && state.get_block_collision_shapes_at(&pos).any(supports)
+                    };
+                    if supported {
                         friction += block.slipperiness;
                         count += 1;
                     }
