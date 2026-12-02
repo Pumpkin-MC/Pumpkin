@@ -67,14 +67,30 @@ impl tracing::Subscriber for WitSubscriber {
 }
 
 /// Trait implemented by synchronous Wasm worldgen workers.
+///
+/// Each generation stage has its own defaulted method so workers only override the stages they
+/// need. Call `chunk.run_vanilla()` inside any stage to execute vanilla generation for that phase.
+#[allow(unused_variables)]
 pub trait WorldgenGenerator: 'static {
     /// Constructs a new per-thread worker instance for the given world `seed` and `config` bytes.
     fn new(seed: u64, config: &[u8]) -> Self
     where
         Self: Sized;
 
-    /// Executes a single chunk generation phase on `chunk`.
-    fn generate_phase(&mut self, phase: WorldgenPhase, chunk: &WorldgenChunkBuffer);
+    /// Assigns biomes across the chunk column.
+    fn generate_biomes(&mut self, chunk: &WorldgenChunkBuffer) {}
+
+    /// Generates the basic terrain shape.
+    fn generate_noise(&mut self, chunk: &WorldgenChunkBuffer) {}
+
+    /// Applies surface rules such as top layers of grass, sand, and stone.
+    fn generate_surface(&mut self, chunk: &WorldgenChunkBuffer) {}
+
+    /// Carves caves and canyons.
+    fn generate_carvers(&mut self, chunk: &WorldgenChunkBuffer) {}
+
+    /// Places features and decorations (3x3 neighbor chunk access is available here).
+    fn generate_features(&mut self, chunk: &WorldgenChunkBuffer) {}
 
     /// Optional spawn position override `(x, y, z)`. Return `None` to fall back to vanilla/origin.
     fn find_spawn_position(&mut self) -> Option<(i32, i32, i32)> {
@@ -101,7 +117,13 @@ pub mod runtime {
     pub fn generate_phase(phase: WorldgenPhase, chunk: &WorldgenChunkBuffer) {
         WORKER.with(|cell| {
             if let Some(worker) = cell.borrow_mut().as_mut() {
-                worker.generate_phase(phase, chunk);
+                match phase {
+                    WorldgenPhase::Biomes => worker.generate_biomes(chunk),
+                    WorldgenPhase::Noise => worker.generate_noise(chunk),
+                    WorldgenPhase::Surface => worker.generate_surface(chunk),
+                    WorldgenPhase::Carvers => worker.generate_carvers(chunk),
+                    WorldgenPhase::Features => worker.generate_features(chunk),
+                }
             }
         });
     }
