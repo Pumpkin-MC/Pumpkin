@@ -43,16 +43,34 @@ enum ChunkTarget {
 }
 
 /// Borrowed vanilla phase callback valid strictly for the duration of a single synchronous
-/// `generate-phase` call. Holds only shared references to vanilla generator state; the mutable
-/// chunk/cache reference is passed in at invocation time from `ChunkTarget`.
+/// `generate-phase` call. Holds a type-erased pointer to a stack-resident `&dyn Fn` that captures
+/// only shared references to vanilla generator state; the mutable chunk/cache reference is passed
+/// in at invocation time from `ChunkTarget`.
 enum VanillaRunner {
-    Single(*const (dyn Fn(&mut ProtoChunk) + 'static)),
-    Region(*const (dyn Fn(&mut Cache) + 'static)),
+    Single {
+        data: *const (),
+        call: unsafe fn(*const (), &mut ProtoChunk),
+    },
+    Region {
+        data: *const (),
+        call: unsafe fn(*const (), &mut Cache),
+    },
+}
+
+unsafe fn invoke_single_runner(data: *const (), chunk: &mut ProtoChunk) {
+    let runner = unsafe { *data.cast::<&dyn Fn(&mut ProtoChunk)>() };
+    runner(chunk);
+}
+
+unsafe fn invoke_region_runner(data: *const (), cache: &mut Cache) {
+    let runner = unsafe { *data.cast::<&dyn Fn(&mut Cache)>() };
+    runner(cache);
 }
 
 // SAFETY: `HostWorldgenChunkBuffer` is only ever constructed on the Rayon thread executing
 // `invoke_phase` / `invoke_features`, accessed exclusively inside that synchronous call, and
-// unconditionally removed from the store's `ResourceTable` before the references expire.
+// unconditionally removed from the store's `ResourceTable` by `ScopedChunkGuard` before any
+// borrowed reference expires.
 unsafe impl Send for ChunkTarget {}
 unsafe impl Send for VanillaRunner {}
 
@@ -378,16 +396,14 @@ impl WitChunkBuffer for WorkerState {
             return false;
         };
         match (&mut buf.target, runner) {
-            (ChunkTarget::Single(ptr), VanillaRunner::Single(fn_ptr)) => {
+            (ChunkTarget::Single(ptr), VanillaRunner::Single { data, call }) => {
                 let proto = unsafe { ptr.as_mut() };
-                let runner = unsafe { &*fn_ptr };
-                runner(proto);
+                unsafe { call(data, proto) };
                 true
             }
-            (ChunkTarget::Region(ptr), VanillaRunner::Region(fn_ptr)) => {
+            (ChunkTarget::Region(ptr), VanillaRunner::Region { data, call }) => {
                 let cache = unsafe { ptr.as_mut() };
-                let runner = unsafe { &*fn_ptr };
-                runner(cache);
+                unsafe { call(data, cache) };
                 true
             }
             _ => false,
@@ -971,6 +987,24 @@ struct PooledWorker {
     instance: WorldgenWorker,
 }
 
+/// RAII guard ensuring the scoped `HostWorldgenChunkBuffer` resource (and its borrowed pointers)
+/// is unconditionally removed from the worker's `ResourceTable` on return, trap, or unwind.
+struct ScopedChunkGuard<'a> {
+    worker: &'a mut PooledWorker,
+    rep: u32,
+}
+
+impl Drop for ScopedChunkGuard<'_> {
+    fn drop(&mut self) {
+        let _ = self
+            .worker
+            .store
+            .data_mut()
+            .table
+            .delete(Resource::<HostWorldgenChunkBuffer>::new_own(self.rep));
+    }
+}
+
 /// Synchronous, pooled Wasm worldgen runtime executing directly on Rayon chunk-generation threads.
 pub struct SyncWasmWorldgen {
     engine: Engine,
@@ -1069,18 +1103,17 @@ impl SyncWasmWorldgen {
             }
         };
         let rep = res.rep();
-
-        let call_result = worker.instance.call_generate_phase(
-            &mut worker.store,
-            phase,
-            Resource::new_borrow(rep),
-        );
-
-        let _ = worker
-            .store
-            .data_mut()
-            .table
-            .delete(Resource::<HostWorldgenChunkBuffer>::new_own(rep));
+        let call_result = {
+            let guard = ScopedChunkGuard {
+                worker: &mut worker,
+                rep,
+            };
+            guard.worker.instance.call_generate_phase(
+                &mut guard.worker.store,
+                phase,
+                Resource::new_borrow(guard.rep),
+            )
+        };
 
         match call_result {
             Ok(()) => self.pool.push(worker),
@@ -1096,12 +1129,9 @@ impl SyncWasmWorldgen {
         proto_chunk: &mut ProtoChunk,
         run_vanilla: Option<&dyn Fn(&mut ProtoChunk)>,
     ) {
-        let vanilla_runner = run_vanilla.map(|f| {
-            // SAFETY: Erased lifetime is strictly bounded to `run_with_target`, which deletes
-            // `HostWorldgenChunkBuffer` from the worker's `ResourceTable` before returning.
-            let erased: *const (dyn Fn(&mut ProtoChunk) + 'static) =
-                unsafe { std::mem::transmute::<*const dyn Fn(&mut ProtoChunk), _>(f) };
-            VanillaRunner::Single(erased)
+        let vanilla_runner = run_vanilla.as_ref().map(|f| VanillaRunner::Single {
+            data: std::ptr::from_ref(f).cast::<()>(),
+            call: invoke_single_runner,
         });
         let buffer = HostWorldgenChunkBuffer {
             x: proto_chunk.x,
@@ -1126,12 +1156,9 @@ impl SyncWasmWorldgen {
                 u32::from(chunk.height()),
             )
         };
-        let vanilla_runner = run_vanilla.map(|f| {
-            // SAFETY: Erased lifetime is strictly bounded to `run_with_target`, which deletes
-            // `HostWorldgenChunkBuffer` from the worker's `ResourceTable` before returning.
-            let erased: *const (dyn Fn(&mut Cache) + 'static) =
-                unsafe { std::mem::transmute::<*const dyn Fn(&mut Cache), _>(f) };
-            VanillaRunner::Region(erased)
+        let vanilla_runner = run_vanilla.as_ref().map(|f| VanillaRunner::Region {
+            data: std::ptr::from_ref(f).cast::<()>(),
+            call: invoke_region_runner,
         });
         let buffer = HostWorldgenChunkBuffer {
             x,
