@@ -1897,8 +1897,9 @@ async fn cancelled_food_use_cannot_expire_inside_its_finish_observer() -> TestRe
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn item_use_expiry_does_not_debit_a_newly_selected_slot() -> TestResult {
-    use pumpkin_data::{item::Item, item_stack::ItemStack};
+async fn item_use_expiry_consumes_the_original_stack_when_a_callback_selects_another_slot()
+-> TestResult {
+    use pumpkin_data::{data_component_impl::UseCooldownImpl, item::Item, item_stack::ItemStack};
     use pumpkin_protocol::java::{client::play::CSetHealth, server::play::SSetHeldItem};
     use pumpkin_util::Hand;
 
@@ -1924,7 +1925,11 @@ async fn item_use_expiry_does_not_debit_a_newly_selected_slot() -> TestResult {
     let (server, world) = inventory_world(&folder).await?;
     let (player, _peer) = java_equipment_watcher(&server, &world)?;
     player.hunger_manager.level.store(10);
-    let apple = ItemStack::new(1, &Item::APPLE);
+    let mut apple = ItemStack::new(1, &Item::APPLE);
+    apple.set_data_component(UseCooldownImpl::new(
+        2.0,
+        Some("minecraft:test_food".to_owned()),
+    ));
     let sword = ItemStack::new(1, &Item::DIAMOND_SWORD);
     player.inventory().set_slot(0, apple.clone());
     player.inventory().set_slot(1, sword.clone());
@@ -1936,12 +1941,74 @@ async fn item_use_expiry_does_not_debit_a_newly_selected_slot() -> TestResult {
         .plugin_manager
         .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
 
+    assert!(!player.is_on_cooldown("minecraft:test_food"));
     player.living_entity.tick(player.as_ref(), &server);
 
     assert!(listener.0.load(Ordering::Relaxed));
     assert_eq!(player.inventory().get_selected_slot(), 1);
-    assert!(player.inventory().get_slot(0).are_equal(&apple));
+    assert_eq!(player.get_food_level(), 14);
+    assert!(player.inventory().get_slot(0).is_empty());
     assert!(player.inventory().get_slot(1).are_equal(&sword));
+    assert!(player.is_on_cooldown("minecraft:test_food"));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn item_use_expiry_publishes_the_remainder_before_the_health_update() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::client::play::CSetHealth;
+    use pumpkin_util::Hand;
+
+    struct ObserveRemainder(AtomicBool);
+    impl EventRwHandler<PacketSentEvent> for ObserveRemainder {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CSetHealth::to_id(CURRENT_MC_VERSION) {
+                    let inventory = event.player.inventory();
+                    let held = inventory.held_item();
+                    let committed = held.item == &Item::HONEY_BOTTLE
+                        && held.item_count == 1
+                        && inventory.contains_item(&Item::GLASS_BOTTLE);
+                    self.0.store(committed, Ordering::Relaxed);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, _peer) = java_equipment_watcher(&server, &world)?;
+    player.hunger_manager.level.store(10);
+    let inventory = player.inventory();
+    let honey = ItemStack::new(2, &Item::HONEY_BOTTLE);
+    let replacement = ItemStack::new(2, &Item::HONEY_BOTTLE);
+    assert_ne!(honey.uid, replacement.uid);
+    let listener = Arc::new(ObserveRemainder(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    inventory.set_held_item(honey.clone());
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, honey.clone(), 1);
+    inventory.set_held_item(replacement.clone());
+    player.living_entity.tick(player.as_ref(), &server);
+    assert!(inventory.held_item().are_equal(&replacement));
+    assert_eq!(inventory.held_item().uid, replacement.uid);
+    assert_eq!(player.get_food_level(), 10);
+    assert!(!inventory.contains_item(&Item::GLASS_BOTTLE));
+
+    inventory.set_held_item(honey.clone());
+    player.living_entity.set_active_hand(Hand::Right, honey, 1);
+    player.living_entity.tick(player.as_ref(), &server);
+    assert_eq!(player.get_food_level(), 16);
+    assert!(listener.0.load(Ordering::Relaxed));
     world.level.shutdown().await;
     Ok(())
 }
@@ -3696,8 +3763,9 @@ impl EventRwHandler<PacketSentEvent> for DropOnSharedInventory {
     }
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn java_legacy_content_repair_preserves_named_stacks_and_uses_translation() -> TestResult {
+mod java_legacy_content_repair {
+    use std::sync::{Arc, atomic::AtomicU32, atomic::Ordering};
+
     use pumpkin_data::{data_component_impl::CustomNameImpl, item::Item, item_stack::ItemStack};
     use pumpkin_protocol::{
         codec::item_stack_seralizer::ItemStackSerializer,
@@ -3708,13 +3776,19 @@ async fn java_legacy_content_repair_preserves_named_stacks_and_uses_translation(
     };
     use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
 
-    // Both 1.20.3 and 1.20.4 use protocol 765.
-    const LEGACY: JavaMinecraftVersion = JavaMinecraftVersion::V_1_20_3;
+    use super::{
+        BoxFuture, CURRENT_MC_VERSION, EventPriority, EventRwHandler, MultiVersionJavaPacket,
+        PacketSentEvent, Server, TestResult, inventory_world, java_equipment_watcher,
+    };
 
-    fn named_stack(id: u8, name: &str) -> Vec<u8> {
+    fn named_stack(version: JavaMinecraftVersion, id: u8, name: &str) -> Vec<u8> {
         let json = format!(r#"{{"text":"{name}"}}"#);
-        // The compound root is nameless. The nested display compound contains Name.
-        let mut bytes = vec![1, id, 1, 10, 10, 0, 7];
+        let mut bytes = vec![1, id, 1, 10];
+        // Protocol 763 carries a root name. Protocol 765 begins with the children.
+        if version < JavaMinecraftVersion::V_1_20_2 {
+            bytes.extend_from_slice(b"\0\x04root");
+        }
+        bytes.extend_from_slice(&[10, 0, 7]);
         bytes.extend_from_slice(b"display");
         bytes.extend_from_slice(&[8, 0, 4]);
         bytes.extend_from_slice(b"Name");
@@ -3724,17 +3798,29 @@ async fn java_legacy_content_repair_preserves_named_stacks_and_uses_translation(
         bytes
     }
 
-    fn content(target: &[u8]) -> Vec<u8> {
+    fn content(version: JavaMinecraftVersion, target: &[u8]) -> Vec<u8> {
         let mut bytes = vec![0, 5, 38];
         bytes.extend_from_slice(&[0; 35]);
-        bytes.extend_from_slice(&named_stack(17, "preceding"));
+        bytes.extend_from_slice(&named_stack(version, 17, "preceding"));
         bytes.extend_from_slice(target);
-        bytes.extend_from_slice(&named_stack(23, "following"));
-        bytes.extend_from_slice(&named_stack(25, "cursor"));
+        bytes.extend_from_slice(&named_stack(version, 23, "following"));
+        bytes.extend_from_slice(&named_stack(version, 25, "cursor"));
         bytes
     }
 
-    struct TranslateContent(AtomicBool);
+    fn named_item(item: &'static Item, name: &str) -> ItemStack {
+        let mut stack = ItemStack::new(1, item);
+        stack.set_data_component(CustomNameImpl {
+            name: TextComponent::text(name.to_owned()),
+        });
+        stack
+    }
+
+    struct TranslateContent {
+        version: JavaMinecraftVersion,
+        replace_during_translation: bool,
+        translations: AtomicU32,
+    }
     impl EventRwHandler<PacketSentEvent> for TranslateContent {
         fn handle<'a>(
             &'a self,
@@ -3743,60 +3829,92 @@ async fn java_legacy_content_repair_preserves_named_stacks_and_uses_translation(
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
                 if event.packet_id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION) {
-                    let mut replacement = ItemStack::new(1, &Item::DIAMOND);
-                    replacement.set_data_component(CustomNameImpl {
-                        name: TextComponent::text("translated"),
-                    });
-                    event.player.inventory().set_held_item(replacement);
+                    event
+                        .player
+                        .inventory()
+                        .set_held_item(named_item(&Item::DIAMOND, "translated"));
                     event.extra_packets.push((
-                        CSetContainerContent::to_id(LEGACY),
-                        content(&named_stack(19, "stale")).into(),
+                        CSetContainerContent::to_id(self.version),
+                        content(self.version, &named_stack(self.version, 19, "stale")).into(),
                     ));
                 } else if event.packet_id == CSetContainerSlot::to_id(CURRENT_MC_VERSION)
                     && let Some(mut item_bytes) = event.payload.get(4..)
                     && let Ok(stack) = ItemStackSerializer::read(&mut item_bytes)
-                    && stack.0.item == &Item::DIAMOND
                     && stack.0.get_data_component::<CustomNameImpl>().is_some()
                 {
-                    self.0.store(true, Ordering::Relaxed);
+                    let (id, name) = if stack.0.item == &Item::DIAMOND {
+                        if self.replace_during_translation {
+                            event
+                                .player
+                                .inventory()
+                                .set_held_item(named_item(&Item::GOLD_INGOT, "successor"));
+                        }
+                        (42, "translated")
+                    } else if stack.0.item == &Item::GOLD_INGOT {
+                        (43, "successor")
+                    } else {
+                        return;
+                    };
+                    self.translations.fetch_add(1, Ordering::Relaxed);
                     let mut translated = vec![0, 5, 0, 36];
-                    translated.extend_from_slice(&named_stack(42, "translated"));
-                    event.packet_id = CSetContainerSlot::to_id(LEGACY);
+                    translated.extend_from_slice(&named_stack(self.version, id, name));
+                    event.packet_id = CSetContainerSlot::to_id(self.version);
                     event.payload = translated.into();
                 }
             })
         }
     }
 
-    let folder = tempfile::tempdir()?;
-    let (server, world) = inventory_world(&folder).await?;
-    let (player, peer) = java_equipment_watcher(&server, &world)?;
-    let client = player.client.java().ok_or("Java client")?;
-    client.version.store(LEGACY);
-    let observer = Arc::new(TranslateContent(AtomicBool::new(false)));
-    server
-        .plugin_manager
-        .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
-    let old = ItemStack::new(1, &Item::STONE);
-    player.inventory().set_held_item(old.clone());
-    let serializer = ItemStackSerializer::from(old.clone());
-    client.try_enqueue_inventory_update_validated(
-        &CSetPlayerInventory::new(0.into(), &serializer),
-        None,
-        || player.inventory().lock_matching_slots([(0, &old)]),
-    );
+    async fn check_repair(
+        version: JavaMinecraftVersion,
+        replace_during_translation: bool,
+        expected: (u8, &str),
+    ) -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = inventory_world(&folder).await?;
+        let (player, peer) = java_equipment_watcher(&server, &world)?;
+        let client = player.client.java().ok_or("Java client")?;
+        client.version.store(version);
+        let observer = Arc::new(TranslateContent {
+            version,
+            replace_during_translation,
+            translations: AtomicU32::new(0),
+        });
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+        let old = ItemStack::new(1, &Item::STONE);
+        player.inventory().set_held_item(old.clone());
+        let serializer = ItemStackSerializer::from(old.clone());
+        client.try_enqueue_inventory_update_validated(
+            &CSetPlayerInventory::new(0.into(), &serializer),
+            None,
+            || player.inventory().lock_matching_slots([(0, &old)]),
+        );
 
-    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-    let packet =
-        tokio::time::timeout(std::time::Duration::from_secs(5), decoder.get_raw_packet()).await??;
-    assert!(observer.0.load(Ordering::Relaxed));
-    assert_eq!(packet.id, CSetContainerContent::to_id(LEGACY));
-    assert_eq!(
-        packet.payload.as_ref(),
-        content(&named_stack(42, "translated")).as_slice()
-    );
-    world.level.shutdown().await;
-    Ok(())
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packet =
+            tokio::time::timeout(std::time::Duration::from_secs(5), decoder.get_raw_packet())
+                .await??;
+        assert_eq!(
+            observer.translations.load(Ordering::Relaxed),
+            1 + u32::from(replace_during_translation)
+        );
+        assert_eq!(packet.id, CSetContainerContent::to_id(version));
+        assert_eq!(
+            packet.payload.as_ref(),
+            content(version, &named_stack(version, expected.0, expected.1)).as_slice()
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn preserves_named_stacks_and_uses_translation() -> TestResult {
+        check_repair(JavaMinecraftVersion::V_1_20_3, false, (42, "translated")).await?;
+        check_repair(JavaMinecraftVersion::V_1_20, false, (42, "translated")).await?;
+        check_repair(JavaMinecraftVersion::V_1_20, true, (43, "successor")).await
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

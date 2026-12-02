@@ -1071,29 +1071,34 @@ impl JavaClient {
         skip_inventory_wire_stack(&mut input, version)?;
 
         let inventory = player.inventory();
-        let stack = inventory.get_slot(physical_index);
-        let serializer = ItemStackSerializer(std::borrow::Cow::Borrowed(&stack));
-        let replacement = CSetContainerSlot::new(0, state_id, slot as i16, &serializer);
-        let (primary, extras) =
-            self.translate_outgoing(self.serialize_packet(&replacement).ok()?, false);
-        let replacement = primary
-            .into_iter()
-            .chain(extras)
-            .find_map(|packet| translated_inventory_slot(&packet, version, slot, physical_index))?;
-        let current_player = self.player.load();
-        if self.version.load() != version
-            || !current_player
-                .as_ref()
-                .as_ref()
-                .is_some_and(|current| Arc::ptr_eq(current, player))
-        {
-            return None;
+        // Translation runs observers. Retry once if the physical slot changed during that call.
+        for _ in 0..2 {
+            let stack = inventory.get_slot(physical_index);
+            let serializer = ItemStackSerializer(std::borrow::Cow::Borrowed(&stack));
+            let replacement = CSetContainerSlot::new(0, state_id, slot as i16, &serializer);
+            let (primary, extras) =
+                self.translate_outgoing(self.serialize_packet(&replacement).ok()?, false);
+            let replacement = primary.into_iter().chain(extras).find_map(|packet| {
+                translated_inventory_slot(&packet, version, slot, physical_index)
+            });
+            let current_player = self.player.load();
+            if self.version.load() != version
+                || !current_player
+                    .as_ref()
+                    .as_ref()
+                    .is_some_and(|current| Arc::ptr_eq(current, player))
+            {
+                return None;
+            }
+            if let Some(delivery) = inventory.lock_matching_slots([(physical_index, &stack)]) {
+                let replacement = replacement?;
+                let mut projected = data[..start].to_vec();
+                projected.extend_from_slice(&replacement);
+                projected.extend_from_slice(input);
+                return Some((projected.into(), Some(delivery)));
+            }
         }
-        let delivery = inventory.lock_matching_slots([(physical_index, &stack)])?;
-        let mut projected = data[..start].to_vec();
-        projected.extend_from_slice(&replacement);
-        projected.extend_from_slice(input);
-        Some((projected.into(), Some(delivery)))
+        None
     }
 
     fn inventory_update_overlaps(

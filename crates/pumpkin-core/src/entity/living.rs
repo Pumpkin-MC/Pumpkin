@@ -5154,30 +5154,31 @@ impl EntityBase for LivingEntity {
                     None
                 }
             };
-            if let Some((mut item, revision, slot)) = finished_use {
+            if let Some((item, revision, slot)) = finished_use {
                 if self.item_use_revision.load(Relaxed) != revision {
                     break 'complete_use;
                 }
-                if let Some(player) = caller.get_player() {
-                    let Some(held) =
-                        slot.map(|slot| player.inventory().get_slot(slot))
-                            .filter(|held| {
-                                held.uid == item.uid
-                                    && held.item.id == item.item.id
-                                    && !held.is_empty()
-                            })
-                    else {
+                let player = caller.get_player();
+                // Commit the physical stack before nutrition, effects or plugin callbacks.
+                let item = if let Some(player) = player {
+                    let Some(held) = slot.and_then(|slot| {
+                        let held = player.inventory().get_slot(slot);
+                        (held.uid == item.uid
+                            && held.item.id == item.item.id
+                            && !held.is_empty()
+                            && self.commit_consumable_remainder(player, &held, revision, slot))
+                        .then_some(held)
+                    }) else {
                         self.clear_active_hand_if(revision);
                         break 'complete_use;
                     };
-                    item = held;
-                }
-                // Consume item
+                    held
+                } else {
+                    item
+                };
                 self.on_consume_food(caller, &item);
 
-                if caller.get_player().is_none()
-                    && item.get_data_component::<ConsumableImpl>().is_some()
-                {
+                if player.is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
                     self.play_consume_sound(caller, &item);
                 }
                 self.apply_consumable_effects(caller, &item);
@@ -5231,17 +5232,14 @@ impl EntityBase for LivingEntity {
                     }
                 }
 
-                if let Some(player) = caller.get_player() {
+                if let Some(player) = player {
                     player.trigger_advancement(
                         crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
                             item_id: format!("minecraft:{}", item.item.registry_key),
                         },
                     );
 
-                    if let Some(slot) = slot
-                        && self.commit_consumable_remainder(player, &item, revision, slot)
-                        && let Some(cooldown) = item.get_use_cooldown()
-                    {
+                    if let Some(cooldown) = item.get_use_cooldown() {
                         let group = cooldown
                             .cooldown_group
                             .clone()
