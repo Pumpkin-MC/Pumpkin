@@ -17,6 +17,10 @@ enum TerraBiome {
 
 pub struct TerraOverworld {
     seed: u64,
+    sakura_biome_id: Option<u8>,
+    autumn_biome_id: Option<u8>,
+    canyon_biome_id: Option<u8>,
+    alpine_biome_id: Option<u8>,
     bedrock: u16,
     deepslate: u16,
     tuff: u16,
@@ -168,9 +172,13 @@ struct TerrainSample {
 }
 
 impl TerraOverworld {
-    pub fn new(seed: u64) -> Self {
+    pub fn new(seed: u64, custom_biome_ids: &[u8]) -> Self {
         Self {
             seed,
+            sakura_biome_id: custom_biome_ids.first().copied(),
+            autumn_biome_id: custom_biome_ids.get(1).copied(),
+            canyon_biome_id: custom_biome_ids.get(2).copied(),
+            alpine_biome_id: custom_biome_ids.get(3).copied(),
             bedrock: block_or("minecraft:bedrock", 1),
             deepslate: block_or("minecraft:deepslate", 1),
             tuff: block_or("minecraft:tuff", 1),
@@ -316,16 +324,39 @@ impl TerraOverworld {
         let base_x = chunk.get_x() * 16;
         let base_z = chunk.get_z() * 16;
         let sample = self.sample_terrain(base_x + 8, base_z + 8);
-        let biome = match sample.biome {
-            TerraBiome::LagoonOcean => Biome::WarmOcean,
-            TerraBiome::LagoonBeach => Biome::Beach,
-            TerraBiome::SakuraValley => Biome::CherryGrove,
-            TerraBiome::RedwoodTaiga => Biome::OldGrowthPineTaiga,
-            TerraBiome::AutumnForest => Biome::Meadow,
-            TerraBiome::RedCanyon => Biome::Badlands,
-            TerraBiome::SnowyAlpine => Biome::JaggedPeaks,
-        };
-        chunk.fill_biome(biome);
+        match sample.biome {
+            TerraBiome::LagoonOcean => chunk.fill_biome(Biome::WarmOcean),
+            TerraBiome::LagoonBeach => chunk.fill_biome(Biome::Beach),
+            TerraBiome::RedwoodTaiga => chunk.fill_biome(Biome::OldGrowthPineTaiga),
+            TerraBiome::SakuraValley => {
+                if let Some(id) = self.sakura_biome_id {
+                    chunk.fill_biome_id(id);
+                } else {
+                    chunk.fill_biome(Biome::CherryGrove);
+                }
+            }
+            TerraBiome::AutumnForest => {
+                if let Some(id) = self.autumn_biome_id {
+                    chunk.fill_biome_id(id);
+                } else {
+                    chunk.fill_biome(Biome::Meadow);
+                }
+            }
+            TerraBiome::RedCanyon => {
+                if let Some(id) = self.canyon_biome_id {
+                    chunk.fill_biome_id(id);
+                } else {
+                    chunk.fill_biome(Biome::Badlands);
+                }
+            }
+            TerraBiome::SnowyAlpine => {
+                if let Some(id) = self.alpine_biome_id {
+                    chunk.fill_biome_id(id);
+                } else {
+                    chunk.fill_biome(Biome::JaggedPeaks);
+                }
+            }
+        }
     }
 
     pub fn generate_noise(&self, chunk: &WorldgenChunkBuffer) {
