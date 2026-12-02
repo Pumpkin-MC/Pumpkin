@@ -3445,6 +3445,7 @@ name = "pumpkin-wasm-host"
 version = "0.3.0+26.4-26.70"
 dependencies = [
  "bytes",
+ "crossbeam",
  "ed25519-dalek",
  "hex",
  "hyper",

@@ -591,6 +591,16 @@ impl Server {
         dimension: Dimension,
         seed: Option<i64>,
     ) -> Arc<World> {
+        self.create_world_with_generator(name, dimension, seed, None)
+    }
+
+    pub fn create_world_with_generator(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed_override: Option<i64>,
+        generator: Option<Arc<pumpkin_world::generation::generator::WorldGenerator>>,
+    ) -> Arc<World> {
         {
             let worlds = self.worlds.load();
             let world = worlds
@@ -598,6 +608,9 @@ impl Server {
                 .find(|w| w.get_world_name() == name && w.dimension == dimension)
                 .cloned();
             if let Some(world) = world {
+                if let Some(gen_override) = generator {
+                    world.level.set_world_gen(gen_override);
+                }
                 return world;
             }
         }
@@ -615,7 +628,7 @@ impl Server {
         let level_info = self.level_info.load();
         let existing_settings =
             pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path);
-        let seed = if let Some(custom_seed) = seed {
+        let seed = if let Some(custom_seed) = seed_override {
             if let Some(settings) = existing_settings {
                 if settings.seed != custom_seed {
                     warn!(
@@ -658,6 +671,9 @@ impl Server {
             .with_dimension_type_attributes(dimension);
         let level =
             pumpkin_world::dimension::into_level(dimension.clone(), &config, world_path, seed);
+        if let Some(gen_override) = generator {
+            level.set_world_gen(gen_override);
+        }
         let world: World = World::load(level.clone(), l_info, dimension, registry, weak);
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));

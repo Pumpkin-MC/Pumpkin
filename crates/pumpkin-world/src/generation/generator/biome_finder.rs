@@ -46,9 +46,21 @@ pub fn find_closest_biome_3d(
             horizontal_step,
             vertical_step,
         ),
+        WorldGenerator::Hybrid(hybrid) if hybrid.phases.biomes == super::PhaseMode::Vanilla => {
+            hybrid.vanilla.as_deref().and_then(|generator| {
+                find_in_noise_world(
+                    generator,
+                    origin,
+                    targets,
+                    horizontal_radius,
+                    horizontal_step,
+                    vertical_step,
+                )
+            })
+        }
         // Plugin generators only expose biomes by generating a whole chunk, so
         // there is no sampler to search against.
-        WorldGenerator::Custom(_) => None,
+        WorldGenerator::Custom(_) | WorldGenerator::Hybrid(_) => None,
     }
 }
 
