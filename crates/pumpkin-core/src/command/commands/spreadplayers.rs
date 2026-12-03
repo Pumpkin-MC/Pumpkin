@@ -18,7 +18,10 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::entity::EntityBase;
+use crate::entity::player::Player;
 use crate::world::World;
+use std::sync::Arc;
 
 const DESCRIPTION: &str = "Teleports entities to random surface locations within an area.";
 
@@ -155,6 +158,49 @@ struct SpreadArea {
     max_z: f64,
 }
 
+/// One pass of vanilla `spreadPositions`' collision loop: pushes each pile away from
+/// the piles closer than `spread_distance` and back into `area`. Returns whether any
+/// pile moved and the smallest distance between two piles.
+fn push_apart(piles: &mut [Pile], spread_distance: f64, area: &SpreadArea) -> (bool, f64) {
+    let mut has_collisions = false;
+    let mut min_distance = f64::INFINITY;
+    for i in 0..piles.len() {
+        let mut push = Pile::default();
+        let mut collisions = 0;
+
+        for j in 0..piles.len() {
+            if i == j {
+                continue;
+            }
+            let distance = piles[i].distance(&piles[j]);
+            min_distance = min_distance.min(distance);
+            if distance < spread_distance {
+                collisions += 1;
+                push.x += piles[j].x - piles[i].x;
+                push.z += piles[j].z - piles[i].z;
+            }
+        }
+
+        if collisions > 0 {
+            push.x /= f64::from(collisions);
+            push.z /= f64::from(collisions);
+            let length = push.x.hypot(push.z);
+            if length > 0.0 {
+                piles[i].x -= push.x / length;
+                piles[i].z -= push.z / length;
+            } else {
+                piles[i].randomize(area);
+            }
+            has_collisions = true;
+        }
+
+        if piles[i].clamp(area) {
+            has_collisions = true;
+        }
+    }
+    (has_collisions, min_distance)
+}
+
 /// Vanilla `spreadPositions`: pushes piles apart until every pair is at least
 /// `spread_distance` apart, all are inside `area` and all stand somewhere safe.
 /// On failure returns the smallest distance between two piles.
@@ -169,44 +215,7 @@ async fn spread_positions(
     let mut min_distance = f64::INFINITY;
     let mut iteration = 0;
     while iteration < MAX_ITERATIONS && has_collisions {
-        has_collisions = false;
-        min_distance = f64::INFINITY;
-
-        for i in 0..piles.len() {
-            let mut push = Pile::default();
-            let mut collisions = 0;
-
-            for j in 0..piles.len() {
-                if i == j {
-                    continue;
-                }
-                let distance = piles[i].distance(&piles[j]);
-                min_distance = min_distance.min(distance);
-                if distance < spread_distance {
-                    collisions += 1;
-                    push.x += piles[j].x - piles[i].x;
-                    push.z += piles[j].z - piles[i].z;
-                }
-            }
-
-            if collisions > 0 {
-                push.x /= f64::from(collisions);
-                push.z /= f64::from(collisions);
-                let length = push.x.hypot(push.z);
-                if length > 0.0 {
-                    piles[i].x -= push.x / length;
-                    piles[i].z -= push.z / length;
-                } else {
-                    piles[i].randomize(area);
-                }
-                has_collisions = true;
-            }
-
-            if piles[i].clamp(area) {
-                has_collisions = true;
-            }
-        }
-
+        (has_collisions, min_distance) = push_apart(piles, spread_distance, area);
         if !has_collisions {
             for pile in piles.iter_mut() {
                 if !pile.is_safe(world, max_height).await {
@@ -218,33 +227,106 @@ async fn spread_positions(
         iteration += 1;
     }
 
-    if min_distance.is_infinite() {
-        min_distance = 0.0;
-    }
     if iteration >= MAX_ITERATIONS {
-        return Err(min_distance);
+        return Err(reported_min_distance(min_distance));
     }
     Ok(())
 }
 
-/// Returns the average distance from each pile to its closest neighbor.
-fn average_min_distance(piles: &[Pile]) -> f64 {
-    if piles.len() < 2 {
+/// `spread_positions` for a `max_height` at the world floor, where `isSafe` can never
+/// pass, so vanilla always runs out of iterations. Running the same loop without
+/// reading chunks gives vanilla's reported distance while failing synchronously.
+fn spread_positions_never_safe(piles: &mut [Pile], spread_distance: f64, area: &SpreadArea) -> f64 {
+    let mut min_distance = f64::INFINITY;
+    for _ in 0..MAX_ITERATIONS {
+        let has_collisions;
+        (has_collisions, min_distance) = push_apart(piles, spread_distance, area);
+        if !has_collisions {
+            for pile in piles.iter_mut() {
+                pile.randomize(area);
+            }
+        }
+    }
+    reported_min_distance(min_distance)
+}
+
+/// Vanilla reports 0 when no two piles were compared.
+const fn reported_min_distance(min_distance: f64) -> f64 {
+    if min_distance.is_infinite() {
+        0.0
+    } else {
+        min_distance
+    }
+}
+
+/// Vanilla `setPlayerPositions`' result: the distance from each target's pile to the
+/// closest other pile, averaged over the targets. A target whose pile has no other
+/// pile adds `f64::MAX`, so teammates sharing the only pile average to infinity.
+fn average_min_distance(piles: &[Pile], pile_of_target: &[usize]) -> f64 {
+    if pile_of_target.len() < 2 {
         return 0.0;
     }
     let mut total = 0.0;
-    for pile in piles {
+    for &index in pile_of_target {
         let mut closest = f64::MAX;
-        for other in piles {
-            if !std::ptr::eq(pile, other) {
-                closest = closest.min(pile.distance(other));
+        for (other_index, other) in piles.iter().enumerate() {
+            if other_index != index {
+                closest = closest.min(piles[index].distance(other));
             }
         }
         total += closest;
     }
     #[expect(clippy::cast_precision_loss)]
-    let count = piles.len() as f64;
+    let count = pile_of_target.len() as f64;
     total / count
+}
+
+/// Assigns each target a pile. Vanilla `getNumberOfTeams` and `setPlayerPositions` give
+/// each team one pile, in the order its first member appears among the targets, and
+/// count every non-player as the same team as players without one.
+fn assign_piles(targets: &[Arc<dyn EntityBase>], respect_teams: bool) -> (usize, Vec<usize>) {
+    if !respect_teams {
+        return (targets.len(), (0..targets.len()).collect());
+    }
+    let mut teams: Vec<Option<String>> = Vec::new();
+    let mut pile_of_target = Vec::with_capacity(targets.len());
+    for target in targets {
+        let team = target.get_player().and_then(Player::get_team_name);
+        let index = teams
+            .iter()
+            .position(|known| *known == team)
+            .unwrap_or_else(|| {
+                teams.push(team);
+                teams.len() - 1
+            });
+        pile_of_target.push(index);
+    }
+    (teams.len(), pile_of_target)
+}
+
+/// Java's `Float.toString`, which vanilla's messages use for the center.
+fn java_float_string(value: f32) -> String {
+    let magnitude = value.abs();
+    if magnitude == 0.0 || (1e-3..1e7).contains(&magnitude) {
+        // Debug prints the shortest round-trip digits with a `.0` on whole numbers.
+        return format!("{value:?}");
+    }
+    let scientific = format!("{value:e}");
+    let (mantissa, exponent) = scientific.split_once('e').unwrap_or((&scientific, "0"));
+    if mantissa.contains('.') {
+        format!("{mantissa}E{exponent}")
+    } else {
+        format!("{mantissa}.0E{exponent}")
+    }
+}
+
+/// Java's `String.format(Locale.ROOT, "%.2f", value)`.
+fn java_format_2f(value: f64) -> String {
+    if value.is_infinite() {
+        if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string()
+    } else {
+        format!("{value:.2}")
+    }
 }
 
 struct SpreadPlayersExecutor {
@@ -255,17 +337,18 @@ impl CommandExecutor for SpreadPlayersExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let center = Vec2ArgumentType::get_vector2(context, ARG_CENTER)?;
         let spread_distance = f64::from(FloatArgumentType::get(context, ARG_SPREAD_DISTANCE)?);
-        let max_range = f64::from(FloatArgumentType::get(context, ARG_MAX_RANGE)?);
+        let max_range = FloatArgumentType::get(context, ARG_MAX_RANGE)?;
         let respect_teams = BoolArgumentType::get(context, ARG_RESPECT_TEAMS)?;
         let targets = EntityArgumentType::get_entities(context, ARG_TARGETS)?;
 
-        let center_x = center.x;
-        let center_z = center.y;
+        // Vanilla's `Vec2` holds floats, and `center.x - maxRange` is float arithmetic.
+        #[expect(clippy::cast_possible_truncation)]
+        let (center_x, center_z) = (center.x as f32, center.y as f32);
         let area = SpreadArea {
-            min_x: center_x - max_range,
-            min_z: center_z - max_range,
-            max_x: center_x + max_range,
-            max_z: center_z + max_range,
+            min_x: f64::from(center_x - max_range),
+            min_z: f64::from(center_z - max_range),
+            max_x: f64::from(center_x + max_range),
+            max_z: f64::from(center_z + max_range),
         };
 
         let world = context.source.world().clone();
@@ -284,7 +367,7 @@ impl CommandExecutor for SpreadPlayersExecutor {
             min_y + world.dimension.height
         };
 
-        let pile_count = if respect_teams { 1 } else { targets.len() };
+        let (pile_count, pile_of_target) = assign_piles(&targets, respect_teams);
         let error_type = if respect_teams {
             &FAILED_TEAMS_ERROR_TYPE
         } else {
@@ -293,25 +376,27 @@ impl CommandExecutor for SpreadPlayersExecutor {
         let spread_failure = move |min_distance: f64| {
             error_type.create_without_context(
                 TextComponent::text(pile_count.to_string()),
-                TextComponent::text(format!("{center_x:.2}")),
-                TextComponent::text(format!("{center_z:.2}")),
-                TextComponent::text(format!("{min_distance:.2}")),
+                TextComponent::text(java_float_string(center_x)),
+                TextComponent::text(java_float_string(center_z)),
+                TextComponent::text(java_format_2f(min_distance)),
             )
         };
+
+        let mut piles = vec![Pile::default(); pile_count];
+        for pile in &mut piles {
+            pile.randomize(&area);
+        }
+
         // A safe ground block must be strictly below max_height.
         if max_height == min_y {
-            return Err(spread_failure(0.0));
+            let min_distance = spread_positions_never_safe(&mut piles, spread_distance, &area);
+            return Err(spread_failure(min_distance));
         }
 
         // Vanilla loads and generates every chunk it checks. Pumpkin fetches chunks
         // asynchronously, so the spread finishes in a task and reports from there.
         let source = (*context.source).clone();
         context.server().clone().spawn_task(async move {
-            let mut piles = vec![Pile::default(); pile_count];
-            for pile in &mut piles {
-                pile.randomize(&area);
-            }
-
             if let Err(min_distance) =
                 spread_positions(&world, &mut piles, spread_distance, max_height, &area).await
             {
@@ -319,8 +404,8 @@ impl CommandExecutor for SpreadPlayersExecutor {
                 return;
             }
 
-            for (index, target) in targets.iter().enumerate() {
-                let pile = piles[index % pile_count];
+            for (target, &index) in targets.iter().zip(&pile_of_target) {
+                let pile = piles[index];
                 let (y, _) = pile.read_column(&world, max_height).await;
                 target.teleport_with_cause(
                     Vector3::new(pile.x.floor() + 0.5, f64::from(y), pile.z.floor() + 0.5),
@@ -331,7 +416,7 @@ impl CommandExecutor for SpreadPlayersExecutor {
                 );
             }
 
-            let average_distance = average_min_distance(&piles);
+            let average_distance = average_min_distance(&piles, &pile_of_target);
 
             let success_key = if respect_teams {
                 translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_TEAMS
@@ -345,9 +430,9 @@ impl CommandExecutor for SpreadPlayersExecutor {
                     success_key,
                     [
                         TextComponent::text(pile_count.to_string()),
-                        TextComponent::text(format!("{center_x:.2}")),
-                        TextComponent::text(format!("{center_z:.2}")),
-                        TextComponent::text(format!("{average_distance:.2}")),
+                        TextComponent::text(java_float_string(center_x)),
+                        TextComponent::text(java_float_string(center_z)),
+                        TextComponent::text(java_format_2f(average_distance)),
                     ],
                 ),
                 true,
