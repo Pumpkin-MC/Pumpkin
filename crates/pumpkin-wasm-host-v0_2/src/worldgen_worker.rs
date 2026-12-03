@@ -465,24 +465,29 @@ impl HostWorldgenChunkBuffer {
         bottom_y - 1
     }
 
-    /// Air pads the part of `min_y..=max_y` outside the chunk. Requests taller than one chunk
-    /// return nothing.
-    fn get_column_blocks(&self, x: i32, z: i32, min_y: i32, max_y: i32) -> Vec<u16> {
+    /// Returns the column length for `min_y..=max_y` at `(x, z)`, or 0 if out of bounds or
+    /// taller than the chunk.
+    fn column_len(&self, x: i32, z: i32, min_y: i32, max_y: i32) -> usize {
         if !in_chunk(x) || !in_chunk(z) || max_y < min_y {
-            return Vec::new();
+            return 0;
         }
-        let proto = self.center_chunk();
         let count = i64::from(max_y) - i64::from(min_y) + 1;
-        if count > i64::from(proto.height()) {
-            return Vec::new();
+        if count > i64::from(self.center_chunk().height()) {
+            return 0;
         }
-        (min_y..=max_y)
-            .map(|y| {
-                local_y(proto, y).map_or(0, |local_y| {
-                    proto.get_block_state_raw(x, local_y, z).as_u16()
-                })
-            })
-            .collect()
+        usize::try_from(count).unwrap_or(0)
+    }
+
+    /// Writes block states in `min_y..=max_y` directly into `out` (little-endian `u16`s),
+    /// padding out-of-height positions with air.
+    fn write_column_blocks(&self, x: i32, z: i32, min_y: i32, max_y: i32, out: &mut [u8]) {
+        let proto = self.center_chunk();
+        for (y, dst) in (min_y..=max_y).zip(out.as_chunks_mut::<2>().0.iter_mut()) {
+            let state = local_y(proto, y).map_or(0, |local_y| {
+                proto.get_block_state_raw(x, local_y, z).as_u16()
+            });
+            *dst = state.to_le_bytes();
+        }
     }
 
     fn set_column_blocks(&mut self, x: i32, z: i32, min_y: i32, states: &[u8]) {
@@ -527,21 +532,24 @@ impl HostWorldgenChunkBuffer {
         })
     }
 
-    /// Section blocks ordered `local_y * 256 + z * 16 + x`; air when the section is outside.
-    fn get_section_blocks(&self, section_y: i32) -> Vec<u16> {
-        let mut out = vec![0u16; SECTION_VOLUME];
+    /// Writes 4096 section blocks ordered `local_y * 256 + z * 16 + x` directly into `out`
+    /// (little-endian `u16`s); zeroes `out` (air) when the section is outside the chunk.
+    fn write_section_blocks(&self, section_y: i32, out: &mut [u8]) {
         let proto = self.center_chunk();
         let Some(base_local_y) = self
             .section_base_y(section_y)
             .and_then(|base_y| local_y(proto, base_y))
         else {
-            return out;
+            out.fill(0);
+            return;
         };
-        for (i, state) in out.iter_mut().enumerate() {
+        for (i, dst) in out.as_chunks_mut::<2>().0.iter_mut().enumerate() {
             let (x, z, dy) = ((i % 16) as i32, ((i / 16) % 16) as i32, (i / 256) as i32);
-            *state = proto.get_block_state_raw(x, base_local_y + dy, z).as_u16();
+            *dst = proto
+                .get_block_state_raw(x, base_local_y + dy, z)
+                .as_u16()
+                .to_le_bytes();
         }
-        out
     }
 
     fn set_section_blocks(&mut self, section_y: i32, states: &[u8]) {
@@ -787,14 +795,6 @@ fn guest_bytes_mut(mem: &mut [u8], ptr: u32, len: usize) -> wasmtime::Result<&mu
 fn guest_str(mem: &[u8], ptr: u32, len: u32) -> wasmtime::Result<&str> {
     std::str::from_utf8(guest_bytes(mem, ptr, len as usize)?)
         .map_err(|_| wasmtime::Error::msg("guest string is not UTF-8"))
-}
-
-fn write_u16s(mem: &mut [u8], ptr: u32, values: &[u16]) -> wasmtime::Result<()> {
-    let out = guest_bytes_mut(mem, ptr, values.len() * 2)?;
-    for (dst, value) in out.as_chunks_mut::<2>().0.iter_mut().zip(values) {
-        *dst = value.to_le_bytes();
-    }
-    Ok(())
 }
 
 fn write_truncated(mem: &mut [u8], ptr: u32, cap: u32, bytes: &[u8]) -> wasmtime::Result<usize> {
@@ -1162,9 +1162,17 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             let units = chunk_height(&caller);
             charge(&mut caller, units)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
-            let states = buf.map_or_else(Vec::new, |buf| buf.get_column_blocks(x, z, min_y, max_y));
-            write_u16s(mem, out_ptr, &states[..states.len().min(out_cap as usize)])?;
-            Ok(i32::try_from(states.len()).unwrap_or(i32::MAX))
+            let total = buf
+                .as_deref()
+                .map_or(0, |buf| buf.column_len(x, z, min_y, max_y));
+            let write_len = total.min(out_cap as usize);
+            let out = guest_bytes_mut(mem, out_ptr, write_len * 2)?;
+            if let Some(buf) = buf
+                && write_len > 0
+            {
+                buf.write_column_blocks(x, z, min_y, max_y, out);
+            }
+            Ok(i32::try_from(total).unwrap_or(i32::MAX))
         },
     )?;
     linker.func_wrap(
@@ -1205,11 +1213,11 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         |mut caller: WorkerCaller<'_>, section_y: i32, out_ptr: u32| -> wasmtime::Result<i32> {
             charge(&mut caller, SECTION_VOLUME)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
-            guest_range(out_ptr, SECTION_VOLUME * 2, mem.len())?;
+            let out = guest_bytes_mut(mem, out_ptr, SECTION_VOLUME * 2)?;
             let Some(buf) = buf else {
                 return Ok(0);
             };
-            write_u16s(mem, out_ptr, &buf.get_section_blocks(section_y))?;
+            buf.write_section_blocks(section_y, out);
             Ok(SECTION_VOLUME as i32)
         },
     )?;
