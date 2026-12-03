@@ -1815,6 +1815,24 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                 id = Ok(overlay_id);
                 Arc::new(WorldGenerator::Hybrid(Box::new(next)))
             });
+            // The unload sweep can run between the check above and the publish, so take the
+            // overlay back out if the plugin got sealed meanwhile.
+            if let Ok(overlay_id) = id
+                && !owner
+                    .as_deref()
+                    .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
+            {
+                world.level.world_gen.rcu(|current| match &**current {
+                    WorldGenerator::Hybrid(hybrid) => hybrid
+                        .without_overlays(|overlay| overlay.id == overlay_id)
+                        .map_or_else(
+                            || Arc::clone(current),
+                            |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
+                        ),
+                    _ => Arc::clone(current),
+                });
+                return Err("the plugin is unloading".to_string());
+            }
             id
         })
         .await

@@ -142,6 +142,7 @@ void pumpkin_fill_cuboid(int32_t min_x, int32_t min_y, int32_t min_z, int32_t ma
 /* out holds 256 values indexed x * 16 + z. */
 PUMPKIN_IMPORT(get_heightmap_by_kind)
 int32_t pumpkin_get_heightmap_by_kind(int32_t kind, int32_t *out);
+/* Ranges taller than the chunk return 0. */
 PUMPKIN_IMPORT(get_column_blocks)
 int32_t pumpkin_get_column_blocks(int32_t x, int32_t z, int32_t min_y, int32_t max_y,
                                   uint16_t *out, size_t cap);

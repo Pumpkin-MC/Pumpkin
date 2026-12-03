@@ -59,12 +59,13 @@ impl HeightSampler for BaseHeightSampler<'_> {
         block_z: i32,
         y: i32,
     ) -> Option<&'static BlockState> {
-        let (Some(base), Some(top)) = (self.base, self.surface(block_x, block_z)) else {
+        let Some(top) = self.surface(block_x, block_z) else {
             return self.vanilla.sample_column_block(block_x, block_z, y);
         };
         let settings = self.generator.settings;
+        // Workers only report a surface, so the column below it reads as the default block.
         Some(if y <= top {
-            base.default_block()
+            self.generator.default_block
         } else if y < settings.sea_level {
             settings.default_fluid
         } else {
