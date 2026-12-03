@@ -688,6 +688,15 @@ impl ContentProfile {
                     continue;
                 }
             }
+            // Fabric Loader leaves client mods inactive on a server, and the host is the
+            // Fabric API of every version.
+            if let Some(metadata) = fabric_metadata(&instance.join(&path))
+                && (metadata["environment"] == "client"
+                    || (metadata["id"] == "fabric-api" && hash != self.fabric_api.hash))
+            {
+                println!("{}: inactivo en el servidor", path.display());
+                continue;
+            }
             let artifact = self
                 .content
                 .iter()
@@ -1246,6 +1255,12 @@ fn copy_verified_jar(artifact: &Artifact<'_>, source: &Path, directory: &Path) -
     Ok(())
 }
 
+/// The Fabric descriptor of a JAR, when it has a readable one.
+fn fabric_metadata(path: &Path) -> Option<serde_json::Value> {
+    let mut archive = zip::ZipArchive::new(JarReader::open(path).ok()?).ok()?;
+    read_fabric_metadata(&mut archive).ok()
+}
+
 fn jars(instance: &Path, folder: &str) -> Result<Vec<PathBuf>> {
     let mut paths = Vec::new();
     let directory = instance.join(folder);
@@ -1270,7 +1285,57 @@ fn jars(instance: &Path, folder: &str) -> Result<Vec<PathBuf>> {
         paths.push(path);
     }
     paths.sort();
+    if folder == "mods" {
+        let mut names = None;
+        for path in &mut paths {
+            if let Some(remapped) = remapped(instance, path, &mut names)? {
+                *path = remapped;
+            }
+        }
+    }
     Ok(paths)
+}
+
+/// A Fabric JAR built for 1.21.1 is read through its copy with Mojang's names, which the launcher
+/// writes once under `.aot-cache/remapped`, as Fabric Loader remaps a mod once into its cache.
+fn remapped(
+    instance: &Path,
+    path: &Path,
+    names: &mut Option<pumpkin_hybrid_compat::remap::Names>,
+) -> Result<Option<PathBuf>> {
+    let source = instance.join(path);
+    let mut archive = ZipArchive::new(JarReader::open(&source)?)?;
+    if !pumpkin_hybrid_compat::remap::is_intermediary(&mut archive) {
+        return Ok(None);
+    }
+    let hash = checksum(&source)?;
+    let file_name = path.file_name().ok_or("JAR sin nombre")?.to_string_lossy();
+    let remapped = Path::new(".aot-cache/remapped").join(format!("{}-{file_name}", &hash[..12]));
+    if instance.join(&remapped).is_file() {
+        return Ok(Some(remapped));
+    }
+    if names.is_none() {
+        let [intermediary, mojang] = include_str!("../mappings-artifacts.lock")
+            .lines()
+            .map(Artifact::parse)
+            .collect::<Result<Vec<_>>>()?
+            .try_into()
+            .map_err(|_| "Se esperaban dos mapeos en mappings-artifacts.lock")?;
+        intermediary.install(instance)?;
+        mojang.install(instance)?;
+        let mut tiny = String::new();
+        ZipArchive::new(File::open(instance.join(intermediary.path))?)?
+            .by_name("mappings/mappings.tiny")?
+            .read_to_string(&mut tiny)?;
+        let proguard = fs::read_to_string(instance.join(mojang.path))?;
+        *names = Some(pumpkin_hybrid_compat::remap::Names::load(&tiny, &proguard)?);
+    }
+    fs::create_dir_all(instance.join(".aot-cache/remapped"))?;
+    let names = names.as_ref().ok_or("mapeos sin cargar")?;
+    pumpkin_hybrid_compat::remap::remap_jar(&source, &instance.join(&remapped), names)
+        .map_err(|error| format!("{}: {error}", path.display()))?;
+    println!("{}: nombres de Minecraft 1.21.1 traducidos", path.display());
+    Ok(Some(remapped))
 }
 
 pub(crate) fn inspect_fabric_dependencies(instance: &Path) -> Result<Vec<dependencies::Mod>> {

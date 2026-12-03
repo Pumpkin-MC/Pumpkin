@@ -267,7 +267,7 @@ pub fn read_content(
         }
         let main = value
             .as_array()
-            .filter(|_| key == "main")
+            .filter(|_| key == "main" || key == "server")
             .ok_or_else(|| format!("fabric.mod.json: entrypoint {key} fuera del contrato"))?;
         for initializer in main {
             let class = initializer

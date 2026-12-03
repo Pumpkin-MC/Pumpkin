@@ -18,11 +18,13 @@ mod selection;
 mod version;
 
 // These versions describe the contracts supplied by the native profile.
-const BUILT_INS: [(&str, &str); 8] = [
+const BUILT_INS: [(&str, &str); 9] = [
     ("minecraft", "26.3"),
     ("fabricloader", "0.20.1"),
     ("java", "25"),
     ("fabric-api", "0.166.2+26.3"),
+    // Fabric API up to 1.21.x also provides its old id; 26.3 mods do not ask for it.
+    ("fabric", "0.166.2+26.3"),
     ("fabric-transfer-api-v1", "8.0.27+c8357e785d"),
     ("fabric-resource-loader-v0", "3.3.27+4fc5413f5d"),
     ("fabric-resource-loader-v1", "3.1.0+5af7744b5d"),
@@ -289,8 +291,8 @@ fn collect(
         return Err(format!("{PROFILE}: {source}: schemaVersion Fabric fuera del perfil").into());
     }
     match module.environment.to_ascii_lowercase().as_str() {
-        "client" if embedded.is_some() => return Ok(()),
-        "client" => return Err(format!("{PROFILE}: {source}: mod solo para cliente").into()),
+        // Fabric Loader leaves a mod of the other side inactive (WRONG_ENVIRONMENT).
+        "client" => return Ok(()),
         "" | "*" | "server" => {}
         _ => {
             return Err(format!(
@@ -476,7 +478,6 @@ mod tests {
         let path = Path::new("extension.jar");
         for (requirements, expected) in [
             (r#""depends":{"missing":"*"}"#, "falta missing"),
-            (r#""environment":"client""#, "mod solo para cliente"),
             (r#""depends":{"minecraft":"~26.4"}"#, "minecraft ~26.4"),
             (r#""depends":{"java":"<25"}"#, "disponible 25"),
             (
@@ -499,6 +500,24 @@ mod tests {
             assert!(error.contains(expected), "{error}");
             assert!(error.contains("extension.jar"), "{error}");
         }
+    }
+
+    #[test]
+    fn a_client_mod_is_inactive_on_the_server() {
+        let root = tempfile::tempdir().unwrap();
+        let client = r#"{"schemaVersion":1,"id":"tips","version":"1","environment":"client"}"#;
+        std::fs::write(root.path().join("tips.jar"), jar(client, &[])).unwrap();
+        assert!(
+            resolve(root.path(), [Path::new("tips.jar")])
+                .unwrap()
+                .is_empty()
+        );
+        let user = r#"{"schemaVersion":1,"id":"user","version":"1","depends":{"tips":"*"}}"#;
+        std::fs::write(root.path().join("user.jar"), jar(user, &[])).unwrap();
+        let error = resolve(root.path(), [Path::new("tips.jar"), Path::new("user.jar")])
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("falta tips"), "{error}");
     }
 
     #[test]

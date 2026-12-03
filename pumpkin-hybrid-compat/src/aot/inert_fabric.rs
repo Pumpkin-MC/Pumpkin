@@ -50,9 +50,21 @@ pub(crate) fn verify_resource_wrapper(
 }
 
 /// Entrypoints that Fabric Loader never runs on a dedicated server: client initializers,
-/// ModMenu screens (ModMenu is a client mod) and data generators (only run by `runDatagen`).
+/// data generators (only run by `runDatagen`) and the plugins of client mods, which only those
+/// mods ask for: ModMenu screens, JEI, EMI and REI recipe viewers, mezz_config screens, AppleSkin and dynamic lights.
 pub(crate) fn server_ignores(key: &str) -> bool {
-    matches!(key, "client" | "modmenu" | "fabric-datagen")
+    matches!(
+        key,
+        "client"
+            | "modmenu"
+            | "fabric-datagen"
+            | "jei_mod_plugin"
+            | "mezz_config_gui_plugin"
+            | "emi"
+            | "rei_client"
+            | "appleskin"
+            | "dynamiclights"
+    )
 }
 
 pub(crate) fn verify(jar: &mut ZipArchive<impl Read + Seek>, metadata: &Value) -> Result<bool> {
@@ -96,11 +108,20 @@ pub fn verify_code_mod(path: &std::path::Path) -> Result<bool> {
 /// as Fabric Loader does.
 pub fn code_initializers(metadata: &Value) -> Result<Vec<String>> {
     let mut found = Vec::new();
-    for (key, value) in metadata["entrypoints"].as_object().into_iter().flatten() {
+    let mut entrypoints: Vec<_> = metadata["entrypoints"]
+        .as_object()
+        .into_iter()
+        .flatten()
+        .collect();
+    entrypoints.sort_by_key(|(key, _)| *key == "server");
+    for (key, value) in entrypoints {
         if server_ignores(key) {
             continue;
         }
-        if key != "main" {
+        // A dedicated server runs `main`, then `server`.
+        // shortcut: Fabric runs every mod's `main` before any `server`; this keeps them per mod,
+        // which differs only when a `server` initializer reads another mod's `main` state.
+        if key != "main" && key != "server" {
             return Err(format!("entrypoints: {key} fuera del contrato de inicializadores").into());
         }
         for initializer in value
