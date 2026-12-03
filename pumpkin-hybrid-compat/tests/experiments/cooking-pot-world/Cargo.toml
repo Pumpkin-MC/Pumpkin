@@ -77,6 +77,8 @@ pumpkin-world = { path = "../../../../crates/pumpkin-world" }
 pumpkin-java-multiversion = { path = "../../../../pumpkin-java-multiversion", default-features = false }
 # Pumpkin's own WASM plugins, beside the compiled mods and Bukkit plugins.
 pumpkin-wasm-host = { path = "../../../../crates/pumpkin-wasm-host" }
+# The JavaScript engine for the scripts mods run through GraalVM (Cobblemon's Pokémon Showdown).
+rquickjs = { version = "0.9", features = ["parallel"] }
 rand = "0.10.3"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
 serde = { version = "1", features = ["derive"] }

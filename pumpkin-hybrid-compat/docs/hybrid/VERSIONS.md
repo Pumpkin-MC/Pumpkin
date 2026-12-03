@@ -45,4 +45,24 @@ El host sirve Minecraft con los nombres de 26.3. El código de una instancia 1.2
 
 El lanzador escribe la tabla en `.aot-cache/api/1.21.1.tsv` y se la pasa al host con `PUMPKIN_HYBRID_API`. Al cargar un módulo, el host traduce cada hueco (`host.tsv`) de la tabla: métodos, lecturas y escrituras de campos, y estáticos. Los mods no se modifican: su código sigue llamando con los nombres de 1.21.1. Una instancia 26.3 no tiene tabla.
 
-Con la tabla, la inicialización de Cobblemon 1.8.4 pasa de `ResourceLocation` a sus 110 `TagKey` de ítems. La siguiente pieza es `ShowdownThread`, el hilo que ejecuta el simulador de combates Pokémon Showdown (JavaScript) en GraalJS.
+Con la tabla, la inicialización de Cobblemon 1.8.4 pasa de `ResourceLocation` a sus 110 `TagKey` de ítems.
+
+## Scripts de GraalVM: Pokémon Showdown
+
+Cobblemon simula los combates con Pokémon Showdown, un programa de JavaScript que ejecuta con GraalJS (`GraalShowdownService`) en un hilo propio (`ShowdownThread`). El servidor provee la API `org.graalvm.polyglot` aunque el mod traiga GraalVM: el grupo no compila esa copia, y el host sirve `Context`, `Context$Builder`, `Value`, `HostAccess` y `PolyglotAccess` sobre un QuickJS embebido (`server_mixins/polyglot.rs`, rquickjs).
+
+- Cada `Context` es un contexto de QuickJS con el `require` de CommonJS de GraalJS: `js.commonjs-require-cwd` y `js.commonjs-core-modules-replacements`.
+- Después de cada `eval` y cada `execute`, el contexto ejecuta sus tareas pendientes. Así el flujo asíncrono de un combate avanza dentro de la llamada.
+- Los objetos del mod llegan al script con sus métodos `@HostAccess.Export`. El compilador los exporta (`mixins::script_exports`) y el script los llama a través del módulo.
+
+El Showdown que trae Cobblemon 1.8.4 carga en QuickJS en 0,7 s, con 1 420 especies y 952 movimientos. Se comparó con Node un combate de semilla fija: los dos registros son iguales línea a línea (70 líneas, mismo ganador y mismos PP).
+
+Modelos nuevos del compilador para esto:
+
+- **`Thread`.** `start()` ejecuta `run()` hasta el final, que es lo que ve `ShowdownThread.launch` (`start()` seguido de `latch.await()`). Un hilo que nunca acaba detendría la llamada que lo arranca.
+- **`CountDownLatch`.**
+- **`new LinkedList()`.** Es la `LinkedListBase` de la biblioteca, que ahora también es una `Queue`.
+
+Con la traza, un `<clinit>` que lanza una excepción se nombra en el arranque (`INITFAILED … SITE n status s`).
+
+La inicialización de Cobblemon llega ahora a `BestSpawnerConfig.<clinit>`. Ahí falla `GsonBuilder.registerTypeAdapter(SpawnablePositionType.class, …)`: el modelo de Gson es el de las configuraciones, y una clase no es todavía un `java.lang.reflect.Type`. Cobblemon hace 948 llamadas a Gson: árboles `JsonElement`, adaptadores propios y la deserialización reflexiva de sus clases de datos. La siguiente etapa es Gson real (el 2.10.1 que trae el servidor 1.21.1) sobre reflexión compilada.

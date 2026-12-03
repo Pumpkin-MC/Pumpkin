@@ -111,6 +111,10 @@ pub const BUKKIT_PLATFORM: [&str; 7] = [
     "co/aikar/",
 ];
 
+/// GraalVM's polyglot API, the server's even when a mod nests GraalVM (Cobblemon runs Pokémon
+/// Showdown's JavaScript on it): the server runs the scripts.
+pub const SERVER_SCRIPTING: &str = "org/graalvm/polyglot/";
+
 /// Whether the JAR compiles against Minecraft's types as the server's: some name of
 /// `MINECRAFT_HOST` is a host class, which it is not when compiling Minecraft itself.
 pub(super) fn against_minecraft(host: &BTreeSet<String>) -> bool {
@@ -774,7 +778,8 @@ pub(super) fn host_classes(
                 || name.starts_with("com/natamus/collective")
                 // Bukkit's, Spigot's and Paper's API with the Adventure and BungeeCord chat
                 // libraries Paper ships, which the host serves to the plugins.
-                || BUKKIT_PLATFORM.iter().any(|prefix| name.starts_with(prefix)))
+                || BUKKIT_PLATFORM.iter().any(|prefix| name.starts_with(prefix))
+                || name.starts_with(SERVER_SCRIPTING))
                 && !defined.contains(name)
                 && !own(name)
         }));

@@ -1555,6 +1555,27 @@ pub(super) fn neoforge_runners(
     Ok(())
 }
 
+/// GraalVM's annotation for the methods a script may call on a host object.
+const SCRIPT_EXPORT: &str = "Lorg/graalvm/polyglot/HostAccess$Export;";
+
+/// The instance methods a script calls on the module's objects: those annotated
+/// `@HostAccess.Export`, as Cobblemon's `GraalShowdownService.sendFromShowdown`. The server runs
+/// the script (`org/graalvm/polyglot`) and calls them.
+pub(super) fn script_exports(parsed: &[ClassFile<'_>]) -> Vec<(String, String, String)> {
+    let mut found = Vec::new();
+    for class in parsed {
+        for method in &class.methods {
+            if !method.access_flags.contains(MethodAccessFlags::STATIC)
+                && annotations(&method.attributes)
+                    .any(|annotation| annotation.type_descriptor.to_string() == SCRIPT_EXPORT)
+            {
+                found.push((class.this_class.to_string(), method.name.to_string(), method.descriptor.to_string()));
+            }
+        }
+    }
+    found
+}
+
 /// The interfaces the JARs define, not the library's.
 pub(super) fn jar_interface_names(parsed: &[ClassFile<'_>]) -> BTreeSet<String> {
     parsed
@@ -3005,6 +3026,9 @@ pub(super) fn collection_bases(parsed: &mut [ClassFile<'_>]) -> BTreeSet<&'stati
         ("java/util/LinkedList", "pumpkin/library/LinkedListBase"),
     ];
     let mut used = BTreeSet::new();
+    if linked_lists(parsed) {
+        used.insert("pumpkin/library/LinkedListBase");
+    }
     for class in parsed
         .iter_mut()
         .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
@@ -3044,6 +3068,75 @@ pub(super) fn collection_bases(parsed: &mut [ClassFile<'_>]) -> BTreeSet<&'stati
                         _ => {}
                     }
                 }
+            }
+        }
+    }
+    used
+}
+
+/// A mod's own `LinkedList`s (`new LinkedList()`, its fields, parameters and calls) are the
+/// library's `LinkedListBase`, a list and a `Queue`, as a class that extends it already is.
+/// Whether any class has one.
+// shortcut: `instanceof LinkedList` and `checkcast` to it see the library's class; `Deque`'s
+// calls stay unserved; add them to `LinkedListBase` when a mod uses one.
+fn linked_lists(parsed: &mut [ClassFile<'_>]) -> bool {
+    const JDK: &str = "java/util/LinkedList";
+    const BASE: &str = "pumpkin/library/LinkedListBase";
+    let retype = |text: &str| text.replace("Ljava/util/LinkedList;", "Lpumpkin/library/LinkedListBase;");
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for field in &mut class.fields {
+            if matches!(&field.descriptor.field_type, FieldType::Object(name) if **name == *JDK)
+                && let Ok(base) = ClassName::try_from(Cow::Borrowed(BASE))
+            {
+                field.descriptor.field_type = FieldType::Object(base);
+                used = true;
+            }
+        }
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let renamed = |call: &MemberRef<'_>| {
+                        let owner = if call.class_name == JDK { BASE } else { &call.class_name };
+                        member_ref(owner, &call.name_and_type.name, &retype(&call.name_and_type.descriptor))
+                    };
+                    let mentions = |call: &MemberRef<'_>| {
+                        call.class_name == JDK || call.name_and_type.descriptor.contains("Ljava/util/LinkedList;")
+                    };
+                    let replacement = match &*opcode {
+                        Opcode::New(name) if *name == JDK => Opcode::New(Cow::Borrowed(BASE)),
+                        Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::BinaryName(name)) if *name == JDK => {
+                            Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::BinaryName(Cow::Borrowed(BASE)))
+                        }
+                        Opcode::Invokespecial(call) if mentions(call) => Opcode::Invokespecial(renamed(call)),
+                        Opcode::Invokevirtual(call) if mentions(call) => Opcode::Invokevirtual(renamed(call)),
+                        Opcode::Invokestatic(call) if mentions(call) => Opcode::Invokestatic(renamed(call)),
+                        Opcode::Invokeinterface(call, count) if mentions(call) => Opcode::Invokeinterface(renamed(call), *count),
+                        Opcode::Getfield(call) if mentions(call) => Opcode::Getfield(renamed(call)),
+                        Opcode::Putfield(call) if mentions(call) => Opcode::Putfield(renamed(call)),
+                        Opcode::Getstatic(call) if mentions(call) => Opcode::Getstatic(renamed(call)),
+                        Opcode::Putstatic(call) if mentions(call) => Opcode::Putstatic(renamed(call)),
+                        _ => continue,
+                    };
+                    *opcode = replacement;
+                    used = true;
+                }
+            }
+        }
+        // A method that takes or returns a `LinkedList` is called with the retyped descriptor.
+        for method in &mut class.methods {
+            let descriptor = method.descriptor.to_string();
+            if descriptor.contains("Ljava/util/LinkedList;")
+                && let Some(retyped) = method_descriptor(&retype(&descriptor))
+            {
+                method.descriptor = retyped;
+                used = true;
             }
         }
     }

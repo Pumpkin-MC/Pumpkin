@@ -1,8 +1,8 @@
 /*
- * The superclass of a mod's class that extends `java.util.LinkedList`, which the frontend models
- * natively and so cannot extend: a list over the library's `AbstractCollection`, whose elements
- * a modelled `ArrayList` keeps (`mixins::collection_bases`). Its `add` and `addAll` go through
- * the mod's overrides, as `LinkedList`'s do.
+ * The library's `java.util.LinkedList`: what a mod's `new LinkedList()` makes and the superclass
+ * of a mod's class that extends it (`mixins::collection_bases`). A list and a `Queue` over the
+ * library's `AbstractCollection`, whose elements a modelled `ArrayList` keeps. Its `add` and
+ * `addAll` go through the mod's overrides, as `LinkedList`'s do.
  * shortcut: `instanceof LinkedList` and `Deque` are false for the mod's objects, and
  * `listIterator` and `subList` throw; model them when a mod depends on either.
  * Compiled into `library/` by
@@ -16,8 +16,10 @@ import java.util.Collection;
 import java.util.Iterator;
 import java.util.List;
 import java.util.ListIterator;
+import java.util.NoSuchElementException;
+import java.util.Queue;
 
-public class LinkedListBase<E> extends AbstractCollection<E> implements List<E> {
+public class LinkedListBase<E> extends AbstractCollection<E> implements List<E>, Queue<E> {
     private final ArrayList<E> elements = new ArrayList<>();
 
     public LinkedListBase() {}
@@ -147,5 +149,25 @@ public class LinkedListBase<E> extends AbstractCollection<E> implements List<E> 
 
     public void addLast(E e) {
         add(e);
+    }
+
+    public boolean offer(E e) {
+        return add(e);
+    }
+
+    public E poll() {
+        return elements.isEmpty() ? null : elements.remove(0);
+    }
+
+    public E peek() {
+        return elements.isEmpty() ? null : elements.get(0);
+    }
+
+    public E element() {
+        return getFirst();
+    }
+
+    public E remove() {
+        return removeFirst();
     }
 }

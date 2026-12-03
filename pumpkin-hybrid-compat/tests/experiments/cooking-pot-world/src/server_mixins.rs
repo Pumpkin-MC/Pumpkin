@@ -78,6 +78,7 @@ use std::{
 
 mod biome_modifications;
 mod adventure;
+mod polyglot;
 pub(super) mod bukkit;
 mod collective;
 mod components;
@@ -777,6 +778,8 @@ enum Object {
     BukkitFuture(i64),
     /// An Adventure component, colour, decoration, click event and serializer.
     Adventure(TextComponent),
+    /// GraalVM's polyglot objects: a script's context, its values and their builders.
+    Polyglot(polyglot::Polyglot),
     AdventureColour(adventure::Colour),
     AdventureDecoration(usize),
     AdventureClick(pumpkin_util::text::click::ClickEvent),
@@ -990,6 +993,7 @@ fn lasting(object: &Object) -> bool {
             | Object::BukkitDescription(_)
             | Object::BukkitPermission(_)
             | Object::BukkitPermissionDefault(_)
+            | Object::Polyglot(_)
             | Object::AdventureColour(_)
             | Object::AdventureDecoration(_)
             | Object::AdventureSerializer(_)
@@ -1911,6 +1915,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     }
     if name == "instanceof.hosted" {
         return items::hosted_instance(&slot.class, &this?);
+    }
+    if slot.class.starts_with("org/graalvm/polyglot/") {
+        return polyglot::serve(class, name, this.as_ref(), arguments);
     }
     if let Some(answer) = hot(class, name, this.as_ref()) {
         return Some(answer);

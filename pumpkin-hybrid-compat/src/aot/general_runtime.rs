@@ -363,6 +363,15 @@ impl GeneralModule {
             .collect()
     }
 
+    /// The compiled methods a class exports: name and descriptor.
+    pub fn methods_of(&self, class: &str) -> Vec<(String, String)> {
+        self.exports
+            .keys()
+            .filter(|(owner, ..)| owner == class)
+            .map(|(_, name, descriptor)| (name.clone(), descriptor.clone()))
+            .collect()
+    }
+
     pub fn has(&self, class: &str, name: &str, descriptor: &str) -> bool {
         self.exports
             .contains_key(&(class.to_owned(), name.to_owned(), descriptor.to_owned()))
@@ -379,6 +388,18 @@ impl GeneralModule {
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
         let started = trace_lock().then(std::time::Instant::now);
+        // With `PUMPKIN_AOT_TRACE`, the refusal site this call reports is one it reached.
+        if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
+            // SAFETY: a module exports its refusal site as one `i64`.
+            && let Ok(site) = unsafe { self.library.get::<*mut i64>(super::general::REFUSAL_SITE.as_bytes()) }
+        {
+            // SAFETY: as above; the module is not running this call yet.
+            unsafe { (*site).write_unaligned(0) };
+            // SAFETY: as the refusal site.
+            if let Ok(failure) = unsafe { self.library.get::<*mut i64>(super::general::INIT_FAILURE.as_bytes()) } {
+                unsafe { (*failure).write_unaligned(0) };
+            }
+        }
         let _enter = Enter::new(self.runtime);
         let mut outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
         if let Some(started) = started
@@ -403,6 +424,15 @@ impl GeneralModule {
             // SAFETY: as above; the module is not running and its data is not aligned.
             let reached = site.map_or(0, |site| unsafe { (*site).read_unaligned() });
             eprintln!("REFUSED {class}.{name}{descriptor} SITE {reached}");
+        }
+        // A `<clinit>` that threw names itself the same way, with the exception's status.
+        if outcome.0 == 6 && std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+            // SAFETY: as above.
+            let site: Option<libloading::Symbol<'_, *mut i64>> =
+                unsafe { self.library.get(super::general::INIT_FAILURE.as_bytes()).ok() };
+            // SAFETY: as above.
+            let reached = site.map_or(0, |site| unsafe { (*site).read_unaligned() });
+            eprintln!("INITFAILED {class}.{name}{descriptor} SITE {} status {}", reached >> 8, reached & 0xff);
         }
         Ok(outcome)
     }

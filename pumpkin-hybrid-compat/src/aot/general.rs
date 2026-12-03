@@ -3481,6 +3481,9 @@ pub(super) const PERMANENT_MARK: i32 = exceptions::ARENA_HEADER;
 pub(super) const PERMANENT_ESCAPED: i32 = exceptions::ARENA_HEADER + 8;
 /// The last refusal site a traced module reached.
 pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
+/// With `PUMPKIN_AOT_TRACE`, the first `<clinit>` that threw in a call: `SITE n * 256 +` the
+/// exception's status.
+pub(super) const INIT_FAILURE: &str = "pumpkin_aot_init_failure";
 
 /// Calls a class's initialization function and returns at once if it failed.
 /// After a call that may throw: leaves through the unwind block when the status is set.
@@ -6322,6 +6325,7 @@ impl Emitter<'_> {
     /// after a failure, which every later use reports.
     fn initializer(
         &mut self,
+        class: &str,
         id: FuncId,
         flag: cranelift_module::DataId,
         parents: &[FuncId],
@@ -6442,6 +6446,21 @@ impl Emitter<'_> {
         b.switch_to_block(mark_failed);
         let two = b.ins().iconst(types::I64, 2);
         b.ins().store(MemFlagsData::new(), two, flag, 0);
+        // With `PUMPKIN_AOT_TRACE`, the first `<clinit>` that failed names itself (`SITE n`)
+        // and the exception's status in `INIT_FAILURE`.
+        if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+            let data = self.module.declare_data(INIT_FAILURE, Linkage::Export, true, false)?;
+            let data = self.module.declare_data_in_func(data, b.func);
+            let address = b.ins().symbol_value(types::I64, data);
+            self.refusal_sites += 1;
+            eprintln!("SITE {} {class}.<clinit>()V: lanzó una excepción", self.refusal_sites);
+            let site = b.ins().load(types::I64, MemFlagsData::new(), address, 0);
+            let low = b.ins().uextend(types::I64, low);
+            let ours = b.ins().iadd_imm_s(low, self.refusal_sites * 256);
+            let none = b.ins().icmp_imm_s(IntCC::Equal, site, 0);
+            let site = b.ins().select(none, ours, site);
+            b.ins().store(MemFlagsData::new(), site, address, 0);
+        }
         let code = b.ins().iconst(types::I32, INITIALIZATION_ERROR);
         b.ins().store(MemFlagsData::new(), code, status, 0);
         b.ins().return_(&[]);
@@ -6653,8 +6672,11 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 63] = [
+const LIBRARY_MODELS: [&[u8]; 65] = [
     include_bytes!("jdk/library/Type.class"),
+    // A mod's own threads, run to their end by `start()`, and the latch it waits on.
+    include_bytes!("jdk/library/Thread.class"),
+    include_bytes!("jdk/library/CountDownLatch.class"),
     // An entity's UUID (see `Holders.uuidOf`).
     include_bytes!("jdk/library/UUID.class"),
     include_bytes!("jdk/library/PriorityQueue.class"),
@@ -7010,6 +7032,14 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
     }
     if libraries && !mod_classes.is_empty() {
         (classes, seen) = loaded_classes(classes, &mod_classes, None)?;
+    }
+    // The server's scripting API stays the server's, though a library JAR brings it.
+    if fml.is_none() {
+        classes.retain(|bytes| {
+            cafebabe::parse_class(bytes)
+                .map_or(true, |class| !class.this_class.starts_with(host::SERVER_SCRIPTING))
+        });
+        seen.retain(|name| !name.starts_with(host::SERVER_SCRIPTING));
     }
     if neoforge {
         let mut roots = mixin_classes.clone();
@@ -7728,6 +7758,11 @@ fn compile_woven(
     } else {
         BTreeSet::new()
     };
+    // What a script the server runs calls on the module's objects (GraalVM's host access).
+    let subscribers: BTreeSet<Key> = subscribers
+        .into_iter()
+        .chain(mixins::script_exports(&parsed))
+        .collect();
     if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
         mixins::server_bridges(&mut parsed);
     }
@@ -8014,6 +8049,12 @@ fn compile_woven(
     let mut description = cranelift_module::DataDescription::new();
     description.define_zeroinit(8);
     emitter.module.define_data(site, &description)?;
+    let failure = emitter
+        .module
+        .declare_data(INIT_FAILURE, Linkage::Export, true, false)?;
+    let mut description = cranelift_module::DataDescription::new();
+    description.define_zeroinit(8);
+    emitter.module.define_data(failure, &description)?;
     let mut flags = BTreeMap::new();
     for class in ready.iter().filter(|class| chain_initializes(class)) {
         let mut signature = emitter.module.make_signature();
@@ -8155,7 +8196,7 @@ fn compile_woven(
         let clinit = ids
             .get(&(class.clone(), "<clinit>".to_owned(), "()V".to_owned()))
             .map(|(id, ..)| *id);
-        emitter.initializer(id, flag, &parents, clinit, (permanent, initializing))?;
+        emitter.initializer(class, id, flag, &parents, clinit, (permanent, initializing))?;
     }
     Ok(Compiled {
         object: module.finish().emit()?,
