@@ -5,10 +5,7 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 
 [dependencies]
-wit-bindgen = { workspace = true }
 tracing.workspace = true
-postcard.workspace = true
-tracing-serde-structured.workspace = true
 
 [lints]
 workspace = true

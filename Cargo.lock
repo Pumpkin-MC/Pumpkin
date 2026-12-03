@@ -3519,10 +3519,7 @@ dependencies = [
 name = "pumpkin-worldgen-api"
 version = "0.3.0+26.4-26.70"
 dependencies = [
- "postcard",
  "tracing",
- "tracing-serde-structured",
- "wit-bindgen 0.64.1",
 ]
 
 [[package]]

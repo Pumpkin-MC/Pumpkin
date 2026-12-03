@@ -51,6 +51,7 @@ tracing-serde-structured = { workspace = true }
 wasm-encoder.workspace = true
 
 [dev-dependencies]
+wasmtime = { workspace = true, features = ["wat"] }
 tempfile.workspace = true
 wasm-encoder.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
