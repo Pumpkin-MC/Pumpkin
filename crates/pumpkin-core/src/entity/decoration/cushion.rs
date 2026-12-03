@@ -136,7 +136,8 @@ impl CushionEntity {
         }
         let bounds = entity.bounding_box.load().next_deflated();
         let world = entity.world.load();
-        for pos in BlockPos::between_closed(bounds.min_block_pos(), BlockPos::floored_v(bounds.max)) {
+        for pos in BlockPos::between_closed(bounds.min_block_pos(), BlockPos::floored_v(bounds.max))
+        {
             let (block, state) = world.get_block_and_state(&pos);
             if block.has_tag(&tag::Block::MINECRAFT_FIRE) {
                 world
