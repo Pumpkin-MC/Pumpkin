@@ -1,0 +1,40 @@
+# Versiones de Minecraft por instancia
+
+Una instancia es de la versión de Minecraft para la que están hechos sus mods, como un servidor de mods Java. El lanzador la elige de sus mods ([instancias de 1.21.1](AOT.md#instancias-de-mods-para-minecraft-1211)). Para esa instancia, el servidor es de esa versión: su contenido, sus formatos de datos, su API para los mods y su protocolo. Los mods no se convierten a otra versión.
+
+## Diseño
+
+- **Una base.** El motor y el host son los de 26.3, la versión nativa. Una instancia 26.3 funciona igual que antes.
+- **Un perfil por versión, hecho de diferencias.** Una versión se describe por lo que la separa de la base: contenido, formatos de datos, nombres de la API y protocolo. Todo lo demás se comparte: mundo, ticks, física, IA, red, plugins y compilador.
+- **Las diferencias se generan.** `tools/version_diff.py` las mide desde fuentes oficiales: el servidor de cada versión, comprobado con el SHA-1 de Mojang, su generador de datos (`--reports --server`) y su mapeo de Mojang. Añadir una versión cercana es ejecutar la herramienta y cubrir lo que salga.
+- **Cada perfil se comprueba contra su servidor real**, como 26.3 se comprueba contra Fabric, NeoForge y Paper.
+
+```bash
+python3 tools/version_diff.py generate 1.21.1 <dir>/1.21.1
+python3 tools/version_diff.py generate 26.3 <dir>/26.3
+python3 tools/version_diff.py diff <dir>/26.3 <dir>/1.21.1 <dir>/catalog.json
+python3 tools/version_diff.py api <dir>/26.3 <dir>/1.21.1 <mapeo de servidor de Mojang 1.21.1> <dir>/api.json
+```
+
+## De 26.3 a 1.21.1 (03-12-2026)
+
+Medido con los servidores oficiales de las dos versiones.
+
+| Ámbito | Diferencia |
+| --- | --- |
+| Registros | 82 de los 95 de 26.3 cambian sus entradas. 30 registros no existen en 1.21.1 (variantes de animales y sus sonidos, diálogos, `timeline`, `world_clock`, comercios de aldeanos, `trial_spawner`…). 13 existen solo en 1.21.1 (`armor_material`, `instrument`, `worldgen/carver`, `worldgen/feature`, `worldgen/material_rule`…). |
+| Bloques | 227 bloques de 26.3 no existen en 1.21.1. `minecraft:chain` solo existe en 1.21.1 (26.3 lo llama `iron_chain`). El bloque musical tiene en 26.3 cuatro instrumentos más. 26 684 estados en 1.21.1 frente a 35 723. |
+| Ítems | 326 ítems de 26.3 no existen en 1.21.1. `minecraft:chain` solo existe en 1.21.1. |
+| Comandos | 11 comandos solo en 26.3 (`dialog`, `waypoint`, `rotate`, `test`, `version`…). |
+| Paquetes | 5 grupos distintos; los traduce el traductor de protocolo. |
+| Datos | 17 tipos de datos comunes cambian de formato. Por ejemplo, en las recetas 1.21.1 escribe los ingredientes como `{"item": …}` o `{"tag": …}` y 26.3 como texto. Las tablas de botín, los avances (predicados), los encantamientos, los biomas, las estructuras y el ruido también cambian. Además, 26.3 tiene tipos de datos que 1.21.1 no tiene. |
+| API de Minecraft | 6 148 clases en 1.21.1 y 7 762 en 26.3. 4 944 son comunes; de ellas, 2 158 cambian algún miembro. Hay 419 clases que solo cambiaron de paquete, como `net/minecraft/Util` → `net/minecraft/util/Util`. Las clases renombradas, como `ResourceLocation` → `Identifier`, se tratan en el perfil de API. De lo que usa el código de Cobblemon, el 87 % de las clases y de los métodos es igual en las dos versiones. |
+
+## Etapas del perfil 1.21.1
+
+1. Catálogo de diferencias: hecho, `tools/version_diff.py`.
+2. Instancia 1.21.1 sin mods: contenido, datos y generación de mundo de 1.21.1, comparada con un servidor 1.21.1 real.
+3. API 1.21.1 para los mods: el host sirve los nombres de 1.21.1 a partir de las tablas generadas.
+4. Ganchos de mixins y modelo de entidades que piden los mods (Cobblemon).
+5. Sincronización de registros de Fabric con clientes 1.21.1 con mods.
+6. El modpack de Cobblemon con el cliente del modpack y plugins Bukkit en la misma instancia.
