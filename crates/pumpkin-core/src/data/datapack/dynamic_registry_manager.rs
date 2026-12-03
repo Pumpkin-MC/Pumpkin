@@ -231,6 +231,18 @@ impl DynamicRegistryManager {
         }
     }
 
+    /// Whether the synced registries must keep their raw IDs: a client received them, or a
+    /// plugin registered an entry and holds its raw ID.
+    #[must_use]
+    pub fn is_frozen(&self) -> bool {
+        self.sent_to_client.load(Ordering::SeqCst)
+            || !self
+                .runtime_entries
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_empty()
+    }
+
     /// Registers or updates a single entry in a synced dynamic registry (e.g.
     /// `"minecraft:worldgen/biome"`) and returns its assigned network raw ID.
     ///
