@@ -71,6 +71,41 @@ impl EnderDragonPhase {
     pub const fn network_id(self) -> i32 {
         self as i32
     }
+
+    /// Vanilla `EnderDragonPhase` ID used by `DragonPhase` NBT.
+    #[must_use]
+    pub const fn vanilla_id(self) -> i32 {
+        match self {
+            Self::Circling => 0,
+            Self::Strafing => 1,
+            Self::FlyToPortal | Self::LandingApproach => 2,
+            Self::Landing => 3,
+            Self::TakingOff => 4,
+            Self::SitBreathing => 5,
+            Self::SitAttacking => 7,
+            Self::Charging => 8,
+            Self::Dying => 9,
+            Self::Hovering => 10,
+        }
+    }
+
+    /// Restores a phase from a vanilla `DragonPhase` NBT ID, falling back to `Circling`
+    /// (`HoldingPattern`) for unknown values like vanilla `EnderDragonPhase.getById`.
+    #[must_use]
+    pub const fn from_vanilla_id(id: i32) -> Self {
+        match id {
+            1 => Self::Strafing,
+            2 => Self::LandingApproach,
+            3 => Self::Landing,
+            4 => Self::TakingOff,
+            5 => Self::SitBreathing,
+            6 | 7 => Self::SitAttacking,
+            8 => Self::Charging,
+            9 => Self::Dying,
+            10 => Self::Hovering,
+            _ => Self::Circling,
+        }
+    }
 }
 
 pub struct PhaseManager {

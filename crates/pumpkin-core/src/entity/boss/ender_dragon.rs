@@ -3,6 +3,7 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockStateId};
+use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::boundingbox::EntityDimensions;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
@@ -1108,6 +1109,60 @@ impl Mob for EnderDragonEntity {
     fn get_mob_gravity(&self) -> f64 {
         0.0
     }
+
+    fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
+        let phase = *self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        nbt.put_int("DragonPhase", phase.vanilla_id());
+        nbt.put_int(
+            "DragonDeathTime",
+            *self
+                .dragon_death_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        nbt.put_float(
+            "sitting_damage_received",
+            *self
+                .sitting_damage_received
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+    }
+
+    fn mob_read_nbt(&self, nbt: &NbtCompound) {
+        if let Some(phase_id) = nbt.get_int("DragonPhase") {
+            self.set_phase(EnderDragonPhase::from_vanilla_id(phase_id));
+        }
+        let living = &self.mob_entity.living_entity;
+        let mut phase = *self
+            .phase
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // A dragon loaded at zero health without `DragonPhase` must still enter `Dying` so it
+        // finishes death cleanup instead of stalling with generic 20-tick removal disabled.
+        if living.health.load() <= 0.0 && phase != EnderDragonPhase::Dying {
+            self.set_phase(EnderDragonPhase::Dying);
+            phase = EnderDragonPhase::Dying;
+        }
+        *self
+            .dragon_death_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) =
+            nbt.get_int("DragonDeathTime").unwrap_or(0).max(0);
+        *self
+            .sitting_damage_received
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_numeric_float("sitting_damage_received")
+            .unwrap_or(0.0)
+            .max(0.0);
+        if phase == EnderDragonPhase::Dying {
+            living.dead.store(true, Ordering::Relaxed);
+        }
+    }
 }
 
 pub trait Vector3Ext {
@@ -1369,6 +1424,102 @@ mod tests {
             server.tick();
         }
         assert!(world.get_entity_by_id(base_id).is_none());
+        assert!(world.sub_entities.load().is_empty());
+
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn ender_dragon_resumes_dying_phase_across_nbt_reload()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        force_chunk(&world, Vector2::new(0, 0));
+        let pos = Vector3::new(8.5, 66.0, 8.5);
+
+        // Save a dying dragon mid-sequence while health is still held at 1.0.
+        let saving_base = from_type(&EntityType::ENDER_DRAGON, pos, &world, Uuid::new_v4());
+        let saving = saving_base
+            .cast_any()
+            .downcast_ref::<EnderDragonEntity>()
+            .ok_or("expected EnderDragonEntity")?;
+        saving.set_phase(EnderDragonPhase::Dying);
+        *saving
+            .dragon_death_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = DEATH_TIMER_MAX - 5;
+        saving.mob_entity.living_entity.set_health(1.0);
+        saving
+            .mob_entity
+            .living_entity
+            .dead
+            .store(true, Ordering::Relaxed);
+
+        let mut saved_nbt = NbtCompound::new();
+        EntityBase::write_nbt(saving_base.as_ref(), &mut saved_nbt);
+        assert_eq!(saved_nbt.get_int("DragonPhase"), Some(9));
+        assert_eq!(
+            saved_nbt.get_int("DragonDeathTime"),
+            Some(DEATH_TIMER_MAX - 5)
+        );
+
+        let reloaded_base = from_type(&EntityType::ENDER_DRAGON, pos, &world, Uuid::new_v4());
+        EntityBase::read_nbt_non_mut(reloaded_base.as_ref(), &saved_nbt);
+        world.add_entity_silent(reloaded_base.clone());
+        let reloaded = reloaded_base
+            .cast_any()
+            .downcast_ref::<EnderDragonEntity>()
+            .ok_or("expected EnderDragonEntity")?;
+        reloaded.set_fight_origin(BlockPos::new(8, 65, 8));
+        assert_eq!(
+            *reloaded
+                .phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            EnderDragonPhase::Dying
+        );
+        assert!(
+            reloaded
+                .mob_entity
+                .living_entity
+                .dead
+                .load(Ordering::Relaxed)
+        );
+        let reloaded_id = reloaded.get_entity().entity_id;
+
+        for _ in 0..5 {
+            server.tick();
+        }
+        assert!(world.get_entity_by_id(reloaded_id).is_none());
+        assert!(world.sub_entities.load().is_empty());
+
+        // A dragon loaded at zero health without `DragonPhase` must still enter `Dying` and clean up.
+        let mut legacy_zero_health = NbtCompound::new();
+        legacy_zero_health.put_float("Health", 0.0);
+        legacy_zero_health.put_short("DeathTime", 25);
+        let legacy_base = from_type(&EntityType::ENDER_DRAGON, pos, &world, Uuid::new_v4());
+        EntityBase::read_nbt_non_mut(legacy_base.as_ref(), &legacy_zero_health);
+        world.add_entity_silent(legacy_base.clone());
+        let legacy = legacy_base
+            .cast_any()
+            .downcast_ref::<EnderDragonEntity>()
+            .ok_or("expected EnderDragonEntity")?;
+        legacy.set_fight_origin(BlockPos::new(8, 65, 8));
+        assert_eq!(
+            *legacy
+                .phase
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            EnderDragonPhase::Dying
+        );
+        let legacy_id = legacy.get_entity().entity_id;
+
+        for _ in 0..DEATH_TIMER_MAX {
+            server.tick();
+        }
+        assert!(world.get_entity_by_id(legacy_id).is_none());
         assert!(world.sub_entities.load().is_empty());
 
         server.shutdown().await;
