@@ -52,11 +52,7 @@ impl ServerPlayerData {
             .on_closed(player.as_ref());
         player.on_handled_screen_closed();
 
-        let mut nbt = NbtCompound::new();
-        player.write_nbt(&mut nbt);
-
-        self.storage.save_player_data(&player.gameprofile.id, nbt)?;
-        Ok(())
+        self.extract_data_and_save_player(player)
     }
 
     /// Performs periodic maintenance tasks.
@@ -76,6 +72,9 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
+                    if !player.client.should_persist_player_data() {
+                        continue;
+                    }
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
                     snapshots.push((player.gameprofile.id, nbt));
@@ -87,7 +86,9 @@ impl ServerPlayerData {
             }
 
             let storage = self.storage.clone();
-            rayon::spawn(move || {
+            // The tick runs on a simulation thread with no Tokio context, so use the
+            // server's runtime handle instead of `tokio::task::spawn_blocking`.
+            server.runtime.spawn_blocking(move || {
                 for (uuid, nbt) in snapshots {
                     if let Err(e) = storage.save_player_data(&uuid, nbt) {
                         error!("Failed to save player data for {uuid}: {e}");
@@ -107,7 +108,12 @@ impl ServerPlayerData {
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
-            for player in world.players.load().iter() {
+            for player in world
+                .players
+                .load()
+                .iter()
+                .filter(|player| player.client.should_persist_player_data())
+            {
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
             }
@@ -166,7 +172,7 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() {
+        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
             return Ok(());
         }
 

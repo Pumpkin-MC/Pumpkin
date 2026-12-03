@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use pumpkin_data::block_properties::RailShapeStraight;
-use pumpkin_data::entity::EntityType;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::boundingbox::BoundingBox;
@@ -14,6 +14,7 @@ use crate::block::CanPlaceAtArgs;
 use crate::block::EmitsRedstonePowerArgs;
 use crate::block::GetComparatorOutputArgs;
 use crate::block::GetRedstonePowerArgs;
+use crate::block::GetStateForNeighborUpdateArgs;
 use crate::block::OnEntityCollisionArgs;
 use crate::block::OnNeighborUpdateArgs;
 use crate::block::OnPlaceArgs;
@@ -24,36 +25,30 @@ use crate::entity::EntityBase;
 use crate::world::World;
 
 use super::RailProperties;
+use super::StraightRailShapeExt;
 use super::common::{
     can_place_rail_at, compute_placed_rail_shape, rail_placement_is_valid,
     update_flanking_rails_shape,
 };
+use crate::entity::vehicle::minecart::{AbstractMinecart, is_minecart};
 use pumpkin_data::block_properties::DetectorRailProperties;
 
 #[pumpkin_block("minecraft:detector_rail")]
 pub struct DetectorRailBlock;
 
-fn is_minecart(entity_type: &EntityType) -> bool {
-    entity_type == &EntityType::MINECART
-        || entity_type == &EntityType::CHEST_MINECART
-        || entity_type == &EntityType::COMMAND_BLOCK_MINECART
-        || entity_type == &EntityType::FURNACE_MINECART
-        || entity_type == &EntityType::HOPPER_MINECART
-        || entity_type == &EntityType::SPAWNER_MINECART
-        || entity_type == &EntityType::TNT_MINECART
-}
-
+/// Vanilla `updatePowerToConnected`: only the rails' two connections hear the change, in
+/// `RailState.updateConnections` order.
 fn update_power_to_connected(world: &Arc<World>, pos: &BlockPos, shape: RailShapeStraight) {
     let (c1, c2) = match shape {
         RailShapeStraight::NorthSouth => (pos.north(), pos.south()),
-        RailShapeStraight::EastWest => (pos.east(), pos.west()),
+        RailShapeStraight::EastWest => (pos.west(), pos.east()),
         RailShapeStraight::AscendingEast => (pos.west(), pos.east().up()),
-        RailShapeStraight::AscendingWest => (pos.east(), pos.west().up()),
-        RailShapeStraight::AscendingNorth => (pos.south(), pos.north().up()),
+        RailShapeStraight::AscendingWest => (pos.west().up(), pos.east()),
+        RailShapeStraight::AscendingNorth => (pos.north().up(), pos.south()),
         RailShapeStraight::AscendingSouth => (pos.north(), pos.south().up()),
     };
-    world.update_neighbors(&c1, None);
-    world.update_neighbors(&c2, None);
+    world.update_neighbor(&c1, world.get_block(&c1));
+    world.update_neighbor(&c2, world.get_block(&c2));
 }
 
 impl DetectorRailBlock {
@@ -71,10 +66,9 @@ impl DetectorRailBlock {
         // Search bounding box matching vanilla AABB (0.2 to 0.8 on X and Z, 0.0 to 0.8 on Y)
         let search_box = BoundingBox::new_array([0.2, 0.0, 0.2], [0.8, 0.8, 0.8]).at_pos(*pos);
 
-        let entities = world.get_entities_at_box(&search_box);
-        let has_minecart = entities
-            .iter()
-            .any(|e| is_minecart(e.get_entity().entity_type));
+        let has_minecart = !world
+            .get_entities_of_type_at_box(&search_box, is_minecart)
+            .is_empty();
 
         let mut props = DetectorRailProperties::from_state_id(state_id);
         let was_pressed = props.powered;
@@ -84,20 +78,22 @@ impl DetectorRailBlock {
             let new_state_id = props.to_state_id(block);
             world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_ALL);
             update_power_to_connected(world, pos, props.shape);
-            world.update_neighbors(pos, None);
-            world.update_neighbors(&pos.down(), None);
+            world.update_neighbors_at(pos, block, None);
+            world.update_neighbors_at(&pos.down(), block, None);
         } else if !has_minecart && was_pressed {
             props.powered = false;
             let new_state_id = props.to_state_id(block);
             world.set_block_state(pos, new_state_id, BlockFlags::NOTIFY_ALL);
             update_power_to_connected(world, pos, props.shape);
-            world.update_neighbors(pos, None);
-            world.update_neighbors(&pos.down(), None);
+            world.update_neighbors_at(pos, block, None);
+            world.update_neighbors_at(&pos.down(), block, None);
         }
 
         if has_minecart {
             world.schedule_block_tick(block, *pos, 20, TickPriority::Normal);
         }
+
+        world.update_neighbour_for_output_signal(pos, block);
     }
 }
 
@@ -119,6 +115,21 @@ impl BlockBehaviour for DetectorRailBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         update_flanking_rails_shape(args.world, args.block, args.state_id, args.position);
         self.check_pressed(args.world, args.position, args.block, args.state_id);
+    }
+
+    fn get_state_for_neighbor_update(
+        &self,
+        args: GetStateForNeighborUpdateArgs<'_>,
+    ) -> BlockStateId {
+        if RailProperties::new(args.state_id, args.block).is_waterlogged() {
+            args.world.schedule_fluid_tick(
+                &Fluid::WATER,
+                *args.position,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                TickPriority::Normal,
+            );
+        }
+        args.state_id
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
@@ -146,10 +157,14 @@ impl BlockBehaviour for DetectorRailBlock {
     fn on_state_replaced(&self, args: OnStateReplacedArgs<'_>) {
         if !args.moved {
             let props = DetectorRailProperties::from_state_id(args.old_state_id);
-            if props.powered {
-                args.world.update_neighbors(args.position, None);
-                args.world.update_neighbors(&args.position.down(), None);
+            if props.shape.as_shape().is_ascending() {
+                args.world
+                    .update_neighbors_at(&args.position.up(), args.block, None);
             }
+            args.world
+                .update_neighbors_at(args.position, args.block, None);
+            args.world
+                .update_neighbors_at(&args.position.down(), args.block, None);
         }
     }
 
@@ -175,8 +190,32 @@ impl BlockBehaviour for DetectorRailBlock {
         }
     }
 
+    /// Vanilla `getAnalogOutputSignal`: a command block cart's success count first, else the
+    /// first live container cart's fill.
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {
-        let props = DetectorRailProperties::from_state_id(args.state.id);
-        props.powered.then_some(0)
+        if !DetectorRailProperties::from_state_id(args.state.id).powered {
+            return Some(0);
+        }
+        let search_box =
+            BoundingBox::new_array([0.2, 0.0, 0.2], [0.8, 0.8, 0.8]).at_pos(*args.position);
+        let found = args
+            .world
+            .get_entities_of_type_at_box(&search_box, is_minecart);
+        let carts = || {
+            found
+                .iter()
+                .filter_map(|cart| cart.cast_any().downcast_ref::<AbstractMinecart>())
+        };
+        if let Some(command_block) = carts().find_map(AbstractMinecart::command_block) {
+            // Vanilla passes the count on unclamped; saturate instead of wrapping.
+            let count = command_block.get_success_count().max(0);
+            return Some(u8::try_from(count).unwrap_or(u8::MAX));
+        }
+        Some(
+            carts()
+                .filter(|cart| cart.vehicle.entity.is_alive())
+                .find_map(AbstractMinecart::container_signal)
+                .unwrap_or(0),
+        )
     }
 }

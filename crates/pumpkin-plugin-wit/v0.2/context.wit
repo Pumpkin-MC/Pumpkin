@@ -4,6 +4,7 @@ interface context {
     use event.{event-type, event-priority};
     use command.{command};
     use permission.{permission};
+    use player.{java-minecraft-version};
 
     /// Verified marketplace metadata for signed plugins.
     record marketplace-metadata {
@@ -36,7 +37,9 @@ interface context {
         /// * `handler-id`: Unique ID for the event handler.
         /// * `event-type`: The type of event to listen for.
         /// * `event-priority`: When this handler should be called relative to others.
-        /// * `blocking`: Whether the event should wait for this handler to finish.
+        /// * `blocking`: If true, the returned event updates the event being
+        ///   dispatched. Otherwise the result is ignored. Either kind of
+        ///   handler may suspend
         register-event: func(handler-id: u32, event-type: event-type, event-priority: event-priority, blocking: bool);
 
         /// Registers a new command.
@@ -47,6 +50,15 @@ interface context {
 
         /// Registers a permission node with the server.
         register-permission: func(permission: permission) -> result<_, string>;
+
+        /// Admits Java clients on these versions besides the server's own. The plugin
+        /// translates their packets in the connection and packet events. Replaces this
+        /// plugin's earlier list; dropped when it unloads.
+        register-java-versions: func(versions: list<java-minecraft-version>);
+
+        /// Admits Bedrock clients on these raw network protocol versions besides the server's own.
+        /// Replaces this plugin's earlier list; dropped when it unloads.
+        register-bedrock-versions: func(protocols: list<u32>);
 
         /// Returns the path to the plugin's private data folder.
         get-data-folder: func() -> string;

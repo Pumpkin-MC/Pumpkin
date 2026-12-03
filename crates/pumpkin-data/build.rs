@@ -17,7 +17,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let datapack_dir = assets_dir.join("datapack");
     let mc_data_dir = datapack_dir.join("data").join("minecraft");
 
-    println!("cargo:rerun-if-changed={}", mc_data_dir.display());
+    // Creating the datapack must not invalidate the build that generated it.
     println!(
         "cargo:rerun-if-changed={}",
         assets_dir.join("conventional_tags").display()
@@ -149,11 +149,11 @@ fn extract_datapack(
 
     for i in 0..inner_zip.len() {
         let mut file = inner_zip.by_index(i)?;
-        let name = file.name();
+        let name = file.name()?;
         if !name.starts_with("data/") {
             continue;
         }
-        let outpath = datapack_dir.join(name);
+        let outpath = datapack_dir.join(&*name);
         if file.is_dir() {
             fs::create_dir_all(&outpath)?;
         } else {

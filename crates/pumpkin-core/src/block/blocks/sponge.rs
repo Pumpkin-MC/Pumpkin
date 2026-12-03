@@ -46,8 +46,8 @@ impl SpongeBlock {
                     + (next_pos.0.y - position.0.y).abs()
                     + (next_pos.0.z - position.0.z).abs();
 
-                // Wiki standard: distance 7, max 118 blocks
-                if taxicab_dist > 7 || water_blocks.len() >= 118 {
+                // Vanilla SpongeBlock: MAX_DEPTH = 6, MAX_COUNT = 64
+                if taxicab_dist > 6 || water_blocks.len() >= 64 {
                     continue;
                 }
 
@@ -69,7 +69,7 @@ impl SpongeBlock {
             let mut event =
                 crate::plugin::api::events::block::sponge_absorb::SpongeAbsorbEvent::new(*position);
             if let Some(server) = world.server.upgrade() {
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
             }
             if event.cancelled {
                 return false;
@@ -98,10 +98,7 @@ impl BlockBehaviour for SpongeBlock {
     }
 
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
-        // If a neighboring block changed and it's water, attempt to absorb.
-        if args.source_block.id == Block::WATER.id {
-            Self::absorb_water(args.world, args.position);
-        }
+        Self::absorb_water(args.world, args.position);
     }
 }
 
@@ -112,7 +109,7 @@ impl BlockBehaviour for WetSpongeBlock {
     fn placed(&self, args: PlacedArgs<'_>) {
         {
             // Check if placed where water evaporates (EnvironmentAttributes.WATER_EVAPORATES), if so, dry out
-            if args.world.dimension.water_evaporates {
+            if args.world.water_evaporates(args.position) {
                 args.world.set_block_state(
                     args.position,
                     Block::SPONGE.default_state.id,

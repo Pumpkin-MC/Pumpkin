@@ -1,4 +1,5 @@
 use pumpkin_data::BlockStateId;
+use pumpkin_data::block_properties::BlockProperties;
 use pumpkin_data::block_properties::HorizontalFacing;
 use pumpkin_data::block_properties::PoweredRailLikeProperties;
 use pumpkin_data::block_properties::RailLikeProperties;
@@ -72,7 +73,7 @@ impl Rail {
         let rail_position = place_pos.offset(direction.to_offset());
         let rail = Self::find_with_elevation(world, rail_position)?;
 
-        if rail.is_locked(world) {
+        if !rail.properties.directions().contains(&direction.opposite()) && rail.is_locked(world) {
             return None;
         }
 
@@ -163,6 +164,25 @@ impl Rail {
     }
 }
 
+/// Vanilla `BaseRailBlock.isRail` + `getShapeProperty`: the shape, `None` for a non-rail.
+#[must_use]
+pub fn rail_shape(block: &Block, state_id: BlockStateId) -> Option<RailShape> {
+    // `isRail` also wants a `BaseRailBlock`: a datapack can tag other blocks as `#rails`.
+    let base_rail = RailLikeProperties::handles_block_id(block.id)
+        || PoweredRailLikeProperties::handles_block_id(block.id);
+    (base_rail && block.has_tag(&tag::Block::MINECRAFT_RAILS))
+        .then(|| RailProperties::new(state_id, block).shape())
+}
+
+/// Vanilla `getRailShape` of `MinecartItem` and `MinecartDispenseItemBehavior`: the shape of
+/// any `#rails` block, north-south for one that isn't a `BaseRailBlock`.
+#[must_use]
+pub fn rails_tag_shape(block: &Block, state_id: BlockStateId) -> Option<RailShape> {
+    block
+        .has_tag(&tag::Block::MINECRAFT_RAILS)
+        .then(|| rail_shape(block, state_id).unwrap_or(RailShape::NorthSouth))
+}
+
 enum RailProperties {
     Rail(RailLikeProperties),
     StraightRail(PoweredRailLikeProperties),
@@ -241,6 +261,13 @@ impl RailProperties {
         match self {
             Self::Rail(props) => props.to_state_id(block),
             Self::StraightRail(props) => props.to_state_id(block),
+        }
+    }
+
+    const fn is_waterlogged(&self) -> bool {
+        match self {
+            Self::Rail(props) => props.waterlogged,
+            Self::StraightRail(props) => props.waterlogged,
         }
     }
 

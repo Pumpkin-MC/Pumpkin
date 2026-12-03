@@ -33,6 +33,32 @@ pub struct WasmSignatureEnvelope {
     pub algorithm: String,
     pub public_key_hex: String,
     pub signature_hex: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub metadata_signature_hex: Option<String>,
+}
+
+/// Builds a canonical, deterministic byte representation of `PumpkinMetadata` for Ed25519 signing.
+#[must_use]
+pub fn canonical_metadata_bytes(meta: &PumpkinMetadata) -> Vec<u8> {
+    let clean_issued_at = meta
+        .issued_at
+        .split('#')
+        .next()
+        .unwrap_or(meta.issued_at.as_str());
+    format!(
+        "pumpkin_meta_v1|url={}|plugin_id={}|name={}|ver={}|dev_id={}|dev_name={}|paid={}|user_id={}|lic={}|issued={}",
+        meta.marketplace_url,
+        meta.plugin_id,
+        meta.plugin_name,
+        meta.version,
+        meta.dev_id,
+        meta.dev_name,
+        meta.is_paid,
+        meta.user_id,
+        meta.license_key.as_deref().unwrap_or(""),
+        clean_issued_at,
+    )
+    .into_bytes()
 }
 
 /// Keypair manager for Ed25519 signing and verification.
@@ -63,6 +89,13 @@ impl KeyManager {
     #[must_use]
     pub fn sign(&self, data: &[u8]) -> Vec<u8> {
         self.signing_key.sign(data).to_bytes().to_vec()
+    }
+
+    /// Signs `PumpkinMetadata` with the marketplace Ed25519 private key.
+    #[must_use]
+    pub fn sign_metadata(&self, meta: &PumpkinMetadata) -> String {
+        let payload = canonical_metadata_bytes(meta);
+        hex::encode(self.sign(&payload))
     }
 }
 
@@ -136,6 +169,7 @@ pub fn inject_pumpkin_sections(
         algorithm: "Ed25519".into(),
         public_key_hex: key_manager.public_key_hex(),
         signature_hex: hex::encode(&raw_sig),
+        metadata_signature_hex: Some(key_manager.sign_metadata(meta)),
     };
     let sig_json = serde_json::to_vec(&sig_envelope).map_err(|e| e.to_string())?;
 
@@ -350,10 +384,36 @@ pub fn verify_pumpkin_wasm(wasm_bytes: &[u8], public_key_hex: &str) -> Verificat
     sign_payload.extend_from_slice(&clean_wasm);
     sign_payload.extend_from_slice(&meta_bytes);
 
-    let target_pub_key = sig_envelope.as_ref().map_or_else(
-        || public_key_hex.to_string(),
-        |env| env.public_key_hex.clone(),
-    );
+    // Always verify against the trusted key. The envelope carries a key of its
+    // own, but it travels inside the plugin, so trusting it would let any
+    // self-signed plugin pass as signed.
+    let target_pub_key = public_key_hex.to_string();
+
+    if target_pub_key.is_empty() {
+        return VerificationResult {
+            is_valid: false,
+            is_signed: true,
+            error: Some("No trusted public key available to verify against.".into()),
+            metadata: Some(meta),
+            signature_envelope: sig_envelope,
+            public_key_hex: target_pub_key,
+        };
+    }
+
+    if let Some(envelope) = sig_envelope.as_ref()
+        && !envelope
+            .public_key_hex
+            .eq_ignore_ascii_case(&target_pub_key)
+    {
+        return VerificationResult {
+            is_valid: false,
+            is_signed: true,
+            error: Some("Signature was not made with the trusted public key.".into()),
+            metadata: Some(meta),
+            signature_envelope: sig_envelope,
+            public_key_hex: target_pub_key,
+        };
+    }
 
     let Ok(pub_key_bytes) = hex::decode(&target_pub_key) else {
         return VerificationResult {
@@ -403,11 +463,23 @@ pub fn verify_pumpkin_wasm(wasm_bytes: &[u8], public_key_hex: &str) -> Verificat
             public_key_hex: target_pub_key,
         }
     } else {
+        let mut verified_meta = meta;
+        if !verified_meta.issued_at.contains('#')
+            && let Some(ref env) = sig_envelope
+        {
+            let sig_proof = env
+                .metadata_signature_hex
+                .as_deref()
+                .unwrap_or(&env.signature_hex);
+            if !sig_proof.is_empty() {
+                verified_meta.issued_at = format!("{}#{}", verified_meta.issued_at, sig_proof);
+            }
+        }
         VerificationResult {
             is_valid: true,
             is_signed: true,
             error: None,
-            metadata: Some(meta),
+            metadata: Some(verified_meta),
             signature_envelope: sig_envelope,
             public_key_hex: target_pub_key,
         }
@@ -416,8 +488,7 @@ pub fn verify_pumpkin_wasm(wasm_bytes: &[u8], public_key_hex: &str) -> Verificat
 
 /// Verifies a WASM plugin binary and logs appropriate warnings if unsigned or invalid.
 pub fn verify_wasm_plugin(wasm_bytes: &[u8], path_str: &str) -> VerificationResult {
-    let public_key = fetch_market_public_key().unwrap_or_default();
-    let result = verify_pumpkin_wasm(wasm_bytes, &public_key);
+    let result = verify_with_market_key(wasm_bytes);
 
     if !result.is_signed {
         warn!(
@@ -438,9 +509,18 @@ pub fn verify_wasm_plugin(wasm_bytes: &[u8], path_str: &str) -> VerificationResu
 /// Checks if a WASM plugin binary has a valid signature.
 #[must_use]
 pub fn is_wasm_signed(wasm_bytes: &[u8]) -> bool {
-    let public_key = fetch_market_public_key().unwrap_or_default();
-    let result = verify_pumpkin_wasm(wasm_bytes, &public_key);
+    let result = verify_with_market_key(wasm_bytes);
     result.is_signed && result.is_valid
+}
+
+/// Verifies a WASM binary, fetching the market key only for signed plugins.
+fn verify_with_market_key(wasm_bytes: &[u8]) -> VerificationResult {
+    let result = verify_pumpkin_wasm(wasm_bytes, "");
+    if result.is_signed {
+        let public_key = fetch_market_public_key().unwrap_or_default();
+        return verify_pumpkin_wasm(wasm_bytes, &public_key);
+    }
+    result
 }
 
 #[cfg(test)]
@@ -461,5 +541,54 @@ mod tests {
             let mut guard = MARKET_PUBLIC_KEY_CACHE.lock().unwrap();
             *guard = None;
         };
+    }
+
+    fn test_metadata() -> PumpkinMetadata {
+        PumpkinMetadata {
+            marketplace_url: "https://example.invalid".into(),
+            plugin_id: 1,
+            plugin_name: "test".into(),
+            version: "1.0.0".into(),
+            dev_id: 1,
+            dev_name: "dev".into(),
+            is_paid: false,
+            user_id: 1,
+            license_key: None,
+            issued_at: "1970-01-01T00:00:00Z".into(),
+        }
+    }
+
+    // The signature envelope carries a public key, but it ships inside the
+    // plugin. Verifying against it would let anyone sign their own plugin and
+    // have it accepted where only marketplace plugins are allowed.
+    #[test]
+    fn plugin_signed_with_another_key_is_rejected() {
+        let trusted = KeyManager::new(&hex::encode([1u8; 32]));
+        let attacker = KeyManager::new(&hex::encode([2u8; 32]));
+
+        let empty_module = b"\0asm\x01\0\0\0";
+        let plugin = inject_pumpkin_sections(empty_module, &test_metadata(), &attacker)
+            .expect("injecting sections should succeed");
+
+        let result = verify_pumpkin_wasm(&plugin, &trusted.public_key_hex());
+
+        assert!(result.is_signed, "the plugin does carry a signature");
+        assert!(
+            !result.is_valid,
+            "a plugin signed with a key other than the trusted one must not verify"
+        );
+    }
+
+    #[test]
+    fn plugin_signed_with_the_trusted_key_is_accepted() {
+        let trusted = KeyManager::new(&hex::encode([1u8; 32]));
+
+        let empty_module = b"\0asm\x01\0\0\0";
+        let plugin = inject_pumpkin_sections(empty_module, &test_metadata(), &trusted)
+            .expect("injecting sections should succeed");
+
+        let result = verify_pumpkin_wasm(&plugin, &trusted.public_key_hex());
+
+        assert!(result.is_valid, "{:?}", result.error);
     }
 }

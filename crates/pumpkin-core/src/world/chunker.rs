@@ -20,6 +20,7 @@ pub fn get_view_distance(player: &Player) -> NonZero<u8> {
     let max_view_distance = match player.client.as_ref() {
         ClientPlatform::Java(_) => server.advanced_config.networking.java.view_distance,
         ClientPlatform::Bedrock(_) => server.advanced_config.networking.bedrock.view_distance,
+        ClientPlatform::SimulatedPlayer(_) => fallback,
     };
     player
         .config
@@ -41,6 +42,9 @@ pub fn is_within_chebyshev_distance(
 
 #[allow(clippy::too_many_lines)]
 pub fn update_position(player: &Arc<Player>) {
+    if matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+        return;
+    }
     let entity = &player.get_entity();
     let new_chunk_center = entity.chunk_pos.load();
     let old_cylindrical = player.watched_section.load();
@@ -76,6 +80,7 @@ pub fn update_position(player: &Arc<Player>) {
                 bedrock_client.try_enqueue_packet(data);
             }
         }
+        ClientPlatform::SimulatedPlayer(_) => {}
     }
     let (loading_iter, unloading_iter) =
         Cylindrical::changed_chunks(old_cylindrical, new_cylindrical);
@@ -102,7 +107,7 @@ pub fn update_position(player: &Arc<Player>) {
     });
 
     let new_sim_level = (!is_spectator || spectators_generate_chunks).then(|| {
-        let sim_dist = world.server.upgrade().map_or(10, |s| {
+        let sim_dist = world.server.upgrade().map_or(16, |s| {
             s.advanced_config.networking.java.simulation_distance.get()
         });
         pumpkin_world::chunk_system::ChunkLoading::get_level_from_simulation_distance(sim_dist)
@@ -121,12 +126,14 @@ pub fn update_position(player: &Arc<Player>) {
             lock.add_ticket(new_chunk_center, sim);
         }
 
-        if let Some((held_view, held_sim)) = held_tickets.replace((new_view_level, new_sim_level)) {
+        if let Some((held_center, held_view, held_sim)) =
+            held_tickets.replace((new_chunk_center, new_view_level, new_sim_level))
+        {
             if let Some(view) = held_view {
-                lock.remove_ticket(old_cylindrical.center, view);
+                lock.remove_ticket(held_center, view);
             }
             if let Some(sim) = held_sim {
-                lock.remove_ticket(old_cylindrical.center, sim);
+                lock.remove_ticket(held_center, sim);
             }
         }
         lock.send_change();
@@ -157,12 +164,8 @@ pub fn update_position(player: &Arc<Player>) {
 
         if let Some(server) = world.server.upgrade() {
             server.spawn_task(async move {
-                level
-                    .mark_chunks_as_newly_watched(&loading_chunks_clone)
-                    .await;
-                let chunks_to_clean = level
-                    .mark_chunks_as_not_watched(&unloading_chunks_clone)
-                    .await;
+                level.mark_chunks_as_newly_watched(&loading_chunks_clone);
+                let chunks_to_clean = level.mark_chunks_as_not_watched(&unloading_chunks_clone);
 
                 if !chunks_to_clean.is_empty() {
                     world_clone

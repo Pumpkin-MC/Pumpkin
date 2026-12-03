@@ -1,18 +1,22 @@
 use crate::block::blocks::redstone::block_receives_redstone_power;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
-    BlockBehaviour, NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, PathComputationType,
+    BlockBehaviour, GetStateForNeighborUpdateArgs, NormalUseArgs, OnNeighborUpdateArgs,
+    OnPlaceArgs, PathComputationType,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
 use crate::world::World;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::block_properties::Half;
+use pumpkin_data::block_properties::HorizontalFacing;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockState, BlockStateId, tag};
 use pumpkin_macros::pumpkin_block_from_tag;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 use std::sync::Arc;
 
@@ -30,6 +34,13 @@ fn toggle_trapdoor(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
         *block_pos,
     );
 
+    let game_event = if trapdoor_props.open {
+        pumpkin_data::game_event::GameEvent::BlockOpen
+    } else {
+        pumpkin_data::game_event::GameEvent::BlockClose
+    };
+    world.emit_game_event(game_event.name(), block_pos.to_centered_f64());
+
     world.set_block_state(
         block_pos,
         trapdoor_props.to_state_id(block),
@@ -38,10 +49,7 @@ fn toggle_trapdoor(player: &Player, world: &Arc<World>, block_pos: &BlockPos) {
 }
 
 fn can_open_trapdoor(block: &Block) -> bool {
-    if block == &Block::IRON_TRAPDOOR {
-        return false;
-    }
-    true
+    block != &Block::IRON_TRAPDOOR
 }
 
 fn get_sound(block: &Block, open: bool) -> Sound {
@@ -59,6 +67,37 @@ fn get_sound(block: &Block, open: bool) -> Sound {
         Sound::BlockIronTrapdoorClose
     } else {
         Sound::BlockCopperTrapdoorClose
+    }
+}
+
+/// Facing and half of a placed trapdoor, as in vanilla `TrapDoorBlock#getStateForPlacement`.
+fn trapdoor_placement(
+    attached_face: BlockDirection,
+    player_facing: HorizontalFacing,
+    cursor_y: f32,
+    replaces_clicked_block: bool,
+) -> (HorizontalFacing, Half) {
+    match attached_face.to_horizontal_facing() {
+        // placed against a side of a full block: face the clicked side, and let
+        // the cursor height pick the half
+        Some(face) if !replaces_clicked_block => (
+            face.opposite(),
+            if cursor_y > 0.5 {
+                Half::Top
+            } else {
+                Half::Bottom
+            },
+        ),
+        // on the ground, under a ceiling, or inside a replaceable block such as
+        // a snow layer: face the player, and be TOP unless placed upwards
+        _ => (
+            player_facing.opposite(),
+            if attached_face == BlockDirection::Down {
+                Half::Bottom
+            } else {
+                Half::Top
+            },
+        ),
     }
 }
 
@@ -85,23 +124,17 @@ impl BlockBehaviour for TrapDoorBlock {
         let powered = block_receives_redstone_power(args.world, args.position);
 
         let player_facing = args.player.get_entity().get_horizontal_facing();
+        // placing into the clicked position means the clicked block is replaceable
+        let replaces_clicked_block = *args.position == args.use_item_on.position;
 
-        // Correct facing logic using Option unwrap
-        let facing = args
-            .direction
-            .to_horizontal_facing()
-            .unwrap_or(player_facing);
-
+        let (facing, half) = trapdoor_placement(
+            args.direction,
+            player_facing,
+            args.use_item_on.cursor_pos.y,
+            replaces_clicked_block,
+        );
         trapdoor_props.facing = facing;
-
-        trapdoor_props.half = match args.direction {
-            BlockDirection::Up => Half::Top,
-            BlockDirection::Down => Half::Bottom,
-            _ => match args.use_item_on.cursor_pos.y {
-                0.0..0.5 => Half::Bottom,
-                _ => Half::Top,
-            },
-        };
+        trapdoor_props.half = half;
 
         trapdoor_props.powered = powered;
         trapdoor_props.open = powered;
@@ -109,25 +142,46 @@ impl BlockBehaviour for TrapDoorBlock {
         trapdoor_props.to_state_id(args.block)
     }
 
+    fn get_state_for_neighbor_update(
+        &self,
+        args: GetStateForNeighborUpdateArgs<'_>,
+    ) -> BlockStateId {
+        let trapdoor_props = TrapDoorProperties::from_state_id(args.state_id);
+        if trapdoor_props.waterlogged {
+            args.world.schedule_fluid_tick(
+                &Fluid::WATER,
+                *args.position,
+                pumpkin_data::fluid::Fluid::WATER.flow.tick_delay,
+                TickPriority::Normal,
+            );
+        }
+        args.state_id
+    }
+
     fn on_neighbor_update(&self, args: OnNeighborUpdateArgs<'_>) {
-        {
-            let block_state = args.world.get_block_state(args.position);
-            let mut trapdoor_props = TrapDoorProperties::from_state_id(block_state.id);
-            let powered = block_receives_redstone_power(args.world, args.position);
+        let block_state = args.world.get_block_state(args.position);
+        let mut trapdoor_props = TrapDoorProperties::from_state_id(block_state.id);
+        let powered = block_receives_redstone_power(args.world, args.position);
 
-            if powered != trapdoor_props.powered {
-                trapdoor_props.powered = !trapdoor_props.powered;
+        if powered != trapdoor_props.powered {
+            if powered != trapdoor_props.open {
+                trapdoor_props.open = powered;
 
-                if powered != trapdoor_props.open {
-                    trapdoor_props.open = trapdoor_props.powered;
-
-                    args.world.play_block_sound(
-                        get_sound(args.block, powered),
-                        SoundCategory::Blocks,
-                        *args.position,
-                    );
-                }
+                args.world.play_block_sound(
+                    get_sound(args.block, powered),
+                    SoundCategory::Blocks,
+                    *args.position,
+                );
+                let game_event = if powered {
+                    pumpkin_data::game_event::GameEvent::BlockOpen
+                } else {
+                    pumpkin_data::game_event::GameEvent::BlockClose
+                };
+                args.world
+                    .emit_game_event(game_event.name(), args.position.to_centered_f64());
             }
+
+            trapdoor_props.powered = powered;
 
             args.world.set_block_state(
                 args.position,
@@ -143,5 +197,42 @@ impl BlockBehaviour for TrapDoorBlock {
             PathComputationType::Land | PathComputationType::Air => props.open,
             PathComputationType::Water => props.waterlogged,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn placement_matches_vanilla() {
+        let south = HorizontalFacing::South;
+        // against the side of a full block: face the clicked side, half follows
+        // the cursor height
+        assert_eq!(
+            trapdoor_placement(BlockDirection::West, south, 0.25, false),
+            (HorizontalFacing::East, Half::Bottom)
+        );
+        assert_eq!(
+            trapdoor_placement(BlockDirection::West, south, 0.75, false),
+            (HorizontalFacing::East, Half::Top)
+        );
+        // clicking the side of a replaceable block (snow layer, short grass)
+        // puts the trapdoor into that block: it faces the player and is TOP
+        // whatever the cursor height is
+        assert_eq!(
+            trapdoor_placement(BlockDirection::West, south, 0.75, true),
+            (HorizontalFacing::North, Half::Top)
+        );
+        // on the ground: face the player, bottom half
+        assert_eq!(
+            trapdoor_placement(BlockDirection::Down, south, 0.9, false),
+            (HorizontalFacing::North, Half::Bottom)
+        );
+        // under a ceiling: face the player, top half
+        assert_eq!(
+            trapdoor_placement(BlockDirection::Up, south, 0.1, false),
+            (HorizontalFacing::North, Half::Top)
+        );
     }
 }

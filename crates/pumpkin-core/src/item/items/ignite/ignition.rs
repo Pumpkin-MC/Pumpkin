@@ -1,7 +1,6 @@
 use crate::block::blocks::fire::FireBlockBase;
 use crate::block::blocks::fire::fire::FireBlock;
 use crate::world::World;
-use pumpkin_data::fluid::Fluid;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockStateId, tag};
 use pumpkin_util::math::position::BlockPos;
@@ -22,9 +21,6 @@ impl Ignition {
     where
         F: FnOnce(Arc<World>, BlockPos, BlockStateId),
     {
-        if *world.get_fluid(&location) != Fluid::EMPTY {
-            return false;
-        }
         let fire_block = FireBlockBase::get_fire_type(world, &fire_pos);
 
         let state_id = world.get_block_state_id(&location);
@@ -56,13 +52,11 @@ fn can_be_lit(block: &Block, state_id: BlockStateId) -> Option<BlockStateId> {
         return None;
     }
 
-    let mut props = block.properties(state_id)?.to_props();
-
-    let (_, value) = props.iter_mut().find(|(k, _)| *k == "lit")?;
-    if *value == "true" {
+    if state_id.is_waterlogged()
+        || block.get_property(state_id, pumpkin_data::PropertyKey::Lit)
+            != Some(pumpkin_data::Property::Lit(false))
+    {
         return None;
     }
-
-    *value = "true";
-    Some(block.from_properties(&props).to_state_id(block))
+    block.with_property(state_id, pumpkin_data::Property::Lit(true))
 }

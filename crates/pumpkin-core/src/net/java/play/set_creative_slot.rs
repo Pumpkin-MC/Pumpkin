@@ -23,9 +23,7 @@ impl JavaClient {
                 item_stack.item_count,
             );
         if let Some(server) = player.world().server.upgrade() {
-            server
-                .plugin_manager
-                .fire_blocking(&server, &mut creative_event);
+            creative_event = server.plugin_manager.fire_blocking(&server, creative_event);
         }
         if creative_event.cancelled {
             return Ok(());
@@ -45,27 +43,7 @@ impl JavaClient {
                 .get_stack()
                 .are_equal(&item_stack);
             if !is_armor_equipped {
-                if (5..9).contains(&packet.slot) {
-                    player.enqueue_equipment_change(
-                        &match packet.slot {
-                            5 => EquipmentSlot::HEAD,
-                            6 => EquipmentSlot::CHEST,
-                            7 => EquipmentSlot::LEGS,
-                            8 => EquipmentSlot::FEET,
-                            _ => {
-                                tracing::error!("Invalid armor slot: {}", packet.slot);
-                                EquipmentSlot::HEAD
-                            }
-                        },
-                        &item_stack,
-                    );
-                } else if (36..45).contains(&packet.slot) {
-                    let slot = packet.slot - 36;
-                    if player.inventory().get_selected_slot() == slot as u8 {
-                        let equipment = &[(EquipmentSlot::MAIN_HAND, item_stack.clone())];
-                        player.living_entity.send_equipment_changes(equipment);
-                    }
-                }
+                player.sync_screen_slot_equipment(packet.slot as usize, &item_stack);
             }
 
             player_screen_handler
