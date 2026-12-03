@@ -81,6 +81,21 @@ use crate::data::advancement_data::AdvancementManager;
 
 /// Represents a Minecraft server instance.
 #[repr(C)]
+/// A name and dimension `create_world_with_generator` is loading, removed when dropped.
+struct CreationReservation<'a> {
+    creating: &'a std::sync::Mutex<rustc_hash::FxHashSet<(String, String)>>,
+    key: (String, String),
+}
+
+impl Drop for CreationReservation<'_> {
+    fn drop(&mut self) {
+        self.creating
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.key);
+    }
+}
+
 pub struct Server {
     pub basic_config: BasicConfiguration,
     pub advanced_config: AdvancedConfiguration,
@@ -587,13 +602,13 @@ impl Server {
                 return None;
             }
         }
+        // Released on unwind too, or a panicking `WorldInitEvent` handler would block the name.
+        let _reservation = CreationReservation {
+            creating: &self.worlds_being_created,
+            key,
+        };
         // Not held while loading: `WorldInitEvent` handlers may create other worlds.
-        let world = self.load_world(name, dimension, seed_override, Some(generator));
-        self.worlds_being_created
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&key);
-        Some(world)
+        Some(self.load_world(name, dimension, seed_override, Some(generator)))
     }
 
     fn find_world(&self, name: &str, dimension: &Dimension) -> Option<Arc<World>> {

@@ -441,15 +441,23 @@ impl HybridChunkGenerator {
             .flatten()
     }
 
+    /// The base generator, when it picks the biomes vanilla structures check.
+    fn biome_base(&self) -> Option<&dyn CustomChunkGenerator> {
+        self.phases
+            .biomes
+            .is_custom()
+            .then_some(self.base.as_deref())
+            .flatten()
+    }
+
     pub(crate) fn run_structure_starts(&self, chunk: &mut ProtoChunk) {
         if self.uses_vanilla_structures()
             && let Some(vanilla) = self.vanilla.as_deref()
         {
-            let base = self.terrain_base();
             chunk.set_structure_starts_from(
                 vanilla,
-                &mut BaseHeightSampler::new(vanilla, base),
-                &BaseBiomeSupplier::new(vanilla, base),
+                &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
+                &BaseBiomeSupplier::new(vanilla, self.biome_base()),
             );
         } else {
             chunk.stage = StagedChunkEnum::StructureStart;
@@ -460,11 +468,10 @@ impl HybridChunkGenerator {
         if self.uses_vanilla_structures()
             && let Some(vanilla) = self.vanilla.as_deref()
         {
-            let base = self.terrain_base();
             chunk.set_structure_references_from(
                 vanilla,
-                &mut BaseHeightSampler::new(vanilla, base),
-                &BaseBiomeSupplier::new(vanilla, base),
+                &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
+                &BaseBiomeSupplier::new(vanilla, self.biome_base()),
             );
         } else {
             chunk.stage = StagedChunkEnum::StructureReferences;
@@ -642,12 +649,11 @@ impl WorldGenerator {
             ),
             Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => {
                 hybrid.vanilla.as_deref().is_some_and(|vanilla| {
-                    let base = hybrid.terrain_base();
                     vanilla.has_structure_piece_at(
                         pos,
                         wanted,
-                        &mut BaseHeightSampler::new(vanilla, base),
-                        &BaseBiomeSupplier::new(vanilla, base),
+                        &mut BaseHeightSampler::new(vanilla, hybrid.terrain_base()),
+                        &BaseBiomeSupplier::new(vanilla, hybrid.biome_base()),
                     )
                 })
             }
