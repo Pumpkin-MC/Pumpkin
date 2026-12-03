@@ -32,10 +32,13 @@ impl<'a> BaseHeightSampler<'a> {
 
     fn surface(&mut self, x: i32, z: i32) -> Option<i32> {
         let base = self.base?;
-        *self
-            .surfaces
-            .entry((x, z))
-            .or_insert_with(|| base.structure_surface(x, z))
+        let dimension = &self.generator.dimension;
+        // One below the bottom marks an empty column; anything outside the dimension falls back.
+        let valid = dimension.min_y - 1..dimension.min_y + dimension.height;
+        *self.surfaces.entry((x, z)).or_insert_with(|| {
+            base.structure_surface(x, z)
+                .filter(|top| valid.contains(top))
+        })
     }
 }
 
