@@ -1821,6 +1821,10 @@ pub(crate) fn read_fabric_worldgen(
         .flatten();
     let _namespace = CodeNamespace(CODE_NAMESPACE.with(|code| code.replace(namespace)));
     for field in ["jars", "languageAdapters"] {
+        // A code mod's nested libraries were checked with its code and compile with it.
+        if field == "jars" && command_initializers_verified {
+            continue;
+        }
         if metadata.get(field).is_some_and(|value| {
             !value.as_array().is_some_and(Vec::is_empty)
                 && !value.as_object().is_some_and(serde_json::Map::is_empty)

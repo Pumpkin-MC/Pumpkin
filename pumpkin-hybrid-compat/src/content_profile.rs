@@ -640,6 +640,7 @@ impl ContentProfile {
         }
         let bukkit_code = code_plugins(instance, command_blocker.as_deref())?;
         let minecraft = dependencies::minecraft_version(&fabric_mods)?;
+        let code = with_nested_libraries(instance, code, &fabric_mods)?;
         Ok(ContentPlan {
             loader,
             pot,
@@ -1294,6 +1295,72 @@ fn jars(instance: &Path, folder: &str) -> Result<Vec<PathBuf>> {
         }
     }
     Ok(paths)
+}
+
+/// The active JARs nested in the code mods (Fabric's `jars`, as the dependency resolver chose
+/// them) join the code group, extracted once under `.aot-cache/nested` as Fabric Loader
+/// extracts them into its cache. `verify_code_mod` took them as libraries.
+fn with_nested_libraries(
+    instance: &Path,
+    mut code: Vec<PathBuf>,
+    mods: &[dependencies::Mod],
+) -> Result<Vec<PathBuf>> {
+    let active: BTreeSet<[u8; 32]> = mods
+        .iter()
+        .filter_map(dependencies::Mod::nested_sha256)
+        .collect();
+    if active.is_empty() {
+        return Ok(code);
+    }
+    let mut extracted = BTreeSet::new();
+    let mut names = None;
+    let mut nested = Vec::new();
+    for jar in &code {
+        let archive = ZipArchive::new(JarReader::open(&instance.join(jar))?)?;
+        extract_nested(instance, archive, &active, &mut extracted, &mut names, &mut nested)
+            .map_err(|error| format!("{}: {error}", jar.display()))?;
+    }
+    code.extend(nested);
+    Ok(code)
+}
+
+fn extract_nested(
+    instance: &Path,
+    mut archive: ZipArchive<impl io::Read + io::Seek>,
+    active: &BTreeSet<[u8; 32]>,
+    extracted: &mut BTreeSet<[u8; 32]>,
+    names: &mut Option<pumpkin_hybrid_compat::remap::Names>,
+    out: &mut Vec<PathBuf>,
+) -> Result<()> {
+    use sha2::Digest;
+    let metadata: serde_json::Value = read_fabric_metadata(&mut archive)?;
+    for file in metadata["jars"].as_array().into_iter().flatten() {
+        let file = file["file"].as_str().ok_or("fabric.mod.json: jars sin file")?;
+        let mut bytes = Vec::new();
+        archive.by_name(file)?.read_to_end(&mut bytes)?;
+        let sha256: [u8; 32] = sha2::Sha256::digest(&bytes).into();
+        if active.contains(&sha256) && extracted.insert(sha256) {
+            let hex: String = sha256[..6].iter().map(|byte| format!("{byte:02x}")).collect();
+            let name = Path::new(file).file_name().ok_or("JAR anidado sin nombre")?;
+            let path = Path::new(".aot-cache/nested")
+                .join(format!("{hex}-{}", name.to_string_lossy()));
+            if !instance.join(&path).is_file() {
+                fs::create_dir_all(instance.join(".aot-cache/nested"))?;
+                fs::write(instance.join(&path), &bytes)?;
+            }
+            out.push(remapped(instance, &path, names)?.unwrap_or(path));
+        }
+        extract_nested(
+            instance,
+            ZipArchive::new(io::Cursor::new(bytes))?,
+            active,
+            extracted,
+            names,
+            out,
+        )
+        .map_err(|error| format!("{file}!/{error}"))?;
+    }
+    Ok(())
 }
 
 /// A Fabric JAR built for 1.21.1 is read through its copy with Mojang's names, which the launcher

@@ -109,6 +109,13 @@ pub(crate) struct Mod {
     built_for: Option<String>,
 }
 
+impl Mod {
+    /// The SHA-256 of the nested JAR this mod comes from, when it is nested.
+    pub(crate) fn nested_sha256(&self) -> Option<[u8; 32]> {
+        self.embedded.as_ref().map(|jar| jar.sha256)
+    }
+}
+
 #[derive(Debug)]
 struct Embedded {
     parent: usize,
@@ -150,7 +157,8 @@ pub(super) fn resolve<'a>(
     paths: impl IntoIterator<Item = &'a Path>,
 ) -> Result<Vec<Mod>> {
     let mut mods = Vec::new();
-    let mut budget = 64 * 1024 * 1024;
+    // Cobblemon nests about 76 MB: Kotlin, GraalJS and Truffle.
+    let mut budget = 256 * 1024 * 1024;
     for path in paths {
         let source = path.display().to_string();
         let file = JarReader::open(&instance.join(path))

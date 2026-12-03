@@ -88,20 +88,68 @@ pub fn verify_code_mod(path: &std::path::Path) -> Result<bool> {
     }
     let mut archive = ZipArchive::new(crate::jar_reader::JarReader::open(path)?)?;
     let metadata: Value = crate::jar_reader::read_fabric_metadata(&mut archive)?;
-    for field in ["jars", "languageAdapters"] {
-        if metadata.get(field).is_some_and(|value| {
-            !value.as_array().is_some_and(Vec::is_empty)
-                && !value.as_object().is_some_and(serde_json::Map::is_empty)
-        }) {
-            return Err(format!("fabric.mod.json: {field} requiere ejecutar Java").into());
-        }
+    if metadata
+        .get("languageAdapters")
+        .is_some_and(|value| !value.as_object().is_some_and(serde_json::Map::is_empty))
+    {
+        return Err("fabric.mod.json: languageAdapters requiere ejecutar Java".into());
     }
+    // Nested JARs compile in the code group with the mod; only libraries are taken.
+    nested_libraries(&mut archive, &metadata, 0)?;
     if metadata["environment"] == "client" {
         return Err("fabric.mod.json: el mod es exclusivo del cliente".into());
     }
     verify_access_widener(&mut archive, &metadata)?;
     code_initializers(&metadata)?;
     Ok(true)
+}
+
+/// Checks that the JARs nested in a mod (Fabric's `jars`) are libraries: no initializers the
+/// server runs and no mixins, at any depth. Their language adapters run only for the
+/// entrypoints that name them, which `code_initializers` refuses.
+pub fn nested_libraries(
+    archive: &mut ZipArchive<impl Read + Seek>,
+    metadata: &Value,
+    depth: usize,
+) -> Result<()> {
+    const MAX_DEPTH: usize = 8;
+    const MAX_SIZE: u64 = 64 * 1024 * 1024;
+    for nested in metadata["jars"].as_array().into_iter().flatten() {
+        let file = nested["file"]
+            .as_str()
+            .ok_or("fabric.mod.json: jars sin file")?;
+        if depth >= MAX_DEPTH {
+            return Err(format!("{file}: JAR anidado demasiado profundo").into());
+        }
+        let entry = archive
+            .by_name(file)
+            .map_err(|error| format!("{file}: {error}"))?;
+        if entry.size() > MAX_SIZE {
+            return Err(format!("{file}: JAR anidado de más de 64 MiB").into());
+        }
+        let mut bytes = Vec::new();
+        entry.take(MAX_SIZE + 1).read_to_end(&mut bytes)?;
+        let mut child = ZipArchive::new(std::io::Cursor::new(bytes))?;
+        let child_metadata: Value = crate::jar_reader::read_fabric_metadata(&mut child)
+            .map_err(|error| format!("{file}: {error}"))?;
+        let initializers = child_metadata["entrypoints"]
+            .as_object()
+            .is_some_and(|points| points.keys().any(|key| !server_ignores(key)));
+        // MixinExtras' own mixin only hooks its init into Mixin, which the compiler replaces.
+        let mixins = child_metadata["id"] != "mixinextras"
+            && !child_metadata["mixins"]
+                .as_array()
+                .is_none_or(Vec::is_empty);
+        if initializers || mixins {
+            return Err(format!(
+                "{file}: un JAR anidado con inicializadores o mixins es un mod, fuera del contrato"
+            )
+            .into());
+        }
+        nested_libraries(&mut child, &child_metadata, depth + 1)
+            .map_err(|error| format!("{file}!/{error}"))?;
+    }
+    Ok(())
 }
 
 /// The server's `main` initializers of a code mod, which the host runs compiled at startup,
@@ -732,6 +780,45 @@ fn instructions<'a, 'bytes>(
 mod tests {
     use super::*;
     use std::io::{Cursor, Write};
+
+    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for (name, bytes) in entries {
+            writer
+                .start_file(*name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            writer.write_all(bytes).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn nested_jars_must_be_libraries() {
+        let check = |nested: &str| {
+            let inner = zip(&[("fabric.mod.json", nested.as_bytes())]);
+            let outer = zip(&[("META-INF/jars/lib.jar", &inner)]);
+            let metadata = serde_json::json!({"jars": [{"file": "META-INF/jars/lib.jar"}]});
+            nested_libraries(
+                &mut ZipArchive::new(Cursor::new(outer)).unwrap(),
+                &metadata,
+                0,
+            )
+        };
+        let library = r#"{"schemaVersion":1,"id":"kotlin","version":"2","languageAdapters":{"kotlin":"a.B"},"entrypoints":{"client":["a.C"]}}"#;
+        assert!(check(library).is_ok());
+        let mod_inside =
+            r#"{"schemaVersion":1,"id":"cfg","version":"1","entrypoints":{"main":["a.M"]}}"#;
+        assert!(
+            check(mod_inside)
+                .unwrap_err()
+                .to_string()
+                .contains("es un mod")
+        );
+        let mixins = r#"{"schemaVersion":1,"id":"x","version":"1","mixins":["x.mixins.json"]}"#;
+        assert!(check(mixins).is_err());
+        let extras = r#"{"schemaVersion":1,"id":"mixinextras","version":"0.3.2","mixins":["mixinextras.init.mixins.json"]}"#;
+        assert!(check(extras).is_ok());
+    }
 
     #[test]
     fn accepts_empty_mixins_and_rejects_transformers_even_without_an_initializer() {
