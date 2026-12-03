@@ -185,7 +185,7 @@ impl VanillaGenerator {
         wanted: &[StructureKeys],
     ) -> bool {
         let dimension = &self.dimension;
-        let bottom_y = dimension.min_y as i8;
+        let bottom_y = dimension.min_y;
         let shape = self
             .settings
             .shape
