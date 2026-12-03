@@ -31,7 +31,9 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
 tracing.workspace = true
 uuid.workspace = true
 wasmtime = { workspace = true }
-wasmtime-wasi.workspace = true
+
+[dev-dependencies]
+wasmtime = { workspace = true, features = ["wat"] }
 
 [lints]
 workspace = true
