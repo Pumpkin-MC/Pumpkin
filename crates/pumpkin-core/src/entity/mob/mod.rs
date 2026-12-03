@@ -3,9 +3,9 @@ use super::{
 };
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::entity::ai::behavior::temperament::Temperament;
-use crate::entity::ai::brain::Brain;
-use crate::entity::ai::brain::memory::PackedMemories;
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
+use crate::entity::ai::brain::memory::{PackedMemories, types};
+use crate::entity::ai::brain::{Brain, BrainEffect, run_brain_effects};
 use crate::entity::ai::control::body_rotation_control::BodyRotationControl;
 use crate::entity::ai::control::jump_control::JumpControl;
 use crate::entity::ai::control::look_control::LookControl;
@@ -105,6 +105,22 @@ pub mod zombified_piglin;
 
 pub use metadata::MobMetadata;
 
+/// Vanilla `Monster.getWalkTargetValue`: darker spots score higher.
+pub fn monster_walk_target_value<M: Mob + ?Sized>(mob: &M, pos: &BlockPos) -> f32 {
+    -mob.get_entity()
+        .world
+        .load()
+        .get_pathfinding_cost_from_light_levels(pos)
+}
+
+/// Vanilla `AbstractSkeleton.rideTick` and `Drowned.rideTick`: face the way the steered mob faces.
+pub fn copy_steered_vehicle_body_yaw<M: Mob + ?Sized>(mob: &M) {
+    if let Some(vehicle) = mob.get_mob_entity().steered().vehicle() {
+        let body_yaw = vehicle.get_entity().body_yaw.load();
+        mob.get_entity().body_yaw.store(body_yaw);
+    }
+}
+
 /// The mob whose navigation and movement control a mob drives: its own, or the mob it steers.
 pub struct SteeredMob<'a> {
     rider: &'a MobEntity,
@@ -112,6 +128,12 @@ pub struct SteeredMob<'a> {
 }
 
 impl SteeredMob<'_> {
+    /// Vanilla `getControlledVehicle` when it is a mob this one steers.
+    #[must_use]
+    pub fn vehicle(&self) -> Option<&dyn EntityBase> {
+        self.vehicle.as_deref()
+    }
+
     #[must_use]
     pub fn mob_entity(&self) -> &MobEntity {
         self.vehicle
@@ -143,6 +165,8 @@ pub struct MobEntity {
     pub navigator: std::sync::Mutex<Navigator>,
     pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
     pub target: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
+    // Opt-in species initialize their brain before exposing the mob.
+    pub(in crate::entity) use_brain_attack_target: bool,
     pub look_control: std::sync::Mutex<Box<dyn LookControlTrait>>,
     pub sensing: std::sync::Mutex<Sensing>,
     pub move_control: std::sync::Mutex<Box<dyn MoveControlTrait>>,
@@ -182,6 +206,43 @@ const EXPERIENCE_EQUIPMENT_SLOTS: [EquipmentSlot; 7] = [
     EquipmentSlot::HEAD,
     EquipmentSlot::BODY,
 ];
+
+pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
+    caller: &M,
+    previous_id: Option<i32>,
+    target: Option<Arc<dyn EntityBase>>,
+    reason: TargetReason,
+) -> Result<Option<Arc<dyn EntityBase>>, ()> {
+    let mob = caller.get_mob_entity();
+    let mut target = caller.as_valid_target(target);
+    let target_id = target.as_ref().map(|t| t.get_entity().entity_id);
+    // Unchanged: refresh the handle, no event.
+    if previous_id == target_id {
+        return Ok(target);
+    }
+    let world = mob.living_entity.entity.world.load_full();
+    if let Some(server) = world.server.upgrade() {
+        let event = EntityTargetEvent::new(mob.living_entity.entity.entity_id, target_id, reason);
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        if event.cancelled {
+            return Err(());
+        }
+        if event.target_id != target_id {
+            target = event
+                .target_id
+                .and_then(|id| world.get_entity_by_id(id))
+                .filter(|entity| entity.get_living_entity().is_some());
+        }
+    }
+    Ok(target)
+}
+
+#[derive(PartialEq, Eq)]
+enum BrainCallbackResult {
+    Complete,
+    Interrupted,
+    Superseded,
+}
 
 impl MobEntity {
     /// Vanilla `Mob.getNavigation`/`getMoveControl`: a rider steering a mob drives that mob.
@@ -304,6 +365,7 @@ impl MobEntity {
             navigator: std::sync::Mutex::new(Navigator::default()),
             pending_navigation_updates: crossbeam::queue::SegQueue::new(),
             target: std::sync::Mutex::new(None),
+            use_brain_attack_target: false,
             look_control: std::sync::Mutex::new(Box::new(LookControl::default())),
             sensing: std::sync::Mutex::new(Sensing::default()),
             move_control: std::sync::Mutex::new(Box::new(MoveControl::default())),
@@ -346,7 +408,7 @@ impl MobEntity {
             LeashTick::Snapped => self.goals_selector.disable_control(Controls::MOVE),
             LeashTick::Elastic(holder) => {
                 self.when_leashed_to(mob, &*holder);
-                entity.check_fall_distance_accumulation(&self.living_entity);
+                entity.check_fall_distance_accumulation();
                 mob.on_elastic_leash_pull();
             }
             LeashTick::CloseRange(holder) => {
@@ -795,12 +857,19 @@ impl MobEntity {
     /// Vanilla `refreshBrain`: stops running behaviors, then rebuilds the brain from its memories.
     pub fn refresh_brain(&self, mob: &dyn Mob) {
         let world = self.living_entity.entity.world.load_full();
-        let time = world.get_world_age();
-        self.with_brain(mob, |brain| {
-            brain.stop_all(&world, mob, time);
-            let packed = brain.pack();
-            *brain = mob.make_brain(&packed);
-        });
+        match self.run_brain_callbacks(mob, &world, Brain::begin_stop) {
+            BrainCallbackResult::Complete => {
+                self.with_brain(mob, |brain| {
+                    let packed = brain.pack();
+                    *brain = mob.make_brain(&packed);
+                });
+            }
+            BrainCallbackResult::Interrupted if !self.living_entity.entity.is_removed() => {
+                // Retry after the next completed tick in the destination world.
+                self.request_refresh_brain();
+            }
+            _ => {}
+        }
     }
 
     pub fn request_refresh_brain(&self) {
@@ -809,11 +878,56 @@ impl MobEntity {
 
     pub fn tick_brain(&self, mob: &dyn Mob) {
         let world = self.living_entity.entity.world.load_full();
-        let time = world.get_world_age();
-        self.with_brain(mob, |brain| brain.tick(&world, mob, time));
-        if self.brain_refresh_requested.swap(false, Ordering::AcqRel) {
+        if self.run_brain_callbacks(mob, &world, Brain::begin_tick) == BrainCallbackResult::Complete
+            && self.brain_refresh_requested.swap(false, Ordering::AcqRel)
+        {
             self.refresh_brain(mob);
         }
+    }
+
+    fn run_brain_callbacks(
+        &self,
+        mob: &dyn Mob,
+        world: &Arc<World>,
+        begin: fn(&mut Brain, &Arc<World>, &dyn Mob, i64) -> Vec<BrainEffect>,
+    ) -> BrainCallbackResult {
+        let time = world.get_world_age();
+        let (mut effects, mut owner) = self.with_brain(mob, |brain| {
+            let effects = begin(brain, world, mob, time);
+            (effects, brain.effect_owner().cloned())
+        });
+        while let Some(current) = owner {
+            let owns_effects = |brain: &Brain| {
+                brain
+                    .effect_owner()
+                    .is_some_and(|owner| Arc::ptr_eq(owner, &current))
+            };
+            let updates = run_brain_effects(effects, mob, world, || {
+                self.brain
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(owns_effects)
+            });
+            let next = self.with_brain(mob, |brain| {
+                if !owns_effects(brain) {
+                    return Err(BrainCallbackResult::Superseded);
+                }
+                let Some(updates) = updates else {
+                    brain.cancel_callbacks();
+                    return Err(BrainCallbackResult::Interrupted);
+                };
+                let effects = brain
+                    .resume_callbacks(world, mob, time, updates)
+                    .ok_or(BrainCallbackResult::Superseded)?;
+                Ok((effects, brain.effect_owner().cloned()))
+            });
+            match next {
+                Ok(batch) => (effects, owner) = batch,
+                Err(result) => return result,
+            }
+        }
+        BrainCallbackResult::Complete
     }
 
     pub fn write_mob_nbt(&self, mob: &dyn Mob, nbt: &mut NbtCompound) {
@@ -891,29 +1005,51 @@ impl MobEntity {
         self.target_selector.add_goal(priority, Box::new(goal));
     }
 
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "matches Mob::apply_mob_target and Wasm host callers"
-    )]
+    /// Updates the target used by this mob's AI. Call outside the Brain lock.
     pub fn set_target(&self, target: Option<Arc<dyn EntityBase>>) {
-        let mut t = self
-            .target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *t = target.as_ref().map(Arc::downgrade);
+        if self.use_brain_attack_target {
+            let mut slot = self
+                .brain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !self.living_entity.entity.is_removed()
+                && let Some(brain) = slot.as_mut()
+            {
+                brain.set_optional(types::ATTACK_TARGET, target);
+            }
+        } else {
+            *self
+                .target
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                target.as_ref().map(Arc::downgrade);
+        }
     }
 
     /// The target, checked again on every read so a player who turns creative is dropped.
+    /// Call outside the Brain lock.
     pub fn get_target(&self) -> Option<Arc<dyn EntityBase>> {
-        let target = self
-            .target
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .as_ref()
-            .and_then(Weak::upgrade)?;
+        let target = self.stored_target()?;
         (EntityPredicate::ExceptCreativeOrSpectator.test(target.get_entity())
             && self.living_entity.can_attack(target.as_ref()))
         .then_some(target)
+    }
+
+    /// Reads the target before eligibility filtering. Call outside the Brain lock.
+    pub(crate) fn stored_target(&self) -> Option<Arc<dyn EntityBase>> {
+        if self.use_brain_attack_target {
+            self.brain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(|brain| brain.get(types::ATTACK_TARGET).cloned())
+        } else {
+            self.target
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_ref()
+                .and_then(Weak::upgrade)
+        }
     }
 
     fn set_mob_flag(&self, flag: u8, value: bool) {
@@ -1701,17 +1837,14 @@ pub trait Mob: EntityBase + Send + Sync {
         Entity::LEASH_ELASTIC_DISTANCE
     }
 
+    fn mob_is_flying_vehicle(&self) -> bool {
+        false
+    }
+
     fn on_elastic_leash_pull(&self) {}
 
     fn follow_leash_speed(&self) -> f64 {
         1.0
-    }
-
-    fn mob_dismount_location_for_passenger(
-        &self,
-        _passenger: &dyn EntityBase,
-    ) -> Option<Vector3<f64>> {
-        None
     }
 
     fn mob_is_stepping_carefully(&self) -> bool {
@@ -1763,6 +1896,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn is_mob_immobile(&self) -> bool {
         self.get_mob_entity().living_entity.is_dead_or_dying()
+    }
+
+    /// See [`EntityBase::dismount_location_for_passenger`]: the `Animal` and `AbstractHorse`
+    /// rules for those, on top for other mobs.
+    fn mob_dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        let entity = self.get_entity();
+        if self.as_abstract_horse().is_some() {
+            crate::entity::dismount_helper::horse_dismount_location(entity, passenger)
+        } else if self.as_animal().is_some() {
+            crate::entity::dismount_helper::animal_dismount_location(entity, passenger)
+        } else {
+            crate::entity::dismount_helper::vehicle_top(entity)
+        }
     }
 
     /// See [`EntityBase::passenger_attachment_point`].
@@ -2102,7 +2248,17 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn fluid_jump_velocity(&self) -> f64 {
-        0.04
+        if self
+            .get_mob_entity()
+            .navigator
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .can_float()
+        {
+            0.04
+        } else {
+            0.3
+        }
     }
 
     fn tick_jump_control(&self, jump: bool) {
@@ -2188,6 +2344,8 @@ pub trait Mob: EntityBase + Send + Sync {
         None
     }
 
+    fn pre_drop_death_loot(&self) {}
+
     fn drop_inventory(&self) {}
 
     fn can_dispenser_equip_into_slot(&self, _slot: &EquipmentSlot) -> bool {
@@ -2197,7 +2355,7 @@ pub trait Mob: EntityBase + Send + Sync {
     fn cause_fall_damage(
         &self,
         caller: &dyn EntityBase,
-        fall_distance: f32,
+        fall_distance: f64,
         damage_modifier: f32,
     ) -> bool {
         self.get_mob_entity().living_entity.cause_fall_damage(
@@ -2207,7 +2365,7 @@ pub trait Mob: EntityBase + Send + Sync {
         )
     }
 
-    fn calculate_fall_damage(&self, fall_distance: f32, damage_modifier: f32) -> i32 {
+    fn calculate_fall_damage(&self, fall_distance: f64, damage_modifier: f32) -> i32 {
         self.get_mob_entity()
             .living_entity
             .base_fall_damage(fall_distance, damage_modifier)
@@ -2500,6 +2658,28 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Runs after this mob was positioned on its vehicle.
     fn mob_ride_tick(&self) {}
 
+    /// Whether a riding player can trigger a mount jump or dash (`PlayerRideableJumping.canJump`).
+    fn mob_can_jump(&self) -> bool {
+        self.as_abstract_horse()
+            .is_some_and(crate::entity::passive::abstract_horse::AbstractHorse::can_jump)
+    }
+
+    /// Server side of `PlayerRideableJumping.handleStartJump`.
+    fn mob_handle_start_jump(&self, jump_scale: i32) {
+        if let Some(horse) = self.as_abstract_horse() {
+            horse.handle_start_jump(jump_scale);
+        }
+    }
+
+    /// Opens the mob's mount inventory screen (`HasCustomInventoryScreen`).
+    fn mob_open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {
+        if let Some(horse) = self.as_abstract_horse() {
+            horse.open_custom_inventory_screen(player);
+            return true;
+        }
+        false
+    }
+
     /// How much faster a spear rider charges on this mount.
     fn charge_speed_modifier(&self) -> f32 {
         1.0
@@ -2709,28 +2889,15 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Returns `false` when a plugin cancelled the change.
     fn set_mob_target(&self, target: Option<Arc<dyn EntityBase>>, reason: TargetReason) -> bool {
         let mob = self.get_mob_entity();
-        let mut target = self.as_valid_target(target);
-        let target_id = target.as_ref().map(|t| t.get_entity().entity_id);
-        // Unchanged: refresh the handle, no event.
-        if mob.get_target().map(|t| t.get_entity().entity_id) == target_id {
-            self.apply_mob_target(target);
-            return true;
-        }
-        let world = mob.living_entity.entity.world.load_full();
-        if let Some(server) = world.server.upgrade() {
-            let mut event =
-                EntityTargetEvent::new(mob.living_entity.entity.entity_id, target_id, reason);
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return false;
-            }
-            if event.target_id != target_id {
-                target = event
-                    .target_id
-                    .and_then(|id| world.get_entity_by_id(id))
-                    .filter(|entity| entity.get_living_entity().is_some());
-            }
-        }
+        let previous = if mob.use_brain_attack_target {
+            mob.stored_target()
+        } else {
+            mob.get_target()
+        };
+        let previous_id = previous.map(|target| target.get_entity().entity_id);
+        let Ok(target) = resolve_target_change(self, previous_id, target, reason) else {
+            return false;
+        };
         self.apply_mob_target(target);
         true
     }
@@ -3028,10 +3195,6 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 }
 impl<T: Mob + Send + 'static> EntityBase for T {
-    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Option<Vector3<f64>> {
-        self.mob_dismount_location_for_passenger(passenger)
-    }
-
     fn is_stepping_carefully(&self) -> bool {
         self.mob_is_stepping_carefully()
     }
@@ -3118,6 +3281,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn leash_snap_distance(&self) -> f64 {
         self.mob_leash_snap_distance()
+    }
+
+    fn is_flying_vehicle(&self) -> bool {
+        self.mob_is_flying_vehicle()
     }
 
     fn leash_elastic_distance(&self) -> f64 {
@@ -3438,6 +3605,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         self.mob_controlling_passenger()
     }
 
+    fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
+        self.mob_dismount_location_for_passenger(passenger)
+    }
+
     fn passenger_attachment_point(
         &self,
         passenger: &dyn EntityBase,
@@ -3533,6 +3704,138 @@ mod tests {
     use crate::world::World;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    use super::{Brain, MobEntity, TargetReason, types};
+    use crate::entity::ai::brain::{activity::ActivityData, behavior::start_attacking};
+    use crate::entity::ai::test_support::server;
+    use crate::plugin::{
+        BoxFuture, EventRwHandler,
+        api::events::{EventPriority, entity::entity_target::EntityTargetEvent},
+    };
+    use crate::server::Server;
+    use pumpkin_data::{dimension::Dimension, environment_attribute::Activity};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct BrainMob(MobEntity);
+    impl Mob for BrainMob {
+        fn get_mob_entity(&self) -> &MobEntity {
+            &self.0
+        }
+    }
+
+    struct ReviewTarget {
+        actor: Arc<BrainMob>,
+        candidate_id: i32,
+        redirect_to: Arc<dyn EntityBase>,
+        calls: AtomicUsize,
+    }
+    impl EventRwHandler<EntityTargetEvent> for ReviewTarget {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut EntityTargetEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(event.reason, TargetReason::ClosestEntity);
+                assert_eq!(event.target_id, Some(self.candidate_id));
+                match self.calls.fetch_add(1, Ordering::Relaxed) {
+                    0 => event.cancelled = true,
+                    1 => event.target_id = Some(self.redirect_to.get_entity().entity_id),
+                    2 => self.actor.0.set_target(Some(self.redirect_to.clone())),
+                    _ => {
+                        let mut replacement = Brain::default();
+                        replacement.register_memory(types::ATTACK_TARGET.id());
+                        replacement.register_memory(types::LAST_SLEPT.id());
+                        replacement.set(types::LAST_SLEPT, 123);
+                        self.actor.0.set_brain(replacement);
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn brain_target_events_can_veto_redirect_and_replace_the_brain() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut body = MobEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::ZOMBIE,
+        ));
+        body.use_brain_attack_target = true;
+        let actor = Arc::new(BrainMob(body));
+        let candidate = zombie(&world, 64.0);
+        let candidate_id = candidate.get_entity().entity_id;
+        let redirected = zombie(&world, 64.0);
+        let redirect_to = redirected.get_entity().entity_id;
+        world.add_entity_silent(redirected.clone());
+        let mut brain = Brain::default();
+        brain.add_activity(ActivityData::with_priority_start(
+            Activity::Core,
+            0,
+            vec![Box::new(start_attacking::create_with_reason(
+                |_| true,
+                move |_| Some(candidate.clone()),
+                |_| TargetReason::ClosestEntity,
+            ))],
+        ));
+        brain.set(types::CANT_REACH_WALK_TARGET_SINCE, 7);
+        actor.0.set_brain(brain);
+        let listener = Arc::new(ReviewTarget {
+            actor: actor.clone(),
+            candidate_id,
+            redirect_to: redirected,
+            calls: AtomicUsize::new(0),
+        });
+        server
+            .plugin_manager
+            .register_blocking::<EntityTargetEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        actor.0.tick_brain(actor.as_ref());
+        actor.0.with_brain(actor.as_ref(), |brain| {
+            assert!(brain.get(types::ATTACK_TARGET).is_none());
+            assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&7));
+        });
+        actor.0.tick_brain(actor.as_ref());
+        actor.0.with_brain(actor.as_ref(), |brain| {
+            assert_eq!(
+                brain
+                    .get(types::ATTACK_TARGET)
+                    .map(|target| target.get_entity().entity_id),
+                Some(redirect_to),
+            );
+            assert!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE).is_none());
+        });
+        actor.0.with_brain(actor.as_ref(), |brain| {
+            brain.set(types::CANT_REACH_WALK_TARGET_SINCE, 9);
+        });
+        actor.0.set_target(None);
+        actor.0.tick_brain(actor.as_ref());
+        actor.0.with_brain(actor.as_ref(), |brain| {
+            assert_eq!(
+                brain
+                    .get(types::ATTACK_TARGET)
+                    .map(|target| target.get_entity().entity_id),
+                Some(redirect_to),
+            );
+            assert_eq!(brain.get(types::CANT_REACH_WALK_TARGET_SINCE), Some(&9));
+        });
+        actor.0.set_target(None);
+        actor.0.tick_brain(actor.as_ref());
+        assert_eq!(listener.calls.load(Ordering::Relaxed), 4);
+        actor.0.with_brain(actor.as_ref(), |brain| {
+            assert_eq!(brain.get(types::LAST_SLEPT), Some(&123));
+            assert!(brain.get(types::ATTACK_TARGET).is_none());
+        });
+        server.shutdown().await;
+        Ok(())
+    }
 
     fn zombie(world: &Arc<World>, y: f64) -> Arc<ZombieEntity> {
         ZombieEntity::new(Entity::new(

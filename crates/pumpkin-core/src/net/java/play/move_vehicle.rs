@@ -2,7 +2,12 @@
 use super::*;
 
 impl JavaClient {
-    pub fn handle_move_vehicle(&self, player: &Arc<Player>, packet: &SMoveVehicle) {
+    pub fn handle_move_vehicle(
+        &self,
+        player: &Arc<Player>,
+        packet: &SMoveVehicle,
+        server: &Server,
+    ) {
         // A movement packet was received this tick — tracked for SClientTickEnd zeroing.
         self.received_movement_this_tick
             .store(true, Ordering::Relaxed);
@@ -51,16 +56,18 @@ impl JavaClient {
         let old_pos = vehicle_entity.pos.load();
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
+        // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.
+        entity.movement.store(pos - old_pos);
         vehicle_entity.set_rotation(packet.yaw, packet.pitch);
         vehicle_entity
             .on_ground
             .store(packet.on_ground, Ordering::Relaxed);
         vehicle_entity.emit_client_movement(vehicle.as_ref(), pos - old_pos);
-        if let Some(living) = vehicle.get_living_entity() {
-            living.fall(vehicle.as_ref(), pos.y - old_y, packet.on_ground);
-        }
+        vehicle.check_fall_damage(vehicle.as_ref(), pos.y - old_y, packet.on_ground);
 
         let world = player.world();
+        self.update_vehicle_floating(server, &world, vehicle.as_ref());
+
         let vehicle_pos = pos.to_block_pos();
         let check_below = BlockPos::new(vehicle_pos.0.x, vehicle_pos.0.y - 1, vehicle_pos.0.z);
         let in_lava = world.get_block(&vehicle_pos) == &pumpkin_data::Block::LAVA
@@ -101,5 +108,25 @@ impl JavaClient {
             );
         }
         chunker::update_position(player);
+    }
+
+    fn update_vehicle_floating(
+        &self,
+        server: &Server,
+        world: &World,
+        vehicle: &dyn crate::entity::EntityBase,
+    ) {
+        let allow_flight = server
+            .management_hub
+            .settings
+            .allow_flight
+            .load(Ordering::Relaxed);
+        let vehicle_entity = vehicle.get_entity();
+        let floating = !allow_flight
+            && !vehicle.is_flying_vehicle()
+            && !vehicle_entity.has_no_gravity()
+            && world.no_blocks_around(vehicle, vehicle_entity.bounding_box.load());
+        self.client_vehicle_is_floating
+            .store(floating, Ordering::Relaxed);
     }
 }
