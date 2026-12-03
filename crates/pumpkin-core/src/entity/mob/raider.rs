@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::data_component_impl::{CustomNameImpl, EquipmentSlot};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -48,7 +48,7 @@ pub const fn flee_creaking(priority: u8, walk_speed: f64, sprint_speed: f64) -> 
 #[must_use]
 pub fn create_ominous_banner() -> ItemStack {
     use pumpkin_data::data_component::DataComponent;
-    use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl};
+    use pumpkin_data::data_component_impl::DataComponentImpl;
     let mut stack = ItemStack::new(1, &Item::WHITE_BANNER);
     stack.patch.push((
         DataComponent::CustomName,
@@ -63,22 +63,30 @@ pub fn create_ominous_banner() -> ItemStack {
 }
 
 #[must_use]
-pub const fn is_ominous_banner(stack: &ItemStack) -> bool {
-    stack.item.id == Item::WHITE_BANNER.id
+pub fn is_ominous_banner(stack: &ItemStack) -> bool {
+    // The custom name is saved as plain text, so compare text rather than whole components.
+    let name = |stack: &ItemStack| {
+        stack
+            .get_data_component::<CustomNameImpl>()
+            .map(|custom| custom.name.clone().get_text())
+    };
+    let banner = create_ominous_banner();
+    stack.item.id == banner.item.id && stack.item_count == 1 && name(stack) == name(&banner)
 }
 
-/// Vanilla `Raider.ALLOWED_ITEMS`: only dropped ominous banners count.
+/// Vanilla `Raider.ALLOWED_ITEMS`.
 fn is_dropped_ominous_banner(entity: &dyn EntityBase) -> bool {
     entity
         .cast_any()
         .downcast_ref::<ItemEntity>()
         .is_some_and(|item| {
-            is_ominous_banner(
-                &item
-                    .get_item_stack()
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            )
+            item.get_pickup_delay() == 0
+                && is_ominous_banner(
+                    &item
+                        .get_item_stack()
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                )
         })
 }
 
@@ -427,22 +435,28 @@ mod tests {
     async fn only_ominous_banners_attract_raiders() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
-        let dropped = |stack| {
-            ItemEntity::new(
+        let dropped = |stack, pickup_delay| {
+            let item = ItemEntity::new(
                 Entity::new(
                     world.clone(),
                     Vector3::new(0.5, 64.0, 0.5),
                     &EntityType::ITEM,
                 ),
                 stack,
-            )
+            );
+            item.set_pickup_delay(pickup_delay);
+            is_dropped_ominous_banner(&item)
         };
+        let reloaded = create_ominous_banner()
+            .to_nbt()
+            .and_then(|nbt| ItemStack::read_item_stack(&nbt))
+            .ok_or("banner did not survive NBT")?;
 
-        assert!(is_dropped_ominous_banner(&dropped(create_ominous_banner())));
-        assert!(!is_dropped_ominous_banner(&dropped(ItemStack::new(
-            1,
-            &Item::DIAMOND_SWORD
-        ))));
+        assert!(dropped(create_ominous_banner(), 0));
+        assert!(dropped(reloaded, 0));
+        assert!(!dropped(create_ominous_banner(), 1));
+        assert!(!dropped(ItemStack::new(1, &Item::WHITE_BANNER), 0));
+        assert!(!dropped(ItemStack::new(1, &Item::DIAMOND_SWORD), 0));
         world.level.shutdown().await;
         Ok(())
     }
