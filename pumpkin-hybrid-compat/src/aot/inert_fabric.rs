@@ -176,15 +176,36 @@ pub fn code_initializers(metadata: &Value) -> Result<Vec<String>> {
             .as_array()
             .ok_or("se requiere una lista de inicializadores main")?
         {
-            found.push(
-                initializer
-                    .as_str()
-                    .ok_or("se requiere una clase inicializadora sin adaptador")?
-                    .replace('.', "/"),
-            );
+            found.push(initializer_class(initializer)?.replace('.', "/"));
         }
     }
     Ok(found)
+}
+
+/// The class an entrypoint names. Besides Fabric's own adapter, which makes the class with its
+/// constructor, the Kotlin adapter of `fabric-language-kotlin` is served natively: it takes a
+/// Kotlin `object`'s `INSTANCE` and otherwise the constructor (`entry_runners` does both).
+fn initializer_class(initializer: &Value) -> Result<&str> {
+    let (adapter, value) = match initializer {
+        Value::String(value) => ("default", value.as_str()),
+        Value::Object(entry) => (
+            entry.get("adapter").and_then(Value::as_str).unwrap_or("default"),
+            entry
+                .get("value")
+                .and_then(Value::as_str)
+                .ok_or("entrypoints: se requiere \"value\"")?,
+        ),
+        _ => return Err("entrypoints: se requiere una clase inicializadora".into()),
+    };
+    if adapter != "default" && adapter != "kotlin" {
+        return Err(format!("entrypoints: adaptador de lenguaje \"{adapter}\" fuera del perfil").into());
+    }
+    // shortcut: `Class::member` entrypoints (a method or a property) are refused; serve them
+    // when a mod in the corpus declares one.
+    if value.contains("::") {
+        return Err(format!("entrypoints: {value} nombra un miembro; se requiere una clase").into());
+    }
+    Ok(value)
 }
 
 /// A Fabric JAR's `main` initializers: see `code_initializers`.
@@ -790,6 +811,21 @@ mod tests {
             writer.write_all(bytes).unwrap();
         }
         writer.finish().unwrap().into_inner()
+    }
+
+    #[test]
+    fn kotlin_entrypoints_name_their_class() {
+        let metadata: Value = serde_json::from_str(
+            r#"{"entrypoints":{"main":["a.B",{"adapter":"kotlin","value":"c.D"}]}}"#,
+        )
+        .unwrap();
+        assert_eq!(code_initializers(&metadata).unwrap(), ["a/B", "c/D"]);
+        for refused in [
+            r#"{"entrypoints":{"main":[{"adapter":"scala","value":"c.D"}]}}"#,
+            r#"{"entrypoints":{"main":[{"adapter":"kotlin","value":"c.D::init"}]}}"#,
+        ] {
+            assert!(code_initializers(&serde_json::from_str(refused).unwrap()).is_err());
+        }
     }
 
     #[test]

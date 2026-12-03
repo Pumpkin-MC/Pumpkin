@@ -1322,20 +1322,33 @@ pub(super) fn entry_runners(parsed: &mut [ClassFile<'_>], entrypoints: &BTreeSet
             .methods
             .iter()
             .any(|method| method.name == "<init>" && method.descriptor.to_string() == "()V");
+        let name = class.this_class.to_string();
+        // A Kotlin `object` is its `INSTANCE`, as the Kotlin adapter takes it.
+        let instance = format!("L{name};");
+        let object = class.fields.iter().any(|field| {
+            field.name == "INSTANCE"
+                && field.access_flags.contains(FieldAccessFlags::STATIC)
+                && field.descriptor.to_string() == instance
+        });
         let Some(descriptor) = method_descriptor("()V") else {
             continue;
         };
-        if server_owned || !constructor {
+        if server_owned || !(constructor || object) {
             continue;
         }
-        let name = class.this_class.to_string();
-        let ops = vec![
-            Opcode::New(Cow::Owned(name.clone())),
-            Opcode::Dup,
-            Opcode::Invokespecial(member_ref(&name, "<init>", "()V")),
+        let mut ops = if object {
+            vec![Opcode::Getstatic(member_ref(&name, "INSTANCE", &instance))]
+        } else {
+            vec![
+                Opcode::New(Cow::Owned(name.clone())),
+                Opcode::Dup,
+                Opcode::Invokespecial(member_ref(&name, "<init>", "()V")),
+            ]
+        };
+        ops.extend([
             Opcode::Invokevirtual(member_ref(&name, "onInitialize", "()V")),
             Opcode::Return,
-        ];
+        ]);
         class.methods.push(MethodInfo {
             access_flags: MethodAccessFlags::PUBLIC
                 | MethodAccessFlags::STATIC

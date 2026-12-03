@@ -26,6 +26,23 @@ opt-level = 2
 [profile.dev.package.pumpkin-util]
 opt-level = 2
 
+# The AOT compiler runs in the host on a mod's first start: unoptimized, a large mod
+# (Cobblemon, 12 000 methods) takes over an hour instead of about twenty minutes.
+[profile.dev.package.pumpkin-hybrid-compat]
+opt-level = 2
+
+[profile.dev.package.cranelift-codegen]
+opt-level = 2
+
+[profile.dev.package.cranelift-frontend]
+opt-level = 2
+
+[profile.dev.package.regalloc2]
+opt-level = 2
+
+[profile.dev.package.cafebabe]
+opt-level = 2
+
 # For performance measurements: release code in many units and incremental, which keeps each
 # rustc's memory lower than `--release` (whose `pumpkin_data` stalled a 15 GiB machine).
 [profile.perf]

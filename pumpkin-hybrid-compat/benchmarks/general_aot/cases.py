@@ -17,7 +17,12 @@ special['obj'] = [0, 1, 2, 3, 4, 7]
 def parameters(descriptor):
     inner, kinds, i = descriptor[1:descriptor.index(')')], [], 0
     while i < len(inner):
-        if inner[i] == 'L':
+        if inner[i] == '[':
+            # An array argument has no case form: the method gets no cases.
+            while inner[i] == '[': i += 1
+            i = inner.index(';', i) + 1 if inner[i] == 'L' else i + 1
+            kinds.append('arr')
+        elif inner[i] == 'L':
             end = inner.index(';', i)
             kinds.append('str' if inner[i:end + 1] == 'Ljava/lang/String;' else 'obj')
             i = end + 1
@@ -48,6 +53,7 @@ lines = []
 for row in open(manifest):
     symbol, cls, name, desc = row.rstrip('\n').split('\t')
     params = parameters(desc)
+    if 'arr' in params: continue
     tuples = []
     for i in range(12):
         tuples.append([special[t][(i + k) % len(special[t])] for k, t in enumerate(params)])

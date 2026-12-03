@@ -3980,3 +3980,19 @@ Los plugins Bukkit compilados enteros funcionan igual en una instancia de un mod
 | Missing Colors 3.1.1 y PuddingAPI | 5/5 |
 
 Las tres diferencias son la misma: el servidor envía la clave traducible `command.unknown.command`, y el cliente 1.21.1 la escribe «Unknown or incomplete command, see below for error», mientras que el cliente 26.3 de la referencia escribe «Unknown or incomplete command. See below for error».
+
+### Mods en Kotlin
+
+Un mod escrito en Kotlin llega como bytecode JVM normal, así que el compilador general lo compila como cualquier JAR. Cobblemon 1.8.4 tiene 11 706 métodos y compila entero. Lo propio de Kotlin es su runtime (`kotlin-stdlib`, `kotlin-reflect`, corrutinas, `kotlinx-*`), que el mod trae anidado en `fabric-language-kotlin`. Ese runtime se trata como una biblioteca más del grupo: se compila solo lo que el mod alcanza.
+
+- **Adaptador.** Un punto de entrada `{"adapter": "kotlin", "value": "a.B"}` se sirve en nativo, como lo hace el `KotlinAdapter` de fabric-language-kotlin. Un `object` de Kotlin se toma por su campo estático `INSTANCE` (`entry_runners`); una clase, por su constructor. Se rechazan los otros adaptadores y las entradas `Clase::miembro`.
+- **Comprobaciones de nulos.** `Intrinsics.checkNotNull*` y `areEqual`, que el compilador de Kotlin emite en cada función, se generan en línea como `Objects.requireNonNull` y `Objects.equals`. En Cobblemon son la clase más llamada: 5 600 llamadas. Una comprobación que falla lanza `NullPointerException` sin el texto de Kotlin.
+- **Medida contra la JVM.** `kotlin-stdlib` 2.2.20 se compila sola (1 335 métodos estáticos) y se compara con la JVM como Minecraft (`aot-general-run` y `Oracle.java`). Coinciden 901 de 1 018 métodos medidos (88,5 %). Las 117 diferencias se reparten en tres grupos:
+  - **Objetos falsos del oráculo:** 45 en `kotlin/ranges`, más `repeat`, `check` y `require`. El oráculo pasa las interfaces de Kotlin (`ClosedRange`, `Function1`) como objetos falsos del servidor.
+  - **Consola y ficheros:** 34 en `kotlin/io` y `kotlin/io/path`, que tocan `System.out` y el sistema de ficheros.
+  - **`kotlin/time`:** 26, porque `java.util.concurrent.TimeUnit` aún no tiene modelo.
+
+  Lo que la stdlib aún no compila: `CharSequence` como interfaz (185 sitios), la aritmética sin signo de `Integer` y `Long` (130) y `StringBuilder.append`/`Appendable` con otros tipos (86).
+- **Pendiente con causa.**
+  - **Runtime compartido:** compartir el runtime de Kotlin entre varios mods no tiene caso en el modpack de Cobblemon, porque Cobblemon es su único mod Kotlin. Además exigiría enlazar un módulo con otro.
+  - **Kotlin for Forge:** el lenguaje `kotlinforforge` de NeoForge se sigue rechazando hasta que un mod del corpus lo use.

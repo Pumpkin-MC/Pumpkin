@@ -68,6 +68,9 @@ pub(super) enum ObjectsCall {
     /// `isNull` and `nonNull`, which only look at the reference.
     IsNull,
     NonNull,
+    /// Kotlin's `Intrinsics.checkNotNull*`: `requireNonNull` without a result.
+    CheckNotNull,
+    CheckNotNullMessage,
 }
 
 impl ObjectsCall {
@@ -77,6 +80,8 @@ impl ObjectsCall {
             Self::RequireNonNullMessage => (&[Kind::Ref, Kind::Ref], Kind::Ref),
             Self::Equals => (&[Kind::Ref, Kind::Ref], Kind::Int),
             Self::HashCode | Self::Hash | Self::IsNull | Self::NonNull => (&[Kind::Ref], Kind::Int),
+            Self::CheckNotNull => (&[Kind::Ref], Kind::Void),
+            Self::CheckNotNullMessage => (&[Kind::Ref, Kind::Ref], Kind::Void),
         }
     }
 
@@ -87,6 +92,9 @@ impl ObjectsCall {
 }
 
 pub(super) fn objects_call(member: &MemberRef<'_>) -> Option<ObjectsCall> {
+    if member.class_name == KOTLIN_INTRINSICS {
+        return kotlin_intrinsic(member);
+    }
     if member.class_name != "java/util/Objects" {
         return None;
     }
@@ -106,6 +114,30 @@ pub(super) fn objects_call(member: &MemberRef<'_>) -> Option<ObjectsCall> {
             ("hash", "([Ljava/lang/Object;)I") => ObjectsCall::Hash,
             ("isNull", "(Ljava/lang/Object;)Z") => ObjectsCall::IsNull,
             ("nonNull", "(Ljava/lang/Object;)Z") => ObjectsCall::NonNull,
+            _ => return None,
+        },
+    )
+}
+
+/// The class of the checks the Kotlin compiler emits in every function: the most called
+/// class of a Kotlin mod (Cobblemon: 5 600 calls). They are served as `Objects`' are; the rest
+/// of the Kotlin standard library compiles from its bytecode.
+const KOTLIN_INTRINSICS: &str = "kotlin/jvm/internal/Intrinsics";
+
+// shortcut: a failed check throws a `NullPointerException` without Kotlin's message (the
+// parameter or expression); give it the message if a mod prints or matches it.
+fn kotlin_intrinsic(member: &MemberRef<'_>) -> Option<ObjectsCall> {
+    Some(
+        match (
+            member.name_and_type.name.as_ref(),
+            member.name_and_type.descriptor.as_ref(),
+        ) {
+            ("checkNotNull", "(Ljava/lang/Object;)V") => ObjectsCall::CheckNotNull,
+            (
+                "checkNotNull" | "checkNotNullParameter" | "checkNotNullExpressionValue",
+                "(Ljava/lang/Object;Ljava/lang/String;)V",
+            ) => ObjectsCall::CheckNotNullMessage,
+            ("areEqual", "(Ljava/lang/Object;Ljava/lang/Object;)Z") => ObjectsCall::Equals,
             _ => return None,
         },
     )
@@ -981,6 +1013,10 @@ impl Emitter<'_> {
             ObjectsCall::RequireNonNull | ObjectsCall::RequireNonNullMessage => {
                 super::null_check(b, status, result, values[0]);
                 values[0]
+            }
+            ObjectsCall::CheckNotNull | ObjectsCall::CheckNotNullMessage => {
+                super::null_check(b, status, result, values[0]);
+                return Ok(());
             }
             ObjectsCall::Equals => {
                 // `a == b || (a != null && a.equals(b))`.
