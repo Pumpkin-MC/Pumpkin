@@ -285,6 +285,23 @@ impl CommandExecutor for SpreadPlayersExecutor {
         };
 
         let pile_count = if respect_teams { 1 } else { targets.len() };
+        let error_type = if respect_teams {
+            &FAILED_TEAMS_ERROR_TYPE
+        } else {
+            &FAILED_ENTITIES_ERROR_TYPE
+        };
+        let spread_failure = move |min_distance: f64| {
+            error_type.create_without_context(
+                TextComponent::text(pile_count.to_string()),
+                TextComponent::text(format!("{center_x:.2}")),
+                TextComponent::text(format!("{center_z:.2}")),
+                TextComponent::text(format!("{min_distance:.2}")),
+            )
+        };
+        // A safe ground block must be strictly below max_height.
+        if max_height == min_y {
+            return Err(spread_failure(0.0));
+        }
 
         // Vanilla loads and generates every chunk it checks. Pumpkin fetches chunks
         // asynchronously, so the spread finishes in a task and reports from there.
@@ -298,21 +315,7 @@ impl CommandExecutor for SpreadPlayersExecutor {
             if let Err(min_distance) =
                 spread_positions(&world, &mut piles, spread_distance, max_height, &area).await
             {
-                let error_type = if respect_teams {
-                    &FAILED_TEAMS_ERROR_TYPE
-                } else {
-                    &FAILED_ENTITIES_ERROR_TYPE
-                };
-                source.send_error(
-                    error_type
-                        .create_without_context(
-                            TextComponent::text(pile_count.to_string()),
-                            TextComponent::text(format!("{center_x:.2}")),
-                            TextComponent::text(format!("{center_z:.2}")),
-                            TextComponent::text(format!("{min_distance:.2}")),
-                        )
-                        .message,
-                );
+                source.send_error(spread_failure(min_distance).message);
                 return;
             }
 
