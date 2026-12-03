@@ -2725,7 +2725,14 @@ fn entry_stacks(
             if index != start && casts_clone(&code[index - 1].1, opcode) {
                 // The clone's own type: the cast cannot fail.
             } else {
-                step(opcode, &mut stack, class, context, candidate.result)?;
+                step(opcode, &mut stack, class, context, candidate.result).map_err(|reason| {
+                    // With `PUMPKIN_AOT_TRACE`, where: the reason alone keys the rejection counts.
+                    if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+                        format!("{reason} @{} {opcode:?} {stack:?}", code[index].0)
+                    } else {
+                        reason
+                    }
+                })?;
             }
             if stack.len() > 64 {
                 return Err("pila demasiado profunda".to_owned());
@@ -6979,9 +6986,30 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
     let mut seen = BTreeSet::new();
     let mut classes = Vec::new();
     let mut mixin_classes = Vec::new();
+    // The classes of the mods' own JARs; a library JAR (no initializers, no mixins), as those a
+    // Fabric mod nests, adds only what they reach.
+    let mut mod_classes = Vec::new();
+    let mut libraries = false;
     for jar in jars {
+        let first = classes.len();
         jar_classes(jar, &mut seen, &mut classes)?;
-        mixin_classes.extend(mixins::configured(&jar_resources(jar)?, fml));
+        let configured = mixins::configured(&jar_resources(jar)?, fml);
+        let library = fml.is_none()
+            && configured.is_empty()
+            && super::inert_fabric::fabric_initializers(jar).is_ok_and(|found| found.is_empty());
+        if library {
+            libraries = true;
+        } else {
+            mod_classes.extend(
+                classes[first..]
+                    .iter()
+                    .filter_map(|bytes| Some(cafebabe::parse_class(bytes).ok()?.this_class.to_string())),
+            );
+        }
+        mixin_classes.extend(configured);
+    }
+    if libraries && !mod_classes.is_empty() {
+        (classes, seen) = loaded_classes(classes, &mod_classes, None)?;
     }
     if neoforge {
         let mut roots = mixin_classes.clone();
@@ -6992,7 +7020,7 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
                 roots.push(super::bukkit::PluginDescriptor::read(jar)?.main);
             }
         }
-        (classes, seen) = loaded_classes(classes, &roots, fml.unwrap_or(mixins::Fml::NeoForge))?;
+        (classes, seen) = loaded_classes(classes, &roots, Some(fml.unwrap_or(mixins::Fml::NeoForge)))?;
     }
     let entrypoints = if neoforge {
         BTreeSet::new()
@@ -7010,7 +7038,7 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
 fn loaded_classes(
     classes: Vec<Vec<u8>>,
     roots: &[String],
-    fml: mixins::Fml,
+    fml: Option<mixins::Fml>,
 ) -> Result<(Vec<Vec<u8>>, BTreeSet<String>)> {
     let parsed: Vec<_> = classes
         .iter()
@@ -7021,7 +7049,9 @@ fn loaded_classes(
         .enumerate()
         .filter_map(|(index, bytes)| Some((cafebabe::parse_class(bytes).ok()?.this_class.to_string(), index)))
         .collect();
-    let mut pending: Vec<String> = mixins::neoforge_mods(&parsed, fml)
+    let mut pending: Vec<String> = fml
+        .map(|fml| mixins::neoforge_mods(&parsed, fml))
+        .unwrap_or_default()
         .into_iter()
         .map(|module| module.class)
         .chain(roots.iter().map(|name| name.replace('.', "/")))
@@ -7762,10 +7792,13 @@ fn compile_woven(
         mixins::class_casts(&mut parsed, &host_classes);
         mixins::random_overrides(&mut parsed);
     }
-    if neoforge {
+    // A mod's subclasses of the server's classes, as Fabric's and NeoForge's blocks and
+    // entities, are server objects that keep their fields and run their constructors on it.
+    let server_objects = neoforge || host::against_minecraft(&host_classes);
+    if server_objects {
         mixins::hosted_constructors(&mut parsed, &host_classes, &server_mixins);
     }
-    let mut plain = plain_classes(&parsed, &host_classes, &server_mixins, neoforge);
+    let mut plain = plain_classes(&parsed, &host_classes, &server_mixins, server_objects);
     plain.neoforge = neoforge;
     plain.subscribers = subscribers;
     emitter.string_id = plain.ids[strings::STRING];
