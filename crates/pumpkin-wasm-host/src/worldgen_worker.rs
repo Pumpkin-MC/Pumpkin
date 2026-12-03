@@ -36,6 +36,8 @@ const WORKER_PHASE_FUEL_BUDGET: u64 = 500_000_000;
 
 /// Structure placement asks `structure_surface` / `structure_biome` for many positions per chunk.
 const WORKER_QUERY_FUEL_BUDGET: u64 = WORKER_PHASE_FUEL_BUDGET / 10;
+/// Fuel a host import charges per block or byte it touches, since fuel only meters Wasm code.
+const HOST_FUEL_PER_UNIT: u64 = 16;
 
 const SECTION_VOLUME: usize = 16 * 16 * 16;
 const COLUMN_COUNT: usize = 16 * 16;
@@ -251,76 +253,6 @@ fn block_state(state_id: u32) -> &'static pumpkin_data::BlockState {
     )
 }
 
-fn rotate_cardinal(dir: &str, rotation: Rotation) -> &str {
-    match rotation {
-        Rotation::None => dir,
-        Rotation::Clockwise90 => match dir {
-            "north" => "east",
-            "east" => "south",
-            "south" => "west",
-            "west" => "north",
-            other => other,
-        },
-        Rotation::Rotate180 => match dir {
-            "north" => "south",
-            "south" => "north",
-            "east" => "west",
-            "west" => "east",
-            other => other,
-        },
-        Rotation::CounterClockwise90 => match dir {
-            "north" => "west",
-            "west" => "south",
-            "south" => "east",
-            "east" => "north",
-            other => other,
-        },
-    }
-}
-
-fn mirror_cardinal(dir: &str, mirror: Mirror) -> &str {
-    match mirror {
-        Mirror::None => dir,
-        Mirror::LeftRight => match dir {
-            "north" => "south",
-            "south" => "north",
-            other => other,
-        },
-        Mirror::FrontBack => match dir {
-            "east" => "west",
-            "west" => "east",
-            other => other,
-        },
-    }
-}
-
-fn transform_block_state_props(state_id: u16, transform: impl Fn(&str, &str) -> String) -> u16 {
-    let Some(id) = pumpkin_data::BlockStateId::new(state_id) else {
-        return state_id;
-    };
-    let block = pumpkin_data::Block::from_state_id(id);
-    let Some(props) = block.properties(id) else {
-        return state_id;
-    };
-    let pairs: Vec<(String, String)> = props
-        .to_props()
-        .into_iter()
-        .map(|prop| {
-            let k = prop.key_str().to_string();
-            let new_v = transform(&k, prop.value_str());
-            (k, new_v)
-        })
-        .collect();
-    let parsed: Vec<pumpkin_data::Property> = pairs
-        .iter()
-        .filter_map(|(k, v)| pumpkin_data::Property::from_str_pair(k, v))
-        .collect();
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        block.from_properties(&parsed).to_state_id(block).as_u16()
-    }))
-    .unwrap_or(state_id)
-}
-
 fn matches_heightmap(state_id: u16, kind: HeightmapKind) -> bool {
     if state_id == 0 {
         return false;
@@ -377,52 +309,15 @@ fn is_block_in_tag(state_id: u32, tag: &str) -> bool {
         .unwrap_or(false)
 }
 
-fn rotate_block_state(state_id: u16, rotation: Rotation) -> u16 {
-    if rotation == Rotation::None {
-        return state_id;
-    }
-    transform_block_state_props(state_id, |k, v| match k {
-        "facing" => rotate_cardinal(v, rotation).to_string(),
-        "axis" => match (v, rotation) {
-            ("x", Rotation::Clockwise90 | Rotation::CounterClockwise90) => "z".to_string(),
-            ("z", Rotation::Clockwise90 | Rotation::CounterClockwise90) => "x".to_string(),
-            _ => v.to_string(),
-        },
-        "rotation" => v.parse::<u8>().map_or_else(
-            |_| v.to_string(),
-            |r| {
-                let delta = match rotation {
-                    Rotation::None => 0,
-                    Rotation::Clockwise90 => 4,
-                    Rotation::Rotate180 => 8,
-                    Rotation::CounterClockwise90 => 12,
-                };
-                ((r + delta) % 16).to_string()
-            },
-        ),
-        _ => v.to_string(),
-    })
-}
-
-fn mirror_block_state(state_id: u16, mirror: Mirror) -> u16 {
-    if mirror == Mirror::None {
-        return state_id;
-    }
-    transform_block_state_props(state_id, |k, v| match k {
-        "facing" => mirror_cardinal(v, mirror).to_string(),
-        "rotation" => v.parse::<u8>().map_or_else(
-            |_| v.to_string(),
-            |r| {
-                let mirrored = match mirror {
-                    Mirror::None => r,
-                    Mirror::LeftRight => (8u8.wrapping_sub(r)) & 15,
-                    Mirror::FrontBack => (16u8.wrapping_sub(r)) & 15,
-                };
-                mirrored.to_string()
-            },
-        ),
-        _ => v.to_string(),
-    })
+/// The state of `state_id` after `transform`, or `-1` for an unknown state.
+fn transform_state(
+    state_id: u32,
+    transform: impl FnOnce(pumpkin_data::BlockStateId) -> &'static pumpkin_data::BlockState,
+) -> i32 {
+    u16::try_from(state_id)
+        .ok()
+        .and_then(pumpkin_data::BlockStateId::new)
+        .map_or(-1, |id| i32::from(transform(id).id.as_u16()))
 }
 
 fn read_nbt_compound(bytes: &[u8]) -> Result<NbtCompound, pumpkin_nbt::Error> {
@@ -597,8 +492,10 @@ impl HostWorldgenChunkBuffer {
         let world_x = chunk_pos::start_block_x(self.x) + x;
         let world_z = chunk_pos::start_block_z(self.z) + z;
         let proto = self.center_chunk_mut();
-        for (y, state_id) in (min_y..).zip(le_u16s(states)) {
-            if local_y(proto, y).is_some() {
+        for (y, state_id) in (i64::from(min_y)..).zip(le_u16s(states)) {
+            if let Ok(y) = i32::try_from(y)
+                && local_y(proto, y).is_some()
+            {
                 proto.set_block_state(world_x, y, world_z, block_state(u32::from(state_id)));
             }
         }
@@ -747,12 +644,13 @@ impl HostWorldgenChunkBuffer {
     }
 
     fn set_neighbor_block(&mut self, dx: i32, y: i32, dz: i32, state_id: u32) {
-        let world_x = chunk_pos::start_block_x(self.x) + dx;
-        let world_z = chunk_pos::start_block_z(self.z) + dz;
+        let start_x = chunk_pos::start_block_x(self.x);
+        let start_z = chunk_pos::start_block_z(self.z);
+        // A neighbor only exists for offsets inside the 3x3 region, so the sums below can't overflow.
         if let Some(proto) = self.neighbor_chunk_mut(dx.div_euclid(16), dz.div_euclid(16))
             && local_y(proto, y).is_some()
         {
-            proto.set_block_state(world_x, y, world_z, block_state(state_id));
+            proto.set_block_state(start_x + dx, y, start_z + dz, block_state(state_id));
         }
     }
 
@@ -802,9 +700,10 @@ impl HostWorldgenChunkBuffer {
                 continue;
             };
 
-            let mut rx = block.pos.x;
+            // Template positions aren't bounded by its size, so transform them in i64.
+            let mut rx = i64::from(block.pos.x);
             let ry = block.pos.y;
-            let mut rz = block.pos.z;
+            let mut rz = i64::from(block.pos.z);
             match mir {
                 Mirror::LeftRight => rz = -rz,
                 Mirror::FrontBack => rx = -rx,
@@ -817,9 +716,11 @@ impl HostWorldgenChunkBuffer {
                 Rotation::CounterClockwise90 => (rz, -rx),
             };
 
-            let rel_x = dx + tx;
-            let rel_z = dz + tz;
-            let Some(target_y) = y.checked_add(ry) else {
+            let (Ok(rel_x), Ok(rel_z), Some(target_y)) = (
+                i32::try_from(i64::from(dx) + tx),
+                i32::try_from(i64::from(dz) + tz),
+                y.checked_add(ry),
+            ) else {
                 continue;
             };
             if let Some(proto) = self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
@@ -923,6 +824,32 @@ fn chunk<'a>(caller: &'a WorkerCaller<'_>) -> Option<&'a HostWorldgenChunkBuffer
     caller.data().chunk.as_ref()
 }
 
+/// Takes fuel for host work over `units` blocks or bytes, trapping like Wasm would when it runs out.
+fn charge(caller: &mut WorkerCaller<'_>, units: usize) -> wasmtime::Result<()> {
+    let cost = (units as u64).saturating_mul(HOST_FUEL_PER_UNIT);
+    let left = caller
+        .get_fuel()?
+        .checked_sub(cost)
+        .ok_or_else(|| wasmtime::Error::msg("worker ran out of fuel in a host call"))?;
+    caller.set_fuel(left)
+}
+
+/// The height of the chunk being generated, which bounds a column scan.
+fn chunk_height(caller: &WorkerCaller<'_>) -> usize {
+    chunk(caller).map_or(0, |buf| buf.height as usize)
+}
+
+/// How many blocks `fill_cuboid` would write, after clipping to the chunk.
+fn cuboid_volume(caller: &WorkerCaller<'_>, min: (i32, i32, i32), max: (i32, i32, i32)) -> usize {
+    let span = |lo: i32, hi: i32| usize::try_from(i64::from(hi) - i64::from(lo) + 1).unwrap_or(0);
+    chunk(caller).map_or(0, |buf| {
+        let ys = clip_y(buf.center_chunk(), min.1, max.1);
+        span(min.0.max(0), max.0.min(15))
+            .saturating_mul(span(*ys.start(), *ys.end()))
+            .saturating_mul(span(min.2.max(0), max.2.min(15)))
+    })
+}
+
 fn chunk_mut<'a>(caller: &'a mut WorkerCaller<'_>) -> Option<&'a mut HostWorldgenChunkBuffer> {
     caller.data_mut().chunk.as_mut()
 }
@@ -930,9 +857,11 @@ fn chunk_mut<'a>(caller: &'a mut WorkerCaller<'_>) -> Option<&'a mut HostWorldge
 fn memory_and_chunk<'a>(
     caller: &'a mut WorkerCaller<'_>,
 ) -> wasmtime::Result<(&'a mut [u8], Option<&'a mut HostWorldgenChunkBuffer>)> {
+    // Not cached yet while the module's start function runs.
     let memory = caller
         .data()
         .memory
+        .or_else(|| caller.get_export("memory")?.into_memory())
         .ok_or_else(|| wasmtime::Error::msg("worker exports no memory"))?;
     let (mem, state) = memory.data_and_store_mut(caller);
     Ok((mem, state.chunk.as_mut()))
@@ -1008,10 +937,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         "rotate_block_state",
         |state_id: u32, rotation: i32| -> wasmtime::Result<i32> {
             let rotation = rotation_from_abi(rotation)?;
-            Ok(
-                u16::try_from(state_id)
-                    .map_or(-1, |id| i32::from(rotate_block_state(id, rotation))),
-            )
+            Ok(transform_state(state_id, |id| id.rotate(rotation)))
         },
     )?;
     linker.func_wrap(
@@ -1019,7 +945,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         "mirror_block_state",
         |state_id: u32, mirror: i32| -> wasmtime::Result<i32> {
             let mirror = mirror_from_abi(mirror)?;
-            Ok(u16::try_from(state_id).map_or(-1, |id| i32::from(mirror_block_state(id, mirror))))
+            Ok(transform_state(state_id, |id| id.mirror(mirror)))
         },
     )?;
 
@@ -1122,39 +1048,55 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
     linker.func_wrap(
         HOST_MODULE,
         "get_top_y",
-        |caller: WorkerCaller<'_>, x: i32, z: i32| {
-            chunk(&caller).map_or(0, |buf| {
+        |mut caller: WorkerCaller<'_>, x: i32, z: i32| -> wasmtime::Result<i32> {
+            let units = chunk_height(&caller);
+            charge(&mut caller, units)?;
+            Ok(chunk(&caller).map_or(0, |buf| {
                 buf.get_top_y_by_kind(x, z, HeightmapKind::WorldSurface)
-            })
+            }))
         },
     )?;
     linker.func_wrap(
         HOST_MODULE,
         "get_top_y_by_kind",
-        |caller: WorkerCaller<'_>, x: i32, z: i32, kind: i32| -> wasmtime::Result<i32> {
+        |mut caller: WorkerCaller<'_>, x: i32, z: i32, kind: i32| -> wasmtime::Result<i32> {
             let kind = HeightmapKind::from_abi(kind)?;
+            let units = chunk_height(&caller);
+            charge(&mut caller, units)?;
             Ok(chunk(&caller).map_or(0, |buf| buf.get_top_y_by_kind(x, z, kind)))
         },
     )?;
     linker.func_wrap(
         HOST_MODULE,
         "fill_layer",
-        |mut caller: WorkerCaller<'_>, y: i32, state_id: u32| {
+        |mut caller: WorkerCaller<'_>, y: i32, state_id: u32| -> wasmtime::Result<()> {
+            let units = cuboid_volume(&caller, (0, y, 0), (15, y, 15));
+            charge(&mut caller, units)?;
             if let Some(buf) = chunk_mut(&mut caller) {
                 buf.fill_cuboid((0, y, 0), (15, y, 15), state_id);
             }
+            Ok(())
         },
     )?;
     linker.func_wrap(
         HOST_MODULE,
         "fill_range",
-        |mut caller: WorkerCaller<'_>, x: i32, min_y: i32, max_y: i32, z: i32, state_id: u32| {
-            if let Some(buf) = chunk_mut(&mut caller)
-                && in_chunk(x)
-                && in_chunk(z)
-            {
+        |mut caller: WorkerCaller<'_>,
+         x: i32,
+         min_y: i32,
+         max_y: i32,
+         z: i32,
+         state_id: u32|
+         -> wasmtime::Result<()> {
+            if !in_chunk(x) || !in_chunk(z) {
+                return Ok(());
+            }
+            let units = cuboid_volume(&caller, (x, min_y, z), (x, max_y, z));
+            charge(&mut caller, units)?;
+            if let Some(buf) = chunk_mut(&mut caller) {
                 buf.fill_cuboid((x, min_y, z), (x, max_y, z), state_id);
             }
+            Ok(())
         },
     )?;
     linker.func_wrap(
@@ -1167,10 +1109,15 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          max_x: i32,
          max_y: i32,
          max_z: i32,
-         state_id: u32| {
+         state_id: u32|
+         -> wasmtime::Result<()> {
+            let (min, max) = ((min_x, min_y, min_z), (max_x, max_y, max_z));
+            let units = cuboid_volume(&caller, min, max);
+            charge(&mut caller, units)?;
             if let Some(buf) = chunk_mut(&mut caller) {
-                buf.fill_cuboid((min_x, min_y, min_z), (max_x, max_y, max_z), state_id);
+                buf.fill_cuboid(min, max, state_id);
             }
+            Ok(())
         },
     )?;
 
@@ -1179,6 +1126,8 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         "get_heightmap_by_kind",
         |mut caller: WorkerCaller<'_>, kind: i32, out_ptr: u32| -> wasmtime::Result<i32> {
             let kind = HeightmapKind::from_abi(kind)?;
+            let units = COLUMN_COUNT * chunk_height(&caller);
+            charge(&mut caller, units)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let out = guest_bytes_mut(mem, out_ptr, COLUMN_COUNT * 4)?;
             let Some(buf) = buf else {
@@ -1203,6 +1152,8 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          out_ptr: u32,
          out_cap: u32|
          -> wasmtime::Result<i32> {
+            let units = chunk_height(&caller);
+            charge(&mut caller, units)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let states = buf.map_or_else(Vec::new, |buf| buf.get_column_blocks(x, z, min_y, max_y));
             write_u16s(mem, out_ptr, &states[..states.len().min(out_cap as usize)])?;
@@ -1219,6 +1170,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          ptr: u32,
          count: u32|
          -> wasmtime::Result<()> {
+            charge(&mut caller, count as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let states = guest_bytes(mem, ptr, guest_len(count, 2)?)?;
             if let Some(buf) = buf {
@@ -1231,6 +1183,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "set_blocks_batch",
         |mut caller: WorkerCaller<'_>, ptr: u32, count: u32| -> wasmtime::Result<()> {
+            charge(&mut caller, count as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let entries = guest_bytes(mem, ptr, guest_len(count, BLOCK_ENTRY_SIZE)?)?;
             if let Some(buf) = buf {
@@ -1243,6 +1196,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "get_section_blocks",
         |mut caller: WorkerCaller<'_>, section_y: i32, out_ptr: u32| -> wasmtime::Result<i32> {
+            charge(&mut caller, SECTION_VOLUME)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             guest_range(out_ptr, SECTION_VOLUME * 2, mem.len())?;
             let Some(buf) = buf else {
@@ -1260,6 +1214,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          ptr: u32,
          count: u32|
          -> wasmtime::Result<()> {
+            charge(&mut caller, count as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let states = guest_bytes(mem, ptr, guest_len(count, 2)?)?;
             if let Some(buf) = buf
@@ -1336,6 +1291,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          err_ptr: u32,
          err_cap: u32|
          -> wasmtime::Result<i32> {
+            charge(&mut caller, nbt_len as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let nbt = guest_bytes(mem, nbt_ptr, nbt_len as usize)?;
             let result = buf
@@ -1359,6 +1315,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          err_ptr: u32,
          err_cap: u32|
          -> wasmtime::Result<i32> {
+            charge(&mut caller, usize::try_from(nbt_len).unwrap_or(0))?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let entity_type = guest_str(mem, type_ptr, type_len)?;
             // A negative length means no NBT.
@@ -1389,6 +1346,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          -> wasmtime::Result<i32> {
             let rotation = rotation_from_abi(rotation)?;
             let mirror = mirror_from_abi(mirror)?;
+            charge(&mut caller, nbt_len as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let nbt = guest_bytes(mem, nbt_ptr, nbt_len as usize)?;
             let result = buf
@@ -1430,6 +1388,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "set_neighbor_blocks_batch",
         |mut caller: WorkerCaller<'_>, ptr: u32, count: u32| -> wasmtime::Result<()> {
+            charge(&mut caller, count as usize)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let entries = guest_bytes(mem, ptr, guest_len(count, NEIGHBOR_ENTRY_SIZE)?)?;
             if let Some(buf) = buf {
@@ -1513,6 +1472,8 @@ impl Drop for ScopedChunkGuard<'_> {
 #[derive(Default)]
 struct MemoryBudget {
     used: usize,
+    /// What the last approved growth added, returned if wasmtime then fails it.
+    last_growth: usize,
 }
 
 impl ResourceLimiter for MemoryBudget {
@@ -1520,15 +1481,26 @@ impl ResourceLimiter for MemoryBudget {
         &mut self,
         current: usize,
         desired: usize,
-        _maximum: Option<usize>,
+        maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
+        if maximum.is_some_and(|maximum| desired > maximum) {
+            return Ok(false);
+        }
         match self.used.saturating_sub(current).checked_add(desired) {
             Some(used) if used <= WORKER_MEMORY_LIMIT_BYTES => {
+                self.last_growth = used.saturating_sub(self.used);
                 self.used = used;
                 Ok(true)
             }
             _ => Ok(false),
         }
+    }
+
+    fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
+        self.used = self
+            .used
+            .saturating_sub(std::mem::take(&mut self.last_growth));
+        Ok(())
     }
 
     fn table_growing(
@@ -1590,7 +1562,7 @@ impl SyncWasmWorldgen {
         add_host_functions(&mut linker)?;
         let module = Module::new(&engine, wasm_bytes)?;
         let instance_pre = linker.instantiate_pre(&module)?;
-        Ok(Self {
+        let worldgen = Self {
             engine,
             instance_pre,
             dimension,
@@ -1599,7 +1571,11 @@ impl SyncWasmWorldgen {
             pool: SegQueue::new(),
             workers_created: AtomicUsize::new(0),
             disabled: AtomicBool::new(false),
-        })
+        };
+        // Missing exports or a failing `wg_init` should fail here, before the world uses it.
+        let worker = worldgen.checkout()?;
+        worldgen.release(worker);
+        Ok(worldgen)
     }
 
     #[must_use]
@@ -1639,6 +1615,10 @@ impl SyncWasmWorldgen {
                 ptr
             };
             init.call(&mut store, (self.seed.cast_signed(), ptr, len))?;
+        } else if !self.config.is_empty() {
+            return Err(wasmtime::Error::msg(
+                "worldgen worker was given config but exports no wg_init",
+            ));
         }
         Ok(PooledWorker {
             store,
@@ -2036,6 +2016,17 @@ mod tests {
         worker.step_to_noise(&mut chunk);
         let y = local_y(&chunk, 64).ok_or_else(|| wasmtime::Error::msg("y 64 outside chunk"))?;
         assert_eq!(chunk.get_block_state_raw(0, y, 0).as_u16(), 0);
+        Ok(())
+    }
+
+    #[test]
+    fn failed_growth_returns_its_budget() -> wasmtime::Result<()> {
+        let mut budget = MemoryBudget::default();
+        let half = WORKER_MEMORY_LIMIT_BYTES / 2;
+        assert!(!budget.memory_growing(0, half, Some(half / 2))?);
+        assert!(budget.memory_growing(0, half, None)?);
+        budget.memory_grow_failed(wasmtime::Error::msg("mmap failed"))?;
+        assert!(budget.memory_growing(0, WORKER_MEMORY_LIMIT_BYTES, None)?);
         Ok(())
     }
 }

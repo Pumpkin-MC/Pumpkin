@@ -10,7 +10,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 pub use tracing;
 
-include!(concat!(env!("OUT_DIR"), "/biome.rs"));
+mod biome;
+
+pub use biome::Biome;
 
 impl Biome {
     /// Network ID of this biome.
