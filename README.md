@@ -10,13 +10,13 @@
 
 </div>
 
-## Compatibilidad nativa de Pumpkin Hybrid
+## Pumpkin Hybrid native compatibility
 
-Pumpkin Hybrid desarrolla la carga de mods y plugins Java sobre el motor Rust de Pumpkin. En el perfil experimental Minecraft Java 26.3, el lanzador detecta los JAR originales admitidos, compila a código máquina las funciones cubiertas y reutiliza los módulos validados al reiniciar. El mismo proceso Pumpkin ha ejecutado funciones de cuatro mods Fabric y dos plugins Bukkit sin JVM. [Arranque del perfil](pumpkin-hybrid-compat/README.md) · [Prueba de integración](pumpkin-hybrid-compat/docs/hybrid/AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
+Pumpkin Hybrid loads Java mods and plugins on Pumpkin's Rust engine. In the experimental Minecraft Java 26.3 profile, the launcher detects the supported original JARs, compiles the covered functions to machine code and reuses the validated modules on restart. One Pumpkin process has run functions of four Fabric mods and two Bukkit plugins without a JVM. [Starting the profile](pumpkin-hybrid-compat/README.md) · [Integration test](pumpkin-hybrid-compat/docs/hybrid/AOT.md#teleport-commands-y-commandblocker-en-el-perfil-de-contenido)
 
-El perfil NeoForge 26.3 incorpora Clumps 26.3.2. El perfil Forge 26.3 ejecuta Random Items Command 1.1. Ambos admiten HNoJoinMessage y CommandBlocker en su instancia. [Arranque con NeoForge](pumpkin-hybrid-compat/README.md#clumps-neoforge-con-plugins-bukkit) · [Arranque con Forge](pumpkin-hybrid-compat/README.md#random-items-command-forge-con-plugins-bukkit)
+The NeoForge 26.3 profile includes Clumps 26.3.2. The Forge 26.3 profile runs Random Items Command 1.1. Both accept HNoJoinMessage and CommandBlocker in their instance. [Starting with NeoForge](pumpkin-hybrid-compat/README.md#clumps-neoforge-con-plugins-bukkit) · [Starting with Forge](pumpkin-hybrid-compat/README.md#random-items-command-forge-con-plugins-bukkit)
 
-El compilador, el lanzador y los adaptadores se desarrollan en el workspace independiente `pumpkin-hybrid-compat/`. Sus ensayos construyen un checkout aislado de Pumpkin con los puntos de extensión requeridos. La cobertura se documenta por versión y comportamiento observado. [Matriz de compatibilidad](pumpkin-hybrid-compat/docs/hybrid/COMPATIBILITY.md) · [Arquitectura](pumpkin-hybrid-compat/docs/hybrid/ARCHITECTURE.md) · [CI de compatibilidad](.github/workflows/hybrid-compat.yml)
+The compiler, the launcher and the adapters live in the independent `pumpkin-hybrid-compat/` workspace. Its tests build an isolated Pumpkin checkout with the extension points they need. Coverage is documented per version and observed behavior. [Compatibility matrix](pumpkin-hybrid-compat/docs/hybrid/COMPATIBILITY.md) · [Architecture](pumpkin-hybrid-compat/docs/hybrid/ARCHITECTURE.md) · [Compatibility CI](.github/workflows/hybrid-compat.yml)
 
 ## Pumpkin upstream
 
