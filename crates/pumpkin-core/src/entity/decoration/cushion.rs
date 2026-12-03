@@ -136,7 +136,7 @@ impl CushionEntity {
         }
         let bounds = entity.bounding_box.load().next_deflated();
         let world = entity.world.load();
-        for pos in BlockPos::between_closed(bounds.min_block_pos(), bounds.max_block_pos()) {
+        for pos in BlockPos::between_closed(bounds.min_block_pos(), BlockPos::floored_v(bounds.max)) {
             let (block, state) = world.get_block_and_state(&pos);
             if block.has_tag(&tag::Block::MINECRAFT_FIRE) {
                 world
@@ -353,6 +353,49 @@ mod tests {
             placed_in_fire.tick(placed_in_fire.as_ref(), &server);
             assert!(placed_in_fire.entity.is_removed());
         }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fire_destroys_cushion_with_tiny_overlap() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let pos = BlockPos::new(1, 64, 0);
+
+        world.set_block_state(
+            &pos,
+            Block::FIRE.default_state.id,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+
+        let cushion_width = f64::from(EntityType::CUSHION.dimension[0]);
+
+        // The cushion overlaps the fire block by only 5e-10.
+        let cushion = Arc::new(CushionEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(1.0 - cushion_width / 2.0 + 5e-10, 64.0, 0.5),
+                &EntityType::CUSHION,
+            ),
+            0,
+        ));
+
+        world.spawn_entity(cushion.clone());
+
+        cushion.tick(cushion.as_ref(), &server);
+
+        assert!(
+            cushion.entity.is_removed(),
+            "Cushion should be destroyed when its bounding box overlaps fire by 5e-10"
+        );
+
         Ok(())
     }
 }
