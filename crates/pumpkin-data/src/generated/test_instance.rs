@@ -252,6 +252,15 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:fence_horizontal_connections" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fence_horizontal_connections.json"
         )),
+        "pumpkin:fox_berry_harvesting_and_bush_immunity" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_berry_harvesting_and_bush_immunity.json"
+        )),
+        "pumpkin:fox_eating_pickup_and_death_drop" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_eating_pickup_and_death_drop.json"
+        )),
+        "pumpkin:fox_trust_and_breeding_inheritance" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_trust_and_breeding_inheritance.json"
+        )),
         "pumpkin:furnace_ignites_and_smelts" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/furnace_ignites_and_smelts.json"
         )),
@@ -582,6 +591,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:sponge_does_not_absorb_lava" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sponge_does_not_absorb_lava.json"
         )),
+        "pumpkin:spreadplayers_lands_under_height_limit" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/spreadplayers_lands_under_height_limit.json"
+        )),
         "pumpkin:stairs_inner_left_and_inner_right_shapes" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/stairs_inner_left_and_inner_right_shapes.json"
         )),
@@ -626,6 +638,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         )),
         "pumpkin:target_block_projectile_hit" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/target_block_projectile_hit.json"
+        )),
+        "pumpkin:team_join_moves_membership" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/team_join_moves_membership.json"
         )),
         "pumpkin:tnt_minecart_explodes_after_fall" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tnt_minecart_explodes_after_fall.json"
@@ -797,6 +812,9 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:fence_gate_in_wall_neighbor_update",
         "pumpkin:fence_gate_wooden_variants_redstone",
         "pumpkin:fence_horizontal_connections",
+        "pumpkin:fox_berry_harvesting_and_bush_immunity",
+        "pumpkin:fox_eating_pickup_and_death_drop",
+        "pumpkin:fox_trust_and_breeding_inheritance",
         "pumpkin:furnace_ignites_and_smelts",
         "pumpkin:furnace_returns_empty_bucket_from_lava_bucket_fuel",
         "pumpkin:goat_milking_adult_and_baby",
@@ -907,6 +925,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:sponge_absorbs_multi_block_water_pool",
         "pumpkin:sponge_absorbs_water",
         "pumpkin:sponge_does_not_absorb_lava",
+        "pumpkin:spreadplayers_lands_under_height_limit",
         "pumpkin:stairs_inner_left_and_inner_right_shapes",
         "pumpkin:stairs_outer_left_and_outer_right_shapes",
         "pumpkin:stairs_revert_to_straight_when_neighbor_removed",
@@ -922,6 +941,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:summon_command_regression",
         "pumpkin:target_block_egg_hit_emits_pulse_and_clears",
         "pumpkin:target_block_projectile_hit",
+        "pumpkin:team_join_moves_membership",
         "pumpkin:tnt_minecart_explodes_after_fall",
         "pumpkin:tnt_primed_by_redstone_torch",
         "pumpkin:tnt_redstone_ignites",
