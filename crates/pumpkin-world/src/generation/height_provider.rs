@@ -13,7 +13,7 @@ pub enum HeightProvider {
 }
 
 impl HeightProvider {
-    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16) -> i32 {
+    pub fn get(&self, random: &mut RandomGenerator, min_y: i32, height: u16) -> i32 {
         match self {
             Self::Uniform(provider) => provider.get(random, min_y, height),
             Self::Trapezoid(provider) => provider.get(random, min_y, height),
@@ -29,7 +29,7 @@ pub struct VeryBiasedToBottomHeightProvider {
 }
 
 impl VeryBiasedToBottomHeightProvider {
-    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16) -> i32 {
+    pub fn get(&self, random: &mut RandomGenerator, min_y: i32, height: u16) -> i32 {
         let min = self.min_inclusive.get_y(min_y, height);
         let max = self.max_inclusive.get_y(min_y, height);
         let inner = self.inner.map_or(1, std::num::NonZero::get) as i32;
@@ -51,7 +51,7 @@ pub struct UniformHeightProvider {
 }
 
 impl UniformHeightProvider {
-    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16) -> i32 {
+    pub fn get(&self, random: &mut RandomGenerator, min_y: i32, height: u16) -> i32 {
         let min = self.min_inclusive.get_y(min_y, height);
         let max = self.max_inclusive.get_y(min_y, height);
 
@@ -71,7 +71,7 @@ pub struct TrapezoidHeightProvider {
 }
 
 impl TrapezoidHeightProvider {
-    pub fn get(&self, random: &mut RandomGenerator, min_y: i16, height: u16) -> i32 {
+    pub fn get(&self, random: &mut RandomGenerator, min_y: i32, height: u16) -> i32 {
         let plateau = self.plateau.unwrap_or(0);
         let i = self.min_inclusive.get_y(min_y, height);
         let j = self.max_inclusive.get_y(min_y, height);

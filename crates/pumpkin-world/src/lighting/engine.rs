@@ -289,7 +289,7 @@ impl<P: LightProvider> LightPropagator<P> {
         let cache_x = cache.x;
         let cache_z = cache.z;
         let cache_size = cache.size;
-        let min_y = cache.bottom_y() as i32;
+        let min_y = cache.bottom_y();
         let max_y = min_y + cache.height() as i32;
 
         let size_x = (max_x - min_x).max(0) as usize;
@@ -495,7 +495,7 @@ impl BlockLightPropagator {
     pub fn propagate_light(&mut self, cache: &mut Cache) {
         self.clear();
 
-        let min_y = cache.bottom_y() as i32;
+        let min_y = cache.bottom_y();
         let max_y = min_y + cache.height() as i32;
         let center_x = cache.x + (cache.size / 2);
         let center_z = cache.z + (cache.size / 2);
@@ -603,7 +603,7 @@ impl SkyLightPropagator {
         let end_x = start_x + 18;
         let end_z = start_z + 18;
 
-        let bottom_y = cache.bottom_y() as i32;
+        let bottom_y = cache.bottom_y();
         let max_y = bottom_y + cache.height() as i32;
 
         let mut surface_heights = [0i32; 18 * 18];

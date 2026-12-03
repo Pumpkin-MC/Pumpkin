@@ -18,13 +18,13 @@ impl BlockPileFeature {
         &self,
         chunk: &mut T,
         block_registry: &dyn WorldPortalExt,
-        min_y: i16,
+        min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        if pos.0.y < min_y as i32 + 5 {
+        if pos.0.y < min_y + 5 {
             return false;
         }
 

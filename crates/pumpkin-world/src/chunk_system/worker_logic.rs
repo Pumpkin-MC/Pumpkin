@@ -5,6 +5,7 @@ use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{FileIO, LoadedData, run_blocking};
+use crate::chunk::palette::BlockPalette;
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -62,15 +63,28 @@ fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChun
 fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
+        let generator = level.world_gen.load();
+        let dimension = generator.dimension();
+        let expected_sections = dimension.height as usize / BlockPalette::SIZE;
+        let layout_changed =
+            chunk.section.min_y != dimension.min_y || chunk.section.count != expected_sections;
         let needs_relight = needs_relighting(&chunk, level.lighting_config);
-        if needs_relight {
-            debug!(
-                "Chunk {pos:?} has uniform lighting, downgrading to Features stage for relighting"
-            );
+
+        if needs_relight || layout_changed {
+            if layout_changed {
+                debug!(
+                    "Chunk {pos:?} vertical layout ({}..+{} sections) differs from active dimension ({}..+{} sections), rebuilding layout",
+                    chunk.section.min_y, chunk.section.count, dimension.min_y, expected_sections,
+                );
+            } else {
+                debug!(
+                    "Chunk {pos:?} has uniform lighting, downgrading to Features stage for relighting"
+                );
+            }
 
             let mut proto = load_proto_chunk(&chunk, level);
 
-            // Clear all lighting data
+            // Clear all lighting data so the lighting stage computes fresh lighting for the active layout
             let section_count = proto.light.sky_light.len();
             proto.light.sky_light = (0..section_count)
                 .map(|_| LightContainer::new_empty(15))
@@ -314,6 +328,121 @@ pub fn run_generation(
                 stage,
                 error: msg.to_string(),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::{ChunkData, ChunkLight, ChunkSections};
+    use pumpkin_config::world::LevelConfig;
+    use pumpkin_data::Block;
+    use pumpkin_data::dimension::Dimension;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicBool;
+
+    fn make_full_chunk(min_y: i32, num_sections: usize) -> Arc<ChunkData> {
+        let mut chunk = ChunkData::empty(0, 0);
+        chunk.section = ChunkSections::new(num_sections, min_y);
+        chunk.set_block_absolute_y(4, 64, 4, Block::STONE.default_state.id);
+        chunk.light_engine = Mutex::new(ChunkLight {
+            sky_light: (0..num_sections)
+                .map(|_| LightContainer::new_empty(15))
+                .collect(),
+            block_light: (0..num_sections)
+                .map(|_| LightContainer::new_empty(0))
+                .collect(),
+        });
+        chunk.light_populated = AtomicBool::new(true);
+        chunk.status = ChunkStatus::Full;
+        Arc::new(chunk)
+    }
+
+    #[tokio::test]
+    async fn process_loaded_chunk_adjusts_section_layout_when_world_height_or_min_y_changes() {
+        let level_config = LevelConfig::default();
+        let base_dim = Dimension::OVERWORLD;
+        let saved_chunk = make_full_chunk(-64, 24);
+
+        // 1. Matching 384-high dimension keeps full chunk as Chunk::Level with 24 sections.
+        let level_384 = Level::from_root_folder(
+            &level_config,
+            std::env::temp_dir().join("pumpkin_test_height_384"),
+            42,
+            base_dim.clone(),
+        );
+        match process_loaded_chunk(saved_chunk.clone(), &level_384) {
+            Chunk::Level(c) => {
+                assert_eq!(c.section.count, 24);
+                assert_eq!(c.section.min_y, -64);
+            }
+            Chunk::Proto(_) => panic!("expected matching full chunk to stay Chunk::Level"),
+        }
+
+        // 2. Expanding height from 384 (24 sections) to 1024 (64 sections) rebuilds layout.
+        let mut tall_dim = base_dim.clone();
+        tall_dim.height = 1024;
+        let level_1024 = Level::from_root_folder(
+            &level_config,
+            std::env::temp_dir().join("pumpkin_test_height_1024"),
+            42,
+            tall_dim.clone(),
+        );
+        let mut processed = process_loaded_chunk(saved_chunk.clone(), &level_1024);
+        match &processed {
+            Chunk::Proto(proto) => {
+                assert_eq!(proto.stage, StagedChunkEnum::Features);
+                assert_eq!(proto.light.sky_light.len(), 64);
+            }
+            Chunk::Level(_) => {
+                panic!("expected resized full chunk to downgrade for layout rebuild")
+            }
+        }
+        processed.upgrade_to_level_chunk(&tall_dim, &LightingEngineConfig::Default);
+        match processed {
+            Chunk::Level(upgraded) => {
+                assert_eq!(upgraded.section.count, 64);
+                assert_eq!(upgraded.section.min_y, -64);
+                assert_eq!(
+                    upgraded.section.get_block_absolute_y(4, 64, 4),
+                    Some(Block::STONE.default_state.id)
+                );
+                assert_eq!(
+                    upgraded.section.get_block_absolute_y(4, 500, 4),
+                    Some(Block::AIR.default_state.id)
+                );
+            }
+            Chunk::Proto(_) => panic!("expected upgraded chunk to be Chunk::Level"),
+        }
+
+        // 3. Lowering min_y from -64 to -128 (height 448, 28 sections) preserves world-Y blocks.
+        let mut deeper_dim = base_dim;
+        deeper_dim.min_y = -128;
+        deeper_dim.height = 448;
+        let level_deeper = Level::from_root_folder(
+            &level_config,
+            std::env::temp_dir().join("pumpkin_test_min_y_128"),
+            42,
+            deeper_dim.clone(),
+        );
+        let mut processed_deeper = process_loaded_chunk(saved_chunk, &level_deeper);
+        assert!(matches!(processed_deeper, Chunk::Proto(_)));
+        processed_deeper.upgrade_to_level_chunk(&deeper_dim, &LightingEngineConfig::Default);
+        match processed_deeper {
+            Chunk::Level(upgraded) => {
+                assert_eq!(upgraded.section.count, 28);
+                assert_eq!(upgraded.section.min_y, -128);
+                assert_eq!(
+                    upgraded.section.get_block_absolute_y(4, 64, 4),
+                    Some(Block::STONE.default_state.id)
+                );
+                assert_eq!(
+                    upgraded.section.get_block_absolute_y(4, -100, 4),
+                    Some(Block::AIR.default_state.id)
+                );
+            }
+            Chunk::Proto(_) => panic!("expected upgraded chunk to be Chunk::Level"),
         }
     }
 }

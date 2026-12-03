@@ -12,13 +12,13 @@ impl FillLayerFeature {
     pub fn generate<T: GenerationCache>(
         &self,
         chunk: &mut T,
-        min_y: i16,
+        min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         _random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        let y = min_y as i32 + self.height;
+        let y = min_y + self.height;
         for dx in 0..16 {
             for dz in 0..16 {
                 let target = BlockPos::new(pos.0.x + dx, y, pos.0.z + dz);

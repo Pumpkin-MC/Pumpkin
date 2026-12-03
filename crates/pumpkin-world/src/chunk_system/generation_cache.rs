@@ -39,7 +39,7 @@ impl SurfaceBiomePalette {
             Chunk::Proto(chunk) => Some(Self {
                 chunk_x: chunk.x,
                 chunk_z: chunk.z,
-                bottom_quart_y: biome_coords::from_block(chunk.bottom_y() as i32),
+                bottom_quart_y: biome_coords::from_block(chunk.bottom_y()),
                 height_quarts: chunk.height() as usize >> 2,
                 biomes: chunk.flat_biome_map.clone(),
             }),
@@ -183,7 +183,7 @@ impl HeightLimitView for Cache {
         }
     }
 
-    fn bottom_y(&self) -> i16 {
+    fn bottom_y(&self) -> i32 {
         let mid = ((self.size * self.size) >> 1) as usize;
         match &self.chunks[mid] {
             Chunk::Proto(chunk) => chunk.bottom_y(),

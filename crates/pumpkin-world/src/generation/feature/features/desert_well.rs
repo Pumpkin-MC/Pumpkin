@@ -18,7 +18,7 @@ impl DesertWellFeature {
     #[expect(clippy::too_many_lines)]
     pub fn generate<T: GenerationCache>(
         chunk: &mut T,
-        _min_y: i16,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -27,7 +27,7 @@ impl DesertWellFeature {
         const CAN_GENERATE: Block = Block::SAND;
 
         let mut block_pos = pos.up();
-        while chunk.is_air(&block_pos.0) && block_pos.0.y > chunk.bottom_y() as i32 + 2 {
+        while chunk.is_air(&block_pos.0) && block_pos.0.y > chunk.bottom_y() + 2 {
             block_pos = block_pos.down();
         }
         let block = GenerationCache::get_block_state(chunk, &block_pos.0).to_block_id();

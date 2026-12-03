@@ -37,7 +37,7 @@ impl HugeBrownMushroomFeature {
     pub fn generate<T: GenerationCache>(
         &self,
         chunk: &mut T,
-        min_y: i16,
+        min_y: i32,
         height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -45,7 +45,6 @@ impl HugeBrownMushroomFeature {
     ) -> bool {
         let tree_height = mushroom_tree_height(random);
 
-        let min_y = i32::from(min_y);
         let max_y = min_y + i32::from(height);
         if pos.0.y < min_y + 1 || pos.0.y + tree_height + 1 > max_y {
             return false;

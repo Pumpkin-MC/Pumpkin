@@ -13,7 +13,7 @@ pub struct FreezeTopLayerFeature;
 impl FreezeTopLayerFeature {
     pub fn generate<T: GenerationCache>(
         chunk: &mut T,
-        _min_y: i16,
+        _min_y: i32,
         _height: u16,
         _feature_name: pumpkin_data::placed_feature::PlacedFeature,
         _random: &mut RandomGenerator,
@@ -129,7 +129,7 @@ fn block_light_at<T: GenerationCache>(chunk: &T, x: i32, y: i32, z: i32) -> u8 {
     let Some(proto) = chunk.get_chunk(x >> 4, z >> 4) else {
         return 0;
     };
-    let Ok(section_idx) = usize::try_from((y - i32::from(proto.bottom_y())) / 16) else {
+    let Ok(section_idx) = usize::try_from((y - proto.bottom_y()) / 16) else {
         return 0;
     };
     BlockLightProvider::get_light_proto(
@@ -203,7 +203,7 @@ mod tests {
 
         // Bright block light above one column only (light sections span the
         // whole chunk, so set a single nibble): snow must refuse to form there.
-        let bright_section = ((TOP_Y - i32::from(chunk.bottom_y())) / 16) as usize;
+        let bright_section = ((TOP_Y - chunk.bottom_y()) / 16) as usize;
         chunk.light.block_light[bright_section].set(3, (TOP_Y & 15) as usize, 0, 15);
 
         run_freeze(&mut chunk);

@@ -16,7 +16,7 @@ impl LargeDripstoneFeature {
         let mut generated = false;
 
         let mut current_pos = pos;
-        while chunk.is_air(&current_pos.0) && current_pos.0.y > chunk.bottom_y() as i32 + 2 {
+        while chunk.is_air(&current_pos.0) && current_pos.0.y > chunk.bottom_y() + 2 {
             current_pos = current_pos.down();
         }
 

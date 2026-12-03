@@ -36,9 +36,7 @@ impl YOffset {
     pub const fn resolve_y(&self, min_y: i32, height: u16, sea_level: i32) -> i32 {
         match self {
             Self::AboveBottom(above_bottom) => min_y + above_bottom.above_bottom as i32,
-            Self::BelowTop(below_top) => {
-                height as i32 - 1 + min_y - below_top.below_top as i32
-            }
+            Self::BelowTop(below_top) => height as i32 - 1 + min_y - below_top.below_top as i32,
             Self::Absolute(absolute) => absolute.absolute as i32,
             Self::RelativeToSeaLevel(relative_to_sea_level) => {
                 sea_level + relative_to_sea_level.relative_to_sea_level as i32

@@ -16,7 +16,7 @@ impl TwistingVinesFeature {
     pub fn generate<T: GenerationCache>(
         &self,
         chunk: &mut T,
-        _min_y: i16,
+        _min_y: i32,
         _height: u16,
         _feature_name: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -60,7 +60,7 @@ impl TwistingVinesFeature {
     ) -> bool {
         loop {
             *place_pos = place_pos.down();
-            if place_pos.0.y <= chunk.bottom_y() as i32 {
+            if place_pos.0.y <= chunk.bottom_y() {
                 return false;
             }
             if !chunk.is_air(&place_pos.0) {

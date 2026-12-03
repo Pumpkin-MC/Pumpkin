@@ -43,7 +43,7 @@ fn terrain_biome_lookup_crosses_chunk_boundary() {
                 // Make stored authority observably differ from a fresh biome-source sample.
                 let index = chunk.local_biome_pos_to_biome_index(
                     338i32.rem_euclid(4),
-                    17 - biome_coords::from_block(chunk.bottom_y() as i32),
+                    17 - biome_coords::from_block(chunk.bottom_y()),
                     2399i32.rem_euclid(4),
                 );
                 chunk.flat_biome_map[index] = Biome::DESERT.id;
@@ -265,7 +265,7 @@ fn heightmap_roundtrip_through_chunk_data_resume() {
     fresh.step_to_noise(generator);
     fresh.step_to_surface(generator, &surface_biomes);
 
-    let bottom = fresh.bottom_y() as i32;
+    let bottom = fresh.bottom_y();
     let top = bottom + fresh.height() as i32;
     let mut surface_mismatches = 0;
     for lz in 0..16i32 {

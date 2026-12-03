@@ -18,7 +18,7 @@ impl OverlayFeature {
         &self,
         chunk: &mut T,
         block_registry: &dyn WorldPortalExt,
-        min_y: i16,
+        min_y: i32,
         height: u16,
         feature_name: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,

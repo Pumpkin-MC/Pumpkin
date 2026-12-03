@@ -21,7 +21,7 @@ impl LakeFeature {
         random: &mut RandomGenerator,
         pos: BlockPos,
     ) -> bool {
-        if pos.0.y <= chunk.bottom_y() as i32 + 4 {
+        if pos.0.y <= chunk.bottom_y() + 4 {
             return false;
         }
 

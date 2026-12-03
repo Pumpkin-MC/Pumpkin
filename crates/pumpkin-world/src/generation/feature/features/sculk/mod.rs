@@ -226,7 +226,7 @@ impl<'a> ProtoChunkSculkView<'a> {
         if pos.0.x >> 4 != self.chunk.x || pos.0.z >> 4 != self.chunk.z {
             return false;
         }
-        let local_y = pos.0.y - self.chunk.bottom_y() as i32;
+        let local_y = pos.0.y - self.chunk.bottom_y();
         local_y >= 0 && local_y < self.chunk.height() as i32
     }
 }
@@ -237,7 +237,7 @@ impl SculkLevel for ProtoChunkSculkView<'_> {
             return None;
         }
         let local_x = pos.0.x & 15;
-        let local_y = pos.0.y - self.chunk.bottom_y() as i32;
+        let local_y = pos.0.y - self.chunk.bottom_y();
         let local_z = pos.0.z & 15;
         Some(self.chunk.get_block_state_raw(local_x, local_y, local_z))
     }

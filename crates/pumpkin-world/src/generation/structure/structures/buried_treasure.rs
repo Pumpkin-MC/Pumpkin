@@ -70,7 +70,7 @@ impl StructurePieceBase for BuriedTreasurePiece {
     ) {
         let bb = self.bounding_box();
         let y = chunk.get_top_y(&HeightMap::OceanFloorWg, bb.min.x, bb.min.z);
-        let min_y = chunk.bottom_y() as i32;
+        let min_y = chunk.bottom_y();
         let mut cur_y = y;
 
         while cur_y > min_y {

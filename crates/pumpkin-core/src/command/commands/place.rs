@@ -438,7 +438,7 @@ impl CommandExecutor for PlaceStructureExecutor {
                     for cx in start_cx..=end_cx {
                         for cz in start_cz..=end_cz {
                             let mut chunk = ProtoChunk::new(cx, cz, &world_gen);
-                            let chunk_min_y = chunk.bottom_y() as i32;
+                            let chunk_min_y = chunk.bottom_y();
                             let chunk_height = chunk.height() as i32;
                             let surface_y = ground_y(block_pos.0.y, chunk_min_y, chunk_height);
 
@@ -568,7 +568,7 @@ impl CommandExecutor for PlaceFeatureExecutor {
         let mut chunk = ProtoChunk::new(cx, cz, &world_gen);
         let generation_bottom_y = chunk.generation_bottom_y();
         let generation_height = chunk.generation_height();
-        let chunk_min_y = chunk.bottom_y() as i32;
+        let chunk_min_y = chunk.bottom_y();
         let chunk_height = chunk.height() as i32;
         let surface_y = ground_y(block_pos.0.y, chunk_min_y, chunk_height);
 

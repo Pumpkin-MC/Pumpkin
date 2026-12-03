@@ -265,7 +265,12 @@ impl CaveCarver {
     }
 }
 
-pub fn get_height(p: &HeightProvider, random: &mut RandomGenerator, min_y: i32, height: u16) -> i32 {
+pub fn get_height(
+    p: &HeightProvider,
+    random: &mut RandomGenerator,
+    min_y: i32,
+    height: u16,
+) -> i32 {
     match p {
         HeightProvider::Uniform(p) => {
             let min = p.min_inclusive.get_y(min_y, height);
@@ -372,7 +377,7 @@ mod tests {
     }
 
     fn assert_world_y(run: &mut Run, x: i32, y: i32, z: i32, expected: BlockStateId) {
-        let old_wrong_y = y - run.chunk.bottom_y() as i32;
+        let old_wrong_y = y - run.chunk.bottom_y();
         let stone = Block::STONE.default_state;
 
         run.chunk.set_block_state(x, y, z, stone);

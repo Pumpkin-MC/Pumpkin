@@ -78,7 +78,7 @@ pub fn get_biome_blend(
     };
 
     // Java's `getBiomeForNoiseGen`
-    
+
     let biome_bottom = biome_coords::from_block(bottom_y);
     let biome_top = biome_bottom + biome_coords::from_block(height as i32) - 1;
     let biome_y = biome_y.clamp(biome_bottom, biome_top);

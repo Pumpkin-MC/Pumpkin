@@ -1232,8 +1232,8 @@ impl MineShaftCorridor {
         let mut check_below = true;
         let mut check_above = true;
 
-        let min_y = chunk.bottom_y() as i32;
-        let max_y = chunk.bottom_y() as i32 + chunk.height() as i32 - 1;
+        let min_y = chunk.bottom_y();
+        let max_y = chunk.bottom_y() + chunk.height() as i32 - 1;
 
         while check_below || check_above {
             if check_below {

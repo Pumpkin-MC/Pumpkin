@@ -354,12 +354,11 @@ mod tests {
         dimension.min_y = -2032;
         dimension.height = 2048;
 
-        let generator =
-            VanillaGenerator::new_with_settings(seed, dimension, None);
+        let generator = VanillaGenerator::new_with_settings(seed, dimension, None);
 
         assert_eq!(generator.dimension.min_y, -2032);
     }
-    
+
     #[test]
     fn vanilla_generator_settings() {
         let seed = Seed(42);

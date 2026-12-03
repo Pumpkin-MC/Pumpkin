@@ -132,14 +132,7 @@ impl CanyonCarver {
                     vertical_radius,
                     output,
                     |xd, yd, zd, world_y| {
-                        Self::should_skip(
-                            &width_factor_per_height,
-                            xd,
-                            yd,
-                            zd,
-                            world_y,
-                            min_gen_y as i32,
-                        )
+                        Self::should_skip(&width_factor_per_height, xd, yd, zd, world_y, min_gen_y)
                     },
                 );
             }

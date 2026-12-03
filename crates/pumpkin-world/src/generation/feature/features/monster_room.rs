@@ -20,7 +20,7 @@ impl DungeonFeature {
     #[expect(clippy::too_many_lines)]
     pub fn generate<T: GenerationCache>(
         chunk: &mut T,
-        _min_y: i16,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -88,7 +88,7 @@ impl DungeonFeature {
                         let cur_solid = cur_state.is_solid();
                         let is_chest = cur_state.id.to_block() == &Block::CHEST;
 
-                        let world_min_y = chunk.bottom_y() as i32;
+                        let world_min_y = chunk.bottom_y();
                         if wall_pos.y >= world_min_y && !below_solid {
                             chunk.set_block_state(&wall_pos, Block::CAVE_AIR.default_state);
                         } else if cur_solid && !is_chest {
