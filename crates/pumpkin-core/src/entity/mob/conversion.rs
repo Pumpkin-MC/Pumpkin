@@ -4,6 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tracked_data::TrackedData;
+use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
 
 use crate::entity::mob::Mob;
@@ -266,6 +267,33 @@ impl ConversionTracker {
         } else if self.affliction_time.fetch_add(1, Relaxed) + 1 >= self.total_affliction_time {
             self.start_conversion(entity, self.total_conversion_time);
         }
+    }
+
+    /// Vanilla `ConversionTracker.tick` with `doConversion`: converts to `converts_to`, keeping the
+    /// equipment, then runs `post_conversion` and plays `conversion_sound` unless silent.
+    pub fn tick_conversion(
+        &self,
+        mob: &dyn Mob,
+        afflicted: bool,
+        converts_to: &'static EntityType,
+        conversion_sound: WorldEvent,
+        post_conversion: impl FnOnce(&dyn Mob),
+    ) {
+        self.tick(mob, afflicted, || {
+            let world = mob.get_entity().world.load_full();
+            convert_to(
+                mob,
+                converts_to,
+                ConversionParams::single(true, true),
+                |converted| {
+                    post_conversion(converted);
+                    let converted = converted.get_entity();
+                    if !converted.is_silent() {
+                        world.sync_world_event(conversion_sound, converted.block_pos.load(), 0);
+                    }
+                },
+            );
+        });
     }
 
     #[must_use]

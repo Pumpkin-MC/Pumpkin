@@ -498,6 +498,7 @@ mod tests {
             custom_data: Mutex::new(NbtCompound::default()),
             sky_light_height_cache: AtomicU32::new(0),
             preserved_tags: Mutex::new(NbtCompound::default()),
+            structure_spawn_bounds: std::sync::OnceLock::new(),
         };
         chunk.set_custom_data("test_ns", "flag", NbtTag::Int(99));
         // A root tag Pumpkin does not model, like vanilla's `carving_mask`.
