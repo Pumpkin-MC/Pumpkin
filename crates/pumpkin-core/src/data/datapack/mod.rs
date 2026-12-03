@@ -369,27 +369,31 @@ impl DatapackManager {
             .context_float_providers
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_context_float_providers;
-        for (id, entry) in &damage_type_registry {
-            all_dynamic_registries
-                .entry("minecraft:damage_type".to_string())
-                .or_default()
-                .insert(id.clone(), entry.to_registry_entry());
+        // Vanilla only reloads loot, predicates, modifiers, advancements and recipes. Biomes,
+        // damage types and the other synced registries keep their startup contents, so the raw
+        // IDs clients, chunks and plugins hold stay valid.
+        if !self.dynamic_registry_manager.is_frozen() {
+            for (id, entry) in &damage_type_registry {
+                all_dynamic_registries
+                    .entry("minecraft:damage_type".to_string())
+                    .or_default()
+                    .insert(id.clone(), entry.to_registry_entry());
+            }
+            self.dynamic_registry_manager
+                .apply_custom_registries(&all_dynamic_registries);
+            *self
+                .damage_types
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+            *self
+                .dynamic_registries
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
         }
-        self.dynamic_registry_manager
-            .apply_custom_registries(&all_dynamic_registries);
-
-        *self
-            .damage_types
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
         *self
             .loot_tables
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_loot_tables;
-        *self
-            .dynamic_registries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
 
         *self
             .trade_registry
@@ -3421,6 +3425,38 @@ mod tests {
         assert_eq!(
             dimensions["minecraft:overworld"]["generator"]["settings"]["features"].as_bool(),
             Some(true)
+        );
+    }
+
+    #[test]
+    fn reload_keeps_plugin_biome_raw_ids() {
+        let world = tempfile::tempdir().unwrap();
+        let pack = world.path().join("datapacks/biomes");
+        std::fs::create_dir_all(pack.join("data/test/worldgen/biome")).unwrap();
+        std::fs::write(pack.join("pack.mcmeta"), r#"{"pack":{"description":""}}"#).unwrap();
+        std::fs::write(
+            pack.join("data/test/worldgen/biome/added.json"),
+            r#"{"temperature":0.5,"downfall":0.5,"has_precipitation":true,"effects":{"water_color":0},"carvers":[],"features":[]}"#,
+        )
+        .unwrap();
+
+        let manager = DatapackManager::new();
+        let recipes = super::RecipeManager::new();
+        manager.load_all(world.path(), &[], &recipes);
+        let registry = "minecraft:worldgen/biome";
+        let plugin_id = manager
+            .register_dynamic_registry_entry(registry, "plugin:kept".into(), Box::new([]), 255)
+            .unwrap();
+
+        manager.load_all(world.path(), &["file/biomes".to_owned()], &recipes);
+
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "plugin:kept"),
+            Some(plugin_id)
+        );
+        assert_eq!(
+            manager.get_dynamic_registry_raw_id(registry, "test:added"),
+            None
         );
     }
 
