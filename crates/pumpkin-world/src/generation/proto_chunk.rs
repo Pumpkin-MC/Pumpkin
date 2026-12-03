@@ -151,9 +151,9 @@ pub struct ProtoChunk {
     pub(crate) structure_references: Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)>,
 
     height: u16,
-    bottom_y: i16,
+    bottom_y: i32,
     generation_height: u16,
-    generation_bottom_y: i16,
+    generation_bottom_y: i32,
     sea_level: i32,
     pub stage: StagedChunkEnum,
     pub light: ChunkLight,
@@ -213,17 +213,17 @@ impl ProtoChunk {
     pub fn new(x: i32, z: i32, generator: &super::generator::WorldGenerator) -> Self {
         let dimension = generator.dimension();
         let height = dimension.height as u16;
-        let bottom_y = dimension.min_y as i16;
+        let bottom_y = dimension.min_y;
         let section_count = (height as usize) / 16;
 
         let (generation_height, generation_bottom_y, sea_level) = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => {
                 let shape = &noise_gen.settings.shape;
-                let trimmed_min_y = i16::from(shape.min_y).max(bottom_y);
+                let trimmed_min_y = i32::from(shape.min_y).max(bottom_y);
                 let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
-                let dim_top_y = i32::from(bottom_y) + i32::from(height);
+                let dim_top_y = bottom_y + i32::from(height);
                 let trimmed_top_y = shape_top_y.min(dim_top_y);
-                let trimmed_height = (trimmed_top_y - i32::from(trimmed_min_y)).max(0) as u16;
+                let trimmed_height = (trimmed_top_y - trimmed_min_y).max(0) as u16;
                 (trimmed_height, trimmed_min_y, noise_gen.settings.sea_level)
             }
             super::generator::WorldGenerator::Flat(_)
@@ -243,7 +243,7 @@ impl ProtoChunk {
             super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.biome_mixer_seed(),
         };
 
-        let default_heightmap = [bottom_y - 1; CHUNK_AREA];
+        let default_heightmap = [(bottom_y - 1) as i16; CHUNK_AREA];
         let unprimed_wg_heightmap = [i16::MIN; CHUNK_AREA];
         Self {
             x,
@@ -461,7 +461,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
-    pub const fn bottom_y(&self) -> i16 {
+    pub const fn bottom_y(&self) -> i32 {
         self.bottom_y
     }
 
@@ -471,7 +471,7 @@ impl ProtoChunk {
     }
 
     #[must_use]
-    pub const fn generation_bottom_y(&self) -> i16 {
+    pub const fn generation_bottom_y(&self) -> i32 {
         self.generation_bottom_y
     }
 

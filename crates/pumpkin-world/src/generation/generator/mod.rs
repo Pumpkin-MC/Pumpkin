@@ -185,13 +185,12 @@ impl VanillaGenerator {
         wanted: &[StructureKeys],
     ) -> bool {
         let dimension = &self.dimension;
-        let bottom_y = dimension.min_y;
-        let shape = self
-            .settings
-            .shape
-            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-        let min_y = i32::from(shape.min_y.max(bottom_y));
-        let height = shape.height.min(dimension.height as u16);
+        let shape = &self.settings.shape;
+        let min_y = i32::from(shape.min_y).max(dimension.min_y);
+        let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+        let dim_top_y = dimension.min_y + dimension.height;
+        let top_y = shape_top_y.min(dim_top_y);
+        let height = (top_y - min_y).max(0) as u16;
         ProtoChunk::structure_references_in_chunk(
             self,
             pos.0.x >> 4,

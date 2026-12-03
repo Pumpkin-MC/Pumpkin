@@ -6,7 +6,7 @@ use super::biome_coords;
 
 // This blends biome boundaries, returning which biome to populate the surface on based on the seed
 pub fn get_biome_blend(
-    bottom_y: i16,
+    bottom_y: i32,
     height: u16,
     seed: i64,
     x: i32,
@@ -78,7 +78,7 @@ pub fn get_biome_blend(
     };
 
     // Java's `getBiomeForNoiseGen`
-    let bottom_y = bottom_y as i32;
+    
     let biome_bottom = biome_coords::from_block(bottom_y);
     let biome_top = biome_bottom + biome_coords::from_block(height as i32) - 1;
     let biome_y = biome_y.clamp(biome_bottom, biome_top);

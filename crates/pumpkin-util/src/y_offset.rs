@@ -33,11 +33,11 @@ impl YOffset {
     /// # Returns
     /// The computed absolute Y coordinate as `i32`.
     #[must_use]
-    pub const fn resolve_y(&self, min_y: i16, height: u16, sea_level: i32) -> i32 {
+    pub const fn resolve_y(&self, min_y: i32, height: u16, sea_level: i32) -> i32 {
         match self {
-            Self::AboveBottom(above_bottom) => min_y as i32 + above_bottom.above_bottom as i32,
+            Self::AboveBottom(above_bottom) => min_y + above_bottom.above_bottom as i32,
             Self::BelowTop(below_top) => {
-                height as i32 - 1 + min_y as i32 - below_top.below_top as i32
+                height as i32 - 1 + min_y - below_top.below_top as i32
             }
             Self::Absolute(absolute) => absolute.absolute as i32,
             Self::RelativeToSeaLevel(relative_to_sea_level) => {
@@ -61,7 +61,7 @@ impl YOffset {
     /// * `BelowTop` - Returns `(min_y + height - 1) - offset`.
     /// * `RelativeToSeaLevel` - Returns `63 + offset`.
     #[must_use]
-    pub const fn get_y(&self, min_y: i16, height: u16) -> i32 {
+    pub const fn get_y(&self, min_y: i32, height: u16) -> i32 {
         self.resolve_y(min_y, height, 63)
     }
 }

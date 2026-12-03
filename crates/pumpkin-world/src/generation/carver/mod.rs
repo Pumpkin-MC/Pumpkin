@@ -87,7 +87,7 @@ impl CarvingContext<'_> {
         steep: bool,
     ) -> Option<&'static BlockState> {
         let mut context = MaterialRuleContext::new(
-            self.min_y.into(),
+            self.min_y,
             self.height,
             &self.random_config.base_random_deriver,
             self.random_config.legacy_random_source,
@@ -225,11 +225,13 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
         .then(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
 
     let generation_shape = &generator.settings.shape;
-    let min_gen_y = generation_shape.min_y;
-    let gen_depth = generation_shape.height;
+    let min_gen_y = i32::from(generation_shape.min_y).max(generator.dimension.min_y);
+    let gen_top_y = (i32::from(generation_shape.min_y) + i32::from(generation_shape.height))
+        .min(generator.dimension.min_y + generator.dimension.height);
+    let gen_depth = (gen_top_y - min_gen_y).max(0) as u16;
     let protected_blocks_on_top = 7;
-    let min_y = min_gen_y as i32 + 1;
-    let max_y = (min_gen_y as i32 + gen_depth as i32 - 1) - protected_blocks_on_top;
+    let min_y = min_gen_y + 1;
+    let max_y = (min_gen_y + i32::from(gen_depth) - 1) - protected_blocks_on_top;
     let mut mask = mask::CarvingMask::new(min_y, max_y);
 
     let cave_carver = cave::CaveCarver;
