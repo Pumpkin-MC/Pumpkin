@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 
 use pumpkin_data::{Block, data_component_impl::EquipmentSlot};
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
@@ -132,37 +132,48 @@ pub(super) async fn test_vindicator_ignores_baby_villager(
 ) -> GameTestResult<()> {
     build_arena(&test).await?;
     spawn_vindicator(&test, false).await?;
-    // The baby is closer, so a vindicator that targeted it would pick it first.
+    // The baby is alone first, so nothing else can draw the vindicator's attention.
     let baby = spawn_passive(&test, "minecraft:villager", Vector3::new(8.5, 1.0, 6.5)).await?;
-    let adult = spawn_passive(&test, "minecraft:villager", Vector3::new(4.5, 1.0, 6.5)).await?;
     if let Some(villager) = baby.cast_any().downcast_ref::<VillagerEntity>() {
         villager.set_baby(true);
     }
-    if let Some(villager) = adult.cast_any().downcast_ref::<VillagerEntity>() {
-        villager.set_baby(false);
-    }
     let baby_full = health(&baby);
-    let adult_full = health(&adult);
+    let adult = Arc::new(Mutex::new(None::<Arc<dyn EntityBase>>));
+    let spawned_adult = adult.clone();
 
-    let watched_baby = baby.clone();
-    test.on_each_tick(move |test| {
-        let baby = watched_baby.clone();
-        async move {
-            if health(&baby) < baby_full {
-                return Err(test.fail("Vindicator attacked a baby villager"));
+    test.start_sequence()
+        .then_idle(IDLE_TICKS)
+        .then_execute(move |test| {
+            let baby = baby.clone();
+            let adult = spawned_adult.clone();
+            async move {
+                test.assert_true(
+                    health(&baby) >= baby_full,
+                    "Vindicator attacked a baby villager",
+                )?;
+                let villager =
+                    spawn_passive(&test, "minecraft:villager", Vector3::new(4.5, 1.0, 6.5)).await?;
+                *adult.lock().unwrap_or_else(PoisonError::into_inner) = Some(villager);
+                Ok(())
             }
-            Ok(())
-        }
-    });
-    test.succeed_when(move |test| {
-        let adult = adult.clone();
-        async move {
-            test.assert_true(
-                health(&adult) < adult_full,
-                "Vindicator has not hurt the adult villager yet",
-            )
-        }
-    })?;
+        })
+        // Proves the vindicator was able to attack a villager at all.
+        .then_wait_until(move |test| {
+            let adult = adult.clone();
+            async move {
+                let hurt = adult
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .as_ref()
+                    .is_some_and(|adult| {
+                        adult
+                            .get_living_entity()
+                            .is_some_and(|living| living.health.load() < living.get_max_health())
+                    });
+                test.assert_true(hurt, "Vindicator has not hurt the adult villager yet")
+            }
+        })
+        .then_succeed();
     Ok(())
 }
 
