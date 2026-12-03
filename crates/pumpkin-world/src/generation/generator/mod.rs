@@ -566,7 +566,9 @@ impl HybridChunkGenerator {
                 ProtoChunk::generate_structures(cache, block_registry, &vanilla.random_config);
             }
             (PhaseMode::Custom, Some(vanilla), Some(base)) => {
+                let vanilla_ran = std::cell::Cell::new(false);
                 let run_vanilla = |c: &mut crate::chunk_system::generation_cache::Cache| {
+                    vanilla_ran.set(true);
                     run_vanilla_features(c, vanilla);
                 };
                 base.step_to_features_with_vanilla(
@@ -575,6 +577,11 @@ impl HybridChunkGenerator {
                     Some(vanilla),
                     Some(&run_vanilla),
                 );
+                // Structures are their own setting, so they still go in when the worker skips
+                // vanilla decoration.
+                if !vanilla_ran.get() && self.uses_vanilla_structures() {
+                    ProtoChunk::generate_structures(cache, block_registry, &vanilla.random_config);
+                }
             }
             (PhaseMode::Custom, None, Some(base)) => {
                 base.step_to_features_with_vanilla(cache, block_registry, None, None);

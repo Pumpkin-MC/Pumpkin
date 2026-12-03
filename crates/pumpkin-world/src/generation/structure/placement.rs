@@ -192,6 +192,14 @@ impl GlobalStructureCache {
         chunks
     }
 
+    /// Forgets the memoized structure starts, for when the terrain or biomes they were
+    /// checked against change. Chunks that already recorded their starts keep them.
+    pub fn clear_structure_starts(&self) {
+        if let Some(starts) = self.structure_starts.get() {
+            starts.clear();
+        }
+    }
+
     /// Returns the memoized structure start for the given structure and start chunk,
     /// computing it via `compute` on the first request and caching the result.
     ///

@@ -567,10 +567,17 @@ impl HostWorldgenChunkBuffer {
         let start_z = chunk_pos::start_block_z(self.z);
         let state = block_state(state_id);
         let proto = self.center_chunk_mut();
-        let ys = clip_y(proto, min.1, max.1);
-        for x in min.0.max(0)..=max.0.min(15) {
+        let (xs, ys, zs) = (
+            min.0.max(0)..=max.0.min(15),
+            clip_y(proto, min.1, max.1),
+            min.2.max(0)..=max.2.min(15),
+        );
+        if xs.is_empty() || ys.is_empty() || zs.is_empty() {
+            return;
+        }
+        for x in xs {
             for y in ys.clone() {
-                for z in min.2.max(0)..=max.2.min(15) {
+                for z in zs.clone() {
                     proto.set_block_state(start_x + x, y, start_z + z, state);
                 }
             }
