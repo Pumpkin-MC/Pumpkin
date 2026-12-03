@@ -160,7 +160,11 @@ pub struct ProtoChunk {
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
+    pub block_ticks: Vec<ScheduledTick<&'static Block>>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    pub custom_data: NbtCompound,
+    pub preserved_tags: NbtCompound,
+    pub inhabited_time: u64,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
@@ -283,7 +287,11 @@ impl ProtoChunk {
             blending_data: None,
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
+            block_ticks: Vec::new(),
             fluid_ticks: Vec::new(),
+            custom_data: NbtCompound::new(),
+            preserved_tags: NbtCompound::new(),
+            inhabited_time: 0,
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
         }
@@ -332,6 +340,21 @@ impl ProtoChunk {
             .values()
             .cloned()
             .collect();
+        proto_chunk.block_ticks = chunk_data.block_ticks.to_vec();
+        proto_chunk.fluid_ticks = chunk_data.fluid_ticks.to_vec();
+        proto_chunk.custom_data = chunk_data
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        proto_chunk.preserved_tags = chunk_data
+            .preserved_tags
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        proto_chunk.inhabited_time = chunk_data
+            .inhabited_time
+            .load(std::sync::atomic::Ordering::Relaxed);
 
         let heightmap_data = chunk_data
             .heightmap
@@ -407,30 +430,56 @@ impl ProtoChunk {
 
         let populated_height = (proto_chunk.flat_block_map.len() / CHUNK_AREA) as i32;
         let bottom_y = proto_chunk.bottom_y();
+        let layout_changed =
+            section_data.min_y != bottom_y || section_data.count != expected_sections;
         for z in 0..16 {
             for x in 0..16 {
                 let index = Self::local_position_to_height_map_index(x, z);
 
-                proto_chunk.flat_motion_blocking_height_map[index] = heightmap_data.get(
-                    ChunkHeightmapType::MotionBlocking,
-                    x,
-                    z,
-                    section_data.min_y,
-                ) as i16;
-
-                proto_chunk.flat_motion_blocking_no_leaves_height_map[index] = heightmap_data.get(
-                    ChunkHeightmapType::MotionBlockingNoLeaves,
-                    x,
-                    z,
-                    section_data.min_y,
-                )
-                    as i16;
-
-                let surface_height =
-                    heightmap_data.get(ChunkHeightmapType::WorldSurface, x, z, section_data.min_y)
+                if layout_changed {
+                    let highest = |t: ChunkHeightmapType| -> i16 {
+                        (0..populated_height)
+                            .rev()
+                            .find(|&ly| {
+                                t.is_opaque(
+                                    proto_chunk.flat_block_map
+                                        [Self::local_pos_to_block_index(x, ly, z)]
+                                    .to_state(),
+                                )
+                            })
+                            .map_or((bottom_y - 1) as i16, |ly| (bottom_y + ly) as i16)
+                    };
+                    proto_chunk.flat_motion_blocking_height_map[index] =
+                        highest(ChunkHeightmapType::MotionBlocking);
+                    proto_chunk.flat_motion_blocking_no_leaves_height_map[index] =
+                        highest(ChunkHeightmapType::MotionBlockingNoLeaves);
+                    let sh = highest(ChunkHeightmapType::WorldSurface);
+                    proto_chunk.flat_surface_height_map[index] = sh;
+                    proto_chunk.flat_surface_wg_height_map[index] = sh;
+                } else {
+                    proto_chunk.flat_motion_blocking_height_map[index] = heightmap_data.get(
+                        ChunkHeightmapType::MotionBlocking,
+                        x,
+                        z,
+                        section_data.min_y,
+                    )
                         as i16;
-                proto_chunk.flat_surface_height_map[index] = surface_height;
-                proto_chunk.flat_surface_wg_height_map[index] = surface_height;
+                    proto_chunk.flat_motion_blocking_no_leaves_height_map[index] =
+                        heightmap_data.get(
+                            ChunkHeightmapType::MotionBlockingNoLeaves,
+                            x,
+                            z,
+                            section_data.min_y,
+                        ) as i16;
+                    let surface_height = heightmap_data.get(
+                        ChunkHeightmapType::WorldSurface,
+                        x,
+                        z,
+                        section_data.min_y,
+                    ) as i16;
+                    proto_chunk.flat_surface_height_map[index] = surface_height;
+                    proto_chunk.flat_surface_wg_height_map[index] = surface_height;
+                }
 
                 // The ocean floor heightmap is not saved, so take the highest block that
                 // blocks movement.

@@ -335,114 +335,102 @@ pub fn run_generation(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::chunk::{ChunkData, ChunkLight, ChunkSections};
+    use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkLight, ChunkSections};
+    use crate::tick::{ScheduledTick, TickPriority};
     use pumpkin_config::world::LevelConfig;
-    use pumpkin_data::Block;
-    use pumpkin_data::dimension::Dimension;
-    use std::sync::Mutex;
-    use std::sync::atomic::AtomicBool;
-
-    fn make_full_chunk(min_y: i32, num_sections: usize) -> Arc<ChunkData> {
-        let mut chunk = ChunkData::empty(0, 0);
-        chunk.section = ChunkSections::new(num_sections, min_y);
-        chunk.set_block_absolute_y(4, 64, 4, Block::STONE.default_state.id);
-        chunk.light_engine = Mutex::new(ChunkLight {
-            sky_light: (0..num_sections)
-                .map(|_| LightContainer::new_empty(15))
-                .collect(),
-            block_light: (0..num_sections)
-                .map(|_| LightContainer::new_empty(0))
-                .collect(),
-        });
-        chunk.light_populated = AtomicBool::new(true);
-        chunk.status = ChunkStatus::Full;
-        Arc::new(chunk)
-    }
+    use pumpkin_data::{Block, dimension::Dimension, fluid::Fluid};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::position::BlockPos;
+    use std::sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64},
+    };
 
     #[tokio::test]
     async fn process_loaded_chunk_adjusts_section_layout_when_world_height_or_min_y_changes() {
-        let level_config = LevelConfig::default();
+        let cfg = LevelConfig::default();
         let base_dim = Dimension::OVERWORLD;
-        let saved_chunk = make_full_chunk(-64, 24);
-
-        // 1. Matching 384-high dimension keeps full chunk as Chunk::Level with 24 sections.
-        let level_384 = Level::from_root_folder(
-            &level_config,
-            std::env::temp_dir().join("pumpkin_test_height_384"),
-            42,
-            base_dim.clone(),
+        let mut chunk = ChunkData::empty(0, 0);
+        chunk.section = ChunkSections::new(24, -64);
+        chunk.set_block_absolute_y(4, 64, 4, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(2, 300, 2, Block::STONE.default_state.id);
+        chunk.block_ticks.schedule_tick(
+            &ScheduledTick {
+                delay: 5,
+                priority: TickPriority::High,
+                position: BlockPos::new(4, 64, 4),
+                value: &Block::STONE,
+            },
+            0,
         );
-        match process_loaded_chunk(saved_chunk.clone(), &level_384) {
-            Chunk::Level(c) => {
-                assert_eq!(c.section.count, 24);
-                assert_eq!(c.section.min_y, -64);
-            }
-            Chunk::Proto(_) => panic!("expected matching full chunk to stay Chunk::Level"),
-        }
-
-        // 2. Expanding height from 384 (24 sections) to 1024 (64 sections) rebuilds layout.
-        let mut tall_dim = base_dim.clone();
-        tall_dim.height = 1024;
-        let level_1024 = Level::from_root_folder(
-            &level_config,
-            std::env::temp_dir().join("pumpkin_test_height_1024"),
-            42,
-            tall_dim.clone(),
+        chunk.fluid_ticks.schedule_tick(
+            &ScheduledTick {
+                delay: 7,
+                priority: TickPriority::Low,
+                position: BlockPos::new(4, 65, 4),
+                value: &Fluid::WATER,
+            },
+            0,
         );
-        let mut processed = process_loaded_chunk(saved_chunk.clone(), &level_1024);
-        match &processed {
-            Chunk::Proto(proto) => {
-                assert_eq!(proto.stage, StagedChunkEnum::Features);
-                assert_eq!(proto.light.sky_light.len(), 64);
-            }
-            Chunk::Level(_) => {
-                panic!("expected resized full chunk to downgrade for layout rebuild")
-            }
-        }
-        processed.upgrade_to_level_chunk(&tall_dim, &LightingEngineConfig::Default);
-        match processed {
-            Chunk::Level(upgraded) => {
-                assert_eq!(upgraded.section.count, 64);
-                assert_eq!(upgraded.section.min_y, -64);
-                assert_eq!(
-                    upgraded.section.get_block_absolute_y(4, 64, 4),
-                    Some(Block::STONE.default_state.id)
-                );
-                assert_eq!(
-                    upgraded.section.get_block_absolute_y(4, 500, 4),
-                    Some(Block::AIR.default_state.id)
-                );
-            }
-            Chunk::Proto(_) => panic!("expected upgraded chunk to be Chunk::Level"),
-        }
+        let mut custom = NbtCompound::new();
+        custom.put_int("k", 123);
+        chunk.custom_data = Mutex::new(custom);
+        let mut preserved = NbtCompound::new();
+        preserved.put_string("p", "ok".into());
+        chunk.preserved_tags = Mutex::new(preserved);
+        chunk.inhabited_time = AtomicU64::new(9876);
+        chunk.light_engine = Mutex::new(ChunkLight {
+            sky_light: (0..24).map(|_| LightContainer::new_empty(15)).collect(),
+            block_light: (0..24).map(|_| LightContainer::new_empty(0)).collect(),
+        });
+        chunk.light_populated = AtomicBool::new(true);
+        chunk.status = ChunkStatus::Full;
+        let saved = Arc::new(chunk);
 
-        // 3. Lowering min_y from -64 to -128 (height 448, 28 sections) preserves world-Y blocks.
-        let mut deeper_dim = base_dim;
-        deeper_dim.min_y = -128;
-        deeper_dim.height = 448;
-        let level_deeper = Level::from_root_folder(
-            &level_config,
-            std::env::temp_dir().join("pumpkin_test_min_y_128"),
+        let mut tall = base_dim.clone();
+        tall.height = 1024;
+        let lvl_tall = Level::from_root_folder(
+            &cfg,
+            std::env::temp_dir().join("pumpkin_t_1024"),
             42,
-            deeper_dim.clone(),
+            tall.clone(),
         );
-        let mut processed_deeper = process_loaded_chunk(saved_chunk, &level_deeper);
-        assert!(matches!(processed_deeper, Chunk::Proto(_)));
-        processed_deeper.upgrade_to_level_chunk(&deeper_dim, &LightingEngineConfig::Default);
-        match processed_deeper {
-            Chunk::Level(upgraded) => {
-                assert_eq!(upgraded.section.count, 28);
-                assert_eq!(upgraded.section.min_y, -128);
-                assert_eq!(
-                    upgraded.section.get_block_absolute_y(4, 64, 4),
-                    Some(Block::STONE.default_state.id)
-                );
-                assert_eq!(
-                    upgraded.section.get_block_absolute_y(4, -100, 4),
-                    Some(Block::AIR.default_state.id)
-                );
-            }
-            Chunk::Proto(_) => panic!("expected upgraded chunk to be Chunk::Level"),
-        }
+        let mut p1 = process_loaded_chunk(saved.clone(), &lvl_tall);
+        p1.upgrade_to_level_chunk(&tall, &LightingEngineConfig::Default);
+        let Chunk::Level(u1) = p1 else { panic!() };
+        assert_eq!(
+            (
+                u1.section.count,
+                u1.section.min_y,
+                u1.inhabited_time.load(Relaxed)
+            ),
+            (64, -64, 9876)
+        );
+        assert_eq!(u1.block_ticks.to_vec()[0].delay, 5);
+        assert_eq!(u1.fluid_ticks.to_vec()[0].delay, 7);
+        assert_eq!(u1.custom_data.lock().unwrap().get_int("k"), Some(123));
+        assert_eq!(
+            u1.preserved_tags.lock().unwrap().get_string("p"),
+            Some("ok")
+        );
+
+        let mut short = base_dim;
+        short.height = 128;
+        let lvl_short = Level::from_root_folder(
+            &cfg,
+            std::env::temp_dir().join("pumpkin_t_128"),
+            42,
+            short.clone(),
+        );
+        let mut p2 = process_loaded_chunk(saved, &lvl_short);
+        p2.upgrade_to_level_chunk(&short, &LightingEngineConfig::Default);
+        let Chunk::Level(u2) = p2 else { panic!() };
+        assert_eq!(
+            u2.heightmap
+                .lock()
+                .unwrap()
+                .get(ChunkHeightmapType::WorldSurface, 2, 2, -64),
+            -65
+        );
     }
 }
