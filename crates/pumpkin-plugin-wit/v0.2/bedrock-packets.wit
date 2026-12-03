@@ -2661,8 +2661,6 @@ interface bedrock-packets {
     s-set-player-inventory-options(s-set-player-inventory-options),
     /// Sent by the client when selecting a recipe in the stonecutter container.
     s-stonecutter-set-recipe(s-stonecutter-set-recipe),
-    /// Sent by a split-screen sub-client over an existing Bedrock connection to authenticate and join.
-    s-sub-client-login(s-sub-client-login),
     /// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
     s-text(s-text),
     unknown,
