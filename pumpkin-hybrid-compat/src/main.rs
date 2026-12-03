@@ -231,6 +231,8 @@ fn execute() -> Result<()> {
             let binary = Path::new(binary).canonicalize()?;
             host_probe::verify(&binary)?;
             let mut process = Command::new(binary);
+            // The host admits only clients of the instance's version.
+            process.env("PUMPKIN_HYBRID_MINECRAFT", plan.minecraft);
             process.current_dir(&instance).arg(
                 plan.pot
                     .as_deref()

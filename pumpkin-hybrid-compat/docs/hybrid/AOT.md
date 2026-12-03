@@ -3939,3 +3939,20 @@ Límites:
 - Falta comparar bloques generados y botín en partida.
 - Las cajas de shulker de color no reciben semilla de botín.
 - La tabla de botín vanilla generada sigue sin estas tres funciones de botín.
+
+## Instancias de mods para Minecraft 1.21.1
+
+Una instancia es de la versión de Minecraft para la que están hechos sus mods, como un servidor de mods Java. El lanzador la elige al arrancar. Primero se queda con las versiones que admiten los rangos `depends.minecraft` de todos los mods. Entre ellas elige la que más mods declaran como versión de compilación en el manifiesto (`Fabric-Minecraft-Version`, que escribe Loom). Si empatan, elige la más nueva. Sin mods, o con mods de 26.3, la instancia es 26.3. Las versiones posibles van de 1.20.5 a 26.3. Si los mods piden versiones incompatibles, el lanzador lo dice y no arranca. Por ejemplo, un mod de 1.21.1 junto a XP Tome de 26.3 da «ninguna versión de Minecraft admitida (…) cumple lo que piden los mods».
+
+Si la versión no es 26.3, el host solo admite los clientes de esa versión. Para ellos traduce los paquetes con [pumpkin-java-multiversion](https://github.com/Pumpkin-MC/pumpkin-java-multiversion), el traductor de upstream, enlazado en nativo: el host escucha los eventos de paquetes del núcleo y no carga el plugin WASM. Ese plugin no compila contra la API de plugins actual, porque necesita ganchos que upstream quitó de la WIT v0.1. `tools/build-content-host.sh` lo descarga en el commit `949075e5` y le aplica `pumpkin-java-multiversion-native.patch`, que separa en la feature `wasm` la parte que depende de la API WASM. Su `build.rs` lee los JAR de servidor de Mojang de cada versión y ejecuta sus generadores de datos con Java 17 o posterior. Un cliente 26.3 que entra en una instancia 1.21.1 recibe «Este servidor es Minecraft 1.21.1: sus mods son para esa versión». Una instancia 26.3 no registra ningún traductor, así que sus clientes no pagan un evento por paquete.
+
+Prueba con clientes reales vanilla 1.21.1 y 26.3 de portablemc en Xvfb, el host de debug y el lanzador `iter` (03-12-2026):
+
+| Instancia | Cliente 1.21.1 | Cliente 26.3 |
+| --- | --- | --- |
+| Mod de datos para 1.21.1 (`~1.21.1`, compilado para 1.21.1) | Entra. Recibe el chat, ve el bloque que coloca `setblock` y la salida de la función del mod. | Rechazado: «Este servidor es Minecraft 1.21.1». |
+| Sin mods (26.3) | Rechazado: `multiplayer.disconnect.outdated_client` (26.3). | Entra. Recibe el chat y ve el bloque. |
+| XP Tome, Fabric API y Forge Config API Port (26.3, con contenido) | Rechazado: `outdated_client`. | Rechazado: «Fabric API registry sync is required». |
+| Mod de 1.21.1 junto a mods de 26.3 | El lanzador no arranca la instancia. | El lanzador no arranca la instancia. |
+
+Un cliente sin los mods entra en una instancia cuyos mods solo actúan en el servidor, como en Fabric. Si los mods registran contenido, el servidor exige la sincronización de registros de Fabric. Los mods con código de 1.21.1 aún no compilan: usan nombres *intermediary* y la API de 1.21.1. Con el modpack de Cobblemon 1.8.4 ningún JAR pasa el evaluador (0 de 34). El 87 % de las clases y de los métodos de Minecraft que usan existe igual en 26.3. Lo que falta es la siguiente etapa: traducir los nombres, la API y la sincronización de registros de Fabric para clientes 1.21.1.

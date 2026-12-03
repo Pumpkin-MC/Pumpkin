@@ -37,6 +37,7 @@ mod jigsaw;
 mod jigsaw_structures;
 mod material;
 mod midnight;
+mod multiversion;
 mod menu;
 mod mining_portals;
 mod modified_biome_source;

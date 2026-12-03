@@ -216,6 +216,8 @@ pub(super) struct ContentPlan {
     pub random_item: Option<PathBuf>,
     pub command_blocker: Option<PathBuf>,
     pub fabric_mods: Vec<dependencies::Mod>,
+    /// The Minecraft version of the instance: the newest one its mods accept.
+    pub minecraft: &'static str,
     pub terrain: Vec<PathBuf>,
     pub commands: Vec<PathBuf>,
     /// JARs whose mixins into Minecraft's classes run as compiled handlers at host hooks.
@@ -637,6 +639,7 @@ impl ContentProfile {
             }
         }
         let bukkit_code = code_plugins(instance, command_blocker.as_deref())?;
+        let minecraft = dependencies::minecraft_version(&fabric_mods)?;
         Ok(ContentPlan {
             loader,
             pot,
@@ -649,6 +652,7 @@ impl ContentProfile {
             random_item,
             mining,
             fabric_mods,
+            minecraft,
             terrain,
             commands,
             code,

@@ -29,6 +29,59 @@ const BUILT_INS: [(&str, &str); 8] = [
     ("fabric-command-api-v2", "3.1.2+fcdff87f5d"),
 ];
 
+/// The Minecraft versions an instance can be, newest first: the native one, then those whose
+/// clients the host translates. As a Java mod server, an instance is the version its mods are
+/// built for.
+pub(crate) const MINECRAFT_VERSIONS: [&str; 17] = [
+    "26.3", "26.2", "26.1", "1.21.11", "1.21.10", "1.21.9", "1.21.8", "1.21.7", "1.21.6", "1.21.5",
+    "1.21.4", "1.21.3", "1.21.2", "1.21.1", "1.21", "1.20.6", "1.20.5",
+];
+
+/// The Minecraft version of an instance: of those every mod's `minecraft` dependency accepts,
+/// the one most mods were built for (Loom's `Fabric-Minecraft-Version`), then the newest.
+/// Ranges are often wide (`>=1.21.1`), the build version is what a mod's classes are for.
+pub(crate) fn minecraft_version(mods: &[Mod]) -> Result<&'static str> {
+    let requirements: Vec<_> = mods
+        .iter()
+        .filter_map(|module| Some((module, module.depends.get("minecraft")?)))
+        .collect();
+    let mut best = None;
+    for candidate in MINECRAFT_VERSIONS {
+        let mut accepted = true;
+        for (module, requirement) in &requirements {
+            accepted &= matches(module, "minecraft", requirement, candidate)?;
+        }
+        let built = mods
+            .iter()
+            .filter(|module| module.built_for.as_deref() == Some(candidate))
+            .count();
+        // Newest first: a later candidate wins only with more mods built for it.
+        if accepted && best.is_none_or(|(_, most)| built > most) {
+            best = Some((candidate, built));
+        }
+    }
+    if let Some((candidate, _)) = best {
+        return Ok(candidate);
+    }
+    let wanted = requirements
+        .iter()
+        .map(|(module, requirement)| {
+            format!(
+                "{} ({}) minecraft {}",
+                module.source,
+                module.id,
+                requirement.alternatives().join(" o ")
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("; ");
+    Err(format!(
+        "{PROFILE}: ninguna versión de Minecraft admitida ({}) cumple lo que piden los mods: {wanted}",
+        MINECRAFT_VERSIONS.join(", ")
+    )
+    .into())
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Mod {
@@ -49,6 +102,9 @@ pub(crate) struct Mod {
     breaks: BTreeMap<String, Requirement>,
     #[serde(default)]
     jars: Vec<NestedJar>,
+    /// The Minecraft version Loom built the JAR against, from its manifest.
+    #[serde(skip)]
+    built_for: Option<String>,
 }
 
 #[derive(Debug)]
@@ -136,6 +192,10 @@ pub(super) fn resolve<'a>(
         .into_iter()
         .map(|(id, version)| (id, (version, "perfil nativo")))
         .collect::<BTreeMap<_, _>>();
+    providers.insert(
+        "minecraft",
+        (minecraft_version(&mods)?, "versión de los mods"),
+    );
     for module in &mods {
         for id in std::iter::once(&module.id).chain(&module.provides) {
             if let Some((_, source)) = providers.insert(id, (&module.version, &module.source)) {
@@ -194,6 +254,24 @@ fn matches(module: &Mod, id: &str, requirement: &Requirement, actual: &str) -> R
     })
 }
 
+/// `Fabric-Minecraft-Version` of the JAR's manifest, which Loom writes.
+fn built_for(archive: &mut ZipArchive<impl Read + Seek>) -> Option<String> {
+    let mut manifest = String::new();
+    archive
+        .by_name("META-INF/MANIFEST.MF")
+        .ok()?
+        .take(64 * 1024)
+        .read_to_string(&mut manifest)
+        .ok()?;
+    manifest.lines().find_map(|line| {
+        Some(
+            line.strip_prefix("Fabric-Minecraft-Version:")?
+                .trim()
+                .to_owned(),
+        )
+    })
+}
+
 fn collect(
     mut archive: ZipArchive<impl Read + Seek>,
     source: String,
@@ -224,6 +302,7 @@ fn collect(
     }
 
     let nested_jars = std::mem::take(&mut module.jars);
+    module.built_for = built_for(&mut archive);
     module.source = source.clone();
     module.embedded = embedded;
     let parent = mods.len();
@@ -293,6 +372,52 @@ mod tests {
             archive.write_all(bytes).unwrap();
         }
         archive.finish().unwrap().into_inner()
+    }
+
+    fn built(minecraft: Option<&str>, built_for: Option<&str>) -> Mod {
+        let depends = minecraft.map_or(String::new(), |range| {
+            format!(r#","depends":{{"minecraft":"{range}"}}"#)
+        });
+        let mut module: Mod = serde_json::from_str(&format!(
+            r#"{{"schemaVersion":1,"id":"m","version":"1"{depends}}}"#
+        ))
+        .unwrap();
+        module.built_for = built_for.map(str::to_owned);
+        module
+    }
+
+    #[test]
+    fn an_instance_is_the_version_its_mods_are_built_for() {
+        // No mods, or mods for any version: the native one.
+        assert_eq!(minecraft_version(&[]).unwrap(), "26.3");
+        assert_eq!(minecraft_version(&[built(None, None)]).unwrap(), "26.3");
+        assert_eq!(
+            minecraft_version(&[built(Some("~26.3"), Some("26.3"))]).unwrap(),
+            "26.3"
+        );
+        // A wide range built for 1.21.1 stays 1.21.1, as Cobblemon's pack.
+        let pack = [
+            built(Some("1.21.1"), Some("1.21.1")),
+            built(Some(">=1.21.1"), Some("1.21.1")),
+        ];
+        assert_eq!(minecraft_version(&pack).unwrap(), "1.21.1");
+        assert_eq!(minecraft_version(&pack[1..]).unwrap(), "1.21.1");
+        // Without a build version, the newest the ranges accept (Fabric's ~ allows 1.21.x).
+        assert_eq!(
+            minecraft_version(&[built(Some("~1.21.1"), None)]).unwrap(),
+            "1.21.11"
+        );
+        // Mods for different versions cannot share an instance.
+        let mixed = [
+            built(Some("1.21.1"), Some("1.21.1")),
+            built(Some("26.3"), Some("26.3")),
+        ];
+        assert!(
+            minecraft_version(&mixed)
+                .unwrap_err()
+                .to_string()
+                .contains("ninguna versión")
+        );
     }
 
     #[test]

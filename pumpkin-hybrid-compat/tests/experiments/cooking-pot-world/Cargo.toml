@@ -56,6 +56,8 @@ pumpkin-nbt = { path = "../../../../crates/pumpkin-nbt" }
 pumpkin-protocol = { path = "../../../../crates/pumpkin-protocol" }
 pumpkin-util = { path = "../../../../crates/pumpkin-util" }
 pumpkin-world = { path = "../../../../crates/pumpkin-world" }
+# Upstream's Java multi-version translator, natively. tools/build-content-host.sh checks it out.
+pumpkin-java-multiversion = { path = "../../../../pumpkin-java-multiversion", default-features = false }
 # Pumpkin's own WASM plugins, beside the compiled mods and Bukkit plugins.
 pumpkin-wasm-host = { path = "../../../../crates/pumpkin-wasm-host" }
 rand = "0.10.3"

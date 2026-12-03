@@ -494,6 +494,9 @@ pub async fn run(
     )
     .await?;
     force_difficulty(&app.server);
+    if let Some((release, version)) = super::multiversion::pinned()? {
+        super::multiversion::register(&app.server, release, version);
+    }
     if has_bukkit {
         announcements.register(&app.server);
     }
