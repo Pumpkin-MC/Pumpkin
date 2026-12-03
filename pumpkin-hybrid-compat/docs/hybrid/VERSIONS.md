@@ -34,7 +34,15 @@ Medido con los servidores oficiales de las dos versiones.
 
 1. Catálogo de diferencias: hecho, `tools/version_diff.py`.
 2. Instancia 1.21.1 sin mods: contenido, datos y generación de mundo de 1.21.1, comparada con un servidor 1.21.1 real.
-3. API 1.21.1 para los mods: el host sirve los nombres de 1.21.1 a partir de las tablas generadas.
+3. API 1.21.1 para los mods: el host sirve los nombres de 1.21.1 a partir de las tablas generadas. En marcha, ver abajo.
 4. Ganchos de mixins y modelo de entidades que piden los mods (Cobblemon).
 5. Sincronización de registros de Fabric con clientes 1.21.1 con mods.
 6. El modpack de Cobblemon con el cliente del modpack y plugins Bukkit en la misma instancia.
+
+## Nombres de la API de 1.21.1 en el host
+
+El host sirve Minecraft con los nombres de 26.3. El código de una instancia 1.21.1 llama con los de 1.21.1: `ResourceLocation.fromNamespaceAndPath` en vez de `Identifier.fromNamespaceAndPath`. Los identificadores *intermediary* de Fabric no cambian entre versiones, así que unen los nombres de Mojang de 1.21.1 con los de 1.21.11. 1.21.11 es la última versión con intermediary, y 26.3 conserva sus nombres. `remap::ApiBridge` cruza el intermediary y el mapeo de Mojang de las dos versiones (`mappings-artifacts.lock`) y guarda solo lo que cambió. Son 3 945 renombres, 714 de ellos de clases.
+
+El lanzador escribe la tabla en `.aot-cache/api/1.21.1.tsv` y se la pasa al host con `PUMPKIN_HYBRID_API`. Al cargar un módulo, el host traduce cada hueco (`host.tsv`) de la tabla: métodos, lecturas y escrituras de campos, y estáticos. Los mods no se modifican: su código sigue llamando con los nombres de 1.21.1. Una instancia 26.3 no tiene tabla.
+
+Con la tabla, la inicialización de Cobblemon 1.8.4 pasa de `ResourceLocation` a sus 110 `TagKey` de ítems. La siguiente pieza es `ShowdownThread`, el hilo que ejecuta el simulador de combates Pokémon Showdown (JavaScript) en GraalJS.

@@ -38,10 +38,23 @@ pub fn is_intermediary(archive: &mut ZipArchive<impl Read + Seek>) -> bool {
 /// Mojang's name (`net/minecraft/world/item/ItemStack`, `split`, ...).
 pub struct Names(HashMap<String, String>);
 
-impl Names {
-    /// Joins Fabric's intermediary mappings (tiny v2: official to intermediary) and Mojang's
-    /// mappings (ProGuard: named to official) of the same version.
-    pub fn load(tiny: &str, proguard: &str) -> Result<Self> {
+/// A member of a version's Mojang mappings with its intermediary token.
+struct Member {
+    token: String,
+    owner: String,
+    name: String,
+    descriptor: String,
+}
+
+/// One version's names: each intermediary class's Mojang name, and its members.
+struct Version {
+    classes: HashMap<String, String>,
+    members: Vec<Member>,
+}
+
+impl Version {
+    /// See `Names::load`.
+    fn load(tiny: &str, proguard: &str) -> Result<Self> {
         let mut classes = HashMap::new(); // official -> intermediary
         let mut members = HashMap::new(); // (official owner, official name, official desc)
         let mut owner = "";
@@ -86,6 +99,7 @@ impl Names {
                     .unwrap_or_else(|| class.to_owned())
             })
         };
+        let mut found = Vec::new();
         for (owner, member) in named_members {
             let Some(official_owner) = obfuscated.get(&owner) else {
                 continue;
@@ -114,12 +128,163 @@ impl Names {
             if let Some(intermediary) =
                 members.get(&(official_owner.as_str(), obf, official(&desc).as_str()))
             {
-                names.insert((*intermediary).to_owned(), name.to_owned());
+                found.push(Member {
+                    token: (*intermediary).to_owned(),
+                    owner,
+                    name: name.to_owned(),
+                    descriptor: desc,
+                });
             }
         }
-        if names.is_empty() {
+        if names.is_empty() || found.is_empty() {
             return Err("los mapeos de intermediary y de Mojang no casan".into());
         }
+        Ok(Self {
+            classes: names,
+            members: found,
+        })
+    }
+}
+
+/// The Mojang names of an older version mapped to those of a newer one, joined by Fabric's
+/// intermediary tokens, which stay the same across versions: `ResourceLocation` of 1.21.1 is
+/// `Identifier` of 1.21.11. Only the names that changed are kept.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct ApiBridge {
+    classes: HashMap<String, String>,
+    /// (old owner, old name, old descriptor) to the new name.
+    members: HashMap<(String, String, String), String>,
+}
+
+impl ApiBridge {
+    /// From the intermediary and Mojang mappings of the old version and of the new one.
+    pub fn load(old: (&str, &str), new: (&str, &str)) -> Result<Self> {
+        let (old, new) = (Version::load(old.0, old.1)?, Version::load(new.0, new.1)?);
+        let classes = old
+            .classes
+            .iter()
+            .filter_map(|(token, name)| {
+                let renamed = new.classes.get(token)?;
+                (renamed != name).then(|| (name.clone(), renamed.clone()))
+            })
+            .collect();
+        let new_members: HashMap<&str, &str> = new
+            .members
+            .iter()
+            .map(|member| (member.token.as_str(), member.name.as_str()))
+            .collect();
+        let members = old
+            .members
+            .into_iter()
+            .filter_map(|member| {
+                let renamed = *new_members.get(member.token.as_str())?;
+                (renamed != member.name).then(|| {
+                    (
+                        (member.owner, member.name, member.descriptor),
+                        renamed.to_owned(),
+                    )
+                })
+            })
+            .collect();
+        Ok(Self { classes, members })
+    }
+
+    /// The new names of an old member: owner, name and descriptor.
+    pub fn member(&self, owner: &str, name: &str, descriptor: &str) -> (String, String, String) {
+        let renamed = self
+            .members
+            .get(&(owner.to_owned(), name.to_owned(), descriptor.to_owned()))
+            .map_or(name, String::as_str);
+        (
+            self.class(owner),
+            renamed.to_owned(),
+            remap_descriptor(descriptor, |class| self.class(class)),
+        )
+    }
+
+    /// A host slot of old code (`general_host`): a method, or a field's `get.`, `set.` or
+    /// `static.` access, whose descriptor is `()T` or `(T)V`.
+    pub fn slot(&self, owner: &str, name: &str, descriptor: &str) -> (String, String, String) {
+        for prefix in ["get.", "set.", "static."] {
+            let Some(field) = name.strip_prefix(prefix) else {
+                continue;
+            };
+            let (parameters, returned) = descriptor
+                .strip_prefix('(')
+                .and_then(|rest| rest.split_once(')'))
+                .unwrap_or_default();
+            let field_type = if prefix == "set." { parameters } else { returned };
+            let (owner, renamed, _) = self.member(owner, field, field_type);
+            return (
+                owner,
+                format!("{prefix}{renamed}"),
+                remap_descriptor(descriptor, |class| self.class(class)),
+            );
+        }
+        self.member(owner, name, descriptor)
+    }
+
+    /// The new name of an old class, inner classes through their outer one.
+    pub fn class(&self, name: &str) -> String {
+        if let Some(renamed) = self.classes.get(name) {
+            return renamed.clone();
+        }
+        match name.rsplit_once('$') {
+            Some((outer, inner)) if self.classes.contains_key(outer) => {
+                format!("{}${inner}", self.classes[outer])
+            }
+            _ => name.to_owned(),
+        }
+    }
+
+    /// As TSV: `c old new` per class and `m owner name descriptor new` per member.
+    pub fn to_tsv(&self) -> String {
+        let mut rows: Vec<String> = self
+            .classes
+            .iter()
+            .map(|(old, new)| format!("c\t{old}\t{new}"))
+            .chain(
+                self.members
+                    .iter()
+                    .map(|((owner, name, desc), new)| format!("m\t{owner}\t{name}\t{desc}\t{new}")),
+            )
+            .collect();
+        rows.sort();
+        rows.into_iter().map(|row| row + "\n").collect()
+    }
+
+    pub fn from_tsv(text: &str) -> Result<Self> {
+        let mut bridge = Self::default();
+        for line in text.lines() {
+            match line.split('\t').collect::<Vec<_>>().as_slice() {
+                ["c", old, new] => {
+                    bridge.classes.insert((*old).to_owned(), (*new).to_owned());
+                }
+                ["m", owner, name, desc, new] => {
+                    bridge.members.insert(
+                        ((*owner).to_owned(), (*name).to_owned(), (*desc).to_owned()),
+                        (*new).to_owned(),
+                    );
+                }
+                _ => return Err(format!("fila de API incorrecta: {line}").into()),
+            }
+        }
+        Ok(bridge)
+    }
+}
+
+impl Names {
+    /// Joins Fabric's intermediary mappings (tiny v2: official to intermediary) and Mojang's
+    /// mappings (ProGuard: named to official) of the same version.
+    pub fn load(tiny: &str, proguard: &str) -> Result<Self> {
+        let version = Version::load(tiny, proguard)?;
+        let mut names = version.classes;
+        names.extend(
+            version
+                .members
+                .into_iter()
+                .map(|member| (member.token, member.name)),
+        );
         Ok(Self(names))
     }
 
@@ -348,6 +513,43 @@ mod tests {
             "Lnet/minecraft/world/item/ItemStack;split(I)Lnet/minecraft/world/item/ItemStack$Inner; count net.minecraft.world.item.ItemStack method_1 xmethod_7971"
         );
         assert!(names.rename(b"no tokens here").is_none());
+    }
+
+    #[test]
+    fn bridges_renamed_classes_and_members() {
+        let newer = "# comment\n\
+            net.minecraft.world.item.Stack -> zz:\n    \
+            int count -> q\n    \
+            1:5:net.minecraft.world.item.Stack take(int):10:14 -> r\n\
+            net.minecraft.world.item.Stack$Inner -> zz$a:\n";
+        let newer_tiny = "tiny\t2\t0\tofficial\tintermediary\n\
+            c\tzz\tnet/minecraft/class_1799\n\
+            \tm\t(I)Lzz;\tr\tmethod_7971\n\
+            \tf\tI\tq\tfield_8037\n\
+            c\tzz$a\tnet/minecraft/class_1799$class_9000\n";
+        let bridge = ApiBridge::load((TINY, MOJANG), (newer_tiny, newer)).unwrap();
+        let old = "net/minecraft/world/item/ItemStack";
+        assert_eq!(
+            bridge.member(old, "split", "(I)Lnet/minecraft/world/item/ItemStack;"),
+            (
+                "net/minecraft/world/item/Stack".to_owned(),
+                "take".to_owned(),
+                "(I)Lnet/minecraft/world/item/Stack;".to_owned()
+            )
+        );
+        assert_eq!(bridge.member(old, "count", "I").1, "count");
+        assert_eq!(bridge.slot(old, "get.count", "()I").1, "get.count");
+        assert_eq!(
+            bridge.slot(old, "static.EMPTY", "()Lnet/minecraft/world/item/ItemStack;"),
+            (
+                "net/minecraft/world/item/Stack".to_owned(),
+                "static.EMPTY".to_owned(),
+                "()Lnet/minecraft/world/item/Stack;".to_owned()
+            )
+        );
+        assert_eq!(bridge.class("net/minecraft/world/item/ItemStack$Inner"), "net/minecraft/world/item/Stack$Inner");
+        assert_eq!(bridge.class("java/lang/String"), "java/lang/String");
+        assert_eq!(ApiBridge::from_tsv(&bridge.to_tsv()).unwrap(), bridge);
     }
 
     #[test]

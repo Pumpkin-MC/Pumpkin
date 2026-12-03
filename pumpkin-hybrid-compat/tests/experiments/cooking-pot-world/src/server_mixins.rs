@@ -4758,6 +4758,10 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
             add(Object::World(world))
         }
         ("Component", "literal") => add(Object::Text(read_string(arguments[0])?)),
+        // A text the server made (`literal`, `translatable`, a name) is a `MutableComponent`.
+        ("Component" | "MutableComponent" | "FormattedText", "instanceof") => {
+            matches!(this, Some(Object::Text(_))).into()
+        }
         // `sendSuccess(supplier, allowLogging)`: the supplier runs only when someone reads it.
         ("CommandSourceStack", "sendSuccess") => {
             let source = source(this)?;

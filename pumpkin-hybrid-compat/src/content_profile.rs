@@ -1365,6 +1365,48 @@ fn extract_nested(
 
 /// A Fabric JAR built for 1.21.1 is read through its copy with Mojang's names, which the launcher
 /// writes once under `.aot-cache/remapped`, as Fabric Loader remaps a mod once into its cache.
+/// The mappings `mappings-artifacts.lock` names `role`, installed in the instance: the tiny
+/// file of an intermediary JAR, or Mojang's ProGuard text.
+fn mapping(instance: &Path, role: &str) -> Result<String> {
+    let line = include_str!("../mappings-artifacts.lock")
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some(role))
+        .ok_or_else(|| format!("mappings-artifacts.lock: falta {role}"))?;
+    let artifact = Artifact::parse(line)?;
+    artifact.install(instance)?;
+    let path = instance.join(artifact.path);
+    let mut text = String::new();
+    if artifact.path.ends_with(".jar") {
+        ZipArchive::new(File::open(path)?)?
+            .by_name("mappings/mappings.tiny")?
+            .read_to_string(&mut text)?;
+    } else {
+        text = fs::read_to_string(path)?;
+    }
+    Ok(text)
+}
+
+/// The host serves Minecraft by the names of its own version. A 1.21.1 instance's code calls
+/// 1.21.1's, so the host reads their bridge to 1.21.11's names, which 26.3 keeps
+/// (`remap::ApiBridge`), from `.aot-cache/api/<release>.tsv`. None for 26.3.
+// shortcut: 1.21.1 is the only other release with mappings in the lock; add a release's two
+// mappings there to bridge it.
+pub(crate) fn api_bridge(instance: &Path, release: &str) -> Result<Option<PathBuf>> {
+    if release != "1.21.1" {
+        return Ok(None);
+    }
+    let path = instance.join(".aot-cache/api/1.21.1.tsv");
+    if !path.is_file() {
+        let bridge = pumpkin_hybrid_compat::remap::ApiBridge::load(
+            (&mapping(instance, "intermediary-1.21.1")?, &mapping(instance, "mojang-1.21.1")?),
+            (&mapping(instance, "intermediary-1.21.11")?, &mapping(instance, "mojang-1.21.11")?),
+        )?;
+        fs::create_dir_all(instance.join(".aot-cache/api"))?;
+        fs::write(&path, bridge.to_tsv())?;
+    }
+    Ok(Some(path))
+}
+
 fn remapped(
     instance: &Path,
     path: &Path,
@@ -1382,20 +1424,10 @@ fn remapped(
         return Ok(Some(remapped));
     }
     if names.is_none() {
-        let [intermediary, mojang] = include_str!("../mappings-artifacts.lock")
-            .lines()
-            .map(Artifact::parse)
-            .collect::<Result<Vec<_>>>()?
-            .try_into()
-            .map_err(|_| "Se esperaban dos mapeos en mappings-artifacts.lock")?;
-        intermediary.install(instance)?;
-        mojang.install(instance)?;
-        let mut tiny = String::new();
-        ZipArchive::new(File::open(instance.join(intermediary.path))?)?
-            .by_name("mappings/mappings.tiny")?
-            .read_to_string(&mut tiny)?;
-        let proguard = fs::read_to_string(instance.join(mojang.path))?;
-        *names = Some(pumpkin_hybrid_compat::remap::Names::load(&tiny, &proguard)?);
+        *names = Some(pumpkin_hybrid_compat::remap::Names::load(
+            &mapping(instance, "intermediary-1.21.1")?,
+            &mapping(instance, "mojang-1.21.1")?,
+        )?);
     }
     fs::create_dir_all(instance.join(".aot-cache/remapped"))?;
     let names = names.as_ref().ok_or("mapeos sin cargar")?;

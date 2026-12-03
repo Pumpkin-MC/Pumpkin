@@ -233,6 +233,9 @@ fn execute() -> Result<()> {
             let mut process = Command::new(binary);
             // The host admits only clients of the instance's version.
             process.env("PUMPKIN_HYBRID_MINECRAFT", plan.minecraft);
+            if let Some(api) = content_profile::api_bridge(&instance, plan.minecraft)? {
+                process.env("PUMPKIN_HYBRID_API", api);
+            }
             process.current_dir(&instance).arg(
                 plan.pot
                     .as_deref()

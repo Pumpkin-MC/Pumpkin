@@ -161,12 +161,18 @@ impl GeneralModule {
             }
         }
         let mut slots = Vec::new();
+        let bridge = api_bridge()?;
         for row in tsv(&directory.join("host.tsv"))? {
             if let [_, class, name, descriptor] = row.as_slice() {
+                // A slot of an older version's code is served by the host's name for it.
+                let (class, name, descriptor) = match &bridge {
+                    Some(bridge) => bridge.slot(class, name, descriptor),
+                    None => (class.clone(), name.clone(), descriptor.clone()),
+                };
                 slots.push(HostSlot {
-                    class: class.clone(),
-                    name: name.clone(),
-                    descriptor: descriptor.clone(),
+                    class,
+                    name,
+                    descriptor,
                 });
             }
         }
@@ -1102,6 +1108,17 @@ pub fn string(text: &str) -> i64 {
         unsafe { bytes.add(12 + index).write(*unit) };
     }
     built(words)
+}
+
+/// The bridge of the instance's Minecraft names to the host's, which the launcher writes for
+/// an instance of an older version (`PUMPKIN_HYBRID_API`).
+fn api_bridge() -> Result<Option<crate::remap::ApiBridge>> {
+    let Some(path) = std::env::var_os("PUMPKIN_HYBRID_API") else {
+        return Ok(None);
+    };
+    let text = std::fs::read_to_string(&path)
+        .map_err(|error| format!("{}: {error}", std::path::Path::new(&path).display()))?;
+    Ok(Some(crate::remap::ApiBridge::from_tsv(&text)?))
 }
 
 fn parameter_count(descriptor: &str) -> usize {
