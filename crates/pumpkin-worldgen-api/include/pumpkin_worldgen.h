@@ -76,7 +76,9 @@ typedef struct {
 } pumpkin_neighbor_block_entry;
 
 /* Exports. Only memory and wg_generate_phase are required. wg_alloc is also needed when the
- * worker gets config bytes or exports wg_find_spawn_position. */
+ * worker gets config bytes or exports wg_find_spawn_position.
+ * A trap or running out of fuel disables the worker until restart. Phases with a vanilla
+ * generator fall back to it; the others are skipped and the chunks are saved without them. */
 
 PUMPKIN_EXPORT(wg_alloc) void *wg_alloc(size_t size, size_t align);
 /* config comes from wg_alloc(len, 1), or is null when len is 0. The guest owns it. */
