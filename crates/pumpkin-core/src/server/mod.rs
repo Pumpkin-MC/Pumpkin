@@ -84,21 +84,6 @@ use crate::data::advancement_data::AdvancementManager;
 
 /// Represents a Minecraft server instance.
 #[repr(C)]
-/// A name and dimension `create_world_with_generator` is loading, removed when dropped.
-struct CreationReservation<'a> {
-    creating: &'a std::sync::Mutex<rustc_hash::FxHashSet<(String, String)>>,
-    key: (String, String),
-}
-
-impl Drop for CreationReservation<'_> {
-    fn drop(&mut self) {
-        self.creating
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.key);
-    }
-}
-
 pub struct Server {
     pub basic_config: BasicConfiguration,
     pub advanced_config: AdvancedConfiguration,
@@ -131,8 +116,8 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
-    /// Worlds `create_world_with_generator` is loading, by name and dimension.
-    worlds_being_created: std::sync::Mutex<rustc_hash::FxHashSet<(String, String)>>,
+    /// Held from the loaded-world check until the new world is published.
+    world_creation: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -387,7 +372,7 @@ impl Server {
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
-            worlds_being_created: std::sync::Mutex::default(),
+            world_creation: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -609,8 +594,15 @@ impl Server {
         dimension: Dimension,
         seed: Option<i64>,
     ) -> Arc<World> {
-        self.find_world(&name, &dimension)
-            .unwrap_or_else(|| self.load_world(name, dimension, seed, None))
+        let world = {
+            let _creating = self.lock_world_creation();
+            if let Some(world) = self.find_world(&name, &dimension) {
+                return world;
+            }
+            self.load_world(name, dimension, seed, None)
+        };
+        self.fire_world_init(&world);
+        world
     }
 
     /// Creates a world with its own seed and generator.
@@ -624,33 +616,38 @@ impl Server {
         seed_override: Option<i64>,
         generator: Arc<pumpkin_world::generation::generator::WorldGenerator>,
     ) -> Option<Arc<World>> {
-        let key = (name.clone(), dimension.minecraft_name.to_string());
-        {
-            let mut creating = self
-                .worlds_being_created
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.find_world(&name, &dimension).is_some() || !creating.insert(key.clone()) {
+        let world = {
+            let _creating = self.lock_world_creation();
+            if self.find_world(&name, &dimension).is_some() {
                 return None;
             }
-        }
-        // Released on unwind too, or a panicking `WorldInitEvent` handler would block the name.
-        let _reservation = CreationReservation {
-            creating: &self.worlds_being_created,
-            key,
+            self.load_world(name, dimension, seed_override, Some(generator))
         };
-        // Not held while loading: `WorldInitEvent` handlers may create other worlds.
-        Some(self.load_world(name, dimension, seed_override, Some(generator)))
+        self.fire_world_init(&world);
+        Some(world)
+    }
+
+    fn lock_world_creation(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.world_creation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
     fn find_world(&self, name: &str, dimension: &Dimension) -> Option<Arc<World>> {
+        // A nested name like `maps/arena` only shows its last component as the world name.
+        let folder = self.basic_config.get_world_path().join(name);
         self.worlds
             .load()
             .iter()
-            .find(|w| w.get_world_name() == name && w.dimension == *dimension)
+            .find(|w| {
+                w.dimension == *dimension
+                    && (w.get_world_name() == name || w.level.level_folder.root_folder == folder)
+            })
             .cloned()
     }
 
+    /// Loads a world and publishes it. Callers hold the creation lock and fire
+    /// `WorldInitEvent` after releasing it, since its handlers may create other worlds.
     fn load_world(
         self: &Arc<Self>,
         name: String,
@@ -727,10 +724,13 @@ impl Server {
             new_worlds.push(world.clone());
             new_worlds
         });
+        world
+    }
+
+    fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) {
         let event =
             crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
         self.plugin_manager.fire_blocking(self, event);
-        world
     }
 
     pub async fn unload_world(&self, name: &str) -> Result<(), String> {
