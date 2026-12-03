@@ -3956,3 +3956,27 @@ Prueba con clientes reales vanilla 1.21.1 y 26.3 de portablemc en Xvfb, el host 
 | Mod de 1.21.1 junto a mods de 26.3 | El lanzador no arranca la instancia. | El lanzador no arranca la instancia. |
 
 Un cliente sin los mods entra en una instancia cuyos mods solo actúan en el servidor, como en Fabric. Si los mods registran contenido, el servidor exige la sincronización de registros de Fabric. Los mods con código de 1.21.1 aún no compilan: usan nombres *intermediary* y la API de 1.21.1. Con el modpack de Cobblemon 1.8.4 ningún JAR pasa el evaluador (0 de 34). El 87 % de las clases y de los métodos de Minecraft que usan existe igual en 26.3. Lo que falta es la siguiente etapa: traducir los nombres, la API y la sincronización de registros de Fabric para clientes 1.21.1.
+
+### Nombres de Minecraft 1.21.1 y plugins en una instancia 1.21.1
+
+Loom compila los JAR Fabric de 1.21.1 con los nombres *intermediary* de Minecraft (`net/minecraft/class_1799`, `method_7971`). El manifiesto lo declara con `Fabric-Mapping-Namespace: intermediary`. El lanzador traduce cada uno de esos JAR una sola vez a los nombres de Mojang de 1.21.1, que 26.3 conserva casi siempre, y deja la copia en `.aot-cache/remapped/`. Desde ahí lo leen el evaluador, el compilador y el host. Los mapeos son el intermediary de Fabric y el mapeo de cliente de Mojang de 1.21.1. El lanzador los descarga la primera vez y comprueba su SHA-256 (`mappings-artifacts.lock`). Los nombres intermediary son únicos, así que la traducción sustituye cada nombre en las cadenas de las clases, las configuraciones de mixins, los refmaps y los access wideners. En los 34 JAR de servidor del modpack de Cobblemon 1.8.4 quedan sin traducir 3 cadenas, que no son de Minecraft.
+
+El evaluador sigue ahora a Fabric Loader en un servidor dedicado:
+- Un mod `environment: client` queda inactivo (`WRONG_ENVIRONMENT`) en vez de dar error.
+- Se ejecutan los entrypoints `main` y luego `server`.
+- Se ignoran los plugins de mods de cliente: JEI, EMI, REI, mezz_config, AppleSkin y dynamic lights.
+- Un Fabric API de otra versión lo proporciona el host. El de 1.21.1 también responde al id antiguo `fabric`.
+
+Con esto, de los 34 JAR pasan el evaluador mezz_config, prickle y EMI. Quedan inactivos enchdesc y tipsmod, que son solo de cliente, y Fabric API 1.21.1. El resto se para en mixins sin gancho en el host (17 JAR, entre ellos Lithium, FerriteCore y Krypton, que optimizan el servidor Java), en JAR anidados (Cobblemon, Balm, YACL, JEI, Konkrete, Melody) o en librerías sin entrypoint (cloth-config, placeholder-api, Advanced Core Info).
+
+Los plugins Bukkit compilados enteros funcionan igual en una instancia de un mod para 1.21.1. `benchmarks/bukkit_plugins.py` admite ahora `VANILLA=<versión>`: un cliente vanilla de esa versión escribe los comandos en su chat por XTEST y el resultado es el texto del chat. `TEXT=1` compara solo el texto con la referencia de Paper 26.3 build 205. Resultados del 03-12-2026, con un cliente vanilla 1.21.1:
+
+| Escenario | Iguales a Paper |
+| --- | --- |
+| BetterWarps 3.1 | 11/12 |
+| SimpleWarps 1.1 | 15/16 |
+| simplespawn 1.3 y JoinMessage 1.0 | 9/10 |
+| TPSpawn 1.3.0 (Paper) | 13/13 |
+| Missing Colors 3.1.1 y PuddingAPI | 5/5 |
+
+Las tres diferencias son la misma: el servidor envía la clave traducible `command.unknown.command`, y el cliente 1.21.1 la escribe «Unknown or incomplete command, see below for error», mientras que el cliente 26.3 de la referencia escribe «Unknown or incomplete command. See below for error».

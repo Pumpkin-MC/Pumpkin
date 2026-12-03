@@ -18,6 +18,11 @@ the player connected:
 - ("joined",): the chat lines the player got from joining until the first step.
 - ("sleep", seconds).
 After the last boot the result also has the text of the files the plugins wrote.
+
+With VANILLA=<version> (Pumpkin only) the client is the trial's vanilla.sh, a vanilla client of
+that version (an instance of 1.21.1 mods admits only 1.21.1 clients). It types each line into its
+chat through XTEST on its Xvfb display, and the result is the chat text without styles, which a
+vanilla client does not log; TEXT=1 makes `compare` drop the Paper probe's styles too.
 """
 from pathlib import Path
 import json, math, os, re, shutil, sys, time
@@ -25,6 +30,42 @@ from idle import ANSI, send, wait_for
 from tin_networks import launch, launch_client, response, free_port
 
 PLAYER = "PumpkinBench"
+VANILLA = os.environ.get("VANILLA")
+# The Paper probe's style marks, as `[red]`, `[dark_aqua,bold]` or `[#00FF00]`, and the legacy
+# `§` codes a vanilla client logs.
+STYLE = re.compile(r"\[(?:[a-z_]+|#[0-9A-F]{6})(?:,[a-z_]+)*\]|§x(?:§[0-9a-f]){6}|§[0-9a-fk-or]")
+
+
+def type_line(display, line):
+    """Opens the chat of the client on `display`, types `line` and sends it."""
+    from Xlib import XK, X, display as xdisplay
+    from Xlib.ext import xtest
+
+    screen = xdisplay.Display(display)
+    root = screen.screen().root
+    # No window manager: keys go to the window under the pointer.
+    xtest.fake_input(screen, X.MotionNotify, x=320, y=240, root=root)
+    shift = screen.keysym_to_keycode(XK.XK_Shift_L)
+
+    def key(keysym):
+        code = screen.keysym_to_keycode(keysym)
+        shifted = screen.keycode_to_keysym(code, 0) != keysym
+        if shifted:
+            xtest.fake_input(screen, X.KeyPress, shift)
+        xtest.fake_input(screen, X.KeyPress, code)
+        xtest.fake_input(screen, X.KeyRelease, code)
+        if shifted:
+            xtest.fake_input(screen, X.KeyRelease, shift)
+        screen.sync()
+        time.sleep(0.03)
+
+    key(XK.XK_t)
+    time.sleep(0.8)
+    for char in line:
+        # Printable ASCII keysyms are their character codes.
+        key(ord(char))
+    key(XK.XK_Return)
+    screen.close()
 SCENARIOS = {
     # Pumpkin only: a WASM plugin of Pumpkin's API (tests/fixtures/wasm-coexistence-probe)
     # beside BetterWarps and Fabric mods. It greets the player, answers `/wasmping` and grants
@@ -163,6 +204,9 @@ scenario = sys.argv[4]
 if mode == "compare":
     n = json.loads((root / f"paper-{scenario}" / "result.json").read_text())
     p = json.loads((root / f"pumpkin{os.environ.get('TAG', '')}-{scenario}" / "result.json").read_text())
+    if os.environ.get("TEXT"):
+        n = json.loads(STYLE.sub("", json.dumps(n, ensure_ascii=False)))
+        p = json.loads(STYLE.sub("", json.dumps(p, ensure_ascii=False)))
     print(f"{sum(n[k] == p.get(k) for k in n)}/{len(n)} iguales")
     for key in n:
         if n[key] != p.get(key):
@@ -208,20 +252,38 @@ for boot, steps in enumerate(SCENARIOS[scenario]):
         else:
             wait_for(server, log, lambda r: "FABRIC_EXPERIMENT_READY" in r, 300)
         client_dir = folder / f"client{boot}"
-        with launch_client(root / "client.sh", port, PLAYER, client_dir, False) as (client, output):
-            wait_for(client, output, lambda t: "FET_READY" in t, 300)
-            time.sleep(6)
-            joined = re.findall(r"FET_CHAT (.*)", output.read_bytes().decode(errors="replace"))
+        if VANILLA:
+            os.environ["VERSION"] = VANILLA
+        with launch_client(root / ("vanilla.sh" if VANILLA else "client.sh"), port, PLAYER,
+                           client_dir, False) as (client, output):
+            if VANILLA:
+                # A plugin may replace the join message: ask the server.
+                deadline = time.time() + 300
+                while PLAYER not in response(server, log, "list", r"online:(.*)", 30).group(1):
+                    if time.time() > deadline:
+                        raise RuntimeError(f"{PLAYER} no entró. Log: {log}")
+                    time.sleep(2)
+                time.sleep(8)
+                chat = r"\[CHAT\] (.*)"
+            else:
+                wait_for(client, output, lambda t: "FET_READY" in t, 300)
+                time.sleep(6)
+                chat = r"FET_CHAT (.*)"
+            joined = re.findall(chat, output.read_bytes().decode(errors="replace"))
             for at, step in enumerate(steps):
                 key = f"{boot}.{at:02} {' '.join(map(str, step))}"
                 if step[0] in ("as", "as~", "say"):
                     offset = output.stat().st_size
                     kind = "chat" if step[0] == "say" else "command"
-                    (client_dir / "game/fet.action").write_text(f"{kind} {step[1]}")
-                    wait_for(client, output, lambda t: "FET_SENT" in t, 60, offset)
+                    if VANILLA:
+                        line = step[1] if kind == "chat" else "/" + step[1]
+                        type_line(":" + (client_dir / "display.txt").read_text().strip(), line)
+                    else:
+                        (client_dir / "game/fet.action").write_text(f"{kind} {step[1]}")
+                        wait_for(client, output, lambda t: "FET_SENT" in t, 60, offset)
                     time.sleep(2.5)
                     text = output.read_bytes()[offset:].decode(errors="replace")
-                    result[key] = re.findall(r"FET_CHAT (.*)", text)
+                    result[key] = re.findall(chat, text)
                     if step[0] == "as~":
                         result[key] = [re.sub(r"\d+", "#", line) for line in result[key]]
                 elif step[0] == "console":
