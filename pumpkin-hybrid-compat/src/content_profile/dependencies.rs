@@ -202,10 +202,12 @@ pub(super) fn resolve<'a>(
         .into_iter()
         .map(|(id, version)| (id, (version, "perfil nativo")))
         .collect::<BTreeMap<_, _>>();
-    providers.insert(
-        "minecraft",
-        (minecraft_version(&mods)?, "versión de los mods"),
-    );
+    let minecraft = minecraft_version(&mods)?;
+    providers.insert("minecraft", (minecraft, "versión de los mods"));
+    // The Java of that release's platform: 1.20.5 to 1.21.x run on 21.
+    if minecraft.starts_with("1.") {
+        providers.insert("java", ("21", "versión de los mods"));
+    }
     for module in &mods {
         for id in std::iter::once(&module.id).chain(&module.provides) {
             if let Some((_, source)) = providers.insert(id, (&module.version, &module.source)) {
@@ -507,6 +509,21 @@ mod tests {
             let error = resolve(root.path(), [path]).unwrap_err().to_string();
             assert!(error.contains(expected), "{error}");
             assert!(error.contains("extension.jar"), "{error}");
+        }
+    }
+
+    #[test]
+    fn an_instance_runs_on_its_release_java() {
+        let root = tempfile::tempdir().unwrap();
+        for (depends, ok) in [
+            (r#"{"minecraft":"1.21.1","java":"21"}"#, true),
+            (r#"{"minecraft":"26.3","java":">=25"}"#, true),
+            (r#"{"minecraft":"26.3","java":"21"}"#, false),
+        ] {
+            let metadata =
+                format!(r#"{{"schemaVersion":1,"id":"m","version":"1","depends":{depends}}}"#);
+            std::fs::write(root.path().join("m.jar"), jar(&metadata, &[])).unwrap();
+            assert_eq!(resolve(root.path(), [Path::new("m.jar")]).is_ok(), ok, "{depends}");
         }
     }
 

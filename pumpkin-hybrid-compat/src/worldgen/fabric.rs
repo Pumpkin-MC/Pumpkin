@@ -1669,6 +1669,10 @@ fn fml_identity(archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>) ->
 
 /// The data of a code mod, whose code `verify_code_mod` has checked.
 pub fn fabric_code_mod_data(jar: &Path) -> Result<Option<FabricWorldgen>> {
+    // Diagnostic only: a code mod runs without its data, to see what its code asks of the host.
+    if std::env::var_os("PUMPKIN_AOT_SKIP_DATA").is_some() {
+        return Ok(None);
+    }
     let _loaded = LoadedMods(LOADED_MODS.with(|loaded| loaded.replace(Some(mods_beside(jar)))));
     read_fabric_worldgen(&mut ZipArchive::new(JarReader::open(jar)?)?, true)
 }
@@ -2517,7 +2521,7 @@ pub(crate) fn read_fabric_worldgen(
             });
             continue;
         }
-        if outside_worldgen_registries(&name) {
+        if outside_worldgen_registries(&name) || outside_data_registries(&name) {
             continue;
         }
         // shortcut: feature tags (only `can_spawn_from_bone_meal` has a use) are read and their
@@ -2768,6 +2772,42 @@ fn outside_worldgen_registries(name: &str) -> bool {
         _ => return false,
     };
     !WORLDGEN_REGISTRIES.contains(registry)
+}
+
+/// The folders of a 26.3 data pack: those of the server JAR's own data, and `function`,
+/// `item_modifier` and `dimension`, which only packs fill.
+const DATA_FOLDERS: [&str; 47] = [
+    "advancement", "banner_pattern", "block_transformer", "cat_sound_variant", "cat_variant",
+    "chat_type", "chicken_sound_variant", "chicken_variant", "context_float_provider",
+    "context_int_provider", "cow_sound_variant", "cow_variant", "damage_type", "datapacks",
+    "decorated_pot_pattern", "dialog", "dimension", "dimension_type", "enchantment",
+    "enchantment_provider", "frog_variant", "function", "instrument", "item_modifier",
+    "jukebox_song", "loot_table", "painting_variant", "pig_sound_variant", "pig_variant",
+    "predicate", "recipe", "structure", "sulfur_cube_archetype", "tags", "test_environment",
+    "test_instance", "timeline", "trade_set", "trial_spawner", "trim_material", "trim_pattern",
+    "villager_trade", "wolf_sound_variant", "wolf_variant", "world_clock", "worldgen",
+    "zombie_nautilus_variant",
+];
+
+/// A file in a data folder Minecraft does not read, as Cobblemon's `species`: vanilla's packs
+/// ignore it, and a mod reads it through the resource manager with its own code.
+fn outside_data_registries(name: &str) -> bool {
+    match name.splitn(4, '/').collect::<Vec<_>>().as_slice() {
+        ["data", _, folder, _] => !DATA_FOLDERS.contains(folder),
+        _ => false,
+    }
+}
+
+#[test]
+fn only_folders_outside_the_26_3_data_registries_are_ignored() {
+    assert!(outside_data_registries("data/cobblemon/species/a.json"));
+    assert!(outside_data_registries("data/cobblemon/action_effects/activates/b.json"));
+    assert!(!outside_data_registries("data/cobblemon/loot_table/a.json"));
+    assert!(!outside_data_registries("data/minecraft/tags/item/a.json"));
+    assert!(!outside_data_registries("data/cobblemon/function/a.mcfunction"));
+    assert!(!outside_data_registries("pack.mcmeta"));
+    // 26.3 ignores the folders named before 1.21.
+    assert!(outside_data_registries("data/old/structures/a.nbt"));
 }
 
 #[cfg(test)]

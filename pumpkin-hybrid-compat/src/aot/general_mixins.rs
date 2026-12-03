@@ -27,6 +27,11 @@ const STEP: usize = 8;
 /// of every configuration `fabric.mod.json` names, except those for the client alone, or for a
 /// NeoForge mod (`neoforge`) those its `neoforge.mods.toml` names.
 pub(super) fn configured(resources: &HashMap<String, String>, fml: Option<Fml>) -> Vec<String> {
+    // Diagnostic only: a mod runs without its mixins, to see what the rest of it asks of the
+    // host. Use a fresh instance: its `.aot-cache` keeps what it compiled.
+    if std::env::var_os("PUMPKIN_AOT_SKIP_MIXINS").is_some() {
+        return Vec::new();
+    }
     let configs = match fml {
         Some(Fml::NeoForge) => neoforge_configs(resources),
         Some(Fml::Forge) => forge_configs(resources),
