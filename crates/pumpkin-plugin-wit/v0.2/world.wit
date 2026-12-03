@@ -1167,10 +1167,11 @@ interface %world {
         /// Sets a custom chunk generator for this world using a registered generator ID.
         set-chunk-generator: func(generator-id: u32);
 
-        /// Sets a dedicated synchronous worldgen worker component with per-phase vanilla/custom routing.
+        /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.
         /// It replaces the world's base generator and keeps its overlays.
-        /// Chunks that are already generated keep their terrain; prefer `server.create-world-with-worker`
-        /// for new worlds.
+        /// Chunks that are already generated keep their terrain. Chunks still generating run their
+        /// remaining phases on the new worker, on top of what earlier phases wrote. Prefer
+        /// `server.create-world-with-worker` for new worlds.
         set-worldgen-worker: async func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
 
         /// Adds a worldgen worker as an overlay and returns its ID.
