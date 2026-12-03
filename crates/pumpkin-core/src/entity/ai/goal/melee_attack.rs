@@ -1,4 +1,4 @@
-use super::{Controls, Goal};
+use super::{Controls, Goal, GoalReach};
 
 use crate::entity::EntityBase;
 use crate::entity::ai::goal::revenge::MobFilter;
@@ -135,6 +135,20 @@ impl MeleeAttackGoal {
 }
 
 impl Goal for MeleeAttackGoal {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        let links = mob
+            .get_mob_entity()
+            .get_target()
+            .map(|target| target.get_entity().entity_id)
+            .into_iter()
+            .collect();
+        Some(GoalReach {
+            speed: self.speed,
+            links,
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if self.gate.is_some_and(|gate| !gate(mob)) {
             return false;

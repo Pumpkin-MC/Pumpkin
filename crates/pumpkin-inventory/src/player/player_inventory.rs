@@ -45,8 +45,25 @@ pub struct PlayerInventory {
 }
 
 pub struct PlayerInventoryDelivery<'a> {
-    _main: Option<std::sync::RwLockReadGuard<'a, [ItemStack; PlayerInventory::MAIN_SIZE]>>,
-    _equipment: Option<std::sync::MutexGuard<'a, EntityEquipment>>,
+    main: Option<std::sync::RwLockReadGuard<'a, [ItemStack; PlayerInventory::MAIN_SIZE]>>,
+    equipment: Option<std::sync::MutexGuard<'a, EntityEquipment>>,
+    equipment_slots: &'a FxHashMap<usize, EquipmentSlot>,
+}
+
+impl PlayerInventoryDelivery<'_> {
+    #[must_use]
+    pub fn get(&self, index: usize) -> Option<&ItemStack> {
+        self.main.as_ref()?.get(index).or_else(|| {
+            let key = self.equipment_slots.get(&index)?;
+            Some(
+                self.equipment
+                    .as_ref()?
+                    .equipment
+                    .get(key)
+                    .unwrap_or(ItemStack::EMPTY),
+            )
+        })
+    }
 }
 
 impl PlayerInventory {
@@ -571,10 +588,25 @@ impl PlayerInventory {
         let mut slots = slots.into_iter().peekable();
         if slots.peek().is_none() {
             return Some(PlayerInventoryDelivery {
-                _main: None,
-                _equipment: None,
+                main: None,
+                equipment: None,
+                equipment_slots: &self.equipment_slots,
             });
         }
+        let delivery = self.lock_for_delivery();
+        slots
+            .all(|(index, expected)| {
+                delivery.get(index).is_some_and(|current| {
+                    current.are_equal(expected)
+                        && (expected.is_empty() || current.uid == expected.uid)
+                })
+            })
+            .then_some(delivery)
+    }
+
+    /// Locks both storage areas in inventory order through packet delivery.
+    #[must_use]
+    pub fn lock_for_delivery(&self) -> PlayerInventoryDelivery<'_> {
         let main = self
             .main_inventory
             .read()
@@ -583,20 +615,11 @@ impl PlayerInventory {
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots
-            .all(|(index, expected)| {
-                let Some(current) = main.get(index).or_else(|| {
-                    let key = self.equipment_slots.get(&index)?;
-                    Some(equipment.equipment.get(key).unwrap_or(ItemStack::EMPTY))
-                }) else {
-                    return false;
-                };
-                current.are_equal(expected) && (expected.is_empty() || current.uid == expected.uid)
-            })
-            .then_some(PlayerInventoryDelivery {
-                _main: Some(main),
-                _equipment: Some(equipment),
-            })
+        PlayerInventoryDelivery {
+            main: Some(main),
+            equipment: Some(equipment),
+            equipment_slots: &self.equipment_slots,
+        }
     }
 
     /// Sets the item in the specified slot (synchronously).

@@ -165,6 +165,7 @@ impl JavaClient {
                     player.gamemode.load() == GameMode::Creative,
                 )
             {
+                let committed = player.screen_equipment();
                 if held.get_base_use_time() == 0
                     && let Some(cooldown) = cooldown
                 {
@@ -174,15 +175,20 @@ impl JavaClient {
                 for extra in extras {
                     player.inventory().offer(extra, false, player);
                 }
-                player.publish_screen_equipment(&before);
+                player.publish_committed_screen_equipment(&before, &committed);
                 player.send_player_screen_updates();
             }
             return;
         }
 
+        let revision = player.living_entity.item_use_revision();
         player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
         let current = player.inventory().get_stack_in_hand(hand);
-        if current.uid != held.uid || !current.are_equal(held) || player.is_on_cooldown(&group) {
+        if current.uid != held.uid
+            || !current.are_equal(held)
+            || player.is_on_cooldown(&group)
+            || player.living_entity.item_use_revision() != revision
+        {
             return;
         }
         let kinetic = !native_use
@@ -197,10 +203,14 @@ impl JavaClient {
             && held
                 .get_data_component::<FoodImpl>()
                 .is_none_or(|food| player.can_eat(food.can_always_eat))
+            && !player.living_entity.start_active_hand_if_current(
+                hand,
+                held.clone(),
+                held.get_max_use_time(),
+                revision,
+            )
         {
-            player
-                .living_entity
-                .set_active_hand(hand, held.clone(), held.get_max_use_time());
+            return;
         }
         server
             .item_registry

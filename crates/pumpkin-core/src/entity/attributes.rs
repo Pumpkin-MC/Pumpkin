@@ -482,27 +482,26 @@ fn filter_bedrock_shield_extra(
     attribute_name: &str,
 ) -> Option<bytes::Bytes> {
     use pumpkin_protocol::{
-        bedrock::client::update_attributes::CUpdateAttributes as BedrockAttributes,
-        codec::var_uint::VarUInt, packet::Packet, serial::PacketRead,
+        bedrock::client::update_attributes::CUpdateAttributes as BedrockAttributes, packet::Packet,
     };
-    let mut payload = data.as_ref();
-    if !VarUInt::read(&mut payload).is_ok_and(|id| id.0 == BedrockAttributes::PACKET_ID as u32) {
-        return Some(data);
-    }
-    let Ok(mut packet) = BedrockAttributes::read(&mut payload) else {
+    let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&data) else {
         return Some(data);
     };
-    if packet.target_runtime_id != entity_id {
+    if i32::from(id) != BedrockAttributes::PACKET_ID {
         return Some(data);
     }
-    let original = packet.attribute_list.len();
-    packet
-        .attribute_list
-        .retain(|entry| entry.name != attribute_name);
-    match packet.attribute_list.len() {
-        0 => None,
-        count if count == original => Some(data),
-        _ => client.serialize_packet(&packet).ok(),
+    let protocol = client.protocol_version.load(Ordering::Relaxed);
+    let protocol = if protocol == 0 {
+        pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL
+    } else {
+        protocol
+    };
+    match BedrockAttributes::without_attribute(&payload, entity_id, protocol, attribute_name) {
+        Ok(Some(std::borrow::Cow::Owned(payload))) => {
+            crate::net::bedrock::frame_raw_packet(i32::from(id), &payload)
+        }
+        Ok(None) => None,
+        Ok(Some(std::borrow::Cow::Borrowed(_))) | Err(_) => Some(data),
     }
 }
 

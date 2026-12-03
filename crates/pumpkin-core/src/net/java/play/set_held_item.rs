@@ -21,10 +21,8 @@ impl JavaClient {
             return;
         }
 
-        let inv = player.inventory();
-        player.living_entity.stop_cart_use_for_selected_slot(slot);
-        inv.set_selected_slot(slot);
-        let stack = inv.held_item();
+        player.living_entity.select_hotbar_slot(player, slot);
+        let stack = player.inventory().held_item();
         let equipment = &[(EquipmentSlot::MAIN_HAND, stack)];
         player.living_entity.send_equipment_changes(equipment);
     }

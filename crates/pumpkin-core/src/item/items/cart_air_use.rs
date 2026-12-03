@@ -105,11 +105,12 @@ pub fn use_cart_in_air(
         }) else {
             return Pass;
         };
+        let committed = player.screen_equipment();
         player.increment_stat(StatisticCategory::Used, i32::from(stack.get_item().id), 1);
         for extra in extras {
             inventory.offer(extra, false, player);
         }
-        player.publish_screen_equipment(&before);
+        player.publish_committed_screen_equipment(&before, &committed);
         player.send_player_screen_updates();
         if let Some(cooldown) = cooldown {
             publish_placement_cooldown(player, group, cooldown);

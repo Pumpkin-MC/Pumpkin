@@ -32,6 +32,7 @@ use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
+use crate::entity::player::Player;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
 use crate::server::Server;
 use crate::world::{World, loot::LootContextParameters};
@@ -1094,11 +1095,11 @@ impl LivingEntity {
     }
 
     pub fn set_active_hand(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        self.start_active_hand(hand, stack, duration, true, None);
+        self.start_active_hand(hand, stack, duration, true, None, None);
     }
 
     pub(crate) fn start_blocking_if_idle(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        self.start_active_hand(hand, stack, duration, false, None);
+        self.start_active_hand(hand, stack, duration, false, None, None);
     }
 
     pub(crate) fn start_cart_use(
@@ -1114,27 +1115,7 @@ impl LivingEntity {
             hand,
             slot,
         };
-        self.start_active_hand(hand, stack, duration, false, Some(source))
-    }
-
-    pub(crate) fn stop_cart_use_for_selected_slot(&self, slot: u8) {
-        let revision = {
-            let _active = self
-                .item_in_use
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let source = self
-                .cart_use_source
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !source.as_ref().is_some_and(|source| {
-                source.hand == Hand::Right && source.slot != usize::from(slot)
-            }) {
-                return;
-            }
-            self.item_use_revision.load(Relaxed)
-        };
-        self.clear_active_hand_if(revision);
+        self.start_active_hand(hand, stack, duration, false, Some(source), None)
     }
 
     pub(crate) fn cart_use_live_source(
@@ -1168,6 +1149,20 @@ impl LivingEntity {
         source.live_stack(player, expected)
     }
 
+    pub(crate) fn item_use_revision(&self) -> u64 {
+        self.item_use_revision.load(Relaxed)
+    }
+
+    pub(crate) fn start_active_hand_if_current(
+        &self,
+        hand: Hand,
+        stack: ItemStack,
+        duration: i32,
+        revision: u64,
+    ) -> bool {
+        self.start_active_hand(hand, stack, duration, true, None, Some(revision))
+    }
+
     fn start_active_hand(
         &self,
         hand: Hand,
@@ -1175,6 +1170,7 @@ impl LivingEntity {
         duration: i32,
         replace: bool,
         cart_source: Option<CartUseSource>,
+        expected_revision: Option<u64>,
     ) -> bool {
         let blocking = stack.get_data_component::<BlocksAttacksImpl>().is_some();
         let vibrates = Self::use_vibration_enabled(&stack, cart_source.is_some());
@@ -1183,7 +1179,9 @@ impl LivingEntity {
             .item_in_use
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !replace && self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0 {
+        if expected_revision.is_some_and(|revision| self.item_use_revision() != revision)
+            || (!replace && self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0)
+        {
             return false;
         }
         let revision = self.item_use_revision.fetch_add(1, Relaxed).wrapping_add(1);
@@ -1276,6 +1274,28 @@ impl LivingEntity {
         self.clear_active_hand_if(self.item_use_revision.load(Relaxed));
     }
 
+    pub(crate) fn select_hotbar_slot(&self, player: &Player, slot: u8) {
+        self.stop_using_if(|flags| {
+            let inventory = player.inventory();
+            if inventory.get_selected_slot() == slot {
+                return false;
+            }
+            // Finish listeners see the hand where a successor use can remain active.
+            inventory.set_selected_slot(slot);
+            if flags & Self::OFF_HAND_ACTIVE_FLAG != 0 {
+                return false;
+            }
+            if flags & Self::USING_ITEM_FLAG == 0 {
+                self.recent_kinetic_enemies
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .clear();
+                return false;
+            }
+            true
+        });
+    }
+
     pub(crate) fn release_active_hand(
         &self,
         held_stack: impl FnOnce(Hand) -> ItemStack,
@@ -1335,12 +1355,17 @@ impl LivingEntity {
     }
 
     fn clear_active_hand_if(&self, revision: u64) {
+        self.stop_using_if(|_| self.item_use_revision() == revision);
+    }
+
+    fn stop_using_if(&self, should_stop: impl FnOnce(u8) -> bool) {
         let (vibrates, stopping_revision, vibration_origin) = {
             let item_in_use = self
                 .item_in_use
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if self.item_use_revision.load(Relaxed) != revision {
+            let flags = self.livings_flags.load(Relaxed);
+            if !should_stop(flags) {
                 return;
             }
             let cart_source = self
@@ -1348,11 +1373,11 @@ impl LivingEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .take();
-            let vibrates = self.livings_flags.load(Relaxed) & Self::USING_ITEM_FLAG != 0
+            let vibrates = flags & Self::USING_ITEM_FLAG != 0
                 && item_in_use
                     .as_ref()
                     .is_some_and(|item| Self::use_vibration_enabled(item, cart_source.is_some()));
-            let stopping_revision = revision.wrapping_add(1);
+            let stopping_revision = self.item_use_revision().wrapping_add(1);
             self.item_use_revision.store(stopping_revision, Relaxed);
             self.recent_kinetic_enemies
                 .lock()
@@ -1408,7 +1433,9 @@ impl LivingEntity {
         self.blocking_component().is_some()
     }
 
-    fn blocking_component(&self) -> Option<(BlocksAttacksImpl, u64)> {
+    fn blocking_component(
+        &self,
+    ) -> Option<(BlocksAttacksImpl, u64, u16, std::num::NonZeroI32, Hand)> {
         let active = self
             .item_in_use
             .lock()
@@ -1440,8 +1467,19 @@ impl LivingEntity {
         } else {
             blocks_attacks.block_delay_ticks()
         };
-        (item.get_max_use_time() - self.item_use_time.load(Relaxed) >= delay)
-            .then(|| (blocks_attacks.clone(), self.item_use_revision.load(Relaxed)))
+        let hand = (*self
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner))?;
+        (item.get_max_use_time() - self.item_use_time.load(Relaxed) >= delay).then(|| {
+            (
+                blocks_attacks.clone(),
+                self.item_use_revision.load(Relaxed),
+                item.item.id,
+                item.uid,
+                hand,
+            )
+        })
     }
 
     /// Like vanilla, the dead are not healed and a negative amount takes health.
@@ -3218,6 +3256,10 @@ impl LivingEntity {
                 ..Default::default()
             };
 
+            if perished && let Some(mob) = dyn_self.get_mob() {
+                mob.pre_drop_death_loot();
+            }
+
             let should_drop_loot = perished && dyn_self.should_drop_loot();
             if should_drop_loot {
                 self.drop_loot(&*dyn_self, &params);
@@ -3670,7 +3712,7 @@ impl LivingEntity {
     /// Vanilla `LivingEntity.applyItemBlocking`: resolves data-driven `minecraft:blocks_attacks`
     /// damage reduction, item durability loss, and attacker weapon disable cooldown.
     #[allow(clippy::too_many_lines)]
-    fn apply_item_blocking(
+    pub(crate) fn apply_item_blocking(
         &self,
         caller: &dyn EntityBase,
         world: &crate::world::World,
@@ -3690,9 +3732,33 @@ impl LivingEntity {
             return 0.0;
         }
 
-        let Some((blocks_attacks, use_revision)) = self.blocking_component() else {
+        let Some((blocks_attacks, use_revision, item_id, uid, hand)) = self.blocking_component()
+        else {
             return 0.0;
         };
+
+        let slot = crate::entity::hand_equipment_slot(hand);
+        let player = caller.get_player();
+        let blocking_slot = if let Some(player) = player {
+            let inventory = player.inventory();
+            let Some(index) = inventory.equipment_slot_index(&slot) else {
+                return 0.0;
+            };
+            let stack = inventory.get_slot(index);
+            if stack.is_empty()
+                || stack.item.id != item_id
+                || stack.uid != uid
+                || inventory.equipment_slot_index(&slot) != Some(index)
+            {
+                return 0.0;
+            }
+            Some((index, stack))
+        } else {
+            None
+        };
+        if self.item_use_revision.load(Relaxed) != use_revision {
+            return 0.0;
+        }
 
         if blocks_attacks
             .bypassed_by
@@ -3726,7 +3792,7 @@ impl LivingEntity {
         }
         world.play_bedrock_level_sound("item.shield.block", &player_pos, 0);
 
-        if let Some(player) = caller.get_player()
+        if let Some(player) = player
             && damage_blocked < f32::MAX
         {
             player.increment_stat(
@@ -3736,37 +3802,20 @@ impl LivingEntity {
             );
         }
 
-        let active_hand = *self
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(hand) = active_hand
-            && self.item_use_revision.load(Relaxed) == use_revision
-        {
-            let slot = if hand == Hand::Left {
-                EquipmentSlot::OFF_HAND
-            } else {
-                EquipmentSlot::MAIN_HAND
-            };
-
-            let mut blocking_item_key = None;
+        if self.item_use_revision.load(Relaxed) == use_revision {
             let durability_damage = blocks_attacks.item_damage.apply(damage_blocked);
-            if let Some(player) = caller.get_player() {
-                let stack_before = player.inventory.get_stack_in_hand(hand);
-                if !stack_before.is_empty() {
-                    blocking_item_key = Some(stack_before.item.registry_key.to_string());
-                    if durability_damage > 0 {
-                        player.increment_stat(
-                            StatisticCategory::Used,
-                            i32::from(stack_before.item.id),
-                            1,
-                        );
-                    }
-                }
+            if let Some((player, (index, expected))) = player.zip(blocking_slot.as_ref()) {
                 if durability_damage > 0 {
-                    let broke = player.damage_item_in_slot(&slot, durability_damage);
-                    let empty = player.inventory.get_stack_in_hand(hand).is_empty();
-                    if broke && empty {
+                    player.increment_stat(StatisticCategory::Used, i32::from(expected.item.id), 1);
+                    if self.item_use_revision.load(Relaxed) == use_revision
+                        && player.damage_item_in_slot_matching(
+                            &slot,
+                            *index,
+                            expected,
+                            durability_damage,
+                        )
+                        && player.inventory().get_slot(*index).is_empty()
+                    {
                         self.clear_active_hand_if(use_revision);
                     }
                 }
@@ -3826,10 +3875,9 @@ impl LivingEntity {
                     };
                 let cooldown_ticks = blocks_attacks.disable_blocking_for_ticks(disable_seconds);
                 if cooldown_ticks > 0 {
-                    if let Some(player) = caller.get_player()
-                        && let Some(blocking_key) = blocking_item_key
-                    {
-                        player.start_cooldown(blocking_key, cooldown_ticks);
+                    if let Some((player, (_, expected))) = player.zip(blocking_slot.as_ref()) {
+                        player
+                            .start_cooldown(expected.item.registry_key.to_string(), cooldown_ticks);
                     }
                     self.clear_active_hand_if(use_revision);
                     if let Some(ref disabled_sound) = blocks_attacks.disabled_sound {
@@ -4868,6 +4916,39 @@ impl LivingEntity {
         self.damage_with_context(caller, amount, damage_type, None, None, None)
     }
 
+    /// Vanilla `LivingEntity.knockback`.
+    #[expect(clippy::too_many_arguments)]
+    pub(crate) fn knockback(
+        &self,
+        caller: &dyn EntityBase,
+        strength: f64,
+        x: f64,
+        z: f64,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        damage: f32,
+    ) {
+        if caller.get_mob().is_some_and(|mob| {
+            mob.mob_knockback(
+                strength,
+                x,
+                z,
+                cause.or(source).map(EntityBase::get_entity),
+                damage,
+                false,
+            )
+        }) {
+            return;
+        }
+        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
+        self.entity.apply_knockback(
+            knockback_after_resistance(strength, resistance),
+            x,
+            z,
+            source.map(EntityBase::get_entity),
+        );
+    }
+
     /// Vanilla `LivingEntity.dealDefaultKnockback`.
     // Callers pass the hit point as `position` for projectiles, so the source entity goes first.
     pub(crate) fn deal_default_knockback(
@@ -4891,25 +4972,7 @@ impl LivingEntity {
                     (pos.x - target_pos.x, pos.z - target_pos.z)
                 })
         };
-        if caller.get_mob().is_some_and(|mob| {
-            mob.mob_knockback(
-                0.4,
-                dx,
-                dz,
-                cause.or(source).map(EntityBase::get_entity),
-                damage,
-                false,
-            )
-        }) {
-            return;
-        }
-        let resistance = self.get_attribute_value(&Attributes::KNOCKBACK_RESISTANCE);
-        self.entity.apply_knockback(
-            knockback_after_resistance(0.4, resistance),
-            dx,
-            dz,
-            source.map(EntityBase::get_entity),
-        );
+        self.knockback(caller, 0.4, dx, dz, source, cause, damage);
     }
 }
 
@@ -5222,7 +5285,10 @@ impl LivingEntity {
         }
 
         server.item_registry.on_use_tick(&item, caller, remaining);
-        if caller.get_player().is_none() && Self::emits_consume_sound_on_tick(&item, remaining) {
+        if caller.get_player().is_none()
+            && self.item_use_revision() == revision
+            && Self::emits_consume_sound_on_tick(&item, remaining)
+        {
             self.play_consume_sound(caller, &item, None);
         }
         let completes = {
@@ -5316,72 +5382,40 @@ impl LivingEntity {
     }
 
     fn finish_timed_item_use(&self, caller: &dyn EntityBase, item: &ItemStack, revision: u64) {
-        self.apply_item_finish_effects(caller, item, None);
-        if let Some(player) = caller.get_player() {
+        let player = caller.get_player();
+        let held;
+        let item = if let Some(player) = player {
+            let hand = *self
+                .active_hand
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let Some(current) = hand.and_then(|hand| {
+                let slot = player
+                    .inventory()
+                    .equipment_slot_index(&crate::entity::hand_equipment_slot(hand))?;
+                let held = player.inventory().get_slot(slot);
+                (held.uid == item.uid
+                    && held.item.id == item.item.id
+                    && !held.is_empty()
+                    && self.commit_consumable_remainder(player, &held, revision, slot))
+                .then_some(held)
+            }) else {
+                self.clear_active_hand_if(revision);
+                return;
+            };
+            held = current;
+            &held
+        } else {
+            item
+        };
+
+        self.consume_food_and_effects(caller, item);
+        if let Some(player) = player {
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::ConsumeItem {
                     item_id: format!("minecraft:{}", item.item.registry_key),
                 },
             );
-
-            // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
-            let finish_using = |mut stack: ItemStack| {
-                let stack_count_before_using = stack.item_count;
-                let gamemode = player.gamemode.load();
-                stack.decrement_unless_creative(gamemode, 1);
-                match item.get_data_component::<UseRemainderImpl>() {
-                    Some(use_remainder) => use_remainder.convert_into_remainder(
-                        stack,
-                        stack_count_before_using,
-                        gamemode == GameMode::Creative,
-                        |mut extra| {
-                            if !player.inventory.insert_stack_anywhere(&mut extra)
-                                && !extra.is_empty()
-                            {
-                                player.drop_item(extra);
-                            }
-                        },
-                    ),
-                    None => stack,
-                }
-            };
-
-            // Prefer modifying the exact stack that matches the consumed item:
-            // 1) selected hotbar (held_item)
-            // 2) off-hand
-            // 3) fallback to active_hand if the above didn't match
-            let mut handled = false;
-
-            // Check main hand (hotbar selected)
-            let held = player.inventory.held_item();
-            if held.are_items_and_components_equal(item) {
-                player.inventory.set_held_item(finish_using(held));
-                handled = true;
-            }
-
-            if !handled {
-                // Check off-hand
-                let off_hand = player.inventory.off_hand_item();
-                if off_hand.are_items_and_components_equal(item) {
-                    player
-                        .inventory
-                        .set_stack_in_hand(Hand::Left, finish_using(off_hand));
-                    handled = true;
-                }
-            }
-
-            if !handled {
-                // Use stored active_hand (as a fallback)
-                let active_hand = *self
-                    .active_hand
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let hand_to_modify = active_hand.unwrap_or(Hand::Right);
-                let item_stack = self.get_stack_in_hand(caller, hand_to_modify);
-                player
-                    .inventory
-                    .set_stack_in_hand(hand_to_modify, finish_using(item_stack));
-            }
 
             if let Some(cooldown) = item.get_use_cooldown() {
                 let group = cooldown
@@ -5421,6 +5455,10 @@ impl LivingEntity {
             },
             Some(&Arc::downgrade(origin)),
         );
+    }
+
+    pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.apply_item_finish_effects(caller, item, None);
     }
 
     fn apply_item_finish_effects(
@@ -5491,6 +5529,27 @@ impl LivingEntity {
         }
     }
 
+    pub(crate) fn apply_use_remainder(
+        consumed_template: &ItemStack,
+        mut stack: ItemStack,
+        is_creative: bool,
+        on_extra: impl FnMut(ItemStack),
+    ) -> ItemStack {
+        let stack_count_before_using = stack.item_count;
+        if !is_creative {
+            stack.decrement(1);
+        }
+        match consumed_template.get_data_component::<UseRemainderImpl>() {
+            Some(use_remainder) => use_remainder.convert_into_remainder(
+                stack,
+                stack_count_before_using,
+                is_creative,
+                on_extra,
+            ),
+            None => stack,
+        }
+    }
+
     fn play_consume_sound(
         &self,
         caller: &dyn EntityBase,
@@ -5536,6 +5595,47 @@ impl LivingEntity {
                 world.play_sound_event_fine(&consumable.sound_event, category, &pos, volume, pitch);
             }
         }
+    }
+
+    fn commit_consumable_remainder(
+        &self,
+        player: &Player,
+        item: &ItemStack,
+        revision: u64,
+        slot: usize,
+    ) -> bool {
+        let gamemode = player.gamemode.load();
+        let mut replacement = item.clone();
+        replacement.decrement_unless_creative(gamemode, 1);
+        let mut extra = None;
+        if let Some(remainder) = item.get_data_component::<UseRemainderImpl>() {
+            replacement = remainder.convert_into_remainder(
+                replacement,
+                item.item_count,
+                gamemode == GameMode::Creative,
+                |stack| extra = Some(stack),
+            );
+        }
+        {
+            let _active = self
+                .item_in_use
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.item_use_revision.load(Relaxed) != revision
+                || !player
+                    .inventory()
+                    .replace_slot_if_same(slot, item, replacement)
+            {
+                return false;
+            }
+        }
+        if let Some(mut extra) = extra
+            && !player.inventory().insert_stack_anywhere(&mut extra)
+            && !extra.is_empty()
+        {
+            player.drop_item(extra);
+        }
+        true
     }
 
     fn on_consume_food(
@@ -5675,11 +5775,13 @@ impl LivingEntity {
                             ActorEventID::None,
                         );
                         world.emit_game_event("teleport", center);
-                        world.play_sound(
-                            Sound::ItemChorusFruitTeleport,
-                            SoundCategory::Players,
-                            &destination,
-                        );
+                        let (sound, category) =
+                            if caller.get_entity().entity_type == &EntityType::FOX {
+                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
+                            } else {
+                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
+                            };
+                        world.play_sound(sound, category, &destination);
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {
