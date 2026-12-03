@@ -349,6 +349,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn vanilla_generator_preserves_negative_min_y() {
+        let seed = Seed(42);
+        let mut dimension = Dimension::OVERWORLD;
+        dimension.min_y = -2032;
+        dimension.height = 2048;
+
+        let generator =
+            VanillaGenerator::new_with_settings(seed, dimension, None);
+
+        assert_eq!(generator.dimension.min_y, -2032);
+    }
+    
+    #[test]
     fn vanilla_generator_settings() {
         let seed = Seed(42);
 
