@@ -161,15 +161,14 @@ impl DisplayEntityExt for DisplayEntity {
 }
 
 /// Extension trait for [`ItemDisplayEntity`] providing convenience methods.
-#[allow(async_fn_in_trait)]
 pub trait ItemDisplayEntityExt {
     /// Sets the displayed item stack.
-    async fn set_item_stack(&self, item: Option<ItemStack>);
+    fn set_item_stack(&self, item: Option<ItemStack>);
 }
 
 impl ItemDisplayEntityExt for ItemDisplayEntity {
-    async fn set_item_stack(&self, item: Option<ItemStack>) {
-        self.set_item(item).await;
+    fn set_item_stack(&self, item: Option<ItemStack>) {
+        self.set_item(item);
     }
 }
 

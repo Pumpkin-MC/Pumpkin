@@ -2,7 +2,7 @@ use std::sync::atomic::{
     AtomicBool, AtomicU32,
     Ordering::{self, Relaxed},
 };
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
@@ -19,8 +19,9 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
 use pumpkin_protocol::codec::var_ulong::VarULong;
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CEntityVelocity, CHeadRot, CRemoveEntities, CSetEntityMetadata,
-    CSetEquipment, CSetPassengers, CUpdateEntityPos, CUpdateEntityPosRot, CUpdateEntityRot,
+    CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack, CRemoveEntities,
+    CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateEntityPos, CUpdateEntityPosRot,
+    CUpdateEntityRot, MinecartStep,
 };
 use pumpkin_protocol::{BClientPacket, ClientPacket};
 use pumpkin_util::GameMode;
@@ -182,6 +183,10 @@ impl TrackedEntity {
                 entity.last_sent_pos.store(entity.pos.load());
                 entity.send_dirty_entity_data();
                 self.was_riding.store(true, Relaxed);
+            } else if let Some(steps) = self.entity.minecart_lerp_steps() {
+                self.send_minecart_steps(entity, steps, tick, rot_changed, world);
+                entity.last_sent_yaw.store(yaw, Relaxed);
+                entity.last_sent_pitch.store(pitch, Relaxed);
             } else {
                 let pos = entity.pos.load();
                 let sync = self.pick_move(entity, pos, tick, rot_changed);
@@ -249,7 +254,8 @@ impl TrackedEntity {
 
         match delta {
             Some(delta)
-                if teleport_delay <= 400
+                if !entity.requires_precise_position.load(Relaxed)
+                    && teleport_delay <= 400
                     && !self.was_riding.load(Relaxed)
                     && self.was_on_ground.load(Relaxed) == on_ground =>
             {
@@ -269,6 +275,42 @@ impl TrackedEntity {
                 Some(MoveSync::Absolute)
             }
         }
+    }
+
+    /// Vanilla `handleMinecartPosRot`: experimental carts move along their track steps.
+    fn send_minecart_steps(
+        &self,
+        entity: &Entity,
+        steps: &Mutex<Vec<MinecartStep>>,
+        tick: u32,
+        rot_changed: bool,
+        world: &World,
+    ) {
+        entity.send_dirty_entity_data();
+        let pos = entity.pos.load();
+        let steps = std::mem::take(&mut *steps.lock().unwrap_or_else(PoisonError::into_inner));
+        let id = VarInt(self.entity_id);
+        if steps.is_empty() {
+            let velocity = entity.velocity.load();
+            // Vanilla never updates `lastSentMovement` here.
+            let velocity_changed =
+                velocity.squared_distance_to_vec(&entity.last_sent_velocity.load()) > 1.0e-7;
+            let pos_changed = (pos - entity.last_sent_pos.load()).length_squared()
+                >= f64::from(7.629_394_5e-6f32);
+            if pos_changed || tick.is_multiple_of(60) || rot_changed || velocity_changed {
+                let step = MinecartStep {
+                    position: pos,
+                    movement: velocity,
+                    yaw: entity.yaw.load(),
+                    pitch: entity.pitch.load(),
+                    weight: 1.0,
+                };
+                self.send_to_tracking_players(&CMoveMinecartAlongTrack::new(id, &[step]), world);
+            }
+        } else {
+            self.send_to_tracking_players(&CMoveMinecartAlongTrack::new(id, &steps), world);
+        }
+        entity.last_sent_pos.store(pos);
     }
 
     fn send_motion(&self, entity: &Entity, world: &World) {
@@ -645,6 +687,7 @@ impl TrackedEntity {
                         client.try_enqueue_packet(data);
                     }
                 }
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
 
@@ -754,51 +797,22 @@ impl TrackedEntity {
                                 }
                             }
                         }
+                        ClientPlatform::SimulatedPlayer(_) => {}
                     }
                 }
             }
 
             if let Ok(effects_guard) = living.active_effects.try_lock() {
                 for effect in effects_guard.values() {
-                    match player.client.as_ref() {
-                        ClientPlatform::Java(client) => {
-                            let mut flags: i8 = 0;
-                            if effect.ambient {
-                                flags |= 0x01;
-                            }
-                            if effect.show_particles {
-                                flags |= 0x02;
-                            }
-                            if effect.show_icon {
-                                flags |= 0x04;
-                            }
-                            let pkt = pumpkin_protocol::java::client::play::CUpdateMobEffect::new(
-                                self.entity_id.into(),
-                                i32::from(effect.effect_type.id).into(),
-                                i32::from(effect.amplifier).into(),
-                                effect.duration.into(),
-                                flags,
-                            );
-                            if let Ok(data) = client.serialize_packet(&pkt) {
-                                client.try_enqueue_packet(data);
-                            }
-                        }
-                        ClientPlatform::Bedrock(client) => {
-                            let pkt = pumpkin_protocol::bedrock::client::CMobEffect {
-                                target_runtime_id: (self.entity_id as u64).into(),
-                                event_id: pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-                                effect_id: effect.effect_type.to_bedrock_id().into(),
-                                effect_amplifier: i32::from(effect.amplifier).into(),
-                                show_particles: effect.show_particles,
-                                effect_duration_ticks: effect.duration.into(),
-                                tick: 0u64.into(),
-                                ambient: effect.ambient,
-                            };
-                            if let Ok(data) = client.serialize_packet(&pkt) {
-                                client.try_enqueue_packet(data);
-                            }
-                        }
-                    }
+                    let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
+                        self.entity_id,
+                        effect,
+                        false,
+                        pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+                    );
+                    player
+                        .client
+                        .try_enqueue_packet_editioned(&je_packet, &be_packet);
                 }
             }
         }
@@ -834,6 +848,7 @@ impl TrackedEntity {
                         }
                     }
                 }
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
 
@@ -873,6 +888,7 @@ impl TrackedEntity {
                         }
                     }
                 }
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
     }
@@ -892,6 +908,7 @@ impl TrackedEntity {
                     client.try_enqueue_packet(data);
                 }
             }
+            ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 
@@ -916,7 +933,7 @@ impl TrackedEntity {
                 &be_packet,
                 seen_by.values().filter_map(|p| match p.client.as_ref() {
                     ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) => None,
+                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 }),
             );
         }
@@ -1018,7 +1035,7 @@ impl TrackedEntity {
                 be_packet,
                 seen_by.values().filter_map(|p| match p.client.as_ref() {
                     ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) => None,
+                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
                 }),
             );
         }
@@ -1094,6 +1111,7 @@ impl TrackedEntity {
             match p.client.as_ref() {
                 ClientPlatform::Java(java_client) => java_recipients.push(java_client),
                 ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
         World::broadcast_java_clients(je_packet, java_recipients.into_iter());

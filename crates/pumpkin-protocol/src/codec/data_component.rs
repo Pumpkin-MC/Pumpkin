@@ -335,12 +335,7 @@ impl DataComponentCodec<Self> for ItemModelImpl {
 
 impl DataComponentCodec<Self> for CustomNameImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        let mut bytes = Vec::new();
-        NbtTag::String(self.name.clone().get_text().into_boxed_str())
-            .serialize(&mut NbtWriteHelperJava::new(&mut bytes))
-            .map_err(|e| WritingError::Message(e.to_string()))?;
-        seq.write_slice(&bytes)?;
-        Ok(())
+        seq.write_slice(&self.name.encode())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
@@ -363,13 +358,11 @@ impl DataComponentCodec<Self> for LoreImpl {
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        // TODO: Could probably be extracted?
-        const MAX_LORE_LINES: i32 = 256;
-
         let count = seq.get_var_int()?.0;
-        if !(0..=MAX_LORE_LINES).contains(&count) {
+        if !(0..=(Self::MAX_LINES as i32)).contains(&count) {
             return Err(ReadingError::Message(format!(
-                "LoreImpl line count {count} is out of bounds (0-{MAX_LORE_LINES})"
+                "LoreImpl line count {count} is out of bounds (0-{})",
+                Self::MAX_LINES
             )));
         }
 

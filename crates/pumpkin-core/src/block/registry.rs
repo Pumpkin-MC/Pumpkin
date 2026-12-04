@@ -573,7 +573,7 @@ impl BlockRegistry {
                         None,
                         vec![],
                     );
-                server.plugin_manager.fire_blocking(&server, &mut event);
+                event = server.plugin_manager.fire_blocking(&server, event);
                 if event.cancelled {
                     return false;
                 }
@@ -845,9 +845,7 @@ impl BlockRegistry {
             block: clicked_block,
             cancelled: false,
         };
-        server
-            .plugin_manager
-            .fire_blocking(server, &mut can_build_event);
+        can_build_event = server.plugin_manager.fire_blocking(server, can_build_event);
         if can_build_event.cancelled || !can_build_event.buildable {
             return Ok(None);
         }
@@ -859,7 +857,7 @@ impl BlockRegistry {
             final_block_pos,
             true,
         );
-        server.plugin_manager.fire_blocking(server, &mut event);
+        event = server.plugin_manager.fire_blocking(server, event);
         if event.cancelled {
             return Ok(None);
         }
@@ -1302,7 +1300,7 @@ impl BlockRegistry {
         &self,
         block: &Block,
         world: &Arc<World>,
-        fall_distance: f32,
+        fall_distance: f64,
         entity: &dyn EntityBase,
     ) {
         let pumpkin_block = self.get_pumpkin_block(block.id);
@@ -1313,9 +1311,10 @@ impl BlockRegistry {
                 fall_distance,
                 entity,
             });
-        } else if let Some(living) = entity.get_living_entity() {
-            let reduced_fall_distance = fall_distance * (1.0 - block.fall_distance_reduction);
-            living.handle_fall_damage(entity, reduced_fall_distance, 1.0);
+        } else {
+            let reduced_fall_distance =
+                fall_distance * f64::from(1.0 - block.fall_distance_reduction);
+            entity.cause_fall_damage(entity, reduced_fall_distance, 1.0);
         }
     }
 

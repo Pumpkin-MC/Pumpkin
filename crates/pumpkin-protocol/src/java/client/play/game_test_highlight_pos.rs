@@ -46,3 +46,54 @@ impl<'a> ServerPacket<'a> for CGameTestHighlightPos<'a> {
         })
     }
 }
+
+/// Highlights the block targeted by `/test pos` with its structure-relative position.
+#[java_packet(GAME_TEST_HIGHLIGHT_POS)]
+pub struct CGameTestRelativePos {
+    pub absolute_pos: BlockPos,
+    pub relative_pos: BlockPos,
+}
+
+impl CGameTestRelativePos {
+    #[must_use]
+    pub const fn new(absolute_pos: BlockPos, relative_pos: BlockPos) -> Self {
+        Self {
+            absolute_pos,
+            relative_pos,
+        }
+    }
+}
+
+impl ClientPacket for CGameTestRelativePos {
+    fn write_packet_data(&self, mut write: impl std::io::Write) -> Result<(), WritingError> {
+        write.write_block_pos(&self.absolute_pos)?;
+        write.write_block_pos(&self.relative_pos)?;
+        Ok(())
+    }
+}
+
+impl<'a> ServerPacket<'a> for CGameTestRelativePos {
+    fn read(bytebuf: &mut &'a [u8]) -> Result<Self, ReadingError> {
+        Ok(Self {
+            absolute_pos: bytebuf.get_block_pos()?,
+            relative_pos: bytebuf.get_block_pos()?,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn relative_pos_uses_two_block_positions() -> Result<(), Box<dyn std::error::Error>> {
+        let packet = CGameTestRelativePos::new(BlockPos::new(1, 2, 3), BlockPos::new(4, 5, 6));
+        let mut bytes = Vec::new();
+        packet.write_packet_data(&mut bytes)?;
+        assert_eq!(bytes, [0, 0, 0, 64, 0, 0, 48, 2, 0, 0, 1, 0, 0, 0, 96, 5]);
+        let decoded = CGameTestRelativePos::read(&mut bytes.as_slice())?;
+        assert_eq!(decoded.absolute_pos, packet.absolute_pos);
+        assert_eq!(decoded.relative_pos, packet.relative_pos);
+        Ok(())
+    }
+}
