@@ -1,6 +1,9 @@
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, atomic::Ordering},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU32, Ordering},
+    },
 };
 
 use pumpkin_data::{
@@ -14,10 +17,13 @@ use pumpkin_data::{
     sound::Sound,
     tag::{Tag, Taggable},
 };
-use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
+use pumpkin_util::math::{
+    boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
+};
 use pumpkin_world::chunk::ChunkData;
+use pumpkin_world::world::BlockAccessor;
 use rand::seq::SliceRandom;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashSet;
 
 use crate::{
     block::{ExplodeArgs, collect_loot},
@@ -186,9 +192,194 @@ impl ExplosionDamageCalculator for SimpleExplosionDamageCalculator {
 
 #[derive(Clone, Copy)]
 pub(crate) struct RecordedKnockback {
-    pub(crate) impulse: Vector3<f64>,
-    pub(crate) previous_velocity: Vector3<f64>,
+    /// The raw impulse serialized in `ClientboundExplodePacket`.
+    pub(crate) packet_impulse: Option<Vector3<f64>>,
+    /// The absolute velocity that must be sent after the explosion packet.
+    pub(crate) absolute_velocity: Option<Vector3<f64>>,
     pub(crate) own_motion_revision: u64,
+}
+
+/// The loaded chunks around an explosion, looked up once. Its rays and exposure checks read
+/// blocks through them instead of finding the chunk in the level for every block.
+pub(crate) struct ExplosionChunks<'w> {
+    world: &'w World,
+    min_x: i32,
+    min_z: i32,
+    width: i32,
+    depth: i32,
+    chunks: Vec<Option<Arc<ChunkData>>>,
+    cache: Option<BlockCache>,
+}
+
+/// Block states read during one pass, in a cube around the explosion. Each cell holds the
+/// pass stamp in its high half and the state in its low half: a cell from an earlier pass is
+/// stale, so starting a pass forgets everything without clearing the cube. A pass is a stretch
+/// in which nothing can change a block: the ray march, or one entity's exposure.
+struct BlockCache {
+    origin: [i32; 3],
+    side: i32,
+    cells: Vec<AtomicU32>,
+    stamp: AtomicU32,
+}
+
+impl BlockCache {
+    /// Cubes past this side read the chunks directly, rather than allocate a large cube.
+    const MAX_SIDE: i32 = 64;
+
+    fn new(center: Vector3<f64>, radius: f64) -> Option<Self> {
+        let radius = radius.ceil() as i32;
+        let side = 2 * radius + 1;
+        if side > Self::MAX_SIDE {
+            return None;
+        }
+        let at = |v: f64| v.floor() as i32 - radius;
+        Some(Self {
+            origin: [at(center.x), at(center.y), at(center.z)],
+            side,
+            cells: (0..side * side * side).map(|_| AtomicU32::new(0)).collect(),
+            stamp: AtomicU32::new(1),
+        })
+    }
+
+    fn cell(&self, position: &BlockPos) -> Option<&AtomicU32> {
+        let offset = |axis: usize, v: i32| {
+            let d = v - self.origin[axis];
+            (0..self.side).contains(&d).then_some(d)
+        };
+        let x = offset(0, position.0.x)?;
+        let y = offset(1, position.0.y)?;
+        let z = offset(2, position.0.z)?;
+        self.cells
+            .get(((y * self.side + z) * self.side + x) as usize)
+    }
+
+    fn next_pass(&self) {
+        let stamp = self.stamp.load(Ordering::Relaxed) + 1;
+        if stamp > u32::from(u16::MAX) {
+            for cell in &self.cells {
+                cell.store(0, Ordering::Relaxed);
+            }
+            self.stamp.store(1, Ordering::Relaxed);
+        } else {
+            self.stamp.store(stamp, Ordering::Relaxed);
+        }
+    }
+}
+
+impl<'w> ExplosionChunks<'w> {
+    /// The chunks within `radius` blocks of `center`, horizontally.
+    pub(crate) fn around(world: &'w World, center: Vector3<f64>, radius: f64) -> Self {
+        let chunk_of = |v: f64| (v.floor() as i32) >> 4;
+        let (min_x, max_x) = (chunk_of(center.x - radius), chunk_of(center.x + radius));
+        let (min_z, max_z) = (chunk_of(center.z - radius), chunk_of(center.z + radius));
+        let (width, depth) = (max_x - min_x + 1, max_z - min_z + 1);
+        let mut chunks = Vec::with_capacity((width * depth).max(0) as usize);
+        for z in min_z..=max_z {
+            for x in min_x..=max_x {
+                chunks.push(
+                    world
+                        .level
+                        .read_chunk_sync(&Vector2::new(x, z), std::clone::Clone::clone),
+                );
+            }
+        }
+        Self {
+            world,
+            min_x,
+            min_z,
+            width,
+            depth,
+            chunks,
+            cache: BlockCache::new(center, radius),
+        }
+    }
+
+    /// Starts a pass: blocks may have changed since the previous one, so none of its reads
+    /// are reused.
+    fn next_pass(&self) {
+        if let Some(cache) = &self.cache {
+            cache.next_pass();
+        }
+    }
+
+    /// The block state at `position`, air outside the build limit and in unloaded chunks,
+    /// like `World::get_block_state_id`.
+    fn state_id(&self, position: &BlockPos) -> BlockStateId {
+        let Some((cache, cell)) = self
+            .cache
+            .as_ref()
+            .and_then(|cache| Some((cache, cache.cell(position)?)))
+        else {
+            return self.read_state_id(position);
+        };
+        let stamp = cache.stamp.load(Ordering::Relaxed);
+        let cached = cell.load(Ordering::Relaxed);
+        if cached >> 16 == stamp {
+            return BlockStateId::new_or_air(cached as u16);
+        }
+        let id = self.read_state_id(position);
+        cell.store(stamp << 16 | u32::from(id.as_u16()), Ordering::Relaxed);
+        id
+    }
+
+    fn read_state_id(&self, position: &BlockPos) -> BlockStateId {
+        if !self.world.is_in_build_limit(*position) {
+            return Block::AIR.default_state.id;
+        }
+        let (chunk, relative) = position.chunk_and_chunk_relative_position();
+        let (dx, dz) = (chunk.x - self.min_x, chunk.y - self.min_z);
+        if !(0..self.width).contains(&dx) || !(0..self.depth).contains(&dz) {
+            return self.world.get_block_state_id(position);
+        }
+        self.chunks[(dz * self.width + dx) as usize]
+            .as_ref()
+            .and_then(|chunk| {
+                chunk.section.get_block_absolute_y(
+                    relative.x as usize,
+                    position.0.y,
+                    relative.z as usize,
+                )
+            })
+            .unwrap_or(Block::AIR.default_state.id)
+    }
+}
+
+impl BlockAccessor for ExplosionChunks<'_> {
+    fn get_block(&self, position: &BlockPos) -> &'static Block {
+        Block::from_state_id(self.state_id(position))
+    }
+
+    fn get_block_state(&self, position: &BlockPos) -> &'static BlockState {
+        BlockState::from_id(self.state_id(position))
+    }
+
+    fn get_block_state_id(&self, position: &BlockPos) -> BlockStateId {
+        self.state_id(position)
+    }
+
+    fn get_block_and_state(&self, position: &BlockPos) -> (&'static Block, &'static BlockState) {
+        BlockState::from_id_with_block(self.state_id(position))
+    }
+}
+
+/// How a block slows a ray down.
+#[derive(Clone, Copy)]
+enum RayResistance {
+    /// Air without fluid: the ray only pays its step and never explodes it.
+    Empty,
+    /// A block the calculator gives no resistance: free, but it can explode.
+    Free,
+    Resists(f32),
+}
+
+/// What a ray learned about the block it is in, reused while its steps stay in that block.
+struct RayCell {
+    pos: BlockPos,
+    block: &'static Block,
+    resistance: RayResistance,
+    protects_rail: bool,
+    /// Already in the exploded positions, from an earlier step of this ray.
+    added: bool,
 }
 
 pub struct Explosion<'a> {
@@ -293,14 +484,6 @@ impl<'a> Explosion<'a> {
     }
 
     #[must_use]
-    pub fn player_knockback(&self, entity_id: i32) -> Option<Vector3<f64>> {
-        self.hit_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&entity_id)
-            .map(|record| record.impulse)
-    }
-
     pub(crate) fn player_knockback_if_current(&self, player: &Player) -> Option<RecordedKnockback> {
         let record = self
             .hit_players
@@ -388,20 +571,34 @@ impl<'a> Explosion<'a> {
     }
 
     /// Vanilla `calculateExplodedPositions`, shuffled like `interactWithBlocks`.
-    #[allow(clippy::too_many_lines)]
-    fn get_blocks_to_destroy(&self, world: &World) -> Vec<BlockPos> {
-        let mut positions = FxHashSet::default();
+    fn get_blocks_to_destroy(&self, world: &World, blocks: &ExplosionChunks<'_>) -> Vec<BlockPos> {
+        // TODO: vanilla rolls from `level.random`; same odds, not seed-reproducible.
+        let positions = self.exploded_positions(world, blocks, rand::random::<f32>);
+        let mut positions: Vec<_> = positions.into_iter().collect();
+        // TODO: vanilla shuffles with `level.random`, same odds, not seed-reproducible.
+        positions.shuffle(&mut rand::rng());
+        positions
+    }
 
-        let mut chunk_cache: FxHashMap<
-            pumpkin_util::math::vector2::Vector2<i32>,
-            Option<Arc<ChunkData>>,
-        > = FxHashMap::default();
+    /// The ray march of `calculateExplodedPositions`; `ray_roll` gives each ray's random draw.
+    ///
+    /// A ray takes steps of 0.3, about three per block. A step in the block the previous step
+    /// was in costs what that one did (blocks don't change while rays march), so the block,
+    /// its fluid and its resistance are read once per block, not once per step, as in Horizon.
+    fn exploded_positions(
+        &self,
+        world: &World,
+        blocks: &ExplosionChunks<'_>,
+        mut ray_roll: impl FnMut() -> f32,
+    ) -> FxHashSet<BlockPos> {
+        let mut positions = FxHashSet::default();
 
         let default_calc = DefaultExplosionDamageCalculator;
         let calc: &dyn ExplosionDamageCalculator = match &self.damage_calculator {
             Some(c) => c.as_ref(),
             None => &default_calc,
         };
+        blocks.next_pass();
 
         for x in 0..16 {
             for y in 0..16 {
@@ -423,9 +620,9 @@ impl<'a> Explosion<'a> {
                     let mut pos_y = self.pos.y;
                     let mut pos_z = self.pos.z;
 
-                    // TODO: vanilla rolls from `level.random`; same odds, not seed-reproducible.
-                    let random_val = rand::random::<f32>();
+                    let random_val = ray_roll();
                     let mut h = self.power * random_val.mul_add(0.6, 0.7);
+                    let mut cell: Option<RayCell> = None;
 
                     while h > 0.0 {
                         let block_pos = BlockPos::floored(pos_x, pos_y, pos_z);
@@ -434,61 +631,25 @@ impl<'a> Explosion<'a> {
                             break;
                         }
 
-                        let (chunk_pos, relative) = block_pos.chunk_and_chunk_relative_position();
-
-                        let chunk_opt = chunk_cache.entry(chunk_pos).or_insert_with(|| {
-                            world
-                                .level
-                                .read_chunk_sync(&chunk_pos, std::clone::Clone::clone)
+                        if cell.as_ref().is_some_and(|cell| cell.pos != block_pos) {
+                            cell = None;
+                        }
+                        let cell = cell.get_or_insert_with(|| {
+                            self.explosion_cell(world, blocks, calc, block_pos)
                         });
 
-                        let state_id = if let Some(chunk) = chunk_opt {
-                            chunk
-                                .section
-                                .get_block_absolute_y(
-                                    relative.x as usize,
-                                    block_pos.0.y,
-                                    relative.z as usize,
-                                )
-                                .unwrap_or(Block::AIR.default_state.id)
-                        } else {
-                            Block::AIR.default_state.id
-                        };
-
-                        let (block, state) = BlockState::from_id_with_block(state_id);
-
-                        let (_fluid, fluid_state) = Fluid::fluid_state_of(state_id);
-
-                        if !state.is_air() || !fluid_state.is_empty {
-                            let protects_rail = self.protects_rail(world, &block_pos, block);
-                            let resistance = if protects_rail {
-                                Some(0.0)
-                            } else {
-                                calc.get_block_explosion_resistance(
-                                    self,
-                                    world,
-                                    &block_pos,
-                                    block,
-                                    &fluid_state,
-                                )
-                            };
-
-                            // The exploding entity adjusts resistance
-                            // unless the explosion brought its own calculator.
-                            let resistance = match (self.source, &self.damage_calculator) {
-                                (Some(source), None) => resistance
-                                    .map(|r| source.get_block_explosion_resistance(block, r)),
-                                _ => resistance,
-                            };
-                            if let Some(resistance) = resistance {
+                        if !matches!(cell.resistance, RayResistance::Empty) {
+                            if let RayResistance::Resists(resistance) = cell.resistance {
                                 h -= (resistance + 0.3) * 0.3;
                             }
 
                             if h > 0.0
-                                && !protects_rail
-                                && calc.should_block_explode(self, world, &block_pos, block, h)
+                                && !cell.added
+                                && !cell.protects_rail
+                                && calc.should_block_explode(self, world, &block_pos, cell.block, h)
                             {
                                 positions.insert(block_pos);
+                                cell.added = true;
                             }
                         }
 
@@ -500,13 +661,58 @@ impl<'a> Explosion<'a> {
                 }
             }
         }
-        let mut positions: Vec<_> = positions.into_iter().collect();
-        // TODO: vanilla shuffles with `level.random`, same odds, not seed-reproducible.
-        positions.shuffle(&mut rand::rng());
+
         positions
     }
 
-    fn damage_entities(&self, world: &Arc<World>) {
+    /// Reads the block a ray step is in: its resistance to this explosion and whether the
+    /// rails rule spares it.
+    fn explosion_cell(
+        &self,
+        world: &World,
+        blocks: &ExplosionChunks<'_>,
+        calc: &dyn ExplosionDamageCalculator,
+        block_pos: BlockPos,
+    ) -> RayCell {
+        let state_id = blocks.state_id(&block_pos);
+        let (block, state) = BlockState::from_id_with_block(state_id);
+        let (_fluid, fluid_state) = Fluid::fluid_state_of(state_id);
+
+        if state.is_air() && fluid_state.is_empty {
+            return RayCell {
+                pos: block_pos,
+                block,
+                resistance: RayResistance::Empty,
+                protects_rail: false,
+                added: false,
+            };
+        }
+
+        let protects_rail = self.protects_rail(world, &block_pos, block);
+        let resistance = if protects_rail {
+            Some(0.0)
+        } else {
+            calc.get_block_explosion_resistance(self, world, &block_pos, block, &fluid_state)
+        };
+
+        // The exploding entity adjusts resistance
+        // unless the explosion brought its own calculator.
+        let resistance = match (self.source, &self.damage_calculator) {
+            (Some(source), None) => {
+                resistance.map(|r| source.get_block_explosion_resistance(block, r))
+            }
+            _ => resistance,
+        };
+        RayCell {
+            pos: block_pos,
+            block,
+            resistance: resistance.map_or(RayResistance::Free, RayResistance::Resists),
+            protects_rail,
+            added: false,
+        }
+    }
+
+    fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
         self.hit_players
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -545,11 +751,6 @@ impl<'a> Explosion<'a> {
                 continue;
             }
 
-            // Skip spectators (no damage, no knockback)
-            if entity_base.is_spectator() {
-                continue;
-            }
-
             let entity = entity_base.get_entity();
             if self
                 .source
@@ -563,23 +764,28 @@ impl<'a> Explosion<'a> {
                 continue;
             }
 
-            let should_damage = calc.should_damage_entity(self, entity_base.as_ref());
+            // Spectators take no damage, but vanilla still pushes them.
+            let should_damage = !entity_base.is_spectator()
+                && calc.should_damage_entity(self, entity_base.as_ref());
             let knockback_multiplier = calc.get_knockback_multiplier(entity_base.as_ref()) as f64;
 
             let exposure = if !should_damage && knockback_multiplier == 0.0 {
                 0.0
             } else {
-                Self::calculate_exposure(&self.pos, entity, world) as f64
+                // Hurting or pushing the previous entity may have changed blocks.
+                blocks.next_pass();
+                Self::calculate_exposure(&self.pos, entity, blocks) as f64
             };
 
             let was_hurt_marked = entity.sync_velocity.load(Ordering::SeqCst);
+            let velocity_before_damage = entity.velocity.load();
 
             // No exposure still deals the formula's flat 1 damage, like vanilla.
-            if should_damage
+            let damage_result = (should_damage
                 && self
                     .source
-                    .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref()))
-            {
+                    .is_none_or(|source| source.do_teams_allow_damage(entity_base.as_ref())))
+            .then(|| {
                 let damage =
                     calc.get_entity_damage_amount(self, entity_base.as_ref(), exposure as f32);
                 entity_base.damage_with_context(
@@ -589,8 +795,13 @@ impl<'a> Explosion<'a> {
                     None,
                     self.source,
                     self.indirect_source(),
-                );
-            }
+                )
+            });
+            // A canceled damage listener may apply its own knockback. Preserve that mark;
+            // only suppress the mark created by a successful explosion hit.
+            let preserve_hurt_mark = was_hurt_marked
+                || damage_result == Some(false)
+                || entity.velocity.load() != velocity_before_damage;
 
             // Calculate and apply knockback
             let dir_pos = if entity.entity_type == &EntityType::TNT {
@@ -609,18 +820,19 @@ impl<'a> Explosion<'a> {
             let knockback_power =
                 (1.0 - distance) * exposure * knockback_multiplier * (1.0 - knockback_resistance);
             let knockback = direction * knockback_power;
-            // Vanilla `ServerExplosion.hurtEntities`: creative flyers get no knockback packet.
-            if !entity_base
-                .get_player()
-                .is_some_and(|player| player.is_creative() && player.is_flying())
-            {
-                self.push_from_explosion(
-                    entity_base.as_ref(),
-                    knockback_power,
-                    knockback,
-                    was_hurt_marked,
-                );
-            }
+            // Vanilla `ServerExplosion.hurtEntities`: creative flyers still receive the
+            // push, but they are omitted from the explosion packet's knockback entry.
+            let include_in_explosion_packet = !entity_base.is_spectator()
+                && !entity_base
+                    .get_player()
+                    .is_some_and(|player| player.is_creative() && player.is_flying());
+            self.push_from_explosion(
+                entity_base.as_ref(),
+                knockback_power,
+                knockback,
+                preserve_hurt_mark,
+                include_in_explosion_packet,
+            );
 
             self.on_explosion_hit(entity_base.as_ref());
         }
@@ -631,14 +843,19 @@ impl<'a> Explosion<'a> {
         entity_base: &dyn EntityBase,
         knockback_power: f64,
         knockback: Vector3<f64>,
-        was_hurt_marked: bool,
+        preserve_hurt_mark: bool,
+        include_in_explosion_packet: bool,
     ) {
         let entity = entity_base.get_entity();
-        let previous_velocity = entity.velocity.load();
         let player = entity_base.get_player();
-        let own_motion_revision = player
+        let base_revision = player
             .as_ref()
             .map_or(0, |player| player.own_motion_revision());
+        // Explosion damage marks velocity for syncing. Suppress that mark before
+        // listeners run so a listener's own knockback mark is preserved.
+        let suppress_explosion_hurt_mark = player.as_ref().is_some_and(|_| {
+            !preserve_hurt_mark && entity.sync_velocity.swap(false, Ordering::SeqCst)
+        });
         // A living entity goes through `EntityKnockbackEvent`.
         let knockback = if entity_base.get_living_entity().is_some() {
             entity.fire_knockback_events(knockback_power, knockback, None)
@@ -646,76 +863,108 @@ impl<'a> Explosion<'a> {
             Some(knockback)
         };
         let Some(knockback) = knockback else {
+            if suppress_explosion_hurt_mark
+                && player
+                    .as_ref()
+                    .is_some_and(|player| player.own_motion_revision() == base_revision)
+            {
+                entity.sync_velocity.store(true, Ordering::SeqCst);
+            }
             return;
         };
         let Some(player) = player else {
             entity.add_velocity(knockback);
             return;
         };
-        if own_motion_revision != player.own_motion_revision() {
-            if !was_hurt_marked {
-                entity.sync_velocity.store(false, Ordering::SeqCst);
-            }
+        if player.own_motion_revision() != base_revision {
             // Absolute self-motion from the knockback listener supersedes the explosion impulse.
             return;
         }
 
-        let knockback = if player.as_java().is_some() {
-            if !was_hurt_marked {
-                // Explosion damage calls `mark_hurt`. Do not follow the additive
-                // packet with an absolute motion packet for that same damage.
-                entity.sync_velocity.store(false, Ordering::SeqCst);
-            }
-            if player.position().squared_distance_to_vec(&self.pos) > EXPLOSION_PACKET_RANGE_SQUARED
-            {
-                // The distant fallback fires PlayerVelocityEvent when it sends absolute motion.
-                entity.push_by(knockback);
-                knockback
-            } else {
-                let previous_velocity = entity.velocity.load();
-                let velocity_event_revision = player.own_motion_revision();
-                let Some(velocity) = player.fire_velocity_event(previous_velocity + knockback)
-                else {
-                    if velocity_event_revision == player.own_motion_revision() {
-                        entity.velocity.store(previous_velocity);
-                    }
-                    entity.velocity_dirty.store(true, Ordering::SeqCst);
-                    return;
-                };
-                // The Java client adds this vector to its predicted motion when it
-                // receives `ClientboundExplodePacket`.
-                let knockback = velocity - previous_velocity;
-                if entity.velocity.load() == previous_velocity
-                    && velocity_event_revision == player.own_motion_revision()
-                {
-                    entity.push_by(knockback);
-                    knockback
-                } else {
-                    // A listener changed live velocity or sent absolute motion. Send the
-                    // accepted value instead of adding the event delta to an intermediate
-                    // value. The early return leaves CExplosion without additive knockback.
-                    entity.velocity.store(velocity);
-                    entity.send_velocity_to_watchers();
-                    player.send_own_velocity(velocity);
-                    return;
-                }
-            }
-        } else {
-            entity.velocity.store(previous_velocity + knockback);
-            player.send_explosion_hurt_velocity(previous_velocity, own_motion_revision);
-            knockback
+        let velocity_before_player_event = entity.velocity.load();
+        let proposed_velocity = velocity_before_player_event + knockback;
+        let velocity_event_revision = player.own_motion_revision();
+        let Some(velocity) = player.fire_velocity_event(proposed_velocity) else {
+            // The explosion impulse was never applied. Preserve independent motion and
+            // marks created by nested listeners. In particular, do not restore the
+            // explosion's hurt mark: cancelling the velocity event suppresses its sync.
+            entity.velocity_dirty.store(true, Ordering::SeqCst);
+            return;
         };
-        self.hit_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                entity.entity_id,
-                RecordedKnockback {
-                    impulse: knockback,
-                    previous_velocity,
-                    own_motion_revision,
-                },
-            );
+
+        let live_velocity = entity.velocity.load();
+        let current_revision = player.own_motion_revision();
+        let event_replaced_velocity = velocity != proposed_velocity;
+        let nested_absolute_motion = current_revision != velocity_event_revision;
+        let nested_additive_motion =
+            !nested_absolute_motion && live_velocity != velocity_before_player_event;
+        let accepted_velocity = if event_replaced_velocity {
+            // An explicit event result replaces motion applied by a nested listener.
+            velocity
+        } else if nested_absolute_motion {
+            // A nested absolute motion is already the client's latest velocity.
+            live_velocity
+        } else if nested_additive_motion {
+            // Preserve additive motion applied while PlayerVelocityEvent ran.
+            proposed_velocity + (live_velocity - velocity_before_player_event)
+        } else {
+            proposed_velocity
+        };
+
+        let within_packet_range =
+            player.position().squared_distance_to_vec(&self.pos) < EXPLOSION_PACKET_RANGE_SQUARED;
+        let can_use_packet_impulse = player.as_java().is_some()
+            && within_packet_range
+            && include_in_explosion_packet
+            && !event_replaced_velocity
+            && !nested_absolute_motion;
+
+        let packet_impulse = if can_use_packet_impulse {
+            // The Java client adds this raw impulse to its predicted motion when it
+            // receives ClientboundExplodePacket.
+            entity.push_by(knockback);
+            Some(knockback)
+        } else {
+            None
+        };
+
+        if event_replaced_velocity
+            || nested_additive_motion
+            || (packet_impulse.is_none() && !nested_absolute_motion)
+        {
+            entity.velocity.store(accepted_velocity);
+            entity.velocity_dirty.store(true, Ordering::SeqCst);
+        }
+
+        if player.as_java().is_none() {
+            // Bedrock has no additive explosion impulse. Always deliver the final
+            // absolute motion instead.
+            if !(nested_absolute_motion && !event_replaced_velocity) {
+                player.send_accepted_explosion_velocity(accepted_velocity);
+            }
+            return;
+        }
+
+        let absolute_velocity = if nested_absolute_motion && !event_replaced_velocity {
+            None
+        } else if packet_impulse.is_some() {
+            None
+        } else {
+            Some(accepted_velocity)
+        };
+        if packet_impulse.is_some() || absolute_velocity.is_some() {
+            self.hit_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    entity.entity_id,
+                    RecordedKnockback {
+                        packet_impulse,
+                        absolute_velocity,
+                        own_motion_revision: player.own_motion_revision(),
+                    },
+                );
+        }
     }
 
     /// A pushed redirectable projectile now belongs to whoever caused the explosion, and a player remembers the
@@ -742,7 +991,7 @@ impl<'a> Explosion<'a> {
     fn calculate_exposure(
         explosion_pos: &Vector3<f64>,
         entity: &Entity,
-        world: &Arc<World>,
+        blocks: &(impl BlockAccessor + ?Sized),
     ) -> f32 {
         let bbox = entity.bounding_box.load();
 
@@ -772,14 +1021,16 @@ impl<'a> Explosion<'a> {
 
                     let vec3d = Vector3::new(n + offset_x, o, p + offset_z);
 
-                    if world
-                        .clip(&pumpkin_world::clip::ClipContext::new(
+                    if pumpkin_world::clip::clip(
+                        blocks,
+                        &pumpkin_world::clip::ClipContext::new(
                             vec3d,
                             *explosion_pos,
                             pumpkin_world::clip::ClipBlock::Collider,
                             pumpkin_world::clip::ClipFluid::None,
-                        ))
-                        .is_miss
+                        ),
+                    )
+                    .is_miss
                     {
                         visible_points += 1;
                     }
@@ -808,8 +1059,11 @@ impl<'a> Explosion<'a> {
         );
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
         // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
-        let blocks = self.get_blocks_to_destroy(world);
-        self.damage_entities(world);
+        // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
+        let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
+        let blocks = self.get_blocks_to_destroy(world, &chunks);
+        self.damage_entities(world, &chunks);
+        drop(chunks);
 
         match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
@@ -923,7 +1177,7 @@ fn add_or_append_stack(
 #[cfg(test)]
 mod tests {
     use super::{
-        BlockInteraction, Explosion, ExplosionDamageCalculator, RecordedKnockback,
+        BlockInteraction, Explosion, ExplosionChunks, ExplosionDamageCalculator, RecordedKnockback,
         SimpleExplosionDamageCalculator, add_or_append_stack,
     };
     use pumpkin_data::item::Item;
@@ -1010,6 +1264,164 @@ mod tests {
         assert_eq!(counts, [10, 60]);
     }
 
+    /// The pre-cache ray march, one block read per 0.3 step, kept as the reference.
+    fn stepwise_positions(
+        explosion: &Explosion<'_>,
+        world: &crate::world::World,
+        mut ray_roll: impl FnMut() -> f32,
+    ) -> rustc_hash::FxHashSet<BlockPos> {
+        use pumpkin_data::BlockState;
+        let mut positions = rustc_hash::FxHashSet::default();
+        let calc = super::DefaultExplosionDamageCalculator;
+        for x in 0..16 {
+            for y in 0..16 {
+                for z in 0..16 {
+                    if x > 0 && x < 15 && y > 0 && y < 15 && z > 0 && z < 15 {
+                        continue;
+                    }
+                    let mut dir_x = f64::from(x) / 7.5 - 1.0;
+                    let mut dir_y = f64::from(y) / 7.5 - 1.0;
+                    let mut dir_z = f64::from(z) / 7.5 - 1.0;
+                    let length = (dir_x * dir_x + dir_y * dir_y + dir_z * dir_z).sqrt();
+                    dir_x /= length;
+                    dir_y /= length;
+                    dir_z /= length;
+                    let (mut pos_x, mut pos_y, mut pos_z) =
+                        (explosion.pos.x, explosion.pos.y, explosion.pos.z);
+                    let mut h = explosion.power * ray_roll().mul_add(0.6, 0.7);
+                    while h > 0.0 {
+                        let block_pos = BlockPos::floored(pos_x, pos_y, pos_z);
+                        if !world.is_in_build_limit(block_pos) {
+                            break;
+                        }
+                        let state_id = world.get_block_state_id(&block_pos);
+                        let (block, state) = BlockState::from_id_with_block(state_id);
+                        let (_fluid, fluid_state) = Fluid::fluid_state_of(state_id);
+                        if !state.is_air() || !fluid_state.is_empty {
+                            let protects_rail = explosion.protects_rail(world, &block_pos, block);
+                            let resistance = if protects_rail {
+                                Some(0.0)
+                            } else {
+                                calc.get_block_explosion_resistance(
+                                    explosion,
+                                    world,
+                                    &block_pos,
+                                    block,
+                                    &fluid_state,
+                                )
+                            };
+                            if let Some(resistance) = resistance {
+                                h -= (resistance + 0.3) * 0.3;
+                            }
+                            if h > 0.0
+                                && !protects_rail
+                                && calc.should_block_explode(explosion, world, &block_pos, block, h)
+                            {
+                                positions.insert(block_pos);
+                            }
+                        }
+                        pos_x += dir_x * 0.3;
+                        pos_y += dir_y * 0.3;
+                        pos_z += dir_z * 0.3;
+                        h -= 0.225_000_01;
+                    }
+                }
+            }
+        }
+        positions
+    }
+
+    /// Reading each block once per ray, not once per step, explodes exactly the same blocks.
+    #[tokio::test]
+    async fn cached_ray_march_matches_the_stepwise_march() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use crate::world::BlockFlags;
+        use pumpkin_util::math::vector2::Vector2;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for cx in -2..=1 {
+            for cz in -2..=1 {
+                world.level.loaded_chunks.insert(
+                    Vector2::new(cx, cz),
+                    pumpkin_world::chunk::ChunkData::empty_sync(cx, cz),
+                );
+            }
+        }
+        // A deterministic mix of air, weak, strong and fluid blocks, rails included.
+        let palette = [
+            Block::AIR.default_state.id,
+            Block::AIR.default_state.id,
+            Block::AIR.default_state.id,
+            Block::STONE.default_state.id,
+            Block::OAK_PLANKS.default_state.id,
+            Block::GLASS.default_state.id,
+            Block::OBSIDIAN.default_state.id,
+            Block::WATER.default_state.id,
+            Block::TNT.default_state.id,
+            Block::RAIL.default_state.id,
+            Block::DIRT.default_state.id,
+        ];
+        let mut seed = 7u64;
+        let mut next = move || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 33) as u32
+        };
+        for x in -9..9 {
+            for y in 56..74 {
+                for z in -9..9 {
+                    let state = palette[next() as usize % palette.len()];
+                    world.set_block_state(&BlockPos::new(x, y, z), state, BlockFlags::FORCE_STATE);
+                }
+            }
+        }
+
+        for (power, rails) in [(4.0, false), (4.0, true), (2.0, false), (6.0, false)] {
+            let center = Vector3::new(0.37, 64.81, -0.52);
+            let mut explosion = Explosion::new(power, center, BlockInteraction::Destroy);
+            if rails {
+                explosion = explosion.preserving_rails();
+            }
+            let rolls: Vec<f32> = (0..1352).map(|_| (next() % 1000) as f32 / 1000.0).collect();
+            let mut cached_rolls = rolls.iter().copied();
+            let mut stepwise_rolls = rolls.iter().copied();
+            let chunks =
+                super::ExplosionChunks::around(&world, center, f64::from(power) * 2.0 + 2.0);
+            let cached = explosion
+                .exploded_positions(&world, &chunks, || cached_rolls.next().unwrap_or(0.5));
+            let stepwise =
+                stepwise_positions(&explosion, &world, || stepwise_rolls.next().unwrap_or(0.5));
+            assert!(!stepwise.is_empty());
+            assert_eq!(cached, stepwise, "power {power}, rails {rails}");
+
+            // Exposure through the cached chunks sees what a clip through the world sees.
+            for _ in 0..40 {
+                let at = Vector3::new(
+                    f64::from(next() % 1400) / 100.0 - 7.0,
+                    f64::from(next() % 1400) / 100.0 + 57.0,
+                    f64::from(next() % 1400) / 100.0 - 7.0,
+                );
+                let body = crate::entity::Entity::new(
+                    world.clone(),
+                    at,
+                    &pumpkin_data::entity::EntityType::ZOMBIE,
+                );
+                chunks.next_pass();
+                let through_cache = Explosion::calculate_exposure(&center, &body, &chunks);
+                let through_world = Explosion::calculate_exposure(&center, &body, world.as_ref());
+                assert_eq!(
+                    through_cache.to_bits(),
+                    through_world.to_bits(),
+                    "at {at:?}"
+                );
+            }
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn damage_pass_discards_previous_player_knockback()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1023,15 +1435,26 @@ mod tests {
             .insert(
                 7,
                 RecordedKnockback {
-                    impulse: Vector3::new(1.0, 2.0, 3.0),
-                    previous_velocity: Vector3::default(),
+                    packet_impulse: Some(Vector3::new(1.0, 2.0, 3.0)),
+                    absolute_velocity: None,
                     own_motion_revision: 0,
                 },
             );
 
-        explosion.damage_entities(&world);
+        let chunks = ExplosionChunks::around(
+            &world,
+            explosion.pos,
+            f64::from(explosion.power) * 2.0 + 2.0,
+        );
+        explosion.damage_entities(&world, &chunks);
 
-        assert_eq!(explosion.player_knockback(7), None);
+        assert!(
+            !explosion
+                .hit_players
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&7)
+        );
         world.level.shutdown().await;
         Ok(())
     }

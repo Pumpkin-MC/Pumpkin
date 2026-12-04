@@ -300,7 +300,8 @@ pub static EQUIPMENT_REGISTRY: LazyLock<HashMap<&'static str, MobEquipmentDef>> 
                 weapon: WeaponConfig::Always(&Item::STONE_SWORD),
                 armor: ArmorConfig::None,
                 enchanted: false,
-                can_pick_up_loot: false,
+                // Rolled by the inherited `AbstractSkeleton.finalizeSpawn`.
+                can_pick_up_loot: true,
             },
         );
 
@@ -1118,6 +1119,36 @@ impl pumpkin_inventory::Inventory for EquipmentSlotContainer {
 
     fn as_any(&self) -> &dyn std::any::Any {
         self
+    }
+}
+
+const HALLOWEEN_HEAD_CHANCE: f32 = 0.25;
+const JACK_O_LANTERN_CHANCE: f32 = 0.1;
+
+/// The server's local date is October 31st (vanilla `SpecialDates.isHalloween`).
+fn is_halloween() -> bool {
+    let now = time::OffsetDateTime::now_local().unwrap_or_else(|_| time::OffsetDateTime::now_utc());
+    now.month() == time::Month::October && now.day() == 31
+}
+
+/// Vanilla zombie and skeleton `finalizeSpawn`: on Halloween an empty head slot may get a
+/// pumpkin that never drops.
+pub fn roll_halloween_head(mob: &MobEntity, rng: &mut impl rand::Rng) {
+    if mob.is_slot_empty(&EquipmentSlot::HEAD)
+        && is_halloween()
+        && rng.random::<f32>() < HALLOWEEN_HEAD_CHANCE
+    {
+        let head = if rng.random::<f32>() < JACK_O_LANTERN_CHANCE {
+            &Item::JACK_O_LANTERN
+        } else {
+            &Item::CARVED_PUMPKIN
+        };
+        mob.set_item_slot(&EquipmentSlot::HEAD, ItemStack::new(1, head));
+        mob.living_entity
+            .equipment_drop_chances
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(EquipmentSlot::HEAD, 0.0);
     }
 }
 
