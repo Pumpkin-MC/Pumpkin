@@ -323,6 +323,9 @@ impl DynamicRegistryManager {
         });
 
         if let Some(existing_id) = reg.get_raw_id(normalized_entry) {
+            if existing_id > max_raw_id {
+                return None;
+            }
             if let Some(slot) = reg.entries.get_mut(existing_id as usize) {
                 slot.data = Some(data);
             }
@@ -493,6 +496,16 @@ mod tests {
 
         let updated = manager.register_entry(registry, "test:first".into(), Box::new([3]), next_id);
         assert_eq!(updated, Ok(next_id));
+        assert_eq!(
+            manager.get_registry_entries(registry)[next_id as usize]
+                .data
+                .as_deref(),
+            Some(&[3][..])
+        );
+
+        let below_existing =
+            manager.register_entry(registry, "test:first".into(), Box::new([4]), next_id - 1);
+        assert_eq!(below_existing, Err(RegisterEntryError::RawIdLimit));
         assert_eq!(
             manager.get_registry_entries(registry)[next_id as usize]
                 .data
