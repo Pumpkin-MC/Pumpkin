@@ -177,24 +177,14 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         let server = self.require_server()?;
 
         Ok(server
-            .worlds
-            .load()
-            .iter()
-            .find(|world| world.get_world_name() == name || world.dimension.minecraft_name == name)
-            .map(|world| {
-                self.add(world.clone())
-                    .expect("failed to add world resource")
-            }))
+            .get_world_by_name(&name)
+            .map(|world| self.add(world).expect("failed to add world resource")))
     }
 
     fn has_world(&mut self, _rep: Resource<Server>, name: String) -> wasmtime::Result<bool> {
         let server = self.require_server()?;
 
-        Ok(server
-            .worlds
-            .load()
-            .iter()
-            .any(|world| world.get_world_name() == name || world.dimension.minecraft_name == name))
+        Ok(server.get_world_by_name(&name).is_some())
     }
 
     fn get_players_in_world(
@@ -655,21 +645,18 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
     ) -> wasmtime::Result<Result<Resource<pumpkin::plugin::world::World>, String>> {
         let server = accessor.server()?;
         let internal_dim = to_internal_dimension(dimension);
-        let seed = seed.unwrap_or_else(|| server.level_info.load().world_gen_settings.seed);
         let cache_dir = accessor.with(|mut host| host.get().cache_dir.clone());
 
         let world = run_blocking(accessor, move || {
-            let generator = crate::world::build_hybrid_generator(
-                &wasm_bytes,
-                internal_dim.clone(),
-                seed as u64,
-                config,
-                cache_dir.as_deref(),
-                phases,
-            )?;
-            server
-                .create_world_with_generator(name.clone(), internal_dim, Some(seed), generator)
-                .ok_or_else(|| format!("world '{name}' is already loaded"))
+            server.create_world_with_generator(name, internal_dim, seed, |generator| {
+                crate::world::build_hybrid_generator(
+                    &wasm_bytes,
+                    config,
+                    cache_dir.as_deref(),
+                    phases,
+                    generator,
+                )
+            })
         })
         .await?;
 

@@ -157,7 +157,6 @@ impl Level {
 
     /// Opens a level with the generator selected by the caller.
     #[must_use]
-    #[expect(clippy::too_many_lines)]
     pub fn from_root_folder_with_generator(
         level_config: &LevelConfig,
         root_folder: PathBuf,
@@ -165,6 +164,73 @@ impl Level {
         dimension: Dimension,
         generator: Option<&Generator>,
     ) -> Arc<Self> {
+        let world_gen = Self::configured_generator(Seed(seed as u64), dimension, generator);
+        Self::from_root_folder_with_world_generator(level_config, root_folder, world_gen)
+    }
+
+    /// Resolves vanilla generation settings without opening or converting world storage.
+    #[must_use]
+    pub fn configured_generator(
+        seed: Seed,
+        dimension: Dimension,
+        generator: Option<&Generator>,
+    ) -> Arc<WorldGenerator> {
+        let mut is_flat = false;
+        let mut flat_layers = Vec::new();
+        let mut flat_biome = "minecraft:plains".to_string();
+        let mut generator_settings_name: Option<String> = None;
+        let mut biome_source: Option<crate::world_info::BiomeSource> = None;
+        let mut structure_overrides: Option<Vec<String>> = None;
+
+        if let Some(generator) = generator {
+            biome_source.clone_from(&generator.biome_source);
+
+            if generator.generator_type == "minecraft:flat" {
+                is_flat = true;
+                let flat_settings = generator
+                    .settings
+                    .as_ref()
+                    .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
+                    .or_else(|| {
+                        crate::world_info::FlatLevelGeneratorPreset::from_name("classic_flat")
+                            .map(|p| p.settings)
+                    });
+                if let Some(flat_settings) = flat_settings {
+                    flat_layers = flat_settings.to_flat_layers();
+                    structure_overrides = flat_settings.structure_overrides_vec();
+                    flat_biome = flat_settings.biome;
+                }
+            } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
+                &generator.settings
+            {
+                generator_settings_name = Some(s.clone());
+            }
+        }
+
+        Arc::from(get_world_gen_with_all_settings(
+            seed,
+            dimension,
+            is_flat,
+            flat_layers,
+            flat_biome,
+            generator_settings_name.as_deref(),
+            biome_source.as_ref(),
+            structure_overrides.as_deref(),
+        ))
+    }
+
+    /// Opens world storage and starts its chunk scheduler with the resolved generator.
+    #[must_use]
+    #[expect(clippy::too_many_lines)]
+    pub fn from_root_folder_with_world_generator(
+        level_config: &LevelConfig,
+        root_folder: PathBuf,
+        world_gen: Arc<WorldGenerator>,
+    ) -> Arc<Self> {
+        let dimension = world_gen.dimension();
+        let seed = Seed(world_gen.seed());
+        let dim_min_y = dimension.min_y;
+        let dim_height = dimension.height;
         let (namespace, name) = match dimension.minecraft_name.split_once(':') {
             Some((ns, n)) => (ns, n),
             None => ("minecraft", dimension.minecraft_name),
@@ -208,51 +274,6 @@ impl Level {
             poi_folder,
         });
 
-        let mut is_flat = false;
-        let mut flat_layers = Vec::new();
-        let mut flat_biome = "minecraft:plains".to_string();
-        let mut generator_settings_name: Option<String> = None;
-        let mut biome_source: Option<crate::world_info::BiomeSource> = None;
-        let mut structure_overrides: Option<Vec<String>> = None;
-
-        if let Some(generator) = generator {
-            biome_source.clone_from(&generator.biome_source);
-
-            if generator.generator_type == "minecraft:flat" {
-                is_flat = true;
-                let flat_settings = generator
-                    .settings
-                    .as_ref()
-                    .and_then(crate::world_info::GeneratorSettings::as_flat_settings)
-                    .or_else(|| {
-                        crate::world_info::FlatLevelGeneratorPreset::from_name("classic_flat")
-                            .map(|p| p.settings)
-                    });
-                if let Some(flat_settings) = flat_settings {
-                    flat_layers = flat_settings.to_flat_layers();
-                    structure_overrides = flat_settings.structure_overrides_vec();
-                    flat_biome = flat_settings.biome;
-                }
-            } else if let Some(crate::world_info::GeneratorSettings::Reference(s)) =
-                &generator.settings
-            {
-                generator_settings_name = Some(s.clone());
-            }
-        }
-
-        let dim_min_y = dimension.min_y;
-        let dim_height = dimension.height;
-        let seed = Seed(seed as u64);
-        let world_gen: Arc<WorldGenerator> = Arc::from(get_world_gen_with_all_settings(
-            seed,
-            dimension,
-            is_flat,
-            flat_layers,
-            flat_biome,
-            generator_settings_name.as_deref(),
-            biome_source.as_ref(),
-            structure_overrides.as_deref(),
-        ));
         if let Some(cache) = world_gen.global_structure_cache() {
             cache.ensure_strongholds_generated();
         }
