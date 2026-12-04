@@ -808,6 +808,12 @@ pub trait WorldgenGenerator: 'static {
     fn structure_biome(&mut self, x: i32, y: i32, z: i32) -> Option<Biome> {
         None
     }
+
+    /// Raw biome ID for vanilla structure checks, including plugin-registered biomes.
+    /// Return `None` to keep the vanilla biome source.
+    fn structure_biome_id(&mut self, x: i32, y: i32, z: i32) -> Option<u8> {
+        self.structure_biome(x, y, z).map(Biome::id)
+    }
 }
 
 /// The guest exports behind [`register_worldgen_worker!`].
@@ -891,8 +897,47 @@ pub mod runtime {
 
     #[must_use]
     pub fn structure_biome(x: i32, y: i32, z: i32) -> i32 {
-        with_worker(|worker| worker.structure_biome(x, y, z))
-            .map_or(-1, |biome| i32::from(biome.id()))
+        with_worker(|worker| worker.structure_biome_id(x, y, z)).map_or(-1, i32::from)
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::{WORKER, WorldgenGenerator, structure_biome};
+        use crate::Biome;
+
+        struct TypedBiomeWorker;
+
+        impl WorldgenGenerator for TypedBiomeWorker {
+            fn new(_seed: u64, _config: &[u8]) -> Self {
+                Self
+            }
+
+            fn structure_biome(&mut self, _x: i32, _y: i32, _z: i32) -> Option<Biome> {
+                Some(Biome::Plains)
+            }
+        }
+
+        struct RawBiomeWorker;
+
+        impl WorldgenGenerator for RawBiomeWorker {
+            fn new(_seed: u64, _config: &[u8]) -> Self {
+                Self
+            }
+
+            fn structure_biome_id(&mut self, x: i32, _y: i32, _z: i32) -> Option<u8> {
+                (x == 0).then_some(250)
+            }
+        }
+
+        #[test]
+        fn structure_exports_accept_typed_and_custom_biome_ids() {
+            WORKER.with(|worker| *worker.borrow_mut() = Some(Box::new(TypedBiomeWorker)));
+            assert_eq!(structure_biome(0, 64, 0), i32::from(Biome::Plains.id()));
+
+            WORKER.with(|worker| *worker.borrow_mut() = Some(Box::new(RawBiomeWorker)));
+            assert_eq!(structure_biome(0, 64, 0), 250);
+            assert_eq!(structure_biome(1, 64, 0), -1);
+        }
     }
 }
 
