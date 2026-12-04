@@ -1562,13 +1562,21 @@ impl GuestExports {
                 .map(|func| func.typed(&*store))
                 .transpose()
         }
+        let alloc = optional(instance, store, "wg_alloc")?;
+        let find_spawn_position = optional(instance, store, "wg_find_spawn_position")?;
+        if find_spawn_position.is_some() && alloc.is_none() {
+            return Err(wasmtime::Error::msg(
+                "wg_find_spawn_position requires wg_alloc",
+            ));
+        }
+
         Ok(Self {
             memory: instance
                 .get_memory(&mut *store, "memory")
                 .ok_or_else(|| wasmtime::Error::msg("worldgen worker exports no memory"))?,
-            alloc: optional(instance, store, "wg_alloc")?,
+            alloc,
             generate_phase: instance.get_typed_func(&mut *store, "wg_generate_phase")?,
-            find_spawn_position: optional(instance, store, "wg_find_spawn_position")?,
+            find_spawn_position,
             structure_surface: optional(instance, store, "wg_structure_surface")?,
             structure_biome: optional(instance, store, "wg_structure_biome")?,
         })
@@ -1613,8 +1621,6 @@ impl Drop for ScopedChunkGuard<'_> {
 #[derive(Default)]
 struct MemoryBudget {
     used: usize,
-    /// What the last approved growth added, returned if wasmtime then fails it.
-    last_growth: usize,
 }
 
 impl ResourceLimiter for MemoryBudget {
@@ -1627,21 +1633,18 @@ impl ResourceLimiter for MemoryBudget {
         if maximum.is_some_and(|maximum| desired > maximum) {
             return Ok(false);
         }
-        match self.used.saturating_sub(current).checked_add(desired) {
+        // Wasmtime can report failures without a matching request. Keep approved bytes charged
+        // until the store is dropped so failure notifications never refund live memory.
+        match desired
+            .checked_sub(current)
+            .and_then(|growth| self.used.checked_add(growth))
+        {
             Some(used) if used <= WORKER_MEMORY_LIMIT_BYTES => {
-                self.last_growth = used.saturating_sub(self.used);
                 self.used = used;
                 Ok(true)
             }
             _ => Ok(false),
         }
-    }
-
-    fn memory_grow_failed(&mut self, _error: wasmtime::Error) -> wasmtime::Result<()> {
-        self.used = self
-            .used
-            .saturating_sub(std::mem::take(&mut self.last_growth));
-        Ok(())
     }
 
     fn table_growing(
@@ -1687,7 +1690,8 @@ impl SyncWasmWorldgen {
 
     fn engine_config() -> Config {
         let mut cfg = Config::new();
-        cfg.consume_fuel(true);
+        // Wasmtime's resource limiter does not see growth of shared memories.
+        cfg.consume_fuel(true).wasm_threads(false);
         cfg
     }
 
@@ -2326,13 +2330,37 @@ mod tests {
     }
 
     #[test]
-    fn failed_growth_returns_its_budget() -> wasmtime::Result<()> {
+    fn growth_failure_keeps_committed_memory_charged() -> wasmtime::Result<()> {
         let mut budget = MemoryBudget::default();
         let half = WORKER_MEMORY_LIMIT_BYTES / 2;
-        assert!(!budget.memory_growing(0, half, Some(half / 2))?);
         assert!(budget.memory_growing(0, half, None)?);
-        budget.memory_grow_failed(wasmtime::Error::msg("mmap failed"))?;
-        assert!(budget.memory_growing(0, WORKER_MEMORY_LIMIT_BYTES, None)?);
+        budget.memory_grow_failed(wasmtime::Error::msg("memory growth failed"))?;
+        assert!(!budget.memory_growing(0, WORKER_MEMORY_LIMIT_BYTES, None)?);
+        assert!(budget.memory_growing(0, half, None)?);
+        Ok(())
+    }
+
+    #[test]
+    fn spawn_export_requires_an_allocator_at_installation() -> wasmtime::Result<()> {
+        let engine = Engine::new(&SyncWasmWorldgen::engine_config())?;
+        let worker = r#"
+            (module
+              (memory (export "memory") 1)
+              (func (export "wg_generate_phase") (param i32))
+              (func (export "wg_find_spawn_position") (param i32) (result i32)
+                (i32.const 0)))
+        "#;
+        let result = SyncWasmWorldgen::with_engine(
+            engine,
+            worker.as_bytes(),
+            Dimension::OVERWORLD,
+            0,
+            Vec::new(),
+        );
+        assert!(matches!(
+            result,
+            Err(err) if err.to_string() == "wg_find_spawn_position requires wg_alloc"
+        ));
         Ok(())
     }
 }
