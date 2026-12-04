@@ -1166,6 +1166,13 @@ impl BlockPalette {
 }
 
 impl BiomePalette {
+    pub(super) fn pump_ids(&self) -> &[u8] {
+        match self {
+            Self::Homogeneous(id) => std::slice::from_ref(id),
+            Self::Heterogeneous(data) => &data.palette,
+        }
+    }
+
     pub(crate) fn write_pump_binary(&self, out: &mut Vec<u8>) {
         use bytes::BufMut;
 
@@ -1195,7 +1202,10 @@ impl BiomePalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    pub(super) fn read_pump_binary(
+        buf: &mut &[u8],
+        biome_ids: Option<&super::format::PumpBiomeIds>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
 
         if !buf.has_remaining() {
@@ -1203,6 +1213,7 @@ impl BiomePalette {
                 "Unexpected EOF reading biome palette mode".into(),
             ));
         }
+        let resolve = |id| biome_ids.map_or(id, |ids| ids[usize::from(id)]);
         match buf.get_u8() {
             0 => {
                 if !buf.has_remaining() {
@@ -1210,7 +1221,7 @@ impl BiomePalette {
                         "Unexpected EOF reading homogeneous biome palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(buf.get_u8()))
+                Ok(Self::Homogeneous(resolve(buf.get_u8())))
             }
             1 => {
                 if !buf.has_remaining() {
@@ -1230,7 +1241,7 @@ impl BiomePalette {
                 let mut counts = Vec::with_capacity(palette_len);
                 let mut count_sum = 0u32;
                 for _ in 0..palette_len {
-                    palette.push(buf.get_u8());
+                    palette.push(resolve(buf.get_u8()));
                     let c = buf.get_u16();
                     counts.push(c);
                     count_sum += u32::from(c);
@@ -1240,6 +1251,12 @@ impl BiomePalette {
                     .as_flattened_mut()
                     .copy_from_slice(&buf[..Self::VOLUME]);
                 buf.advance(Self::VOLUME);
+                if biome_ids.is_some() {
+                    for id in cube.as_flattened_mut().as_flattened_mut() {
+                        *id = resolve(*id);
+                    }
+                    return Ok(Self::from_cube(cube));
+                }
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(palette[0]));
                 }

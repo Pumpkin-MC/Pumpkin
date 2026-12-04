@@ -1276,6 +1276,53 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn saved_pump_chunk_waits_for_its_custom_biome() {
+        use crate::biome::custom;
+        use crate::chunk::palette::BiomePalette;
+
+        let folder = TempDir::new().unwrap();
+        let level = Level::from_root_folder(
+            &LevelConfig::default(),
+            folder.path().to_path_buf(),
+            0,
+            Dimension::OVERWORLD,
+        );
+        let old_id = 243;
+        let new_id = 244;
+        let name = "pumpkin_test:late_pump_biome";
+        let pos = Vector2::new(0, 0);
+        let marker = Block::DIAMOND_BLOCK.default_state.id;
+        custom::register(old_id, name);
+        let saved = ChunkData::empty_sync(0, 0);
+        saved.light_populated.store(true, Ordering::Relaxed);
+        saved.section.biome_sections.write().unwrap()[0] = BiomePalette::Homogeneous(old_id);
+        saved.set_block_absolute_y(0, 64, 0, marker);
+        saved.mark_dirty(true);
+        level.write_chunks(vec![(pos, saved)]).await;
+        level.chunk_saver.flush_all().await;
+
+        custom::register(old_id, "pumpkin_test:late_pump_reused_id");
+        let chunk = level.get_or_fetch_chunk(pos, Arc::clone);
+        tokio::pin!(chunk);
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), &mut chunk)
+                .await
+                .is_err()
+        );
+
+        custom::register(new_id, name);
+        let loaded = tokio::time::timeout(Duration::from_secs(5), &mut chunk)
+            .await
+            .expect("saved chunk loads after its biome is registered");
+        assert_eq!(loaded.section.get_block_absolute_y(0, 64, 0), Some(marker));
+        assert_eq!(
+            loaded.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(new_id)
+        );
+        level.shutdown().await;
+    }
+
+    #[tokio::test]
     async fn dimension_paths_26_2() {
         let temp_dir = TempDir::new().unwrap();
         let root = temp_dir.path().to_path_buf();
