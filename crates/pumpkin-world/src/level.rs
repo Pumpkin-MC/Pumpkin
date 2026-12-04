@@ -1056,32 +1056,27 @@ impl Level {
         let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
         let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
             let world_gen = self.world_gen.load();
-            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &**world_gen
-            else {
-                return Box::new([]);
-            };
-            let references = crate::ProtoChunk::structure_references_in_chunk(
-                noise_gen,
-                noise_gen.global_structure_cache.structure_starts(),
-                &mut crate::generation::structure::height_sampler::NoiseHeightSampler::new(
-                    noise_gen,
-                ),
-                &noise_gen.biome_supplier,
-                chunk.x,
-                chunk.z,
-                chunk.section.min_y,
-                (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
-                |key| {
-                    !pumpkin_data::structures::Structure::get(&key)
-                        .spawn_overrides
-                        .is_empty()
-                },
-            );
-            crate::chunk::ChunkStructureBounds::from_collectors(
-                chunk.x,
-                chunk.z,
-                references.iter().map(|(k, col)| (*k, col.as_ref())),
-            )
+            world_gen
+                .with_structure_context(|ctx| {
+                    let references = crate::ProtoChunk::structure_references_in_chunk(
+                        ctx,
+                        chunk.x,
+                        chunk.z,
+                        chunk.section.min_y,
+                        (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
+                        |key| {
+                            !pumpkin_data::structures::Structure::get(&key)
+                                .spawn_overrides
+                                .is_empty()
+                        },
+                    );
+                    crate::chunk::ChunkStructureBounds::from_collectors(
+                        chunk.x,
+                        chunk.z,
+                        references.iter().map(|(k, col)| (*k, col.as_ref())),
+                    )
+                })
+                .unwrap_or_else(|| Box::new([]))
         });
         Some(f(bounds))
     }

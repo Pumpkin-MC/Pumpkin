@@ -726,11 +726,11 @@ impl Cache {
                     custom_gen.step_to_surface(self.chunks[mid].get_proto_chunk_mut());
                 }
                 generator::WorldGenerator::Hybrid(hybrid) => {
-                    let surface_biomes = self.surface_biomes.take();
-                    hybrid.run_surface(
-                        self.chunks[mid].get_proto_chunk_mut(),
-                        surface_biomes.as_deref(),
-                    );
+                    let surface_biomes = self
+                        .surface_biomes
+                        .take()
+                        .expect("surface stage requires a complete biome neighborhood");
+                    hybrid.run_surface(self.chunks[mid].get_proto_chunk_mut(), &surface_biomes);
                 }
             },
             StagedChunkEnum::Carvers => match generator {
