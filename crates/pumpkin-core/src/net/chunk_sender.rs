@@ -51,8 +51,20 @@ pub struct JavaCommit {
     /// Not ready until settled with [`ChunkSender::mark_delivered`] / [`ChunkSender::fail_delivery`].
     pub awaiting: Vec<JavaDelivery>,
     /// The batch's `CChunkBatchEnd`, when the writer can still drop it.
-    /// `false` -> call [`ChunkSender::release_unsent_batch`].
-    pub batch_end: Option<tokio::sync::oneshot::Receiver<bool>>,
+    pub batch_end: Option<JavaBatchEnd>,
+}
+
+/// A Java batch end awaiting the writer's delivery result.
+pub struct JavaBatchEnd {
+    written: tokio::sync::oneshot::Receiver<bool>,
+    sender_state: Arc<()>,
+}
+
+impl JavaBatchEnd {
+    /// Returns the sender state whose slot must be released if the writer dropped the end.
+    pub async fn wait_for_unsent(self) -> Option<Arc<()>> {
+        (self.written.await != Ok(true)).then_some(self.sender_state)
+    }
 }
 
 pub struct JavaDelivery {
@@ -154,6 +166,8 @@ pub struct ChunkSender {
     batch_tick: u64,
     /// Monotonic across resets, so a superseded dispatch can never match again.
     next_delivery_token: u64,
+    /// Identity of the sender state that owns the in-flight Java batch slots.
+    sender_state: Arc<()>,
     pub in_flight_batches: u16,
     pub desired_rate: f32,
     pub send_quota: f32,
@@ -172,6 +186,7 @@ impl ChunkSender {
             park_queue: VecDeque::new(),
             batch_tick: 0,
             next_delivery_token: 0,
+            sender_state: Arc::new(()),
             in_flight_batches: 0,
             desired_rate: INITIAL_CHUNKS_PER_TICK,
             send_quota: 0.0,
@@ -186,6 +201,7 @@ impl ChunkSender {
         self.encode_failures.clear();
         self.parked_chunks.clear();
         self.park_queue.clear();
+        self.sender_state = Arc::new(());
         self.in_flight_batches = 0;
         self.send_quota = 0.0;
     }
@@ -662,16 +678,9 @@ impl ChunkSender {
         // A started batch is always closed. The client acks every `CChunkBatchEnd` it receives,
         // so only a queued one counts as in flight; one a handler cancels is released again.
         if let (ClientPlatform::Java(java_client), Some(start)) = (client, batch_start.as_ref()) {
-            match java_client.try_enqueue_chunk_batch_end(start, queued_count as u16) {
-                Enqueued::Dropped => {}
-                Enqueued::Queued => {
-                    self.in_flight_batches = self.in_flight_batches.saturating_add(1);
-                }
-                Enqueued::Tracked(written) => {
-                    self.in_flight_batches = self.in_flight_batches.saturating_add(1);
-                    commit.batch_end = Some(written);
-                }
-            }
+            commit.batch_end = self.record_batch_end(
+                java_client.try_enqueue_chunk_batch_end(start, queued_count as u16),
+            );
         }
         // Charge queued chunks even if the writer later drops them.
         self.send_quota -= queued_count as f32;
@@ -679,9 +688,24 @@ impl ChunkSender {
         commit
     }
 
-    /// A `CChunkBatchEnd` counted in flight never reached the client, so no ack will come.
-    pub const fn release_unsent_batch(&mut self) {
-        self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
+    fn record_batch_end(&mut self, enqueued: Enqueued) -> Option<JavaBatchEnd> {
+        let batch_end = match enqueued {
+            Enqueued::Dropped => return None,
+            Enqueued::Queued => None,
+            Enqueued::Tracked(written) => Some(JavaBatchEnd {
+                written,
+                sender_state: self.sender_state.clone(),
+            }),
+        };
+        self.in_flight_batches = self.in_flight_batches.saturating_add(1);
+        batch_end
+    }
+
+    /// Releases the slot for an unwritten batch end that belongs to the current sender state.
+    pub fn release_unsent_batch(&mut self, sender_state: &Arc<()>) {
+        if Arc::ptr_eq(&self.sender_state, sender_state) {
+            self.in_flight_batches = self.in_flight_batches.saturating_sub(1);
+        }
     }
 
     /// Marks `pos` sent but not ready until the returned token is settled.
@@ -858,6 +882,29 @@ mod tests {
 
         assert!(delivered.is_empty());
         assert!(!sender.is_chunk_ready(&position));
+    }
+
+    #[tokio::test]
+    async fn stale_java_batch_end_cannot_release_a_slot_after_reset() {
+        let mut sender = ChunkSender::new();
+        let (old_writer, old_written) = tokio::sync::oneshot::channel();
+        let old_end = sender
+            .record_batch_end(Enqueued::Tracked(old_written))
+            .unwrap();
+
+        sender.reset();
+        let (new_writer, new_written) = tokio::sync::oneshot::channel();
+        let new_end = sender
+            .record_batch_end(Enqueued::Tracked(new_written))
+            .unwrap();
+
+        old_writer.send(false).unwrap();
+        sender.release_unsent_batch(&old_end.wait_for_unsent().await.unwrap());
+        assert_eq!(sender.in_flight_batches, 1);
+
+        new_writer.send(false).unwrap();
+        sender.release_unsent_batch(&new_end.wait_for_unsent().await.unwrap());
+        assert_eq!(sender.in_flight_batches, 0);
     }
 
     #[test]

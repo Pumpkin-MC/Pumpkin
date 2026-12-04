@@ -3631,17 +3631,17 @@ impl Player {
                                     }
                                 }
                             }
-                            let end_unsent = match commit.batch_end {
-                                Some(written) => written.await != Ok(true),
-                                None => false,
+                            let unsent_batch_state = match commit.batch_end {
+                                Some(end) => end.wait_for_unsent().await,
+                                None => None,
                             };
                             if let Some(player) = world.get_player_by_uuid(uuid) {
                                 let mut sender = player
                                     .chunk_sender
                                     .lock()
                                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                if end_unsent {
-                                    sender.release_unsent_batch();
+                                if let Some(sender_state) = unsent_batch_state {
+                                    sender.release_unsent_batch(&sender_state);
                                 }
                                 let mut ready = sender.fail_delivery(&dropped);
                                 ready.extend(sender.mark_delivered(&deliveries));
