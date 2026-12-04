@@ -72,11 +72,9 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             .get_or_try_init(|| async {
                 let path = self.path.clone();
                 let region = self.region;
-                let file = run_io(move || R::open(&path, region))
-                    .await
-                    .map_err(|_| {
-                        ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
-                    })??;
+                let file = run_io(move || R::open(&path, region)).await.map_err(|_| {
+                    ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
+                })??;
                 Ok(RwLock::new(RegionState {
                     file,
                     staged_since: None,
@@ -222,41 +220,43 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         .await;
         let entry = self.clone();
         let staged = match encoded {
-            Ok(encoded) => run_io(move || {
-                let Some(state) = entry.state() else {
-                    return Ok(());
-                };
-                let mut state = state
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let mut error = None;
-                let mut staged = false;
-                for chunk in encoded {
-                    match chunk {
-                        Ok(Some((index, hash, chunk))) => {
-                            state.file.stage_chunk(index, chunk);
-                            entry.hashes[index].store(hash, Ordering::Relaxed);
-                            staged = true;
-                        }
-                        Ok(None) => {}
-                        Err(err) => {
-                            error.get_or_insert(err);
+            Ok(encoded) => {
+                run_io(move || {
+                    let Some(state) = entry.state() else {
+                        return Ok(());
+                    };
+                    let mut state = state
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut error = None;
+                    let mut staged = false;
+                    for chunk in encoded {
+                        match chunk {
+                            Ok(Some((index, hash, chunk))) => {
+                                state.file.stage_chunk(index, chunk);
+                                entry.hashes[index].store(hash, Ordering::Relaxed);
+                                staged = true;
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                error.get_or_insert(err);
+                            }
                         }
                     }
-                }
-                if staged {
-                    state.staged_since.get_or_insert_with(Instant::now);
-                    if R::FLUSH_DELAY.is_zero() {
-                        state
-                            .file
-                            .flush(false)
-                            .map_err(ChunkWritingError::IoError)?;
-                        state.staged_since = None;
+                    if staged {
+                        state.staged_since.get_or_insert_with(Instant::now);
+                        if R::FLUSH_DELAY.is_zero() {
+                            state
+                                .file
+                                .flush(false)
+                                .map_err(ChunkWritingError::IoError)?;
+                            state.staged_since = None;
+                        }
                     }
-                }
-                error.map_or(Ok(()), Err)
-            })
-            .await,
+                    error.map_or(Ok(()), Err)
+                })
+                .await
+            }
             Err(err) => Err(err),
         };
         let result = staged.unwrap_or_else(|_| {

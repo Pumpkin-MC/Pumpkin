@@ -113,6 +113,10 @@ mod tests {
     #[tokio::test]
     async fn disk_work_runs_on_the_io_pool() {
         let name = run_io(|| std::thread::current().name().map(str::to_owned)).await;
-        assert!(name.ok().flatten().is_some_and(|name| name.starts_with("ChunkIO-")));
+        assert!(
+            name.ok()
+                .flatten()
+                .is_some_and(|name| name.starts_with("ChunkIO-"))
+        );
     }
 }
