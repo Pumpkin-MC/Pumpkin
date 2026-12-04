@@ -242,6 +242,77 @@ fn holder_component(holders: &[ResolvedScoreHolder]) -> (TextComponent, bool) {
     }
 }
 
+struct ObjectivesListExecutor;
+
+impl CommandExecutor for ObjectivesListExecutor {
+    fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
+        let world = context.world().clone();
+        let objectives = {
+            let scoreboard = world
+                .scoreboard
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            scoreboard
+                .get_objectives()
+                .values()
+                .cloned()
+                .collect::<Vec<_>>()
+        };
+        let count = objectives.len();
+
+        let message = if objectives.is_empty() {
+            TextComponent::translate_cross(
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_LIST_EMPTY,
+                translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_LIST_EMPTY,
+                [],
+            )
+        } else if context.source.output.as_player().is_some_and(|player| {
+            matches!(
+                player.client.as_ref(),
+                crate::net::ClientPlatform::Bedrock(_)
+            )
+        }) {
+            context.source.send_feedback(
+                TextComponent::translate(
+                    translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_LIST_COUNT,
+                    [TextComponent::text(count.to_string())],
+                ),
+                false,
+            );
+            for objective in objectives {
+                context.source.send_feedback(
+                    TextComponent::translate(
+                        translation::bedrock::COMMANDS_SCOREBOARD_OBJECTIVES_LIST_ENTRY,
+                        [
+                            TextComponent::text(objective.name),
+                            objective.display_name,
+                            TextComponent::text(objective.criterion),
+                        ],
+                    ),
+                    false,
+                );
+            }
+            return Ok(count as i32);
+        } else {
+            TextComponent::translate(
+                translation::java::COMMANDS_SCOREBOARD_OBJECTIVES_LIST_SUCCESS,
+                [
+                    TextComponent::text(count.to_string()),
+                    TextComponent::join_with_comma(
+                        objectives
+                            .into_iter()
+                            .map(|objective| objective.display_name)
+                            .collect(),
+                    ),
+                ],
+            )
+        };
+        context.source.send_feedback(message, false);
+
+        Ok(count as i32)
+    }
+}
+
 struct PlayersSetExecutor;
 
 impl CommandExecutor for PlayersSetExecutor {
@@ -653,7 +724,8 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                             argument(ARG_OBJECTIVE, ObjectiveArgumentType)
                                 .executes(ObjectivesRemoveExecutor),
                         ),
-                    ),
+                    )
+                    .then(literal("list").executes(ObjectivesListExecutor)),
             )
             .then(
                 literal("players")
@@ -745,6 +817,21 @@ mod tests {
         OBJECTIVE_NOT_FOUND_ERROR, OBJECTIVE_READ_ONLY_ERROR,
     };
     use crate::world::scoreboard::NoTarget;
+
+    #[test]
+    fn objectives_list_executes_without_an_argument() {
+        use crate::command::CommandSource;
+        use std::sync::Arc;
+
+        let mut dispatcher = CommandDispatcher::new();
+        register(&mut dispatcher, &PermissionRegistry::default());
+        let source = Arc::new(CommandSource::dummy());
+        let input = "scoreboard objectives list";
+        let parsed = dispatcher.parse_input(input, &source);
+        assert!(parsed.errors.is_empty(), "{:?}", parsed.errors);
+        assert_eq!(parsed.reader.remaining_length(), 0);
+        assert!(parsed.context.build(input).command.is_some());
+    }
 
     #[test]
     fn single_holder_does_not_expand_wildcards() {
