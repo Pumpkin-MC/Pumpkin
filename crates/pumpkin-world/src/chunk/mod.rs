@@ -323,7 +323,7 @@ impl ChunkHeightmaps {
 
     #[must_use]
     pub const fn bits_per_entry(dimension_height: u32) -> usize {
-        let bits = (u32::BITS - dimension_height.leading_zeros()) as usize;
+        let bits = dimension_height.bit_width() as usize;
         if bits < 9 {
             9
         } else if bits == 11 {
