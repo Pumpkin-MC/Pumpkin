@@ -97,11 +97,11 @@ impl DynamicRegistry {
 /// Provides fast bidirectional lookup between resource IDs and raw network IDs.
 #[derive(Debug)]
 pub struct DynamicRegistryManager {
-    // Lock order: `registries`, then `synced_order`, then `runtime_entries`.
+    // Lock order: `registries`, then `synced_order`.
     registries: RwLock<HashMap<String, DynamicRegistry>>,
     synced_order: RwLock<Vec<String>>,
-    /// Entries added with `register_entry`, kept so a datapack reload doesn't drop them.
-    runtime_entries: RwLock<Vec<RuntimeEntry>>,
+    /// Set on the first runtime registration, under the registry write lock.
+    has_runtime_entries: AtomicBool,
     /// Set once any client received the registries. A client only gets them during
     /// configuration, so it would never learn about entries added later.
     sent_to_client: AtomicBool,
@@ -116,14 +116,6 @@ pub enum RegisterEntryError {
     SentToClient,
     /// A new entry would get a raw ID above the limit.
     RawIdLimit,
-}
-
-#[derive(Debug)]
-struct RuntimeEntry {
-    registry_id: String,
-    entry_id: String,
-    data: Box<[u8]>,
-    max_raw_id: u32,
 }
 
 impl Default for DynamicRegistryManager {
@@ -155,7 +147,7 @@ impl DynamicRegistryManager {
             base_synced_order: synced_order.clone(),
             registries: RwLock::new(registries),
             synced_order: RwLock::new(synced_order),
-            runtime_entries: RwLock::default(),
+            has_runtime_entries: AtomicBool::new(false),
             sent_to_client: AtomicBool::new(false),
         }
     }
@@ -163,14 +155,21 @@ impl DynamicRegistryManager {
     /// Merges custom datapack entries into the dynamic registries.
     /// Existing entries update in-place preserving their network ID;
     /// new entries are appended sequentially; new registries are registered.
-    pub fn apply_custom_registries<S1: std::hash::BuildHasher, S2: std::hash::BuildHasher>(
+    pub(super) fn apply_custom_registries(
         &self,
-        custom_registries: &HashMap<String, HashMap<String, RegistryEntryData, S1>, S2>,
+        custom_registries: HashMap<String, HashMap<String, RegistryEntryData>>,
+        publish: impl FnOnce(HashMap<String, HashMap<String, RegistryEntryData>>),
     ) {
         let mut reg_guard = self
             .registries
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.sent_to_client.load(Ordering::SeqCst)
+            || self.has_runtime_entries.load(Ordering::Relaxed)
+        {
+            return;
+        }
+
         let mut order_guard = self
             .synced_order
             .write()
@@ -179,7 +178,7 @@ impl DynamicRegistryManager {
         (*reg_guard).clone_from(&self.base_registries);
         (*order_guard).clone_from(&self.base_synced_order);
 
-        for (raw_reg_id, custom_entries) in custom_registries {
+        for (raw_reg_id, custom_entries) in &custom_registries {
             let reg_id = if raw_reg_id.contains(':') {
                 raw_reg_id.clone()
             } else {
@@ -207,40 +206,7 @@ impl DynamicRegistryManager {
             }
         }
 
-        let runtime_entries = self
-            .runtime_entries
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for entry in runtime_entries.iter() {
-            if Self::insert_entry(
-                &mut reg_guard,
-                &mut order_guard,
-                &entry.registry_id,
-                &entry.entry_id,
-                entry.data.clone(),
-                entry.max_raw_id,
-            )
-            .is_none()
-            {
-                tracing::warn!(
-                    "Dropped runtime registry entry {} from {}: no raw ID left after the reload",
-                    entry.entry_id,
-                    entry.registry_id
-                );
-            }
-        }
-    }
-
-    /// Whether the synced registries must keep their raw IDs: a client received them, or a
-    /// plugin registered an entry and holds its raw ID.
-    #[must_use]
-    pub fn is_frozen(&self) -> bool {
-        self.sent_to_client.load(Ordering::SeqCst)
-            || !self
-                .runtime_entries
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_empty()
+        publish(custom_registries);
     }
 
     /// Registers or updates a single entry in a synced dynamic registry (e.g.
@@ -284,28 +250,12 @@ impl DynamicRegistryManager {
             &mut order_guard,
             &reg_id,
             &normalized_entry,
-            data.clone(),
+            data,
             max_raw_id,
         )
         .ok_or(RegisterEntryError::RawIdLimit)?;
 
-        let mut runtime_entries = self
-            .runtime_entries
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(entry) = runtime_entries
-            .iter_mut()
-            .find(|e| e.registry_id == reg_id && e.entry_id == normalized_entry)
-        {
-            entry.data = data;
-        } else {
-            runtime_entries.push(RuntimeEntry {
-                registry_id: reg_id,
-                entry_id: normalized_entry,
-                data,
-                max_raw_id,
-            });
-        }
+        self.has_runtime_entries.store(true, Ordering::Relaxed);
         Ok(raw_id)
     }
 
@@ -515,14 +465,26 @@ mod tests {
     }
 
     #[test]
-    fn runtime_entries_survive_datapack_reapply() {
+    fn runtime_registration_freezes_datapack_raw_ids() {
         let manager = DynamicRegistryManager::new(CURRENT_MC_VERSION);
         let registry = "minecraft:worldgen/biome";
         let id = manager.register_entry(registry, "test:kept".into(), Box::new([1]), u32::MAX);
 
-        manager
-            .apply_custom_registries(&HashMap::<String, HashMap<String, RegistryEntryData>>::new());
+        let mut published = false;
+        let custom = HashMap::from([(
+            registry.to_string(),
+            HashMap::from([(
+                "test:datapack".to_string(),
+                RegistryEntryData {
+                    entry_id: "test:datapack".to_string(),
+                    data: None,
+                },
+            )]),
+        )]);
+        manager.apply_custom_registries(custom, |_| published = true);
 
+        assert!(!published);
+        assert!(!manager.contains_entry(registry, "test:datapack"));
         assert_eq!(manager.get_raw_id(registry, "test:kept"), id.ok());
     }
 
@@ -559,7 +521,7 @@ mod tests {
         );
         custom.insert("minecraft:painting_variant".to_string(), custom_paintings);
 
-        manager.apply_custom_registries(&custom);
+        manager.apply_custom_registries(custom, |_| {});
 
         let new_entries = manager.get_registry_entries("minecraft:painting_variant");
         assert_eq!(new_entries.len(), base_count + 1);
@@ -589,7 +551,7 @@ mod tests {
         );
         custom.insert("custom:spells".to_string(), custom_magic);
 
-        manager.apply_custom_registries(&custom);
+        manager.apply_custom_registries(custom, |_| {});
 
         let spell_id = manager.get_raw_id("custom:spells", "custom:fire_spell");
         assert_eq!(spell_id, Some(0));
