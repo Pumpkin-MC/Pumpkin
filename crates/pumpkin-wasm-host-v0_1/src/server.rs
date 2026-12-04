@@ -192,14 +192,8 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
             .ok_or_else(|| wasmtime::Error::msg("Server not available"))?;
 
         Ok(server
-            .worlds
-            .load()
-            .iter()
-            .find(|world| world.get_world_name() == name || world.dimension.minecraft_name == name)
-            .map(|world| {
-                self.add(world.clone())
-                    .expect("failed to add world resource")
-            }))
+            .get_world_by_name(&name)
+            .map(|world| self.add(world).expect("failed to add world resource")))
     }
 
     fn has_world(&mut self, _rep: Resource<Server>, name: String) -> wasmtime::Result<bool> {
@@ -208,11 +202,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
             .as_ref()
             .ok_or_else(|| wasmtime::Error::msg("Server not available"))?;
 
-        Ok(server
-            .worlds
-            .load()
-            .iter()
-            .any(|world| world.get_world_name() == name || world.dimension.minecraft_name == name))
+        Ok(server.get_world_by_name(&name).is_some())
     }
 
     fn get_players_in_world(

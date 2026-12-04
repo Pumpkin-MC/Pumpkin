@@ -242,9 +242,9 @@ interface server {
         /// If a world with the given name already exists, it will be returned.
         create-world: async func(name: string, dimension: dimension) -> %world;
 
-        /// Creates a world with an optional custom seed and attaches a hybrid worldgen worker
-        /// before any chunks are generated.
-        /// Returns an error if a world with this name and dimension is already loaded.
+        /// Opens or creates a world and attaches a hybrid worldgen worker before it generates chunks.
+        /// A saved world supplies its vanilla noise settings and seed. An explicit seed overrides
+        /// the saved one. Returns an error if the same world and dimension are already loaded.
         create-world-with-worker: async func(
             name: string,
             dimension: dimension,

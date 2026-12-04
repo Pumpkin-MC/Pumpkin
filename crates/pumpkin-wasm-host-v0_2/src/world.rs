@@ -3384,17 +3384,23 @@ fn build_worker_base(
 /// Compiles a worldgen worker and wraps it in a hybrid generator for a new world.
 pub(crate) fn build_hybrid_generator(
     wasm_bytes: &[u8],
-    dimension: pumpkin_data::dimension::Dimension,
-    seed: u64,
     config: Vec<u8>,
     cache_dir: Option<&std::path::Path>,
     phases: pumpkin::plugin::world::GeneratorPhases,
+    existing: &pumpkin_world::generation::generator::WorldGenerator,
 ) -> Result<Arc<pumpkin_world::generation::generator::WorldGenerator>, String> {
     use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
     let phases = convert_generator_phases(phases);
-    let (vanilla, worker) =
-        build_worker_base(wasm_bytes, dimension, seed, config, cache_dir, phases, None)?;
+    let (vanilla, worker) = build_worker_base(
+        wasm_bytes,
+        existing.dimension().clone(),
+        existing.seed(),
+        config,
+        cache_dir,
+        phases,
+        existing.vanilla().cloned(),
+    )?;
     Ok(Arc::new(WorldGenerator::Hybrid(Box::new(
         HybridChunkGenerator::new(vanilla, Some(worker), phases),
     ))))
