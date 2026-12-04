@@ -34,6 +34,8 @@ const ARG_OPERATION: &str = "operation";
 const ARG_SOURCE_TARGETS: &str = "source";
 const ARG_SOURCE_OBJECTIVE: &str = "sourceObjective";
 
+mod modify;
+
 const NO_SCORE_ERROR: CommandErrorType<2> = CommandErrorType::new(
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_GET_NULL,
     translation::java::COMMANDS_SCOREBOARD_PLAYERS_GET_NULL,
@@ -332,7 +334,7 @@ impl CommandExecutor for PlayersSetExecutor {
                 .display_name
                 .clone();
         for holder in &holders {
-            scoreboard.set_score_value(&world, holder.name.clone(), objective_name.clone(), value);
+            holder.set_score_value(&mut scoreboard, &world, &objective_name, value);
         }
         drop(scoreboard);
 
@@ -437,12 +439,12 @@ impl CommandExecutor for PlayersAddRemoveExecutor {
                 .clone();
         let mut result: i32 = 0;
         for holder in &holders {
-            result = result.wrapping_add(scoreboard.add_score(
-                &world,
-                holder.name.clone(),
-                objective_name.clone(),
-                delta,
-            ));
+            let value = scoreboard
+                .get_score_value(&holder.name, &objective_name)
+                .unwrap_or(0)
+                .wrapping_add(delta);
+            holder.set_score_value(&mut scoreboard, &world, &objective_name, value);
+            result = result.wrapping_add(value);
         }
         drop(scoreboard);
 
@@ -646,26 +648,11 @@ impl PlayersOperationExecutor {
                     .get_score_value(&holder.name, objective_name)
                     .unwrap_or(0);
                 if operation == ScoreboardOperation::Swap {
-                    scoreboard.set_score_value(
-                        target,
-                        holder.name.clone(),
-                        objective_name,
-                        source_value,
-                    );
-                    scoreboard.set_score_value(
-                        target,
-                        source.name.clone(),
-                        source_objective,
-                        target_value,
-                    );
+                    holder.set_score_value(scoreboard, target, objective_name, source_value);
+                    source.set_score_value(scoreboard, target, source_objective, target_value);
                 } else {
                     let new_value = operation.apply(target_value, source_value)?;
-                    scoreboard.set_score_value(
-                        target,
-                        holder.name.clone(),
-                        objective_name,
-                        new_value,
-                    );
+                    holder.set_score_value(scoreboard, target, objective_name, new_value);
                 }
             }
             // Vanilla counts each holder once, with the score left after all of
@@ -725,7 +712,8 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
                                 .executes(ObjectivesRemoveExecutor),
                         ),
                     )
-                    .then(literal("list").executes(ObjectivesListExecutor)),
+                    .then(literal("list").executes(ObjectivesListExecutor))
+                    .then(modify::command()),
             )
             .then(
                 literal("players")
@@ -819,6 +807,62 @@ mod tests {
     use crate::world::scoreboard::NoTarget;
 
     #[test]
+    fn objectives_modify_parses_all_vanilla_branches() {
+        use crate::command::CommandSource;
+        use std::sync::Arc;
+
+        let mut dispatcher = CommandDispatcher::new();
+        register(&mut dispatcher, &PermissionRegistry::default());
+        let source = Arc::new(CommandSource::dummy());
+        for suffix in [
+            "displayname \"New title\"",
+            "rendertype integer",
+            "rendertype hearts",
+            "displayautoupdate true",
+            "displayautoupdate false",
+            "numberformat",
+            "numberformat blank",
+            "numberformat fixed \"Points\"",
+            "numberformat styled {color:'red',bold:true}",
+        ] {
+            let input = format!("scoreboard objectives modify test {suffix}");
+            let parsed = dispatcher.parse_input(&input, &source);
+            assert!(parsed.errors.is_empty(), "{input}: {:?}", parsed.errors);
+            assert_eq!(parsed.reader.remaining_length(), 0, "{input}");
+            assert!(parsed.context.build(&input).command.is_some(), "{input}");
+        }
+    }
+
+    #[test]
+    fn objectives_modify_rejects_invalid_or_incomplete_arguments() {
+        use crate::command::CommandSource;
+        use std::sync::Arc;
+
+        let mut dispatcher = CommandDispatcher::new();
+        register(&mut dispatcher, &PermissionRegistry::default());
+        let source = Arc::new(CommandSource::dummy());
+        for suffix in [
+            "displayname",
+            "rendertype",
+            "rendertype invalid",
+            "displayautoupdate 1",
+            "numberformat fixed",
+            "numberformat styled",
+            "numberformat styled []",
+            "numberformat invalid",
+        ] {
+            let input = format!("scoreboard objectives modify test {suffix}");
+            let parsed = dispatcher.parse_input(&input, &source);
+            assert!(
+                !parsed.errors.is_empty()
+                    || parsed.reader.remaining_length() != 0
+                    || parsed.context.build(&input).command.is_none(),
+                "{input}"
+            );
+        }
+    }
+
+    #[test]
     fn objectives_list_executes_without_an_argument() {
         use crate::command::CommandSource;
         use std::sync::Arc;
@@ -855,6 +899,7 @@ mod tests {
         ResolvedScoreHolder {
             name: name.to_string(),
             display_name: TextComponent::text(name.to_string()),
+            is_entity: false,
         }
     }
 
@@ -880,6 +925,7 @@ mod tests {
         let entity = || ResolvedScoreHolder {
             name: "entity-uuid".to_string(),
             display_name: TextComponent::text("Named Pig"),
+            is_entity: true,
         };
 
         let (value, feedback) = PlayersGetExecutor::get(&scoreboard, entity(), "test").unwrap();
@@ -1022,6 +1068,7 @@ mod tests {
         let one = vec![ResolvedScoreHolder {
             name: "entity-uuid".to_string(),
             display_name: TextComponent::text("Named Pig"),
+            is_entity: true,
         }];
         let (holder_text, single) = holder_component(&one);
         assert!(single);
@@ -1031,6 +1078,7 @@ mod tests {
         many.push(ResolvedScoreHolder {
             name: "Coal".to_string(),
             display_name: TextComponent::text("Coal"),
+            is_entity: false,
         });
         let (holder_text, single) = holder_component(&many);
         assert!(!single);
