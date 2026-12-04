@@ -36,7 +36,7 @@ Medido con los servidores oficiales de las dos versiones.
 2. Instancia 1.21.1 sin mods: contenido, datos y generación de mundo de 1.21.1, comparada con un servidor 1.21.1 real.
 3. API 1.21.1 para los mods: el host sirve los nombres de 1.21.1 a partir de las tablas generadas. En marcha, ver abajo.
 4. Ganchos de mixins y modelo de entidades que piden los mods (Cobblemon).
-5. Sincronización de registros de Fabric con clientes 1.21.1 con mods.
+5. Sincronización de registros de Fabric con clientes 1.21.1 con mods: parte de la [fila 14](PLAN-14.md).
 6. El modpack de Cobblemon con el cliente del modpack y plugins Bukkit en la misma instancia.
 
 ## Nombres de la API de 1.21.1 en el host
