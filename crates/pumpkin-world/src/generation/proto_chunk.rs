@@ -17,7 +17,7 @@ use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
     random::{RandomGenerator, get_decorator_seed, worldgen_random::WorldgenRandom},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     GlobalRandomConfig, biome_coords,
@@ -107,6 +107,7 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
 
 const AIR_BLOCK: Block = Block::AIR;
 
+#[derive(Clone)]
 pub struct StandardChunkFluidLevelSampler {
     top_fluid: FluidLevel,
     bottom_fluid: FluidLevel,
@@ -143,6 +144,7 @@ pub struct ProtoChunk {
     pub default_block: &'static BlockState,
     biome_mixer_seed: i64,
     pub(crate) flat_block_map: Vec<BlockStateId>,
+    feature_writes: Option<VanillaFeatureWrites>,
     pub flat_biome_map: Box<[u8]>,
     pub flat_surface_height_map: [i16; CHUNK_AREA],
     pub flat_ocean_floor_height_map: [i16; CHUNK_AREA],
@@ -167,6 +169,145 @@ pub struct ProtoChunk {
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
+}
+
+/// The chunk state a Wasm phase can change, including any vanilla work it delegates to.
+pub struct WorldgenPhaseSnapshot {
+    blocks: Vec<BlockStateId>,
+    biomes: Box<[u8]>,
+    heightmaps: [[i16; CHUNK_AREA]; 6],
+    stage: StagedChunkEnum,
+    block_entity_count: usize,
+    entity_count: usize,
+    fluid_tick_count: usize,
+    surface_height_cache: FxHashMap<u64, i32>,
+    aquifer_sampler: Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
+}
+
+/// The effects of completed vanilla decoration on a chunk the guest had already edited.
+pub struct VanillaFeatureEdits {
+    blocks: Vec<((i32, i32, i32), BlockStateId)>,
+    block_entities: Vec<NbtCompound>,
+    entities: Vec<NbtCompound>,
+    fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    stage: StagedChunkEnum,
+}
+
+impl WorldgenPhaseSnapshot {
+    /// Makes a checkpoint before a guest first writes to a chunk.
+    #[must_use]
+    pub fn new(chunk: &ProtoChunk) -> Self {
+        Self {
+            blocks: chunk.flat_block_map.clone(),
+            biomes: chunk.flat_biome_map.clone(),
+            heightmaps: [
+                chunk.flat_surface_height_map,
+                chunk.flat_ocean_floor_height_map,
+                chunk.flat_surface_wg_height_map,
+                chunk.flat_ocean_floor_wg_height_map,
+                chunk.flat_motion_blocking_height_map,
+                chunk.flat_motion_blocking_no_leaves_height_map,
+            ],
+            stage: chunk.stage,
+            block_entity_count: chunk.pending_block_entities.len(),
+            entity_count: chunk.pending_structure_entities.len(),
+            fluid_tick_count: chunk.fluid_ticks.len(),
+            surface_height_cache: chunk.surface_height_cache.clone(),
+            aquifer_sampler: chunk.aquifer_sampler.clone(),
+        }
+    }
+
+    /// Records vanilla writes so a trap can discard guest edits without repeating decoration.
+    #[must_use]
+    pub fn begin_vanilla_features(&self, chunk: &mut ProtoChunk) -> VanillaFeatureCheckpoint {
+        let block_entity_count = chunk.pending_block_entities.len();
+        chunk.feature_writes = Some(VanillaFeatureWrites {
+            guest_block_entities: self.block_entity_count..block_entity_count,
+            ..VanillaFeatureWrites::default()
+        });
+        VanillaFeatureCheckpoint {
+            block_entities: block_entity_count,
+            entities: chunk.pending_structure_entities.len(),
+            fluid_ticks: chunk.fluid_ticks.len(),
+        }
+    }
+
+    /// Restores the checkpoint and retains any already completed vanilla decoration.
+    pub fn restore(self, chunk: &mut ProtoChunk, vanilla: Option<VanillaFeatureEdits>) {
+        chunk.flat_block_map = self.blocks;
+        chunk.flat_biome_map = self.biomes;
+        [
+            chunk.flat_surface_height_map,
+            chunk.flat_ocean_floor_height_map,
+            chunk.flat_surface_wg_height_map,
+            chunk.flat_ocean_floor_wg_height_map,
+            chunk.flat_motion_blocking_height_map,
+            chunk.flat_motion_blocking_no_leaves_height_map,
+        ] = self.heightmaps;
+        chunk.stage = self.stage;
+        chunk
+            .pending_block_entities
+            .truncate(self.block_entity_count);
+        chunk.pending_structure_entities.truncate(self.entity_count);
+        chunk.fluid_ticks.truncate(self.fluid_tick_count);
+        chunk.surface_height_cache = self.surface_height_cache;
+        chunk.aquifer_sampler = self.aquifer_sampler;
+
+        if let Some(vanilla) = vanilla {
+            if chunk.flat_surface_wg_height_map[0] == i16::MIN {
+                chunk.prime_heightmaps();
+                chunk.snapshot_wg_heightmaps();
+            }
+            for ((x, y, z), state) in vanilla.blocks {
+                chunk.set_block_state(x, y, z, state.to_state());
+            }
+            chunk.pending_block_entities.extend(vanilla.block_entities);
+            chunk.pending_structure_entities.extend(vanilla.entities);
+            chunk.fluid_ticks.extend(vanilla.fluid_ticks);
+            chunk.stage = vanilla.stage;
+        }
+    }
+}
+
+#[derive(Default)]
+struct VanillaFeatureWrites {
+    blocks: FxHashSet<(i32, i32, i32)>,
+    guest_block_entities: std::ops::Range<usize>,
+    // A loot marker can update a block entity the guest had queued before vanilla ran.
+    loot_nbt: Vec<(usize, NbtCompound)>,
+}
+
+/// Marks the start of vanilla decoration on a chunk that already has uncommitted guest edits.
+pub struct VanillaFeatureCheckpoint {
+    block_entities: usize,
+    entities: usize,
+    fluid_ticks: usize,
+}
+
+impl VanillaFeatureCheckpoint {
+    /// Retains writes made by vanilla, including writes equal to a preceding guest write.
+    #[must_use]
+    pub fn finish(self, chunk: &mut ProtoChunk) -> VanillaFeatureEdits {
+        let writes = chunk.feature_writes.take().unwrap_or_default();
+        let mut block_entities = chunk.pending_block_entities[self.block_entities..].to_vec();
+        for (offset, (index, nbt)) in writes.loot_nbt.into_iter().enumerate() {
+            block_entities.insert(index - self.block_entities + offset, nbt);
+        }
+        VanillaFeatureEdits {
+            blocks: writes
+                .blocks
+                .into_iter()
+                .map(|(x, y, z)| {
+                    let state = chunk.get_block_state_raw(x, y - chunk.bottom_y() as i32, z);
+                    ((x, y, z), state)
+                })
+                .collect(),
+            block_entities,
+            entities: chunk.pending_structure_entities[self.entities..].to_vec(),
+            fluid_ticks: chunk.fluid_ticks[self.fluid_ticks..].to_vec(),
+            stage: chunk.stage,
+        }
+    }
 }
 
 pub struct TerrainCache {
@@ -271,6 +412,7 @@ impl ProtoChunk {
             default_block,
             biome_mixer_seed,
             flat_block_map: Vec::new(),
+            feature_writes: None,
             flat_biome_map: vec![
                 Biome::PLAINS.id;
                 biome_coords::from_block(CHUNK_DIM as i32) as usize
@@ -496,6 +638,42 @@ impl ProtoChunk {
 
     pub fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.pending_block_entities.push(nbt);
+    }
+
+    /// Sets a generated chest's loot, retaining a vanilla-owned entry if a guest's NBT is undone.
+    pub fn set_structure_chest_loot(&mut self, pos: Vector3<i32>, loot: &str, seed: i64) {
+        let block_entity_count = self.pending_block_entities.len();
+        let chest_nbt = || {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", "minecraft:chest".to_string());
+            nbt.put_int("x", pos.x);
+            nbt.put_int("y", pos.y);
+            nbt.put_int("z", pos.z);
+            nbt.put_string("LootTable", loot.to_string());
+            nbt.put_long("LootTableSeed", seed);
+            nbt
+        };
+
+        if let Some((index, existing)) =
+            self.pending_block_entities
+                .iter_mut()
+                .enumerate()
+                .find(|(_, nbt)| {
+                    nbt.get_int("x") == Some(pos.x)
+                        && nbt.get_int("y") == Some(pos.y)
+                        && nbt.get_int("z") == Some(pos.z)
+                })
+        {
+            existing.put_string("LootTable", loot.to_string());
+            existing.put_long("LootTableSeed", seed);
+            if let Some(writes) = self.feature_writes.as_mut()
+                && writes.guest_block_entities.contains(&index)
+            {
+                writes.loot_nbt.push((block_entity_count, chest_nbt()));
+            }
+        } else {
+            self.add_block_entity(chest_nbt());
+        }
     }
 
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
@@ -835,6 +1013,9 @@ impl ProtoChunk {
         }
 
         let index = Self::local_pos_to_block_index(local_x, local_y, local_z);
+        if let Some(writes) = self.feature_writes.as_mut() {
+            writes.blocks.insert((local_x, y, local_z));
+        }
         if index >= self.flat_block_map.len() {
             if block_state.id == BlockStateId::AIR {
                 return;
