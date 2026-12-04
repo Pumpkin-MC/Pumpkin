@@ -208,7 +208,15 @@ pub struct CubeMobFloatGoal {
 
 impl CubeMobFloatGoal {
     #[must_use]
-    pub const fn new(cube: Weak<dyn CubeMob>) -> Self {
+    pub fn new(cube: Weak<dyn CubeMob>) -> Self {
+        if let Some(upgraded) = cube.upgrade() {
+            upgraded
+                .get_mob_entity()
+                .navigator
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .set_can_float(true);
+        }
         Self { cube }
     }
 }

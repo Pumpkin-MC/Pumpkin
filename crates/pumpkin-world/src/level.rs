@@ -1047,6 +1047,40 @@ impl Level {
         Biome::from_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
     }
 
+    pub fn with_structure_spawn_bounds<R>(
+        &self,
+        position: &BlockPos,
+        f: impl FnOnce(&[crate::chunk::ChunkStructureBounds]) -> R,
+    ) -> Option<R> {
+        let chunk_pos = position.chunk_position();
+        let chunk = self.loaded_chunks.get(&chunk_pos)?.value().clone();
+        let bounds = chunk.structure_spawn_bounds.get_or_init(|| {
+            let world_gen = self.world_gen.load();
+            let crate::generation::generator::WorldGenerator::Noise(noise_gen) = &**world_gen
+            else {
+                return Box::new([]);
+            };
+            let references = crate::ProtoChunk::structure_references_in_chunk(
+                noise_gen,
+                chunk.x,
+                chunk.z,
+                chunk.section.min_y,
+                (chunk.section.count * crate::chunk::palette::BlockPalette::SIZE) as u16,
+                |key| {
+                    !pumpkin_data::structures::Structure::get(&key)
+                        .spawn_overrides
+                        .is_empty()
+                },
+            );
+            crate::chunk::ChunkStructureBounds::from_collectors(
+                chunk.x,
+                chunk.z,
+                references.iter().map(|(k, col)| (*k, col.as_ref())),
+            )
+        });
+        Some(f(bounds))
+    }
+
     pub fn get_entity_chunk_sync(&self, pos: &Vector2<i32>) -> Option<SyncEntityChunk> {
         self.loaded_entity_chunks
             .get(pos)
