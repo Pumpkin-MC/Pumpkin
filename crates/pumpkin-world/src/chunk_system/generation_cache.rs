@@ -365,7 +365,13 @@ impl GenerationCache for Cache {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
 
-                heightmap.get(ChunkHeightmapType::MotionBlocking, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::MotionBlocking,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_motion_blocking_block_height_exclusive(x, z),
         }
@@ -383,7 +389,13 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::MotionBlockingNoLeaves, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::MotionBlockingNoLeaves,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_motion_blocking_block_no_leaves_height_exclusive(x, z),
         }
@@ -401,7 +413,13 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_block_height_exclusive(x, z),
         }
@@ -419,7 +437,13 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_block_wg_height_exclusive(x, z),
         }

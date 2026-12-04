@@ -324,28 +324,13 @@ impl ChunkHeightmaps {
     #[must_use]
     pub const fn bits_per_entry(dimension_height: u32) -> usize {
         let bits = dimension_height.bit_width() as usize;
-        if bits < 9 {
-            9
-        } else if bits == 11 {
-            12
-        } else {
-            bits
-        }
+        if bits < 9 { 9 } else { bits }
     }
 
     #[must_use]
     pub const fn longs_for_height(dimension_height: u32) -> usize {
         let values_per_long = 64 / Self::bits_per_entry(dimension_height);
         256usize.div_ceil(values_per_long)
-    }
-
-    #[must_use]
-    const fn bits_from_long_count(long_count: usize) -> usize {
-        match long_count {
-            43 => 10,
-            52 => 12,
-            _ => 9,
-        }
     }
 
     pub fn set(&mut self, heightmap: ChunkHeightmapType, x: i32, z: i32, height: i32, min_y: i32) {
@@ -366,10 +351,9 @@ impl ChunkHeightmaps {
             ChunkHeightmapType::MotionBlocking => &mut self.motion_blocking,
             ChunkHeightmapType::MotionBlockingNoLeaves => &mut self.motion_blocking_no_leaves,
         };
-        let data = data.get_or_insert_with(|| {
-            vec![0; Self::longs_for_height(dimension_height)].into_boxed_slice()
-        });
-        let bits = Self::bits_from_long_count(data.len());
+        let bits = Self::bits_per_entry(dimension_height);
+        let required_longs = Self::longs_for_height(dimension_height);
+        let data = data.get_or_insert_with(|| vec![0; required_longs].into_boxed_slice());
         let values_per_long = 64 / bits;
         let entry_mask = (1u64 << bits) - 1;
         let column_idx = ((z & 15) as usize) * 16 + ((x & 15) as usize);
@@ -383,6 +367,18 @@ impl ChunkHeightmaps {
 
     #[must_use]
     pub fn get(&self, heightmap: ChunkHeightmapType, x: i32, z: i32, min_y: i32) -> i32 {
+        self.get_with_height(heightmap, x, z, min_y, 384)
+    }
+
+    #[must_use]
+    pub fn get_with_height(
+        &self,
+        heightmap: ChunkHeightmapType,
+        x: i32,
+        z: i32,
+        min_y: i32,
+        dimension_height: u32,
+    ) -> i32 {
         let data = match heightmap {
             ChunkHeightmapType::WorldSurface => &self.world_surface,
             ChunkHeightmapType::MotionBlocking => &self.motion_blocking,
@@ -391,7 +387,7 @@ impl ChunkHeightmaps {
         let Some(data) = data else {
             return min_y - 1;
         };
-        let bits = Self::bits_from_long_count(data.len());
+        let bits = Self::bits_per_entry(dimension_height);
         let values_per_long = 64 / bits;
         let entry_mask = (1u64 << bits) - 1;
         let column_idx = ((z & 15) as usize) * 16 + ((x & 15) as usize);
@@ -415,7 +411,8 @@ impl ChunkHeightmaps {
     where
         F: Fn(i32) -> &'static BlockState,
     {
-        let first_available = self.get(heightmap_type, local_x, local_z, min_y) + 1;
+        let first_available =
+            self.get_with_height(heightmap_type, local_x, local_z, min_y, dimension_height) + 1;
         if local_y <= first_available - 2 {
             return false;
         }

@@ -415,10 +415,13 @@ mod tests {
         };
         assert_eq!(lc1.section.block_sections.read().unwrap().len(), 32);
         assert_eq!(
-            lc1.heightmap
-                .lock()
-                .unwrap()
-                .get(ChunkHeightmapType::WorldSurface, 0, 0, tall_min_y),
+            lc1.heightmap.lock().unwrap().get_with_height(
+                ChunkHeightmapType::WorldSurface,
+                0,
+                0,
+                tall_min_y,
+                (lc1.section.count * 16) as u32
+            ),
             64
         );
     }
@@ -459,10 +462,13 @@ mod tests {
             15
         );
         assert_eq!(
-            lc2.heightmap
-                .lock()
-                .unwrap()
-                .get(ChunkHeightmapType::WorldSurface, 0, 0, short_min_y),
+            lc2.heightmap.lock().unwrap().get_with_height(
+                ChunkHeightmapType::WorldSurface,
+                0,
+                0,
+                short_min_y,
+                (lc2.section.count * 16) as u32
+            ),
             short_min_y - 1
         );
 

@@ -2191,11 +2191,12 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         z: i32,
     ) -> wasmtime::Result<i32> {
         let chunk_data = loaded_chunk_data(self, &chunk)?;
-        Ok(chunk_data.heightmap.lock_ignore_poison().get(
+        Ok(chunk_data.heightmap.lock_ignore_poison().get_with_height(
             ChunkHeightmapType::WorldSurface,
             x,
             z,
             chunk_data.section.min_y,
+            (chunk_data.section.count * 16) as u32,
         ))
     }
 

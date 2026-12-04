@@ -506,7 +506,20 @@ impl ChunkData {
             .cloned()
             .unwrap_or_default();
 
-        Ok(Self {
+        let expected_hm_longs = ChunkHeightmaps::longs_for_height((section.count * 16) as u32);
+        let needs_recompute = heightmaps
+            .world_surface
+            .as_ref()
+            .is_none_or(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking
+                .as_ref()
+                .is_none_or(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking_no_leaves
+                .as_ref()
+                .is_none_or(|a| a.len() != expected_hm_longs);
+        let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
@@ -524,7 +537,14 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
             structure_spawn_bounds: std::sync::OnceLock::new(),
-        })
+        };
+        if needs_recompute && chunk.section.count > 0 {
+            *chunk
+                .heightmap
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+        }
+        Ok(chunk)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -1031,6 +1051,22 @@ impl ChunkData {
                 "Section count {section_count} exceeds maximum {MAX_SECTIONS}"
             )));
         }
+        let expected_hm_longs = ChunkHeightmaps::longs_for_height((section_count * 16) as u32);
+        for hm in [
+            heightmaps.world_surface.as_deref(),
+            heightmaps.motion_blocking.as_deref(),
+            heightmaps.motion_blocking_no_leaves.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if hm.len() != expected_hm_longs && hm.len() != ChunkHeightmaps::LONGS {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Invalid heightmap length {} for {section_count} sections (expected {expected_hm_longs})",
+                    hm.len()
+                )));
+            }
+        }
 
         let mut block_palettes = Vec::with_capacity(section_count);
         let mut biome_palettes = Vec::with_capacity(section_count);
@@ -1222,7 +1258,19 @@ impl ChunkData {
             NbtCompound::default()
         };
 
-        Ok(Self {
+        let needs_recompute = heightmaps
+            .world_surface
+            .as_ref()
+            .is_some_and(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking_no_leaves
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs);
+        let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
@@ -1239,7 +1287,14 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: std::sync::OnceLock::new(),
-        })
+        };
+        if needs_recompute && chunk.section.count > 0 {
+            *chunk
+                .heightmap
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+        }
+        Ok(chunk)
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
