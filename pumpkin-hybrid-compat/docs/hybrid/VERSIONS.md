@@ -112,9 +112,17 @@ Con Gson modelado, la inicialización de Cobblemon pasa por sus `<clinit>` y lle
 - **Codecs inertes.** Un codec de DataFixerUpper o de Minecraft que ningún modelo sirve se construye como un objeto inerte: Cobblemon los crea en sus `<clinit>`. Codificar o decodificar con él queda sin servir y el log lo nombra.
 - **Registros sin modelo.** `Registry.register` en un registro del que el servidor no toma contenido de mods (tipos de receta, partículas, estadísticas…) devuelve el valor, como Minecraft, y el log nombra el registro. Los sonidos de un mod y los componentes con un codec desconocido se quedan en el mod.
 
+Después, ya dentro del registro de contenido:
+
+- **Pruebas de tipo de interfaces del mod.** Una interfaz del mod que solo implementan clases alojadas (`BagItemLike`) se prueba en el servidor: el compilador emite `instanceof.hosted`, el módulo escribe `hosted.tsv` (cada clase alojada con su superclase y sus interfaces) y el host responde con la clase de su objeto y la jerarquía del servidor. Los bloques e ítems del mod responden así a `instanceof`.
+- **Accesores e invocadores de clases del servidor** (`@Accessor`, `@Invoker`). Se resuelven al compilar, como hace Mixin al cargar (`mixins::server_accessors`): una llamada a través de la interfaz pasa a ser el acceso o la llamada real en la clase objetivo, que el host sirve. Los estáticos y los constructores invocados reciben cuerpo en la propia interfaz, y los casts a la interfaz pasan a la clase objetivo. Con `PUMPKIN_AOT_SKIP_MIXINS` se omiten solo las inyecciones; estas interfaces se conservan.
+- **Métodos largos.** El límite pasa de 4 096 a 32 768 instrucciones: el registro de bloques de Cobblemon tiene unas 6 000.
+- **Bloques.** Cualquier constructor de un bloque vanilla, y la llamada al constructor del padre de una subclase del mod, toma sus `Properties` esté donde esté entre los argumentos (vallas, puertas, escaleras, carteles). También están las fábricas privadas de `Blocks` (`log`, `leaves`, `woodenButton`, `flowerPot`), `defaultMapColor`, `ofFullCopy` de un bloque del mod y las propiedades `instrument`, `noCollission` y `offsetType`.
+- **Constantes y objetos del servidor sin modelo.** Una constante de una clase del servidor de su propio tipo (`NoteBlockInstrument.BASEDRUM`) es un objeto con identidad. Los objetos inertes (sonidos, tipos de madera, proveedores de valores) pasan la prueba de tipo que espera el mod. El constructor del padre de un objeto alojado sin modelo (un `TreeGrower`) se acepta.
+
 Pendiente en esta fase:
 
 - **Datos y paquetes.** Los datos de Cobblemon (especies…) no se cargan, porque los lectores de recarga de `SERVER_DATA` son inertes. Los codecs inertes no codifican.
 - **`compareTo` sobre una caja.** Una llamada directa a `Comparable.compareTo` sobre un tipo en caja, desde el código del mod, no se sirve.
-- **`instanceof BagItemLike`.** Es una interfaz del mod que implementa una clase alojada, en `PlatformRegistry.create`: es el tope actual.
-- **Villager Names.** Se queda bloqueado con la compilación de esta rama; falta una bisección limpia.
+- **Los estados de los bloques del mod** (`IntegerProperty.create`, `RotatedPillarBlock.AXIS`): es el tope actual.
+- **Villager Names.** Se queda bloqueado en el entorno de compilación de `.local/claude-mv`, también en el punto de partida 47939788f; los binarios de referencia dan 8/8. Hay que volver a probarlo con la compilación oficial.

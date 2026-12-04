@@ -172,6 +172,9 @@ pub struct Compiled {
     /// Each lambda class's id, the static method it calls and how many values it captures,
     /// which lie after its header: the server runs a lambda the module hands it this way.
     pub lambdas: Vec<(i64, Key, usize)>,
+    /// Each hosted class, its superclass and the JAR's interfaces it implements: the server
+    /// answers a type test of its objects against one (`instanceof.hosted`).
+    pub hosted_interfaces: BTreeMap<String, (String, BTreeSet<String>)>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -2894,7 +2897,9 @@ fn candidates<'a, 'bytes>(
                 .or_default() += 1;
             continue;
         };
-        if code.opcodes.len() > 4096 {
+        // A mod's registration `<clinit>` is long straight code (Cobblemon's blocks: 6 000
+        // instructions); the bound keeps a pathological method from stalling the compile.
+        if code.opcodes.len() > 32_768 {
             *rejected
                 .entry("método demasiado largo".to_owned())
                 .or_default() += 1;
@@ -6254,7 +6259,8 @@ impl Emitter<'_> {
     }
 
     /// An initializer that sets `UNSUPPORTED`, for a class whose `<clinit>` did not compile.
-    fn refusal(&mut self) -> Result<FuncId> {
+    /// With `PUMPKIN_AOT_TRACE` it names the class (`SITE n`).
+    fn refusal(&mut self, class: &str) -> Result<FuncId> {
         let pointer = self.module.target_config().pointer_type();
         let mut context = self.module.make_context();
         context.func.signature.params.push(AbiParam::new(pointer));
@@ -6270,7 +6276,12 @@ impl Emitter<'_> {
         b.switch_to_block(entry);
         let status = b.block_params(entry)[0];
         let code = b.ins().iconst(types::I32, exceptions::UNSUPPORTED);
-        self.mark_unsupported(&mut b, -200006)?;
+        if let Some((address, _)) = self.barrier_site(&mut b, 0)? {
+            self.refusal_sites += 1;
+            eprintln!("SITE {} {class}.<clinit>()V: no compiló", self.refusal_sites);
+            let site = b.ins().iconst(types::I64, self.refusal_sites);
+            b.ins().store(MemFlagsData::new(), site, address, 0);
+        }
         b.ins().store(MemFlagsData::new(), code, status, 0);
         b.ins().return_(&[]);
         b.seal_all_blocks();
@@ -7087,7 +7098,12 @@ pub fn compile_group(jars: &[&std::path::Path], fml: Option<mixins::Fml>) -> Res
     for jar in jars {
         let first = classes.len();
         jar_classes(jar, &mut seen, &mut classes)?;
-        let configured = mixins::configured(&jar_resources(jar)?, fml);
+        let own_parsed: Vec<ClassFile<'_>> = classes[first..]
+            .iter()
+            .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
+            .collect();
+        let configured = mixins::skipping_injections(mixins::configured(&jar_resources(jar)?, fml), &own_parsed);
+        drop(own_parsed);
         let library = fml.is_none()
             && configured.is_empty()
             && super::inert_fabric::fabric_initializers(jar).is_ok_and(|found| found.is_empty());
@@ -7285,7 +7301,7 @@ pub fn server_injections(jar: &std::path::Path, fml: Option<mixins::Fml>) -> Res
         .iter()
         .filter_map(|bytes| cafebabe::parse_class(bytes).ok())
         .collect();
-    let configured = mixins::configured(&jar_resources(jar)?, fml);
+    let configured = mixins::skipping_injections(mixins::configured(&jar_resources(jar)?, fml), &parsed);
     Ok(mixins::server_injections(&parsed, &configured, &|name| {
         seen.contains(name)
     })?)
@@ -7840,6 +7856,10 @@ fn compile_woven(
     if exported.is_some_and(|own| !own.contains(MINECRAFT_MARKER)) {
         mixins::server_bridges(&mut parsed);
     }
+    // Accessors of server classes become the classes' own members; the rest is woven.
+    let resolved = mixins::server_accessors(&mut parsed, mixin_classes);
+    let mixin_classes: Vec<String> = mixin_classes.iter().filter(|name| !resolved.contains(*name)).cloned().collect();
+    let mixin_classes = mixin_classes.as_slice();
     let woven = mixins::weave(&mut parsed, mixin_classes);
     let server_mixins: BTreeSet<String> = woven.server.keys().cloned().collect();
     for (target, reason) in woven.refused {
@@ -8154,7 +8174,7 @@ fn compile_woven(
         if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
             eprintln!("UNINITIALIZABLE {class}");
         }
-        let id = emitter.refusal()?;
+        let id = emitter.refusal(class)?;
         emitter.refusals.insert(class.clone(), id);
     }
     emitter.folded = fold::fold(
@@ -8273,6 +8293,14 @@ fn compile_woven(
         emitter.initializer(class, id, flag, &parents, clinit, (permanent, initializing))?;
     }
     Ok(Compiled {
+        hosted_interfaces: plain
+            .hosted_implements
+            .iter()
+            .map(|(class, interfaces)| {
+                let parent = plain.hosted_supers.get(class).cloned().unwrap_or_default();
+                (class.clone(), (parent, interfaces.clone()))
+            })
+            .collect(),
         object: module.finish().emit()?,
         exports,
         rejected,

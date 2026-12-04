@@ -133,6 +133,8 @@ pub struct GeneralModule {
     exports: HashMap<(String, String, String), String>,
     /// Each lambda class id's static target and how many values it captures.
     lambdas: HashMap<i64, ((String, String, String), usize)>,
+    /// Each hosted class, its superclass and the JAR's interfaces it implements (`hosted.tsv`).
+    hosted_interfaces: HashMap<String, (String, Vec<String>)>,
     /// Each class id's name (`classes.tsv`).
     classes: HashMap<i64, String>,
     /// Its runtime, when it has host slots.
@@ -269,9 +271,16 @@ impl GeneralModule {
                 _ => None,
             })
             .collect();
+        // A module from before `hosted.tsv` has no file: no hosted class implements anything.
+        let hosted_interfaces = tsv(&directory.join("hosted.tsv"))
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|row| Some((row.first()?.clone(), (row.get(1)?.clone(), row[2..].to_vec()))))
+            .collect();
         Ok(Self {
             library,
             exports,
+            hosted_interfaces,
             lambdas,
             classes,
             runtime,
@@ -361,6 +370,22 @@ impl GeneralModule {
             .filter(|(_, method, signature)| method == name && signature == descriptor)
             .map(|(class, ..)| class.clone())
             .collect()
+    }
+
+    /// Whether a hosted class's objects are instances of `of`: the class itself, one of the
+    /// JAR's interfaces it implements, or so its superclass's objects; for a server class, its
+    /// own hierarchy (`server_is_a`).
+    pub fn hosted_is_a(&self, class: &str, of: &str) -> bool {
+        if class == of {
+            return true;
+        }
+        match self.hosted_interfaces.get(class) {
+            Some((parent, interfaces)) => {
+                interfaces.iter().any(|interface| interface == of || server_is_a(interface, of))
+                    || (!parent.is_empty() && self.hosted_is_a(parent, of))
+            }
+            None => server_is_a(class, of),
+        }
     }
 
     /// The compiled methods a class exports: name and descriptor.
@@ -1165,6 +1190,39 @@ fn api_bridge() -> Result<Option<crate::remap::ApiBridge>> {
     let text = std::fs::read_to_string(&path)
         .map_err(|error| format!("{}: {error}", std::path::Path::new(&path).display()))?;
     Ok(Some(crate::remap::ApiBridge::from_tsv(&text)?))
+}
+
+/// Whether objects of the server class `class` are instances of `of`, by Minecraft's type
+/// hierarchy of the instance's version (`PUMPKIN_HYBRID_HIERARCHY`); false without one.
+pub fn server_is_a(class: &str, of: &str) -> bool {
+    static TABLE: OnceLock<HashMap<String, Vec<String>>> = OnceLock::new();
+    let table = TABLE.get_or_init(|| {
+        let Some(path) = std::env::var_os("PUMPKIN_HYBRID_HIERARCHY") else {
+            return HashMap::new();
+        };
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let name = fields.next()?.to_owned();
+                Some((name, fields.filter(|field| !field.is_empty()).map(str::to_owned).collect()))
+            })
+            .collect()
+    });
+    let mut pending = vec![class.to_owned()];
+    let mut seen = std::collections::HashSet::new();
+    while let Some(at) = pending.pop() {
+        if at == of {
+            return true;
+        }
+        if seen.insert(at.clone())
+            && let Some(parents) = table.get(&at)
+        {
+            pending.extend(parents.iter().cloned());
+        }
+    }
+    false
 }
 
 fn parameter_count(descriptor: &str) -> usize {

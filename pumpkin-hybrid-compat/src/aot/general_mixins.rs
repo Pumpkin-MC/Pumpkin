@@ -26,12 +26,25 @@ const STEP: usize = 8;
 /// The mixin classes a mod's configurations list for a server: `mixins`, `server` and `common`
 /// of every configuration `fabric.mod.json` names, except those for the client alone, or for a
 /// NeoForge mod (`neoforge`) those its `neoforge.mods.toml` names.
-pub(super) fn configured(resources: &HashMap<String, String>, fml: Option<Fml>) -> Vec<String> {
-    // Diagnostic only: a mod runs without its mixins, to see what the rest of it asks of the
-    // host. Use a fresh instance: its `.aot-cache` keeps what it compiled.
-    if std::env::var_os("PUMPKIN_AOT_SKIP_MIXINS").is_some() {
-        return Vec::new();
+/// Diagnostic only (`PUMPKIN_AOT_SKIP_MIXINS`): a mod runs without the mixins that inject into
+/// the server, to see what the rest of it asks of the host; its accessor and invoker interfaces,
+/// which inject nothing and which its code calls, stay. Use a fresh instance: its `.aot-cache`
+/// keeps what it compiled.
+pub(super) fn skipping_injections(names: Vec<String>, parsed: &[ClassFile<'_>]) -> Vec<String> {
+    if std::env::var_os("PUMPKIN_AOT_SKIP_MIXINS").is_none() {
+        return names;
     }
+    names
+        .into_iter()
+        .filter(|name| {
+            parsed.iter().any(|class| {
+                *class.this_class == **name && class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE)
+            })
+        })
+        .collect()
+}
+
+pub(super) fn configured(resources: &HashMap<String, String>, fml: Option<Fml>) -> Vec<String> {
     let configs = match fml {
         Some(Fml::NeoForge) => neoforge_configs(resources),
         Some(Fml::Forge) => forge_configs(resources),
@@ -4325,6 +4338,8 @@ pub(super) fn server_injections(
                 Member::Unsupported(reason) => {
                     return Err(format!("{name}.{}: {reason}", method.name));
                 }
+                // An accessor or invoker of a server class injects nothing (`server_accessors`).
+                Member::Accessor { .. } | Member::Invoker { .. } if interface => {}
                 _ => return Err(format!("{name}.{}: miembro sin gancho", method.name)),
             }
         }
@@ -5631,6 +5646,139 @@ pub(super) struct Woven {
 }
 
 /// Weaves the configured mixins into their targets and drops the mixin classes.
+/// The accessor and invoker interfaces of the configured mixins whose target is a server class
+/// (no class of the JARs): what Mixin makes the target implement, resolved here into the
+/// target's own members, which the server serves as any other.
+/// - An instance `@Accessor` or `@Invoker` called through the interface becomes the target's
+///   field read or write or method call.
+/// - A static one, or an invoker of a constructor, gets a body in the interface: the target's
+///   static field or method, or `new` and its constructor.
+/// - A cast or test of the interface is of the target.
+///
+/// The names it resolved, which are no mixins to weave.
+pub(super) fn server_accessors(parsed: &mut [ClassFile<'_>], mixins: &[String]) -> BTreeSet<String> {
+    // (interface, method, descriptor) -> what replaces a call through it.
+    let mut calls: HashMap<(String, String, String), Opcode<'static>> = HashMap::new();
+    let mut retargeted: HashMap<String, String> = HashMap::new();
+    let mut bodies: Vec<(String, String, String, Vec<Opcode<'static>>)> = Vec::new();
+    let defined: BTreeSet<String> = parsed.iter().map(|class| class.this_class.to_string()).collect();
+    for class in parsed.iter() {
+        let name = class.this_class.to_string();
+        if !mixins.contains(&name) || !class.access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE) {
+            continue;
+        }
+        let [target] = <[String; 1]>::try_from(targets(class)).unwrap_or_else(|_| [String::new()]);
+        if target.is_empty() || defined.contains(&target) {
+            continue;
+        }
+        let mut all = true;
+        for method in &class.methods {
+            let descriptor = method.descriptor.to_string();
+            let is_static = method.access_flags.contains(MethodAccessFlags::STATIC);
+            let returned = descriptor.rsplit_once(')').map(|(_, returned)| returned.to_owned()).unwrap_or_default();
+            let key = (name.clone(), method.name.to_string(), descriptor.clone());
+            match member(method, true) {
+                Member::Accessor { field, setter } => {
+                    let field_type = if setter {
+                        descriptor.trim_start_matches('(').split_once(')').map(|(parameters, _)| parameters.to_owned()).unwrap_or_default()
+                    } else {
+                        returned.clone()
+                    };
+                    let reference = member_ref(&target, &field, &field_type);
+                    let op = match (is_static, setter) {
+                        (false, false) => Opcode::Getfield(reference),
+                        (false, true) => Opcode::Putfield(reference),
+                        (true, false) => Opcode::Getstatic(reference),
+                        (true, true) => Opcode::Putstatic(reference),
+                    };
+                    if is_static {
+                        let mut ops = Vec::new();
+                        if setter && let Some(value) = method.descriptor.parameters.first() {
+                            ops.push(load(&value.field_type, value.dimensions, 0));
+                        }
+                        ops.push(op);
+                        ops.push(returning(&method.descriptor.return_type));
+                        bodies.push((name.clone(), method.name.to_string(), descriptor, ops));
+                    } else {
+                        calls.insert(key, op);
+                    }
+                }
+                Member::Invoker { method: invoked } if invoked == "<init>" => {
+                    // A static factory: `new` of the target and its constructor with the arguments.
+                    let constructor = format!("{}V", descriptor.rsplit_once(')').map(|(parameters, _)| format!("{parameters})")).unwrap_or_default());
+                    let mut ops = vec![Opcode::New(Cow::Owned(target.clone())), Opcode::Dup];
+                    let mut slot = 0;
+                    for parameter in &method.descriptor.parameters {
+                        ops.push(load(&parameter.field_type, parameter.dimensions, slot));
+                        slot += if wide(&parameter.field_type, parameter.dimensions) { 2 } else { 1 };
+                    }
+                    ops.push(Opcode::Invokespecial(member_ref(&target, "<init>", &constructor)));
+                    ops.push(Opcode::Areturn);
+                    bodies.push((name.clone(), method.name.to_string(), descriptor, ops));
+                }
+                Member::Invoker { method: invoked } => {
+                    if is_static {
+                        let mut ops = Vec::new();
+                        let mut slot = 0;
+                        for parameter in &method.descriptor.parameters {
+                            ops.push(load(&parameter.field_type, parameter.dimensions, slot));
+                            slot += if wide(&parameter.field_type, parameter.dimensions) { 2 } else { 1 };
+                        }
+                        ops.push(Opcode::Invokestatic(member_ref(&target, &invoked, &descriptor)));
+                        ops.push(returning(&method.descriptor.return_type));
+                        bodies.push((name.clone(), method.name.to_string(), descriptor, ops));
+                    } else {
+                        calls.insert(key, Opcode::Invokevirtual(member_ref(&target, &invoked, &descriptor)));
+                    }
+                }
+                _ => all = false,
+            }
+        }
+        if all {
+            retargeted.insert(name, target);
+        }
+    }
+    // Bodies of the static members, in their interfaces.
+    for (interface, method_name, descriptor, ops) in bodies {
+        let Some(class) = parsed.iter_mut().find(|class| *class.this_class == *interface) else {
+            continue;
+        };
+        if let Some(method) = class.methods.iter_mut().find(|m| m.name == method_name.as_str() && m.descriptor.to_string() == descriptor) {
+            let locals = u16::try_from(method.descriptor.parameters.len() * 2 + 1).unwrap_or(u16::MAX);
+            method.access_flags.remove(MethodAccessFlags::ABSTRACT);
+            method.attributes = vec![code_attribute(ops, locals)];
+        }
+    }
+    // Calls through the interfaces, and its casts and tests.
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let replacement = match &*opcode {
+                        Opcode::Invokeinterface(call, _) => calls
+                            .get(&(call.class_name.to_string(), call.name_and_type.name.to_string(), call.name_and_type.descriptor.to_string()))
+                            .cloned(),
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name)) => retargeted
+                            .get(name.as_ref())
+                            .map(|target| Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(target.clone())))),
+                        Opcode::Instanceof(ObjectArrayType::BinaryName(name)) => retargeted
+                            .get(name.as_ref())
+                            .map(|target| Opcode::Instanceof(ObjectArrayType::BinaryName(Cow::Owned(target.clone())))),
+                        _ => None,
+                    };
+                    if let Some(replacement) = replacement {
+                        *opcode = replacement;
+                    }
+                }
+            }
+        }
+    }
+    retargeted.into_keys().collect()
+}
+
 pub(super) fn weave(parsed: &mut Vec<ClassFile<'_>>, mixins: &[String]) -> Woven {
     let mut refused = Vec::new();
     let mut added = BTreeSet::new();

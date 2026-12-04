@@ -106,9 +106,19 @@ pub(super) fn behaviours() -> Vec<(u16, Arc<dyn ItemBehaviour>)> {
 // class hierarchy; upgrade when a mod tests its item's superclass.
 pub(super) fn hosted_instance(class: &str, object: &Object) -> Option<i64> {
     match object {
+        // The item's hosted class, or one of the JAR's interfaces it implements.
         Object::ModItem(index) => {
             let items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
-            (items.get(*index)?.class == class).then_some(1)
+            let made = items.get(*index)?.class.clone();
+            drop(items);
+            let module = super::MODULE.get()?;
+            Some(i64::from(module.hosted_is_a(&made, class)))
+        }
+        // A mod's block: its class and the class's hierarchy.
+        Object::ModBlock(index) => {
+            let made = super::deferred::block_class(*index)?;
+            let module = super::MODULE.get()?;
+            Some(i64::from(module.hosted_is_a(&made, class)))
         }
         // A code mod's entrypoint is the loader's object of a hosted class.
         Object::Entrypoint => None,
@@ -116,6 +126,11 @@ pub(super) fn hosted_instance(class: &str, object: &Object) -> Option<i64> {
         Object::NeoEvent(posted) => Some(i64::from(posted.is_a(class))),
         _ => Some(0),
     }
+}
+
+/// The class a mod's item was made as.
+pub(super) fn item_class(index: usize) -> Option<String> {
+    ITEMS.lock().unwrap_or_else(PoisonError::into_inner).get(index).map(|item| item.class.clone())
 }
 
 /// The object of an item: a code mod's own, or the server's.

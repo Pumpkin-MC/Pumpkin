@@ -411,6 +411,19 @@ fn write_module(compiled: &general::Compiled, out: &Path) -> Result<()> {
         })
         .collect();
     fs::write(out.join("lambdas.tsv"), lambdas)?;
+    let hosted: String = compiled
+        .hosted_interfaces
+        .iter()
+        .map(|(class, (parent, interfaces))| {
+            let mut row = format!("{class}\t{parent}");
+            for interface in interfaces {
+                row.push('\t');
+                row.push_str(interface);
+            }
+            row + "\n"
+        })
+        .collect();
+    fs::write(out.join("hosted.tsv"), hosted)?;
     println!("Compilados: {}", compiled.exports.len());
     for (reason, count) in &compiled.rejected {
         println!("Rechazados ({reason}): {count}");

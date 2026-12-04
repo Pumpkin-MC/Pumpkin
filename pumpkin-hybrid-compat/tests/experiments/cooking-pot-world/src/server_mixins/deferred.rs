@@ -225,6 +225,35 @@ fn construct_block(index: usize, properties: Properties) -> Option<i64> {
 
 static BLOCKS: Mutex<Vec<ModBlock>> = Mutex::new(Vec::new());
 
+/// The position of a constructor's `BlockBehaviour.Properties` among its arguments.
+fn property_argument(descriptor: &str) -> Option<usize> {
+    const PROPERTIES: &str = "Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;";
+    let parameters = descriptor.strip_prefix('(')?.split_once(')')?.0;
+    let (mut at, mut index) = (0, 0);
+    let bytes = parameters.as_bytes();
+    while at < bytes.len() {
+        let start = at;
+        while bytes[at] == b'[' {
+            at += 1;
+        }
+        if bytes[at] == b'L' {
+            at = start + parameters[start..].find(';')? + 1;
+        } else {
+            at += 1;
+        }
+        if &parameters[start..at] == PROPERTIES {
+            return Some(index);
+        }
+        index += 1;
+    }
+    None
+}
+
+/// The class a mod's block was made as: the mod's own, or the vanilla one it constructed.
+pub(super) fn block_class(index: usize) -> Option<String> {
+    BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index).map(|block| block.class.clone())
+}
+
 fn properties(object: Option<Object>) -> Option<Properties> {
     match object? {
         Object::BlockProperties(index) => PROPERTIES
@@ -409,6 +438,11 @@ pub(super) fn serve(
         ("BlockBehaviour$Properties", "of") => Some(new_properties(Properties::default())),
         ("BlockBehaviour$Properties", "ofFullCopy" | "ofLegacyCopy") => match first()? {
             Object::Block(block) => Some(new_properties(Properties::of_block(block))),
+            // A block of the mod: its own properties.
+            Object::ModBlock(index) => {
+                let copied = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.properties.clone();
+                Some(new_properties(copied))
+            }
             _ => return Some(None),
         },
         ("BlockBehaviour$Properties", "instanceof") => Some(i64::from(matches!(this, Some(Object::BlockProperties(_))))),
@@ -446,6 +480,9 @@ pub(super) fn serve(
                 },
                 ("sound", _) => match argument(arguments[0]) {
                     Some(Object::SoundType(sound)) => properties.sound_type = sound.to_owned(),
+                    // A sound type the mod made of its own sounds: only the client plays them,
+                    // so the block keeps its default.
+                    Some(Object::Inert) => {}
                     _ => return Some(None),
                 },
                 // The light of each state: the mod's function, which FML evaluates per state.
@@ -456,7 +493,9 @@ pub(super) fn serve(
                 ("setId" | "overrideLootTable" | "overrideDescription" | "noLootTable" | "pushReaction"
                 | "isValidSpawn" | "isRedstoneConductor" | "isSuffocating" | "isViewBlocking"
                 | "emissiveRendering" | "dynamicShape" | "forceSolidOn" | "forceSolidOff" | "noTerrainParticles"
-                | "ignitedByLava" | "replaceable" | "noCollision" | "liquid" | "air", _) => {}
+                | "ignitedByLava" | "replaceable" | "noCollision" | "liquid" | "air"
+                // Minecraft's own spelling, and what a note block plays and how a plant sits.
+                | "noCollission" | "instrument" | "offsetType", _) => {}
                 _ => return Some(None),
             }
             drop(all);
@@ -494,9 +533,12 @@ pub(super) fn serve(
             blocks.push(ModBlock { class: full.to_owned(), ..ModBlock::default() });
             Some(add(Object::ModBlock(blocks.len() - 1)))
         }
-        (_, "pumpkin$super") if descriptor.starts_with("(Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;)") => {
+        // The vanilla superclass's constructor of a mod's block, with its properties wherever
+        // they are among the arguments (a sign's wood type comes first).
+        (_, "pumpkin$super") if property_argument(descriptor).is_some() => {
             let Some(Object::ModBlock(index)) = this else { return Some(None) };
-            construct_block(index, properties(first())?)
+            let at = property_argument(descriptor)?;
+            construct_block(index, properties(argument(*arguments.get(at)?))?)
         }
         // The fields of a mod's block class.
         (_, field) if field.starts_with("get.") && matches!(this, Some(Object::ModBlock(_))) => {
@@ -584,6 +626,42 @@ pub(super) fn serve(
             let Some(Object::ColorCollection(kind)) = this else { return Some(None) };
             let colour: String = colour.chars().map(|c| if c.is_ascii_uppercase() { format!("_{}", c.to_ascii_lowercase()) } else { c.to_string() }).collect();
             Some(super::block(Block::from_name(&format!("minecraft:{colour}_{kind}"))?))
+        }
+        // A vanilla block's constructor with its properties among other arguments (a fence
+        // gate's wood type, a door's block set type, a stair's base state, a block's experience):
+        // the block of that class with those properties.
+        // shortcut: the other arguments are not read (the experience an ore drops, the state a
+        // stair copies); serve each when a mod's block needs it.
+        (_, "<init>")
+            if full.starts_with("net/minecraft/world/level/block/")
+                && property_argument(descriptor).is_some_and(|at| at > 0) =>
+        {
+            let at = property_argument(descriptor)?;
+            let properties = properties(argument(*arguments.get(at)?))?;
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            blocks.push(ModBlock { properties, class: full.to_owned(), ..ModBlock::default() });
+            Some(add(Object::ModBlock(blocks.len() - 1)))
+        }
+        ("UniformInt" | "ConstantInt", "of") => Some(add(Object::Inert)),
+        // A block's map colour: its properties', as `Block.defaultMapColor` gives it.
+        ("Block" | "BlockBehaviour", "defaultMapColor") => {
+            let id = match this {
+                Some(Object::ModBlock(index)) => BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.properties.map_color,
+                Some(Object::Block(block)) => block.map_color,
+                _ => return Some(None),
+            };
+            Some(constant(Object::MapColor(id), |known| matches!(known, Object::MapColor(other) if *other == id)))
+        }
+        // `Blocks`' private factories a mod calls through an `@Invoker` (Cobblemon's logs,
+        // leaves, buttons and flower pots): a block of the class each returns, with vanilla's
+        // default properties.
+        // shortcut: the factories' own properties (a log's colours, a button's sound) are not
+        // read from their arguments; give each its vanilla properties when a mod's block needs them.
+        ("Blocks", "log" | "leaves" | "woodenButton" | "stoneButton" | "flowerPot") => {
+            let class = descriptor.rsplit_once(")L").map(|(_, returned)| returned.trim_end_matches(';').to_owned())?;
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            blocks.push(ModBlock { class, ..ModBlock::default() });
+            Some(add(Object::ModBlock(blocks.len() - 1)))
         }
         // `new Block(properties)`, or a class of the mod whose constructor is `super(...)`.
         (_, "<init>") if descriptor.starts_with("(Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;)") =>

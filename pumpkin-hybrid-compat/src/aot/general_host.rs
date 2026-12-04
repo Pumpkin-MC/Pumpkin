@@ -282,7 +282,9 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
         | Opcode::Checkcast(cafebabe::constant_pool::ObjectArrayType::BinaryName(class))
             if foreign.contains(class.as_ref())
                 || plain.mixin_interfaces.contains(class.as_ref())
-                || plain.hosted.contains(class.as_ref()) =>
+                || plain.hosted.contains(class.as_ref())
+                // A JAR interface only hosted classes implement: the server's objects are its.
+                || plain.hosted_implements.values().any(|all| all.contains(class.as_ref())) =>
         {
             let op = if matches!(opcode, Opcode::Instanceof(_)) {
                 HostOp::Instanceof

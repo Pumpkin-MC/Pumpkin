@@ -780,6 +780,9 @@ enum Object {
     Adventure(TextComponent),
     /// A codec no model serves (`inert_codec`).
     InertCodec,
+    /// A constant of a server class that no model serves (`Class.FIELD`, as
+    /// `NoteBlockInstrument.BASEDRUM`), by class and field: one object each, so `==` holds.
+    ServerConstant(String, String),
     /// GraalVM's polyglot objects: a script's context, its values and their builders.
     Polyglot(polyglot::Polyglot),
     AdventureColour(adventure::Colour),
@@ -997,6 +1000,7 @@ fn lasting(object: &Object) -> bool {
             | Object::BukkitPermissionDefault(_)
             | Object::Polyglot(_)
             | Object::InertCodec
+            | Object::ServerConstant(..)
             | Object::AdventureColour(_)
             | Object::AdventureDecoration(_)
             | Object::AdventureSerializer(_)
@@ -1836,7 +1840,7 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     }
     let answer = serve_slot(slot, receiver, arguments)
         .or_else(|| inert_codec(slot, receiver))
-        .or_else(|| unmodelled_registration(slot, arguments));
+        .or_else(|| unmodelled_registration(slot, receiver, arguments));
     if let Some(started) = started
         && started.elapsed().as_millis() > 1000
     {
@@ -1900,7 +1904,7 @@ fn inert_codec(slot: &HostSlot, receiver: Option<u64>) -> Option<i64> {
 /// a mod makes are inert. The mod keeps working with its own objects.
 // shortcut: such content does nothing in the server (a mod's particles, recipe types, sounds);
 // model its registry when a mod's content of that kind must act.
-fn unmodelled_registration(slot: &HostSlot, arguments: &[i64]) -> Option<i64> {
+fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i64> {
     static NAMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
     let class = slot.class.rsplit('/').next().unwrap_or_default();
     match (class, slot.name.as_str()) {
@@ -1918,6 +1922,57 @@ fn unmodelled_registration(slot: &HostSlot, arguments: &[i64]) -> Option<i64> {
         }
         ("Registry", "registerForHolder") => Some(add(Object::Inert)),
         ("SoundEvent", "createVariableRangeEvent" | "createFixedRangeEvent") => Some(add(Object::Inert)),
+        // An inert object stands for the server's object of the type the mod's code expects of
+        // it (a sound, a value provider, a block set type): it passes that type's test, which is
+        // the cast after the call that made it.
+        // shortcut: an `instanceof` that tells such types apart is true for each; give the
+        // object its own kind when a mod branches on one.
+        (_, "instanceof") if matches!(get(receiver), Some(Object::Inert)) => Some(1),
+        // The vanilla superclass's constructor of a mod's hosted object no model serves (a tree
+        // grower's name and features): the object stays the mod's.
+        // shortcut: the superclass's state (what a tree grower grows) is not kept; model the
+        // class when a mod's object needs it.
+        (_, "pumpkin$super") => Some(0),
+        // A constant of the server's own type that no model serves: the same object for the
+        // same field, of its class.
+        // shortcut: its methods (`name`, `ordinal`…) stay unserved; model the enum when a mod
+        // reads one.
+        (_, field)
+            if field.starts_with("static.")
+                && slot.descriptor == format!("()L{};", slot.class)
+                && slot.class.starts_with("net/minecraft/") =>
+        {
+            let (class, name) = (slot.class.clone(), field[7..].to_owned());
+            Some(constant(Object::ServerConstant(class.clone(), name.clone()), |known| {
+                matches!(known, Object::ServerConstant(c, n) if *c == class && *n == name)
+            }))
+        }
+        (_, "instanceof") if matches!(get(receiver), Some(Object::ServerConstant(..))) => {
+            let Some(Object::ServerConstant(class, _)) = get(receiver) else { return None };
+            Some(i64::from(class == slot.class || pumpkin_hybrid_compat::aot::general_runtime::server_is_a(&class, &slot.class)))
+        }
+        // A mod's block or item: its class (the mod's, or the vanilla one it was made as) and
+        // that class's hierarchy.
+        (_, "instanceof") => {
+            let made = match get(receiver)? {
+                Object::ModBlock(index) => deferred::block_class(index)?,
+                Object::ModItem(index) => items::item_class(index)?,
+                _ => return None,
+            };
+            Some(i64::from(MODULE.get()?.hosted_is_a(&made, &slot.class)))
+        }
+        // A block's sound type made of the mod's sound events: only the client plays them.
+        ("SoundType", "<init>") => Some(add(Object::Inert)),
+        // Vanilla's sound events, and the block set and wood types of a mod's doors, trapdoors
+        // and signs: what they name only the client plays and draws.
+        ("SoundEvents", field) if field.starts_with("static.") => Some(add(Object::Inert)),
+        ("BlockSetType" | "WoodType", "<init>") => Some(add(Object::Inert)),
+        ("WoodType", "register") => Some(arguments[0]),
+        // `FastColor.ARGB32.color(alpha, red, green, blue)`: the packed colour, as Minecraft's.
+        ("FastColor$ARGB32", "color") if slot.descriptor == "(IIII)I" => {
+            let [alpha, red, green, blue] = [0, 1, 2, 3].map(|at| arguments[at] as i32);
+            Some(i64::from(alpha << 24 | red << 16 | green << 8 | blue))
+        }
         _ => None,
     }
 }
@@ -2120,7 +2175,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         )
         .into(),
         ("BlockState", "instanceof") => matches!(this, Some(Object::State(_))).into(),
-        ("Block", "instanceof") => matches!(this, Some(Object::Block(_))).into(),
+        ("Block", "instanceof") => matches!(this, Some(Object::Block(_) | Object::ModBlock(_))).into(),
         // A vanilla block's class and interfaces below `Block`, as 26.3 makes it.
         (_, "instanceof")
             if slot.class.starts_with("net/minecraft/world/level/block/")
