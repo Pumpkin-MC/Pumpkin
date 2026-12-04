@@ -7,13 +7,18 @@ use std::future::Future;
 use std::pin::Pin;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
 use bytes::Bytes;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
-    MAX_PACKET_SIZE, PacketEncodeError, java::packet_encoder::TCPNetworkEncoder,
+    MAX_PACKET_SIZE, PacketEncodeError,
+    java::{
+        client::play::CChunkBatchEnd,
+        packet_encoder::{TCPNetworkEncoder, serialize_packet},
+    },
 };
 use tokio::io::AsyncWrite;
 use tokio::sync::{
@@ -79,16 +84,66 @@ pub struct Transformed {
     pub extras: Vec<Bytes>,
 }
 
+type TransformFuture = Pin<Box<dyn Future<Output = Transformed> + Send>>;
+
 /// Rewrites a queued packet just before it is framed.
 ///
 /// Built where the packet is queued and run here, on the writer task, so a
 /// plugin call (`PacketSentEvent`) never blocks the code that queued the
 /// packet. That code is often the tick, holding world locks.
-pub type Transform = Pin<Box<dyn Future<Output = Transformed> + Send>>;
+pub type Transform = Box<dyn FnOnce(Bytes) -> TransformFuture + Send>;
+
+pub(in crate::net) struct ChunkBatch {
+    started: AtomicBool,
+    dropped_chunks: AtomicU16,
+}
+
+impl ChunkBatch {
+    pub(super) const fn new(started: bool) -> Self {
+        Self {
+            started: AtomicBool::new(started),
+            dropped_chunks: AtomicU16::new(0),
+        }
+    }
+
+    pub(super) fn has_started(&self) -> bool {
+        self.started.load(Ordering::Relaxed)
+    }
+}
 
 pub(super) enum ChunkBatchPacket {
-    Start(Arc<AtomicBool>),
-    AfterStart(Arc<AtomicBool>),
+    Start(Arc<ChunkBatch>),
+    Chunk(Arc<ChunkBatch>),
+    End(Arc<ChunkBatch>, u16),
+}
+
+impl ChunkBatchPacket {
+    pub(super) fn has_started(&self) -> bool {
+        match self {
+            Self::Start(batch) | Self::Chunk(batch) | Self::End(batch, _) => batch.has_started(),
+        }
+    }
+
+    fn prepare(&self, data: &mut Bytes) -> bool {
+        match self {
+            Self::Start(_) => true,
+            Self::Chunk(batch) => batch.has_started(),
+            Self::End(batch, queued) => {
+                if !batch.has_started() {
+                    return false;
+                }
+                let dropped = batch.dropped_chunks.load(Ordering::Relaxed);
+                if dropped > 0 {
+                    let end = CChunkBatchEnd::new(queued - dropped);
+                    let Ok(updated) = serialize_packet(&end, &CURRENT_MC_VERSION) else {
+                        return false;
+                    };
+                    *data = updated;
+                }
+                true
+            }
+        }
+    }
 }
 
 pub(super) enum OutgoingPacket {
@@ -111,6 +166,16 @@ struct FramePacket {
     transform: Option<Transform>,
     completion: Option<Completion>,
     chunk_batch: Option<ChunkBatchPacket>,
+}
+
+impl FramePacket {
+    fn discard(self, ctx: &WriterCtx) {
+        if let Some(ChunkBatchPacket::Chunk(batch)) = self.chunk_batch {
+            batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
+        }
+        decrement_pending_bytes(&ctx.pending_bytes, self.reserved);
+        complete_dropped(self.completion);
+    }
 }
 
 impl OutgoingPacket {
@@ -231,16 +296,13 @@ async fn apply_transforms(
 ) -> VecDeque<FramePacket> {
     let mut ready = VecDeque::with_capacity(packets.len());
     for mut packet in packets {
-        let batch_start = match packet.chunk_batch.take() {
-            Some(ChunkBatchPacket::Start(start)) => Some(start),
-            Some(ChunkBatchPacket::AfterStart(start)) if !start.load(Ordering::Relaxed) => {
-                // The writer processes the start before its dependents, even across flush barriers.
-                decrement_pending_bytes(&ctx.pending_bytes, packet.reserved);
-                complete_dropped(packet.completion);
-                continue;
-            }
-            _ => None,
-        };
+        // The writer resolves batch packets in order, even across flush barriers.
+        if let Some(batch) = &packet.chunk_batch
+            && !batch.prepare(&mut packet.data)
+        {
+            packet.discard(ctx);
+            continue;
+        }
         let Some(transform) = packet.transform.take() else {
             ready.push_back(packet);
             continue;
@@ -250,25 +312,23 @@ async fn apply_transforms(
         let Transformed {
             packet: data,
             extras,
-        } = transform.await;
+        } = transform(std::mem::take(&mut packet.data)).await;
         ctx.in_transform.store(false, Ordering::Release);
         if let Some(data) = data {
             // A bigger replacement counts its growth, under the same limit.
             let growth = data.len().saturating_sub(packet.reserved);
             if growth > 0 && reserve(growth, ctx).is_none() {
-                decrement_pending_bytes(&ctx.pending_bytes, packet.reserved);
-                complete_dropped(packet.completion);
+                packet.discard(ctx);
                 continue;
             }
             packet.reserved += growth;
             packet.data = data;
-            if let Some(start) = batch_start {
-                start.store(true, Ordering::Relaxed);
+            if let Some(ChunkBatchPacket::Start(batch)) = &packet.chunk_batch {
+                batch.started.store(true, Ordering::Relaxed);
             }
             ready.push_back(packet);
         } else {
-            decrement_pending_bytes(&ctx.pending_bytes, packet.reserved);
-            complete_dropped(packet.completion);
+            packet.discard(ctx);
         }
         for extra in extras {
             let Some(reserved) = reserve(extra.len(), ctx) else {
@@ -898,16 +958,18 @@ mod tests {
     }
 
     fn transform(packet: Option<&'static [u8]>, extras: &'static [&'static [u8]]) -> Transform {
-        Box::pin(async move {
-            // A plugin call yields to the runtime before it answers.
-            tokio::task::yield_now().await;
-            Transformed {
-                packet: packet.map(Bytes::from_static),
-                extras: extras
-                    .iter()
-                    .map(|extra| Bytes::from_static(extra))
-                    .collect(),
-            }
+        Box::new(move |_| {
+            Box::pin(async move {
+                // A plugin call yields to the runtime before it answers.
+                tokio::task::yield_now().await;
+                Transformed {
+                    packet: packet.map(Bytes::from_static),
+                    extras: extras
+                        .iter()
+                        .map(|extra| Bytes::from_static(extra))
+                        .collect(),
+                }
+            })
         })
     }
 
@@ -989,7 +1051,7 @@ mod tests {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
             let pending = Arc::new(AtomicUsize::new(4));
-            let start = Arc::new(AtomicBool::new(false));
+            let start = Arc::new(ChunkBatch::new(false));
             let (chunk_tx, chunk_rx) = oneshot::channel();
             let (end_tx, end_rx) = oneshot::channel();
 
@@ -1003,12 +1065,12 @@ mod tests {
             tx.send(
                 OutgoingPacket::high_priority(Bytes::from_static(&[2]), chunk_tx)
                     .with_transform(Some(transform(Some(&[2]), &[&[6]])))
-                    .with_chunk_batch(ChunkBatchPacket::AfterStart(start.clone())),
+                    .with_chunk_batch(ChunkBatchPacket::Chunk(start.clone())),
             )
             .unwrap();
             tx.send(
                 OutgoingPacket::high_priority(Bytes::from_static(&[3]), end_tx)
-                    .with_chunk_batch(ChunkBatchPacket::AfterStart(start)),
+                    .with_chunk_batch(ChunkBatchPacket::End(start, 1)),
             )
             .unwrap();
             tx.send(packet(4)).unwrap();
@@ -1036,6 +1098,73 @@ mod tests {
             assert_eq!(*writes.lock().unwrap(), expected);
             assert_eq!(chunk_rx.await, Ok(keep_start));
             assert_eq!(end_rx.await, Ok(keep_start));
+            assert_eq!(pending.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_end_counts_only_chunks_the_writer_keeps() {
+        use pumpkin_data::packet::clientbound::play::CHUNK_BATCH_FINISHED;
+
+        for keep_second_chunk in [false, true] {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let batch = Arc::new(ChunkBatch::new(true));
+            let end = serialize_packet(&CChunkBatchEnd::new(2), &CURRENT_MC_VERSION).unwrap();
+            let pending = Arc::new(AtomicUsize::new(3 + end.len()));
+            let expected_count = u8::from(keep_second_chunk);
+            let end_id = CHUNK_BATCH_FINISHED.0 as u8;
+
+            tx.send(packet(1)).unwrap();
+            tx.send(
+                packet(2)
+                    .with_transform(Some(transform(None, &[])))
+                    .with_chunk_batch(ChunkBatchPacket::Chunk(batch.clone())),
+            )
+            .unwrap();
+            tx.send(OutgoingPacket::Flush).unwrap();
+            tx.send(
+                packet(3)
+                    .with_transform(Some(transform(keep_second_chunk.then_some(&[3]), &[])))
+                    .with_chunk_batch(ChunkBatchPacket::Chunk(batch.clone())),
+            )
+            .unwrap();
+            tx.send(
+                OutgoingPacket::normal(end)
+                    .with_chunk_batch(ChunkBatchPacket::End(batch, 2))
+                    .with_transform(Some(Box::new(move |data| {
+                        Box::pin(async move {
+                            assert_eq!(data.as_ref(), &[end_id, expected_count]);
+                            Transformed {
+                                packet: Some(data),
+                                extras: Vec::new(),
+                            }
+                        })
+                    }))),
+            )
+            .unwrap();
+            drop(tx);
+
+            run_outgoing_packet_writer(
+                rx,
+                TCPNetworkEncoder::new(RecordingWriter {
+                    writes: writes.clone(),
+                    flushes: Arc::new(AtomicUsize::new(0)),
+                }),
+                CancellationToken::new(),
+                Arc::new(AtomicBool::new(false)),
+                pending.clone(),
+                0,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+
+            let mut expected = vec![1, 1];
+            if keep_second_chunk {
+                expected.extend([1, 3]);
+            }
+            expected.extend([2, end_id, expected_count]);
+            assert_eq!(*writes.lock().unwrap(), expected);
             assert_eq!(pending.load(Ordering::SeqCst), 0);
         }
     }
@@ -1183,13 +1312,15 @@ mod tests {
         let (done_tx, done_rx) = oneshot::channel();
         tx.send(
             OutgoingPacket::high_priority(Bytes::from_static(&[1]), done_tx).with_transform(Some(
-                Box::pin(async move {
-                    let _ = started_tx.send(());
-                    let _ = release_rx.await;
-                    Transformed {
-                        packet: None,
-                        extras: Vec::new(),
-                    }
+                Box::new(move |_| {
+                    Box::pin(async move {
+                        let _ = started_tx.send(());
+                        let _ = release_rx.await;
+                        Transformed {
+                            packet: None,
+                            extras: Vec::new(),
+                        }
+                    })
                 }),
             )),
         )
@@ -1240,12 +1371,14 @@ mod tests {
         let seen = Arc::new(AtomicBool::new(false));
 
         let (flag, seen_in) = (in_transform.clone(), seen.clone());
-        tx.send(packet(1).with_transform(Some(Box::pin(async move {
-            seen_in.store(flag.load(Ordering::Acquire), Ordering::Release);
-            Transformed {
-                packet: Some(Bytes::from_static(&[1])),
-                extras: Vec::new(),
-            }
+        tx.send(packet(1).with_transform(Some(Box::new(move |_| {
+            Box::pin(async move {
+                seen_in.store(flag.load(Ordering::Acquire), Ordering::Release);
+                Transformed {
+                    packet: Some(Bytes::from_static(&[1])),
+                    extras: Vec::new(),
+                }
+            })
         }))))
         .unwrap();
         drop(tx);

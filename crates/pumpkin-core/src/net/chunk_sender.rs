@@ -9,7 +9,7 @@ use tracing::warn;
 use crate::net::java::chunk_data::CChunkData;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CUnloadChunk};
+use pumpkin_protocol::java::client::play::CUnloadChunk;
 use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
 use pumpkin_util::math::vector2::Vector2;
@@ -658,13 +658,11 @@ impl ChunkSender {
             }
         }
 
-        let sent_count = commit.sent.len() + commit.awaiting.len();
+        let queued_count = commit.sent.len() + commit.awaiting.len();
         // A started batch is always closed. The client acks every `CChunkBatchEnd` it receives,
         // so only a queued one counts as in flight; one a handler cancels is released again.
-        if let (ClientPlatform::Java(java_client), Some(start)) = (client, batch_start.as_ref())
-            && let Ok(end) = java_client.serialize_packet(&CChunkBatchEnd::new(sent_count as u16))
-        {
-            match java_client.try_enqueue_packet_data_tracked(end, Some(start)) {
+        if let (ClientPlatform::Java(java_client), Some(start)) = (client, batch_start.as_ref()) {
+            match java_client.try_enqueue_chunk_batch_end(start, queued_count as u16) {
                 Enqueued::Dropped => {}
                 Enqueued::Queued => {
                     self.in_flight_batches = self.in_flight_batches.saturating_add(1);
@@ -675,7 +673,8 @@ impl ChunkSender {
                 }
             }
         }
-        self.send_quota -= sent_count as f32;
+        // Charge queued chunks even if the writer later drops them.
+        self.send_quota -= queued_count as f32;
 
         commit
     }
