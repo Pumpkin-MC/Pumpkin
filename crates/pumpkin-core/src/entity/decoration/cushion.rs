@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use pumpkin_data::damage::DamageType;
+use pumpkin_data::game_rules::{GameRule, GameRuleValue};
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
@@ -33,8 +34,7 @@ impl CushionEntity {
         Self {
             entity,
             color: AtomicU8::new(color),
-            // Replace the item's placement-time fire check on the first entity tick.
-            ticks_since_last_check: AtomicU8::new(Self::CHECK_INTERVAL),
+            ticks_since_last_check: AtomicU8::new(0),
         }
     }
 
@@ -129,7 +129,7 @@ impl CushionEntity {
         );
     }
 
-    fn destroy_if_in_fire(&self, server: &Server) {
+    pub fn destroy_if_in_fire(&self) {
         let entity = &self.entity;
         if !entity.is_alive() {
             return;
@@ -138,17 +138,15 @@ impl CushionEntity {
         let world = entity.world.load();
         for pos in BlockPos::between_closed(bounds.min_block_pos(), BlockPos::floored_v(bounds.max))
         {
-            let (block, state) = world.get_block_and_state(&pos);
+            let block = world.get_block(&pos);
             if block.has_tag(&tag::Block::MINECRAFT_FIRE) {
-                world
-                    .block_registry
-                    .on_entity_collision(block, &world, self, &pos, state, server);
+                self.damage(self, 1.0, DamageType::IN_FIRE);
                 break;
             }
         }
     }
 
-    fn drop_and_remove(&self) {
+    fn drop_and_remove(&self, caused_by: Option<&dyn EntityBase>) {
         let entity = &self.entity;
         let world = entity.world.load();
         world.play_sound(
@@ -157,10 +155,18 @@ impl CushionEntity {
             &entity.pos.load(),
         );
         self.show_breaking_particles();
-        world.drop_stack(
-            &entity.block_pos.load(),
-            ItemStack::new(1, Self::item_for_color(self.color())),
-        );
+        if matches!(
+            world.get_game_rule(&GameRule::EntityDrops),
+            GameRuleValue::Bool(true)
+        ) && !caused_by
+            .and_then(EntityBase::get_player)
+            .is_some_and(Player::is_creative)
+        {
+            world.drop_stack(
+                &entity.block_pos.load(),
+                ItemStack::new(1, Self::item_for_color(self.color())),
+            );
+        }
         entity.remove();
     }
 }
@@ -192,11 +198,11 @@ impl EntityBase for CushionEntity {
         Some(metadata.into_boxed_slice())
     }
 
-    fn tick(&self, _caller: &dyn EntityBase, server: &Server) {
+    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
         // BlockAttachedEntity.tick checks the counter before incrementing it.
         if self.ticks_since_last_check.fetch_add(1, Ordering::Relaxed) >= Self::CHECK_INTERVAL {
             self.ticks_since_last_check.store(0, Ordering::Relaxed);
-            self.destroy_if_in_fire(server);
+            self.destroy_if_in_fire();
         }
     }
 
@@ -257,15 +263,15 @@ impl EntityBase for CushionEntity {
         &self,
         _caller: &dyn EntityBase,
         _amount: f32,
-        _damage_type: DamageType,
+        damage_type: DamageType,
         _position: Option<Vector3<f64>>,
         _source: Option<&dyn EntityBase>,
-        _cause: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
     ) -> bool {
-        if !self.entity.is_alive() {
+        if self.entity.is_invulnerable_to(&damage_type, cause) {
             return false;
         }
-        self.drop_and_remove();
+        self.drop_and_remove(cause);
         true
     }
 
@@ -277,10 +283,61 @@ impl EntityBase for CushionEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::server;
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
     use pumpkin_data::{dimension::Dimension, entity::EntityType};
+    use pumpkin_util::GameMode;
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn entity_drops_controls_items_without_preventing_destruction()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "CushionBreaker")?;
+        for (drops_enabled, gamemode, expected_drops) in [
+            (false, GameMode::Survival, 0),
+            (true, GameMode::Creative, 0),
+            (true, GameMode::Survival, 1),
+        ] {
+            player.gamemode.store(gamemode);
+            assert!(
+                world.set_game_rule(&GameRule::EntityDrops, GameRuleValue::Bool(drops_enabled))
+            );
+            let items_before = world
+                .entities
+                .load()
+                .iter()
+                .filter(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
+                .count();
+            let cushion = CushionEntity::new(
+                Entity::new(
+                    world.clone(),
+                    Vector3::new(0.5, 64.0, 0.5),
+                    &EntityType::CUSHION,
+                ),
+                0,
+            );
+            assert!(cushion.damage_with_context(
+                &cushion,
+                1.0,
+                DamageType::PLAYER_ATTACK,
+                None,
+                Some(player.as_ref()),
+                Some(player.as_ref()),
+            ));
+            assert!(cushion.entity.is_removed());
+            let items_after = world
+                .entities
+                .load()
+                .iter()
+                .filter(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
+                .count();
+            assert_eq!(items_after - items_before, expected_drops);
+        }
+        Ok(())
+    }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fire_added_after_placement_breaks_cushions_only_when_overlapping()
@@ -322,8 +379,6 @@ mod tests {
             ));
             world.spawn_entity(inside.clone());
             world.spawn_entity(touching.clone());
-            inside.tick(inside.as_ref(), &server);
-            touching.tick(touching.as_ref(), &server);
             assert!(inside.entity.is_alive());
 
             world.set_block_state(
@@ -352,6 +407,20 @@ mod tests {
             ));
             world.spawn_entity(placed_in_fire.clone());
             placed_in_fire.tick(placed_in_fire.as_ref(), &server);
+            assert!(placed_in_fire.entity.is_alive());
+            placed_in_fire.entity.set_invulnerable(true);
+            placed_in_fire.destroy_if_in_fire();
+            assert!(placed_in_fire.entity.is_alive());
+            placed_in_fire.entity.set_invulnerable(false);
+            placed_in_fire
+                .entity
+                .set_damage_immunity(DamageType::IN_FIRE, true);
+            placed_in_fire.destroy_if_in_fire();
+            assert!(placed_in_fire.entity.is_alive());
+            placed_in_fire
+                .entity
+                .set_damage_immunity(DamageType::IN_FIRE, false);
+            placed_in_fire.destroy_if_in_fire();
             assert!(placed_in_fire.entity.is_removed());
         }
         Ok(())
@@ -390,7 +459,7 @@ mod tests {
 
         world.spawn_entity(cushion.clone());
 
-        cushion.tick(cushion.as_ref(), &server);
+        cushion.destroy_if_in_fire();
 
         assert!(
             cushion.entity.is_removed(),
