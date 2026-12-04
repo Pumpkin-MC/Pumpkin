@@ -157,6 +157,7 @@ pub struct ProtoChunk {
     sea_level: i32,
     pub stage: StagedChunkEnum,
     pub spawning_completed: bool,
+    pub has_structure_data: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
@@ -278,6 +279,7 @@ impl ProtoChunk {
             sea_level,
             stage: StagedChunkEnum::Empty,
             spawning_completed: false,
+            has_structure_data: true,
             light: ChunkLight {
                 sky_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
@@ -509,6 +511,7 @@ impl ProtoChunk {
         proto_chunk.stage = saved_stage;
         proto_chunk.spawning_completed =
             saved_stage >= StagedChunkEnum::Spawn || persisted_spawning_completed;
+        proto_chunk.has_structure_data = !layout_changed || saved_stage < StagedChunkEnum::Features;
         if let super::generator::WorldGenerator::Noise(generator) = generator
             && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
         {

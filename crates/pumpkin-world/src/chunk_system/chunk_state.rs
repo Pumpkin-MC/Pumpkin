@@ -323,7 +323,9 @@ impl Chunk {
             }
         }
 
-        let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
+        let structure_spawn_bounds = if proto_chunk.has_structure_data
+            && proto_chunk.stage >= StagedChunkEnum::StructureReferences
+        {
             let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
                 proto_chunk.x,
                 proto_chunk.z,

@@ -618,7 +618,7 @@ impl ChunkData {
         let mut sections_list = Vec::new();
         for i in 0..self.section.count {
             let mut section_comp = NbtCompound::new();
-            let y_val = i as i8 + min_section_y;
+            let y_val = (i as i32 + i32::from(min_section_y)) as i8;
             section_comp.put_byte("Y", y_val);
 
             // block_states
