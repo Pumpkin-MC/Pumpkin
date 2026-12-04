@@ -182,6 +182,7 @@ impl Goal for RangedCrossbowAttackGoal {
         if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
             crossbow_mob.set_charging_crossbow(false);
         }
+        mob.get_mob_entity().set_attacking(false);
         mob.get_mob_entity().living_entity.clear_active_hand();
         self.state = CrossbowState::Uncharged;
         mob.get_mob_entity().steered().navigator().stop();

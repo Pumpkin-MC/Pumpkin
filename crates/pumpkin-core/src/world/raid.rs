@@ -406,6 +406,10 @@ impl Raid {
     pub fn join_raid(&mut self, wave: i32, uuid: Uuid, entity_base: &Arc<dyn EntityBase>) {
         self.group_raider_map.entry(wave).or_default().insert(uuid);
 
+        if let Some(raider) = entity_base.get_mob().and_then(|mob| mob.as_raider()) {
+            raider.get_raider_data().raid_id.store(Some(self.id));
+        }
+
         if let Some(living) = entity_base.get_living_entity() {
             self.total_health += living.health.load();
         }
