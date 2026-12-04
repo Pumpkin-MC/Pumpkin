@@ -637,10 +637,10 @@ impl ProtoChunk {
     }
 
     pub fn prime_heightmaps(&mut self) {
-        let bottom_y = self.generation_bottom_y() as i32;
+        let bottom_y = self.bottom_y() as i32;
         let max_populated_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
-        let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
-        let default_y = (self.bottom_y() as i32 - 1) as i16;
+        let top_y = (bottom_y + self.height() as i32 - 1).min(max_populated_y);
+        let default_y = (bottom_y - 1) as i16;
 
         for lx in 0..16 {
             for lz in 0..16 {
