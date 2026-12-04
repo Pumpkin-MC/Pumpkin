@@ -393,7 +393,7 @@ impl JavaClient {
         }
     }
 
-    /// Queues the chunks and reports which were sent and why the others were not.
+    /// Sends chunks and reports a chunk as delivered once the writer confirms it.
     pub async fn send_chunks(&self, chunks: &[SyncChunk]) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         let player = self.player.load_full();
@@ -457,7 +457,7 @@ impl JavaClient {
         }
 
         let uses_chunk_batches = self.version.load() >= JavaMinecraftVersion::V_1_20_2;
-        if uses_chunk_batches && let Err(failure) = self.send_chunk_batch_start().await {
+        if let Err(failure) = self.begin_chunk_send(uses_chunk_batches).await {
             outcome
                 .failed
                 .extend(serialized.into_iter().map(|(pos, data)| {
@@ -479,14 +479,10 @@ impl JavaClient {
                 outcome.failed.push((pos, DeliveryFailure::Unencodable));
                 continue;
             };
-            let written = if uses_chunk_batches {
-                // The start already ruled out a reentrant send for this batch.
-                self.send_and_wait(chunk_data, OutgoingPacket::high_priority, false)
-                    .await
-            } else {
-                self.send_packet_now_data(chunk_data).await
-            };
-            if written {
+            if self
+                .send_and_wait(chunk_data, OutgoingPacket::high_priority, false)
+                .await
+            {
                 outcome.sent.push(pos);
             } else {
                 outcome.failed.push((pos, DeliveryFailure::Deferred));
@@ -501,10 +497,13 @@ impl JavaClient {
         outcome
     }
 
-    async fn send_chunk_batch_start(&self) -> Result<(), DeliveryFailure> {
+    async fn begin_chunk_send(&self, uses_chunk_batches: bool) -> Result<(), DeliveryFailure> {
         // A handler calling back into this client cannot wait for its own writer.
         if self.writer_in_transform.load(Ordering::Acquire) {
             return Err(DeliveryFailure::Deferred);
+        }
+        if !uses_chunk_batches {
+            return Ok(());
         }
         let start = self
             .serialize_packet(&CChunkBatchStart)
@@ -1519,6 +1518,91 @@ impl JavaClient {
                 warn!("Failed to handle player packet id {}", packet_id);
             }
         }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{
+        EntityBase,
+        ai::test_support::{java_sound_recipient, server, wait_for_java_packets},
+    };
+    use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
+    use pumpkin_data::{dimension::Dimension, packet::clientbound::play::KEEP_ALIVE};
+    use pumpkin_protocol::java::client::play::CKeepAlive;
+    use pumpkin_world::chunk::ChunkData;
+    use std::time::Duration;
+    use tokio::{sync::Notify, time::timeout};
+
+    const BLOCKING_KEEP_ALIVE_ID: i64 = 1;
+
+    struct CenterChunkHandler {
+        entered: Notify,
+        resume: Notify,
+        cancel_chunk: AtomicBool,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for CenterChunkHandler {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == KEEP_ALIVE.0
+                    && event.payload.as_ref() == BLOCKING_KEEP_ALIVE_ID.to_be_bytes()
+                {
+                    self.entered.notify_one();
+                    self.resume.notified().await;
+                } else if event.packet_id == CChunkData::to_id(CURRENT_MC_VERSION) {
+                    event.cancelled = self.cancel_chunk.load(Ordering::Relaxed);
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn legacy_center_chunk_is_held_only_after_the_writer_sends_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, mut peer) = java_sound_recipient(&server, &world, "CenterChunkTest")?;
+        let center = player.get_entity().chunk_pos.load();
+        world
+            .level
+            .loaded_chunks
+            .insert(center, ChunkData::empty_sync(center.x, center.y));
+        player.chunk_sender.lock().unwrap().enqueue_chunk(center);
+
+        let client = player.client.java().ok_or("Expected Java client")?;
+        client.version.store(JavaMinecraftVersion::V_1_20);
+        let handler = Arc::new(CenterChunkHandler {
+            entered: Notify::new(),
+            resume: Notify::new(),
+            cancel_chunk: AtomicBool::new(true),
+        });
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+
+        let deadline = Duration::from_secs(3);
+        assert!(client.try_send_packet(&CKeepAlive::new(BLOCKING_KEEP_ALIVE_ID)));
+        timeout(deadline, handler.entered.notified()).await?;
+        timeout(deadline, world.send_center_chunk(&player)).await?;
+        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+
+        handler.resume.notify_one();
+        wait_for_java_packets(&player, &mut peer).await?;
+        timeout(deadline, world.send_center_chunk(&player)).await?;
+        assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+
+        handler.cancel_chunk.store(false, Ordering::Relaxed);
+        timeout(deadline, world.send_center_chunk(&player)).await?;
+        assert!(player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
+        server.shutdown().await;
         Ok(())
     }
 }
