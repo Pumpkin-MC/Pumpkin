@@ -8,6 +8,7 @@ use std::cell::RefCell;
 use std::fmt::Write as _;
 use std::sync::atomic::{AtomicU64, Ordering};
 
+pub use pumpkin_worldgen_math as math;
 pub use tracing;
 
 mod biome;

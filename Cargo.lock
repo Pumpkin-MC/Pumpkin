@@ -3502,7 +3502,15 @@ dependencies = [
 name = "pumpkin-worldgen-api"
 version = "0.2.2+26.3-26.63"
 dependencies = [
+ "pumpkin-worldgen-math",
  "tracing",
+]
+
+[[package]]
+name = "pumpkin-worldgen-math"
+version = "0.2.2+26.3-26.63"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
