@@ -422,6 +422,23 @@ mod tests {
             42,
             short.clone(),
         );
+        let mut light_saved = ChunkData::empty(0, 0);
+        light_saved.section = ChunkSections::new(24, -64);
+        light_saved.status = ChunkStatus::Light;
+        let Chunk::Proto(light_proto) = process_loaded_chunk(Arc::new(light_saved), &lvl_tall)
+        else {
+            panic!()
+        };
+        assert_eq!(light_proto.stage, StagedChunkEnum::Features);
+        assert_eq!(light_proto.light.sky_light.len(), 64);
+        assert!(
+            light_proto
+                .light
+                .sky_light
+                .iter()
+                .all(|c| matches!(c, LightContainer::Empty(15)))
+        );
+
         let mut p2 = process_loaded_chunk(saved, &lvl_short);
         p2.upgrade_to_level_chunk(&short, &LightingEngineConfig::Default);
         let Chunk::Level(u2) = p2 else { panic!() };
