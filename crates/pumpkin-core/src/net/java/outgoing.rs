@@ -86,7 +86,12 @@ pub struct Transformed {
 /// packet. That code is often the tick, holding world locks.
 pub type Transform = Pin<Box<dyn Future<Output = Transformed> + Send>>;
 
-pub enum OutgoingPacket {
+pub(super) enum ChunkBatchPacket {
+    Start(Arc<AtomicBool>),
+    AfterStart(Arc<AtomicBool>),
+}
+
+pub(super) enum OutgoingPacket {
     Data {
         data: Bytes,
         /// Bytes counted in `pending_bytes` when the packet was queued. Released
@@ -94,6 +99,7 @@ pub enum OutgoingPacket {
         reserved: usize,
         transform: Option<Transform>,
         completion: Option<Completion>,
+        chunk_batch: Option<ChunkBatchPacket>,
     },
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
@@ -104,6 +110,7 @@ struct FramePacket {
     reserved: usize,
     transform: Option<Transform>,
     completion: Option<Completion>,
+    chunk_batch: Option<ChunkBatchPacket>,
 }
 
 impl OutgoingPacket {
@@ -113,6 +120,7 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: None,
+            chunk_batch: None,
         }
     }
 
@@ -122,6 +130,7 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: Some(Completion::Framed(completion)),
+            chunk_batch: None,
         }
     }
 
@@ -131,6 +140,7 @@ impl OutgoingPacket {
             data,
             transform: None,
             completion: Some(Completion::Flushed(completion)),
+            chunk_batch: None,
         }
     }
 
@@ -146,6 +156,13 @@ impl OutgoingPacket {
         self
     }
 
+    pub(super) fn with_chunk_batch(mut self, batch: ChunkBatchPacket) -> Self {
+        if let Self::Data { chunk_batch, .. } = &mut self {
+            *chunk_batch = Some(batch);
+        }
+        self
+    }
+
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
@@ -154,6 +171,7 @@ impl OutgoingPacket {
                 reserved,
                 transform,
                 completion,
+                chunk_batch,
             } => {
                 *flush_request = flush_request.merge(match completion {
                     Some(Completion::Flushed(_)) => FlushRequest::Always,
@@ -165,6 +183,7 @@ impl OutgoingPacket {
                     reserved,
                     transform,
                     completion,
+                    chunk_batch,
                 });
             }
         }
@@ -212,6 +231,16 @@ async fn apply_transforms(
 ) -> VecDeque<FramePacket> {
     let mut ready = VecDeque::with_capacity(packets.len());
     for mut packet in packets {
+        let batch_start = match packet.chunk_batch.take() {
+            Some(ChunkBatchPacket::Start(start)) => Some(start),
+            Some(ChunkBatchPacket::AfterStart(start)) if !start.load(Ordering::Relaxed) => {
+                // The writer processes the start before its dependents, even across flush barriers.
+                decrement_pending_bytes(&ctx.pending_bytes, packet.reserved);
+                complete_dropped(packet.completion);
+                continue;
+            }
+            _ => None,
+        };
         let Some(transform) = packet.transform.take() else {
             ready.push_back(packet);
             continue;
@@ -233,6 +262,9 @@ async fn apply_transforms(
             }
             packet.reserved += growth;
             packet.data = data;
+            if let Some(start) = batch_start {
+                start.store(true, Ordering::Relaxed);
+            }
             ready.push_back(packet);
         } else {
             decrement_pending_bytes(&ctx.pending_bytes, packet.reserved);
@@ -247,6 +279,7 @@ async fn apply_transforms(
                 reserved,
                 transform: None,
                 completion: None,
+                chunk_batch: None,
             });
         }
     }
@@ -576,7 +609,7 @@ async fn write_or_close<W: AsyncWrite + Unpin + Send + 'static>(
     }
 }
 
-pub async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 'static>(
+pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 'static>(
     mut packet_receiver: UnboundedReceiver<OutgoingPacket>,
     mut writer: TCPNetworkEncoder<W>,
     close_token: CancellationToken,
@@ -948,6 +981,63 @@ mod tests {
             Ok(false),
             "a dropped packet must still complete, as not written"
         );
+    }
+
+    #[tokio::test]
+    async fn chunk_data_and_end_require_their_batch_start() {
+        for keep_start in [false, true] {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pending = Arc::new(AtomicUsize::new(4));
+            let start = Arc::new(AtomicBool::new(false));
+            let (chunk_tx, chunk_rx) = oneshot::channel();
+            let (end_tx, end_rx) = oneshot::channel();
+
+            tx.send(
+                packet(1)
+                    .with_transform(Some(transform(keep_start.then_some(&[1]), &[&[5]])))
+                    .with_chunk_batch(ChunkBatchPacket::Start(start.clone())),
+            )
+            .unwrap();
+            tx.send(OutgoingPacket::Flush).unwrap();
+            tx.send(
+                OutgoingPacket::high_priority(Bytes::from_static(&[2]), chunk_tx)
+                    .with_transform(Some(transform(Some(&[2]), &[&[6]])))
+                    .with_chunk_batch(ChunkBatchPacket::AfterStart(start.clone())),
+            )
+            .unwrap();
+            tx.send(
+                OutgoingPacket::high_priority(Bytes::from_static(&[3]), end_tx)
+                    .with_chunk_batch(ChunkBatchPacket::AfterStart(start)),
+            )
+            .unwrap();
+            tx.send(packet(4)).unwrap();
+            drop(tx);
+
+            run_outgoing_packet_writer(
+                rx,
+                TCPNetworkEncoder::new(RecordingWriter {
+                    writes: writes.clone(),
+                    flushes: Arc::new(AtomicUsize::new(0)),
+                }),
+                CancellationToken::new(),
+                Arc::new(AtomicBool::new(false)),
+                pending.clone(),
+                0,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+
+            let expected = if keep_start {
+                vec![1, 1, 1, 5, 1, 2, 1, 6, 1, 3, 1, 4]
+            } else {
+                vec![1, 5, 1, 4]
+            };
+            assert_eq!(*writes.lock().unwrap(), expected);
+            assert_eq!(chunk_rx.await, Ok(keep_start));
+            assert_eq!(end_rx.await, Ok(keep_start));
+            assert_eq!(pending.load(Ordering::SeqCst), 0);
+        }
     }
 
     #[tokio::test]

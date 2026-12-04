@@ -9,7 +9,7 @@ use tracing::warn;
 use crate::net::java::chunk_data::CChunkData;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CUnloadChunk};
+use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CUnloadChunk};
 use pumpkin_protocol::ser::NetworkWriteExt;
 use pumpkin_protocol::{ClientPacket, MultiVersionJavaPacket};
 use pumpkin_util::math::vector2::Vector2;
@@ -47,11 +47,11 @@ pub struct DispatchedChunk {
 pub struct JavaCommit {
     /// Queued and ready: nothing can cancel these any more.
     pub sent: Vec<Vector2<i32>>,
-    /// Queued, but a `PacketSentEvent` handler can still cancel them on the writer.
+    /// Queued, but the writer can still drop them.
     /// Not ready until settled with [`ChunkSender::mark_delivered`] / [`ChunkSender::fail_delivery`].
     pub awaiting: Vec<JavaDelivery>,
-    /// The batch's `CChunkBatchEnd`, when a `PacketSentEvent` handler can still cancel
-    /// it. `false` -> call [`ChunkSender::release_unsent_batch`].
+    /// The batch's `CChunkBatchEnd`, when the writer can still drop it.
+    /// `false` -> call [`ChunkSender::release_unsent_batch`].
     pub batch_end: Option<tokio::sync::oneshot::Receiver<bool>>,
 }
 
@@ -613,13 +613,12 @@ impl ChunkSender {
 
         let version = batch.target_version;
 
-        let batch_client = match client {
+        let batch_start = match client {
             ClientPlatform::Java(java_client) if version >= JavaMinecraftVersion::V_1_20_2 => {
-                // Without the start packet the client would get an end packet out of nowhere
-                if !java_client.try_send_packet(&CChunkBatchStart) {
+                let Some(start) = java_client.try_enqueue_chunk_batch_start() else {
                     return commit;
-                }
-                Some(java_client)
+                };
+                Some(start)
             }
             _ => None,
         };
@@ -630,9 +629,8 @@ impl ChunkSender {
             }
 
             let enqueued = match client {
-                ClientPlatform::Java(java_client) => {
-                    java_client.try_enqueue_packet_data_tracked(chunk.payload.clone())
-                }
+                ClientPlatform::Java(java_client) => java_client
+                    .try_enqueue_packet_data_tracked(chunk.payload.clone(), batch_start.as_ref()),
                 ClientPlatform::Bedrock(_) => {
                     client.try_enqueue_packet(chunk.payload.clone());
                     Enqueued::Queued
@@ -663,10 +661,10 @@ impl ChunkSender {
         let sent_count = commit.sent.len() + commit.awaiting.len();
         // A started batch is always closed. The client acks every `CChunkBatchEnd` it receives,
         // so only a queued one counts as in flight; one a handler cancels is released again.
-        if let Some(java_client) = batch_client
+        if let (ClientPlatform::Java(java_client), Some(start)) = (client, batch_start.as_ref())
             && let Ok(end) = java_client.serialize_packet(&CChunkBatchEnd::new(sent_count as u16))
         {
-            match java_client.try_enqueue_packet_data_tracked(end) {
+            match java_client.try_enqueue_packet_data_tracked(end, Some(start)) {
                 Enqueued::Dropped => {}
                 Enqueued::Queued => {
                     self.in_flight_batches = self.in_flight_batches.saturating_add(1);

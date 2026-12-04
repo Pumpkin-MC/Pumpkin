@@ -69,8 +69,8 @@ pub mod versions;
 
 pub use chunk_data::{CChunkData, ChunkLightExt};
 use outgoing::{
-    DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, Transform, Transformed, run_outgoing_packet_writer,
-    wait_for_write,
+    ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, Transform, Transformed,
+    run_outgoing_packet_writer, wait_for_write,
 };
 pub use versions::JavaVersions;
 
@@ -80,9 +80,11 @@ pub enum Enqueued {
     Dropped,
     /// Queued; nothing can cancel it any more.
     Queued,
-    /// Queued; a `PacketSentEvent` handler can still cancel it. `true` once written.
+    /// Queued; a packet event or a dropped batch start can still cancel it.
     Tracked(oneshot::Receiver<bool>),
 }
+
+pub(super) struct ChunkBatchStart(Option<Arc<AtomicBool>>);
 
 use arc_swap::ArcSwap;
 use pending::PendingConnection;
@@ -456,7 +458,22 @@ impl JavaClient {
             return outcome;
         }
 
-        self.send_packet(&CChunkBatchStart).await;
+        let uses_chunk_batches = self.version.load() >= JavaMinecraftVersion::V_1_20_2;
+        if uses_chunk_batches && let Err(failure) = self.send_chunk_batch_start().await {
+            outcome
+                .failed
+                .extend(serialized.into_iter().map(|(pos, data)| {
+                    (
+                        pos,
+                        if data.is_some() {
+                            failure
+                        } else {
+                            DeliveryFailure::Unencodable
+                        },
+                    )
+                }));
+            return outcome;
+        }
 
         // One FIFO per connection: batch start/data/end stay in enqueue order.
         for (pos, chunk_data) in serialized {
@@ -472,9 +489,30 @@ impl JavaClient {
         }
 
         // Count only queued chunks -> a `PacketSentEvent` cancel drops one without closing.
-        self.send_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
-            .await;
+        if uses_chunk_batches {
+            self.send_packet(&CChunkBatchEnd::new(outcome.sent.len() as u16))
+                .await;
+        }
         outcome
+    }
+
+    async fn send_chunk_batch_start(&self) -> Result<(), DeliveryFailure> {
+        // A handler calling back into this client cannot wait for its own writer.
+        if self.writer_in_transform.load(Ordering::Acquire) {
+            return Err(DeliveryFailure::Deferred);
+        }
+        let start = self
+            .serialize_packet(&CChunkBatchStart)
+            .map_err(|_| DeliveryFailure::Deferred)?;
+        match self.try_enqueue_packet_data_tracked(start, None) {
+            Enqueued::Dropped => Err(DeliveryFailure::Deferred),
+            Enqueued::Queued => Ok(()),
+            Enqueued::Tracked(written) => match written.await {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(DeliveryFailure::Cancelled),
+                Err(_) => Err(DeliveryFailure::Deferred),
+            },
+        }
     }
 
     pub async fn enqueue_packet(&self, packet_data: Bytes) {
@@ -596,26 +634,45 @@ impl JavaClient {
         )
     }
 
-    /// Like [`Self::try_enqueue_packet_data`], for callers that must know whether a
-    /// `PacketSentEvent` handler cancelled the packet. [`Enqueued::Tracked`] resolves to
-    /// `true` once the writer frames it, `false` if it was cancelled. Only packets that
-    /// go through the event are tracked; the others cannot be cancelled any more.
-    pub fn try_enqueue_packet_data_tracked(&self, packet_data: Bytes) -> Enqueued {
+    /// Queues the start and returns a prerequisite for the rest of the batch.
+    pub(super) fn try_enqueue_chunk_batch_start(&self) -> Option<ChunkBatchStart> {
+        let data = self.serialize_packet(&CChunkBatchStart).ok()?;
+        let (data, len, transform) = self.reserve_pending_bytes(data, true)?;
+        let decision = transform.as_ref().map(|_| Arc::new(AtomicBool::new(false)));
+        let mut packet = OutgoingPacket::normal(data).with_transform(transform);
+        if let Some(decision) = &decision {
+            packet = packet.with_chunk_batch(ChunkBatchPacket::Start(decision.clone()));
+        }
+        self.queue_outgoing(packet, len)
+            .then_some(ChunkBatchStart(decision))
+    }
+
+    /// Tracks packets that can still be dropped by the writer. The result resolves to
+    /// `true` once written and `false` when cancelled or skipped.
+    pub(super) fn try_enqueue_packet_data_tracked(
+        &self,
+        packet_data: Bytes,
+        batch_start: Option<&ChunkBatchStart>,
+    ) -> Enqueued {
         let Some((packet_data, packet_len, transform)) =
             self.reserve_pending_bytes(packet_data, true)
         else {
             return Enqueued::Dropped;
         };
-        let Some(transform) = transform else {
+        let prerequisite = batch_start.and_then(|start| start.0.as_ref());
+        if transform.is_none() && prerequisite.is_none() {
             return if self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len) {
                 Enqueued::Queued
             } else {
                 Enqueued::Dropped
             };
-        };
+        }
         let (completion_tx, completion_rx) = oneshot::channel();
-        let packet = OutgoingPacket::high_priority(packet_data, completion_tx)
-            .with_transform(Some(transform));
+        let mut packet =
+            OutgoingPacket::high_priority(packet_data, completion_tx).with_transform(transform);
+        if let Some(prerequisite) = prerequisite {
+            packet = packet.with_chunk_batch(ChunkBatchPacket::AfterStart(prerequisite.clone()));
+        }
         if self.queue_outgoing(packet, packet_len) {
             Enqueued::Tracked(completion_rx)
         } else {
