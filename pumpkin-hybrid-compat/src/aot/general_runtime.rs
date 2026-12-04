@@ -440,7 +440,15 @@ impl GeneralModule {
                 unsafe { self.library.get(super::general::INIT_FAILURE.as_bytes()).ok() };
             // SAFETY: as above.
             let reached = site.map_or(0, |site| unsafe { (*site).read_unaligned() });
-            eprintln!("INITFAILED {class}.{name}{descriptor} SITE {} status {}", reached >> 8, reached & 0xff);
+            // SAFETY: as above.
+            let cast: Option<libloading::Symbol<'_, *mut i64>> =
+                unsafe { self.library.get(super::general::REFUSAL_SITE.as_bytes()).ok() };
+            let cast = cast.map_or(0, |site| unsafe { (*site).read_unaligned() });
+            eprintln!(
+                "INITFAILED {class}.{name}{descriptor} SITE {} status {} (last refusal or traced cast: SITE {cast})",
+                reached >> 8,
+                reached & 0xff
+            );
         }
         Ok(outcome)
     }

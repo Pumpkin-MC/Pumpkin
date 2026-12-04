@@ -265,6 +265,30 @@ fn registry_of(field: &str) -> Option<&'static str> {
         "SOUND_EVENT" => "minecraft:sound_event",
         "MOB_EFFECT" => "minecraft:mob_effect",
         "ATTRIBUTE" => "minecraft:attribute",
+        "RECIPE_SERIALIZER" => "minecraft:recipe_serializer",
+        "RECIPE_TYPE" => "minecraft:recipe_type",
+        "PARTICLE_TYPE" => "minecraft:particle_type",
+        "CUSTOM_STAT" => "minecraft:custom_stat",
+        "STAT_TYPE" => "minecraft:stat_type",
+        "TRIGGER_TYPES" => "minecraft:trigger_type",
+        "POINT_OF_INTEREST_TYPE" => "minecraft:point_of_interest_type",
+        "VILLAGER_PROFESSION" => "minecraft:villager_profession",
+        "LOOT_CONDITION_TYPE" => "minecraft:loot_condition_type",
+        "LOOT_FUNCTION_TYPE" => "minecraft:loot_function_type",
+        "LOOT_POOL_ENTRY_TYPE" => "minecraft:loot_pool_entry_type",
+        "COMMAND_ARGUMENT_TYPE" => "minecraft:command_argument_type",
+        "POTION" => "minecraft:potion",
+        "GAME_EVENT" => "minecraft:game_event",
+        "ARMOR_MATERIAL" => "minecraft:armor_material",
+        "SENSOR_TYPE" => "minecraft:sensor_type",
+        "MEMORY_MODULE_TYPE" => "minecraft:memory_module_type",
+        "ACTIVITY" => "minecraft:activity",
+        "SCHEDULE" => "minecraft:schedule",
+        "BLOCK_PREDICATE_TYPE" => "minecraft:block_predicate_type",
+        "PLACEMENT_MODIFIER_TYPE" => "minecraft:worldgen/placement_modifier_type",
+        "STRUCTURE_TYPE" => "minecraft:worldgen/structure_type",
+        "STRUCTURE_PIECE" => "minecraft:worldgen/structure_piece",
+        "STRUCTURE_PROCESSOR" => "minecraft:worldgen/structure_processor",
         _ => return None,
     })
 }
@@ -875,6 +899,13 @@ pub(super) fn serve(
         ("EnchantmentHelper", "hasTag") => Some(0),
         // Statistics Pumpkin does not keep for a mod: awarding one does nothing.
         ("Stats", field) if field.starts_with("static.") => Some(add(Object::Inert)),
+        // A stat's formatter only formats what the client shows.
+        ("StatFormatter", field) if field.starts_with("static.") => Some(add(Object::Inert)),
+        // The pack types a mod's reload listeners name: the client's resources are not the
+        // server's.
+        // shortcut: `SERVER_DATA`'s listeners do not run either, so a mod's own data (Cobblemon's
+        // species) does not load; run them over the mod's data when a mod needs it.
+        ("PackType", "static.CLIENT_RESOURCES" | "static.SERVER_DATA") => Some(add(Object::Inert)),
         ("StatType", "get") => Some(add(Object::Inert)),
         ("Player" | "ServerPlayer", "awardStat") => {
             player(this)?;

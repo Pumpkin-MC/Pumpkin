@@ -273,15 +273,50 @@ public final class Lists {
     }
 
     /** `Comparator.naturalOrder()`: the elements' own `compareTo`, refusing `null`. */
-    @SuppressWarnings("unchecked")
     public static Comparator<Object> naturalOrder() {
-        return (a, b) -> ((Comparable<Object>) Objects.requireNonNull(a)).compareTo(Objects.requireNonNull(b));
+        return (a, b) -> natural(Objects.requireNonNull(a), Objects.requireNonNull(b));
     }
 
     /** `Comparator.reverseOrder()` and `Collections.reverseOrder()`: the natural order turned round. */
-    @SuppressWarnings("unchecked")
     public static Comparator<Object> reverseOrder() {
-        return (a, b) -> ((Comparable<Object>) Objects.requireNonNull(b)).compareTo(Objects.requireNonNull(a));
+        return (a, b) -> natural(Objects.requireNonNull(b), Objects.requireNonNull(a));
+    }
+
+    /**
+     * `a.compareTo(b)`: the boxes and strings by their values, as their own `compareTo` (the
+     * frontend models them, with no `compareTo` of their own to call through `Comparable`), and
+     * any other object through its class's `compareTo`.
+     */
+    @SuppressWarnings("unchecked")
+    static int natural(Object a, Object b) {
+        if (a instanceof String && b instanceof String) {
+            return ((String) a).compareTo((String) b);
+        }
+        if (a instanceof Integer && b instanceof Integer) {
+            return Integer.compare((Integer) a, (Integer) b);
+        }
+        if (a instanceof Long && b instanceof Long) {
+            return Long.compare((Long) a, (Long) b);
+        }
+        if (a instanceof Double && b instanceof Double) {
+            return Double.compare((Double) a, (Double) b);
+        }
+        if (a instanceof Float && b instanceof Float) {
+            return Float.compare((Float) a, (Float) b);
+        }
+        if (a instanceof Short && b instanceof Short) {
+            return (Short) a - (Short) b;
+        }
+        if (a instanceof Byte && b instanceof Byte) {
+            return (Byte) a - (Byte) b;
+        }
+        if (a instanceof Character && b instanceof Character) {
+            return (Character) a - (Character) b;
+        }
+        if (a instanceof Boolean && b instanceof Boolean) {
+            return Boolean.compare((Boolean) a, (Boolean) b);
+        }
+        return ((Comparable<Object>) a).compareTo(b);
     }
 
     /** `Comparator.comparingDouble`: by the keys, compared as `Double.compare`. */

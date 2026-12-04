@@ -1018,12 +1018,16 @@ fn plain_classes(
     }
     // Interfaces of each class, through superclasses, the JAR's superinterfaces and those of the
     // JDK's collection interfaces, so a class that implements `Set` is a `Collection` too.
+    let hierarchy = server_hierarchy();
     let closure = |start: Vec<String>| {
         let mut all = BTreeSet::new();
         let mut work = start;
         while let Some(interface) = work.pop() {
             if let Some(class) = by_name.get(&interface) {
                 work.extend(class.interfaces.iter().map(ToString::to_string));
+            } else if let Some((_, interfaces)) = hierarchy.get(&interface) {
+                // A server interface's own superinterfaces, from the server's hierarchy.
+                work.extend(interfaces.iter().cloned());
             } else if let Some((_, supers)) = JDK_SUPERINTERFACES
                 .iter()
                 .find(|(name, _)| *name == interface)
@@ -1045,7 +1049,8 @@ fn plain_classes(
         }
         let all = closure(start);
         plain.interfaces.extend(all.iter().cloned());
-        plain.implements.insert(name.clone(), all);
+        // Added to what a modelled class already implements (a box is `Comparable`).
+        plain.implements.entry(name.clone()).or_default().extend(all);
     }
     plain.interfaces.extend(
         parsed
@@ -1317,6 +1322,12 @@ fn plain_classes(
                 )]),
             },
         );
+        // Each box is `Comparable`, as `Comparator.naturalOrder()` casts it.
+        plain
+            .implements
+            .entry(name.clone())
+            .or_default()
+            .insert("java/lang/Comparable".to_owned());
         if !matches!(kind, boxes::BoxType::Boolean | boxes::BoxType::Character) {
             plain.supers.insert(name, "java/lang/Number".to_owned());
         }
@@ -1710,6 +1721,30 @@ fn static_fields(parsed: &[ClassFile<'_>], plain: &Plain) -> Statics {
         }
     }
     statics
+}
+
+/// Minecraft's type hierarchy of the instance's version, when the launcher gives one
+/// (`PUMPKIN_HYBRID_HIERARCHY`, see `remap::hierarchy_tsv`): each server class's superclass
+/// and interfaces, so a mod's class that implements a server interface is also each of its
+/// superinterfaces (`ResourceManagerReloadListener` is a `PreparableReloadListener`).
+/// Empty without one: a server interface's superinterfaces are then unknown.
+fn server_hierarchy() -> &'static HashMap<String, (String, Vec<String>)> {
+    static TABLE: std::sync::OnceLock<HashMap<String, (String, Vec<String>)>> = std::sync::OnceLock::new();
+    TABLE.get_or_init(|| {
+        let Some(path) = std::env::var_os("PUMPKIN_HYBRID_HIERARCHY") else {
+            return HashMap::new();
+        };
+        std::fs::read_to_string(path)
+            .unwrap_or_default()
+            .lines()
+            .filter_map(|line| {
+                let mut fields = line.split('\t');
+                let name = fields.next()?.to_owned();
+                let parent = fields.next().unwrap_or_default().to_owned();
+                Some((name, (parent, fields.map(str::to_owned).collect())))
+            })
+            .collect()
+    })
 }
 
 /// Classes Java can initialize here: no `<clinit>` or a compiled one, and a superclass that is
@@ -4736,6 +4771,7 @@ impl Emitter<'_> {
                                 .into_iter()
                                 .filter(|&id| id != foreign)
                                 .collect();
+
                             self.host_instanceof(
                                 &mut b,
                                 slot,
@@ -6684,7 +6720,11 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 85] = [
+const LIBRARY_MODELS: [&[u8]; 87] = [
+    // `Collections`' singletons, views, `reverse`, `sort` and `addAll` (`mixins::library_calls`).
+    include_bytes!("jdk/library/CollectionsOf.class"),
+    // `EnumSet` of the JAR's enums (`mixins::enum_sets`).
+    include_bytes!("jdk/library/EnumSets.class"),
     include_bytes!("jdk/library/Type.class"),
     // A mod's own threads, run to their end by `start()`, and the latch it waits on.
     include_bytes!("jdk/library/Thread.class"),
@@ -7756,6 +7796,7 @@ fn compile_woven(
     mixins::concurrent_maps(&mut parsed);
     mixins::enum_maps(&mut parsed);
     mixins::inherited_statics(&mut parsed);
+    mixins::object_array_clones(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
     let subscribers: BTreeSet<Key> = if neoforge {
         let mods = mixins::neoforge_mods(&parsed, fml.unwrap_or(mixins::Fml::NeoForge))

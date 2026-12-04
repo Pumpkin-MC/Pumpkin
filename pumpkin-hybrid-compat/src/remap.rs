@@ -146,6 +146,56 @@ impl Version {
     }
 }
 
+/// Minecraft's type hierarchy, by Mojang's names: each class's superclass and interfaces, read
+/// from the version's server JAR (the one its bundler nests). Its classes are obfuscated, so
+/// Mojang's mappings of the version name them; a class without a mapping keeps its name.
+/// As TSV: `class superclass interface…` per line.
+pub fn hierarchy_tsv(server: &Path, proguard: &str) -> Result<String> {
+    let mut named = HashMap::new(); // official -> named
+    for line in proguard.lines().filter(|line| !line.starts_with('#') && !line.starts_with(' ')) {
+        if let Some((name, official)) = line.strip_suffix(':').and_then(|line| line.split_once(" -> ")) {
+            named.insert(official.replace('.', "/"), name.replace('.', "/"));
+        }
+    }
+    let rename = |name: &str| named.get(name).cloned().unwrap_or_else(|| name.to_owned());
+    let mut bundler = ZipArchive::new(File::open(server)?)?;
+    let inner = (0..bundler.len())
+        .filter_map(|at| bundler.by_index(at).ok().map(|entry| entry.name().to_owned()))
+        .find(|name| name.starts_with("META-INF/versions/") && name.ends_with(".jar"));
+    let mut bytes = Vec::new();
+    let mut archive = match inner {
+        Some(inner) => {
+            bundler.by_name(&inner)?.read_to_end(&mut bytes)?;
+            ZipArchive::new(std::io::Cursor::new(bytes))?
+        }
+        None => {
+            std::fs::File::open(server)?.read_to_end(&mut bytes)?;
+            ZipArchive::new(std::io::Cursor::new(bytes))?
+        }
+    };
+    let mut rows = Vec::new();
+    for at in 0..archive.len() {
+        let mut entry = archive.by_index(at)?;
+        if !entry.name().ends_with(".class") {
+            continue;
+        }
+        let mut class = Vec::new();
+        entry.read_to_end(&mut class)?;
+        let Ok(parsed) = cafebabe::parse_class(&class) else {
+            continue;
+        };
+        let name = rename(&parsed.this_class);
+        if !name.starts_with("net/minecraft/") && !name.starts_with("com/mojang/") {
+            continue;
+        }
+        let mut row = vec![name, parsed.super_class.as_deref().map_or_else(String::new, |parent| rename(parent))];
+        row.extend(parsed.interfaces.iter().map(|interface| rename(interface)));
+        rows.push(row.join("\t"));
+    }
+    rows.sort();
+    Ok(rows.into_iter().map(|row| row + "\n").collect())
+}
+
 /// The Mojang names of an older version mapped to those of a newer one, joined by Fabric's
 /// intermediary tokens, which stay the same across versions: `ResourceLocation` of 1.21.1 is
 /// `Identifier` of 1.21.11. Only the names that changed are kept.

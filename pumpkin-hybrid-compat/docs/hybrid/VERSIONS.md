@@ -98,3 +98,23 @@ Los mods de 26.3 que usaban el modelo anterior siguen igual: FallingTree 6/6, St
 **Hilos.** `start()` deja el hilo pendiente y `join()` lo ejecuta. Un método que arranca un hilo y lo espera en el mismo método (`CountDownLatch.await` o `join`, como `ShowdownThread.launch`) lo ejecuta al arrancarlo (`mixins::awaited_threads`). Un hilo que nadie espera no corre: es el caso de las descargas de traducciones de Collective, que antes bloqueaban el tick.
 
 Las trazas `PUMPKIN_AOT_TRACE_ENTER` (cada llamada al módulo y cada hueco del host al empezar) y `SKIPPED` (el estado crudo de un caso omitido en el arnés) ayudan a encontrar bloqueos y rechazos.
+
+## La inicialización de Cobblemon, pieza a pieza
+
+Con Gson modelado, la inicialización de Cobblemon pasa por sus `<clinit>` y llega al registro de contenido. Lo que hizo falta, con cada pieza comprobada contra la JVM:
+
+- **La jerarquía de tipos del servidor.** Un cast o un `instanceof` hacia un tipo de Minecraft necesita sus superinterfaces: `ResourceManagerReloadListener` extiende `PreparableReloadListener`. El lanzador la saca del JAR oficial del servidor de la versión (en el lock con su SHA-256), nombrada con el mapeo de Mojang (`remap::hierarchy_tsv`). La guarda en `.aot-cache/hierarchy/<versión>.tsv` y se la pasa al compilador (`PUMPKIN_HYBRID_HIERARCHY`, que entra en la identidad de la caché). Son 6 148 clases en 1.21.1. Una instancia 26.3 no tiene tabla.
+- **El `values()` de los enums de Kotlin.** Kotlin clona `$VALUES` con `Object.clone()` y un cast al arreglo; la llamada pasa a nombrar el tipo del arreglo, como en javac (`mixins::object_array_clones`). En Cobblemon son 224 sitios.
+- **`EnumSet`.** `allOf`, `of` y `noneOf` dan conjuntos en orden de ordinal (`EnumSets`), ya no una lista.
+- **`ConcurrentHashMap` y `ConcurrentMap`.** Campos, parámetros y resultados con esos tipos pasan a `HashMap` y `Map`.
+- **`Collections`.** `singleton`, `singletonMap`, `unmodifiableCollection`, `reverse`, `sort` y `addAll` (`CollectionsOf`).
+- **Orden natural.** `Comparator.naturalOrder`, `reverseOrder` y `Collections.sort` comparan las cajas y las cadenas por su valor.
+- **Codecs inertes.** Un codec de DataFixerUpper o de Minecraft que ningún modelo sirve se construye como un objeto inerte: Cobblemon los crea en sus `<clinit>`. Codificar o decodificar con él queda sin servir y el log lo nombra.
+- **Registros sin modelo.** `Registry.register` en un registro del que el servidor no toma contenido de mods (tipos de receta, partículas, estadísticas…) devuelve el valor, como Minecraft, y el log nombra el registro. Los sonidos de un mod y los componentes con un codec desconocido se quedan en el mod.
+
+Pendiente en esta fase:
+
+- **Datos y paquetes.** Los datos de Cobblemon (especies…) no se cargan, porque los lectores de recarga de `SERVER_DATA` son inertes. Los codecs inertes no codifican.
+- **`compareTo` sobre una caja.** Una llamada directa a `Comparable.compareTo` sobre un tipo en caja, desde el código del mod, no se sirve.
+- **`instanceof BagItemLike`.** Es una interfaz del mod que implementa una clase alojada, en `PlatformRegistry.create`: es el tope actual.
+- **Villager Names.** Se queda bloqueado con la compilación de esta rama; falta una bisección limpia.

@@ -607,11 +607,10 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
-/// `EnumSet.allOf(E.class)` of an enum `E` of the JAR becomes the module's list of `E.values()`
-/// (`Lists.ofArray`), in ordinal order as the set iterates; `EnumSet`'s calls on it are
-/// `Collection`'s (`collection_calls`).
-/// Fields of type `EnumSet` become `Collection`s, which hold such lists.
-/// shortcut: adding a constant twice keeps both; upgrade when a mod adds to such a set.
+/// `EnumSet` of an enum of the JAR is the library's `EnumSets`: `allOf(E.class)` the set of
+/// `E.values()`, and `of` and `noneOf` theirs, `LinkedHashSet`s in ordinal order as an
+/// `EnumSet` iterates; `EnumSet`'s calls on them are `Collection`'s (`collection_calls`).
+/// Fields of type `EnumSet` become `Collection`s, which hold such sets.
 pub(super) fn enum_sets(parsed: &mut [ClassFile<'_>]) {
     let enums: BTreeSet<String> = parsed
         .iter()
@@ -671,10 +670,27 @@ pub(super) fn enum_sets(parsed: &mut [ClassFile<'_>]) {
                 bytecode.opcodes[index - 1].1 =
                     Opcode::Invokestatic(member_ref(&target, "values", &format!("()[L{target};")));
                 bytecode.opcodes[index].1 = Opcode::Invokestatic(member_ref(
-                    "pumpkin/library/Lists",
-                    "ofArray",
-                    "([Ljava/lang/Object;)Ljava/util/List;",
+                    "pumpkin/library/EnumSets",
+                    "allOf",
+                    "([Ljava/lang/Object;)Ljava/util/Set;",
                 ));
+            }
+            // `of` and `noneOf`: the library's, which return a `Set`.
+            for (_, opcode) in &mut bytecode.opcodes {
+                let made = match &*opcode {
+                    Opcode::Invokestatic(call)
+                        if call.class_name == "java/util/EnumSet"
+                            && matches!(call.name_and_type.name.as_ref(), "of" | "noneOf") =>
+                    {
+                        member_ref(
+                            "pumpkin/library/EnumSets",
+                            &call.name_and_type.name,
+                            &call.name_and_type.descriptor.replace(")Ljava/util/EnumSet;", ")Ljava/util/Set;"),
+                        )
+                    }
+                    _ => continue,
+                };
+                *opcode = Opcode::Invokestatic(made);
             }
         }
     }
@@ -1800,6 +1816,34 @@ pub(super) fn string_buffers(parsed: &mut [ClassFile<'_>]) {
                         Opcode::Putstatic(call) if touches(call) => Opcode::Putstatic(rename(call)),
                         _ => continue,
                     };
+                }
+            }
+        }
+    }
+}
+
+/// Kotlin's `values()` of an enum clones `$VALUES` through `Object.clone()` and casts the copy
+/// to the array type, where javac calls `clone()` on the array type itself: the call names the
+/// array type the cast gives, as javac's does, so the frontend's array clone takes it.
+pub(super) fn object_array_clones(parsed: &mut [ClassFile<'_>]) {
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for at in 1..bytecode.opcodes.len() {
+                    let target = match &bytecode.opcodes[at].1 {
+                        Opcode::Checkcast(ObjectArrayType::ArrayType(target)) => target.to_string(),
+                        _ => continue,
+                    };
+                    if let Opcode::Invokevirtual(call) = &bytecode.opcodes[at - 1].1
+                        && call.class_name == "java/lang/Object"
+                        && call.name_and_type.name == "clone"
+                        && call.name_and_type.descriptor == "()Ljava/lang/Object;"
+                    {
+                        bytecode.opcodes[at - 1].1 = Opcode::Invokevirtual(member_ref(&target, "clone", "()Ljava/lang/Object;"));
+                    }
                 }
             }
         }
@@ -3284,6 +3328,53 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
             }
         }
     }
+    // Fields, parameters and results of these types hold the modelled maps: `HashMap` and `Map`.
+    let retype = |text: &str| {
+        text.replace("Ljava/util/concurrent/ConcurrentHashMap;", "Ljava/util/HashMap;")
+            .replace("Ljava/util/concurrent/ConcurrentMap;", "Ljava/util/Map;")
+    };
+    let mentions = |text: &str| text.contains("Ljava/util/concurrent/ConcurrentHashMap;") || text.contains("Ljava/util/concurrent/ConcurrentMap;");
+    for class in parsed.iter_mut() {
+        for field in &mut class.fields {
+            let descriptor = field.descriptor.to_string();
+            if mentions(&descriptor)
+                && let Some(name) = retype(&descriptor).strip_prefix('L').and_then(|rest| rest.strip_suffix(';')).map(str::to_owned)
+                && let Ok(name) = ClassName::try_from(Cow::Owned(name))
+            {
+                field.descriptor = cafebabe::descriptors::FieldDescriptor { dimensions: 0, field_type: FieldType::Object(name) };
+            }
+        }
+        for method in &mut class.methods {
+            let descriptor = method.descriptor.to_string();
+            if mentions(&descriptor)
+                && let Some(retyped) = method_descriptor(&retype(&descriptor))
+            {
+                method.descriptor = retyped;
+            }
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    let renamed = |call: &MemberRef<'_>| member_ref(&call.class_name, &call.name_and_type.name, &retype(&call.name_and_type.descriptor));
+                    let replacement = match &*opcode {
+                        Opcode::Getfield(call) if mentions(&call.name_and_type.descriptor) => Opcode::Getfield(renamed(call)),
+                        Opcode::Putfield(call) if mentions(&call.name_and_type.descriptor) => Opcode::Putfield(renamed(call)),
+                        Opcode::Getstatic(call) if mentions(&call.name_and_type.descriptor) => Opcode::Getstatic(renamed(call)),
+                        Opcode::Putstatic(call) if mentions(&call.name_and_type.descriptor) => Opcode::Putstatic(renamed(call)),
+                        Opcode::Invokevirtual(call) if mentions(&call.name_and_type.descriptor) => Opcode::Invokevirtual(renamed(call)),
+                        Opcode::Invokestatic(call) if mentions(&call.name_and_type.descriptor) => Opcode::Invokestatic(renamed(call)),
+                        Opcode::Invokespecial(call) if mentions(&call.name_and_type.descriptor) => Opcode::Invokespecial(renamed(call)),
+                        Opcode::Invokeinterface(call, count) if mentions(&call.name_and_type.descriptor) => {
+                            Opcode::Invokeinterface(renamed(call), *count)
+                        }
+                        _ => continue,
+                    };
+                    *opcode = replacement;
+                }
+            }
+        }
+    }
 }
 
 pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
@@ -3548,6 +3639,17 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
             (false, "java/util/Collections", "singletonList", "(Ljava/lang/Object;)Ljava/util/List;") => {
                 (LISTS, "singletonList", "(Ljava/lang/Object;)Ljava/util/List;".to_owned())
             }
+            (
+                false,
+                "java/util/Collections",
+                name @ ("singleton" | "singletonMap" | "unmodifiableCollection" | "reverse" | "sort" | "addAll"),
+                descriptor @ ("(Ljava/lang/Object;)Ljava/util/Set;"
+                | "(Ljava/lang/Object;Ljava/lang/Object;)Ljava/util/Map;"
+                | "(Ljava/util/Collection;)Ljava/util/Collection;"
+                | "(Ljava/util/List;)V"
+                | "(Ljava/util/List;Ljava/util/Comparator;)V"
+                | "(Ljava/util/Collection;[Ljava/lang/Object;)Z"),
+            ) => ("pumpkin/library/CollectionsOf", name, descriptor.to_owned()),
             (false, "java/util/Collections", "swap", "(Ljava/util/List;II)V") => {
                 (LISTS, "swap", "(Ljava/util/List;II)V".to_owned())
             }

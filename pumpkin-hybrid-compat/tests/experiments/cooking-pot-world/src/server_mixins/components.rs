@@ -19,6 +19,9 @@ pub(super) enum Codec {
     Int(i32),
     Double,
     Unit,
+    /// A codec the model does not read (a record's, an inert one): the type is the mod's,
+    /// not persisted by the server.
+    Opaque,
 }
 
 /// A stream codec: `VAR_INT`, `DOUBLE` or `StreamCodec.unit`.
@@ -137,6 +140,13 @@ pub(super) fn serve(
                 ("networkSynchronized", Some(Object::StreamCodec(stream))) => {
                     with(index, |t| t.stream = Some(stream))?;
                 }
+                // shortcut: a component type of another codec stays the mod's: its values live
+                // on the mod's objects and the server does not save or send them; model the
+                // codec when a mod's component must persist.
+                ("persistent", Some(_)) => {
+                    with(index, |t| t.persistent = Some(Codec::Opaque))?;
+                }
+                ("networkSynchronized", Some(_)) => {}
                 // The cache only saves encoding work.
                 ("cacheEncoding", _) => {}
                 ("build", _) => return Some(add(Object::ComponentType(index))),
@@ -200,12 +210,15 @@ pub(super) fn serve(
                 return None;
             };
             let built = with(index, |t| *t)?;
+            if built.persistent == Some(Codec::Opaque) {
+                return Some(arguments[2]);
+            }
             let kind = match (built.persistent, built.stream) {
                 (Some(Codec::Int(min)), _) => ModCodec::Int { min },
                 (Some(Codec::Double), _) | (None, Some(Stream::Double)) => ModCodec::Double,
                 (Some(Codec::Unit), _) | (None, Some(Stream::Unit)) => ModCodec::Unit,
                 (None, Some(Stream::VarInt)) => ModCodec::Int { min: i32::MIN },
-                (None, None) => return None,
+                (None, None) | (Some(Codec::Opaque), _) => return None,
             };
             let slot = register(
                 &id,

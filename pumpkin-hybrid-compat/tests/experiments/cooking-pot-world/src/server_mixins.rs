@@ -778,6 +778,8 @@ enum Object {
     BukkitFuture(i64),
     /// An Adventure component, colour, decoration, click event and serializer.
     Adventure(TextComponent),
+    /// A codec no model serves (`inert_codec`).
+    InertCodec,
     /// GraalVM's polyglot objects: a script's context, its values and their builders.
     Polyglot(polyglot::Polyglot),
     AdventureColour(adventure::Colour),
@@ -994,6 +996,7 @@ fn lasting(object: &Object) -> bool {
             | Object::BukkitPermission(_)
             | Object::BukkitPermissionDefault(_)
             | Object::Polyglot(_)
+            | Object::InertCodec
             | Object::AdventureColour(_)
             | Object::AdventureDecoration(_)
             | Object::AdventureSerializer(_)
@@ -1831,7 +1834,9 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
     if *TRACE_ENTER.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE_ENTER").is_some()) {
         eprintln!("ENTER {}.{}", slot.class, slot.name);
     }
-    let answer = serve_slot(slot, receiver, arguments);
+    let answer = serve_slot(slot, receiver, arguments)
+        .or_else(|| inert_codec(slot, receiver))
+        .or_else(|| unmodelled_registration(slot, arguments));
     if let Some(started) = started
         && started.elapsed().as_millis() > 1000
     {
@@ -1862,6 +1867,59 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
         }
     }
     answer
+}
+
+/// A codec a mod builds that no model serves: DataFixerUpper's and Minecraft's codecs, stream
+/// codecs and their builders. A mod makes them in its static initializers and keeps them for
+/// its data and its packets, so what builds one (a factory, a static field, a call on another
+/// such codec) gives an inert codec, and encoding or decoding with it stays unserved, which
+/// the log names at that use.
+// shortcut: data and packets of a mod that go through an unmodelled codec fail where used;
+// model the codec (`components`, `block_entities`, `saved_data`) when a mod reaches that use.
+fn inert_codec(slot: &HostSlot, receiver: Option<u64>) -> Option<i64> {
+    let returned = slot.descriptor.rsplit_once(')').map(|(_, returned)| returned)?;
+    let codec_like = |name: &str| {
+        name.starts_with("Lcom/mojang/serialization/")
+            || name.starts_with("Lcom/mojang/datafixers/")
+            || name.starts_with("Lnet/minecraft/network/codec/")
+            || name.ends_with("Codec;")
+    };
+    let inert = matches!(get(receiver), Some(Object::InertCodec));
+    if slot.name == "instanceof" {
+        return inert.then_some(1);
+    }
+    let builds = codec_like(returned)
+        && !returned.starts_with("Lcom/mojang/serialization/DataResult;")
+        && !returned.starts_with("Lcom/mojang/serialization/Dynamic;");
+    builds.then(|| add(Object::InertCodec))
+}
+
+/// A registration no model serves: `Registry.register` into a registry whose content the server
+/// does not take from mods (recipe types, particles, stats…) gives back the value, as
+/// Minecraft's does, and the log names the registry once; `registerForHolder` and a sound event
+/// a mod makes are inert. The mod keeps working with its own objects.
+// shortcut: such content does nothing in the server (a mod's particles, recipe types, sounds);
+// model its registry when a mod's content of that kind must act.
+fn unmodelled_registration(slot: &HostSlot, arguments: &[i64]) -> Option<i64> {
+    static NAMED: Mutex<Vec<String>> = Mutex::new(Vec::new());
+    let class = slot.class.rsplit('/').next().unwrap_or_default();
+    match (class, slot.name.as_str()) {
+        ("Registry", "register") if arguments.len() == 3 => {
+            let registry = match argument(arguments[0]) {
+                Some(Object::BuiltInRegistry(registry) | Object::RegistryKey(registry)) => registry.to_owned(),
+                _ => "?".to_owned(),
+            };
+            let mut named = NAMED.lock().unwrap_or_else(PoisonError::into_inner);
+            if !named.contains(&registry) {
+                warn(&format!("Registro {registry}: lo que el mod registra queda en el mod"));
+                named.push(registry);
+            }
+            Some(arguments[2])
+        }
+        ("Registry", "registerForHolder") => Some(add(Object::Inert)),
+        ("SoundEvent", "createVariableRangeEvent" | "createFixedRangeEvent") => Some(add(Object::Inert)),
+        _ => None,
+    }
 }
 
 /// The slots a `NeighborNotifyEvent` listener calls on every notification, answered before the

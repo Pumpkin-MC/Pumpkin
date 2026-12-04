@@ -355,6 +355,11 @@ pub fn general_cached_group(
         Some(general::Fml::Bukkit) => options.push("bukkit"),
         None => {}
     }
+    // The server's type hierarchy the module was compiled with (`general::server_hierarchy`).
+    let hierarchy = std::env::var("PUMPKIN_HYBRID_HIERARCHY").unwrap_or_default();
+    if !hierarchy.is_empty() {
+        options.push(hierarchy.as_str());
+    }
     let identity = general_identity(jars, &options)?;
     let out = cache.join(&identity);
     if out.join("manifest.tsv").is_file() && out.join("module.so").is_file() {

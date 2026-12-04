@@ -236,6 +236,9 @@ fn execute() -> Result<()> {
             if let Some(api) = content_profile::api_bridge(&instance, plan.minecraft)? {
                 process.env("PUMPKIN_HYBRID_API", api);
             }
+            if let Some(hierarchy) = content_profile::minecraft_hierarchy(&instance, plan.minecraft)? {
+                process.env("PUMPKIN_HYBRID_HIERARCHY", hierarchy);
+            }
             process.current_dir(&instance).arg(
                 plan.pot
                     .as_deref()

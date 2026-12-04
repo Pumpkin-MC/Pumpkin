@@ -462,7 +462,7 @@ pub(super) fn serve(
             };
             Some(add(Object::ModDataResult(decode(index, &tag).map(Box::new))))
         }
-        ("Codec", "instanceof") => Some(i64::from(matches!(this, Some(Object::ModCodec(_))))),
+        ("Codec", "instanceof") => Some(i64::from(matches!(this, Some(Object::ModCodec(_) | Object::InertCodec)))),
         // `Dynamic.renameField(from, to)`: the same value with the field renamed, when it has it.
         ("Dynamic", "renameField") => {
             let Some(Object::Dynamic(tag)) = this else { return Some(None) };

@@ -1407,6 +1407,33 @@ pub(crate) fn api_bridge(instance: &Path, release: &str) -> Result<Option<PathBu
     Ok(Some(path))
 }
 
+/// Minecraft's type hierarchy for an older version's instance (`remap::hierarchy_tsv`), from
+/// the version's official server (`mappings-artifacts.lock`), into
+/// `.aot-cache/hierarchy/<release>.tsv`: the compiler closes the server's interfaces over it.
+/// None for 26.3.
+// shortcut: 1.21.1 only, as `api_bridge`.
+pub(crate) fn minecraft_hierarchy(instance: &Path, release: &str) -> Result<Option<PathBuf>> {
+    if release != "1.21.1" {
+        return Ok(None);
+    }
+    let path = instance.join(".aot-cache/hierarchy/1.21.1.tsv");
+    if !path.is_file() {
+        let line = include_str!("../mappings-artifacts.lock")
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some("server-1.21.1"))
+            .ok_or("mappings-artifacts.lock: falta server-1.21.1")?;
+        let server = Artifact::parse(line)?;
+        server.install(instance)?;
+        let table = pumpkin_hybrid_compat::remap::hierarchy_tsv(
+            &instance.join(server.path),
+            &mapping(instance, "mojang-1.21.1")?,
+        )?;
+        fs::create_dir_all(instance.join(".aot-cache/hierarchy"))?;
+        fs::write(&path, table)?;
+    }
+    Ok(Some(path))
+}
+
 fn remapped(
     instance: &Path,
     path: &Path,
