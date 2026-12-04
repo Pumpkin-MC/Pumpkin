@@ -104,17 +104,20 @@ pub async fn run_passenger_chunk_view_test(
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
 
-    // Let the last rotation packets reach the server.
-    for _ in 0..10 {
-        server.tick();
-        tokio::time::sleep(Duration::from_millis(10)).await;
-    }
-
+    // Poll until the last rotation packets have reached the server.
     let expected = player.get_entity().chunk_pos.load();
     if expected == start {
         return Err("The passenger never left its starting chunk".to_string());
     }
-    let watched = player.watched_section.load().center;
+    let mut watched = player.watched_section.load().center;
+    for _ in 0..MAX_POLL_TICKS {
+        server.tick();
+        tokio::time::sleep(Duration::from_millis(5)).await;
+        watched = player.watched_section.load().center;
+        if watched == expected {
+            break;
+        }
+    }
     if watched != expected {
         return Err(format!(
             "Passenger chunk view stayed at {watched:?}, expected {expected:?}"
