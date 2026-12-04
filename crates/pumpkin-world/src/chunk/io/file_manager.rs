@@ -27,7 +27,7 @@ use crate::{
     level::LevelFolder,
 };
 
-use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_blocking};
+use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io};
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -72,7 +72,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             .get_or_try_init(|| async {
                 let path = self.path.clone();
                 let region = self.region;
-                let file = run_blocking(move || R::open(&path, region))
+                let file = run_io(move || R::open(&path, region))
                     .await
                     .map_err(|_| {
                         ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
@@ -150,7 +150,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             return Vec::new();
         }
         let positions: Vec<_> = pending_chunks.iter().map(|(pos, _)| *pos).collect();
-        run_blocking(move || {
+        run_cpu(move || {
             pending_chunks
                 .into_par_iter()
                 .map(|(pos, chunk)| {
@@ -203,8 +203,8 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         );
         let retry = chunks.clone();
         let entry = self.clone();
-        let result = run_blocking(move || {
-            let encoded: Vec<_> = chunks
+        let encoded = run_cpu(move || {
+            chunks
                 .into_par_iter()
                 .map(|(index, chunk)| {
                     // A mutation during serialization must mark the chunk dirty again.
@@ -217,42 +217,49 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     }
                     R::encode_chunk(nbt, &config).map(|chunk| Some((index, hash, chunk)))
                 })
-                .collect();
-            let Some(state) = entry.state() else {
-                return Ok(());
-            };
-            let mut state = state
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut error = None;
-            let mut staged = false;
-            for chunk in encoded {
-                match chunk {
-                    Ok(Some((index, hash, chunk))) => {
-                        state.file.stage_chunk(index, chunk);
-                        entry.hashes[index].store(hash, Ordering::Relaxed);
-                        staged = true;
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        error.get_or_insert(err);
-                    }
-                }
-            }
-            if staged {
-                state.staged_since.get_or_insert_with(Instant::now);
-                if R::FLUSH_DELAY.is_zero() {
-                    state
-                        .file
-                        .flush(false)
-                        .map_err(ChunkWritingError::IoError)?;
-                    state.staged_since = None;
-                }
-            }
-            error.map_or(Ok(()), Err)
+                .collect::<Vec<_>>()
         })
-        .await
-        .unwrap_or_else(|_| {
+        .await;
+        let entry = self.clone();
+        let staged = match encoded {
+            Ok(encoded) => run_io(move || {
+                let Some(state) = entry.state() else {
+                    return Ok(());
+                };
+                let mut state = state
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut error = None;
+                let mut staged = false;
+                for chunk in encoded {
+                    match chunk {
+                        Ok(Some((index, hash, chunk))) => {
+                            state.file.stage_chunk(index, chunk);
+                            entry.hashes[index].store(hash, Ordering::Relaxed);
+                            staged = true;
+                        }
+                        Ok(None) => {}
+                        Err(err) => {
+                            error.get_or_insert(err);
+                        }
+                    }
+                }
+                if staged {
+                    state.staged_since.get_or_insert_with(Instant::now);
+                    if R::FLUSH_DELAY.is_zero() {
+                        state
+                            .file
+                            .flush(false)
+                            .map_err(ChunkWritingError::IoError)?;
+                        state.staged_since = None;
+                    }
+                }
+                error.map_or(Ok(()), Err)
+            })
+            .await,
+            Err(err) => Err(err),
+        };
+        let result = staged.unwrap_or_else(|_| {
             Err(ChunkWritingError::IoError(std::io::Error::other(
                 "chunk save task failed",
             )))
@@ -359,7 +366,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             }
         }))
         .await;
-        let result = run_blocking(move || {
+        let result = run_io(move || {
             for entry in entries {
                 if let Err(err) = entry.flush(sync, only_due) {
                     error!("Failed writing region file: {err}");
@@ -420,7 +427,7 @@ where
                 }
 
                 let read_entry = entry.clone();
-                let Ok(raw_chunks) = run_blocking(move || {
+                let Ok(raw_chunks) = run_io(move || {
                     let Some(state) = read_entry.state() else {
                         return Vec::new();
                     };
@@ -608,7 +615,7 @@ where
         }
 
         let delete_entry = entry.clone();
-        let deleted_from_file = run_blocking(move || {
+        let deleted_from_file = run_io(move || {
             let Some(state) = delete_entry.state() else {
                 return false;
             };
