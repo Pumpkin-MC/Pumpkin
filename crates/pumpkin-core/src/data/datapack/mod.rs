@@ -372,24 +372,26 @@ impl DatapackManager {
         // Vanilla only reloads loot, predicates, modifiers, advancements and recipes. Biomes,
         // damage types and the other synced registries keep their startup contents, so the raw
         // IDs clients, chunks and plugins hold stay valid.
-        if !self.dynamic_registry_manager.is_frozen() {
-            for (id, entry) in &damage_type_registry {
-                all_dynamic_registries
-                    .entry("minecraft:damage_type".to_string())
-                    .or_default()
-                    .insert(id.clone(), entry.to_registry_entry());
-            }
-            self.dynamic_registry_manager
-                .apply_custom_registries(&all_dynamic_registries);
-            *self
-                .damage_types
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
-            *self
-                .dynamic_registries
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = all_dynamic_registries;
+        for (id, entry) in &damage_type_registry {
+            all_dynamic_registries
+                .entry("minecraft:damage_type".to_string())
+                .or_default()
+                .insert(id.clone(), entry.to_registry_entry());
         }
+        self.dynamic_registry_manager.apply_custom_registries(
+            all_dynamic_registries,
+            |registries| {
+                register_command_damage_types(&damage_type_registry);
+                *self
+                    .damage_types
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = damage_type_registry;
+                *self
+                    .dynamic_registries
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = registries;
+            },
+        );
         *self
             .loot_tables
             .write()
@@ -1847,8 +1849,6 @@ fn build_damage_type_registry(
 ) -> DamageTypeRegistry {
     let mut damage_type_registry: DamageTypeRegistry = HashMap::new();
     let mut next_custom_id = 51u8;
-    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
-    let mut names = Vec::new();
 
     let mut sorted_ids: Vec<String> = all_damage_type_defs.keys().cloned().collect();
     sorted_ids.sort();
@@ -1871,10 +1871,6 @@ fn build_damage_type_registry(
 
         let dt = damage_type_loader::to_damage_type(numeric_id, &def);
         let nbt_data = damage_type_loader::to_registry_nbt_bytes(&def);
-        let leaked_dt = Box::leak(Box::new(dt));
-        static_map.insert(id.clone(), leaked_dt);
-        static_map.insert(path.to_string(), leaked_dt);
-        names.push(id.clone());
 
         damage_type_registry.insert(
             id.clone(),
@@ -1888,12 +1884,24 @@ fn build_damage_type_registry(
         );
     }
 
+    damage_type_registry
+}
+
+fn register_command_damage_types(registry: &DamageTypeRegistry) {
+    let mut names: Vec<_> = registry.keys().cloned().collect();
+    names.sort();
+    let mut static_map: HashMap<String, &'static DamageType> = HashMap::new();
+    for id in &names {
+        let path = id.split_once(':').map_or(id.as_str(), |(_, p)| p);
+        let damage_type = Box::leak(Box::new(registry[id].damage_type));
+        static_map.insert(id.clone(), damage_type);
+        static_map.insert(path.to_string(), damage_type);
+    }
+
     pumpkin_command::argument_types::resource::register_dynamic_damage_types(
         Box::new(move |req_id: &str| static_map.get(req_id).copied()),
         names,
     );
-
-    damage_type_registry
 }
 
 struct PackContentAccumulators<'a> {
