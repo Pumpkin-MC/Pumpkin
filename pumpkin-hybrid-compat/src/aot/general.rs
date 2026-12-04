@@ -7693,7 +7693,14 @@ fn compile_woven(
         mixins::map_put_all(&mut parsed);
         mixins::enum_sets(&mut parsed);
         mixins::collection_calls(&mut parsed);
-        mixins::gson_bindings(&mut parsed);
+        // The model's bindings, unless the group brings Gson itself (a version's library).
+        let gson_model = parsed.iter().any(|class| {
+            &*class.this_class == "com/google/gson/Gson"
+                && class.methods.iter().any(|method| method.name == "fromJsonObject")
+        });
+        if gson_model || !parsed.iter().any(|class| &*class.this_class == "com/google/gson/Gson") {
+            mixins::gson_bindings(&mut parsed);
+        }
         mixins::dusk_config_bindings(&mut parsed);
         if mixins::collective_globals(&mut parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/CollectiveGlobals")

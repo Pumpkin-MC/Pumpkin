@@ -2,3 +2,4 @@ intermediary-1.21.1 .aot-cache/mappings/intermediary-1.21.1-v2.jar e8bd6a4c39e23
 mojang-1.21.1 .aot-cache/mappings/client-1.21.1.txt 140c47931cccc8fc9e4c22d7603e2d714d1a953a146f51ea7397d95c955536ec https://piston-data.mojang.com/v1/objects/2244b6f072256667bcd9a73df124d6c58de77992/client.txt
 intermediary-1.21.11 .aot-cache/mappings/intermediary-1.21.11-v2.jar f45b9530d0becae596fd48743e3ee1733cc2cdc69128cdb7d8d3571de163ab87 https://maven.fabricmc.net/net/fabricmc/intermediary/1.21.11/intermediary-1.21.11-v2.jar
 mojang-1.21.11 .aot-cache/mappings/client-1.21.11.txt 517799a8485e107e932dc1bd27c002b2d0b9207eb2396b685bcfe6c3321a9fbd https://piston-data.mojang.com/v1/objects/031a68bebf55d824f66d6573d8c752f0e1bf232a/client.txt
+server-1.21.1 .aot-cache/minecraft/server-1.21.1.jar e3bc55693e93cda0188f2e60aea28113fc647c5e85a15fa3d1b347349231b4bb https://piston-data.mojang.com/v1/objects/59353fb40c36d304f2035d51e7d6e6baa98dc05c/server.jar

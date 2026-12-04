@@ -640,7 +640,10 @@ impl ContentProfile {
         }
         let bukkit_code = code_plugins(instance, command_blocker.as_deref())?;
         let minecraft = dependencies::minecraft_version(&fabric_mods)?;
-        let code = with_nested_libraries(instance, code, &fabric_mods)?;
+        let mut code = with_nested_libraries(instance, code, &fabric_mods)?;
+        if !code.is_empty() {
+            code.extend(version_libraries(instance, minecraft)?);
+        }
         Ok(ContentPlan {
             loader,
             pot,
@@ -1405,6 +1408,63 @@ pub(crate) fn api_bridge(instance: &Path, release: &str) -> Result<Option<PathBu
         fs::write(&path, bridge.to_tsv())?;
     }
     Ok(Some(path))
+}
+
+/// The libraries of an older version's server that its mods' code compiles with, as a nested
+/// library does: those the frontend models for 26.3 only as the configs of 26.3's mods use
+/// them. Gson 2.10.1 of 1.21.1, which Cobblemon's data loading uses in full. Taken from the
+/// version's official server (`mappings-artifacts.lock`), each checked against the SHA-256 its
+/// `META-INF/libraries.list` gives, into `.aot-cache/libraries/`.
+// shortcut: 1.21.1 only, as `api_bridge`; a version's libraries go here with its server.
+const VERSION_LIBRARIES: [&str; 1] = ["com/google/code/gson/gson/"];
+
+fn version_libraries(instance: &Path, release: &str) -> Result<Vec<PathBuf>> {
+    use sha2::Digest;
+    if release != "1.21.1" {
+        return Ok(Vec::new());
+    }
+    let line = include_str!("../mappings-artifacts.lock")
+        .lines()
+        .find(|line| line.split_whitespace().next() == Some("server-1.21.1"))
+        .ok_or("mappings-artifacts.lock: falta server-1.21.1")?;
+    let server = Artifact::parse(line)?;
+    let mut found = Vec::new();
+    let mut archive: Option<ZipArchive<File>> = None;
+    let mut list = String::new();
+    for wanted in VERSION_LIBRARIES {
+        if list.is_empty() {
+            server.install(instance)?;
+            let mut opened = ZipArchive::new(File::open(instance.join(server.path))?)?;
+            opened.by_name("META-INF/libraries.list")?.read_to_string(&mut list)?;
+            archive = Some(opened);
+        }
+        let (hash, path) = list
+            .lines()
+            .filter_map(|line| {
+                let fields: Vec<&str> = line.split('\t').collect();
+                Some((*fields.first()?, *fields.get(2)?))
+            })
+            .find(|(_, path)| path.starts_with(wanted))
+            .ok_or_else(|| format!("{}: sin la biblioteca {wanted}", server.path))?;
+        let name = Path::new(path).file_name().ok_or("biblioteca sin nombre")?;
+        let target = Path::new(".aot-cache/libraries").join(name);
+        if !instance.join(&target).is_file() {
+            let mut bytes = Vec::new();
+            archive
+                .as_mut()
+                .ok_or("servidor sin abrir")?
+                .by_name(&format!("META-INF/libraries/{path}"))?
+                .read_to_end(&mut bytes)?;
+            let digest: String = sha2::Sha256::digest(&bytes).iter().map(|byte| format!("{byte:02x}")).collect();
+            if digest != hash {
+                return Err(format!("{path}: SHA-256 {digest}, se esperaba {hash}").into());
+            }
+            fs::create_dir_all(instance.join(".aot-cache/libraries"))?;
+            fs::write(instance.join(&target), bytes)?;
+        }
+        found.push(target);
+    }
+    Ok(found)
 }
 
 fn remapped(
