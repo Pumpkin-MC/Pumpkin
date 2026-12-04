@@ -1640,7 +1640,9 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             {
                 world.level.world_gen.rcu(|current| match &**current {
                     WorldGenerator::Hybrid(hybrid) => hybrid
-                        .without_overlays(|overlay| overlay.id == overlay_id)
+                        .without_overlays(|overlay| {
+                            overlay.id == overlay_id && Arc::ptr_eq(&overlay.generator, &worker)
+                        })
                         .map_or_else(
                             || Arc::clone(current),
                             |next| Arc::new(WorldGenerator::Hybrid(Box::new(next))),
