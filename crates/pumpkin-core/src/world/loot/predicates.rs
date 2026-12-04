@@ -13,6 +13,7 @@ use pumpkin_data::{
 use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
 use pumpkin_util::loot_table::LootNumberProvider;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::RandomImpl;
 use serde_json::Value;
 
@@ -165,6 +166,26 @@ fn entity_matches(
                     expected,
                     &LootContextParameters {
                         position: Some(stepping_pos),
+                        world: Some(world),
+                        ..params.clone()
+                    },
+                )
+            }
+            "movement_affected_by" => {
+                let below = entity
+                    .get_entity()
+                    .get_block_pos_below_that_affects_my_movement();
+                let world_arc = entity.get_entity().world.load();
+                let world = params.world.unwrap_or(&world_arc);
+                matches_location(
+                    [0, 0, 0],
+                    expected,
+                    &LootContextParameters {
+                        position: Some(Vector3::new(
+                            f64::from(below.0.x) + 0.5,
+                            f64::from(below.0.y) + 0.5,
+                            f64::from(below.0.z) + 0.5,
+                        )),
                         world: Some(world),
                         ..params.clone()
                     },

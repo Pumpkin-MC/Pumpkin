@@ -343,6 +343,9 @@ impl<R: Fn(&str) -> Option<Value>> Parser<'_, R> {
                     .cloned()
                     .unwrap_or_else(|| serde_json::json!({})),
             ),
+            "enchantment_active_check" => Condition::EnchantmentActiveCheck {
+                active: value.get("active").and_then(Value::as_bool)?,
+            },
             "weather_check" => Condition::WeatherCheck {
                 raining: value.get("raining").and_then(Value::as_bool),
                 thundering: value.get("thundering").and_then(Value::as_bool),

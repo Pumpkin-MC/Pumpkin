@@ -329,6 +329,33 @@ fn parse_entity_effect(val: &serde_json::Value) -> TokenStream {
                     }
                 }
             }
+            "minecraft:attribute" => {
+                let id = obj.get("id").and_then(|s| s.as_str()).unwrap_or("");
+                let attribute = obj.get("attribute").and_then(|s| s.as_str()).unwrap_or("");
+                let attribute = attribute.strip_prefix("minecraft:").unwrap_or(attribute);
+                let attribute =
+                    format_ident!("{}", attribute.replace('.', "_").to_shouty_snake_case());
+                let amount =
+                    parse_level_based_value(obj.get("amount").unwrap_or(&serde_json::Value::Null));
+                let operation = match obj.get("operation").and_then(|s| s.as_str()) {
+                    Some("add_multiplied_base") => {
+                        quote! { EnchantmentAttributeOperation::AddMultipliedBase }
+                    }
+                    Some("add_multiplied_total") => {
+                        quote! { EnchantmentAttributeOperation::AddMultipliedTotal }
+                    }
+                    Some("add_value") => quote! { EnchantmentAttributeOperation::AddValue },
+                    other => panic!("unsupported attribute operation {other:?}"),
+                };
+                quote! {
+                    EnchantmentEntityEffect::Attribute {
+                        id: #id,
+                        attribute: &crate::attributes::Attributes::#attribute,
+                        amount: #amount,
+                        operation: #operation,
+                    }
+                }
+            }
             "minecraft:change_item_damage" => {
                 let amount =
                     parse_level_based_value(obj.get("amount").unwrap_or(&serde_json::Value::Null));
@@ -750,7 +777,10 @@ fn parse_value_effect(val: &serde_json::Value) -> TokenStream {
     }
 }
 
-fn parse_conditional_entity_effects(val: Option<&serde_json::Value>) -> TokenStream {
+fn parse_conditional_entity_effects(
+    val: Option<&serde_json::Value>,
+    generator: &mut LootConditionGenerator,
+) -> TokenStream {
     let effects: Vec<TokenStream> = val
         .and_then(|v| v.as_array())
         .map(|arr| {
@@ -758,7 +788,8 @@ fn parse_conditional_entity_effects(val: Option<&serde_json::Value>) -> TokenStr
                 .map(|item| {
                     let eff = item.get("effect").unwrap_or(item);
                     let eff_tokens = parse_entity_effect(eff);
-                    quote! { ConditionalEffect { effect: #eff_tokens } }
+                    let requirements = parse_requirements(item, generator);
+                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: #requirements } }
                 })
                 .collect()
         })
@@ -832,7 +863,7 @@ fn parse_conditional_value_effects(val: Option<&serde_json::Value>) -> TokenStre
                 .map(|item| {
                     let eff = item.get("effect").unwrap_or(item);
                     let eff_tokens = parse_value_effect(eff);
-                    quote! { ConditionalEffect { effect: #eff_tokens } }
+                    quote! { ConditionalEffect { effect: #eff_tokens, requirements: None } }
                 })
                 .collect()
         })
@@ -1102,8 +1133,10 @@ pub fn build() -> TokenStream {
         let translate = translate.to_string();
 
         let effects_map = enchantment.effects;
-        let projectile_spawned =
-            parse_conditional_entity_effects(effects_map.get("minecraft:projectile_spawned"));
+        let projectile_spawned = parse_conditional_entity_effects(
+            effects_map.get("minecraft:projectile_spawned"),
+            &mut requirements_generator,
+        );
         let post_attack = parse_targeted_conditional_entity_effects(
             effects_map.get("minecraft:post_attack"),
             &mut requirements_generator,
@@ -1121,7 +1154,10 @@ pub fn build() -> TokenStream {
             parse_conditional_value_effects(effects_map.get("minecraft:armor_effectiveness"));
         let damage_protection =
             parse_conditional_value_effects(effects_map.get("minecraft:damage_protection"));
-        let hit_block = parse_conditional_entity_effects(effects_map.get("minecraft:hit_block"));
+        let hit_block = parse_conditional_entity_effects(
+            effects_map.get("minecraft:hit_block"),
+            &mut requirements_generator,
+        );
         let item_damage = parse_conditional_value_effects(effects_map.get("minecraft:item_damage"));
         let equipment_drops = parse_targeted_conditional_value_effects(
             effects_map.get("minecraft:equipment_drops"),
@@ -1147,8 +1183,10 @@ pub fn build() -> TokenStream {
             parse_optional_value_effect(effects_map.get("minecraft:trident_spin_attack_strength"));
         let crossbow_charge_time =
             parse_optional_value_effect(effects_map.get("minecraft:crossbow_charge_time"));
-        let location_changed =
-            parse_conditional_entity_effects(effects_map.get("minecraft:location_changed"));
+        let location_changed = parse_conditional_entity_effects(
+            effects_map.get("minecraft:location_changed"),
+            &mut requirements_generator,
+        );
         let prevent_armor_change = effects_map.contains_key("minecraft:prevent_armor_change");
         let prevent_equipment_drop = effects_map.contains_key("minecraft:prevent_equipment_drop");
 
@@ -1351,9 +1389,10 @@ pub fn build() -> TokenStream {
             pub requirements: Option<LootCondition>,
         }
 
-        #[derive(Clone, Debug, PartialEq, Eq)]
+        #[derive(Clone, Debug)]
         pub struct ConditionalEffect<T> {
             pub effect: T,
+            pub requirements: Option<LootCondition>,
         }
 
         #[derive(Clone, Debug, PartialEq)]
@@ -1374,8 +1413,21 @@ pub fn build() -> TokenStream {
             AllOf(&'static [ReplaceDiskPredicate]),
         }
 
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        pub enum EnchantmentAttributeOperation {
+            AddValue,
+            AddMultipliedBase,
+            AddMultipliedTotal,
+        }
+
         #[derive(Clone, Debug, PartialEq)]
         pub enum EnchantmentEntityEffect {
+            Attribute {
+                id: &'static str,
+                attribute: &'static crate::attributes::Attributes,
+                amount: LevelBasedValue,
+                operation: EnchantmentAttributeOperation,
+            },
             Ignite {
                 duration: LevelBasedValue,
             },

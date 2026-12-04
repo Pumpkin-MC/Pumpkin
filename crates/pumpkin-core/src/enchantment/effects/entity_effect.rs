@@ -291,7 +291,7 @@ impl EnchantmentEntityEffectExt for EnchantmentEntityEffect {
                     position,
                 );
             }
-            Self::Other => {}
+            Self::Attribute { .. } | Self::Other => {}
         }
     }
 }
