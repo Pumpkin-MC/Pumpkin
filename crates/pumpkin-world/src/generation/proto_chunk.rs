@@ -503,8 +503,12 @@ impl ProtoChunk {
         }
 
         let saved_stage = StagedChunkEnum::from(chunk_data.status);
+        let persisted_spawning_completed = chunk_data
+            .get_custom_data("pumpkin", "spawning_completed")
+            .is_some();
         proto_chunk.stage = saved_stage;
-        proto_chunk.spawning_completed = saved_stage >= StagedChunkEnum::Spawn;
+        proto_chunk.spawning_completed =
+            saved_stage >= StagedChunkEnum::Spawn || persisted_spawning_completed;
         if let super::generator::WorldGenerator::Noise(generator) = generator
             && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
         {
@@ -526,6 +530,15 @@ impl ProtoChunk {
                 .map(|_| LightContainer::new_empty(0))
                 .collect();
             proto_chunk.stage = StagedChunkEnum::Features;
+        }
+        if proto_chunk.spawning_completed && proto_chunk.stage < StagedChunkEnum::Spawn {
+            let mut plugin_tag = proto_chunk
+                .custom_data
+                .get_compound("pumpkin")
+                .cloned()
+                .unwrap_or_default();
+            plugin_tag.put("spawning_completed", pumpkin_nbt::tag::NbtTag::Byte(1));
+            proto_chunk.custom_data.put_compound("pumpkin", plugin_tag);
         }
         proto_chunk
     }
