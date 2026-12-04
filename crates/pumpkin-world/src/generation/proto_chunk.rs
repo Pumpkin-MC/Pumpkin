@@ -156,6 +156,7 @@ pub struct ProtoChunk {
     generation_bottom_y: i32,
     sea_level: i32,
     pub stage: StagedChunkEnum,
+    pub spawning_completed: bool,
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
@@ -276,6 +277,7 @@ impl ProtoChunk {
             generation_bottom_y,
             sea_level,
             stage: StagedChunkEnum::Empty,
+            spawning_completed: false,
             light: ChunkLight {
                 sky_light: (0..section_count)
                     .map(|_| LightContainer::new_empty(0))
@@ -502,6 +504,7 @@ impl ProtoChunk {
 
         let saved_stage = StagedChunkEnum::from(chunk_data.status);
         proto_chunk.stage = saved_stage;
+        proto_chunk.spawning_completed = saved_stage >= StagedChunkEnum::Spawn;
         if let super::generator::WorldGenerator::Noise(generator) = generator
             && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
         {
@@ -1238,6 +1241,10 @@ impl ProtoChunk {
             return;
         }
         debug_assert_eq!(chunk.stage, StagedChunkEnum::Lighting);
+        if chunk.spawning_completed {
+            cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+            return;
+        }
 
         let biome = chunk.get_terrain_gen_biome(
             section_to_block(chunk.x),
@@ -1261,7 +1268,9 @@ impl ProtoChunk {
             .collect();
         block_registry.spawn_structure_entities(entities);
 
-        cache.get_center_chunk_mut().stage = StagedChunkEnum::Spawn;
+        let c = cache.get_center_chunk_mut();
+        c.spawning_completed = true;
+        c.stage = StagedChunkEnum::Spawn;
     }
 
     #[must_use]

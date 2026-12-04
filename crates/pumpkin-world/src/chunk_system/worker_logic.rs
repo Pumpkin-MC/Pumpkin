@@ -398,6 +398,17 @@ mod tests {
 
         let saved = make_test_saved_chunk(base_min_y, base_height, 64);
         let mut p1 = process_loaded_chunk(saved, &lvl_tall);
+        assert!(
+            matches!(&p1, Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features && proto.spawning_completed)
+        );
+        let mut light_cd = Arc::try_unwrap(make_test_saved_chunk(base_min_y, base_height, 64))
+            .ok()
+            .unwrap();
+        light_cd.status = ChunkStatus::Light;
+        let p_light = process_loaded_chunk(Arc::new(light_cd), &lvl_tall);
+        assert!(
+            matches!(&p_light, Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features && !proto.spawning_completed)
+        );
         p1.upgrade_to_level_chunk(&tall_min_y_dim(), &LightingEngineConfig::Default);
         let Chunk::Level(lc1) = p1 else {
             panic!("expected LevelChunk");
