@@ -1178,7 +1178,8 @@ interface %world {
         /// The world's base generator still decides every phase, including vanilla ones. Overlays
         /// run after it in the phases they pick, lowest `priority` first, ties in the order added.
         /// Their `run-vanilla` always returns false. Fails on flat worlds.
-        /// Chunks that are already generated don't get the overlay. Overlays are removed when the
+        /// Vanilla structures are placed on the base generator's terrain and biomes, not on what
+        /// overlays change. Chunks that are already generated don't get the overlay. Overlays are removed when the
         /// plugin that added them unloads.
         add-worldgen-worker: async func(
             priority: s32,

@@ -24,6 +24,7 @@ pumpkin-world.workspace = true
 bytes.workspace = true
 crossbeam.workspace = true
 rand.workspace = true
+rustc-hash.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 time = { workspace = true, features = ["parsing", "macros", "local-offset"] }

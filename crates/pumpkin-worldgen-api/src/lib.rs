@@ -766,9 +766,10 @@ impl tracing::Subscriber for HostSubscriber {
 /// Each generation stage has its own defaulted method so workers only override the stages they
 /// need. Call `chunk.run_vanilla()` inside any stage to execute vanilla generation for that phase.
 ///
-/// A trap or running out of fuel disables the worker for the rest of the session. Phases with a
-/// vanilla generator fall back to it; the others leave later chunks without that phase, and those
-/// chunks are saved that way.
+/// A trap disables the worker for the rest of the session. Running out of fuel only fails that
+/// phase of that chunk. Either way, phases with a vanilla generator fall back to it when the
+/// worker hadn't run it yet; the others leave the chunk without that phase, and it is saved
+/// that way.
 #[allow(unused_variables)]
 pub trait WorldgenGenerator: 'static {
     /// Constructs a new worker instance for the given world `seed` and `config` bytes.

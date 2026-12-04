@@ -1743,7 +1743,10 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<(), String>> {
         use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
-        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let (world, cache_dir) = accessor.with(|mut host| {
+            let state = host.get();
+            world_from_state(state, &world).map(|world| (world, state.cache_dir.clone()))
+        })?;
         run_blocking(accessor, move || {
             let phases = convert_generator_phases(phases);
             let (vanilla, worker) = build_worker_base(
@@ -1751,6 +1754,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                 world.dimension.clone(),
                 world.level.seed.0,
                 config,
+                cache_dir.as_deref(),
                 phases,
                 world.level.world_gen().vanilla().cloned(),
             )?;
@@ -1778,11 +1782,17 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<u32, String>> {
         use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
-        let (world, owner, server) = accessor.with(|mut host| {
+        let (world, owner, server, cache_dir) = accessor.with(|mut host| {
             let state = host.get();
             let server = state.require_server()?.clone();
-            world_from_state(state, &world)
-                .map(|world| (world, state.name.as_deref().map(Arc::<str>::from), server))
+            world_from_state(state, &world).map(|world| {
+                (
+                    world,
+                    state.name.as_deref().map(Arc::<str>::from),
+                    server,
+                    state.cache_dir.clone(),
+                )
+            })
         })?;
         run_blocking(accessor, move || {
             let worker: Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> =
@@ -1792,6 +1802,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                         world.dimension.clone(),
                         world.level.seed.0,
                         config,
+                        cache_dir.as_deref(),
                     )
                     .map_err(|err| err.to_string())?,
                 );
@@ -3342,12 +3353,18 @@ fn build_worker_base(
     dimension: pumpkin_data::dimension::Dimension,
     seed: u64,
     config: Vec<u8>,
+    cache_dir: Option<&std::path::Path>,
     phases: pumpkin_world::generation::generator::GeneratorPhases,
     existing_vanilla: Option<Arc<pumpkin_world::generation::generator::VanillaGenerator>>,
 ) -> Result<WorkerBase, String> {
-    let worker =
-        crate::worldgen_worker::SyncWasmWorldgen::new(wasm_bytes, dimension.clone(), seed, config)
-            .map_err(|err| err.to_string())?;
+    let worker = crate::worldgen_worker::SyncWasmWorldgen::new(
+        wasm_bytes,
+        dimension.clone(),
+        seed,
+        config,
+        cache_dir,
+    )
+    .map_err(|err| err.to_string())?;
     // An existing world keeps its vanilla generator even when no phase uses it now, so a later
     // worker that does use it gets the world's own noise settings back.
     let vanilla = existing_vanilla.or_else(|| {
@@ -3370,12 +3387,14 @@ pub(crate) fn build_hybrid_generator(
     dimension: pumpkin_data::dimension::Dimension,
     seed: u64,
     config: Vec<u8>,
+    cache_dir: Option<&std::path::Path>,
     phases: pumpkin::plugin::world::GeneratorPhases,
 ) -> Result<Arc<pumpkin_world::generation::generator::WorldGenerator>, String> {
     use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
     let phases = convert_generator_phases(phases);
-    let (vanilla, worker) = build_worker_base(wasm_bytes, dimension, seed, config, phases, None)?;
+    let (vanilla, worker) =
+        build_worker_base(wasm_bytes, dimension, seed, config, cache_dir, phases, None)?;
     Ok(Arc::new(WorldGenerator::Hybrid(Box::new(
         HybridChunkGenerator::new(vanilla, Some(worker), phases),
     ))))
