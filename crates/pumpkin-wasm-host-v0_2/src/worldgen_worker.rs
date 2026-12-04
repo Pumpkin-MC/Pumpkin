@@ -18,6 +18,7 @@ use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
 use pumpkin_world::generation::generator::{CustomChunkGenerator, VanillaGenerator};
 use pumpkin_world::generation::positions::chunk_pos;
+use pumpkin_world::generation::proto_chunk::{VanillaFeatureEdits, WorldgenPhaseSnapshot};
 use pumpkin_world::generation::structure::template::{BlockStateResolver, StructureTemplate};
 use pumpkin_world::world::WorldPortalExt;
 use wasmtime::{
@@ -196,6 +197,11 @@ impl ErasedBorrows {
     }
 }
 
+struct ChunkRollback {
+    snapshot: WorldgenPhaseSnapshot,
+    vanilla: Option<VanillaFeatureEdits>,
+}
+
 struct HostWorldgenChunkBuffer {
     x: i32,
     z: i32,
@@ -204,6 +210,8 @@ struct HostWorldgenChunkBuffer {
     dimension: &'static str,
     borrows: ErasedBorrows,
     vanilla_ran: bool,
+    replay_vanilla_on_failure: bool,
+    undo: rustc_hash::FxHashMap<usize, ChunkRollback>,
     /// Vanilla surface estimates sampled during this phase.
     vanilla_heights: rustc_hash::FxHashMap<u64, i32>,
 }
@@ -314,13 +322,18 @@ impl HostWorldgenChunkBuffer {
     }
 
     fn center_chunk_mut(&mut self) -> &mut ProtoChunk {
-        match self.borrows.target_mut() {
-            Target::Single(chunk, _) => chunk,
+        let (index, chunk) = match self.borrows.target_mut() {
+            Target::Single(chunk, _) => (0, chunk),
             Target::Region(cache, _) => {
                 let mid = ((cache.size * cache.size) >> 1) as usize;
-                cache.chunks[mid].get_proto_chunk_mut()
+                (mid, cache.chunks[mid].get_proto_chunk_mut())
             }
-        }
+        };
+        self.undo.entry(index).or_insert_with(|| ChunkRollback {
+            snapshot: WorldgenPhaseSnapshot::new(chunk),
+            vanilla: None,
+        });
+        chunk
     }
 
     /// Index of the chunk at `(offset_cx, offset_cz)` from the center inside the 3x3 region.
@@ -357,35 +370,74 @@ impl HostWorldgenChunkBuffer {
     }
 
     fn neighbor_chunk_mut(&mut self, offset_cx: i32, offset_cz: i32) -> Option<&mut ProtoChunk> {
-        match self.borrows.target_mut() {
-            Target::Single(chunk, _) => (offset_cx == 0 && offset_cz == 0).then_some(chunk),
+        let (index, chunk) = match self.borrows.target_mut() {
+            Target::Single(chunk, _) if offset_cx == 0 && offset_cz == 0 => (0, chunk),
+            Target::Single(..) => return None,
             Target::Region(cache, _) => {
                 let idx = Self::neighbor_index(cache, offset_cx, offset_cz)?;
-                match cache.chunks.get_mut(idx)? {
-                    Chunk::Proto(proto) => Some(proto),
-                    Chunk::Level(_) => None,
-                }
+                let Chunk::Proto(chunk) = cache.chunks.get_mut(idx)? else {
+                    return None;
+                };
+                (idx, chunk.as_mut())
             }
-        }
+        };
+        self.undo.entry(index).or_insert_with(|| ChunkRollback {
+            snapshot: WorldgenPhaseSnapshot::new(chunk),
+            vanilla: None,
+        });
+        Some(chunk)
     }
 
     fn run_vanilla(&mut self) -> bool {
         if self.vanilla_ran {
             return false;
         }
-        let ran = match self.borrows.target_mut() {
+        match self.borrows.target_mut() {
             Target::Single(chunk, Some(run_vanilla)) => {
+                self.replay_vanilla_on_failure = !self.undo.is_empty();
                 run_vanilla(chunk);
-                true
             }
             Target::Region(cache, Some(run_vanilla)) => {
+                // Decoration can change shared structure state and already loaded chunks.
+                // Keep its writes if the guest traps, so it is never run a second time.
+                let checkpoints: Vec<_> = self
+                    .undo
+                    .iter_mut()
+                    .map(|(&index, rollback)| {
+                        let chunk = cache.chunks[index].get_proto_chunk_mut();
+                        let checkpoint = rollback.snapshot.begin_vanilla_features(chunk);
+                        (index, rollback, checkpoint)
+                    })
+                    .collect();
                 run_vanilla(cache);
-                true
+                for (index, rollback, checkpoint) in checkpoints {
+                    let chunk = cache.chunks[index].get_proto_chunk_mut();
+                    rollback.vanilla = Some(checkpoint.finish(chunk));
+                }
             }
-            _ => false,
-        };
-        self.vanilla_ran = ran;
-        ran
+            _ => return false,
+        }
+        self.vanilla_ran = true;
+        true
+    }
+
+    /// Discards failed guest edits. Returns whether the caller needs the vanilla fallback.
+    fn rollback(&mut self) -> bool {
+        match self.borrows.target_mut() {
+            Target::Single(chunk, _) => {
+                if let Some(rollback) = self.undo.remove(&0) {
+                    rollback.snapshot.restore(chunk, None);
+                }
+            }
+            Target::Region(cache, _) => {
+                for (index, rollback) in self.undo.drain() {
+                    rollback
+                        .snapshot
+                        .restore(cache.chunks[index].get_proto_chunk_mut(), rollback.vanilla);
+                }
+            }
+        }
+        !self.vanilla_ran || self.replay_vanilla_on_failure
     }
 
     fn set_block_state_id(&mut self, x: i32, y: i32, z: i32, state_id: u32) {
@@ -1752,7 +1804,7 @@ impl SyncWasmWorldgen {
 
         let (x, z) = (buffer.x, buffer.z);
         worker.store.data_mut().chunk = Some(buffer);
-        let (call_result, vanilla_ran) = {
+        let (call_result, needs_fallback) = {
             let guard = ScopedChunkGuard {
                 worker: &mut worker,
             };
@@ -1761,14 +1813,15 @@ impl SyncWasmWorldgen {
                 .exports
                 .generate_phase
                 .call(&mut guard.worker.store, phase as i32);
-            let vanilla_ran = guard
-                .worker
-                .store
-                .data()
-                .chunk
-                .as_ref()
-                .is_some_and(|buf| buf.vanilla_ran);
-            (result, vanilla_ran)
+            let needs_fallback = result.is_err()
+                && guard
+                    .worker
+                    .store
+                    .data_mut()
+                    .chunk
+                    .as_mut()
+                    .is_some_and(HostWorldgenChunkBuffer::rollback);
+            (result, needs_fallback)
         };
 
         match call_result {
@@ -1780,11 +1833,11 @@ impl SyncWasmWorldgen {
                 tracing::warn!(
                     "Worldgen worker ran out of fuel in phase {phase:?} of chunk {x}, {z}"
                 );
-                !vanilla_ran
+                needs_fallback
             }
             Err(err) => {
                 self.disable(&format!("phase {phase:?}"), &err);
-                !vanilla_ran
+                needs_fallback
             }
         }
     }
@@ -1834,6 +1887,8 @@ impl SyncWasmWorldgen {
             dimension: self.dimension.minecraft_name,
             borrows: ErasedBorrows::new(Target::Single(&mut *proto_chunk, run_vanilla), vanilla),
             vanilla_ran: false,
+            replay_vanilla_on_failure: false,
+            undo: rustc_hash::FxHashMap::default(),
             vanilla_heights: rustc_hash::FxHashMap::default(),
         };
         // A broken worker shouldn't leave the chunk without this phase when vanilla can do it.
@@ -1868,6 +1923,8 @@ impl SyncWasmWorldgen {
             dimension: self.dimension.minecraft_name,
             borrows: ErasedBorrows::new(Target::Region(&mut *cache, run_vanilla), vanilla),
             vanilla_ran: false,
+            replay_vanilla_on_failure: false,
+            undo: rustc_hash::FxHashMap::default(),
             vanilla_heights: rustc_hash::FxHashMap::default(),
         };
         if self.run_with_target(WorldgenPhase::Features, buffer)
@@ -2029,6 +2086,7 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use pumpkin_data::BlockStateId;
     use pumpkin_world::generation::generator::WorldGenerator;
 
     /// Noise places the state from the config at (0, 64, 0), surface writes a heightmap past
@@ -2063,6 +2121,30 @@ mod tests {
             (i64.extend_i32_s (i32.add (local.get $x) (local.get $z))))
           (func (export "wg_structure_biome") (param $x i32) (param $y i32) (param $z i32) (result i32)
             (select (i32.const -1) (i32.const 3) (i32.lt_s (local.get $y) (i32.const 0)))))
+    "#;
+
+    const TRAPPING_GUEST: &str = r#"
+        (module
+          (import "pumpkin" "set_block_state_id" (func $set (param i32 i32 i32 i32)))
+          (import "pumpkin" "set_neighbor_block" (func $neighbor (param i32 i32 i32 i32)))
+          (import "pumpkin" "run_vanilla" (func $vanilla (result i32)))
+          (import "pumpkin" "set_block_entity_nbt"
+            (func $nbt (param i32 i32 i32 i32 i32 i32 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "\0a\01\00\05guest\01\00")
+          (func (export "wg_generate_phase") (param $phase i32)
+            (call $set (i32.const 0) (i32.const 64) (i32.const 0) (i32.const 0))
+            (if (i32.eq (local.get $phase) (i32.const 3))
+              (then (loop $spin (br $spin))))
+            (if (i32.eq (local.get $phase) (i32.const 4))
+              (then
+                (call $neighbor (i32.const 16) (i32.const 64) (i32.const 0) (i32.const 0))
+                (call $neighbor (i32.const 16) (i32.const 63) (i32.const 0) (i32.const 0))
+                (drop (call $nbt (i32.const 1) (i32.const 64) (i32.const 0)
+                  (i32.const 0) (i32.const 11) (i32.const 64) (i32.const 64)))))
+            (drop (call $vanilla))
+            (call $set (i32.const 1) (i32.const 64) (i32.const 0) (i32.const 0))
+            unreachable))
     "#;
 
     fn stone() -> u16 {
@@ -2125,6 +2207,121 @@ mod tests {
         assert_eq!(chunk.get_block_state_raw(0, y, 0).as_u16(), stone());
         // The store that ran out of fuel isn't reused.
         assert_eq!(worker.workers_created(), 2);
+        Ok(())
+    }
+
+    fn trapping_worker() -> wasmtime::Result<Arc<SyncWasmWorldgen>> {
+        Ok(Arc::new(SyncWasmWorldgen::with_engine(
+            Engine::new(&SyncWasmWorldgen::engine_config())?,
+            TRAPPING_GUEST.as_bytes(),
+            Dimension::OVERWORLD,
+            0,
+            Vec::new(),
+        )?))
+    }
+
+    #[test]
+    fn fuel_failure_discards_writes_before_vanilla_fallback() -> wasmtime::Result<()> {
+        let worker = trapping_worker()?;
+        let mut chunk = chunk(&worker);
+        let stone = pumpkin_data::Block::STONE.default_state;
+        chunk.set_block_state(0, 64, 0, stone);
+        let y = local_y(&chunk, 64).ok_or_else(|| wasmtime::Error::msg("y 64 outside chunk"))?;
+        let vanilla = |chunk: &mut ProtoChunk| {
+            assert_eq!(chunk.get_block_state_raw(0, y, 0), stone.id);
+            chunk.set_block_state(1, 64, 0, stone);
+        };
+
+        worker.step_to_carvers_with_vanilla(&mut chunk, None, Some(&vanilla));
+
+        assert_eq!(chunk.get_block_state_raw(0, y, 0), stone.id);
+        assert_eq!(chunk.get_block_state_raw(1, y, 0), stone.id);
+        assert_eq!(chunk.stage, StagedChunkEnum::Carvers);
+        assert!(!worker.disabled.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[test]
+    fn trap_replays_vanilla_noise_from_a_clean_chunk() -> wasmtime::Result<()> {
+        let worker = trapping_worker()?;
+        let mut chunk = chunk(&worker);
+        let stone = pumpkin_data::Block::STONE.default_state;
+        chunk.set_block_state(0, 64, 0, stone);
+        let y = local_y(&chunk, 64).ok_or_else(|| wasmtime::Error::msg("y 64 outside chunk"))?;
+        let initial_block_seen = std::cell::Cell::new(BlockStateId::AIR);
+        let vanilla = |chunk: &mut ProtoChunk| {
+            initial_block_seen.set(chunk.get_block_state_raw(0, y, 0));
+            chunk.set_block_state(1, 64, 0, stone);
+        };
+
+        worker.step_to_noise_with_vanilla(&mut chunk, None, Some(&vanilla));
+
+        assert_eq!(initial_block_seen.get(), stone.id);
+        assert_eq!(chunk.get_block_state_raw(0, y, 0), stone.id);
+        assert_eq!(chunk.get_block_state_raw(1, y, 0), stone.id);
+        assert_eq!(chunk.stage, StagedChunkEnum::Noise);
+        Ok(())
+    }
+
+    #[test]
+    fn features_trap_keeps_vanilla_writes_and_restores_guest_edits_in_neighbors()
+    -> wasmtime::Result<()> {
+        let worker = trapping_worker()?;
+        let mut cache = Cache::new(-1, -1, 3);
+        let generator = WorldGenerator::Custom(worker.clone());
+        for x in -1..=1 {
+            for z in -1..=1 {
+                cache
+                    .chunks
+                    .push(Chunk::Proto(Box::new(ProtoChunk::new(x, z, &generator))));
+            }
+        }
+        let y = local_y(cache.chunks[4].get_proto_chunk(), 64)
+            .ok_or_else(|| wasmtime::Error::msg("y 64 outside chunk"))?;
+        let stone = pumpkin_data::Block::STONE.default_state;
+        cache.chunks[4]
+            .get_proto_chunk_mut()
+            .set_block_state(0, 64, 0, stone);
+        let neighbor = cache.chunks[7].get_proto_chunk_mut();
+        neighbor.set_block_state(16, 64, 0, stone);
+        neighbor.set_block_state(16, 63, 0, stone);
+        let calls = std::cell::Cell::new(0);
+        let vanilla = |cache: &mut Cache| {
+            calls.set(calls.get() + 1);
+            cache.chunks[4]
+                .get_proto_chunk_mut()
+                .set_structure_chest_loot(
+                    Vector3::new(1, 64, 0),
+                    "minecraft:chests/shipwreck_supply",
+                    123,
+                );
+            cache.chunks[4]
+                .get_proto_chunk_mut()
+                .set_block_state(1, 64, 0, stone);
+            cache.chunks[7].get_proto_chunk_mut().set_block_state(
+                16,
+                63,
+                0,
+                pumpkin_data::Block::AIR.default_state,
+            );
+        };
+
+        worker.invoke_features(&mut cache, None, Some(&vanilla));
+
+        let center = cache.chunks[4].get_proto_chunk();
+        let neighbor = cache.chunks[7].get_proto_chunk();
+        assert_eq!(calls.get(), 1);
+        assert_eq!(center.pending_block_entities.len(), 1);
+        let chest = &center.pending_block_entities[0];
+        assert_eq!(
+            chest.get_string("LootTable"),
+            Some("minecraft:chests/shipwreck_supply")
+        );
+        assert!(!chest.child_tags.contains_key("guest"));
+        assert_eq!(center.get_block_state_raw(0, y, 0), stone.id);
+        assert_eq!(center.get_block_state_raw(1, y, 0), stone.id);
+        assert_eq!(neighbor.get_block_state_raw(0, y, 0), stone.id);
+        assert_eq!(neighbor.get_block_state_raw(0, y - 1, 0), BlockStateId::AIR);
         Ok(())
     }
 
