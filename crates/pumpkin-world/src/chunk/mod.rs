@@ -318,34 +318,66 @@ pub struct ChunkHeightmaps {
 }
 
 impl ChunkHeightmaps {
-    /// Longs a heightmap occupies: 256 columns of 9 bits, 7 columns per long.
+    /// Default longs a vanilla heightmap occupies: 256 columns of 9 bits, 7 columns per long.
     pub const LONGS: usize = 37;
 
+    #[must_use]
+    pub const fn bits_per_entry(dimension_height: u32) -> usize {
+        let bits = (u32::BITS - dimension_height.leading_zeros()) as usize;
+        if bits < 9 {
+            9
+        } else if bits == 11 {
+            12
+        } else {
+            bits
+        }
+    }
+
+    #[must_use]
+    pub const fn longs_for_height(dimension_height: u32) -> usize {
+        let values_per_long = 64 / Self::bits_per_entry(dimension_height);
+        256usize.div_ceil(values_per_long)
+    }
+
+    #[must_use]
+    const fn bits_from_long_count(long_count: usize) -> usize {
+        match long_count {
+            43 => 10,
+            52 => 12,
+            _ => 9,
+        }
+    }
+
     pub fn set(&mut self, heightmap: ChunkHeightmapType, x: i32, z: i32, height: i32, min_y: i32) {
+        self.set_with_height(heightmap, x, z, height, min_y, 384);
+    }
+
+    pub fn set_with_height(
+        &mut self,
+        heightmap: ChunkHeightmapType,
+        x: i32,
+        z: i32,
+        height: i32,
+        min_y: i32,
+        dimension_height: u32,
+    ) {
         let data = match heightmap {
             ChunkHeightmapType::WorldSurface => &mut self.world_surface,
             ChunkHeightmapType::MotionBlocking => &mut self.motion_blocking,
             ChunkHeightmapType::MotionBlockingNoLeaves => &mut self.motion_blocking_no_leaves,
         };
-
-        let data = data.get_or_insert_with(|| vec![0; Self::LONGS].into_boxed_slice());
-
-        let local_x = (x & 15) as usize;
-        let local_z = (z & 15) as usize;
-        let column_idx = local_z * 16 + local_x;
-
-        // In Minecraft 1.16+, height is stored as (y - min_y + 1). 0 means below min_y.
-        // It uses 9 bits per value, packed such that they do not cross u64 boundaries.
-        // 64 / 9 = 7 values per u64.
+        let data = data.get_or_insert_with(|| {
+            vec![0; Self::longs_for_height(dimension_height)].into_boxed_slice()
+        });
+        let bits = Self::bits_from_long_count(data.len());
+        let values_per_long = 64 / bits;
+        let entry_mask = (1u64 << bits) - 1;
+        let column_idx = ((z & 15) as usize) * 16 + ((x & 15) as usize);
         let val = (height - min_y + 1).max(0) as u64;
-
-        let array_idx = column_idx / 7;
-        let shift = (column_idx % 7) * 9;
-
-        let mask = 0x1FFu64 << shift;
-
-        let mut current = data[array_idx] as u64;
-        current = (current & !mask) | ((val & 0x1FF) << shift);
+        let array_idx = column_idx / values_per_long;
+        let shift = (column_idx % values_per_long) * bits;
+        let current =
+            (data[array_idx] as u64 & !(entry_mask << shift)) | ((val & entry_mask) << shift);
         data[array_idx] = current as i64;
     }
 
@@ -356,22 +388,16 @@ impl ChunkHeightmaps {
             ChunkHeightmapType::MotionBlocking => &self.motion_blocking,
             ChunkHeightmapType::MotionBlockingNoLeaves => &self.motion_blocking_no_leaves,
         };
-
         let Some(data) = data else {
             return min_y - 1;
         };
-
-        let local_x = (x & 15) as usize;
-        let local_z = (z & 15) as usize;
-        let column_idx = local_z * 16 + local_x;
-
-        let array_idx = column_idx / 7;
-        let shift = (column_idx % 7) * 9;
-
-        let current = data[array_idx] as u64;
-        let val = (current >> shift) & 0x1FF;
-
-        (val as i32) + min_y - 1
+        let bits = Self::bits_from_long_count(data.len());
+        let values_per_long = 64 / bits;
+        let entry_mask = (1u64 << bits) - 1;
+        let column_idx = ((z & 15) as usize) * 16 + ((x & 15) as usize);
+        let array_idx = column_idx / values_per_long;
+        let shift = (column_idx % values_per_long) * bits;
+        (((data[array_idx] as u64 >> shift) & entry_mask) as i32) + min_y - 1
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -383,6 +409,7 @@ impl ChunkHeightmaps {
         local_z: i32,
         block_state: &BlockState,
         min_y: i32,
+        dimension_height: u32,
         get_block: F,
     ) -> bool
     where
@@ -395,18 +422,39 @@ impl ChunkHeightmaps {
 
         if heightmap_type.is_opaque(block_state) {
             if local_y >= first_available {
-                self.set(heightmap_type, local_x, local_z, local_y, min_y);
+                self.set_with_height(
+                    heightmap_type,
+                    local_x,
+                    local_z,
+                    local_y,
+                    min_y,
+                    dimension_height,
+                );
                 return true;
             }
         } else if first_available - 1 == local_y {
             for y in (min_y..local_y).rev() {
                 let state = get_block(y);
                 if heightmap_type.is_opaque(state) {
-                    self.set(heightmap_type, local_x, local_z, y, min_y);
+                    self.set_with_height(
+                        heightmap_type,
+                        local_x,
+                        local_z,
+                        y,
+                        min_y,
+                        dimension_height,
+                    );
                     return true;
                 }
             }
-            self.set(heightmap_type, local_x, local_z, min_y - 1, min_y);
+            self.set_with_height(
+                heightmap_type,
+                local_x,
+                local_z,
+                min_y - 1,
+                min_y,
+                dimension_height,
+            );
             return true;
         }
 
@@ -937,13 +985,22 @@ impl ChunkData {
             ChunkHeightmapType::MotionBlocking,
             ChunkHeightmapType::MotionBlockingNoLeaves,
         ] {
-            heightmap.update(hm_type, x, y, z, block_state, min_y, |y_at| {
-                let id = self
-                    .section
-                    .get_block_absolute_y(relative_x, y_at, relative_z)
-                    .unwrap_or(BlockStateId::AIR);
-                BlockState::from_id(id)
-            });
+            heightmap.update(
+                hm_type,
+                x,
+                y,
+                z,
+                block_state,
+                min_y,
+                (self.section.count * 16) as u32,
+                |y_at| {
+                    let id = self
+                        .section
+                        .get_block_absolute_y(relative_x, y_at, relative_z)
+                        .unwrap_or(BlockStateId::AIR);
+                    BlockState::from_id(id)
+                },
+            );
         }
     }
 
@@ -1019,7 +1076,7 @@ impl ChunkData {
         x: usize,
         z: usize,
     ) {
-        let start_height = (start_sub_chunk as i32) * 16 - self.section.min_y.abs() + 15;
+        let start_height = (start_sub_chunk as i32) * 16 + self.section.min_y + 15;
         let mut has_found = [false, false, false];
 
         for y in (self.section.min_y..=start_height).rev() {
@@ -1035,7 +1092,14 @@ impl ChunkData {
             ] {
                 let idx = hm_type as usize;
                 if !has_found[idx] && hm_type.is_opaque(block_state) {
-                    heightmaps.set(hm_type, x as i32, z as i32, y, self.section.min_y);
+                    heightmaps.set_with_height(
+                        hm_type,
+                        x as i32,
+                        z as i32,
+                        y,
+                        self.section.min_y,
+                        (self.section.count * 16) as u32,
+                    );
                     has_found[idx] = true;
                 }
             }
@@ -1047,12 +1111,13 @@ impl ChunkData {
 
         for (idx, is_set) in has_found.iter().enumerate() {
             if !(*is_set) && let Ok(hm_type) = idx.try_into() {
-                heightmaps.set(
+                heightmaps.set_with_height(
                     hm_type,
                     x as i32,
                     z as i32,
                     self.section.min_y - 1,
                     self.section.min_y,
+                    (self.section.count * 16) as u32,
                 );
             }
         }

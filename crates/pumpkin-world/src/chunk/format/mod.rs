@@ -429,19 +429,22 @@ impl ChunkData {
             },
             // A heightmap of the wrong length is dropped rather than stored:
             // every reader indexes it by column and would run off the end.
-            |h_compound| ChunkHeightmaps {
-                world_surface: h_compound
-                    .get_long_array("WORLD_SURFACE")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking: h_compound
-                    .get_long_array("MOTION_BLOCKING")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking_no_leaves: h_compound
-                    .get_long_array("MOTION_BLOCKING_NO_LEAVES")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
+            |h_compound| {
+                let expected = ChunkHeightmaps::longs_for_height((section.count * 16) as u32);
+                ChunkHeightmaps {
+                    world_surface: h_compound
+                        .get_long_array("WORLD_SURFACE")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                    motion_blocking: h_compound
+                        .get_long_array("MOTION_BLOCKING")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                    motion_blocking_no_leaves: h_compound
+                        .get_long_array("MOTION_BLOCKING_NO_LEAVES")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                }
             },
         );
         let mut block_ticks = Vec::new();
@@ -781,18 +784,19 @@ impl ChunkData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        let expected_longs = ChunkHeightmaps::longs_for_height((self.section.count * 16) as u32);
         let ws = heightmap_lock
             .world_surface
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let mb = heightmap_lock
             .motion_blocking
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let mbnl = heightmap_lock
             .motion_blocking_no_leaves
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let has_custom = !custom_data.is_empty();
         let has_preserved = !preserved_tags.is_empty();
 
@@ -812,6 +816,10 @@ impl ChunkData {
         // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
         if has_preserved {
             flags |= 1 << 5;
+        }
+        let has_custom_hm_len = expected_longs != ChunkHeightmaps::LONGS;
+        if has_custom_hm_len {
+            flags |= 1 << 6;
         }
 
         let status_u8 = match self.status {
@@ -839,6 +847,9 @@ impl ChunkData {
         out.put_u64(self.inhabited_time.load(Ordering::Relaxed));
 
         for hm in [ws, mb, mbnl].into_iter().flatten() {
+            if has_custom_hm_len {
+                out.put_u8(hm.len() as u8);
+            }
             for &val in hm {
                 out.put_i64(val);
             }
@@ -975,18 +986,29 @@ impl ChunkData {
         };
         let light_correct = (flags & 1) != 0;
 
+        let has_custom_hm_len = (flags & (1 << 6)) != 0;
         let read_heightmap =
             |buf: &mut &[u8], present: bool| -> Result<Option<Box<[i64]>>, ChunkParsingError> {
                 if !present {
                     return Ok(None);
                 }
-                if buf.remaining() < ChunkHeightmaps::LONGS * 8 {
+                let hm_longs = if has_custom_hm_len {
+                    if !buf.has_remaining() {
+                        return Err(ChunkParsingError::ErrorDeserializingChunk(
+                            "Unexpected EOF reading heightmap length".into(),
+                        ));
+                    }
+                    usize::from(buf.get_u8())
+                } else {
+                    ChunkHeightmaps::LONGS
+                };
+                if buf.remaining() < hm_longs * 8 {
                     return Err(ChunkParsingError::ErrorDeserializingChunk(
                         "Unexpected EOF reading heightmap".into(),
                     ));
                 }
-                let mut hm = Vec::with_capacity(ChunkHeightmaps::LONGS);
-                for _ in 0..ChunkHeightmaps::LONGS {
+                let mut hm = Vec::with_capacity(hm_longs);
+                for _ in 0..hm_longs {
                     hm.push(buf.get_i64());
                 }
                 Ok(Some(hm.into_boxed_slice()))
