@@ -1763,10 +1763,6 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                 };
                 Arc::new(WorldGenerator::Hybrid(Box::new(next)))
             });
-            // Starts the old base rejected may fit the new worker's terrain or biomes.
-            if let Some(vanilla) = &vanilla {
-                vanilla.global_structure_cache.clear_structure_starts();
-            }
             Ok(())
         })
         .await

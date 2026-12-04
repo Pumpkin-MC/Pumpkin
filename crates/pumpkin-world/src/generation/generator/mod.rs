@@ -9,6 +9,7 @@ use super::noise::router::proto_noise_router::ProtoNoiseRouters;
 use crate::biome::BiomeSupplier;
 use crate::generation::proto_chunk::TerrainCache;
 use crate::generation::structure::height_sampler::NoiseHeightSampler;
+use crate::generation::structure::placement::StructureStartCache;
 use crate::generation::structure::structures::HeightSampler;
 use crate::generation::{GlobalRandomConfig, Seed};
 
@@ -243,11 +244,13 @@ pub struct HybridChunkGenerator {
     pub phases: GeneratorPhases,
     pub overlays: Vec<WorldgenOverlay>,
     next_overlay_id: u32,
+    /// Starts found on this base's terrain and biomes. A new base gets an empty cache.
+    structure_starts: Arc<StructureStartCache>,
 }
 
 impl HybridChunkGenerator {
     #[must_use]
-    pub const fn new(
+    pub fn new(
         vanilla: Option<Arc<VanillaGenerator>>,
         base: Option<Arc<dyn CustomChunkGenerator>>,
         phases: GeneratorPhases,
@@ -258,6 +261,7 @@ impl HybridChunkGenerator {
             phases,
             overlays: Vec::new(),
             next_overlay_id: 0,
+            structure_starts: Arc::default(),
         }
     }
 
@@ -302,6 +306,7 @@ impl HybridChunkGenerator {
             phases,
             overlays: self.overlays.clone(),
             next_overlay_id: self.next_overlay_id,
+            structure_starts: Arc::default(),
         }
     }
 
@@ -450,12 +455,22 @@ impl HybridChunkGenerator {
             .flatten()
     }
 
+    /// Starts checked against another terrain or biome source can't be reused here.
+    fn structure_starts<'a>(&'a self, vanilla: &'a VanillaGenerator) -> &'a StructureStartCache {
+        if self.terrain_base().is_some() || self.biome_base().is_some() {
+            &self.structure_starts
+        } else {
+            vanilla.global_structure_cache.structure_starts()
+        }
+    }
+
     pub(crate) fn run_structure_starts(&self, chunk: &mut ProtoChunk) {
         if self.uses_vanilla_structures()
             && let Some(vanilla) = self.vanilla.as_deref()
         {
             chunk.set_structure_starts_from(
                 vanilla,
+                self.structure_starts(vanilla),
                 &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
                 &BaseBiomeSupplier::new(vanilla, self.biome_base()),
             );
@@ -470,6 +485,7 @@ impl HybridChunkGenerator {
         {
             chunk.set_structure_references_from(
                 vanilla,
+                self.structure_starts(vanilla),
                 &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
                 &BaseBiomeSupplier::new(vanilla, self.biome_base()),
             );
@@ -651,6 +667,7 @@ impl WorldGenerator {
             Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(
                 pos,
                 wanted,
+                noise_gen.global_structure_cache.structure_starts(),
                 &mut NoiseHeightSampler::new(noise_gen),
                 &noise_gen.biome_supplier,
             ),
@@ -659,6 +676,7 @@ impl WorldGenerator {
                     vanilla.has_structure_piece_at(
                         pos,
                         wanted,
+                        hybrid.structure_starts(vanilla),
                         &mut BaseHeightSampler::new(vanilla, hybrid.terrain_base()),
                         &BaseBiomeSupplier::new(vanilla, hybrid.biome_base()),
                     )
@@ -755,6 +773,7 @@ impl VanillaGenerator {
         &self,
         pos: pumpkin_util::math::position::BlockPos,
         wanted: &[StructureKeys],
+        starts: &StructureStartCache,
         height_sampler: &mut dyn HeightSampler,
         biome_supplier: &dyn BiomeSupplier,
     ) -> bool {
@@ -768,6 +787,7 @@ impl VanillaGenerator {
         let height = shape.height.min(dimension.height as u16);
         ProtoChunk::structure_references_in_chunk(
             self,
+            starts,
             height_sampler,
             biome_supplier,
             pos.0.x >> 4,
@@ -1254,5 +1274,52 @@ mod tests {
             unreachable!()
         };
         assert!(Arc::ptr_eq(original, shared));
+    }
+
+    #[test]
+    fn worker_biomes_do_not_reuse_vanilla_structure_starts() {
+        struct Biomes;
+
+        impl CustomChunkGenerator for Biomes {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+
+            fn seed(&self) -> u64 {
+                0
+            }
+        }
+
+        let vanilla = Arc::new(VanillaGenerator::new(Seed(0), Dimension::OVERWORLD));
+        let key = StructureKeys::AncientCity;
+        // A vanilla pass rejected this start before the worker was installed.
+        vanilla
+            .global_structure_cache
+            .structure_starts()
+            .get_or_compute(key, 3, 4, || None);
+
+        let phases = GeneratorPhases {
+            biomes: PhaseMode::Custom,
+            ..GeneratorPhases::default()
+        };
+        let hybrid =
+            HybridChunkGenerator::new(Some(vanilla.clone()), Some(Arc::new(Biomes)), phases);
+        let checks = std::sync::atomic::AtomicUsize::new(0);
+        let check = || {
+            checks.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            None
+        };
+        hybrid
+            .structure_starts(&vanilla)
+            .get_or_compute(key, 3, 4, check);
+        assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
+
+        // Overlays leave terrain and biomes alone, so they keep what the base found.
+        let (with_overlay, _) =
+            hybrid.with_overlay(0, None, Arc::new(Biomes), OverlayPhases::default());
+        with_overlay
+            .structure_starts(&vanilla)
+            .get_or_compute(key, 3, 4, check);
+        assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
     }
 }
