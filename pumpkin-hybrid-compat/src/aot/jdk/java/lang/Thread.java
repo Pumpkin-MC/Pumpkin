@@ -1,10 +1,12 @@
 /*
  * The general frontend's `java.lang.Thread` for a mod's own threads. The host runs a module on
- * one thread at a time, so `start()` runs `run()` to its end before it returns: what a mod that
- * starts a thread and waits for it (Cobblemon's `ShowdownThread.launch`: `start()`, then
- * `latch.await()`) sees on the JVM.
- * shortcut: a thread whose `run()` never returns (a loop serving a queue) would stop the call
- * that starts it; give such a thread a host thread under the module lock when a mod needs one.
+ * one thread at a time, so a thread runs where the module waits for it: `join()` runs a pending
+ * thread to its end, and a method that starts a thread and then waits for it in the same method
+ * (`CountDownLatch.await` or `join`, as Cobblemon's `ShowdownThread.launch`) runs it at the start
+ * (`pumpkin$run`, which `mixins::awaited_threads` writes in place of `start`). Any other `start()`
+ * leaves the thread pending.
+ * shortcut: a thread nobody waits for never runs (Collective's translation downloads); give such
+ * threads a host thread under the module lock when a mod needs their work.
  * Compiled into `library/` by
  *   javac --release 25 --patch-module java.base=src/aot/jdk -d <out> <file>
  */
@@ -15,6 +17,7 @@ public class Thread implements Runnable {
     private String name;
     private boolean daemon;
     private boolean started;
+    private boolean pending;
 
     public Thread() {
         this(null, "Thread");
@@ -45,6 +48,15 @@ public class Thread implements Runnable {
             throw new IllegalStateException("Thread already started");
         }
         started = true;
+        pending = true;
+    }
+
+    /** `start()` where the same method then waits for the thread: it runs now, to its end. */
+    public final void pumpkin$run() {
+        if (started) {
+            throw new IllegalStateException("Thread already started");
+        }
+        started = true;
         run();
     }
 
@@ -64,12 +76,17 @@ public class Thread implements Runnable {
         daemon = on;
     }
 
-    /** It ran to its end inside `start()`. */
+    /** Started and not yet run. */
     public final boolean isAlive() {
-        return false;
+        return pending;
     }
 
-    public final void join() {}
+    public final void join() {
+        if (pending) {
+            pending = false;
+            run();
+        }
+    }
 
     public void interrupt() {}
 }

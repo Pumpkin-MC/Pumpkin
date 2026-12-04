@@ -1336,6 +1336,18 @@ fn plain_classes(
             fields: HashMap::new(),
         },
     );
+    // The JDK types a class literal names for Gson: a `Class` object each, no objects.
+    for name in objects::JDK_CLASS_OBJECTS {
+        if !plain.ids.contains_key(name) {
+            plain.ids.insert(name.to_owned(), plain.ids.len() as i64 + 1);
+        }
+    }
+    // A `Class` is a `java.lang.reflect.Type`, as Gson's `registerTypeAdapter(Foo.class, …)`
+    // casts it.
+    plain.implements.insert(
+        objects::CLASS.to_owned(),
+        BTreeSet::from(["java/lang/reflect/Type".to_owned()]),
+    );
     // `java.util.Locale`: a few constants in module data, with no reference fields.
     plain
         .ids
@@ -3483,7 +3495,7 @@ pub(super) const PERMANENT_ESCAPED: i32 = exceptions::ARENA_HEADER + 8;
 pub(super) const REFUSAL_SITE: &str = "pumpkin_aot_refusal_site";
 /// With `PUMPKIN_AOT_TRACE`, the first `<clinit>` that threw in a call: `SITE n * 256 +` the
 /// exception's status.
-pub(super) const INIT_FAILURE: &str = "pumpkin_aot_init_failure";
+pub(crate) const INIT_FAILURE: &str = "pumpkin_aot_init_failure";
 
 /// Calls a class's initialization function and returns at once if it failed.
 /// After a call that may throw: leaves through the unwind block when the status is set.
@@ -6672,7 +6684,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 65] = [
+const LIBRARY_MODELS: [&[u8]; 85] = [
     include_bytes!("jdk/library/Type.class"),
     // A mod's own threads, run to their end by `start()`, and the latch it waits on.
     include_bytes!("jdk/library/Thread.class"),
@@ -6701,11 +6713,31 @@ const LIBRARY_MODELS: [&[u8]; 65] = [
     include_bytes!("jdk/library/Arrays.class"),
     include_bytes!("jdk/library/Optional.class"),
     include_bytes!("jdk/library/Maps.class"),
-    include_bytes!("jdk/library/Gson.class"),
+    include_bytes!("jdk/library/ExclusionStrategy.class"),
+    include_bytes!("jdk/library/FieldAttributes.class"),
+    include_bytes!("jdk/library/FieldNamingPolicy.class"),
+    include_bytes!("jdk/library/Gson$Context.class"),
     include_bytes!("jdk/library/Gson$Parser.class"),
+    include_bytes!("jdk/library/Gson.class"),
     include_bytes!("jdk/library/GsonBuilder.class"),
-    include_bytes!("jdk/library/GsonFields.class"),
+    include_bytes!("jdk/library/JsonArray.class"),
+    include_bytes!("jdk/library/JsonDeserializationContext.class"),
+    include_bytes!("jdk/library/JsonDeserializer.class"),
+    include_bytes!("jdk/library/JsonElement.class"),
+    include_bytes!("jdk/library/JsonNull.class"),
+    include_bytes!("jdk/library/JsonObject.class"),
+    include_bytes!("jdk/library/JsonParseException.class"),
+    include_bytes!("jdk/library/JsonParser.class"),
+    include_bytes!("jdk/library/JsonPrimitive.class"),
+    include_bytes!("jdk/library/JsonSerializationContext.class"),
+    include_bytes!("jdk/library/JsonSerializer.class"),
+    include_bytes!("jdk/library/JsonSyntaxException.class"),
+    include_bytes!("jdk/library/TypeAdapter.class"),
+    include_bytes!("jdk/library/TypeAdapterFactory.class"),
     include_bytes!("jdk/library/TypeToken.class"),
+    include_bytes!("jdk/library/ParameterizedType.class"),
+    include_bytes!("jdk/library/GsonType.class"),
+    include_bytes!("jdk/library/GsonBindings.class"),
     include_bytes!("jdk/library/ObjectIterator.class"),
     include_bytes!("jdk/library/Long2ObjectMap.class"),
     include_bytes!("jdk/library/Long2ObjectMap$Entry.class"),
@@ -7655,6 +7687,7 @@ fn compile_woven(
             parsed.push(cafebabe::parse_class(DIRECTORY_LISTING)?);
         }
         mixins::string_buffers(&mut parsed);
+        mixins::awaited_threads(&mut parsed);
         if mixins::inert_executors(&mut parsed)
             && !parsed.iter().any(|class| &*class.this_class == "pumpkin/library/InertExecutor")
         {

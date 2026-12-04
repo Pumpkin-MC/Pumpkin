@@ -1826,6 +1826,11 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
         pumpkin_hybrid_compat::aot::general_runtime::yield_to_others();
     }
     let started = trace_on().then(std::time::Instant::now);
+    // With `PUMPKIN_AOT_TRACE_ENTER`, each slot as it starts: a call that never returns is named.
+    static TRACE_ENTER: OnceLock<bool> = OnceLock::new();
+    if *TRACE_ENTER.get_or_init(|| std::env::var_os("PUMPKIN_AOT_TRACE_ENTER").is_some()) {
+        eprintln!("ENTER {}.{}", slot.class, slot.name);
+    }
     let answer = serve_slot(slot, receiver, arguments);
     if let Some(started) = started
         && started.elapsed().as_millis() > 1000

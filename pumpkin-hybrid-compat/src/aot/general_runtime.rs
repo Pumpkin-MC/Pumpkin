@@ -388,6 +388,11 @@ impl GeneralModule {
         arguments: &[i64],
     ) -> Result<(i32, i64)> {
         let started = trace_lock().then(std::time::Instant::now);
+        // With `PUMPKIN_AOT_TRACE_ENTER`, each call as it starts and ends, with its thread.
+        let entered = std::env::var_os("PUMPKIN_AOT_TRACE_ENTER").is_some();
+        if entered {
+            eprintln!("MODULE> {:?} {class}.{name}", std::thread::current().name());
+        }
         // With `PUMPKIN_AOT_TRACE`, the refusal site this call reports is one it reached.
         if std::env::var_os("PUMPKIN_AOT_TRACE").is_some()
             // SAFETY: a module exports its refusal site as one `i64`.
@@ -402,6 +407,9 @@ impl GeneralModule {
         }
         let _enter = Enter::new(self.runtime);
         let mut outcome = one_thread(|| self.call_raw(class, name, descriptor, arguments))?;
+        if entered {
+            eprintln!("MODULE< {:?} {class}.{name} {}", std::thread::current().name(), outcome.0);
+        }
         if let Some(started) = started
             && started.elapsed().as_millis() > 500
         {

@@ -1,7 +1,7 @@
 /*
  * The general frontend's `java.util.concurrent.CountDownLatch`: a count. One thread runs a module
- * at a time (see the `Thread` model), so `await()` on a count above zero would wait forever: it
- * throws instead.
+ * at a time (see the `Thread` model), so a thread that counts it down has run before `await()`,
+ * and `await()` on a count above zero, which would wait forever, throws.
  * Compiled into `library/` by
  *   javac --release 25 --patch-module java.base=src/aot/jdk -d <out> <file>
  */

@@ -680,499 +680,502 @@ pub(super) fn enum_sets(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
-/// Gson's reflective binding of the JAR's classes: those a call `fromJson(reader, Foo.class)`
-/// names, those a class literal names whose fields carry Gson's annotations, and the classes of
-/// their fields. Each gets `gson$from(json, exposedOnly)`, which makes the object with its
-/// no-argument constructor and sets each field the JSON object holds, `gson$read`, which reads
-/// the JSON first, and `gson$fields(exposedOnly)`, its fields as the map `toJson` writes, in
-/// declaration order as Gson's `ReflectiveTypeAdapterFactory` (static, transient and synthetic
-/// fields left out, `@SerializedName`'s name, and with `exposedOnly` only `@Expose` fields).
-/// Fields may be primitives, `String`, an enum of the JAR (by its constant's name), a `List`, a
-/// `Map` or another bound class. `fromJson(reader, Foo.class)` becomes `gson$read`, and a call
-/// with any other class goes through `gson$dispatch`, which compares it with each bound class.
-/// A field of another type is allowed only without `@Expose`, as `exposedOnly` leaves it out.
-/// shortcut: no superclass fields, `@Expose`'s `serialize` and `deserialize` are not read, an
-/// unknown enum name throws (Gson gives null), and a `Map`'s values stay as the JSON has them.
+/// Gson's reflective binding of the JAR's classes, written at compile time: what the model's
+/// `pumpkin/library/GsonBindings` does in place of reflection (see `com.google.gson.Gson`).
+///
+/// The bound classes are those a class literal names in a method that uses Gson, those whose
+/// fields carry Gson's annotations and the type arguments of the JAR's `TypeToken` subclasses;
+/// then, until nothing changes, the classes of their fields (generic arguments included) and
+/// their superclasses. A bound class gets `gson$fill(gson, json, object)`, which sets each
+/// field the JSON object holds, and `gson$dump(gson, object, json)`, which writes them: in
+/// declaration order, the class's own fields before its superclass's, as Gson's
+/// `ReflectiveTypeAdapterFactory`, leaving out static, transient and synthetic fields, with
+/// `@SerializedName`'s name and `@Expose`, through `Gson.readField` and `writeField`, which
+/// bind each value by the field's generic type. `GsonBindings.read` makes the object with its
+/// constructor without arguments, or without a constructor as Gson's `UnsafeAllocator` does
+/// (a Kotlin data class), and fills it; `write` dumps an object of exactly a bound class; and
+/// `constant` and `constantName` map a bound enum's constants to their JSON names. An
+/// anonymous `TypeToken` subclass gets `pumpkin$type`, its type argument.
+/// shortcut: an array field, a type variable, an interface of the JAR and a JDK class without a
+/// `Class` object bind as `Object`; `@Expose`'s `serialize` and `deserialize` are not read.
 pub(super) fn gson_bindings(parsed: &mut [ClassFile<'_>]) {
     use cafebabe::FieldAccessFlags;
     const GSON: &str = "com/google/gson/Gson";
-    const FIELDS: &str = "pumpkin/library/GsonFields";
-    const FROM_JSON: &str = "(Ljava/io/Reader;Ljava/lang/Class;)Ljava/lang/Object;";
-    const READ: &str =
-        "(Lcom/google/gson/Gson;Ljava/io/Reader;Ljava/lang/Class;)Ljava/lang/Object;";
-    const MAP: &str = "Ljava/util/Map;";
-    /// How a field crosses: a primitive or `String` through its `bind*` method and box, a
-    /// collection, an enum or a bound class.
-    #[derive(Clone)]
-    enum Kind {
-        Plain(
-            &'static str,
-            Option<(&'static str, &'static str, &'static str)>,
-        ),
-        Collection(&'static str, String),
-        Enum(String),
-        Bound(String),
-        /// A field of another type without `@Expose`: left out with `exposedOnly`, else the
-        /// model refuses the object.
-        Refused,
+    const BINDINGS: &str = "pumpkin/library/GsonBindings";
+    const TYPE_TOKEN: &str = "com/google/gson/reflect/TypeToken";
+    const JSON_OBJECT: &str = "Lcom/google/gson/JsonObject;";
+    const READ_FIELD: &str = "(Lcom/google/gson/JsonObject;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;ZZLjava/lang/reflect/Type;)Ljava/lang/Object;";
+    const WRITE_FIELD: &str = "(Lcom/google/gson/JsonObject;Ljava/lang/Class;Ljava/lang/String;Ljava/lang/String;ZLjava/lang/Object;Ljava/lang/reflect/Type;)V";
+    if !parsed.iter().any(|class| &*class.this_class == BINDINGS) {
+        return;
     }
-    struct Field {
-        name: String,
-        json: String,
-        exposed: bool,
-        descriptor: String,
-        kind: Kind,
-    }
-    let from_json = |opcode: &Opcode<'_>| {
-        matches!(opcode, Opcode::Invokevirtual(call) if call.class_name == GSON
-            && call.name_and_type.name == "fromJson"
-            && call.name_and_type.descriptor == FROM_JSON)
-    };
-    let gson_annotation = |annotation: &Annotation<'_>| {
-        annotation
-            .type_descriptor
-            .to_string()
-            .contains("com/google/gson/annotations/")
-    };
     let index: HashMap<String, usize> = parsed
         .iter()
         .enumerate()
+        .filter(|(_, class)| !class.this_class.starts_with("pumpkin/library/") && !class.this_class.starts_with("com/google/gson/"))
         .map(|(at, class)| (class.this_class.to_string(), at))
         .collect();
-    let is_enum = |name: &str| {
-        index
-            .get(name)
-            .is_some_and(|&at| parsed[at].super_class.as_deref() == Some("java/lang/Enum"))
-    };
-    let annotated = |name: &str| {
-        index.get(name).is_some_and(|&at| {
-            parsed[at].fields.iter().any(|field| {
-                annotations(&field.attributes).any(|annotation| gson_annotation(&annotation))
-            })
+    let signature = |attributes: &[AttributeInfo<'_>]| {
+        attributes.iter().find_map(|attribute| match &attribute.data {
+            AttributeData::Signature(text) => Some(text.to_string()),
+            _ => None,
         })
     };
-    let mut named = BTreeSet::new();
-    for class in parsed.iter() {
+    // Roots: class literals in methods that call Gson, annotated classes, `TypeToken` arguments.
+    let mut pending: Vec<String> = Vec::new();
+    let mut tokens: Vec<(usize, String)> = Vec::new();
+    for (name, &at) in &index {
+        let class = &parsed[at];
+        if class.super_class.as_deref() == Some(TYPE_TOKEN)
+            && let Some(text) = signature(&class.attributes)
+            && let Some(argument) = text
+                .strip_prefix(&format!("L{TYPE_TOKEN}<"))
+                .and_then(|rest| rest.strip_suffix(">;"))
+        {
+            pending.extend(signature_classes(argument));
+            tokens.push((at, argument.to_owned()));
+        }
+        if class.fields.iter().any(|field| {
+            annotations(&field.attributes)
+                .any(|annotation| annotation.type_descriptor.to_string().contains("com/google/gson/annotations/"))
+        }) {
+            pending.push(name.clone());
+        }
         for method in &class.methods {
-            let Some(ops) = method
-                .attributes
-                .iter()
-                .find_map(|attribute| match &attribute.data {
-                    AttributeData::Code(code) => code.bytecode.as_ref(),
-                    _ => None,
-                })
-            else {
+            let Some(ops) = method.attributes.iter().find_map(|attribute| match &attribute.data {
+                AttributeData::Code(code) => code.bytecode.as_ref(),
+                _ => None,
+            }) else {
                 continue;
             };
-            for pair in ops.opcodes.windows(2) {
-                if let Opcode::Ldc(Loadable::ClassInfo(name))
-                | Opcode::LdcW(Loadable::ClassInfo(name)) = &pair[0].1
-                    && (from_json(&pair[1].1) || annotated(name))
-                {
-                    named.insert(name.to_string());
+            let uses_gson = ops.opcodes.iter().any(|(_, opcode)| match opcode {
+                Opcode::Invokevirtual(call) | Opcode::Invokeinterface(call, _) | Opcode::Invokestatic(call) => {
+                    call.class_name.starts_with("com/google/gson/")
+                }
+                _ => false,
+            });
+            if uses_gson {
+                for (_, opcode) in &ops.opcodes {
+                    if let Opcode::Ldc(Loadable::ClassInfo(literal)) | Opcode::LdcW(Loadable::ClassInfo(literal)) = opcode {
+                        pending.push(literal.to_string());
+                    }
                 }
             }
         }
     }
-    // Each candidate's fields, and the classes of its fields as candidates too.
-    let mut specs: BTreeMap<String, Option<Vec<Field>>> = BTreeMap::new();
-    let mut pending: Vec<String> = named.into_iter().collect();
+    // The closure over field types and superclasses.
+    let mut bound: BTreeSet<String> = BTreeSet::new();
     while let Some(name) = pending.pop() {
-        if specs.contains_key(&name) {
-            continue;
-        }
         let Some(&at) = index.get(&name) else {
             continue;
         };
-        let class = &parsed[at];
-        let constructible = class.super_class.as_deref() == Some("java/lang/Object")
-            && class
-                .methods
-                .iter()
-                .any(|method| method.name == "<init>" && method.descriptor.parameters.is_empty());
-        let mut fields = Vec::new();
-        let mut supported = constructible;
-        for field in &class.fields {
-            let skipped = FieldAccessFlags::STATIC
-                | FieldAccessFlags::TRANSIENT
-                | FieldAccessFlags::SYNTHETIC;
-            if field.access_flags.intersects(skipped) || !supported {
-                continue;
-            }
-            let found: Vec<_> = annotations(&field.attributes).collect();
-            let exposed = found.iter().any(|annotation| {
-                annotation.type_descriptor.to_string() == "Lcom/google/gson/annotations/Expose;"
-            });
-            let json = found
-                .iter()
-                .find(|annotation| {
-                    annotation.type_descriptor.to_string()
-                        == "Lcom/google/gson/annotations/SerializedName;"
-                })
-                .and_then(|annotation| strings(element(annotation, "value")).into_iter().next())
-                .unwrap_or_else(|| field.name.to_string());
-            let kind = match (&field.descriptor.field_type, field.descriptor.dimensions) {
-                (FieldType::Boolean, 0) => Kind::Plain(
-                    "bindBoolean",
-                    Some(("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;")),
-                ),
-                (FieldType::Integer, 0) => Kind::Plain(
-                    "bindInt",
-                    Some(("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;")),
-                ),
-                (FieldType::Long, 0) => Kind::Plain(
-                    "bindLong",
-                    Some(("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;")),
-                ),
-                (FieldType::Float, 0) => Kind::Plain(
-                    "bindFloat",
-                    Some(("java/lang/Float", "valueOf", "(F)Ljava/lang/Float;")),
-                ),
-                (FieldType::Double, 0) => Kind::Plain(
-                    "bindDouble",
-                    Some(("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;")),
-                ),
-                (FieldType::Object(object), 0) => match &**object {
-                    "java/lang/String" => Kind::Plain("bindString", None),
-                    "java/util/List" | "java/util/ArrayList" => {
-                        Kind::Collection("bindList", object.to_string())
-                    }
-                    "java/util/Map" | "java/util/HashMap" | "java/util/LinkedHashMap" => {
-                        Kind::Collection("bindMap", object.to_string())
-                    }
-                    other if is_enum(other) => Kind::Enum(other.to_owned()),
-                    other if index.contains_key(other) => {
-                        pending.push(other.to_owned());
-                        Kind::Bound(other.to_owned())
-                    }
-                    _ if !exposed => Kind::Refused,
-                    _ => {
-                        supported = false;
-                        continue;
-                    }
-                },
-                _ if !exposed => Kind::Refused,
-                _ => {
-                    supported = false;
-                    continue;
-                }
-            };
-            fields.push(Field {
-                name: field.name.to_string(),
-                json,
-                exposed,
-                descriptor: field.descriptor.to_string(),
-                kind,
-            });
-        }
-        specs.insert(name, supported.then_some(fields));
-    }
-    // A class whose field is an unbound class is not bound either, until nothing changes.
-    loop {
-        let unbound: Vec<String> = specs
-            .iter()
-            .filter(|(_, fields)| {
-                fields.as_ref().is_some_and(|fields| {
-                    fields.iter().any(|field| {
-                        matches!(&field.kind, Kind::Bound(class)
-                            if !specs.get(class).is_some_and(Option::is_some))
-                    })
-                })
-            })
-            .map(|(name, _)| name.clone())
-            .collect();
-        if unbound.is_empty() {
-            break;
-        }
-        for name in unbound {
-            specs.insert(name, None);
-        }
-    }
-    let bound: BTreeMap<String, Vec<Field>> = specs
-        .into_iter()
-        .filter_map(|(name, fields)| Some((name, fields?)))
-        .collect();
-    let Some(dispatcher) = bound.keys().next().cloned() else {
-        return;
-    };
-    let text = |value: &str| {
-        Opcode::Ldc(Loadable::LiteralConstant(LiteralConstant::String(
-            Cow::Owned(value.to_owned()),
-        )))
-    };
-    let class_info = |name: &str| Loadable::ClassInfo(Cow::Owned(name.to_owned()));
-    let from_descriptor = |name: &str| format!("({MAP}Z)L{name};");
-    for class in parsed.iter_mut() {
-        let name = class.this_class.to_string();
-        let Some(fields) = bound.get(&name) else {
+        if !bound.insert(name) {
             continue;
-        };
-        // gson$from(json, exposedOnly): slot 2 holds the object, 3 a value read.
-        let mut from = vec![
-            Opcode::New(Cow::Owned(name.clone())),
-            Opcode::Dup,
-            Opcode::Invokespecial(member_ref(&name, "<init>", "()V")),
-            Opcode::Astore(2),
-        ];
-        // gson$fields(exposedOnly): slot 2 holds the map.
-        let mut write = vec![
-            Opcode::New(Cow::Borrowed("java/util/LinkedHashMap")),
-            Opcode::Dup,
-            Opcode::Invokespecial(member_ref("java/util/LinkedHashMap", "<init>", "()V")),
-            Opcode::Astore(2),
-        ];
-        // With `exposedOnly`, a field without `@Expose` is left alone.
-        let guarded = |ops: Vec<Opcode<'static>>, exposed: bool| {
-            let mut all = Vec::new();
-            if !exposed {
-                all.push(Opcode::Iload(1));
-                all.push(Opcode::Ifne(((ops.len() + 1) * STEP) as i32));
-            }
-            all.extend(ops);
-            all
-        };
-        let refuse = || {
-            vec![
-                Opcode::New(Cow::Borrowed("java/lang/UnsupportedOperationException")),
-                Opcode::Dup,
-                text("gson"),
-                Opcode::Invokespecial(member_ref(
-                    "java/lang/UnsupportedOperationException",
-                    "<init>",
-                    "(Ljava/lang/String;)V",
-                )),
-                Opcode::Athrow,
-            ]
-        };
-        for field in fields {
-            if matches!(field.kind, Kind::Refused) {
-                from.extend(guarded(refuse(), false));
-                write.extend(guarded(refuse(), false));
+        }
+        let class = &parsed[at];
+        if let Some(parent) = class.super_class.as_deref() {
+            pending.push(parent.to_owned());
+        }
+        for field in &class.fields {
+            if field.access_flags.contains(FieldAccessFlags::STATIC) {
                 continue;
             }
-            let slot = member_ref(&name, &field.name, &field.descriptor);
-            let read: Vec<Opcode<'static>> = match &field.kind {
-                Kind::Plain(bind, _) => vec![
-                    Opcode::Aload(2),
-                    Opcode::Aload(0),
-                    text(&field.json),
-                    Opcode::Aload(2),
-                    Opcode::Getfield(slot.clone()),
-                    Opcode::Invokestatic(member_ref(
-                        GSON,
-                        bind,
-                        &format!("({MAP}Ljava/lang/String;{0}){0}", field.descriptor),
-                    )),
-                    Opcode::Putfield(slot.clone()),
-                ],
-                Kind::Collection(bind, type_name) => vec![
-                    Opcode::Aload(2),
-                    Opcode::Aload(0),
-                    text(&field.json),
-                    Opcode::Aload(2),
-                    Opcode::Getfield(slot.clone()),
-                    Opcode::Invokestatic(member_ref(
-                        GSON,
-                        bind,
-                        &format!("({MAP}Ljava/lang/String;Ljava/lang/Object;)Ljava/lang/Object;"),
-                    )),
-                    Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(type_name.clone()))),
-                    Opcode::Putfield(slot.clone()),
-                ],
-                Kind::Enum(type_name) => vec![
-                    Opcode::Aload(0),
-                    text(&field.json),
-                    Opcode::Invokestatic(member_ref(
-                        GSON,
-                        "enumName",
-                        &format!("({MAP}Ljava/lang/String;)Ljava/lang/String;"),
-                    )),
-                    Opcode::Astore(3),
-                    Opcode::Aload(3),
-                    Opcode::Ifnull((5 * STEP) as i32),
-                    Opcode::Aload(2),
-                    Opcode::Aload(3),
-                    Opcode::Invokestatic(member_ref(
-                        type_name,
-                        "valueOf",
-                        &format!("(Ljava/lang/String;)L{type_name};"),
-                    )),
-                    Opcode::Putfield(slot.clone()),
-                ],
-                Kind::Bound(type_name) => vec![
-                    Opcode::Aload(0),
-                    text(&field.json),
-                    Opcode::Invokestatic(member_ref(
-                        GSON,
-                        "child",
-                        &format!("({MAP}Ljava/lang/String;){MAP}"),
-                    )),
-                    Opcode::Astore(3),
-                    Opcode::Aload(3),
-                    Opcode::Ifnull((6 * STEP) as i32),
-                    Opcode::Aload(2),
-                    Opcode::Aload(3),
-                    Opcode::Iload(1),
-                    Opcode::Invokestatic(member_ref(
-                        type_name,
-                        "gson$from",
-                        &from_descriptor(type_name),
-                    )),
-                    Opcode::Putfield(slot.clone()),
-                ],
-                Kind::Refused => continue,
-            };
-            from.extend(guarded(read, field.exposed));
-            let mut put = vec![
-                Opcode::Aload(2),
-                text(&field.json),
-                Opcode::Aload(0),
-                Opcode::Getfield(slot),
-            ];
-            match &field.kind {
-                Kind::Plain(_, Some((box_class, box_name, box_descriptor))) => {
-                    put.push(Opcode::Invokestatic(member_ref(
-                        box_class,
-                        box_name,
-                        box_descriptor,
-                    )));
+            match signature(&field.attributes) {
+                Some(text) => pending.extend(signature_classes(&text)),
+                None => {
+                    if let (FieldType::Object(object), 0) = (&field.descriptor.field_type, field.descriptor.dimensions) {
+                        pending.push(object.to_string());
+                    }
                 }
-                _ => {}
             }
-            put.push(Opcode::Invokestatic(member_ref(
-                GSON,
-                "putField",
-                "(Ljava/util/Map;Ljava/lang/String;Ljava/lang/Object;)V",
-            )));
-            write.extend(guarded(put, field.exposed));
         }
-        from.extend([Opcode::Aload(2), Opcode::Areturn]);
-        write.extend([Opcode::Aload(2), Opcode::Areturn]);
-        // gson$read(gson, reader, type): slot 3 holds the JSON object.
-        let read = vec![
-            Opcode::Aload(0),
-            Opcode::Aload(1),
-            Opcode::Invokevirtual(member_ref(
-                GSON,
-                "fromJsonObject",
-                "(Ljava/io/Reader;)Ljava/util/Map;",
-            )),
-            Opcode::Astore(3),
-            Opcode::Aload(3),
-            Opcode::Aload(3),
-            Opcode::Aload(0),
-            Opcode::Invokevirtual(member_ref(GSON, "exposedOnly", "()Z")),
-            Opcode::Invokestatic(member_ref(&name, "gson$from", &from_descriptor(&name))),
-            Opcode::Invokestatic(member_ref(
-                GSON,
-                "orNull",
-                "(Ljava/util/Map;Ljava/lang/Object;)Ljava/lang/Object;",
-            )),
-            Opcode::Areturn,
-        ];
-        let mut methods = vec![
-            (
-                MethodAccessFlags::STATIC,
-                "gson$from",
-                from_descriptor(&name),
-                from,
-                4,
-            ),
-            (
-                MethodAccessFlags::STATIC,
-                "gson$read",
-                READ.to_owned(),
-                read,
-                4,
-            ),
-            (
-                MethodAccessFlags::empty(),
-                "gson$fields",
-                format!("(Z){MAP}"),
-                write,
-                3,
-            ),
-        ];
-        // gson$dispatch(gson, reader, type): each bound class's `gson$read`, else Gson's model.
-        if name == dispatcher {
-            let mut ops = Vec::new();
-            for target in bound.keys() {
-                ops.extend([
-                    Opcode::Aload(2),
-                    Opcode::LdcW(class_info(target)),
-                    Opcode::IfAcmpne((6 * STEP) as i32),
-                    Opcode::Aload(0),
-                    Opcode::Aload(1),
-                    Opcode::Aload(2),
-                    Opcode::Invokestatic(member_ref(target, "gson$read", READ)),
-                    Opcode::Areturn,
-                ]);
-            }
-            ops.extend([
+    }
+    let is_enum = |name: &str| index.get(name).is_some_and(|&at| parsed[at].super_class.as_deref() == Some("java/lang/Enum"));
+    let instantiable = |name: &str| {
+        index.get(name).is_some_and(|&at| {
+            !parsed[at]
+                .access_flags
+                .intersects(cafebabe::ClassAccessFlags::INTERFACE | cafebabe::ClassAccessFlags::ABSTRACT)
+        })
+    };
+    let text = |value: &str| Opcode::LdcW(Loadable::LiteralConstant(LiteralConstant::String(Cow::Owned(value.to_owned()))));
+    let class_info = |name: &str| Opcode::LdcW(Loadable::ClassInfo(Cow::Owned(name.to_owned())));
+    // The classes a generic type may name: those with a `Class` object, which an interface of
+    // the JAR has not.
+    let with_class: BTreeSet<String> = bound
+        .iter()
+        .filter(|name| !parsed[index[*name]].access_flags.contains(cafebabe::ClassAccessFlags::INTERFACE))
+        .cloned()
+        .collect();
+    let known = |name: &str| jdk_class_object(name) || with_class.contains(name);
+    // Each bound class's fill and dump.
+    let mut constants: Vec<(String, Vec<(String, String)>)> = Vec::new();
+    let mut objects: Vec<(String, bool)> = Vec::new();
+    let mut added: Vec<(usize, MethodInfo<'static>)> = Vec::new();
+    for name in &bound {
+        let at = index[name];
+        let class = &parsed[at];
+        if is_enum(name) {
+            let constants_of: Vec<(String, String)> = class
+                .fields
+                .iter()
+                .filter(|field| field.access_flags.contains(FieldAccessFlags::ENUM))
+                .map(|field| {
+                    let json = annotations(&field.attributes)
+                        .find(|annotation| annotation.type_descriptor.to_string() == "Lcom/google/gson/annotations/SerializedName;")
+                        .and_then(|annotation| strings(element(annotation, "value")).into_iter().next())
+                        .unwrap_or_else(|| field.name.to_string());
+                    (field.name.to_string(), json)
+                })
+                .collect();
+            constants.push((name.clone(), constants_of));
+            continue;
+        }
+        let parent = class.super_class.as_deref().filter(|parent| bound.contains(*parent) && !is_enum(parent)).map(str::to_owned);
+        let mut fill = Vec::new();
+        let mut dump = Vec::new();
+        if let Some(parent) = &parent {
+            fill.extend([
                 Opcode::Aload(0),
                 Opcode::Aload(1),
                 Opcode::Aload(2),
-                Opcode::Invokevirtual(member_ref(
-                    GSON,
-                    "fromJson",
-                    "(Ljava/io/Reader;Ljava/lang/reflect/Type;)Ljava/lang/Object;",
-                )),
-                Opcode::Areturn,
+                Opcode::Invokestatic(member_ref(parent, "gson$fill", &format!("(L{GSON};{JSON_OBJECT}Ljava/lang/Object;)V"))),
             ]);
-            methods.push((
-                MethodAccessFlags::STATIC,
-                "gson$dispatch",
-                READ.to_owned(),
-                ops,
-                3,
-            ));
         }
-        for (flags, method, descriptor, ops, locals) in methods {
+        for field in &class.fields {
+            let skipped = FieldAccessFlags::STATIC | FieldAccessFlags::TRANSIENT | FieldAccessFlags::SYNTHETIC;
+            if field.access_flags.intersects(skipped) || field.descriptor.dimensions > 0 {
+                continue;
+            }
+            let found: Vec<_> = annotations(&field.attributes).collect();
+            let exposed = found
+                .iter()
+                .any(|annotation| annotation.type_descriptor.to_string() == "Lcom/google/gson/annotations/Expose;");
+            let serialized = found
+                .iter()
+                .find(|annotation| annotation.type_descriptor.to_string() == "Lcom/google/gson/annotations/SerializedName;")
+                .and_then(|annotation| strings(element(annotation, "value")).into_iter().next());
+            let descriptor = field.descriptor.to_string();
+            let generic = signature(&field.attributes).unwrap_or_else(|| descriptor.clone());
+            let type_ops = type_constant(&generic, &known);
+            let slot = member_ref(name, &field.name, &descriptor);
+            let primitive = descriptor.len() == 1;
+            let (unbox, boxing) = primitive_conversion(&descriptor);
+            let common = |ops: &mut Vec<Opcode<'static>>| {
+                ops.push(class_info(name));
+                ops.push(text(&field.name));
+                ops.push(match &serialized {
+                    Some(json) => text(json),
+                    None => Opcode::AconstNull,
+                });
+                ops.push(if exposed { Opcode::Iconst1 } else { Opcode::Iconst0 });
+            };
+            // fill: slot 3 holds the value read.
+            let mut read = vec![Opcode::Aload(0), Opcode::Aload(1)];
+            common(&mut read);
+            read.push(if primitive { Opcode::Iconst1 } else { Opcode::Iconst0 });
+            read.extend(type_ops.iter().cloned());
+            read.push(Opcode::Invokevirtual(member_ref(GSON, "readField", READ_FIELD)));
+            read.push(Opcode::Astore(3));
+            let mut store = vec![
+                Opcode::Aload(2),
+                Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name.clone()))),
+                Opcode::Aload(3),
+            ];
+            match unbox {
+                Some((box_class, method, method_descriptor)) => {
+                    store.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(box_class))));
+                    store.push(Opcode::Invokevirtual(member_ref(box_class, method, method_descriptor)));
+                }
+                None => {
+                    if let FieldType::Object(object) = &field.descriptor.field_type {
+                        store.push(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(object.to_string()))));
+                    }
+                }
+            }
+            store.push(Opcode::Putfield(slot.clone()));
+            read.extend([
+                Opcode::Aload(3),
+                Opcode::Getstatic(member_ref(GSON, "UNSET", "Ljava/lang/Object;")),
+                Opcode::IfAcmpeq(((store.len() + 1) * STEP) as i32),
+            ]);
+            read.extend(store);
+            fill.extend(read);
+            // dump
+            dump.extend([Opcode::Aload(0), Opcode::Aload(2)]);
+            common(&mut dump);
+            dump.extend([
+                Opcode::Aload(1),
+                Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(name.clone()))),
+                Opcode::Getfield(slot),
+            ]);
+            if let Some((box_class, method, method_descriptor)) = boxing {
+                dump.push(Opcode::Invokestatic(member_ref(box_class, method, method_descriptor)));
+            }
+            dump.extend(type_ops);
+            dump.push(Opcode::Invokevirtual(member_ref(GSON, "writeField", WRITE_FIELD)));
+        }
+        if let Some(parent) = &parent {
+            dump.extend([
+                Opcode::Aload(0),
+                Opcode::Aload(1),
+                Opcode::Aload(2),
+                Opcode::Invokestatic(member_ref(parent, "gson$dump", &format!("(L{GSON};Ljava/lang/Object;{JSON_OBJECT})V"))),
+            ]);
+        }
+        fill.push(Opcode::Return);
+        dump.push(Opcode::Return);
+        for (method, descriptor, ops) in [
+            ("gson$fill", format!("(L{GSON};{JSON_OBJECT}Ljava/lang/Object;)V"), fill),
+            ("gson$dump", format!("(L{GSON};Ljava/lang/Object;{JSON_OBJECT})V"), dump),
+        ] {
             let Some(descriptor) = method_descriptor(&descriptor) else {
                 continue;
             };
-            class.methods.push(MethodInfo {
-                access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::SYNTHETIC | flags,
-                name: Cow::Borrowed(method),
-                descriptor,
-                attributes: vec![code_attribute(ops, locals)],
-            });
+            added.push((
+                at,
+                MethodInfo {
+                    access_flags: MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC,
+                    name: Cow::Borrowed(method),
+                    descriptor,
+                    attributes: vec![code_attribute(ops, 4)],
+                },
+            ));
         }
-        if let Ok(interface) = ClassName::try_from(Cow::Owned(FIELDS.to_owned())) {
-            class.interfaces.push(interface);
+        if instantiable(name) {
+            let constructor = class
+                .methods
+                .iter()
+                .any(|method| method.name == "<init>" && method.descriptor.parameters.is_empty());
+            objects.push((name.clone(), constructor));
         }
     }
-    for class in parsed.iter_mut() {
-        for method in &mut class.methods {
-            let Some(code) = code_of(method) else {
-                continue;
-            };
-            let Some(bytecode) = code.bytecode.as_mut() else {
-                continue;
-            };
-            for index in 0..bytecode.opcodes.len() {
-                if !from_json(&bytecode.opcodes[index].1) {
-                    continue;
-                }
-                let literal =
-                    index
-                        .checked_sub(1)
-                        .and_then(|before| match &bytecode.opcodes[before].1 {
-                            Opcode::Ldc(Loadable::ClassInfo(name))
-                            | Opcode::LdcW(Loadable::ClassInfo(name))
-                                if bound.contains_key(&**name) =>
-                            {
-                                Some(name.to_string())
-                            }
-                            _ => None,
-                        });
-                let (target, method) = match literal {
-                    Some(target) => (target, "gson$read"),
-                    None => (dispatcher.clone(), "gson$dispatch"),
-                };
-                bytecode.opcodes[index].1 = Opcode::Invokestatic(member_ref(&target, method, READ));
+    for (at, method) in added {
+        parsed[at].methods.push(method);
+    }
+    // `pumpkin$type` of each anonymous `TypeToken`.
+    for (at, argument) in tokens {
+        let mut ops = type_constant(argument.as_str(), &known);
+        ops.push(Opcode::Areturn);
+        if let Some(descriptor) = method_descriptor("()Ljava/lang/reflect/Type;") {
+            parsed[at].methods.push(MethodInfo {
+                access_flags: MethodAccessFlags::PROTECTED | MethodAccessFlags::SYNTHETIC,
+                name: Cow::Borrowed("pumpkin$type"),
+                descriptor,
+                attributes: vec![code_attribute(ops, 1)],
+            });
+        }
+    }
+    // `GsonBindings`' bodies.
+    let mut read = Vec::new();
+    for (name, constructor) in &objects {
+        let mut make = vec![Opcode::New(Cow::Owned(name.clone()))];
+        if *constructor {
+            make.extend([Opcode::Dup, Opcode::Invokespecial(member_ref(name, "<init>", "()V"))]);
+        }
+        make.extend([
+            Opcode::Astore(3),
+            Opcode::Aload(1),
+            Opcode::Aload(2),
+            Opcode::Aload(3),
+            Opcode::Invokestatic(member_ref(name, "gson$fill", &format!("(L{GSON};{JSON_OBJECT}Ljava/lang/Object;)V"))),
+            Opcode::Aload(3),
+            Opcode::Areturn,
+        ]);
+        read.extend([Opcode::Aload(0), class_info(name), Opcode::IfAcmpne(((make.len() + 1) * STEP) as i32)]);
+        read.extend(make);
+    }
+    read.extend([Opcode::AconstNull, Opcode::Areturn]);
+    let mut write = Vec::new();
+    for (name, _) in &objects {
+        let dump = [
+            Opcode::Aload(1),
+            Opcode::Aload(0),
+            Opcode::Aload(2),
+            Opcode::Invokestatic(member_ref(name, "gson$dump", &format!("(L{GSON};Ljava/lang/Object;{JSON_OBJECT})V"))),
+            Opcode::Iconst1,
+            Opcode::Ireturn,
+        ];
+        write.extend([
+            Opcode::Aload(0),
+            Opcode::Invokevirtual(member_ref("java/lang/Object", "getClass", "()Ljava/lang/Class;")),
+            class_info(name),
+            Opcode::IfAcmpne(((dump.len() + 1) * STEP) as i32),
+        ]);
+        write.extend(dump);
+    }
+    write.extend([Opcode::Iconst0, Opcode::Ireturn]);
+    let mut constant = Vec::new();
+    let mut constant_name = Vec::new();
+    for (name, values) in &constants {
+        let mut by_name = Vec::new();
+        for (field, json) in values {
+            let descriptor = format!("L{name};");
+            by_name.extend([
+                text(json),
+                Opcode::Aload(1),
+                Opcode::Invokevirtual(member_ref("java/lang/String", "equals", "(Ljava/lang/Object;)Z")),
+                Opcode::Ifeq((3 * STEP) as i32),
+                Opcode::Getstatic(member_ref(name, field, &descriptor)),
+                Opcode::Areturn,
+            ]);
+            constant_name.extend([
+                Opcode::Aload(0),
+                Opcode::Getstatic(member_ref(name, field, &descriptor)),
+                Opcode::IfAcmpne((3 * STEP) as i32),
+                text(json),
+                Opcode::Areturn,
+            ]);
+        }
+        by_name.extend([Opcode::AconstNull, Opcode::Areturn]);
+        constant.extend([Opcode::Aload(0), class_info(name), Opcode::IfAcmpne(((by_name.len() + 1) * STEP) as i32)]);
+        constant.extend(by_name);
+    }
+    constant.extend([Opcode::AconstNull, Opcode::Areturn]);
+    constant_name.extend([Opcode::AconstNull, Opcode::Areturn]);
+    let bodies = [("read", read, 4), ("write", write, 3), ("constant", constant, 2), ("constantName", constant_name, 1)];
+    if let Some(class) = parsed.iter_mut().find(|class| &*class.this_class == BINDINGS) {
+        for (method, ops, locals) in bodies {
+            if let Some(found) = class.methods.iter_mut().find(|found| found.name == method) {
+                found.attributes = vec![code_attribute(ops, locals)];
             }
         }
+    }
+}
+
+/// The JDK classes whose `Class` object the frontend gives a generic type in a Gson binding:
+/// what `Gson.deserialize` tells apart (see `objects::JDK_CLASS_OBJECTS`).
+fn jdk_class_object(name: &str) -> bool {
+    super::objects::JDK_CLASS_OBJECTS.contains(&name)
+}
+
+/// The classes a generic signature names (`Ljava/util/List<Lfoo/Bar;>;` names both).
+fn signature_classes(signature: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = signature;
+    while let Some(start) = rest.find('L') {
+        let tail = &rest[start + 1..];
+        let end = tail.find([';', '<']).unwrap_or(tail.len());
+        found.push(tail[..end].to_owned());
+        rest = &tail[end..];
+    }
+    found
+}
+
+/// The bytecode that pushes a field's `java.lang.reflect.Type` from its generic signature or
+/// descriptor: a primitive's `TYPE`, a class literal, or `GsonType.of(raw, arguments)`.
+/// A type variable, an array, or a class `known` does not hold is `Object`.
+fn type_constant(signature: &str, known: &dyn Fn(&str) -> bool) -> Vec<Opcode<'static>> {
+    let mut at = 0;
+    let mut ops = Vec::new();
+    type_ops(signature.as_bytes(), &mut at, known, &mut ops);
+    ops
+}
+
+fn type_ops(text: &[u8], at: &mut usize, known: &dyn Fn(&str) -> bool, ops: &mut Vec<Opcode<'static>>) {
+    let object = || Opcode::LdcW(Loadable::ClassInfo(Cow::Borrowed("java/lang/Object")));
+    let Some(&first) = text.get(*at) else {
+        ops.push(object());
+        return;
+    };
+    *at += 1;
+    let boxed = match first {
+        b'Z' => Some("java/lang/Boolean"),
+        b'B' => Some("java/lang/Byte"),
+        b'C' => Some("java/lang/Character"),
+        b'S' => Some("java/lang/Short"),
+        b'I' => Some("java/lang/Integer"),
+        b'J' => Some("java/lang/Long"),
+        b'F' => Some("java/lang/Float"),
+        b'D' => Some("java/lang/Double"),
+        _ => None,
+    };
+    if let Some(boxed) = boxed {
+        ops.push(Opcode::Getstatic(member_ref(boxed, "TYPE", "Ljava/lang/Class;")));
+        return;
+    }
+    match first {
+        // A wildcard's bound is the type; an unbounded one is `Object`.
+        b'+' | b'-' => type_ops(text, at, known, ops),
+        b'*' => ops.push(object()),
+        b'[' => {
+            let mut skipped = Vec::new();
+            type_ops(text, at, &|_| false, &mut skipped);
+            ops.push(object());
+        }
+        b'T' => {
+            while *at < text.len() && text[*at] != b';' {
+                *at += 1;
+            }
+            *at += 1;
+            ops.push(object());
+        }
+        b'L' => {
+            let start = *at;
+            while *at < text.len() && text[*at] != b';' && text[*at] != b'<' {
+                *at += 1;
+            }
+            let name = String::from_utf8_lossy(&text[start..*at]).into_owned();
+            let raw = if known(&name) {
+                Opcode::LdcW(Loadable::ClassInfo(Cow::Owned(name)))
+            } else {
+                object()
+            };
+            if text.get(*at) == Some(&b'<') {
+                *at += 1;
+                let mut arguments = Vec::new();
+                while *at < text.len() && text[*at] != b'>' {
+                    let mut argument = Vec::new();
+                    type_ops(text, at, known, &mut argument);
+                    arguments.push(argument);
+                }
+                *at += 1;
+                // An inner class of a generic class: `Lfoo/Outer<…>.Inner;` is the inner one.
+                while text.get(*at) == Some(&b'.') {
+                    while *at < text.len() && text[*at] != b';' {
+                        *at += 1;
+                    }
+                    arguments.clear();
+                }
+                ops.push(raw);
+                ops.extend([
+                    Opcode::Bipush(arguments.len() as i8),
+                    Opcode::Anewarray(ObjectArrayType::BinaryName(Cow::Borrowed("java/lang/reflect/Type"))),
+                ]);
+                for (index, argument) in arguments.into_iter().enumerate() {
+                    ops.extend([Opcode::Dup, Opcode::Bipush(index as i8)]);
+                    ops.extend(argument);
+                    ops.push(Opcode::Aastore);
+                }
+                ops.push(Opcode::Invokestatic(member_ref(
+                    "pumpkin/library/GsonType",
+                    "of",
+                    "(Ljava/lang/reflect/Type;[Ljava/lang/reflect/Type;)Ljava/lang/reflect/Type;",
+                )));
+            } else {
+                ops.push(raw);
+            }
+            *at += 1;
+        }
+        _ => ops.push(object()),
+    }
+}
+
+/// A primitive field's unboxing from the value `readField` gives and its boxing for
+/// `writeField`; none for a reference field.
+fn primitive_conversion(
+    descriptor: &str,
+) -> (Option<(&'static str, &'static str, &'static str)>, Option<(&'static str, &'static str, &'static str)>) {
+    match descriptor {
+        "Z" => (Some(("java/lang/Boolean", "booleanValue", "()Z")), Some(("java/lang/Boolean", "valueOf", "(Z)Ljava/lang/Boolean;"))),
+        "C" => (Some(("java/lang/Character", "charValue", "()C")), Some(("java/lang/Character", "valueOf", "(C)Ljava/lang/Character;"))),
+        "B" => (Some(("java/lang/Number", "byteValue", "()B")), Some(("java/lang/Byte", "valueOf", "(B)Ljava/lang/Byte;"))),
+        "S" => (Some(("java/lang/Number", "shortValue", "()S")), Some(("java/lang/Short", "valueOf", "(S)Ljava/lang/Short;"))),
+        "I" => (Some(("java/lang/Number", "intValue", "()I")), Some(("java/lang/Integer", "valueOf", "(I)Ljava/lang/Integer;"))),
+        "J" => (Some(("java/lang/Number", "longValue", "()J")), Some(("java/lang/Long", "valueOf", "(J)Ljava/lang/Long;"))),
+        "F" => (Some(("java/lang/Number", "floatValue", "()F")), Some(("java/lang/Float", "valueOf", "(F)Ljava/lang/Float;"))),
+        "D" => (Some(("java/lang/Number", "doubleValue", "()D")), Some(("java/lang/Double", "valueOf", "(D)Ljava/lang/Double;"))),
+        _ => (None, None),
     }
 }
 
@@ -1797,6 +1800,61 @@ pub(super) fn string_buffers(parsed: &mut [ClassFile<'_>]) {
                         Opcode::Putstatic(call) if touches(call) => Opcode::Putstatic(rename(call)),
                         _ => continue,
                     };
+                }
+            }
+        }
+    }
+}
+
+/// A method that starts a thread and then waits for it in the same method (a
+/// `CountDownLatch.await` or a `join` after the `start`) runs it at the start: the call becomes
+/// the `Thread` model's `pumpkin$run`, as one thread runs the module and nothing else would run
+/// the thread before the wait. Cobblemon's `ShowdownThread.launch` is `start()`, then
+/// `latch.await()`. Other starts stay the model's, which leaves the thread pending.
+pub(super) fn awaited_threads(parsed: &mut [ClassFile<'_>]) {
+    let threads: BTreeSet<String> = {
+        let supers: HashMap<String, String> = parsed
+            .iter()
+            .filter_map(|class| Some((class.this_class.to_string(), class.super_class.as_deref()?.to_owned())))
+            .collect();
+        parsed
+            .iter()
+            .map(|class| class.this_class.to_string())
+            .filter(|name| {
+                std::iter::successors(Some(name.clone()), |at| supers.get(at).cloned())
+                    .any(|ancestor| ancestor == "java/lang/Thread")
+            })
+            .collect()
+    };
+    let starts = |opcode: &Opcode<'_>| {
+        matches!(opcode, Opcode::Invokevirtual(call)
+            if threads.contains(call.class_name.as_ref())
+                && call.name_and_type.name == "start"
+                && call.name_and_type.descriptor == "()V")
+    };
+    let waits = |opcode: &Opcode<'_>| {
+        matches!(opcode, Opcode::Invokevirtual(call)
+            if (call.class_name == "java/util/concurrent/CountDownLatch" && call.name_and_type.name == "await")
+                || (threads.contains(call.class_name.as_ref()) && call.name_and_type.name == "join"))
+    };
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/") && !class.this_class.starts_with("java/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                let Some(last_wait) = bytecode.opcodes.iter().rposition(|(_, opcode)| waits(opcode)) else {
+                    continue;
+                };
+                for (_, opcode) in bytecode.opcodes[..last_wait].iter_mut() {
+                    if starts(opcode)
+                        && let Opcode::Invokevirtual(call) = &*opcode
+                    {
+                        *opcode = Opcode::Invokevirtual(member_ref(&call.class_name.clone(), "pumpkin$run", "()V"));
+                    }
                 }
             }
         }

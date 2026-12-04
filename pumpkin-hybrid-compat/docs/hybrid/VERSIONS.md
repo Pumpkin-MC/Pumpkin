@@ -65,4 +65,36 @@ Modelos nuevos del compilador para esto:
 
 Con la traza, un `<clinit>` que lanza una excepción se nombra en el arranque (`INITFAILED … SITE n status s`).
 
-La inicialización de Cobblemon llega ahora a `BestSpawnerConfig.<clinit>`. Ahí falla `GsonBuilder.registerTypeAdapter(SpawnablePositionType.class, …)`: el modelo de Gson es el de las configuraciones, y una clase no es todavía un `java.lang.reflect.Type`. Cobblemon hace 948 llamadas a Gson: árboles `JsonElement`, adaptadores propios y la deserialización reflexiva de sus clases de datos. La siguiente etapa es Gson real (el 2.10.1 que trae el servidor 1.21.1) sobre reflexión compilada.
+La inicialización de Cobblemon llega ahora a `BestSpawnerConfig.<clinit>`. Ahí falla `GsonBuilder.registerTypeAdapter(SpawnablePositionType.class, …)`: el modelo de Gson es el de las configuraciones, y una clase no es todavía un `java.lang.reflect.Type`.
+
+## Gson completo, con la reflexión resuelta al compilar
+
+Cobblemon hace 948 llamadas a Gson, sobre unos 85 miembros: árboles `JsonElement`, `GsonBuilder.registerTypeAdapter` con sus `JsonDeserializer`, contextos, `TypeToken` y la deserialización reflexiva de sus clases de datos.
+
+Compilar el Gson 2.10.1 real que trae el servidor 1.21.1 obliga a modelar reflexión general, `AbstractMap`, fechas y literales de clases del JDK (578 sitios). Por eso el modelo de Gson del compilador crece hasta esa superficie y escribe la reflexión al compilar.
+
+- **El árbol.** `JsonElement`, `JsonObject`, `JsonArray`, `JsonPrimitive` y `JsonNull`, con la semántica de Gson: un número leído guarda su texto, como `LazilyParsedNumber`, y un arreglo de un elemento responde como ese elemento. `JsonParser` lee con la tolerancia de `parseString`: comentarios, nombres sin comillas y comas finales.
+- **`Gson` y `GsonBuilder`.** Primero los adaptadores registrados para el tipo exacto (el último registrado manda), luego las fábricas y luego los tipos propios: árbol, cadenas, números, booleanos, listas, conjuntos y mapas con los tipos de sus elementos, enums por nombre y las clases del JAR. También están la política de nombres, las estrategias de exclusión, `@Expose`, el formato con sangría y el escape HTML. Un número sin tipo es un `Double`, como en el `ObjectTypeAdapter` de Gson.
+- **La vinculación, escrita al compilar (`mixins::gson_bindings`).** Se vinculan las clases que un literal nombra en un método que usa Gson, las anotadas, los argumentos de los `TypeToken` anónimos y, por clausura, los tipos de sus campos (genéricos incluidos) y sus superclases.
+  - **Métodos por clase.** Cada clase vinculada recibe `gson$fill` y `gson$dump`. Cada campo pasa por `Gson.readField` y `writeField` con su tipo genérico como constante (`GsonType`) y su `@SerializedName`.
+  - **`GsonBindings`.** `read` crea el objeto con su constructor sin argumentos, o sin constructor como el `UnsafeAllocator` de Gson (es el caso de una data class de Kotlin). `write`, `constant` y `constantName` completan la vinculación.
+  - **`TypeToken` anónimos.** Cada uno recibe `pumpkin$type`, su argumento de tipo.
+- **Clases del JDK como `Type`.** `Class` implementa `java.lang.reflect.Type`. `List`, `Map`, `Set`, `Collection`, `Object` y los tipos en caja tienen objeto `Class` para los literales.
+
+Comparado con Gson 2.10.1 real en la JVM (`.local/claude-mv/gson/check.sh`), coinciden 16 de 16 pruebas:
+
+- árbol y texto;
+- adaptador y contexto con tipo genérico;
+- clases anidadas, enum, mapa y `TypeToken`;
+- campos heredados con `@SerializedName`;
+- clase sin constructor vacío;
+- `null` sobre un primitivo;
+- política de nombres y exclusiones;
+- escritura con sangría y escape HTML;
+- números.
+
+Los mods de 26.3 que usaban el modelo anterior siguen igual: FallingTree 6/6, Starter Kit 5/5, First Join Message 24/24 y Flat Savanna con las mismas alturas (6356 de 6400).
+
+**Hilos.** `start()` deja el hilo pendiente y `join()` lo ejecuta. Un método que arranca un hilo y lo espera en el mismo método (`CountDownLatch.await` o `join`, como `ShowdownThread.launch`) lo ejecuta al arrancarlo (`mixins::awaited_threads`). Un hilo que nadie espera no corre: es el caso de las descargas de traducciones de Collective, que antes bloqueaban el tick.
+
+Las trazas `PUMPKIN_AOT_TRACE_ENTER` (cada llamada al módulo y cada hueco del host al empezar) y `SKIPPED` (el estado crudo de un caso omitido en el arnés) ayudan a encontrar bloqueos y rechazos.

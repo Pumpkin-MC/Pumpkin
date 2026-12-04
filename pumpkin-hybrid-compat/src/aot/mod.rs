@@ -454,6 +454,15 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
         if status == 11 && reached != 0 {
             eprintln!("REFUSED {symbol}\t{args}\tSITE {reached}");
         }
+        // A `<clinit>` that threw names itself (see `general::INIT_FAILURE`).
+        if status == 6
+            && let Ok(failure) = unsafe { library.get::<*mut i64>(general::INIT_FAILURE.as_bytes()) }
+        {
+            // SAFETY: as the refusal site.
+            let failed = unsafe { (*failure).read_unaligned() };
+            unsafe { (*failure).write_unaligned(0) };
+            eprintln!("INITFAILED {symbol}\t{args}\tSITE {} status {}", failed >> 8, failed & 0xff);
+        }
         let outcome = match status {
             0 => format!("ok:{:016x}", result as u64),
             1 => "exc:ArithmeticException".to_owned(),
@@ -469,11 +478,17 @@ pub fn general_run(out: &Path, cases: &Path) -> Result<()> {
             15 => "exc:UnsupportedOperationException".to_owned(),
             16 => "exc:IllegalStateException".to_owned(),
             17 => "exc:NumberFormatException".to_owned(),
+            6 => "exc:ExceptionInInitializerError".to_owned(),
             10 => classes
                 .get(&result)
                 .map_or_else(|| "skip".to_owned(), |name| format!("exc:{name}")),
-            // The call's objects outgrew the arena: not a Java outcome.
-            _ => "skip".to_owned(),
+            // The call's objects outgrew the arena, or a refusal: not a Java outcome.
+            _ => {
+                if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() {
+                    eprintln!("SKIPPED {symbol}\t{args}\tstatus {status} site {reached}");
+                }
+                "skip".to_owned()
+            }
         };
         // The server calls the case made, in order, after its outcome.
         let calls = general_harness::finish();

@@ -1102,6 +1102,28 @@ impl Emitter<'_> {
 /// `java.lang.Class`: one object per class in module data, `[Class id, class id]`, so
 /// `getClass()` and `Foo.class` give the same object and `==` holds as in Java.
 pub(super) const CLASS: &str = "java/lang/Class";
+/// JDK classes and interfaces with a `Class` object of their own, as Gson's model compares
+/// types with them (`List.class`, `Map.class`…) and the bindings name them in generic types.
+pub(super) const JDK_CLASS_OBJECTS: [&str; 18] = [
+    "java/lang/Object",
+    "java/lang/String",
+    "java/lang/Number",
+    "java/lang/Integer",
+    "java/lang/Long",
+    "java/lang/Double",
+    "java/lang/Float",
+    "java/lang/Boolean",
+    "java/lang/Short",
+    "java/lang/Byte",
+    "java/lang/Character",
+    "java/lang/Iterable",
+    "java/util/Collection",
+    "java/util/List",
+    "java/util/Set",
+    "java/util/Map",
+    "java/util/UUID",
+    "java/util/ArrayList",
+];
 pub(super) const CLASS_BYTES: i32 = 16;
 /// Objects that stand for several JDK classes (a node is a `HashMap` or a `TreeMap` entry, a
 /// view a key or entry set, an iterator a list's or a map's), or for none: no `Class`.
