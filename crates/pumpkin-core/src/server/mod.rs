@@ -50,6 +50,7 @@ use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
 use std::fs;
 use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
@@ -564,10 +565,11 @@ impl Server {
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
         let world = {
             let _creating = self.lock_world_creation();
-            if let Some(world) = self.find_world(&name, &dimension) {
+            let folder = world_folder(name);
+            if let Some(world) = self.find_world(&folder, &dimension) {
                 return world;
             }
-            self.load_world(name, dimension, None, None)
+            self.load_world(&folder, dimension, None, None)
         };
         self.fire_world_init(&world);
         world
@@ -586,10 +588,11 @@ impl Server {
     ) -> Option<Arc<World>> {
         let world = {
             let _creating = self.lock_world_creation();
-            if self.find_world(&name, &dimension).is_some() {
+            let folder = world_folder(name);
+            if self.find_world(&folder, &dimension).is_some() {
                 return None;
             }
-            self.load_world(name, dimension, seed_override, Some(generator))
+            self.load_world(&folder, dimension, seed_override, Some(generator))
         };
         self.fire_world_init(&world);
         Some(world)
@@ -601,15 +604,17 @@ impl Server {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    fn find_world(&self, name: &str, dimension: &Dimension) -> Option<Arc<World>> {
+    fn find_world(&self, folder: &Path, dimension: &Dimension) -> Option<Arc<World>> {
+        let name = folder.to_str();
         // A nested name like `maps/arena` only shows its last component as the world name.
-        let folder = self.basic_config.get_world_path().join(name);
+        let folder = self.basic_config.get_world_path().join(folder);
         self.worlds
             .load()
             .iter()
             .find(|w| {
                 w.dimension == *dimension
-                    && (w.get_world_name() == name || w.level.level_folder.root_folder == folder)
+                    && (Some(w.get_world_name()) == name
+                        || w.level.level_folder.root_folder == folder)
             })
             .cloned()
     }
@@ -618,12 +623,12 @@ impl Server {
     /// `WorldInitEvent` after releasing it, since its handlers may create other worlds.
     fn load_world(
         self: &Arc<Self>,
-        name: String,
+        folder: &Path,
         dimension: Dimension,
         seed_override: Option<i64>,
         generator: Option<Arc<pumpkin_world::generation::generator::WorldGenerator>>,
     ) -> Arc<World> {
-        let world_path = self.basic_config.get_world_path().join(name);
+        let world_path = self.basic_config.get_world_path().join(folder);
         let registry = self.block_registry.clone();
         let l_info = self.level_info.clone();
         let weak = Arc::downgrade(self);
@@ -1712,5 +1717,39 @@ impl Server {
                 plugin_name,
             );
         self.plugin_manager.fire(self, disable_event).await;
+    }
+}
+
+/// `name` as a folder below the world path. `.` and `..` are resolved so every spelling of a
+/// folder gives the same path, and the result can't leave the world path.
+fn world_folder(name: String) -> PathBuf {
+    let name = PathBuf::from(name);
+    let mut folder = PathBuf::new();
+    for component in name.components() {
+        match component {
+            Component::Normal(part) => folder.push(part),
+            Component::ParentDir => {
+                folder.pop();
+            }
+            _ => {}
+        }
+    }
+    folder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::world_folder;
+
+    fn folder(name: &str) -> std::path::PathBuf {
+        world_folder(name.to_string())
+    }
+
+    #[test]
+    fn aliases_resolve_to_one_folder_inside_the_world_path() {
+        assert_eq!(folder("maps/../maps/arena"), folder("maps/arena"));
+        assert_eq!(folder("./maps//arena/"), folder("maps/arena"));
+        assert_eq!(folder("../../etc"), folder("etc"));
+        assert_eq!(folder("/abs/arena"), folder("abs/arena"));
     }
 }
