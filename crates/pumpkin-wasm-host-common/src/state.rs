@@ -134,6 +134,8 @@ pub struct PluginHostState {
     pub permissions: Vec<String>,
     pub name: Option<String>,
     pub marketplace_metadata: Option<crate::signature::PumpkinMetadata>,
+    /// Where the runtime caches compiled Wasm, for modules the plugin hands to the server.
+    pub cache_dir: Option<std::path::PathBuf>,
 }
 
 impl Default for PluginHostState {
@@ -160,6 +162,7 @@ impl PluginHostState {
             permissions: Vec::new(),
             name: None,
             marketplace_metadata: None,
+            cache_dir: None,
         }
     }
 

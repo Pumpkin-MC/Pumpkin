@@ -656,6 +656,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
         let server = accessor.server()?;
         let internal_dim = to_internal_dimension(dimension);
         let seed = seed.unwrap_or_else(|| server.level_info.load().world_gen_settings.seed);
+        let cache_dir = accessor.with(|mut host| host.get().cache_dir.clone());
 
         let world = run_blocking(accessor, move || {
             let generator = crate::world::build_hybrid_generator(
@@ -663,6 +664,7 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
                 internal_dim.clone(),
                 seed as u64,
                 config,
+                cache_dir.as_deref(),
                 phases,
             )?;
             server

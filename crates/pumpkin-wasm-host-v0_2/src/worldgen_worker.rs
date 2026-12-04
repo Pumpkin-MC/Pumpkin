@@ -10,7 +10,9 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Mirror, Rotation};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
+use pumpkin_util::HeightMap;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
@@ -38,6 +40,8 @@ const WORKER_PHASE_FUEL_BUDGET: u64 = 500_000_000;
 const WORKER_QUERY_FUEL_BUDGET: u64 = WORKER_PHASE_FUEL_BUDGET / 10;
 /// Fuel a host import charges per block or byte it touches, since fuel only meters Wasm code.
 const HOST_FUEL_PER_UNIT: u64 = 16;
+/// Units one vanilla noise sample is charged as, since it evaluates a whole density function.
+const VANILLA_SAMPLE_UNITS: usize = 1024;
 
 const SECTION_VOLUME: usize = 16 * 16 * 16;
 const COLUMN_COUNT: usize = 16 * 16;
@@ -55,25 +59,15 @@ enum WorldgenPhase {
     Features = 4,
 }
 
-#[derive(Clone, Copy)]
-enum HeightmapKind {
-    WorldSurface,
-    OceanFloor,
-    MotionBlocking,
-    MotionBlockingNoLeaves,
-}
-
-impl HeightmapKind {
-    fn from_abi(value: i32) -> wasmtime::Result<Self> {
-        match value {
-            0 => Ok(Self::WorldSurface),
-            1 => Ok(Self::OceanFloor),
-            2 => Ok(Self::MotionBlocking),
-            3 => Ok(Self::MotionBlockingNoLeaves),
-            _ => Err(wasmtime::Error::msg(format!(
-                "invalid heightmap kind {value}"
-            ))),
-        }
+fn heightmap_from_abi(value: i32) -> wasmtime::Result<HeightMap> {
+    match value {
+        0 => Ok(HeightMap::WorldSurface),
+        1 => Ok(HeightMap::OceanFloor),
+        2 => Ok(HeightMap::MotionBlocking),
+        3 => Ok(HeightMap::MotionBlockingNoLeaves),
+        _ => Err(wasmtime::Error::msg(format!(
+            "invalid heightmap kind {value}"
+        ))),
     }
 }
 
@@ -210,6 +204,8 @@ struct HostWorldgenChunkBuffer {
     dimension: &'static str,
     borrows: ErasedBorrows,
     vanilla_ran: bool,
+    /// Vanilla surface estimates sampled during this phase.
+    vanilla_heights: rustc_hash::FxHashMap<u64, i32>,
 }
 
 /// Offset of block `y` from the bottom of `proto`, or `None` when `y` is outside its height.
@@ -251,28 +247,6 @@ fn block_state(state_id: u32) -> &'static pumpkin_data::BlockState {
             .and_then(pumpkin_data::BlockStateId::new)
             .unwrap_or(pumpkin_data::BlockStateId::AIR),
     )
-}
-
-fn matches_heightmap(state_id: u16, kind: HeightmapKind) -> bool {
-    if state_id == 0 {
-        return false;
-    }
-    let state = block_state(u32::from(state_id));
-    if state.is_air() {
-        return false;
-    }
-    match kind {
-        HeightmapKind::WorldSurface => true,
-        HeightmapKind::OceanFloor => state.is_solid() && !state.is_liquid(),
-        HeightmapKind::MotionBlocking => state.is_solid() || state.is_liquid(),
-        HeightmapKind::MotionBlockingNoLeaves => {
-            if !(state.is_solid() || state.is_liquid()) {
-                return false;
-            }
-            let block = pumpkin_data::Block::from_state_id(state.id);
-            !block.is_tagged_with("minecraft:leaves").unwrap_or(false)
-        }
-    }
 }
 
 fn block_by_name(name: &str) -> Option<&'static pumpkin_data::Block> {
@@ -451,14 +425,16 @@ impl HostWorldgenChunkBuffer {
         true
     }
 
-    fn get_top_y_by_kind(&self, x: i32, z: i32, kind: HeightmapKind) -> i32 {
+    fn get_top_y_by_kind(&self, x: i32, z: i32, kind: HeightMap) -> i32 {
         if !in_chunk(x) || !in_chunk(z) {
             return self.min_y - 1;
         }
         let proto = self.center_chunk();
         let bottom_y = i32::from(proto.bottom_y());
         for local_y in (0..i32::from(proto.height())).rev() {
-            if matches_heightmap(proto.get_block_state_raw(x, local_y, z).as_u16(), kind) {
+            let state_id = proto.get_block_state_raw(x, local_y, z);
+            let block = pumpkin_data::BlockId::from_state_id(state_id);
+            if ProtoChunk::counts_for_heightmap(kind, state_id.to_state(), block) {
                 return bottom_y + local_y;
             }
         }
@@ -679,63 +655,54 @@ impl HostWorldgenChunkBuffer {
         }
     }
 
-    fn place_structure_nbt(
+    /// Pastes `template` with its origin at `(dx, y, dz)` from the center chunk's origin, into
+    /// whichever chunks of the region it reaches. Returns the number of blocks placed.
+    fn place_structure_template(
         &mut self,
         (dx, y, dz): (i32, i32, i32),
-        nbt_bytes: &[u8],
-        rot: Rotation,
-        mir: Mirror,
-    ) -> Result<u32, String> {
-        let template = StructureTemplate::from_nbt_bytes(nbt_bytes)
-            .or_else(|_| {
-                let mut cursor = Cursor::new(nbt_bytes);
-                let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
-                    pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
-                );
-                let compound = pumpkin_nbt::Nbt::read(&mut reader)
-                    .map_err(|e| format!("failed to parse structure NBT: {e}"))?
-                    .root_tag;
-                StructureTemplate::from_nbt_compound(&compound)
-                    .map_err(|e| format!("invalid structure template: {e}"))
-            })
-            .map_err(|e| format!("failed to load structure template: {e}"))?;
-
+        template: &StructureTemplate,
+        rotation: Rotation,
+        mirror: Mirror,
+    ) -> u32 {
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
+        // Offsets from the center chunk's origin, or `None` when they don't fit.
+        let offset = |pos: Vector3<i32>| {
+            Some((
+                i32::try_from(i64::from(dx) + i64::from(pos.x)).ok()?,
+                y.checked_add(pos.y)?,
+                i32::try_from(i64::from(dz) + i64::from(pos.z)).ok()?,
+            ))
+        };
+        let inside = |pos: Vector3<i32>| {
+            (0..template.size.x).contains(&pos.x)
+                && (0..template.size.y).contains(&pos.y)
+                && (0..template.size.z).contains(&pos.z)
+        };
 
         let mut placed = 0u32;
         for block in &template.blocks {
+            // Positions outside the template's size aren't valid, and skipping them keeps the
+            // transform from overflowing.
+            if !inside(block.pos) {
+                continue;
+            }
             let Some(palette) = template.palette.get(block.state as usize) else {
                 continue;
             };
             if palette.name == "minecraft:structure_void" {
                 continue;
             }
-            let Some(block_state) = BlockStateResolver::resolve(palette, rot, mir) else {
+            let Some(block_state) = BlockStateResolver::resolve(palette, rotation, mirror) else {
                 continue;
             };
-
-            // Template positions aren't bounded by its size, so transform them in i64.
-            let mut rx = i64::from(block.pos.x);
-            let ry = block.pos.y;
-            let mut rz = i64::from(block.pos.z);
-            match mir {
-                Mirror::LeftRight => rz = -rz,
-                Mirror::FrontBack => rx = -rx,
-                Mirror::None => {}
-            }
-            let (tx, tz) = match rot {
-                Rotation::None => (rx, rz),
-                Rotation::Clockwise90 => (-rz, rx),
-                Rotation::Rotate180 => (-rx, -rz),
-                Rotation::CounterClockwise90 => (rz, -rx),
-            };
-
-            let (Ok(rel_x), Ok(rel_z), Some(target_y)) = (
-                i32::try_from(i64::from(dx) + tx),
-                i32::try_from(i64::from(dz) + tz),
-                y.checked_add(ry),
-            ) else {
+            let pos = StructureTemplate::transform_block_pos(
+                block.pos,
+                mirror,
+                rotation,
+                Vector3::default(),
+            );
+            let Some((rel_x, target_y, rel_z)) = offset(pos) else {
                 continue;
             };
             if let Some(proto) = self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
@@ -755,8 +722,91 @@ impl HostWorldgenChunkBuffer {
             }
         }
 
-        Ok(placed)
+        // `StructureTemplate.placeEntities`, with the 3x3 region as its bounding box.
+        for entity in &template.entity_info_list {
+            if !inside(entity.block_pos) {
+                continue;
+            }
+            let block_pos = StructureTemplate::transform_block_pos(
+                entity.block_pos,
+                mirror,
+                rotation,
+                Vector3::default(),
+            );
+            let Some((rel_x, block_y, rel_z)) = offset(block_pos) else {
+                continue;
+            };
+            let Some(proto) = self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
+            else {
+                continue;
+            };
+            if local_y(proto, block_y).is_none() {
+                continue;
+            }
+            let pos =
+                StructureTemplate::transform_vec3(entity.pos, mirror, rotation, Vector3::default());
+            let mut nbt = entity.nbt.clone();
+            nbt.put_list(
+                "Pos",
+                vec![
+                    NbtTag::Double(f64::from(start_x) + f64::from(dx) + pos.x),
+                    NbtTag::Double(f64::from(y) + pos.y),
+                    NbtTag::Double(f64::from(start_z) + f64::from(dz) + pos.z),
+                ],
+            );
+            nbt.child_tags.remove("UUID");
+            if let Some([yaw, pitch]) = nbt
+                .get_list("Rotation")
+                .and_then(|r| Some([r.first()?.extract_float()?, r.get(1)?.extract_float()?]))
+            {
+                nbt.put_list(
+                    "Rotation",
+                    vec![
+                        NbtTag::Float(transform_yaw(yaw, rotation, mirror)),
+                        NbtTag::Float(pitch),
+                    ],
+                );
+            }
+            proto.add_structure_entity(nbt);
+        }
+
+        placed
     }
+}
+
+/// `Entity.rotate` then `Entity.mirror` as `StructureTemplate.placeEntities` combines them.
+fn transform_yaw(yaw: f32, rotation: Rotation, mirror: Mirror) -> f32 {
+    let wrapped = pumpkin_util::math::wrap_degrees(yaw);
+    let rotated = wrapped
+        + match rotation {
+            Rotation::None => 0.0,
+            Rotation::Clockwise90 => 90.0,
+            Rotation::Rotate180 => 180.0,
+            Rotation::CounterClockwise90 => 270.0,
+        };
+    let mirrored = match mirror {
+        Mirror::FrontBack => -wrapped,
+        Mirror::LeftRight => 180.0 - wrapped,
+        Mirror::None => wrapped,
+    };
+    rotated + mirrored - yaw
+}
+
+/// Reads a structure template from `.nbt` bytes, gzipped or not.
+fn parse_structure_template(nbt_bytes: &[u8]) -> Result<StructureTemplate, String> {
+    StructureTemplate::from_nbt_bytes(nbt_bytes)
+        .or_else(|_| {
+            let mut cursor = Cursor::new(nbt_bytes);
+            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+            );
+            let compound = pumpkin_nbt::Nbt::read(&mut reader)
+                .map_err(|e| format!("failed to parse structure NBT: {e}"))?
+                .root_tag;
+            StructureTemplate::from_nbt_compound(&compound)
+                .map_err(|e| format!("invalid structure template: {e}"))
+        })
+        .map_err(|e| format!("failed to load structure template: {e}"))
 }
 
 fn le_u16s(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
@@ -831,13 +881,23 @@ fn chunk<'a>(caller: &'a WorkerCaller<'_>) -> Option<&'a HostWorldgenChunkBuffer
     caller.data().chunk.as_ref()
 }
 
+/// Whether `err` is a worker running out of fuel. That only fails the current call, since one
+/// heavy chunk shouldn't turn the worker off for the whole world. The store is dropped instead of
+/// pooled, as the guest may have stopped halfway through changing its own state.
+fn is_out_of_fuel(err: &wasmtime::Error) -> bool {
+    matches!(
+        err.downcast_ref::<wasmtime::Trap>(),
+        Some(wasmtime::Trap::OutOfFuel)
+    )
+}
+
 /// Takes fuel for host work over `units` blocks or bytes, trapping like Wasm would when it runs out.
 fn charge(caller: &mut WorkerCaller<'_>, units: usize) -> wasmtime::Result<()> {
     let cost = (units as u64).saturating_mul(HOST_FUEL_PER_UNIT);
     let left = caller
         .get_fuel()?
         .checked_sub(cost)
-        .ok_or_else(|| wasmtime::Error::msg("worker ran out of fuel in a host call"))?;
+        .ok_or_else(|| wasmtime::Error::new(wasmtime::Trap::OutOfFuel))?;
     caller.set_fuel(left)
 }
 
@@ -991,21 +1051,24 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
     linker.func_wrap(
         HOST_MODULE,
         "sample_vanilla_biome_id",
-        |caller: WorkerCaller<'_>, x: i32, y: i32, z: i32| {
-            chunk(&caller)
+        |mut caller: WorkerCaller<'_>, x: i32, y: i32, z: i32| -> wasmtime::Result<i32> {
+            charge(&mut caller, VANILLA_SAMPLE_UNITS)?;
+            Ok(chunk(&caller)
                 .and_then(|buf| buf.borrows.vanilla())
-                .map_or(-1, |vanilla| i32::from(vanilla.sample_biome_id(x, y, z)))
+                .map_or(-1, |vanilla| i32::from(vanilla.sample_biome_id(x, y, z))))
         },
     )?;
     linker.func_wrap(
         HOST_MODULE,
         "sample_vanilla_height",
-        |caller: WorkerCaller<'_>, x: i32, z: i32| {
-            chunk(&caller)
-                .and_then(|buf| buf.borrows.vanilla())
-                .map_or(i64::MIN, |vanilla| {
-                    i64::from(vanilla.sample_surface_height(x, z))
-                })
+        |mut caller: WorkerCaller<'_>, x: i32, z: i32| -> wasmtime::Result<i64> {
+            charge(&mut caller, VANILLA_SAMPLE_UNITS)?;
+            Ok(chunk_mut(&mut caller).map_or(i64::MIN, |buf| {
+                let Some(vanilla) = buf.borrows.vanilla() else {
+                    return i64::MIN;
+                };
+                i64::from(vanilla.sample_surface_height(x, z, &mut buf.vanilla_heights))
+            }))
         },
     )?;
 
@@ -1059,7 +1122,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             let units = chunk_height(&caller);
             charge(&mut caller, units)?;
             Ok(chunk(&caller).map_or(0, |buf| {
-                buf.get_top_y_by_kind(x, z, HeightmapKind::WorldSurface)
+                buf.get_top_y_by_kind(x, z, HeightMap::WorldSurface)
             }))
         },
     )?;
@@ -1067,7 +1130,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "get_top_y_by_kind",
         |mut caller: WorkerCaller<'_>, x: i32, z: i32, kind: i32| -> wasmtime::Result<i32> {
-            let kind = HeightmapKind::from_abi(kind)?;
+            let kind = heightmap_from_abi(kind)?;
             let units = chunk_height(&caller);
             charge(&mut caller, units)?;
             Ok(chunk(&caller).map_or(0, |buf| buf.get_top_y_by_kind(x, z, kind)))
@@ -1132,7 +1195,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "get_heightmap_by_kind",
         |mut caller: WorkerCaller<'_>, kind: i32, out_ptr: u32| -> wasmtime::Result<i32> {
-            let kind = HeightmapKind::from_abi(kind)?;
+            let kind = heightmap_from_abi(kind)?;
             let units = COLUMN_COUNT * chunk_height(&caller);
             charge(&mut caller, units)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
@@ -1362,11 +1425,22 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             let rotation = rotation_from_abi(rotation)?;
             let mirror = mirror_from_abi(mirror)?;
             charge(&mut caller, nbt_len as usize)?;
+            let (mem, _) = memory_and_chunk(&mut caller)?;
+            let template = parse_structure_template(guest_bytes(mem, nbt_ptr, nbt_len as usize)?);
+            // The NBT may be gzipped, so charge for what it unpacked to as well.
+            if let Ok(template) = &template {
+                charge(
+                    &mut caller,
+                    template.blocks.len() + template.entity_info_list.len(),
+                )?;
+            }
             let (mem, buf) = memory_and_chunk(&mut caller)?;
-            let nbt = guest_bytes(mem, nbt_ptr, nbt_len as usize)?;
-            let result = buf
-                .ok_or_else(|| "no chunk is being generated".to_string())
-                .and_then(|buf| buf.place_structure_nbt((dx, y, dz), nbt, rotation, mirror));
+            let result = template.and_then(|template| {
+                buf.ok_or_else(|| "no chunk is being generated".to_string())
+                    .map(|buf| {
+                        buf.place_structure_template((dx, y, dz), &template, rotation, mirror)
+                    })
+            });
             status_or_error(mem, result, err_ptr, err_cap)
         },
     )?;
@@ -1547,15 +1621,14 @@ impl SyncWasmWorldgen {
         dimension: Dimension,
         seed: u64,
         config: Vec<u8>,
+        cache_dir: Option<&std::path::Path>,
     ) -> wasmtime::Result<Self> {
         let mut cfg = Self::engine_config();
-        let cache_dir = std::path::Path::new("./plugins/cache");
-        if std::fs::create_dir_all(cache_dir).is_ok() {
+        // The plugin runtime's cache, so a worker is only compiled once across restarts.
+        if let Some(cache_dir) = cache_dir {
             let mut cache_config = CacheConfig::new();
             cache_config.with_directory(cache_dir);
-            if let Ok(cache) = wasmtime::Cache::new(cache_config) {
-                cfg.cache(Some(cache));
-            }
+            cfg.cache(Some(wasmtime::Cache::new(cache_config)?));
         }
         Self::with_engine(Engine::new(&cfg)?, wasm_bytes, dimension, seed, config)
     }
@@ -1677,6 +1750,7 @@ impl SyncWasmWorldgen {
             return true;
         }
 
+        let (x, z) = (buffer.x, buffer.z);
         worker.store.data_mut().chunk = Some(buffer);
         let (call_result, vanilla_ran) = {
             let guard = ScopedChunkGuard {
@@ -1702,6 +1776,12 @@ impl SyncWasmWorldgen {
                 self.release(worker);
                 false
             }
+            Err(err) if is_out_of_fuel(&err) => {
+                tracing::warn!(
+                    "Worldgen worker ran out of fuel in phase {phase:?} of chunk {x}, {z}"
+                );
+                !vanilla_ran
+            }
             Err(err) => {
                 self.disable(&format!("phase {phase:?}"), &err);
                 !vanilla_ran
@@ -1709,7 +1789,8 @@ impl SyncWasmWorldgen {
         }
     }
 
-    /// Runs a query export on a pooled worker. An error disables the worker, as a failed phase does.
+    /// Runs a query export on a pooled worker. An error disables the worker, as a failed phase
+    /// does, except running out of fuel, which only fails this query.
     fn query<T>(
         &self,
         name: &str,
@@ -1730,7 +1811,9 @@ impl SyncWasmWorldgen {
                 Some(value)
             }
             Err(err) => {
-                self.disable(name, &err);
+                if !is_out_of_fuel(&err) {
+                    self.disable(name, &err);
+                }
                 None
             }
         }
@@ -1751,6 +1834,7 @@ impl SyncWasmWorldgen {
             dimension: self.dimension.minecraft_name,
             borrows: ErasedBorrows::new(Target::Single(&mut *proto_chunk, run_vanilla), vanilla),
             vanilla_ran: false,
+            vanilla_heights: rustc_hash::FxHashMap::default(),
         };
         // A broken worker shouldn't leave the chunk without this phase when vanilla can do it.
         if self.run_with_target(phase, buffer)
@@ -1784,6 +1868,7 @@ impl SyncWasmWorldgen {
             dimension: self.dimension.minecraft_name,
             borrows: ErasedBorrows::new(Target::Region(&mut *cache, run_vanilla), vanilla),
             vanilla_ran: false,
+            vanilla_heights: rustc_hash::FxHashMap::default(),
         };
         if self.run_with_target(WorldgenPhase::Features, buffer)
             && let Some(run_vanilla) = run_vanilla
@@ -1856,7 +1941,14 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         })
         .flatten()
         .and_then(|id| u8::try_from(id).ok())
-        .and_then(pumpkin_data::biome::Biome::from_id)
+        .and_then(|id| {
+            pumpkin_data::biome::Biome::from_id(id).or_else(|| {
+                // No vanilla structure lists a plugin biome or the void, so this keeps them
+                // out instead of checking the vanilla biome there.
+                pumpkin_world::biome::custom::name(id)
+                    .map(|_| &pumpkin_data::biome::Biome::THE_VOID)
+            })
+        })
     }
 
     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {
@@ -2023,14 +2115,16 @@ mod tests {
     }
 
     #[test]
-    fn fuel_exhaustion_disables_worker() -> wasmtime::Result<()> {
+    fn fuel_exhaustion_fails_only_that_phase() -> wasmtime::Result<()> {
         let worker = worker()?;
         let mut chunk = chunk(&worker);
         worker.step_to_carvers(&mut chunk);
-        assert!(worker.disabled.load(Ordering::Relaxed));
+        assert!(!worker.disabled.load(Ordering::Relaxed));
         worker.step_to_noise(&mut chunk);
         let y = local_y(&chunk, 64).ok_or_else(|| wasmtime::Error::msg("y 64 outside chunk"))?;
-        assert_eq!(chunk.get_block_state_raw(0, y, 0).as_u16(), 0);
+        assert_eq!(chunk.get_block_state_raw(0, y, 0).as_u16(), stone());
+        // The store that ran out of fuel isn't reused.
+        assert_eq!(worker.workers_created(), 2);
         Ok(())
     }
 
