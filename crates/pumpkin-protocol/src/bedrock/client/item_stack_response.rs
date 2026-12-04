@@ -224,7 +224,7 @@ mod tests {
     use crate::bedrock::network_item::ContainerName;
 
     #[test]
-    fn response_projection_preserves_absent_and_populated_filtered_names() -> Result<(), Error> {
+    fn response_writer_encodes_absent_and_populated_filtered_names() -> Result<(), Error> {
         let success = |filtered: &str| ItemStackResponseInfo {
             result: 0,
             client_request_id: VarInt(-2),
@@ -247,22 +247,11 @@ mod tests {
         let prefix = [1, 0, 3, 1, 1, 29, 0, 1, 5, 5, 2, 1, 38, 1, b'A'];
         for (filtered, tail) in [("", [0, 0].as_slice()), ("B", [1, 1, b'B', 0].as_slice())] {
             let response = CItemStackResponse {
-                responses: vec![
-                    ItemStackResponseInfo {
-                        result: 1,
-                        client_request_id: VarInt(-1),
-                        containers: Vec::new(),
-                    },
-                    success(filtered),
-                ],
+                responses: vec![success(filtered)],
             };
             let mut payload = Vec::new();
             response.write(&mut payload)?;
-            let projected = CItemStackResponse::without_requests(&payload, 2225, |id| id.0 == -1)?;
-            assert_eq!(
-                projected.as_deref(),
-                Some([prefix.as_slice(), tail].concat().as_slice())
-            );
+            assert_eq!(payload, [prefix.as_slice(), tail].concat());
         }
         Ok(())
     }
@@ -274,6 +263,7 @@ mod tests {
         let legacy = [0, 3, 1, 29, 1, 5, 5, 2, 38, 1, b'A', 0];
         let fixed_container_id = [0, 3, 1, 29, 1, 0, 0, 0, 1, 5, 5, 2, 38, 1, b'A', 0];
         let current = [0, 3, 1, 1, 29, 0, 1, 5, 5, 2, 1, 38, 1, b'A', 1, 1, b'B', 0];
+        let current_unfiltered = [0, 3, 1, 1, 29, 0, 1, 5, 5, 2, 1, 38, 1, b'A', 0, 0];
         let double_optionals = [
             0, 3, 1, 1, 1, 29, 0, 1, 5, 5, 2, 1, 1, 38, 1, b'A', 1, 1, b'B', 0,
         ];
@@ -285,6 +275,7 @@ mod tests {
             (712, legacy_error, fixed_container_id.as_slice()),
             (2169, double_optional_error, double_optionals.as_slice()),
             (2225, current_error, current.as_slice()),
+            (2225, current_error, current_unfiltered.as_slice()),
         ] {
             let payload = [&[2], error, success].concat();
             let expected = [&[1], success].concat();

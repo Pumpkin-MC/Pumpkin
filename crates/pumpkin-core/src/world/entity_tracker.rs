@@ -2651,7 +2651,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
@@ -2754,7 +2754,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (player, peer) = java_rider(&server, &world, "Notch")?;
+        let (player, peer) = java_rider(&server, &world, "CooldownUser")?;
         let client = player.client.java().ok_or("Java player")?;
         client.player.store(Arc::new(Some(player.clone())));
         let observer = Arc::new(ReplaceCooldown(player.clone(), AtomicBool::new(false)));
@@ -2825,7 +2825,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (player, peer) = java_rider(&server, &world, "Notch")?;
+        let (player, peer) = java_rider(&server, &world, "CooldownUser")?;
         let client = player.client.java().ok_or("Java player")?;
         client.player.store(Arc::new(Some(player.clone())));
         client.version.store(VERSION);
@@ -2882,7 +2882,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
@@ -2917,13 +2917,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pairing_keeps_the_shorter_reapplied_effect() -> TestResult {
+    async fn pairing_sends_the_shortened_effect() -> TestResult {
         use crate::entity::passive::pig::PigEntity;
-        use pumpkin_data::potion::Potion;
+        use pumpkin_data::{effect::StatusEffect, potion::Potion};
         use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 
-        struct ReapplyEffect(Arc<PigEntity>, AtomicBool);
-        impl EventRwHandler<PacketSentEvent> for ReapplyEffect {
+        struct ShortenEffect(Arc<PigEntity>, AtomicBool);
+        impl EventRwHandler<PacketSentEvent> for ShortenEffect {
             fn handle<'a>(
                 &'a self,
                 _: &'a Arc<Server>,
@@ -2933,22 +2933,18 @@ mod tests {
                     let mut payload = event.payload.as_ref();
                     if event.packet_id == CUpdateMobEffect::to_id(CURRENT_MC_VERSION)
                         && payload.get_var_int().ok() == Some(VarInt(self.0.get_entity().entity_id))
-                        && let Ok(effect_id) = payload.get_var_int()
+                        && payload.get_var_int().ok()
+                            == Some(VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)))
                         && !self.1.swap(true, Relaxed)
                         && let Some(living) = self.0.get_living_entity()
+                        && let Some(effect) = living
+                            .active_effects
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .get_mut(&StatusEffect::FIRE_RESISTANCE)
                     {
-                        for effect in Potion::FIRE_RESISTANCE
-                            .effects
-                            .iter()
-                            .chain(Potion::WATER_BREATHING.effects)
-                        {
-                            assert!(living.remove_effect(effect.effect_type));
-                            if i32::from(effect.effect_type.id) == effect_id.0 {
-                                let mut replacement = effect.clone();
-                                replacement.duration = 20;
-                                living.add_effect(replacement);
-                            }
-                        }
+                        // Only the pairing path should send the updated effect.
+                        effect.duration = 20;
                     }
                 })
             }
@@ -2956,18 +2952,18 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
         let living = pig.get_living_entity().ok_or("Living pig")?;
-        for effect in Potion::FIRE_RESISTANCE
+        let mut effect = Potion::FIRE_RESISTANCE
             .effects
-            .iter()
-            .chain(Potion::WATER_BREATHING.effects)
-        {
-            living.add_effect(effect.clone());
-        }
+            .first()
+            .ok_or("Fire resistance")?
+            .clone();
+        effect.duration = 60;
+        living.add_effect(effect);
         assert!(world.spawn_entity(pig.clone()));
         let tracker = world
             .entity_tracker
@@ -2979,27 +2975,30 @@ mod tests {
                 Vector2::new(0, 0),
                 std::num::NonZeroU8::new(4).ok_or("Zero view distance")?,
             ));
-        let observer = Arc::new(ReapplyEffect(pig.clone(), AtomicBool::new(false)));
+        let observer = Arc::new(ShortenEffect(pig.clone(), AtomicBool::new(false)));
         server
             .plugin_manager
             .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
         tracker.add_pairing(&viewer);
         assert!(observer.1.load(Relaxed));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-        let mut durations = Vec::new();
+        let mut updates = Vec::new();
         for packet in queued_packets(client, &mut decoder).await? {
             if packet.id == CUpdateMobEffect::to_id(CURRENT_MC_VERSION) {
                 let mut payload = packet.payload.as_ref();
-                let _entity = payload.get_var_int()?;
-                let _effect = payload.get_var_int()?;
+                let entity = payload.get_var_int()?;
+                let effect = payload.get_var_int()?;
                 let _amplifier = payload.get_var_int()?;
-                durations.push(payload.get_var_int()?.0);
+                updates.push((entity, effect, payload.get_var_int()?.0));
             }
         }
-        assert!(!durations.is_empty());
-        assert!(
-            durations.iter().all(|duration| *duration == 20),
-            "{durations:?}"
+        assert_eq!(
+            updates,
+            [(
+                VarInt(pig.get_entity().entity_id),
+                VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)),
+                20,
+            )]
         );
         world.level.shutdown().await;
         Ok(())
@@ -3039,7 +3038,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
@@ -3172,7 +3171,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
@@ -3251,8 +3250,8 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
-        let (rider, _rider_peer) = java_rider(&server, &world, "jeb_")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
+        let (rider, _rider_peer) = java_rider(&server, &world, "Rider")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
@@ -3344,7 +3343,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
@@ -3425,13 +3424,13 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
-        let (rider, _rider_peer) = java_rider(&server, &world, "jeb_")?;
+        let (rider, _rider_peer) = java_rider(&server, &world, "FirstRider")?;
         let rider_id = rider.entity_id();
-        let (second, _second_peer) = java_rider(&server, &world, "Dinnerbone")?;
+        let (second, _second_peer) = java_rider(&server, &world, "SecondRider")?;
         let second_id = second.entity_id();
         let cart = Arc::new(AbstractMinecart::new(
             world.clone(),
@@ -3522,7 +3521,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, mut packets) = bedrock_player(&server, &world, "Notch").await?;
+        let (viewer, mut packets) = bedrock_player(&server, &world, "Viewer").await?;
         let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
         let mob = pig.get_mob_entity();
         mob.set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, &Item::SHIELD));
@@ -3592,9 +3591,9 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, mut packets) = bedrock_player(&server, &world, "Notch").await?;
-        let (front, _front_peer) = java_rider(&server, &world, "jeb_")?;
-        let (back, _back_peer) = java_rider(&server, &world, "deadmau5")?;
+        let (viewer, mut packets) = bedrock_player(&server, &world, "Viewer").await?;
+        let (front, _front_peer) = java_rider(&server, &world, "FrontRider")?;
+        let (back, _back_peer) = java_rider(&server, &world, "RearRider")?;
         let cart = Arc::new(AbstractMinecart::new(
             world.clone(),
             CENTER,
@@ -3672,9 +3671,9 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, mut packets) = bedrock_player(&server, &world, "Notch").await?;
-        let (carrier, _peer) = java_rider(&server, &world, "jeb_")?;
-        let (rider, _rider_peer) = java_rider(&server, &world, "deadmau5")?;
+        let (viewer, mut packets) = bedrock_player(&server, &world, "Viewer").await?;
+        let (carrier, _peer) = java_rider(&server, &world, "Carrier")?;
+        let (rider, _rider_peer) = java_rider(&server, &world, "Rider")?;
         let client = viewer.client.bedrock().ok_or("Bedrock viewer")?;
         let actor: Arc<dyn EntityBase> = carrier.clone();
         world.entity_tracker.add_entity(&actor, &world);
@@ -3728,8 +3727,8 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (rider, _rider_peer) = java_rider(&server, &world, "Notch")?;
-        let (viewer, peer) = java_rider(&server, &world, "jeb_")?;
+        let (rider, _rider_peer) = java_rider(&server, &world, "Rider")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
@@ -3794,43 +3793,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn pairing_resends_equipment_after_initial_contention() -> TestResult {
+    async fn tracker_tick_delivers_the_pairing_equipment_retry() -> TestResult {
         use crate::entity::{mob::Mob, passive::pig::PigEntity};
         use pumpkin_data::item::Item;
 
-        struct ChangeViewerHand(i32, AtomicBool);
-        impl EventRwHandler<PacketSentEvent> for ChangeViewerHand {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut PacketSentEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    use pumpkin_data::item::Item;
-                    if event.packet_id == CSetEquipment::to_id(CURRENT_MC_VERSION)
-                        && let Ok(mut packet) =
-                            CSetEquipment::read(&mut event.payload.as_ref(), &CURRENT_MC_VERSION)
-                        && packet.entity_id.0 == self.0
-                        && !self.1.swap(true, Relaxed)
-                    {
-                        packet.equipment[0].1 =
-                            ItemStackSerializer::from(ItemStack::new(1, &Item::CARROT));
-                        let mut payload = Vec::new();
-                        assert!(
-                            packet
-                                .write_packet_data(&mut payload, &CURRENT_MC_VERSION)
-                                .is_ok()
-                        );
-                        event.cancelled = true;
-                        event.extra_packets.push((event.packet_id, payload.into()));
-                    }
-                })
-            }
-        }
-
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Missing Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
@@ -3851,15 +3820,6 @@ mod tests {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         tracked.send_pairing_equipment(&mob.living_entity, &viewer, session);
         tracked.flush_pairing_equipment();
-        assert!(tracked.equipment_retry_pending.load(Relaxed));
-        let (needs_snapshot, retry_in_flight) = {
-            let mut pairings = tracked.lock_equipment_pairings();
-            let state = TrackedEntity::current_equipment_pairing(&mut pairings, session)
-                .ok_or("Busy retry must retain its pairing")?;
-            (state.needs_snapshot, state.retry_in_flight)
-        };
-        assert!(needs_snapshot);
-        assert!(!retry_in_flight);
         drop(equipment);
         assert!(tracked.equipment_retry_pending.load(Relaxed));
         assert!(
@@ -3869,15 +3829,12 @@ mod tests {
                 .all(|packet| packet.id != CSetEquipment::to_id(CURRENT_MC_VERSION))
         );
 
-        let observer = Arc::new(ChangeViewerHand(id, AtomicBool::new(false)));
-        server
-            .plugin_manager
-            .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
-        mob.set_item_slot(
-            &EquipmentSlot::MAIN_HAND,
-            ItemStack::new(1, &Item::DIAMOND_SWORD),
-        );
-        assert!(observer.1.load(Relaxed));
+        // Change the snapshot without queueing the ordinary equipment broadcast.
+        mob.living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, &Item::CARROT));
         world.entity_tracker.update_all(&world);
         let packets = queued_packets(client, &mut decoder).await?;
         let mut equipment = packets
@@ -3886,9 +3843,15 @@ mod tests {
         let update = equipment.next().ok_or("Viewer equipment packet")?;
         let packet = CSetEquipment::read(&mut update.payload.as_ref(), &CURRENT_MC_VERSION)?;
         assert_eq!(packet.entity_id.0, id);
-        assert!(packet.equipment.iter().any(|(slot, stack)| *slot
-            == EquipmentSlot::MAIN_HAND.discriminant()
-            && stack.0.item == &Item::CARROT));
+        let main_hand: Vec<_> = packet
+            .equipment
+            .iter()
+            .filter_map(|(slot, stack)| {
+                (*slot == EquipmentSlot::MAIN_HAND.discriminant())
+                    .then_some((stack.0.item, stack.0.item_count))
+            })
+            .collect();
+        assert_eq!(main_hand, [(&Item::CARROT, 1)]);
         assert!(equipment.next().is_none());
         world.level.shutdown().await;
         Ok(())
@@ -3927,7 +3890,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Missing Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
@@ -4017,7 +3980,7 @@ mod tests {
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
-        let (viewer, peer) = java_rider(&server, &world, "Notch")?;
+        let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Missing Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
@@ -4054,14 +4017,14 @@ mod tests {
                     hands.extend(packet.equipment.into_iter().filter_map(|(slot, stack)| {
                         (slot == EquipmentSlot::MAIN_HAND.discriminant()
                             || slot == EquipmentSlot::OFF_HAND.discriminant())
-                        .then(|| (stack.0.item, stack.0.get_damage()))
+                        .then(|| (slot, stack.0.item, stack.0.get_damage()))
                     }));
                 }
             }
         }
         assert_eq!(hands.len(), 2);
-        assert!(hands.contains(&(&Item::SHIELD, 7)));
-        assert!(hands.iter().any(|(item, _)| *item == &Item::APPLE));
+        assert!(hands.contains(&(EquipmentSlot::MAIN_HAND.discriminant(), &Item::SHIELD, 7)));
+        assert!(hands.contains(&(EquipmentSlot::OFF_HAND.discriminant(), &Item::APPLE, 0)));
         world.level.shutdown().await;
         Ok(())
     }

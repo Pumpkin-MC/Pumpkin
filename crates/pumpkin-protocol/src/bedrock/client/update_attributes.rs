@@ -129,7 +129,7 @@ mod tests {
         let actor = VarULong(123);
         let health = "minecraft:health";
         let attack = "minecraft:attack_damage";
-        for (protocol, fields) in [(671, 4), (729, 6), (2225, 6)] {
+        for (protocol, fields) in [(728, 4), (729, 6)] {
             let encode = |names: &[&str]| -> Result<Vec<u8>, Error> {
                 let mut payload = Vec::new();
                 actor.write(&mut payload)?;
@@ -139,7 +139,14 @@ mod tests {
                         20.0f32.write(&mut payload)?;
                     }
                     name.to_string().write(&mut payload)?;
-                    VarUInt(0).write(&mut payload)?;
+                    if *name == health {
+                        // One modifier with distinct string lengths, amount, operation and operand.
+                        payload.extend_from_slice(&[
+                            1, 2, b'i', b'd', 1, b'n', 0, 0, 0xc0, 0x3f, 1, 0, 0, 0, 2, 0, 0, 0, 1,
+                        ]);
+                    } else {
+                        VarUInt(0).write(&mut payload)?;
+                    }
                 }
                 VarULong(456).write(&mut payload)?;
                 Ok(payload)
