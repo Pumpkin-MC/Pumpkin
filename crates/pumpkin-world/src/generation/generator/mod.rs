@@ -232,6 +232,52 @@ pub struct WorldgenOverlay {
     pub phases: OverlayPhases,
 }
 
+/// What vanilla structures are placed with: the generator, the starts found so far, and the
+/// terrain and biomes they are checked against.
+pub struct StructureContext<'a> {
+    pub generator: &'a VanillaGenerator,
+    pub starts: &'a StructureStartCache,
+    pub height_sampler: &'a mut dyn HeightSampler,
+    pub biome_supplier: &'a dyn BiomeSupplier,
+}
+
+impl StructureContext<'_> {
+    /// Whether a piece of one of the `wanted` structures covers `pos`.
+    #[must_use]
+    pub fn has_structure_piece_at(
+        self,
+        pos: pumpkin_util::math::position::BlockPos,
+        wanted: &[StructureKeys],
+    ) -> bool {
+        let dimension = &self.generator.dimension;
+        let bottom_y = dimension.min_y as i8;
+        let shape = self
+            .generator
+            .settings
+            .shape
+            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+        let min_y = i32::from(shape.min_y.max(bottom_y));
+        let height = shape.height.min(dimension.height as u16);
+        ProtoChunk::structure_references_in_chunk(
+            self,
+            pos.0.x >> 4,
+            pos.0.z >> 4,
+            min_y,
+            height,
+            |key| wanted.contains(&key),
+        )
+        .iter()
+        .any(|(_, collector)| {
+            collector
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .pieces
+                .iter()
+                .any(|piece| piece.bounding_box().contains_pos(&pos.0))
+        })
+    }
+}
+
 /// A world generator made of an optional vanilla generator, a base generator that decides how
 /// every phase runs, and overlays that add to the result.
 ///
@@ -464,32 +510,35 @@ impl HybridChunkGenerator {
         }
     }
 
+    /// Runs `f` with what vanilla structures are placed with in this world, or returns `None`
+    /// when it places none.
+    fn with_structure_context<R>(&self, f: impl FnOnce(StructureContext<'_>) -> R) -> Option<R> {
+        let vanilla = self
+            .vanilla
+            .as_deref()
+            .filter(|_| self.uses_vanilla_structures())?;
+        Some(f(StructureContext {
+            generator: vanilla,
+            starts: self.structure_starts(vanilla),
+            height_sampler: &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
+            biome_supplier: &BaseBiomeSupplier::new(vanilla, self.biome_base()),
+        }))
+    }
+
     pub(crate) fn run_structure_starts(&self, chunk: &mut ProtoChunk) {
-        if self.uses_vanilla_structures()
-            && let Some(vanilla) = self.vanilla.as_deref()
+        if self
+            .with_structure_context(|ctx| chunk.set_structure_starts_in(ctx))
+            .is_none()
         {
-            chunk.set_structure_starts_from(
-                vanilla,
-                self.structure_starts(vanilla),
-                &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
-                &BaseBiomeSupplier::new(vanilla, self.biome_base()),
-            );
-        } else {
             chunk.stage = StagedChunkEnum::StructureStart;
         }
     }
 
     pub(crate) fn run_structure_references(&self, chunk: &mut ProtoChunk) {
-        if self.uses_vanilla_structures()
-            && let Some(vanilla) = self.vanilla.as_deref()
+        if self
+            .with_structure_context(|ctx| chunk.set_structure_references_in(ctx))
+            .is_none()
         {
-            chunk.set_structure_references_from(
-                vanilla,
-                self.structure_starts(vanilla),
-                &mut BaseHeightSampler::new(vanilla, self.terrain_base()),
-                &BaseBiomeSupplier::new(vanilla, self.biome_base()),
-            );
-        } else {
             chunk.stage = StagedChunkEnum::StructureReferences;
         }
     }
@@ -519,31 +568,15 @@ impl HybridChunkGenerator {
     pub(crate) fn run_surface(
         &self,
         chunk: &mut ProtoChunk,
-        surface_biomes: Option<&crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood>,
+        surface_biomes: &crate::chunk_system::generation_cache::SurfaceBiomeNeighborhood,
     ) {
-        // Vanilla surface needs the biome neighborhood, which only exists for this phase.
-        match surface_biomes {
-            Some(surface_biomes) => self.run_chunk_stage(
-                chunk,
-                self.phases.surface,
-                |p| p.surface,
-                |v, c| c.step_to_surface(v, surface_biomes),
-                CustomChunkGenerator::step_to_surface_with_vanilla,
-            ),
-            None => self.run_chunk_stage(
-                chunk,
-                if self.phases.surface.is_custom() {
-                    PhaseMode::Custom
-                } else {
-                    PhaseMode::Skip
-                },
-                |p| p.surface,
-                |_, _| {},
-                |generator, c, vanilla, _| {
-                    generator.step_to_surface_with_vanilla(c, vanilla, None);
-                },
-            ),
-        }
+        self.run_chunk_stage(
+            chunk,
+            self.phases.surface,
+            |p| p.surface,
+            |v, c| c.step_to_surface(v, surface_biomes),
+            CustomChunkGenerator::step_to_surface_with_vanilla,
+        );
         chunk.stage = StagedChunkEnum::Surface;
     }
 
@@ -655,35 +688,33 @@ impl WorldGenerator {
         }
     }
 
-    /// Whether a piece of one of the `wanted` structures covers `pos`. Only noise worlds
-    /// generate structures.
+    /// Runs `f` with what vanilla structures are placed with in this world, or returns `None`
+    /// when it places none.
+    pub fn with_structure_context<R>(
+        &self,
+        f: impl FnOnce(StructureContext<'_>) -> R,
+    ) -> Option<R> {
+        match self {
+            Self::Noise(noise_gen) => Some(f(StructureContext {
+                generator: noise_gen,
+                starts: noise_gen.global_structure_cache.structure_starts(),
+                height_sampler: &mut NoiseHeightSampler::new(noise_gen),
+                biome_supplier: &noise_gen.biome_supplier,
+            })),
+            Self::Hybrid(hybrid) => hybrid.with_structure_context(f),
+            Self::Flat(_) | Self::Custom(_) => None,
+        }
+    }
+
+    /// Whether a piece of one of the `wanted` structures covers `pos`.
     #[must_use]
     pub fn has_structure_piece_at(
         &self,
         pos: pumpkin_util::math::position::BlockPos,
         wanted: &[StructureKeys],
     ) -> bool {
-        match self {
-            Self::Noise(noise_gen) => noise_gen.has_structure_piece_at(
-                pos,
-                wanted,
-                noise_gen.global_structure_cache.structure_starts(),
-                &mut NoiseHeightSampler::new(noise_gen),
-                &noise_gen.biome_supplier,
-            ),
-            Self::Hybrid(hybrid) if hybrid.uses_vanilla_structures() => {
-                hybrid.vanilla.as_deref().is_some_and(|vanilla| {
-                    vanilla.has_structure_piece_at(
-                        pos,
-                        wanted,
-                        hybrid.structure_starts(vanilla),
-                        &mut BaseHeightSampler::new(vanilla, hybrid.terrain_base()),
-                        &BaseBiomeSupplier::new(vanilla, hybrid.biome_base()),
-                    )
-                })
-            }
-            Self::Flat(_) | Self::Custom(_) | Self::Hybrid(_) => false,
-        }
+        self.with_structure_context(|ctx| ctx.has_structure_piece_at(pos, wanted))
+            .unwrap_or(false)
     }
 
     #[must_use]
@@ -766,47 +797,6 @@ impl VanillaGenerator {
                 .any(|biome| self.possible_biomes.contains(biome))
     }
 
-    /// Whether a piece of one of the `wanted` structures covers `pos`, with structures placed on
-    /// the terrain `height_sampler` describes and biomes from `biome_supplier`.
-    #[must_use]
-    pub fn has_structure_piece_at(
-        &self,
-        pos: pumpkin_util::math::position::BlockPos,
-        wanted: &[StructureKeys],
-        starts: &StructureStartCache,
-        height_sampler: &mut dyn HeightSampler,
-        biome_supplier: &dyn BiomeSupplier,
-    ) -> bool {
-        let dimension = &self.dimension;
-        let bottom_y = dimension.min_y as i8;
-        let shape = self
-            .settings
-            .shape
-            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-        let min_y = i32::from(shape.min_y.max(bottom_y));
-        let height = shape.height.min(dimension.height as u16);
-        ProtoChunk::structure_references_in_chunk(
-            self,
-            starts,
-            height_sampler,
-            biome_supplier,
-            pos.0.x >> 4,
-            pos.0.z >> 4,
-            min_y,
-            height,
-            |key| wanted.contains(&key),
-        )
-        .iter()
-        .any(|(_, collector)| {
-            collector
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .pieces
-                .iter()
-                .any(|piece| piece.bounding_box().contains_pos(&pos.0))
-        })
-    }
-
     #[must_use]
     pub fn sample_biome_id(&self, block_x: i32, block_y: i32, block_z: i32) -> u8 {
         use crate::biome::BiomeSupplier;
@@ -820,22 +810,32 @@ impl VanillaGenerator {
             .id
     }
 
+    /// Vanilla's surface height estimate at `(block_x, block_z)`. `cache` keeps the estimates
+    /// between calls, keyed by biome-aligned column.
     #[must_use]
-    pub fn sample_surface_height(&self, block_x: i32, block_z: i32) -> i32 {
+    pub fn sample_surface_height(
+        &self,
+        block_x: i32,
+        block_z: i32,
+        cache: &mut rustc_hash::FxHashMap<u64, i32>,
+    ) -> i32 {
         use crate::generation::noise::router::surface_height_sampler::{
             SurfaceHeightEstimateSampler, SurfaceHeightSamplerBuilderOptions,
         };
 
         let shape = &self.settings.shape;
-        let mut estimator = SurfaceHeightEstimateSampler::generate(
+        let mut estimator = SurfaceHeightEstimateSampler::generate_with_cache(
             &self.base_router.surface_estimator,
             &SurfaceHeightSamplerBuilderOptions::new(
                 i32::from(shape.min_y),
                 i32::from(shape.max_y()),
                 shape.vertical_cell_block_count() as usize,
             ),
+            std::mem::take(cache),
         );
-        estimator.estimate_height(block_x, block_z)
+        let height = estimator.estimate_height(block_x, block_z);
+        *cache = estimator.into_cache();
+        height
     }
 
     #[must_use]
@@ -1314,7 +1314,7 @@ mod tests {
             .get_or_compute(key, 3, 4, check);
         assert_eq!(checks.load(std::sync::atomic::Ordering::Relaxed), 1);
 
-        // Overlays leave terrain and biomes alone, so they keep what the base found.
+        // Structures are placed on the base's terrain and biomes, so overlays share its starts.
         let (with_overlay, _) =
             hybrid.with_overlay(0, None, Arc::new(Biomes), OverlayPhases::default());
         with_overlay
