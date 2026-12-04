@@ -222,12 +222,7 @@ pub fn code_mod_order(jars: &[std::path::PathBuf]) -> Result<Vec<std::path::Path
     let mut entries = Vec::new();
     for jar in jars {
         let mut archive = ZipArchive::new(crate::jar_reader::JarReader::open(jar)?)?;
-        // A version's library (Gson of the version's server) has no `fabric.mod.json`.
-        let metadata: Value = if archive.by_name("fabric.mod.json").is_ok() {
-            crate::jar_reader::read_fabric_metadata(&mut archive)?
-        } else {
-            Value::Null
-        };
+        let metadata: Value = crate::jar_reader::read_fabric_metadata(&mut archive)?;
         let id = metadata["id"].as_str().unwrap_or_default().to_owned();
         let depends: Vec<String> = metadata["depends"]
             .as_object()
