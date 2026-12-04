@@ -226,9 +226,10 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
 
     let generation_shape = &generator.settings.shape;
     let min_gen_y = i32::from(generation_shape.min_y).max(generator.dimension.min_y);
-    let gen_top_y = (i32::from(generation_shape.min_y) + i32::from(generation_shape.height))
-        .min(generator.dimension.min_y + generator.dimension.height);
-    let gen_depth = (gen_top_y - min_gen_y).max(0) as u16;
+    let gen_depth = generator
+        .dimension
+        .height
+        .min(i32::from(generation_shape.height)) as u16;
     let protected_blocks_on_top = 7;
     let min_y = min_gen_y + 1;
     let max_y = (min_gen_y + i32::from(gen_depth) - 1) - protected_blocks_on_top;
