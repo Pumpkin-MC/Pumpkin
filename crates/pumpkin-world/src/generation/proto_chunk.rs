@@ -1,4 +1,4 @@
-use crate::generation::structure::placement::GlobalStructureCache;
+use crate::generation::structure::placement::StructureStartCache;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use pumpkin_data::block_properties::is_air;
@@ -1688,6 +1688,7 @@ impl ProtoChunk {
     pub fn set_structure_starts(&mut self, generator: &super::generator::VanillaGenerator) {
         self.set_structure_starts_from(
             generator,
+            generator.global_structure_cache.structure_starts(),
             &mut NoiseHeightSampler::new(generator),
             &generator.biome_supplier,
         );
@@ -1698,6 +1699,7 @@ impl ProtoChunk {
     pub fn set_structure_starts_from(
         &mut self,
         generator: &super::generator::VanillaGenerator,
+        starts: &StructureStartCache,
         height_sampler: &mut dyn HeightSampler,
         biome_supplier: &dyn BiomeSupplier,
     ) {
@@ -1723,7 +1725,7 @@ impl ProtoChunk {
             if set.structures.len() == 1 {
                 if let Some(entry) = set.structures.first() {
                     self.try_set_structure_start(
-                        global_cache,
+                        starts,
                         entry,
                         generator,
                         height_sampler,
@@ -1736,7 +1738,7 @@ impl ProtoChunk {
 
             for entry in Self::weighted_structure_order(set.structures, seed, self.x, self.z) {
                 if self.try_set_structure_start(
-                    global_cache,
+                    starts,
                     &entry,
                     generator,
                     height_sampler,
@@ -1753,7 +1755,7 @@ impl ProtoChunk {
     /// Attempts to create and store the selected structure start in this chunk.
     fn try_set_structure_start<'a>(
         &mut self,
-        global_cache: &GlobalStructureCache,
+        starts: &StructureStartCache,
         entry: &WeightedEntry,
         generator: &'a super::generator::VanillaGenerator,
         height_sampler: &mut dyn HeightSampler,
@@ -1764,29 +1766,24 @@ impl ProtoChunk {
         let chunk_z = self.z;
         let min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
         let height = self.generation_height().min(self.height());
-        let position =
-            global_cache.get_or_compute_structure_start(entry.structure, chunk_x, chunk_z, || {
-                let mns = multi_noise_sampler.get_or_insert_with(|| {
-                    MultiNoiseSampler::generate(&generator.base_router.multi_noise)
-                });
-                let structure = Structure::get(&entry.structure);
-                let context = StructureGeneratorContext {
-                    seed: generator.random_config.seed as i64,
-                    chunk_x,
-                    chunk_z,
-                    random: create_chunk_random(
-                        generator.random_config.seed as i64,
-                        chunk_x,
-                        chunk_z,
-                    ),
-                    sea_level: generator.settings.sea_level,
-                    min_y,
-                    height,
-                    height_sampler: Some(height_sampler),
-                    structure_key: Some(entry.structure),
-                };
-                lazily_generate_structure(&entry.structure, structure, context, biome_supplier, mns)
+        let position = starts.get_or_compute(entry.structure, chunk_x, chunk_z, || {
+            let mns = multi_noise_sampler.get_or_insert_with(|| {
+                MultiNoiseSampler::generate(&generator.base_router.multi_noise)
             });
+            let structure = Structure::get(&entry.structure);
+            let context = StructureGeneratorContext {
+                seed: generator.random_config.seed as i64,
+                chunk_x,
+                chunk_z,
+                random: create_chunk_random(generator.random_config.seed as i64, chunk_x, chunk_z),
+                sea_level: generator.settings.sea_level,
+                min_y,
+                height,
+                height_sampler: Some(height_sampler),
+                structure_key: Some(entry.structure),
+            };
+            lazily_generate_structure(&entry.structure, structure, context, biome_supplier, mns)
+        });
 
         if let Some(pos) = position {
             self.structure_starts
@@ -1802,6 +1799,7 @@ impl ProtoChunk {
     #[expect(clippy::too_many_arguments)]
     pub(crate) fn structure_references_in_chunk(
         generator: &super::generator::VanillaGenerator,
+        starts: &StructureStartCache,
         height_sampler: &mut dyn HeightSampler,
         biome_supplier: &dyn BiomeSupplier,
         chunk_x: i32,
@@ -1903,7 +1901,7 @@ impl ProtoChunk {
                     // world seed, so cache it: otherwise every surrounding chunk whose
                     // references overlap it would re-run the (expensive) jigsaw
                     // expansion. `context` is only built on a cache miss.
-                    let start_data = global_cache.get_or_compute_structure_start(
+                    let start_data = starts.get_or_compute(
                         entry.structure,
                         candidate_chunk_x,
                         candidate_chunk_z,
@@ -1957,6 +1955,7 @@ impl ProtoChunk {
     pub fn set_structure_references(&mut self, generator: &super::generator::VanillaGenerator) {
         self.set_structure_references_from(
             generator,
+            generator.global_structure_cache.structure_starts(),
             &mut NoiseHeightSampler::new(generator),
             &generator.biome_supplier,
         );
@@ -1967,6 +1966,7 @@ impl ProtoChunk {
     pub fn set_structure_references_from(
         &mut self,
         generator: &super::generator::VanillaGenerator,
+        starts: &StructureStartCache,
         height_sampler: &mut dyn HeightSampler,
         biome_supplier: &dyn BiomeSupplier,
     ) {
@@ -1978,6 +1978,7 @@ impl ProtoChunk {
         let chunk_height = self.generation_height().min(self.height());
         let references = Self::structure_references_in_chunk(
             generator,
+            starts,
             height_sampler,
             biome_supplier,
             self.x,
