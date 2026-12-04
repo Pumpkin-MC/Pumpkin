@@ -137,6 +137,23 @@ jobs:
             wasm-tools validate "$RUNNER_TEMP/pumpkin-$version.wasm"
           done
 
+  worldgen_math_header:
+    name: Check `pumpkin_worldgen_math.h` parity
+    needs: prepare
+    if: contains(fromJSON(needs.prepare.outputs.affected_packages), 'pumpkin-worldgen-api')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+      - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
+      # wasm-ld links the freestanding wasm32 build
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang lld
+      - uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: debug-${{ runner.os }}-${{ runner.arch }}
+      - run: .github/scripts/worldgen_math_parity.sh
+
   test:
     name: Test (${{ matrix.name }})
     needs: [prepare, format, clippy, check_wit]

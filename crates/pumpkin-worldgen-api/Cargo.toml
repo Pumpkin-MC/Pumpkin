@@ -5,6 +5,7 @@ edition.workspace = true
 license = "MIT OR Apache-2.0"
 
 [dependencies]
+pumpkin-worldgen-math = { workspace = true, features = ["std"] }
 tracing.workspace = true
 
 [lints]
