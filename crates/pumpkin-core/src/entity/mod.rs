@@ -423,14 +423,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         true
     }
 
-    /// Whether the entity is immune from explosion knockback and damage
-    fn is_immune_to_explosion(&self) -> bool {
-        false
-    }
-
     /// Whether this explosion skips both damage and knockback for the entity.
     fn ignore_explosion(&self, _explosion: &Explosion<'_>, _world: &World) -> bool {
-        self.is_immune_to_explosion()
+        false
     }
 
     fn push_from_explosion(&self, knockback: Vector3<f64>) {
