@@ -663,7 +663,7 @@ pub trait ScreenHandler: Send + Sync {
 
     /// Sends all content updates to listeners and sync handler.
     fn send_content_updates(&mut self) {
-        if self.get_behaviour().needs_full_sync {
+        if self.get_behaviour().needs_full_sync && !self.get_behaviour().disable_sync {
             self.update_to_client();
             return;
         }

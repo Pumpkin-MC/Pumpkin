@@ -731,6 +731,7 @@ pub struct Player {
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
     pub inventory_changed: Arc<AtomicBool>,
     pub(crate) java_personal_content_repair_pending: AtomicBool,
+    pub(crate) inventory_packet_repair_pending: AtomicBool,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
     pub tab_list_header: Mutex<TextComponent>,
     pub tab_list_footer: Mutex<TextComponent>,
@@ -1081,6 +1082,7 @@ impl Player {
             screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
             inventory_changed,
             java_personal_content_repair_pending: AtomicBool::new(false),
+            inventory_packet_repair_pending: AtomicBool::new(false),
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
             tab_list_header: Mutex::new(TextComponent::text("")),
             tab_list_footer: Mutex::new(TextComponent::text("")),
@@ -3826,6 +3828,16 @@ impl Player {
 
         if let Some(java) = self.client.java() {
             java.retry_personal_content(self);
+        }
+        if self
+            .inventory_packet_repair_pending
+            .swap(false, Ordering::Relaxed)
+        {
+            if self.client.bedrock().is_some() {
+                self.resync_player_inventory_screen();
+            } else {
+                self.resync_active_inventory_screen();
+            }
         }
         if let Ok(current_screen_handler_guard) = self.current_screen_handler.try_lock() {
             let current_screen_handler = current_screen_handler_guard.clone();
@@ -7632,11 +7644,11 @@ impl Player {
         {
             drop(active);
             personal.copy_shared_slots(owner.handler.clone());
-            if self.client.bedrock().is_some() {
-                // Personal crafting slots are not shared with the old menu.
-                // A captured update may have been suppressed while it was active.
-                personal.get_behaviour_mut().request_full_sync();
-            }
+            // The previous menu does not expose the personal crafting slots.
+            // A personal update may have been suppressed while that menu was active.
+            personal.get_behaviour_mut().request_full_sync();
+            self.java_personal_content_repair_pending
+                .store(false, Ordering::Relaxed);
         }
 
         let world = self.living_entity.entity.world.load();
@@ -9012,7 +9024,7 @@ impl EntityBase for Player {
             && !self.tab_list_listed.load(Ordering::Relaxed)
             && let Ok(data) = client.serialize_packet(&self.bedrock_tab_list_update())
         {
-            client.try_enqueue_packet(data);
+            send(data);
         }
     }
 

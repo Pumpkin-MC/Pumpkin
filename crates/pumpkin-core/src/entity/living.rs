@@ -1074,8 +1074,45 @@ impl LivingEntity {
         self.start_active_hand(hand, stack, duration, true, None);
     }
 
-    pub(crate) fn start_blocking_if_idle(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        self.start_active_hand(hand, stack, duration, false, None);
+    pub(crate) fn start_blocking(&self, player: &Player, hand: Hand, stack: &ItemStack) {
+        let inventory = player.inventory();
+        let held = inventory.get_stack_in_hand(hand);
+        if held.uid != stack.uid || !held.are_equal(stack) {
+            return;
+        }
+        let active = {
+            let item = self
+                .item_in_use
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let flags = self.livings_flags.load(Relaxed);
+            item.as_ref()
+                .filter(|item| {
+                    flags & Self::USING_ITEM_FLAG != 0
+                        && item.get_data_component::<BlocksAttacksImpl>().is_some()
+                })
+                .map(|item| {
+                    let hand = if flags & Self::OFF_HAND_ACTIVE_FLAG == 0 {
+                        Hand::Right
+                    } else {
+                        Hand::Left
+                    };
+                    (hand, item.uid, item.item.id, self.item_use_revision())
+                })
+        };
+        if let Some((active_hand, uid, item_id, revision)) = active {
+            let current = inventory.get_stack_in_hand(active_hand);
+            if current.uid != uid || current.item.id != item_id || current.is_empty() {
+                self.clear_active_hand_if(revision);
+            }
+        }
+        let current = inventory.get_stack_in_hand(hand);
+        if player.gamemode.load() != GameMode::Spectator
+            && current.uid == stack.uid
+            && current.are_equal(stack)
+        {
+            self.start_active_hand(hand, current, stack.get_max_use_time(), false, None);
+        }
     }
 
     pub(crate) fn item_use_revision(&self) -> u64 {

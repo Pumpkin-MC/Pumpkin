@@ -1116,6 +1116,47 @@ impl TrackedEntity {
         .and_then(|data| Self::without_java_removal(data, version, self.entity_id))
     }
 
+    fn java_pairing_effect_id(
+        &self,
+        mut data: &[u8],
+        version: pumpkin_util::version::JavaMinecraftVersion,
+    ) -> Option<i32> {
+        use pumpkin_protocol::java::client::play::{CRemoveMobEffect, CUpdateMobEffect};
+        use pumpkin_util::version::JavaMinecraftVersion;
+
+        let packet = data.get_var_int().ok()?.0;
+        if ![
+            CUpdateMobEffect::to_id(version),
+            CRemoveMobEffect::to_id(version),
+        ]
+        .contains(&packet)
+        {
+            return None;
+        }
+        let actor = if version <= JavaMinecraftVersion::V_1_7_6 {
+            data.get_i32_be().ok()?
+        } else {
+            data.get_var_int().ok()?.0
+        };
+        if actor != self.entity_id {
+            return None;
+        }
+        if version < JavaMinecraftVersion::V_1_18_2 {
+            data.get_u8().ok().map(i32::from)
+        } else {
+            data.get_var_int().ok().map(|value| value.0)
+        }
+    }
+
+    fn is_bedrock_pairing_effect(&self, mut data: &[u8], effect_id: VarInt) -> bool {
+        use pumpkin_protocol::bedrock::client::CMobEffect;
+
+        VarUInt::read(&mut data).is_ok_and(|id| id.0 as i32 == CMobEffect::PACKET_ID)
+            && VarULong::read(&mut data).is_ok_and(|actor| actor.0 == self.entity_id as u64)
+            && u8::read(&mut data).is_ok()
+            && VarInt::read(&mut data).is_ok_and(|id| id == effect_id)
+    }
+
     fn send_pairing_effect(
         &self,
         living: &LivingEntity,
@@ -1136,19 +1177,23 @@ impl TrackedEntity {
             };
             let retry = std::cell::Cell::new(false);
             let validate = || {
-                let pairing = self.lock_pairing_session(session)?;
+                let Some(pairing) = self.lock_pairing_session(session) else {
+                    return (None, None);
+                };
                 let effects = living
                     .active_effects
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let current = effects.get(effect_type)?;
+                let Some(current) = effects.get(effect_type) else {
+                    return (Some(pairing), None);
+                };
                 let matches = current.duration == effect.duration
                     && current.amplifier == effect.amplifier
                     && current.ambient == effect.ambient
                     && current.show_particles == effect.show_particles
                     && current.show_icon == effect.show_icon;
                 retry.set(!matches && current.duration != 0);
-                matches.then_some((pairing, effects))
+                (Some(pairing), matches.then_some(effects))
             };
             let (java_packet, bedrock_packet) = crate::entity::effect::effect_update_packets(
                 self.entity_id,
@@ -1159,16 +1204,50 @@ impl TrackedEntity {
             match player.client.as_ref() {
                 ClientPlatform::Java(client) => {
                     if let Ok(data) = client.serialize_packet(&java_packet) {
-                        client.try_enqueue_packet_data_filtering(data, validate, |data| {
-                            self.filter_java_pairing_extra(client, data)
-                        });
+                        let version = client.version.load();
+                        let mut effect_id =
+                            (version == CURRENT_MC_VERSION).then_some(java_packet.effect_id.0);
+                        client.try_enqueue_packet_data_projecting(
+                            data,
+                            validate,
+                            |data, primary, (pairing, effects)| match (primary, effects.is_some()) {
+                                (_, true) => Some(data),
+                                (true, false) => {
+                                    // The primary is projected before extras and provides the
+                                    // recipient's effect ID when translation changes it.
+                                    effect_id =
+                                        self.java_pairing_effect_id(&data, version).or(effect_id);
+                                    None
+                                }
+                                (false, false) if pairing.is_none() || effect_id.is_none() => {
+                                    self.filter_java_pairing_extra(client, data)
+                                }
+                                (false, false) => {
+                                    let extra_id = self.java_pairing_effect_id(&data, version);
+                                    (extra_id.is_none() || extra_id != effect_id).then_some(data)
+                                }
+                            },
+                            |_, _, _| {},
+                        );
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
                     if let Ok(data) = client.serialize_packet(&bedrock_packet) {
-                        client.try_enqueue_packet_data_filtering(data, validate, |data| {
-                            (!self.is_bedrock_pairing_actor(&data)).then_some(data)
-                        });
+                        client.try_enqueue_packet_data_projecting(
+                            data,
+                            validate,
+                            |data, primary, (pairing, effects)| match (primary, effects.is_some()) {
+                                (_, true) => Some(data),
+                                (true, false) => None,
+                                (false, false) if pairing.is_none() => {
+                                    (!self.is_bedrock_pairing_actor(&data)).then_some(data)
+                                }
+                                (false, false) => (!self
+                                    .is_bedrock_pairing_effect(&data, bedrock_packet.effect_id))
+                                .then_some(data),
+                            },
+                            |_, _, _| {},
+                        );
                     }
                 }
                 ClientPlatform::SimulatedPlayer(_) => {}
@@ -1578,14 +1657,25 @@ impl TrackedEntity {
             .seen_by
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if viewers
+            .get(&player.gameprofile.id)
+            .is_none_or(|viewer| !std::ptr::eq(viewer.player.as_ref(), player))
+        {
+            return false;
+        }
         let Some(viewer) = viewers.remove(&player.gameprofile.id) else {
             return false;
         };
         if viewer.player.client.bedrock().is_some() {
             self.bedrock_watchers.fetch_sub(1, Relaxed);
         }
-        self.lock_equipment_pairings()
-            .remove(&player.gameprofile.id);
+        let mut pairings = self.lock_equipment_pairings();
+        if let std::collections::hash_map::Entry::Occupied(entry) =
+            pairings.entry(player.gameprofile.id)
+            && entry.get().generation == viewer.generation
+        {
+            entry.remove();
+        }
         true
     }
 
@@ -2058,7 +2148,13 @@ impl TrackedEntity {
         if !active {
             return (!primary
                 && Self::java_pairing_actor(&data, version)
-                    .is_none_or(|(_, actor)| actor != entity_id))
+                    .is_none_or(|(_, actor)| actor != entity_id)
+                && !Self::java_passenger_update_overlaps(
+                    &data,
+                    version,
+                    entity_id,
+                    &[VarInt(entity_id)],
+                ))
             .then_some(data);
         }
         let Some(mut packet) = Self::java_equipment_from_packet(&data, version, entity_id) else {
@@ -3143,43 +3239,94 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pairing_sends_the_shortened_effect() -> TestResult {
-        use crate::entity::passive::pig::PigEntity;
-        use pumpkin_data::{effect::StatusEffect, potion::Potion};
-        use pumpkin_protocol::java::client::play::CUpdateMobEffect;
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_util::version::JavaMinecraftVersion;
 
-        struct ShortenEffect(Arc<PigEntity>, AtomicBool);
-        impl EventRwHandler<PacketSentEvent> for ShortenEffect {
-            fn handle<'a>(
-                &'a self,
-                _: &'a Arc<Server>,
-                event: &'a mut PacketSentEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    let mut payload = event.payload.as_ref();
-                    if event.packet_id == CUpdateMobEffect::to_id(CURRENT_MC_VERSION)
-                        && payload.get_var_int().ok() == Some(VarInt(self.0.get_entity().entity_id))
-                        && payload.get_var_int().ok()
-                            == Some(VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)))
-                        && !self.1.swap(true, Relaxed)
-                        && let Some(living) = self.0.get_living_entity()
-                        && let Some(effect) = living
-                            .active_effects
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get_mut(&StatusEffect::FIRE_RESISTANCE)
-                    {
-                        // Only the pairing path should send the updated effect.
-                        effect.duration = 20;
-                    }
-                })
-            }
+        assert_shortened_pairing_effect(
+            CURRENT_MC_VERSION,
+            i32::from(StatusEffect::FIRE_RESISTANCE.id),
+            i32::from(StatusEffect::WATER_BREATHING.id),
+        )
+        .await?;
+        // Simulate a translator mapping both effects to different wire IDs.
+        assert_shortened_pairing_effect(JavaMinecraftVersion::V_1_18_2, 31, 32).await
+    }
+
+    struct ShortenEffect {
+        pig: Arc<crate::entity::passive::pig::PigEntity>,
+        changed: AtomicBool,
+        version: pumpkin_util::version::JavaMinecraftVersion,
+        fire: i32,
+        water: i32,
+    }
+    impl EventRwHandler<PacketSentEvent> for ShortenEffect {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            use pumpkin_data::effect::StatusEffect;
+            use pumpkin_protocol::java::client::play::CUpdateMobEffect;
+
+            Box::pin(async move {
+                let mut payload = event.payload.as_ref();
+                let actor = VarInt(self.pig.get_entity().entity_id);
+                if event.packet_id != CUpdateMobEffect::to_id(CURRENT_MC_VERSION)
+                    || payload.get_var_int().ok() != Some(actor)
+                    || payload.get_var_int().ok()
+                        != Some(VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)))
+                {
+                    return;
+                }
+                let Ok(amplifier) = payload.get_var_int() else {
+                    return;
+                };
+                let Ok(duration) = payload.get_var_int() else {
+                    return;
+                };
+                let packet_id = CUpdateMobEffect::to_id(self.version);
+                let encode = |effect_id, duration| {
+                    let packet =
+                        CUpdateMobEffect::new(actor, VarInt(effect_id), amplifier, duration, 0);
+                    let mut bytes = Vec::new();
+                    assert!(packet.write_packet_data(&mut bytes, &self.version).is_ok());
+                    Bytes::from(bytes)
+                };
+                event.packet_id = packet_id;
+                event.payload = encode(self.fire, duration);
+                if !self.changed.swap(true, Relaxed)
+                    && let Some(living) = self.pig.get_living_entity()
+                    && let Some(effect) = living
+                        .active_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_mut(&StatusEffect::FIRE_RESISTANCE)
+                {
+                    effect.duration = 20;
+                    event.extra_packets.push((packet_id, event.payload.clone()));
+                    event
+                        .extra_packets
+                        .push((packet_id, encode(self.water, VarInt(40))));
+                }
+            })
         }
+    }
+
+    async fn assert_shortened_pairing_effect(
+        version: pumpkin_util::version::JavaMinecraftVersion,
+        fire: i32,
+        water: i32,
+    ) -> TestResult {
+        use crate::entity::passive::pig::PigEntity;
+        use pumpkin_data::potion::Potion;
+        use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
         let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
+        client.version.store(version);
         let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
         let living = pig.get_living_entity().ok_or("Living pig")?;
         let mut effect = Potion::FIRE_RESISTANCE
@@ -3200,16 +3347,22 @@ mod tests {
                 Vector2::new(0, 0),
                 std::num::NonZeroU8::new(4).ok_or("Zero view distance")?,
             ));
-        let observer = Arc::new(ShortenEffect(pig.clone(), AtomicBool::new(false)));
+        let observer = Arc::new(ShortenEffect {
+            pig: pig.clone(),
+            changed: AtomicBool::new(false),
+            version,
+            fire,
+            water,
+        });
         server
             .plugin_manager
             .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
         tracker.add_pairing(&viewer);
-        assert!(observer.1.load(Relaxed));
+        assert!(observer.changed.load(Relaxed));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let mut updates = Vec::new();
         for packet in queued_packets(client, &mut decoder).await? {
-            if packet.id == CUpdateMobEffect::to_id(CURRENT_MC_VERSION) {
+            if packet.id == CUpdateMobEffect::to_id(version) {
                 let mut payload = packet.payload.as_ref();
                 let entity = payload.get_var_int()?;
                 let effect = payload.get_var_int()?;
@@ -3219,11 +3372,10 @@ mod tests {
         }
         assert_eq!(
             updates,
-            [(
-                VarInt(pig.get_entity().entity_id),
-                VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)),
-                20,
-            )]
+            [
+                (VarInt(pig.get_entity().entity_id), VarInt(water), 40,),
+                (VarInt(pig.get_entity().entity_id), VarInt(fire), 20,)
+            ]
         );
         world.level.shutdown().await;
         Ok(())
