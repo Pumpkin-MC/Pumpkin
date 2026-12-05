@@ -165,7 +165,7 @@ impl LongDistancePatrolGoal {
         let steered = mob.get_mob_entity().steered();
         let living = &steered.mob_entity().living_entity;
         let mut navigation = steered.navigator();
-        let path = navigation.create_path(living, target.0.to_f64(), 0);
+        let path = navigation.create_path(living, target.0.to_f64(), 1);
         navigation
             .move_to_path(path, speed, living)
             .then_some(target)
