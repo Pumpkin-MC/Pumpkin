@@ -74,6 +74,15 @@ impl GiantEntity {
 }
 
 impl Mob for GiantEntity {
+    fn get_walk_target_value(&self, pos: &pumpkin_util::math::position::BlockPos) -> f32 {
+        self.mob_entity
+            .living_entity
+            .entity
+            .world
+            .load()
+            .get_pathfinding_cost_from_light_levels(pos)
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }

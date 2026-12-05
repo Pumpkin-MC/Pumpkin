@@ -139,6 +139,10 @@ impl PillagerEntity {
 }
 
 impl Mob for PillagerEntity {
+    fn get_walk_target_value(&self, _pos: &pumpkin_util::math::position::BlockPos) -> f32 {
+        0.0
+    }
+
     // Raid banners going into the inventory are not handled yet.
     fn pick_up_item(&self, item: &crate::entity::item::ItemEntity) {
         let is_banner = item

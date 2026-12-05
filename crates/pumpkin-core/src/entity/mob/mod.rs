@@ -2642,8 +2642,13 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        self.as_animal()
-            .map_or(0.0, |animal| animal.animal_walk_target_value(pos))
+        if let Some(animal) = self.as_animal() {
+            return animal.animal_walk_target_value(pos);
+        }
+        if self.is_monster_class() {
+            return monster_walk_target_value(self, pos);
+        }
+        0.0
     }
 
     fn as_tamable(&self) -> Option<&dyn crate::entity::passive::tamable::TamableAnimal> {

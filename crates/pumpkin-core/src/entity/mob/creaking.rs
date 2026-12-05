@@ -373,6 +373,10 @@ impl CreakingEntity {
 }
 
 impl Mob for CreakingEntity {
+    fn get_walk_target_value(&self, _pos: &pumpkin_util::math::position::BlockPos) -> f32 {
+        0.0
+    }
+
     fn mob_is_pushable(&self) -> bool {
         self.mob_entity.living_entity.is_pushable() && self.can_move()
     }

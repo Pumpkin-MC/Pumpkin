@@ -2,6 +2,7 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::tag::Taggable;
 use pumpkin_data::{damage::DamageType, sound::Sound};
 
 use crate::entity::ai::behavior::hunting::{self, Hunt};
@@ -94,7 +95,26 @@ impl CustomSound for GuardianEntity {
     }
 }
 
+pub fn guardian_walk_target_value<M: Mob + ?Sized>(
+    mob: &M,
+    pos: &pumpkin_util::math::position::BlockPos,
+) -> f32 {
+    let world = mob.get_entity().world.load();
+    if world
+        .get_fluid(pos)
+        .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
+    {
+        10.0 + world.get_pathfinding_cost_from_light_levels(pos)
+    } else {
+        crate::entity::mob::monster_walk_target_value(mob, pos)
+    }
+}
+
 impl Mob for GuardianEntity {
+    fn get_walk_target_value(&self, pos: &pumpkin_util::math::position::BlockPos) -> f32 {
+        guardian_walk_target_value(self, pos)
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }
