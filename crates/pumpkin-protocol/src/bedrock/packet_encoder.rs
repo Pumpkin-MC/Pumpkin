@@ -2,6 +2,9 @@ use std::io::{Error, Write};
 
 use flate2::{Compression, write::DeflateEncoder};
 
+#[cfg(feature = "monitoring")]
+use crate::monitoring::{CodecObserver, Stage, Timer};
+
 use crate::{
     CompressionLevel, CompressionThreshold,
     bedrock::{BEDROCK_GAME_PACKET, SubClient},
@@ -14,6 +17,8 @@ pub struct BedrockBatchEncoder {
     // compression and compression threshold
     compression: Option<(CompressionThreshold, CompressionLevel)>,
     prefixed_compression: bool,
+    #[cfg(feature = "monitoring")]
+    observer: Option<std::sync::Arc<dyn CodecObserver>>,
 }
 
 impl Default for BedrockBatchEncoder {
@@ -29,7 +34,15 @@ impl BedrockBatchEncoder {
         Self {
             compression: None,
             prefixed_compression: true,
+            #[cfg(feature = "monitoring")]
+            observer: None,
         }
+    }
+
+    /// Installs an observer for this connection.
+    #[cfg(feature = "monitoring")]
+    pub fn set_observer(&mut self, observer: std::sync::Arc<dyn CodecObserver>) {
+        self.observer = Some(observer);
     }
 
     /// Sets the compression threshold and Deflate level for batched frames.
@@ -54,6 +67,8 @@ impl BedrockBatchEncoder {
         packet_payload: &[u8],
         mut writer: impl Write,
     ) -> Result<(), Error> {
+        #[cfg(feature = "monitoring")]
+        let _timer = Timer::start(self.observer.as_deref(), Stage::Encoding);
         let mut inner_buffer = Vec::new();
 
         // Gamepacket ID Header (14 bits)
@@ -86,10 +101,16 @@ impl BedrockBatchEncoder {
                 data_to_write.push(0x00);
             }
 
+            #[cfg(feature = "monitoring")]
+            let _compression = Timer::start(self.observer.as_deref(), Stage::Compression);
             let mut encoder = DeflateEncoder::new(Vec::new(), Compression::new(level));
             encoder.write_all(&inner_buffer)?;
             let compressed_data = encoder.finish()?;
 
+            #[cfg(feature = "monitoring")]
+            if let Some(observer) = &self.observer {
+                observer.compression(inner_buffer.len(), compressed_data.len());
+            }
             data_to_write.extend_from_slice(&compressed_data);
         } else {
             data_to_write.extend_from_slice(&inner_buffer);
