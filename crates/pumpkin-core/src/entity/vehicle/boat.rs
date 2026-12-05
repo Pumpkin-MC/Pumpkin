@@ -226,6 +226,10 @@ impl EntityBase for BoatEntity {
         Some(container.clone() as Arc<dyn Inventory>)
     }
 
+    fn get_vehicle_entity(&self) -> Option<&VehicleEntity> {
+        Some(&self.vehicle)
+    }
+
     fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
         // Like minecarts: the tracker syncs the velocity, `velocity_dirty` marks pushes.
         self.vehicle.entity.update_last_pos();

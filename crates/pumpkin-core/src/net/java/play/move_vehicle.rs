@@ -2,6 +2,10 @@
 use super::*;
 
 impl JavaClient {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Vehicle packets combine validation, plugin corrections and rider synchronization"
+    )]
     pub fn handle_move_vehicle(
         &self,
         player: &Arc<Player>,
@@ -51,14 +55,32 @@ impl JavaClient {
         }
 
         let last_pos = entity.pos.load();
-        let pos = Vector3::new(packet.x, packet.y, packet.z);
+        let mut pos = Vector3::new(packet.x, packet.y, packet.z);
         let vehicle_entity = vehicle.get_entity();
         let old_pos = vehicle_entity.pos.load();
         let old_y = old_pos.y;
         vehicle_entity.set_pos(pos);
+        vehicle_entity.set_rotation(packet.yaw, packet.pitch);
+        if let Some(vehicle) = vehicle.get_vehicle_entity() {
+            let move_result = vehicle.move_vehicle(old_pos, pos);
+            pos = move_result.position;
+            vehicle_entity.set_pos(pos);
+            if move_result.cancelled {
+                vehicle_entity.velocity.store(Vector3::new(0.0, 0.0, 0.0));
+                vehicle_entity.send_velocity();
+            }
+            if pos != Vector3::new(packet.x, packet.y, packet.z) {
+                self.try_send_packet(&CMoveVehicle::new(
+                    pos.x,
+                    pos.y,
+                    pos.z,
+                    vehicle_entity.yaw.load(),
+                    vehicle_entity.pitch.load(),
+                ));
+            }
+        }
         // Vanilla `handlePlayerKnownMovement`: the driver moves as its vehicle did.
         entity.movement.store(pos - old_pos);
-        vehicle_entity.set_rotation(packet.yaw, packet.pitch);
         vehicle_entity
             .on_ground
             .store(packet.on_ground, Ordering::Relaxed);
@@ -96,6 +118,20 @@ impl JavaClient {
         }
 
         crate::entity::position_riders(vehicle.as_ref());
+        let passengers = vehicle_entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            if passenger.get_entity().entity_id != entity.entity_id
+                && let Some(passenger) = player
+                    .world()
+                    .get_player_by_id(passenger.get_entity().entity_id)
+            {
+                chunker::update_position(&passenger);
+            }
+        }
         let new_pos = entity.pos.load();
         let distance = last_pos.squared_distance_to_vec(&new_pos).sqrt();
         let cm = (distance * 100.0).round() as i32;

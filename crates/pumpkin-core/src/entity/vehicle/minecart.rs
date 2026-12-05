@@ -602,9 +602,31 @@ impl EntityBase for AbstractMinecart {
             return;
         }
         entity.tick_portal(caller);
+        let from = entity.pos.load();
+        let was_on_ground = entity.on_ground.load(Ordering::Relaxed);
         match &self.behavior {
             MinecartBehavior::Old => self.tick_old(caller, last_yaw),
             MinecartBehavior::New(behavior) => self.tick_new(caller, behavior),
+        }
+        if !entity.is_removed() {
+            let attempted_to = entity.pos.load();
+            let move_result = self.vehicle.move_vehicle(from, attempted_to);
+            if move_result.cancelled {
+                entity.on_ground.store(was_on_ground, Ordering::Relaxed);
+                entity.velocity.store(Vector3::new(0.0, 0.0, 0.0));
+                entity.send_velocity();
+            }
+            if move_result.position != attempted_to {
+                // A corrective teleport supersedes the experimental controller's queued path.
+                if let Some(steps) = self.minecart_lerp_steps() {
+                    steps
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .clear();
+                }
+                entity.teleport(move_result.position, None, None, &entity.world.load());
+                crate::entity::position_riders(caller);
+            }
         }
         // Lava's ignite, hurt and fall distance halving run in `update_fluid_state`.
         entity.update_fluid_state(caller);
@@ -641,6 +663,10 @@ impl EntityBase for AbstractMinecart {
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {
         None
+    }
+
+    fn get_vehicle_entity(&self) -> Option<&VehicleEntity> {
+        Some(&self.vehicle)
     }
 
     fn has_container_inventory(&self) -> bool {
@@ -855,6 +881,110 @@ mod tests {
     use pumpkin_util::text::TextComponent;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn cancelled_landing_restores_airborne_minecart() -> TestResult {
+        use crate::{
+            data::VanillaData,
+            plugin::{BoxFuture, EventPriority, EventRwHandler, vehicle::VehicleMoveEvent},
+        };
+        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+        use std::sync::atomic::AtomicBool;
+
+        struct CancelFirstMove(AtomicBool);
+        impl EventRwHandler<VehicleMoveEvent> for CancelFirstMove {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                event: &'a mut VehicleMoveEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    event.cancelled = self.0.swap(false, Ordering::Relaxed);
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.networking.bedrock.online_mode = false;
+        let server = Server::new(
+            BasicConfiguration {
+                default_level_name: folder.path().join("world").to_string_lossy().into_owned(),
+                allow_nether: false,
+                allow_end: false,
+                ..Default::default()
+            },
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await?;
+        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &BlockPos::new(0, 63, 0),
+            Block::STONE.default_state.id,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        let from = Vector3::new(0.5, 64.1, 0.5);
+        let cancel = Arc::new(CancelFirstMove(AtomicBool::new(false)));
+        server
+            .plugin_manager
+            .register_blocking::<VehicleMoveEvent, _>(cancel.clone(), EventPriority::Normal, None);
+        let mut outcomes = Vec::new();
+        for experimental in [false, true] {
+            let mut cart = AbstractMinecart::new(world.clone(), from, MinecartType::Rideable);
+            if experimental {
+                cart.behavior = MinecartBehavior::New(new_behavior::NewMinecartBehavior::new());
+            }
+            cancel.0.store(true, Ordering::Relaxed);
+            cart.vehicle
+                .entity
+                .velocity
+                .store(Vector3::new(0.0, -0.3, 0.0));
+            cart.tick(&cart, &server);
+            let cancelled_position = cart.vehicle.entity.pos.load();
+            let cancelled_ground = cart.vehicle.entity.on_ground.load(Ordering::Relaxed);
+            let pending_steps = cart
+                .minecart_lerp_steps()
+                .map_or(0, |steps| steps.lock().unwrap().len());
+            cart.tick(&cart, &server);
+            outcomes.push((
+                experimental,
+                cancelled_position,
+                cancelled_ground,
+                pending_steps,
+                cart.vehicle.entity.pos.load(),
+            ));
+        }
+        server.stop();
+        server.shutdown().await;
+        for (experimental, cancelled_position, cancelled_ground, pending_steps, next_position) in
+            outcomes
+        {
+            assert_eq!(cancelled_position, from);
+            assert!(
+                !cancelled_ground,
+                "cancelled landing must restore the airborne state (experimental={experimental})"
+            );
+            assert_eq!(
+                pending_steps, 0,
+                "cancelled experimental paths must not be replayed"
+            );
+            assert!(
+                next_position.y < from.y,
+                "gravity must resume after cancellation (experimental={experimental})"
+            );
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn command_block_minecart_nbt_and_activation_cooldown() -> TestResult {
