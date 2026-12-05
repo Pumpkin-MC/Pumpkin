@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use super::super::BrainTick;
 use super::super::memory::{
     MemoryStatus, position_tracker::EntityTracker, types, walk_target::WalkTarget,
 };
@@ -7,6 +8,21 @@ use super::{OneShot, utils};
 
 #[must_use]
 pub fn create(speed_modifier: f32, interrupt_ongoing_walk: bool, max_dist_to_walk: i32) -> OneShot {
+    create_with(
+        |_| true,
+        speed_modifier,
+        interrupt_ongoing_walk,
+        max_dist_to_walk,
+    )
+}
+
+#[must_use]
+pub fn create_with(
+    predicate: impl Fn(&BrainTick<'_>) -> bool + Send + Sync + 'static,
+    speed_modifier: f32,
+    interrupt_ongoing_walk: bool,
+    max_dist_to_walk: i32,
+) -> OneShot {
     OneShot::new(
         "GoToWantedItem",
         vec![
@@ -42,6 +58,7 @@ pub fn create(speed_modifier: f32, interrupt_ongoing_walk: bool, max_dist_to_wal
                     .load()
                     .squared_distance_to_vec(&tick.mob.get_entity().pos.load())
                     >= f64::from(max_dist_to_walk * max_dist_to_walk)
+                || !predicate(tick)
                 || !tick
                     .world
                     .worldborder

@@ -216,44 +216,6 @@ pub struct MobEquipmentDef {
 /// equipment tables).
 pub static EQUIPMENT_REGISTRY: LazyLock<HashMap<&'static str, MobEquipmentDef>> =
     LazyLock::new(|| {
-        static PIGLIN_WEAPONS: [WeaponEntry; 3] = [
-            WeaponEntry {
-                item: &Item::CROSSBOW,
-                weight: 5.0,
-            },
-            WeaponEntry {
-                item: &Item::GOLDEN_SWORD,
-                weight: 4.5,
-            },
-            WeaponEntry {
-                item: &Item::GOLDEN_SPEAR,
-                weight: 0.5,
-            },
-        ];
-
-        static PIGLIN_ARMOR: [ArmorSlotEntry; 4] = [
-            ArmorSlotEntry {
-                slot: &EquipmentSlot::HEAD,
-                item: &Item::GOLDEN_HELMET,
-                chance: 0.1,
-            },
-            ArmorSlotEntry {
-                slot: &EquipmentSlot::CHEST,
-                item: &Item::GOLDEN_CHESTPLATE,
-                chance: 0.1,
-            },
-            ArmorSlotEntry {
-                slot: &EquipmentSlot::LEGS,
-                item: &Item::GOLDEN_LEGGINGS,
-                chance: 0.1,
-            },
-            ArmorSlotEntry {
-                slot: &EquipmentSlot::FEET,
-                item: &Item::GOLDEN_BOOTS,
-                chance: 0.1,
-            },
-        ];
-
         let mut m = HashMap::new();
 
         // ─── Skeleton ───
@@ -313,18 +275,6 @@ pub static EQUIPMENT_REGISTRY: LazyLock<HashMap<&'static str, MobEquipmentDef>> 
                 enchanted: false,
                 // Rolled by the inherited `AbstractSkeleton.finalizeSpawn`.
                 can_pick_up_loot: true,
-            },
-        );
-
-        // ─── Piglin ───
-        m.insert(
-            "piglin",
-            MobEquipmentDef {
-                entity_type: "piglin",
-                weapon: WeaponConfig::AlwaysWeighted(&PIGLIN_WEAPONS),
-                armor: ArmorConfig::CustomPerSlot(&PIGLIN_ARMOR),
-                enchanted: true,
-                can_pick_up_loot: false,
             },
         );
 

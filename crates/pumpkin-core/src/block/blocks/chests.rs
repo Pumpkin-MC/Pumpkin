@@ -395,7 +395,11 @@ fn normal_use_chest_impl(args: &NormalUseArgs<'_>) -> BlockActionResult {
             stat as i32,
             1,
         );
-        // TODO vanilla `PiglinAi.angerNearbyPiglins(level, player, true)`.
+        crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
+            args.world,
+            args.player,
+            true,
+        );
     }
 
     BlockActionResult::Success

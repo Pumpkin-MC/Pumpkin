@@ -1,7 +1,9 @@
 use std::any::Any;
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::entity::EntityBase;
+use crate::entity::mob::Mob;
 use crate::entity::player::Player;
 use crate::item::items::projectile_weapon::ProjectileWeaponItem;
 use crate::item::{ItemBehaviour, ItemMetadata};
@@ -11,6 +13,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::{GameMode, Hand};
 
 pub struct CrossbowItem;
@@ -70,49 +73,16 @@ impl ItemBehaviour for CrossbowItem {
             return;
         }
 
-        let charge_time =
-            crate::enchantment::EnchantmentHelper::modify_crossbow_charge_time(&stack, 25).max(1);
         let use_ticks = Self::USE_DURATION - remaining_use_ticks;
-        let prev_percent = (use_ticks - 1) as f32 / charge_time as f32;
-        let tick_percent = use_ticks as f32 / charge_time as f32;
+        let world = player.world();
+        let pos = player.position();
+        Self::play_charging_progress_sounds(&world, &pos, &stack, use_ticks);
 
-        if prev_percent < 0.2 && tick_percent >= 0.2 {
-            let start_sound = match Self::quick_charge_level(&stack) {
-                1 => Sound::ItemCrossbowQuickCharge1,
-                2 => Sound::ItemCrossbowQuickCharge2,
-                3.. => Sound::ItemCrossbowQuickCharge3,
-                _ => Sound::ItemCrossbowLoadingStart,
-            };
-            player.world().play_sound_fine(
-                start_sound,
-                SoundCategory::Players,
-                &player.position(),
-                0.5,
-                1.0,
-            );
-        }
-
-        if prev_percent < 0.5 && tick_percent >= 0.5 && Self::quick_charge_level(&stack) == 0 {
-            player.world().play_sound_fine(
-                Sound::ItemCrossbowLoadingMiddle,
-                SoundCategory::Players,
-                &player.position(),
-                0.5,
-                1.0,
-            );
-        }
-
-        if tick_percent >= 1.0
+        if use_ticks >= Self::get_charge_duration(&stack)
             && !Self::is_charged(&stack)
             && Self::try_load_projectiles(player, hand, &mut stack)
         {
-            player.world().play_sound_fine(
-                Sound::ItemCrossbowLoadingEnd,
-                SoundCategory::Players,
-                &player.position(),
-                1.0,
-                1.0 / (rand::random::<f32>() * 0.5 + 1.0) + 0.2,
-            );
+            Self::play_loading_end_sound(&world, &pos, SoundCategory::Players);
         }
     }
 
@@ -157,6 +127,290 @@ impl CrossbowItem {
     pub const USE_DURATION: i32 = 72000;
     pub const ARROW_POWER: f32 = 3.15;
     pub const FIREWORK_POWER: f32 = 1.6;
+    pub const MOB_ARROW_POWER: f32 = 1.6;
+
+    #[must_use]
+    pub fn get_charge_duration(stack: &ItemStack) -> i32 {
+        crate::enchantment::EnchantmentHelper::modify_crossbow_charge_time(stack, 25).max(1)
+    }
+
+    /// Start and middle charging sounds from vanilla `CrossbowItem.onUseTick`, played once
+    /// as the charge crosses 20% and 50%.
+    pub fn play_charging_progress_sounds(
+        world: &crate::world::World,
+        pos: &Vector3<f64>,
+        stack: &ItemStack,
+        use_ticks: i32,
+    ) {
+        let charge_time = Self::get_charge_duration(stack) as f32;
+        let prev_percent = (use_ticks - 1) as f32 / charge_time;
+        let tick_percent = use_ticks as f32 / charge_time;
+        let quick_charge = Self::quick_charge_level(stack);
+
+        if prev_percent < 0.2 && tick_percent >= 0.2 {
+            let start_sound = match quick_charge {
+                1 => Sound::ItemCrossbowQuickCharge1,
+                2 => Sound::ItemCrossbowQuickCharge2,
+                3.. => Sound::ItemCrossbowQuickCharge3,
+                _ => Sound::ItemCrossbowLoadingStart,
+            };
+            world.play_sound_fine(start_sound, SoundCategory::Players, pos, 0.5, 1.0);
+        }
+
+        if prev_percent < 0.5 && tick_percent >= 0.5 && quick_charge == 0 {
+            world.play_sound_fine(
+                Sound::ItemCrossbowLoadingMiddle,
+                SoundCategory::Players,
+                pos,
+                0.5,
+                1.0,
+            );
+        }
+    }
+
+    pub fn play_loading_end_sound(
+        world: &crate::world::World,
+        pos: &Vector3<f64>,
+        category: SoundCategory,
+    ) {
+        world.play_sound_fine(
+            Sound::ItemCrossbowLoadingEnd,
+            category,
+            pos,
+            1.0,
+            1.0 / (rand::random::<f32>() * 0.5 + 1.0) + 0.2,
+        );
+    }
+
+    pub fn clear_charged_projectiles(stack: &mut ItemStack) {
+        stack
+            .patch
+            .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
+    }
+
+    /// Loads default mob ammo (arrows, scaled by Multishot) into `stack`.
+    pub fn load_mob_default_projectiles(stack: &mut ItemStack) -> bool {
+        let projectile = ItemStack::new(1, &Item::ARROW);
+        let drawn = ProjectileWeaponItem::draw(stack, &projectile, false);
+        if drawn.is_empty() {
+            return false;
+        }
+        let charged_nbts: Vec<_> = drawn.iter().filter_map(ItemStack::to_nbt).collect();
+        Self::clear_charged_projectiles(stack);
+        stack.patch.push((
+            DataComponent::ChargedProjectiles,
+            Some(Box::new(ChargedProjectilesImpl {
+                projectiles: charged_nbts,
+            })),
+        ));
+        true
+    }
+
+    fn read_mob_crossbow_ammo(
+        living: &crate::entity::living::LivingEntity,
+    ) -> Option<(EquipmentSlot, ItemStack, Vec<ItemStack>)> {
+        let equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = if equipment.get(&EquipmentSlot::MAIN_HAND).item.id == Item::CROSSBOW.id {
+            EquipmentSlot::MAIN_HAND
+        } else if equipment.get(&EquipmentSlot::OFF_HAND).item.id == Item::CROSSBOW.id {
+            EquipmentSlot::OFF_HAND
+        } else {
+            return None;
+        };
+        let stack = equipment.get(&slot);
+        if stack.is_empty() {
+            return None;
+        }
+        let charged_projectiles: Vec<ItemStack> = stack
+            .get_data_component::<ChargedProjectilesImpl>()
+            .map(|c| {
+                c.projectiles
+                    .iter()
+                    .filter_map(ItemStack::read_item_stack)
+                    .collect()
+            })
+            .filter(|list: &Vec<ItemStack>| !list.is_empty())
+            .unwrap_or_else(|| {
+                ProjectileWeaponItem::draw(&stack, &ItemStack::new(1, &Item::ARROW), false)
+            });
+        Some((slot, stack, charged_projectiles))
+    }
+
+    /// Fires a mob's crossbow toward `target`, matching vanilla `CrossbowItem.performShooting`
+    /// and `CrossbowAttackMob.performCrossbowAttack`.
+    pub fn perform_mob_crossbow_attack(mob: &dyn Mob, target: &dyn EntityBase, power: f32) {
+        let mob_entity = mob.get_mob_entity();
+        let living = &mob_entity.living_entity;
+        let entity = &living.entity;
+        let world = entity.world.load_full();
+        let mob_pos = entity.pos.load();
+
+        let Some((slot, mut weapon, charged_projectiles)) = Self::read_mob_crossbow_ammo(living)
+        else {
+            return;
+        };
+
+        if let Some(server) = world.server.upgrade() {
+            let mut event =
+                crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
+                    entity.entity_id,
+                    "minecraft:crossbow".to_string(),
+                    1.0,
+                );
+            event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return;
+            }
+        }
+
+        if weapon
+            .get_data_component::<ChargedProjectilesImpl>()
+            .is_some()
+        {
+            Self::clear_charged_projectiles(&mut weapon);
+            living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .put(&slot, weapon.clone());
+            living.send_equipment_changes(&[(slot, weapon.clone())]);
+        }
+
+        let target_entity = target.get_entity();
+        let difficulty = world.level_info.load().difficulty as i32;
+        let uncertainty = f64::from(14 - difficulty * 4);
+
+        let max_angle =
+            crate::enchantment::EnchantmentHelper::process_projectile_spread(&weapon, 0.0);
+        let angle_step = if charged_projectiles.len() <= 1 {
+            0.0
+        } else {
+            2.0 * max_angle / (charged_projectiles.len() as f32 - 1.0)
+        };
+        let angle_offset =
+            ((charged_projectiles.len().saturating_sub(1)) % 2) as f32 * angle_step / 2.0;
+        let mut direction = 1.0f32;
+
+        for (i, projectile) in charged_projectiles.iter().enumerate() {
+            if projectile.is_empty() {
+                continue;
+            }
+            let angle = angle_offset + direction * (i.div_ceil(2) as f32) * angle_step;
+            direction = -direction;
+
+            let spawned = Self::create_mob_crossbow_projectile(
+                &world,
+                entity,
+                target_entity,
+                &weapon,
+                projectile,
+                angle,
+                power,
+                uncertainty,
+            );
+            let pitch = if i == 0 {
+                1.0
+            } else {
+                let high = (i & 1) == 1;
+                let range_decider = if high { 0.63 } else { 0.43 };
+                1.0 / (rand::random::<f32>() * 0.5 + 1.8) + range_decider
+            };
+            world.play_sound_fine(
+                Sound::ItemCrossbowShoot,
+                SoundCategory::Hostile,
+                &mob_pos,
+                1.0,
+                pitch,
+            );
+            world.spawn_entity(spawned);
+        }
+
+        if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+            crossbow_mob.on_crossbow_attack_performed();
+        }
+    }
+
+    #[expect(clippy::too_many_arguments)]
+    fn create_mob_crossbow_projectile(
+        world: &Arc<crate::world::World>,
+        shooter: &crate::entity::Entity,
+        target: &crate::entity::Entity,
+        weapon: &ItemStack,
+        projectile: &ItemStack,
+        angle: f32,
+        power: f32,
+        uncertainty: f64,
+    ) -> Arc<dyn EntityBase> {
+        let mob_pos = shooter.pos.load();
+        let target_pos = target.pos.load();
+        let dx = target_pos.x - mob_pos.x;
+        let dz = target_pos.z - mob_pos.z;
+        let horizontal_distance = dx.hypot(dz);
+        let target_y = target_pos.y + f64::from(target.entity_dimension.load().height) / 3.0;
+
+        if projectile.item.id == Item::FIREWORK_ROCKET.id {
+            let spawn_y = shooter.get_eye_y() - 0.15;
+            let rocket_entity = crate::entity::Entity::new(
+                world.clone(),
+                Vector3::new(mob_pos.x, spawn_y, mob_pos.z),
+                &pumpkin_data::entity::EntityType::FIREWORK_ROCKET,
+            );
+            let rocket =
+                crate::entity::projectile::firework_rocket::FireworkRocketEntity::new_shot_at_angle(
+                    rocket_entity,
+                    shooter,
+                    projectile.copy_with_count(1),
+                );
+            let dy = target_y - spawn_y + horizontal_distance * 0.2;
+            let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
+            rocket
+                .entity
+                .set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
+            Arc::new(rocket)
+        } else {
+            let arrow = ProjectileWeaponItem::create_projectile(
+                world.clone(),
+                shooter,
+                weapon,
+                projectile,
+                false,
+                false,
+            );
+            let dy = target_y - arrow.entity.pos.load().y + horizontal_distance * 0.2;
+            let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
+            arrow.set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
+            Arc::new(arrow)
+        }
+    }
+
+    fn shot_vector_with_angle(original: Vector3<f64>, angle_degrees: f32) -> Vector3<f64> {
+        let view = original.normalize();
+        if angle_degrees == 0.0 {
+            return view;
+        }
+        let mut perp = view.cross(&Vector3::new(0.0, 1.0, 0.0));
+        if perp.length_squared() <= 1.0e-7 {
+            perp = view.cross(&Vector3::new(1.0, 0.0, 0.0));
+        }
+        perp = perp.normalize();
+        let rot_axis = Self::rotate_around_axis(view, perp, std::f64::consts::FRAC_PI_2);
+        Self::rotate_around_axis(view, rot_axis, f64::from(angle_degrees).to_radians())
+    }
+
+    fn rotate_around_axis(v: Vector3<f64>, axis: Vector3<f64>, radians: f64) -> Vector3<f64> {
+        let axis = axis.normalize();
+        let (sin, cos) = radians.sin_cos();
+        let dot = axis.dot(&v);
+        let cross = axis.cross(&v);
+        Vector3::new(
+            v.x * cos + cross.x * sin + axis.x * dot * (1.0 - cos),
+            v.y * cos + cross.y * sin + axis.y * dot * (1.0 - cos),
+            v.z * cos + cross.z * sin + axis.z * dot * (1.0 - cos),
+        )
+    }
 
     #[must_use]
     pub fn is_charged(stack: &ItemStack) -> bool {
