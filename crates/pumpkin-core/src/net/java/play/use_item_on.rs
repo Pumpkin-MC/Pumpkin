@@ -2,6 +2,9 @@
 use super::*;
 use crate::item::registry::should_try_block_placement;
 use pumpkin_data::block_properties::BlockProperties;
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetPlayerInventory,
+};
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -167,7 +170,7 @@ impl JavaClient {
             .item_registry
             .use_on_block(&mut item, player, position, face, cursor_pos, block, server);
 
-        if should_try_block_placement(&item_result)
+        let restore_predicted_slot = if should_try_block_placement(&item_result)
             && source_is_current()
             && let Some(placed_block) = Block::from_item_id(item.item.id)
         {
@@ -201,7 +204,10 @@ impl JavaClient {
                 }
                 return Ok(());
             }
-        }
+            mode != GameMode::Creative
+        } else {
+            false
+        };
 
         if item_result.consumes_action() || !item.are_equal(&before) {
             trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
@@ -211,7 +217,15 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(player, hand, slot_index, &before, &item);
+        let synced_slot = sync_used_hand_item(player, hand, slot_index, &before, &item);
+        if restore_predicted_slot && !synced_slot {
+            // The client may predict spending an item before learning that placement declined.
+            let current = ItemStackSerializer::from(inventory.get_slot(slot_index));
+            player.try_send_slot_set_packet(&CSetPlayerInventory::new(
+                (slot_index as i32).into(),
+                &current,
+            ));
+        }
 
         Ok(())
     }
@@ -346,16 +360,17 @@ fn sync_used_hand_item(
     slot_index: usize,
     before: &ItemStack,
     after: &ItemStack,
-) {
+) -> bool {
     if after.are_equal(before)
         || !player
             .inventory()
             .replace_slot_if_same(slot_index, before, after.clone())
     {
-        return;
+        return false;
     }
 
     publish_used_hand_item(player, hand, slot_index, before, after);
+    true
 }
 
 fn publish_used_hand_item(

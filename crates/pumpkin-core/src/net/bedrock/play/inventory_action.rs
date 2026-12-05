@@ -31,6 +31,48 @@ impl BedrockClient {
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
+        let predicted_placement_source = match &packet.transaction_data {
+            TransactionData::UseItem(data)
+                if data.action_type.0 == 0
+                    && data.client_prediction == 1
+                    && pumpkin_data::Block::from_item_id(
+                        descriptor_to_stack(&data.item_in_hand).item.id,
+                    )
+                    .is_some() =>
+            {
+                let wire_slot = match data.hand {
+                    HandSlot::Mainhand => u32::try_from(data.hot_bar_slot.0)
+                        .ok()
+                        .filter(|slot| *slot < 9)
+                        .map(|slot| (WINDOW_ID_INVENTORY, slot, slot as usize)),
+                    HandSlot::Offhand => Some((
+                        WINDOW_ID_OFF_HAND,
+                        OFF_HAND_BEDROCK_SLOT,
+                        PlayerInventory::OFF_HAND_SLOT,
+                    )),
+                };
+                wire_slot.and_then(|(window, slot, physical_slot)| {
+                    map_bedrock_slot_to_screen_handler(window, slot)
+                        .filter(|&source| {
+                            packet.actions.iter().any(|action| {
+                                action.window_id.and_then(|window| {
+                                    map_bedrock_slot_to_screen_handler(
+                                        window,
+                                        action.inventory_slot,
+                                    )
+                                }) == Some(source)
+                            })
+                        })
+                        .map(|screen_slot| (screen_slot, physical_slot))
+                })
+            }
+            _ => None,
+        };
+        let sync_predicted_source = || {
+            if let Some((_, slot)) = predicted_placement_source {
+                player.sync_hand_slot(slot, player.inventory().get_slot(slot));
+            }
+        };
         let equipment_before = player.screen_equipment();
         let mut inventory_updated = false;
         let mut updates = Vec::new();
@@ -100,7 +142,13 @@ impl BedrockClient {
                 if old_stack.is_empty() && !new_stack.is_empty() {
                     drops.push(new_stack);
                 }
-            } else if let Some(window_id) = action.window_id {
+            } else if let Some(window_id) = action.window_id
+                // The client has already predicted this change. Placement owns the debit.
+                && predicted_placement_source.is_none_or(|(source, _)| {
+                    map_bedrock_slot_to_screen_handler(window_id, action.inventory_slot)
+                        != Some(source)
+                })
+            {
                 if let Some(screen_slot) =
                     map_bedrock_slot_to_screen_handler(window_id, action.inventory_slot)
                 {
@@ -150,6 +198,7 @@ impl BedrockClient {
                 let world = player.world();
                 let block = world.get_block(&data.block_position);
                 let Some(server) = world.server.upgrade() else {
+                    sync_predicted_source();
                     return;
                 };
 
@@ -165,6 +214,7 @@ impl BedrockClient {
                     {
                         player.open_handled_screen(factory.as_ref(), Some(data.block_position));
                     }
+                    sync_predicted_source();
                     return;
                 }
 
@@ -186,10 +236,11 @@ impl BedrockClient {
                         face: &face,
                         cursor_pos: &data.click_position,
                     };
-                    let result = if server
+                    let requires_physical_source = server
                         .block_registry
                         .get_pumpkin_block(block.id)
-                        .is_some_and(|behaviour| behaviour.requires_physical_item_source())
+                        .is_some_and(|behaviour| behaviour.requires_physical_item_source());
+                    let result = if predicted_placement_source.is_some() || requires_physical_source
                     {
                         let equipment_slot = match data.hand {
                             HandSlot::Mainhand => EquipmentSlot::MAIN_HAND,
@@ -203,13 +254,18 @@ impl BedrockClient {
                         if client_item_id != source.item.id
                             || !data.matches_source_slot(slot, source.uid)
                         {
-                            player.sync_hand_slot(slot, source);
+                            if predicted_placement_source.is_some() {
+                                sync_predicted_source();
+                            } else {
+                                player.sync_hand_slot(slot, source);
+                            }
                             return;
                         }
+                        let before = source.clone();
                         physical_source = Some((
                             slot,
                             equipment_slot.clone(),
-                            source.clone(),
+                            before.clone(),
                             player.gamemode.load(),
                         ));
                         let result = server.block_registry.use_with_item_from_slot(
@@ -226,6 +282,12 @@ impl BedrockClient {
                             Some(slot),
                         );
                         if result.consumes_action() {
+                            if predicted_placement_source.is_some() && !requires_physical_source {
+                                if !source.are_equal(&before) {
+                                    inventory.replace_slot_if_same(slot, &before, source);
+                                }
+                                player.sync_hand_slot(slot, inventory.get_slot(slot));
+                            }
                             return;
                         }
                         result
@@ -281,6 +343,11 @@ impl BedrockClient {
                         );
 
                         if result.consumes_action() {
+                            if predicted_placement_source.is_some()
+                                && let Some((slot, _, _, _)) = &physical_source
+                            {
+                                player.sync_hand_slot(*slot, player.inventory().get_slot(*slot));
+                            }
                             return;
                         }
                     }
@@ -304,6 +371,7 @@ impl BedrockClient {
                         .map_or(held_item, |(_, _, before, _)| before.clone());
                     'fallback: {
                         if stack.is_empty() || !source_is_current() {
+                            sync_predicted_source();
                             break 'fallback;
                         }
                         let item_id = stack.item.id;
@@ -314,6 +382,10 @@ impl BedrockClient {
                             1,
                         );
                         if !source_is_current() {
+                            if predicted_placement_source.is_some() {
+                                sync_predicted_source();
+                                break 'fallback;
+                            }
                             return;
                         }
                         let item_result = server.item_registry.use_on_block(
@@ -392,10 +464,16 @@ impl BedrockClient {
                             }
                         }
                         if let Some((slot, _, source, _)) = &physical_source {
-                            if !source_is_current() {
+                            let source_current = source_is_current();
+                            if !source_current {
+                                if predicted_placement_source.is_some() {
+                                    sync_predicted_source();
+                                    break 'fallback;
+                                }
                                 return;
                             }
                             if stack.are_equal(source) {
+                                sync_predicted_source();
                                 break 'fallback;
                             }
                             if !player.inventory().replace_slot_if_same(
@@ -403,6 +481,10 @@ impl BedrockClient {
                                 source,
                                 stack.clone(),
                             ) {
+                                if predicted_placement_source.is_some() {
+                                    sync_predicted_source();
+                                    break 'fallback;
+                                }
                                 return;
                             }
                         }

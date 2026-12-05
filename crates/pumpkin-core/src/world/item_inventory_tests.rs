@@ -5232,7 +5232,7 @@ async fn bedrock_block_insertions_reject_a_replaced_source_stack() -> TestResult
         inventory.set_slot(0, replacement.clone());
         while packets.try_recv().is_ok() {}
         client.handle_inventory_action(&player, bedrock_click_block(position, &stale, 0));
-        assert_bedrock_source_correction(&mut packets, &replacement)?;
+        assert_bedrock_source_correction(&mut packets, &replacement, 0, 0)?;
         assert!(destination_is_empty());
         client.handle_inventory_action(&player, bedrock_click_block(position, &replacement, 1));
         assert_eq!(inventory.get_slot(0).uid, replacement.uid);
@@ -5253,24 +5253,51 @@ async fn bedrock_block_insertions_reject_a_replaced_source_stack() -> TestResult
 fn assert_bedrock_source_correction(
     packets: &mut BedrockQueue,
     replacement: &pumpkin_data::item_stack::ItemStack,
+    expected_window: u32,
+    expected_slot: u32,
 ) -> TestResult {
     use pumpkin_protocol::{
         Packet,
         bedrock::{
-            client::inventory_slot::CInventorySlot,
+            client::{inventory_content::CInventoryContent, inventory_slot::CInventorySlot},
             network_item::{FullContainerName, NetworkItemStackDescriptor},
-            server::inventory_transaction::WINDOW_ID_INVENTORY,
+            server::inventory_transaction::WINDOW_ID_OFF_HAND,
         },
         codec::var_uint::VarUInt,
         serial::PacketRead,
     };
 
+    let expected_packet = if expected_window == WINDOW_ID_OFF_HAND as u32 {
+        CInventoryContent::PACKET_ID
+    } else {
+        CInventorySlot::PACKET_ID
+    };
     let expected = NetworkItemStackDescriptor::from(replacement);
     let mut slots = Vec::new();
     while let Ok(packet) = packets.try_recv() {
         let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
             continue;
         };
+        if expected_window == WINDOW_ID_OFF_HAND as u32
+            && i32::from(id) == CInventoryContent::PACKET_ID
+        {
+            let mut wire = payload.as_ref();
+            if VarUInt::read(&mut wire)?.0 == expected_window {
+                assert_eq!(VarUInt::read(&mut wire)?.0, 1);
+                let item = NetworkItemStackDescriptor::read(&mut wire)?;
+                let _container = FullContainerName::read(&mut wire)?;
+                let _storage = NetworkItemStackDescriptor::read(&mut wire)?;
+                assert!(wire.is_empty());
+                slots.push((
+                    i32::from(id),
+                    expected_slot,
+                    item.id,
+                    item.net_id,
+                    item.stack_size,
+                ));
+            }
+            continue;
+        }
         if i32::from(id) != CInventorySlot::PACKET_ID {
             continue;
         }
@@ -5282,14 +5309,15 @@ fn assert_bedrock_source_correction(
         let _storage = Option::<NetworkItemStackDescriptor>::read(&mut wire)?;
         let item = NetworkItemStackDescriptor::read(&mut wire)?;
         assert!(wire.is_empty());
-        if container_id == WINDOW_ID_INVENTORY as u32 {
-            slots.push((slot, item.id, item.net_id, item.stack_size));
+        if container_id == expected_window {
+            slots.push((i32::from(id), slot, item.id, item.net_id, item.stack_size));
         }
     }
     assert_eq!(
         slots,
         [(
-            0,
+            expected_packet,
+            expected_slot,
             expected.id,
             Some(replacement.uid),
             u16::from(replacement.item_count)
@@ -7728,5 +7756,757 @@ async fn assert_stonecutter_updates(
         .await??;
     assert_eq!(recipe_values, [1]);
     assert_eq!(preview_items, expected_previews);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_placement_rejects_spectator_after_callback() -> TestResult {
+    use crate::plugin::api::events::block::block_place::BlockPlaceEvent;
+    use pumpkin_data::{Block, BlockDirection, item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::server::play::SUseItemOn;
+    use pumpkin_util::{GameMode, math::position::BlockPos, permission::PermissionLvl};
+
+    struct ChangeMode(AtomicBool);
+    impl EventRwHandler<BlockPlaceEvent> for ChangeMode {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.store(true, Ordering::Relaxed);
+                event.player.gamemode.store(GameMode::Spectator);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let support = BlockPos::new(8, 63, 8);
+    let target = BlockPos::new(8, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (player, _peer) = java_player(&server, &world, "OrdinaryPlace")?;
+    player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+    player.permission_lvl.store(PermissionLvl::Four);
+    player
+        .inventory()
+        .set_held_item(ItemStack::new(2, &Item::DIRT));
+    let listener = Arc::new(ChangeMode(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<BlockPlaceEvent, _>(listener.clone(), EventPriority::Normal, None);
+    assert_eq!(world.get_block(&target), &Block::AIR);
+    let placement = server.block_registry.place_block(
+        &player,
+        &Block::DIRT,
+        &server,
+        &SUseItemOn {
+            hand: 0.into(),
+            position: support,
+            face: 1.into(),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: 1.into(),
+        },
+        support,
+        BlockDirection::Up,
+    );
+    let placed_block = world.get_block(&target);
+    world.level.shutdown().await;
+
+    assert!(listener.0.load(Ordering::Relaxed));
+    assert_eq!(player.gamemode.load(), GameMode::Spectator);
+    assert_eq!(
+        (matches!(placement, Ok(Some(_))), placed_block.name),
+        (false, Block::AIR.name)
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ordinary_bedrock_placement_rejects_spectator_after_callback() -> TestResult {
+    use crate::plugin::api::events::block::block_place::BlockPlaceEvent;
+    use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
+    use pumpkin_util::{GameMode, math::position::BlockPos};
+
+    struct ChangeMode(AtomicBool);
+
+    impl EventRwHandler<BlockPlaceEvent> for ChangeMode {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.store(true, Ordering::Relaxed);
+                event.player.gamemode.store(GameMode::Spectator);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let support = BlockPos::new(10, 63, 8);
+    let target = BlockPos::new(10, 64, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(10, 63, 8, Block::JUKEBOX.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (player, _packets) = bedrock_player(&server, &world, "BlockItemUser").await?;
+    let client = player.client.bedrock().ok_or("Bedrock client")?;
+    let inventory = player.inventory();
+    inventory.set_selected_slot(0);
+    assert_eq!(world.get_block(&target), &Block::AIR);
+    let listener = Arc::new(ChangeMode(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<BlockPlaceEvent, _>(listener.clone(), EventPriority::Normal, None);
+    // The generated spawn can overlap these coordinates on some seeds.
+    player
+        .permission_lvl
+        .store(pumpkin_util::permission::PermissionLvl::Four);
+    let dirt = ItemStack::new(2, &Item::DIRT);
+    inventory.set_slot(0, dirt.clone());
+    client.handle_inventory_action(&player, bedrock_click_block(support, &dirt, 0));
+    let callback_ran = listener.0.load(Ordering::Relaxed);
+    let mode = player.gamemode.load();
+    let placed_block = world.get_block(&target);
+    let source = inventory.get_slot(0);
+
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+
+    assert!(callback_ran);
+    assert_eq!(mode, GameMode::Spectator);
+    assert_eq!((placed_block, source.item_count), (&Block::AIR, 2));
+    assert_eq!(source.uid, dirt.uid);
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The prediction cases share the Bedrock transport fixture"
+)]
+async fn ordinary_bedrock_placement_reconciles_the_predicted_source() -> TestResult {
+    use crate::plugin::api::events::{
+        block::block_place::BlockPlaceEvent,
+        player::player_statistic_increment::PlayerStatisticIncrementEvent,
+    };
+    use pumpkin_data::{Block, item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::player::player_inventory::PlayerInventory;
+    use pumpkin_protocol::bedrock::{
+        network_item::NetworkItemDescriptor,
+        server::inventory_transaction::{
+            HandSlot, InventoryAction, LegacySetItemSlot, TransactionData, WINDOW_ID_INVENTORY,
+            WINDOW_ID_OFF_HAND,
+        },
+    };
+    use pumpkin_util::math::position::BlockPos;
+
+    struct ReplaceTarget(BlockPos, AtomicBool);
+
+    impl EventRwHandler<BlockPlaceEvent> for ReplaceTarget {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.1.store(true, Ordering::Relaxed);
+                event.player.world().set_block_state(
+                    &self.0,
+                    Block::STONE.default_state.id,
+                    crate::world::BlockFlags::NOTIFY_ALL,
+                );
+            })
+        }
+    }
+
+    impl EventRwHandler<PlayerStatisticIncrementEvent> for ReplaceTarget {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerStatisticIncrementEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.1.store(true, Ordering::Relaxed);
+                event.player.world().set_block_state(
+                    &self.0,
+                    Block::STONE.default_state.id,
+                    crate::world::BlockFlags::NOTIFY_ALL,
+                );
+            })
+        }
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Listener {
+        None,
+        Placement,
+        Statistic,
+    }
+
+    for (listener_kind, hand, support_block, item, expected) in [
+        (
+            Listener::Placement,
+            HandSlot::Mainhand,
+            &Block::OAK_LOG,
+            &Item::DIRT,
+            (&Block::STONE, 2),
+        ),
+        (
+            Listener::Placement,
+            HandSlot::Offhand,
+            &Block::OAK_LOG,
+            &Item::DIRT,
+            (&Block::STONE, 2),
+        ),
+        (
+            Listener::Statistic,
+            HandSlot::Mainhand,
+            &Block::OAK_LOG,
+            &Item::DIRT,
+            (&Block::AIR, 2),
+        ),
+        (
+            Listener::None,
+            HandSlot::Mainhand,
+            &Block::OAK_LOG,
+            &Item::DIRT,
+            (&Block::DIRT, 1),
+        ),
+        (
+            Listener::None,
+            HandSlot::Mainhand,
+            &Block::COMPOSTER,
+            &Item::OAK_SAPLING,
+            (&Block::AIR, 1),
+        ),
+    ] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = inventory_world(&folder).await?;
+        let support = BlockPos::new(10, 63, 8);
+        let target = BlockPos::new(10, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(10, 63, 8, support_block.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let (player, mut packets) = bedrock_player(&server, &world, "BlockItemUser").await?;
+        let client = player.client.bedrock().ok_or("Bedrock client")?;
+        let inventory = player.inventory();
+        inventory.set_selected_slot(0);
+        assert_eq!(world.get_block(&target), &Block::AIR);
+        let listener = Arc::new(ReplaceTarget(
+            if listener_kind == Listener::Statistic {
+                support
+            } else {
+                target
+            },
+            AtomicBool::new(false),
+        ));
+        match listener_kind {
+            Listener::Placement => server
+                .plugin_manager
+                .register_blocking::<BlockPlaceEvent, _>(
+                    listener.clone(),
+                    EventPriority::Normal,
+                    None,
+                ),
+            Listener::Statistic => server
+                .plugin_manager
+                .register_blocking::<PlayerStatisticIncrementEvent, _>(
+                    listener.clone(),
+                    EventPriority::Normal,
+                    None,
+                ),
+            Listener::None => (),
+        }
+        // The generated spawn can overlap these coordinates on some seeds.
+        player
+            .permission_lvl
+            .store(pumpkin_util::permission::PermissionLvl::Four);
+        let original = ItemStack::new(2, item);
+        let (source_slot, window, response_slot) = match hand {
+            HandSlot::Mainhand => (0, WINDOW_ID_INVENTORY, 0),
+            HandSlot::Offhand => (PlayerInventory::OFF_HAND_SLOT, WINDOW_ID_OFF_HAND, 1),
+        };
+        inventory.set_slot(source_slot, original.clone());
+        while packets.try_recv().is_ok() {}
+        let mut packet = bedrock_click_block(support, &original, 0);
+        let TransactionData::UseItem(data) = &mut packet.transaction_data else {
+            return Err("Missing block use transaction".into());
+        };
+        data.hand = hand;
+        data.trigger_type = 1;
+        data.client_prediction = 1;
+        data.item_in_hand_network_id = None;
+        packet.legacy_request_id = (-8).into();
+        packet.legacy_set_item_slots.push(LegacySetItemSlot {
+            container_id: 29,
+            slots: vec![0],
+        });
+        packet.has_value = true;
+        let mut predicted_stack = original.clone();
+        predicted_stack.decrement(1);
+        packet.actions.push(InventoryAction {
+            source_type: 0,
+            window_id: Some(window),
+            source_flags: None,
+            inventory_slot: 0,
+            old_item: NetworkItemDescriptor::from(&original),
+            new_item: NetworkItemDescriptor::from(&predicted_stack),
+        });
+        client.handle_inventory_action(&player, packet);
+        let callback_ran = listener.1.load(Ordering::Relaxed);
+        let placed_block = world.get_block(&target);
+        let source = inventory.get_slot(source_slot);
+
+        client.clear_player();
+        client.close().await;
+        world.level.shutdown().await;
+
+        assert_eq!(callback_ran, listener_kind != Listener::None);
+        assert_eq!((placed_block, source.item_count), expected);
+        assert_eq!(source.uid, original.uid);
+        let mut authoritative = original.clone();
+        authoritative.set_count(expected.1);
+        assert_bedrock_source_correction(
+            &mut packets,
+            &authoritative,
+            window as u32,
+            response_slot,
+        )?;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_placement_preserves_newer_states_of_the_same_block() -> TestResult {
+    use crate::block::{BlockBehaviour, BlockMetadata, CanUpdateAtArgs, registry::BlockRegistry};
+    use crate::world::BlockFlags;
+    use pumpkin_data::{
+        Block, BlockDirection, BlockId, BlockStateId, block_properties::SnowLikeProperties,
+        item::Item, item_stack::ItemStack,
+    };
+    use pumpkin_protocol::java::server::play::SUseItemOn;
+    use pumpkin_util::{math::position::BlockPos, permission::PermissionLvl};
+
+    struct SnowUpdatedDuringSelection {
+        updated_state: BlockStateId,
+        expected_state: BlockStateId,
+    }
+
+    impl BlockMetadata for SnowUpdatedDuringSelection {
+        fn ids() -> Box<[BlockId]> {
+            Box::new([Block::SNOW.id])
+        }
+    }
+
+    impl BlockBehaviour for SnowUpdatedDuringSelection {
+        fn can_update_at(&self, args: CanUpdateAtArgs<'_>) -> bool {
+            assert_eq!(args.state_id, self.expected_state);
+            // Model a write after the selector has read the state whose replaceability
+            // this hook is deciding.
+            args.player.world().set_block_state(
+                args.position,
+                self.updated_state,
+                BlockFlags::empty(),
+            );
+            true
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let target = BlockPos::new(8, 64, 8);
+    let support = BlockPos::new(8, 63, 8);
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (player, _peer) = java_player(&server, &world, "SnowLayerPlacement")?;
+    player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+    player.permission_lvl.store(PermissionLvl::Four);
+    let initial_state = Block::SNOW.default_state.id;
+    let mut snow = SnowLikeProperties::from_state_id(initial_state);
+    snow.layers = 2;
+    let updated_state = snow.to_state_id(&Block::SNOW);
+    assert_ne!(initial_state, updated_state);
+
+    let mut registry = BlockRegistry::default();
+    registry.register(SnowUpdatedDuringSelection {
+        updated_state,
+        expected_state: initial_state,
+    });
+    let inventory = player.inventory();
+
+    for clicked in [target, support] {
+        world.set_block_state(&target, initial_state, BlockFlags::empty());
+        assert_eq!(world.get_block_state_id(&target), initial_state);
+        let source = ItemStack::new(2, &Item::SNOW);
+        inventory.set_slot(0, source.clone());
+        let mut remainder = source.clone();
+        remainder.decrement(1);
+        let placement = registry.place_block_with_commit(
+            &player,
+            &Block::SNOW,
+            &server,
+            &SUseItemOn {
+                hand: 0.into(),
+                position: clicked,
+                face: 1.into(),
+                cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+                inside_block: false,
+                is_against_world_border: false,
+                sequence: 1.into(),
+            },
+            clicked,
+            BlockDirection::Up,
+            Some(&source),
+            || inventory.replace_slot_if_same(0, &source, remainder.clone()),
+        );
+        assert!(matches!(placement, Ok(None)), "clicked {clicked:?}");
+        assert_eq!(world.get_block_state_id(&target), updated_state);
+        let current = inventory.get_slot(0);
+        assert_eq!(current.uid, source.uid);
+        assert_eq!(current.item_count, source.item_count);
+    }
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "The public and Java network scenarios share the placement events and wire fixture"
+)]
+async fn placement_rechecks_eligibility_after_callbacks() -> TestResult {
+    use crate::plugin::api::events::block::{
+        block_can_build::BlockCanBuildEvent, block_place::BlockPlaceEvent,
+    };
+    use crate::world::BlockFlags;
+    use pumpkin_data::{
+        Block, BlockDirection, data_component_impl::CanPlaceOnImpl, item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_inventory::player::player_inventory::PlayerInventory;
+    use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+    use pumpkin_protocol::{
+        codec::item_stack_seralizer::ItemStackSerializer,
+        java::{
+            client::play::{
+                CAcknowledgeBlockChange, CBlockUpdate, CKeepAlive, CSetPlayerInventory,
+            },
+            packet_decoder::TCPNetworkDecoder,
+            server::play::SUseItemOn,
+        },
+    };
+    use pumpkin_util::{GameMode, Hand, math::position::BlockPos, permission::PermissionLvl};
+
+    #[derive(Debug, Clone, Copy)]
+    enum Change {
+        KeepPermission,
+        RestoreSurvival,
+        BecomeSpectator,
+        NoPermission,
+        ReplaceSupport,
+        ReplaceTarget,
+        ReplaceWithAllowedStack,
+        RevokePermission,
+    }
+
+    fn permit_stone(mut stack: ItemStack) -> ItemStack {
+        let mut predicate = NbtCompound::new();
+        predicate.put_string("blocks", "minecraft:stone".to_string());
+        stack.set_data_component(CanPlaceOnImpl {
+            predicate: NbtTag::Compound(predicate),
+        });
+        stack
+    }
+
+    struct ChangeEligibility(Change, BlockPos, Mutex<Vec<(&'static str, GameMode)>>);
+
+    impl EventRwHandler<BlockCanBuildEvent> for ChangeEligibility {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockCanBuildEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.2
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(("can_build", event.player.gamemode.load()));
+                if matches!(self.0, Change::RestoreSurvival) {
+                    event.player.gamemode.store(GameMode::Spectator);
+                }
+            })
+        }
+    }
+
+    impl EventRwHandler<BlockPlaceEvent> for ChangeEligibility {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.2
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .push(("place", event.player.gamemode.load()));
+                if matches!(self.0, Change::RestoreSurvival) {
+                    event.player.gamemode.store(GameMode::Survival);
+                    return;
+                }
+                if matches!(self.0, Change::BecomeSpectator) {
+                    event.player.gamemode.store(GameMode::Spectator);
+                    return;
+                }
+                if matches!(self.0, Change::ReplaceTarget) {
+                    event.player.world().set_block_state(
+                        &BlockPos::new(8, 64, 8),
+                        Block::STONE.default_state.id,
+                        BlockFlags::empty(),
+                    );
+                    return;
+                }
+                event.player.gamemode.store(GameMode::Adventure);
+                match self.0 {
+                    Change::ReplaceSupport => {
+                        event.player.world().set_block_state(
+                            &self.1,
+                            Block::COBBLESTONE.default_state.id,
+                            BlockFlags::empty(),
+                        );
+                    }
+                    Change::ReplaceWithAllowedStack => {
+                        event
+                            .player
+                            .inventory()
+                            .set_held_item(permit_stone(ItemStack::new(2, &Item::DIRT)));
+                    }
+                    Change::RevokePermission => {
+                        let mut stack = event.player.inventory().held_item();
+                        stack.remove_data_component(
+                            pumpkin_data::data_component::DataComponent::CanPlaceOn,
+                        );
+                        event.player.inventory().set_held_item(stack);
+                    }
+                    Change::KeepPermission
+                    | Change::NoPermission
+                    | Change::ReplaceTarget
+                    | Change::RestoreSurvival
+                    | Change::BecomeSpectator => {}
+                }
+            })
+        }
+    }
+
+    for (change, network_hand, initial_mode, placed) in [
+        (Change::KeepPermission, None, GameMode::Survival, true),
+        (Change::RestoreSurvival, None, GameMode::Survival, true),
+        (Change::NoPermission, None, GameMode::Survival, false),
+        (Change::ReplaceSupport, None, GameMode::Survival, false),
+        (
+            Change::ReplaceWithAllowedStack,
+            None,
+            GameMode::Survival,
+            false,
+        ),
+        (Change::RevokePermission, None, GameMode::Survival, false),
+        (
+            Change::ReplaceTarget,
+            Some(Hand::Right),
+            GameMode::Survival,
+            false,
+        ),
+        (
+            Change::ReplaceTarget,
+            Some(Hand::Left),
+            GameMode::Survival,
+            false,
+        ),
+        (
+            Change::KeepPermission,
+            Some(Hand::Right),
+            GameMode::Survival,
+            false,
+        ),
+        (
+            Change::KeepPermission,
+            Some(Hand::Right),
+            GameMode::Adventure,
+            true,
+        ),
+        (
+            Change::BecomeSpectator,
+            Some(Hand::Right),
+            GameMode::Survival,
+            false,
+        ),
+    ] {
+        let java_network = network_hand.is_some();
+        let hand = network_hand.unwrap_or(Hand::Right);
+        let folder = tempfile::tempdir()?;
+        let (server, world) = inventory_world(&folder).await?;
+        let support = BlockPos::new(8, 63, 8);
+        let target = BlockPos::new(8, 64, 8);
+        let chunk = ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let (player, peer) = java_player(&server, &world, "AdventurePlacement")?;
+        player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+        player.permission_lvl.store(PermissionLvl::Four);
+        player.gamemode.store(initial_mode);
+        let dirt = ItemStack::new(2, &Item::DIRT);
+        let source = match change {
+            Change::NoPermission
+            | Change::ReplaceWithAllowedStack
+            | Change::RestoreSurvival
+            | Change::BecomeSpectator => dirt,
+            _ => permit_stone(dirt),
+        };
+        let inventory = player.inventory();
+        let selected_slot = if java_network { 4 } else { 0 };
+        inventory.set_selected_slot(selected_slot);
+        inventory.set_stack_in_hand(hand, source.clone());
+
+        let listener = Arc::new(ChangeEligibility(change, support, Mutex::default()));
+        server
+            .plugin_manager
+            .register_blocking::<BlockCanBuildEvent, _>(
+                listener.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        server
+            .plugin_manager
+            .register_blocking::<BlockPlaceEvent, _>(listener.clone(), EventPriority::Normal, None);
+        assert_eq!(world.get_block(&target), &Block::AIR);
+        let request = SUseItemOn {
+            hand: i32::from(hand.packet_id()).into(),
+            position: support,
+            face: 1.into(),
+            cursor_pos: Vector3::new(0.5, 1.0, 0.5),
+            inside_block: false,
+            is_against_world_border: false,
+            sequence: 17.into(),
+        };
+        let placement = if java_network {
+            let client = player.client.java().ok_or("Missing Java client")?;
+            client.handle_use_item_on(&player, &request, &server)?;
+            player.process_inbound_packets();
+            client.try_send_packet(&CKeepAlive::new(73));
+            None
+        } else {
+            Some(server.block_registry.place_block(
+                &player,
+                &Block::DIRT,
+                &server,
+                &request,
+                support,
+                BlockDirection::Up,
+            ))
+        };
+
+        let current = inventory.get_stack_in_hand(hand);
+        let actual_mode = player.gamemode.load();
+        let actual_block = world.get_block(&target);
+        let packets = if java_network {
+            let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+            Some(read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 73).await)
+        } else {
+            None
+        };
+        world.level.shutdown().await;
+
+        let place_event_mode = if matches!(change, Change::RestoreSurvival) {
+            GameMode::Spectator
+        } else {
+            initial_mode
+        };
+        assert_eq!(
+            *listener.2.lock().unwrap_or_else(PoisonError::into_inner),
+            [("can_build", initial_mode), ("place", place_event_mode)],
+            "{change:?}"
+        );
+        if let Some(placement) = placement {
+            assert!(
+                match placement {
+                    Ok(Some(_)) => placed,
+                    Ok(None) => !placed,
+                    Err(_) => false,
+                },
+                "{change:?}: {placement:?}"
+            );
+        }
+        let expected_count = if java_network && placed { 1 } else { 2 };
+        if let Some(packets) = packets {
+            let packets = packets?;
+            let mut acknowledgments = Vec::new();
+            let mut target_updates = Vec::new();
+            let mut source_slot_updates = Vec::new();
+            for packet in packets {
+                let mut payload = packet.payload.as_ref();
+                if packet.id == CAcknowledgeBlockChange::to_id(CURRENT_MC_VERSION) {
+                    acknowledgments.push(payload.get_var_int()?.0);
+                }
+                if packet.id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION) {
+                    let wire_slot = payload.get_var_int()?.0;
+                    let stack =
+                        ItemStackSerializer::read_with_version(&mut payload, &CURRENT_MC_VERSION)?;
+                    assert_eq!(stack.0.item, &Item::DIRT, "{change:?} {hand:?}");
+                    source_slot_updates.push((wire_slot, stack.0.item_count));
+                }
+                if packet.id == CBlockUpdate::to_id(CURRENT_MC_VERSION)
+                    && payload.get_block_pos(&CURRENT_MC_VERSION)? == target
+                {
+                    target_updates.push(payload.get_var_int()?.0);
+                }
+            }
+            assert_eq!(acknowledgments, [17], "{change:?}");
+            let expected_wire_slot = match hand {
+                Hand::Right => i32::from(selected_slot),
+                Hand::Left => PlayerInventory::OFF_HAND_SLOT as i32,
+            };
+            assert_eq!(
+                source_slot_updates,
+                [(expected_wire_slot, expected_count)],
+                "{change:?} {hand:?}"
+            );
+            if placed {
+                assert_eq!(
+                    target_updates,
+                    [i32::from(Block::DIRT.default_state.id.as_u16())]
+                );
+            } else {
+                assert!(target_updates.is_empty(), "{change:?}");
+            }
+        }
+        let expected_mode = match change {
+            Change::RestoreSurvival | Change::ReplaceTarget => GameMode::Survival,
+            Change::BecomeSpectator => GameMode::Spectator,
+            _ => GameMode::Adventure,
+        };
+        assert_eq!(actual_mode, expected_mode, "{change:?}");
+        let expected_block = if placed {
+            &Block::DIRT
+        } else if matches!(change, Change::ReplaceTarget) {
+            &Block::STONE
+        } else {
+            &Block::AIR
+        };
+        assert_eq!(actual_block, expected_block, "{change:?}");
+        assert_eq!(current.item_count, expected_count, "{change:?}");
+        assert_eq!(
+            current.uid == source.uid,
+            !matches!(change, Change::ReplaceWithAllowedStack),
+            "{change:?}"
+        );
+    }
     Ok(())
 }
