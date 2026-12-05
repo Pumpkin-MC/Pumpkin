@@ -181,6 +181,7 @@ pub async fn run(options: DedicatedServerOptions) {
         }
     );
 
+    crate::memory_trim::spawn();
     pumpkin_server.start().await;
 
     info!(
