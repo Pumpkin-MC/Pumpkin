@@ -1606,7 +1606,7 @@ impl ProtoChunk {
     }
 
     /// Returns the deterministic weighted fallback order for structures in a set.
-    fn weighted_structure_order(
+    pub(crate) fn weighted_structure_order(
         entries: &[WeightedEntry],
         seed: u64,
         chunk_x: i32,
@@ -1985,6 +1985,10 @@ impl BlockPlacer for ProtoChunk {
 
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.add_block_entity(nbt);
+    }
+
+    fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
+        Some(self.get_top_y(&heightmap, x, z))
     }
 }
 

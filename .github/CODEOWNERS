@@ -68,7 +68,6 @@
 # --- Testing ---
 /crates/pumpkin-gametest/                                                   @KairuDeibisu
 /tools/pumpkin-headless-client-bot/                                         @KairuDeibisu
-/crates/pumpkin-core/src/server/builtin_test_functions/                      @KairuDeibisu
 /crates/pumpkin-core/src/server/server_test_manager.rs                      @KairuDeibisu
 /crates/pumpkin-core/src/server/structure_editor.rs                         @KairuDeibisu
 /crates/pumpkin-core/src/server/test_environment.rs                         @KairuDeibisu
