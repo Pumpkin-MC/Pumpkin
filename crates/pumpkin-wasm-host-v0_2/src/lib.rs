@@ -235,7 +235,7 @@ mod resource_with {
         type Internal = Arc<Mutex<PluginGui>>;
     }
     impl FromResource for plugin::boss_bar::BossBar {
-        type Internal = Arc<Mutex<crate::boss_bar::PluginBossBar>>;
+        type Internal = Arc<crate::boss_bar::PluginBossBarHandle>;
     }
     impl FromResource for plugin::text::TextComponent {
         type Internal = TextComponent;
@@ -546,11 +546,6 @@ pub async fn init_plugin(
         dependencies: metadata.dependencies,
         permissions: metadata.permissions,
     };
-
-    store
-        .data_mut()
-        .permissions
-        .clone_from(&metadata.permissions);
 
     Ok((plugin, store, metadata))
 }
