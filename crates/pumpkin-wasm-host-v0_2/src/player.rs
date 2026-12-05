@@ -3229,6 +3229,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         port: u16,
     ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
+        // The guest can be the packet handler that the writer is waiting on.
         run_blocking(accessor, move || player.transfer(&host, port).is_some()).await
     }
 

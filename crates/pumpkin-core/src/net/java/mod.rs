@@ -648,47 +648,11 @@ impl JavaClient {
         }))
     }
 
-    /// Reports whether the transfer packet survived cancellation and was queued.
-    pub(super) fn try_queue_transfer(&self, host: &str, port: u16) -> bool {
-        if self.close_token.is_cancelled() {
-            return false;
-        }
+    pub(super) fn try_queue_transfer(&self, host: &str, port: u16) -> Enqueued {
         let Ok(data) = self.serialize_packet(&CTransfer::new(host, VarInt(i32::from(port)))) else {
-            return false;
+            return Enqueued::Dropped;
         };
-        // Transfer callers need the event result synchronously and can run inside a packet handler.
-        let transformed = if let Some(outgoing) = self.outgoing_event(true)
-            && let Some(event) = packet_sent_event(outgoing.player, &data)
-        {
-            let event = outgoing
-                .server
-                .plugin_manager
-                .fire_blocking(&outgoing.server, event);
-            finish_outgoing_event(data, event, outgoing.current_version)
-        } else {
-            Transformed {
-                packet: Some(data),
-                extras: Vec::new(),
-            }
-        };
-        if self.close_token.is_cancelled() {
-            return false;
-        }
-        let accepted = transformed.packet.is_some();
-        let bytes = transformed
-            .packet
-            .iter()
-            .chain(&transformed.extras)
-            .map(Bytes::len)
-            .sum();
-        if bytes == 0 {
-            return false;
-        }
-        let Some(reserved) = self.reserve_bytes(bytes) else {
-            return false;
-        };
-        // Extras still go out when the transfer itself was cancelled.
-        self.queue_outgoing(OutgoingPacket::Prepared(transformed), reserved) && accepted
+        self.try_enqueue_packet_data_tracked(data, None)
     }
 
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {

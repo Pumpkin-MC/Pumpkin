@@ -243,6 +243,7 @@ impl BedrockPlayer<'_> {
 use crate::net::bedrock::play::{
     bedrock_inventory_slot, bedrock_player_inventory_slot, send_bedrock_inventory_slot,
 };
+use crate::net::java::Enqueued;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_properties::HorizontalFacing;
 use pumpkin_data::damage::DamageScaling;
@@ -592,6 +593,28 @@ pub enum SpamType {
 
 /// Center chunk and levels of the view and simulation tickets a player holds.
 pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+
+/// The result of queueing a player transfer.
+pub struct PendingTransfer {
+    host: String,
+    port: u16,
+    outcome: Enqueued,
+}
+
+impl PendingTransfer {
+    /// Returns the destination after the queued transfer survives packet cancellation.
+    ///
+    /// For a tracked Java transfer, this waits for the writer to frame the packet.
+    /// Await it outside plugin callbacks that the outgoing writer may be waiting on.
+    pub async fn finish(self) -> Option<(String, u16)> {
+        let sent = match self.outcome {
+            Enqueued::Dropped => false,
+            Enqueued::Queued => true,
+            Enqueued::Tracked(completion) => completion.await.unwrap_or(false),
+        };
+        sent.then_some((self.host, self.port))
+    }
+}
 
 #[repr(C)]
 pub struct Player {
@@ -5515,10 +5538,10 @@ impl Player {
         self.abilities.lock().is_ok_and(|a| a.allow_modify_world)
     }
 
-    /// Requests a transfer and returns the destination if the packet survived cancellation and was queued.
+    /// Queues a transfer and returns a handle to its packet outcome.
     ///
     /// The result does not indicate whether the client reached its destination.
-    pub fn transfer(self: &Arc<Self>, host: &str, port: u16) -> Option<(String, u16)> {
+    pub fn transfer(self: &Arc<Self>, host: &str, port: u16) -> Option<PendingTransfer> {
         if self.client.closed() {
             return None;
         }
@@ -5531,9 +5554,15 @@ impl Player {
         }
 
         let PlayerTransferEvent { host, port, .. } = event;
-        self.client
-            .try_queue_transfer(&host, port)
-            .then_some((host, port))
+        let outcome = self.client.try_queue_transfer(&host, port);
+        if matches!(outcome, Enqueued::Dropped) {
+            return None;
+        }
+        Some(PendingTransfer {
+            host,
+            port,
+            outcome,
+        })
     }
 
     pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
@@ -9975,7 +10004,13 @@ mod tests {
         },
         server::Server,
     };
-    use std::{sync::Arc, time::Duration};
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
 
     use arc_swap::ArcSwap;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -9994,6 +10029,7 @@ mod tests {
         GameMode,
         math::{position::BlockPos, vector3::Vector3},
     };
+    use tokio::sync::Notify;
     use uuid::Uuid;
 
     #[test]
@@ -10079,17 +10115,28 @@ mod tests {
         }
     }
 
-    struct CancelNextTransferPacket(std::sync::atomic::AtomicBool);
+    #[derive(Default)]
+    struct CancelTransferAfterKeepAlive {
+        keep_alive_entered: Notify,
+        resume_keep_alive: Notify,
+        cancel_transfer: AtomicBool,
+    }
 
-    impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for CancelNextTransferPacket {
+    impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent>
+        for CancelTransferAfterKeepAlive
+    {
         fn handle<'a>(
             &'a self,
             _server: &'a Arc<Server>,
             event: &'a mut crate::plugin::server::packet::PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.packet_id == pumpkin_data::packet::clientbound::play::TRANSFER.0
-                    && self.0.swap(false, std::sync::atomic::Ordering::Relaxed)
+                if event.packet_id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                    self.keep_alive_entered.notify_one();
+                    self.resume_keep_alive.notified().await;
+                    self.cancel_transfer.store(true, Ordering::Relaxed);
+                } else if event.packet_id == CTransfer::to_id(CURRENT_MC_VERSION)
+                    && self.cancel_transfer.swap(false, Ordering::Relaxed)
                 {
                     event.cancelled = true;
                     event.extra_packets.push((
@@ -10104,6 +10151,8 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn transfer_event_can_cancel_or_redirect_a_packet()
     -> Result<(), Box<dyn std::error::Error>> {
+        const KEEP_ALIVE_ID: i64 = 1;
+
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -10160,30 +10209,44 @@ mod tests {
         );
         let client = player.client.java().ok_or("No Java client")?;
         client.set_player(player.clone());
+        let packet_handler = Arc::new(CancelTransferAfterKeepAlive::default());
         server.plugin_manager.register_blocking(
-            Arc::new(CancelNextTransferPacket(
-                std::sync::atomic::AtomicBool::new(true),
-            )),
+            packet_handler.clone(),
             EventPriority::Normal,
             None,
         );
 
-        assert_eq!(player.transfer("cancel.example", 25565), None);
-        assert_eq!(player.transfer("redirect.example", 25565), None);
+        assert!(player.transfer("cancel.example", 25565).is_none());
+        assert!(client.try_send_packet(&CKeepAlive::new(KEEP_ALIVE_ID)));
+        let timeout = Duration::from_secs(10);
+        tokio::time::timeout(timeout, packet_handler.keep_alive_entered.notified()).await?;
+        let cancelled = player
+            .transfer("redirect.example", 25565)
+            .ok_or("Transfer was not queued")?;
+        packet_handler.resume_keep_alive.notify_one();
         assert_eq!(
-            player.transfer("redirect.example", 25565),
+            tokio::time::timeout(timeout, cancelled.finish()).await?,
+            None
+        );
+
+        let redirected = player
+            .transfer("redirect.example", 25565)
+            .ok_or("Transfer was not queued")?;
+        assert_eq!(
+            tokio::time::timeout(timeout, redirected.finish()).await?,
             Some(("localhost".into(), 25566))
         );
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        let extra =
-            tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+        let marker = tokio::time::timeout(timeout, decoder.get_raw_packet()).await??;
+        assert_eq!(marker.id, CKeepAlive::to_id(CURRENT_MC_VERSION));
+        assert_eq!(marker.payload.as_ref(), &KEEP_ALIVE_ID.to_be_bytes());
+        let extra = tokio::time::timeout(timeout, decoder.get_raw_packet()).await??;
         assert_eq!(extra.id, CKeepAlive::to_id(CURRENT_MC_VERSION));
-        let packet =
-            tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+        let packet = tokio::time::timeout(timeout, decoder.get_raw_packet()).await??;
         assert_eq!(packet.id, CTransfer::to_id(CURRENT_MC_VERSION));
         // Java transfer payload: UTF-8 host preceded by its length, followed by VarInt port.
         assert_eq!(packet.payload.as_ref(), b"\x09localhost\xde\xc7\x01");
-        assert_eq!(player.transfer("closed.example", 25565), None);
+        assert!(player.transfer("closed.example", 25565).is_none());
         client.clear_player();
         client.await_tasks().await;
         Ok(())

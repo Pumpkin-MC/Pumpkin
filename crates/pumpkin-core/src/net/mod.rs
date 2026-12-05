@@ -1,6 +1,9 @@
 use crate::{
     entity::player::{ChatMode, Player},
-    net::{bedrock::BedrockClient, java::JavaClient},
+    net::{
+        bedrock::BedrockClient,
+        java::{Enqueued, JavaClient},
+    },
     server::Server,
 };
 use arc_swap::ArcSwap;
@@ -345,19 +348,25 @@ impl ClientPlatform {
         }
     }
 
-    pub(crate) fn try_queue_transfer(&self, host: &str, port: u16) -> bool {
+    pub(crate) fn try_queue_transfer(&self, host: &str, port: u16) -> Enqueued {
         match self {
             Self::Java(java) => java.try_queue_transfer(host, port),
-            Self::Bedrock(bedrock) => bedrock
-                .serialize_packet(
-                    &pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
-                        host.to_owned(),
-                        port,
-                        false,
-                    ),
-                )
-                .is_ok_and(|data| bedrock.try_queue_packet_data(data)),
-            Self::SimulatedPlayer(_) => false,
+            Self::Bedrock(bedrock) => {
+                let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                    host.to_owned(),
+                    port,
+                    false,
+                );
+                if bedrock
+                    .serialize_packet(&packet)
+                    .is_ok_and(|data| bedrock.try_queue_packet_data(data))
+                {
+                    Enqueued::Queued
+                } else {
+                    Enqueued::Dropped
+                }
+            }
+            Self::SimulatedPlayer(_) => Enqueued::Dropped,
         }
     }
 
