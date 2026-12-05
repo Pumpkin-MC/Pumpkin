@@ -1249,6 +1249,13 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
+    fn set_custom_name(&self, name: TextComponent) {
+        if let Some(mob) = self.get_mob() {
+            mob.on_custom_name_set(&name);
+        }
+        self.get_entity().set_custom_name(name);
+    }
+
     /// Should return the name of the entity without click or hover events.
     fn get_name(&self) -> TextComponent {
         let entity = self.get_entity();

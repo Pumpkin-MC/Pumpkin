@@ -203,7 +203,7 @@ fn convert_common(from: &dyn Mob, to: &dyn Mob, params: ConversionParams) {
         );
 
     if let Some(custom_name) = &**from_entity.custom_name.load() {
-        to_entity.set_custom_name(custom_name.clone());
+        to.set_custom_name(custom_name.clone());
     }
     let custom_data = from_entity
         .custom_data

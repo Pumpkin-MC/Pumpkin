@@ -2158,6 +2158,8 @@ pub trait Mob: EntityBase + Send + Sync {
         !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
     }
 
+    fn on_custom_name_set(&self, _name: &pumpkin_util::text::TextComponent) {}
+
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
     fn mob_tick(&self, _caller: &dyn EntityBase) {}
 

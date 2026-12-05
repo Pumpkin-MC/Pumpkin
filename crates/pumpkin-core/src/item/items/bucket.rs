@@ -213,7 +213,7 @@ fn apply_mob_bucket_components(
 ) {
     crate::item::items::spawn_egg::apply_entity_variant(bucket_stack, mob, player);
     if let Some(custom_name) = bucket_stack.get_data_component::<CustomNameImpl>() {
-        mob.get_entity().set_custom_name(custom_name.name.clone());
+        mob.set_custom_name(custom_name.name.clone());
     }
     if let Some(bucketable) = mob.get_mob().and_then(|mob| mob.as_bucketable()) {
         if let Some(data) = bucket_stack.get_data_component::<BucketEntityDataImpl>()
