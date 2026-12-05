@@ -114,13 +114,10 @@ impl Mob for BlazeEntity {
         self.get_entity().entity_type.ambient_sound
     }
 
-    /// Water and rain hurt a blaze through the shared `LivingEntity` check.
     fn is_sensitive_to_water(&self) -> bool {
         true
     }
 
-    /// Vanilla `Blaze.customServerAiStep`: rise towards a target that is higher than the
-    /// allowed height offset, which is re-rolled every 100 ticks.
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         if self
             .next_height_offset_change_tick
@@ -143,10 +140,12 @@ impl Mob for BlazeEntity {
             > entity.get_eye_y() + f64::from(self.allowed_height_offset.load())
             && self.can_attack(target.as_ref())
         {
+            // The Java literal is the float 0.3F, widened to double.
+            let rise = f64::from(0.3f32);
             let velocity = entity.velocity.load();
             entity.velocity.store(Vector3::new(
                 velocity.x,
-                velocity.y + (0.3 - velocity.y) * 0.3,
+                velocity.y + (rise - velocity.y) * rise,
                 velocity.z,
             ));
             entity.velocity_dirty.store(true, Ordering::Relaxed);

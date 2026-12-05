@@ -1,6 +1,6 @@
 use crate::entity::ai::util::RandomExt;
 use pumpkin_data::attributes::Attributes;
-use pumpkin_protocol::java::client::play::CWorldEvent;
+use pumpkin_data::world::WorldEvent;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::Arc;
 
@@ -163,10 +163,7 @@ fn shoot_fireball(blaze: &Entity, dx: f64, yd: f64, dz: f64, distance_sq: f64) {
     let world = blaze.world.load_full();
 
     if !blaze.is_silent() {
-        world.broadcast_to_chunk(
-            blaze.chunk_pos.load(),
-            &CWorldEvent::new(1018, blaze.block_pos.load(), 0, false),
-        );
+        world.sync_world_event(WorldEvent::SoundBlazeFireball, blaze.block_pos.load(), 0);
     }
 
     let direction = {
