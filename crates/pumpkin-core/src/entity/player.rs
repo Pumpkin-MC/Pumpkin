@@ -12,7 +12,9 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -678,6 +680,7 @@ pub struct Player {
     pub last_action_time: AtomicCell<Instant>,
     /// The ping in millis.
     pub ping: AtomicU32,
+    own_velocity_packets: AtomicU64,
     /// The amount of ticks since the player's last attack.
     pub last_attacked_ticks: AtomicU32,
     /// The player's last known experience level.
@@ -1025,6 +1028,7 @@ impl Player {
             )),
             last_action_time: AtomicCell::new(std::time::Instant::now()),
             ping: AtomicU32::new(0),
+            own_velocity_packets: AtomicU64::new(0),
             last_attacked_ticks: AtomicU32::new(0),
             client_loaded: AtomicBool::new(initially_loaded),
             bedrock_spawned: AtomicBool::new(false),
@@ -3168,12 +3172,16 @@ impl Player {
         self.send_own_motion(velocity);
     }
 
+    pub(crate) fn own_velocity_packets(&self) -> u64 {
+        self.own_velocity_packets.load(Ordering::Relaxed)
+    }
+
     fn send_own_motion(&self, velocity: Vector3<f64>) {
         let tick = self
             .client
             .bedrock()
             .map_or(0, |client| client.input_tick.load(Ordering::Relaxed));
-        self.try_enqueue_packet_editioned(
+        let queued = self.client.try_queue_packet_editioned(
             &CEntityVelocity::new(self.entity_id().into(), velocity),
             &CSetActorMotion {
                 target_runtime_id: VarULong(self.entity_id() as u64),
@@ -3181,6 +3189,9 @@ impl Player {
                 tick: VarULong(tick),
             },
         );
+        if queued && self.as_java().is_some() {
+            self.own_velocity_packets.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     /// Vanilla `LivingEntity.knockback`, sent to the player like a hit with `PlayerVelocityEvent`
@@ -5631,6 +5642,20 @@ impl Player {
         source: Option<&dyn crate::entity::EntityBase>,
         cause: Option<&dyn crate::entity::EntityBase>,
     ) -> bool {
+        self.damage_with_velocity_sync(caller, amount, damage_type, position, source, cause, true)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn damage_with_velocity_sync(
+        &self,
+        caller: &dyn crate::entity::EntityBase,
+        amount: f32,
+        damage_type: pumpkin_data::damage::DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn crate::entity::EntityBase>,
+        cause: Option<&dyn crate::entity::EntityBase>,
+        sync_hurt_velocity: bool,
+    ) -> bool {
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still loading in
         if !self.has_client_loaded() {
             return false;
@@ -5669,8 +5694,15 @@ impl Player {
         if amount == 0.0 {
             return false;
         }
-        self.living_entity
-            .damage_with_context(caller, amount, damage_type, position, source, cause)
+        self.living_entity.damage_with_velocity_sync(
+            caller,
+            amount,
+            damage_type,
+            position,
+            source,
+            cause,
+            sync_hurt_velocity,
+        )
     }
 
     pub fn damage_generic(&self, amount: f32) -> bool {
