@@ -768,6 +768,12 @@ impl World {
 }
 
 impl Raids {
+    /// While the raid map is ticking outside its mutex, newly spawned wave members
+    /// already carry their raid ID. Chunk activation resolves saved IDs after this tick.
+    pub(crate) fn contains_current_raid(&self, id: i32) -> bool {
+        self.loading_raiders.is_some() || self.raid_map.contains_key(&id)
+    }
+
     #[must_use]
     pub fn get(&self, raid_id: i32) -> Option<&Raid> {
         self.raid_map.get(&raid_id)
@@ -923,6 +929,46 @@ mod tests {
         let mut unstarted = Raid::new(2, center, Difficulty::Normal);
         unstarted.tick(&world);
         assert!(unstarted.is_stopped());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raid_members_and_patrols_observe_their_despawn_distances()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::mob::{Mob, illusioner::IllusionerEntity, raider::Raider};
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = Vector3::new(5.0, 64.0, 5.0);
+        let mob = IllusionerEntity::new(Entity::new(world.clone(), pos, &EntityType::ILLUSIONER));
+        let member: Arc<dyn EntityBase> = mob.clone();
+        world.spawn_entity(member.clone());
+        assert!(!mob.requires_custom_persistence() && mob.remove_when_far_away(16384.0));
+        mob.set_patrolling(true);
+        assert!(!mob.remove_when_far_away(16384.0));
+        assert!(mob.remove_when_far_away(16385.0));
+
+        let mut raid = Raid::new(1, BlockPos::floored_v(pos), Difficulty::Normal);
+        raid.join_raid(1, mob.get_entity().entity_uuid, &member);
+        raid.active = false;
+        world
+            .raids
+            .lock()
+            .map_err(|e| e.to_string())?
+            .raid_map
+            .insert(1, raid);
+        assert!(!mob.has_active_raid());
+        assert!(mob.requires_custom_persistence() && !mob.remove_when_far_away(16385.0));
+        world
+            .raids
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get_mut(1)
+            .ok_or("missing raid")?
+            .stop(&world);
+        assert!(!mob.requires_custom_persistence() && mob.remove_when_far_away(16385.0));
+        mob.get_raider_data().raid_id.store(Some(99));
+        assert!(!mob.requires_custom_persistence() && mob.remove_when_far_away(16385.0));
         world.level.shutdown().await;
         Ok(())
     }

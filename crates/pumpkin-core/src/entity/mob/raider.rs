@@ -90,7 +90,7 @@ pub trait Raider: PatrollingMonster {
         if !self.can_join_raid() || !mob.living_entity.is_alive() {
             return;
         }
-        if self.current_raid_matches(|_| true) {
+        if self.has_current_raid() {
             if mob.get_target().as_ref().is_some_and(|target| {
                 let ty = target.get_entity().entity_type;
                 ty == &EntityType::PLAYER || ty == &EntityType::IRON_GOLEM
@@ -156,6 +156,19 @@ pub trait Raider: PatrollingMonster {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(id)
             .is_some_and(predicate)
+    }
+
+    fn has_current_raid(&self) -> bool {
+        let Some(id) = self.get_raider_data().raid_id.load() else {
+            return false;
+        };
+        self.get_entity()
+            .world
+            .load()
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains_current_raid(id)
     }
 
     fn has_active_raid(&self) -> bool {
