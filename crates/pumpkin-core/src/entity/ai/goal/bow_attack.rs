@@ -122,10 +122,11 @@ impl BowAttackGoal {
             .keys()
             .chain(current.equipment.keys())
             .any(|slot| {
-                let now = current.get(slot);
+                let mut now = current.get(slot);
                 let mut before = seen.get(slot);
                 if before.is_damageable() && before.item == now.item {
-                    before.set_damage(now.get_damage());
+                    before.set_damage(0);
+                    now.set_damage(0);
                 }
                 !before.are_equal(&now)
             })
