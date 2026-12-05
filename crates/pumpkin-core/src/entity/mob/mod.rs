@@ -2169,6 +2169,10 @@ pub trait Mob: EntityBase + Send + Sync {
         !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
     }
 
+    fn check_spawn_rules(&self) -> bool {
+        self.get_walk_target_value(&self.get_entity().block_pos.load()) >= 0.0
+    }
+
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
     fn mob_tick(&self, _caller: &dyn EntityBase) {}
 
