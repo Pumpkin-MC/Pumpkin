@@ -1085,6 +1085,10 @@ impl Generator {
         out.push_str("}\n");
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Emits one import wrapper whose generated code is a single template"
+    )]
     fn emit_import_cabi_wrapper(
         &self,
         out: &mut String,
@@ -1433,6 +1437,10 @@ impl Generator {
         );
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Emits one export wrapper whose generated code is a single template"
+    )]
     fn emit_plugin_export_method(
         &self,
         out: &mut String,
@@ -2648,22 +2656,26 @@ fn default_native_value(resolve: &Resolve, ty: &Type) -> String {
             }
             TypeDefKind::Variant(variant) => {
                 let name = abi_gen::type_name(resolve, id);
-                if let Some(unit_case) = variant.cases.iter().find(|c| c.ty.is_none()) {
-                    format!("{name}::{}", unit_case.name.to_upper_camel_case())
-                } else if let Some(first) = variant.cases.first() {
-                    let case_name = first.name.to_upper_camel_case();
-                    match &first.ty {
-                        Some(payload) => {
-                            format!(
-                                "{name}::{case_name}({})",
-                                default_native_value(resolve, payload)
-                            )
-                        }
-                        None => format!("{name}::{case_name}"),
-                    }
-                } else {
-                    format!("{name}::Invalid")
-                }
+                variant.cases.iter().find(|c| c.ty.is_none()).map_or_else(
+                    || {
+                        variant.cases.first().map_or_else(
+                            || format!("{name}::Invalid"),
+                            |first| {
+                                let case_name = first.name.to_upper_camel_case();
+                                first.ty.as_ref().map_or_else(
+                                    || format!("{name}::{case_name}"),
+                                    |payload| {
+                                        format!(
+                                            "{name}::{case_name}({})",
+                                            default_native_value(resolve, payload)
+                                        )
+                                    },
+                                )
+                            },
+                        )
+                    },
+                    |unit_case| format!("{name}::{}", unit_case.name.to_upper_camel_case()),
+                )
             }
             TypeDefKind::FixedLengthList(elem, len) => {
                 format!("[{}; {len}]", default_native_value(resolve, elem))

@@ -922,12 +922,7 @@ pub fn generate_async_import_body(
     let mut no_res = func.clone();
     no_res.result = None;
     let has_result = func.result.is_some();
-    let retptr = has_result.then(|| {
-        params
-            .last()
-            .cloned()
-            .unwrap_or_else(|| unreachable!("async import with result has retptr parameter"))
-    });
+    let retptr = params.last().cloned().filter(|_| has_result);
     let mut bindgen = NativeBindgen::new(sizes, params, false, None, Some(import_target), false);
     if has_result {
         bindgen.capture_ret_name = Some("__async_ret".to_string());

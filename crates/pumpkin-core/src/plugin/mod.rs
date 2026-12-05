@@ -1631,7 +1631,8 @@ impl PluginManager {
                     self.mark_inactive(path, None, PluginStatus::Unsigned);
                     return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
                         format!(
-                            "Plugin file {path:?} is unsigned or invalid and allow_unsigned is disabled"
+                            "Plugin file {} is unsigned or invalid and allow_unsigned is disabled",
+                            path.display()
                         ),
                     )));
                 }
