@@ -31,10 +31,13 @@ impl ProjectileDeflection {
             Self::Breeze => {
                 if let Some(entity) = entity {
                     let source = entity.get_entity();
-                    source.world.load().play_sound(
-                        Sound::EntityBreezeDeflect,
-                        entity.sound_source(),
-                        &source.pos.load(),
+                    let world = source.world.load();
+                    let position = source.pos.load();
+                    world.play_sound(Sound::EntityBreezeDeflect, entity.sound_source(), &position);
+                    world.play_bedrock_actor_sound(
+                        "reflect",
+                        &position,
+                        crate::entity::mob::breeze::BEDROCK_ACTOR,
                     );
                 }
                 Self::Reverse.apply(projectile, entity, power);

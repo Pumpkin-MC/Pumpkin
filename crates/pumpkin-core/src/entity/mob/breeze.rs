@@ -21,6 +21,7 @@ use crate::entity::{
 const MAX_HEAD_Y_ROT: f32 = 30.0;
 const HEAD_ROT_SPEED: f32 = 25.0;
 const LAND_SOUND_FALL_DISTANCE: f64 = 3.0;
+pub(crate) const BEDROCK_ACTOR: &str = "minecraft:breeze";
 
 fn look_from_eyes(entity: &Entity, target: Vector3<f64>) {
     entity.look_at(target.add_raw(0.0, -entity.get_eye_height(), 0.0));

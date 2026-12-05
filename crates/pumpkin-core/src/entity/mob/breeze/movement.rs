@@ -11,7 +11,7 @@ use pumpkin_world::clip::{ClipBlock, ClipContext, ClipFluid};
 
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 
-use super::{BreezeEntity, look_from_eyes};
+use super::{BEDROCK_ACTOR, BreezeEntity, look_from_eyes};
 use crate::{
     entity::{
         Entity,
@@ -280,11 +280,10 @@ impl Behavior for LongJump {
         let target = tick.state.get(types::BREEZE_JUMP_TARGET).copied();
         tick.defer(move |breeze| {
             let entity = breeze.get_entity();
-            entity.world.load().play_sound(
-                Sound::EntityBreezeCharge,
-                breeze.sound_source(),
-                &entity.pos.load(),
-            );
+            let world = entity.world.load();
+            let position = entity.pos.load();
+            world.play_sound(Sound::EntityBreezeCharge, breeze.sound_source(), &position);
+            world.play_bedrock_actor_sound("charge", &position, BEDROCK_ACTOR);
             if let Some(target) = target {
                 look_from_eyes(entity, target.to_centered_f64());
             }
