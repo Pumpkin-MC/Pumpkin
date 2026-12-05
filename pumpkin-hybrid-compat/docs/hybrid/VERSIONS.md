@@ -124,5 +124,51 @@ Pendiente en esta fase:
 
 - **Datos y paquetes.** Los datos de Cobblemon (especies…) no se cargan, porque los lectores de recarga de `SERVER_DATA` son inertes. Los codecs inertes no codifican.
 - **`compareTo` sobre una caja.** Una llamada directa a `Comparable.compareTo` sobre un tipo en caja, desde el código del mod, no se sirve.
-- **Los estados de los bloques del mod** (`IntegerProperty.create`, `RotatedPillarBlock.AXIS`): es el tope actual.
+
+Después, el registro completo de bloques, ítems y entidades:
+
+- **Estados de los bloques del mod.**
+  - Las propiedades vanilla se toman de los datos de bloques vanilla: los `FACING` de un dispensador o un horno, `AXIS`, `AGE_*`, `HALF`, `FACE`… y las de una clase como `CropBlock.AGE`.
+  - El `createBlockStateDefinition` de 50 clases vanilla se resuelve igual.
+  - Las propiedades `EnumProperty` de enums del mod funcionan: el compilador exporta `values()` y `getSerializedName()` de los enums que son `StringRepresentable`.
+  - `stateDefinition.any()`, `getPossibleStates()` (ordenados por nombre, como vanilla) y `setValue` sirven para cualquier valor.
+- **Registro directo.** `Registry.register(BuiltInRegistries.BLOCK, …)` de un mod Fabric registra el bloque en Pumpkin con sus estados y propiedades; antes se quedaba en el mod. Lo mismo para sus `BlockItem` (también los de clase propia, `SignItem`, `HangingSignItem` e `ItemNameBlockItem`) y los `BlockEntityType.Builder`.
+- **Entidades.** `EntityType.Builder`, su registro, `AttributeSupplier`, `FabricDefaultAttributeRegistry`, `SynchedEntityData.defineId` y `MobEffectInstance`.
+- **Compilador.**
+  - `invokespecial` exacto en clases alojadas, también `Interface.super.m()`.
+  - El `<clinit>` de las interfaces con métodos por defecto se inicializa con cada clase que las implementa (JLS 12.4.2).
+  - Se exportan las lambdas de los mods Fabric instalados.
+  - El literal de clase de una clase alojada lo sirve el servidor.
+  - Una prueba de tipo con una interfaz del JDK que implementan clases del servidor (`Comparable`, `Iterable`) se resuelve con la jerarquía oficial.
+  - `new HashMap(map)` y `new LinkedHashMap(map)`.
+  - Colecciones con doble llave (`new HashMap<>() {{ put(…); }}`).
+- **Guava.**
+  - Modelos de `ImmutableSet`, `ImmutableMap`, `HashBiMap`, `HashBasedTable`, `ArrayListMultimap`, `Lists`, `Sets`, `ThreadFactoryBuilder`, `CacheBuilder` y `UnmodifiableIterator`.
+  - Comparados con Guava 33.6 real en `.local/claude-mv/guava`: 15 de 15 casos iguales (incluye doble llave, copia en escritura y literales de interfaz).
+- **Más compilador.**
+  - Clases que extienden una colección del JDK sin campos ni métodos propios (doble llave).
+  - `CopyOnWriteArrayList` y `CopyOnWriteArraySet` pasan a `ArrayList` y `LinkedHashSet`, porque el módulo atiende una llamada a la vez.
+  - El literal de clase de una interfaz del mod tiene su `Class`, y también el de una clase del JAR que solo nombra un literal.
+  - Las llamadas por `Map` sobre un objeto del servidor van al servidor, como las de `List`, `Collection` y `Set`.
+  - `FileReader` y `FileWriter` son modelos cuando el mod usa los flujos de `java.io` del frontend; antes eran del servidor y no casaban con su `Reader`.
+- **Más host.**
+  - `CompletableFuture` síncrono para los futuros de un mod (`futures.rs`), probado sin el servidor.
+  - Objetos alojados genéricos para clases del mod sobre una clase del servidor sin modelo: un *feature*, un tipo de partícula… (`hosted_objects.rs`).
+  - Estilo de texto mínimo. El texto no guarda su estilo: es un `shortcut` hasta tener `TextComponent`.
+  - Constantes `Holder` (`Potions.WATER`, `MobEffects.*`).
+  - Registros nombrados como su campo.
+  - `MenuType.register` y los serializadores de datos de entidad.
+- **Fabric.**
+  - `START_SERVER_TICK` y `END_SERVER_TICK` se disparan desde el tick de Pumpkin. Otros eventos se guardan sin dispararse todavía.
+  - Los tipos de paquete y los receptores de red se guardan para la etapa de red.
+  - Puntos de interés, oficios, profesiones, reglas de juego y tipos de argumento.
+
+Pendiente:
+
+- **Ensanchar `BlockStateId`** (etapa propia, decisión del usuario: «más adelante»).
+  - Pumpkin usa ids de estado de 16 bits con la tabla estática de 26.3: 35 723 de 65 536.
+  - Cobblemon necesita unos 30 600 y quedan 29 813.
+  - Los bloques que no caben (unos 800 estados de los últimos registrados) se quedan solo en el mod, y sus ítems son ítems normales (`shortcut:` en `deferred.rs`).
+  - El cliente 1.21.1 ya recibe sus ids gracias al traductor de protocolo.
+- **Los bloques Wistensu.** Su `createBlockStateDefinition` termina sin servir sin nombrar el sitio. Es decoración, y no frena la inicialización.
 - **Villager Names.** Se queda bloqueado en el entorno de compilación de `.local/claude-mv`, también en el punto de partida 47939788f; los binarios de referencia dan 8/8. Hay que volver a probarlo con la compilación oficial.

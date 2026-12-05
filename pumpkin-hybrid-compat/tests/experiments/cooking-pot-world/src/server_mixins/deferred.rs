@@ -66,6 +66,103 @@ fn dye(ordinal: u8) -> i64 {
 // shortcut: the states only; the block's behaviour (a trapdoor opening) is a plain block's.
 const VANILLA_KINDS: [(&str, &str); 1] = [("TrapDoorBlock", "minecraft:oak_trapdoor")];
 
+/// Vanilla block classes a mod's block extends, and a vanilla block of that class whose state
+/// properties its `createBlockStateDefinition` adds; `None` for a class that adds none.
+const SUPER_STATES: [(&str, Option<&str>); 50] = [
+    ("Block", None),
+    ("BaseEntityBlock", None),
+    ("BushBlock", None),
+    ("FlowerBlock", None),
+    ("DirectionalBlock", None),
+    ("HorizontalDirectionalBlock", None),
+    ("GrowingPlantBodyBlock", None),
+    ("CarpetBlock", None),
+    ("FlowerPotBlock", None),
+    ("DropExperienceBlock", None),
+    ("TorchBlock", None),
+    ("LeavesBlock", Some("minecraft:oak_leaves")),
+    ("RotatedPillarBlock", Some("minecraft:oak_log")),
+    ("SlabBlock", Some("minecraft:oak_slab")),
+    ("StairBlock", Some("minecraft:oak_stairs")),
+    ("SaplingBlock", Some("minecraft:oak_sapling")),
+    ("CropBlock", Some("minecraft:wheat")),
+    ("StemBlock", Some("minecraft:pumpkin_stem")),
+    ("DoorBlock", Some("minecraft:oak_door")),
+    ("TrapDoorBlock", Some("minecraft:oak_trapdoor")),
+    ("SweetBerryBushBlock", Some("minecraft:sweet_berry_bush")),
+    ("GrowingPlantHeadBlock", Some("minecraft:kelp")),
+    ("VineBlock", Some("minecraft:vine")),
+    ("MultifaceBlock", Some("minecraft:glow_lichen")),
+    ("DoublePlantBlock", Some("minecraft:sunflower")),
+    ("TallFlowerBlock", Some("minecraft:sunflower")),
+    ("WallBlock", Some("minecraft:cobblestone_wall")),
+    ("FenceBlock", Some("minecraft:oak_fence")),
+    ("FenceGateBlock", Some("minecraft:oak_fence_gate")),
+    ("ButtonBlock", Some("minecraft:oak_button")),
+    ("PressurePlateBlock", Some("minecraft:oak_pressure_plate")),
+    ("LanternBlock", Some("minecraft:lantern")),
+    ("CampfireBlock", Some("minecraft:campfire")),
+    ("ChestBlock", Some("minecraft:chest")),
+    ("BarrelBlock", Some("minecraft:barrel")),
+    ("StandingSignBlock", Some("minecraft:oak_sign")),
+    ("WallSignBlock", Some("minecraft:oak_wall_sign")),
+    ("CeilingHangingSignBlock", Some("minecraft:oak_hanging_sign")),
+    ("WallHangingSignBlock", Some("minecraft:oak_wall_hanging_sign")),
+    ("BedBlock", Some("minecraft:red_bed")),
+    ("CakeBlock", Some("minecraft:cake")),
+    ("AmethystClusterBlock", Some("minecraft:amethyst_cluster")),
+    ("HugeMushroomBlock", Some("minecraft:red_mushroom_block")),
+    ("WallTorchBlock", Some("minecraft:wall_torch")),
+    ("LadderBlock", Some("minecraft:ladder")),
+    ("LeverBlock", Some("minecraft:lever")),
+    ("SnowLayerBlock", Some("minecraft:snow")),
+    ("CandleBlock", Some("minecraft:candle")),
+    ("FaceAttachedHorizontalDirectionalBlock", None),
+    ("IronBarsBlock", Some("minecraft:iron_bars")),
+];
+
+/// Vanilla block classes' own state properties: a block of the class, and the key.
+fn class_property(owner: &str, field: &str) -> Option<(&'static str, &'static str)> {
+    Some(match (owner, field) {
+        ("CropBlock", "static.AGE") => ("minecraft:wheat", "age"),
+        ("BeetrootBlock", "static.AGE") => ("minecraft:beetroots", "age"),
+        ("SweetBerryBushBlock", "static.AGE") => ("minecraft:sweet_berry_bush", "age"),
+        ("StemBlock", "static.AGE") => ("minecraft:pumpkin_stem", "age"),
+        ("NetherWartBlock", "static.AGE") => ("minecraft:nether_wart", "age"),
+        ("CocoaBlock", "static.AGE") => ("minecraft:cocoa", "age"),
+        ("SaplingBlock", "static.STAGE") => ("minecraft:oak_sapling", "stage"),
+        _ => return None,
+    })
+}
+
+/// Vanilla's enum state properties by field name: a block that has one, and its key.
+fn vanilla_enum_property(field: &str) -> Option<(&'static str, &'static str)> {
+    Some(match field {
+        "FACE" | "ATTACH_FACE" => ("minecraft:lever", "face"),
+        "HALF" => ("minecraft:oak_stairs", "half"),
+        "STAIRS_SHAPE" => ("minecraft:oak_stairs", "shape"),
+        "DOUBLE_BLOCK_HALF" => ("minecraft:tall_grass", "half"),
+        "SLAB_TYPE" => ("minecraft:oak_slab", "type"),
+        "CHEST_TYPE" => ("minecraft:chest", "type"),
+        "BED_PART" => ("minecraft:red_bed", "part"),
+        "DOOR_HINGE" => ("minecraft:oak_door", "hinge"),
+        "BELL_ATTACHMENT" => ("minecraft:bell", "attachment"),
+        "HORIZONTAL_AXIS" => ("minecraft:nether_portal", "axis"),
+        _ => return None,
+    })
+}
+
+fn is_a(class: &str, of: &str) -> bool {
+    pumpkin_hybrid_compat::aot::general_runtime::server_is_a(class, of)
+}
+
+/// A vanilla block's property `key`, with its values in vanilla's order.
+fn vanilla_property(block: &str, key: &str) -> Option<i64> {
+    let (state, _) = vanilla_states(Block::from_name(block)?);
+    let (_, values) = state.into_iter().find(|(name, _)| name == key)?;
+    Some(property(key, &values.iter().map(String::as_str).collect::<Vec<_>>()))
+}
+
 /// A vanilla block's state properties, each with its values in vanilla's order, and the values
 /// of its default state.
 fn vanilla_states(block: &Block) -> (Vec<(String, Vec<String>)>, Vec<(String, String)>) {
@@ -111,6 +208,11 @@ pub(super) struct Properties {
     random_ticks: bool,
     speed_factor: f32,
     jump_factor: f32,
+    /// `friction`, vanilla's slipperiness (0.6 unless set).
+    // shortcut: kept, not registered; Pumpkin's dynamic blocks have no friction. Pass it
+    // through `BlockExtras` when a mod's slippery block must slide in play.
+    #[allow(dead_code)]
+    friction: f32,
 }
 
 impl Default for Properties {
@@ -128,6 +230,7 @@ impl Default for Properties {
             random_ticks: false,
             speed_factor: 1.0,
             jump_factor: 1.0,
+            friction: 0.6,
         }
     }
 }
@@ -150,6 +253,7 @@ impl Properties {
             random_ticks: false,
             speed_factor: block.velocity_multiplier,
             jump_factor: block.jump_velocity_multiplier,
+            friction: block.slipperiness,
         }
     }
 }
@@ -165,6 +269,8 @@ pub(super) struct ModBlock {
     state: Vec<(String, Vec<String>)>,
     default_state: Vec<(String, String)>,
     fields: std::collections::HashMap<String, i64>,
+    /// What Pumpkin registered for it (`Registry.register(BLOCK, key, block)`).
+    registered: Option<&'static Block>,
 }
 
 const BUILDER_DESCRIPTOR: &str = "(Lnet/minecraft/world/level/block/state/StateDefinition$Builder;)V";
@@ -178,19 +284,63 @@ fn property(name: &str, values: &[&str]) -> i64 {
     })
 }
 
-/// A state value as the module gives it to `setValue`: a direction or a boolean.
+/// A state value as the module gives it to `setValue`: a boolean, a boxed integer, a direction
+/// or a server enum constant (`Direction$Axis.X`).
 fn state_value(word: i64) -> Option<String> {
-    use pumpkin_hybrid_compat::aot::general_runtime::boolean;
+    use pumpkin_hybrid_compat::aot::general_runtime::{boolean, read_integer};
+    if let Some(value) = read_integer(word) {
+        return Some(value.to_string());
+    }
     if Some(word) == boolean(true) {
         return Some("true".into());
     }
     if Some(word) == boolean(false) {
         return Some("false".into());
     }
-    match argument(word)? {
-        Object::Direction(side) => Some(format!("{side:?}").to_ascii_lowercase()),
+    match argument(word) {
+        Some(Object::Direction(side)) => Some(format!("{side:?}").to_ascii_lowercase()),
+        Some(Object::ServerConstant(_, name)) => Some(name.to_ascii_lowercase()),
         _ => None,
     }
+    .or_else(|| serialized_name(word))
+}
+
+/// `getSerializedName()` of a module's `StringRepresentable` enum constant.
+fn serialized_name(word: i64) -> Option<String> {
+    const DESCRIPTOR: &str = "()Ljava/lang/String;";
+    let module = super::MODULE.get()?;
+    let (class, _) = module.class_of(word)?;
+    // A constant with a body is `Foo$1`, whose method may be its enum's.
+    let base = class.trim_end_matches(|c: char| c.is_ascii_digit()).trim_end_matches('$');
+    let owner = [class, base].into_iter().find(|owner| module.has(owner, "getSerializedName", DESCRIPTOR))?.to_owned();
+    match module.call(&owner, "getSerializedName", DESCRIPTOR, &[word]) {
+        Ok((0, name)) => read_string(name),
+        _ => None,
+    }
+}
+
+/// `EnumProperty.create(name, Foo.class)` of a module's enum: its constants' serialized names.
+fn enum_property(name: &str, class_word: i64) -> Option<i64> {
+    let module = super::MODULE.get()?;
+    let Some(class) = module.class_of(class_word).and_then(|(_, of)| of).map(str::to_owned) else {
+        warn(&format!("EnumProperty {name}: sin clase {:?}", module.class_of(class_word)));
+        return None;
+    };
+    let values = format!("()[L{class};");
+    if !module.has(&class, "values", &values) {
+        warn(&format!("EnumProperty {name}: {class}.values() no exportado"));
+        return None;
+    }
+    let (status, array) = module.call(&class, "values", &values, &[]).ok()?;
+    if status != 0 {
+        warn(&format!("{class}.values() terminó con el estado {status}"));
+        return None;
+    }
+    let values: Vec<String> = pumpkin_hybrid_compat::aot::general_runtime::read_array(array)?
+        .into_iter()
+        .map(serialized_name)
+        .collect::<Option<_>>()?;
+    Some(property(name, &values.iter().map(String::as_str).collect::<Vec<_>>()))
 }
 
 /// `pumpkin$super(properties)` of a mod's block: vanilla's `Block` constructor, which keeps the
@@ -204,12 +354,9 @@ fn construct_block(index: usize, properties: Properties) -> Option<i64> {
     };
     let module = super::MODULE.get()?;
     let exporters = module.exporters("createBlockStateDefinition", BUILDER_DESCRIPTOR);
-    // shortcut: the class itself, else the only class of the module that declares it; upgrade
-    // to the class's superclass chain when a mod has two block classes that declare it.
-    let declaring = exporters
-        .iter()
-        .find(|other| **other == class)
-        .or_else(|| (exporters.len() == 1).then(|| &exporters[0]));
+    // The nearest class up its superclass chain that declares it, as a virtual call finds.
+    let declaring = std::iter::successors(Some(class.as_str()), |at| module.hosted_super(at))
+        .find(|at| exporters.iter().any(|other| other == at));
     if let Some(declaring) = declaring {
         let words = [add(Object::ModBlock(index)), add(Object::StateBuilder(index))];
         match module.call(declaring, "createBlockStateDefinition", BUILDER_DESCRIPTOR, &words) {
@@ -224,10 +371,65 @@ fn construct_block(index: usize, properties: Properties) -> Option<i64> {
 }
 
 static BLOCKS: Mutex<Vec<ModBlock>> = Mutex::new(Vec::new());
+/// A block a table names: vanilla's, or a mod's by index.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum BlockRef {
+    Vanilla(&'static Block),
+    Mod(usize),
+}
+
+impl BlockRef {
+    pub(super) fn of(word: i64) -> Option<Self> {
+        match argument(word)? {
+            Object::Block(block) => Some(Self::Vanilla(block)),
+            Object::ModBlock(index) => Some(Self::Mod(index)),
+            _ => None,
+        }
+    }
+}
+
+static STRIPPABLE: Mutex<Vec<(BlockRef, BlockRef)>> = Mutex::new(Vec::new());
+
+/// A numeric or boolean constant of vanilla's `BlockStateProperties`, by field name.
+fn block_state_property(field: &str) -> Option<(String, Vec<String>)> {
+    let range = |name: &str, min: i32, max: i32| Some((name.to_owned(), (min..=max).map(|value| value.to_string()).collect()));
+    if let Some(max) = field.strip_prefix("AGE_") {
+        return range("age", 0, max.parse().ok()?);
+    }
+    match field {
+        "DISTANCE" => range("distance", 1, 7),
+        "STABILITY_DISTANCE" => range("distance", 0, 7),
+        "LEVEL" | "POWER" => range(&field.to_ascii_lowercase(), 0, 15),
+        "LEVEL_CAULDRON" => range("level", 1, 3),
+        "LEVEL_COMPOSTER" => range("level", 0, 8),
+        "LEVEL_FLOWING" => range("level", 1, 8),
+        "MOISTURE" => range("moisture", 0, 7),
+        "STAGE" => range("stage", 0, 1),
+        "ROTATION_16" => range("rotation", 0, 15),
+        "BITES" => range("bites", 0, 6),
+        "CANDLES" | "EGGS" | "PICKLES" | "FLOWER_AMOUNT" => range(&field.to_ascii_lowercase(), 1, 4),
+        "HATCH" => range("hatch", 0, 2),
+        "LAYERS" => range("layers", 1, 8),
+        "NOTE" => range("note", 0, 24),
+        "DELAY" => range("delay", 1, 4),
+        "UNSTABLE" | "PERSISTENT" | "WATERLOGGED" | "LIT" | "POWERED" | "OPEN" | "OCCUPIED" | "SNOWY"
+        | "HANGING" | "ATTACHED" | "DISARMED" | "ENABLED" | "EXTENDED" | "INVERTED" | "IN_WALL"
+        | "TRIGGERED" | "BERRIES" | "BLOOM" | "SHRIEKING" | "CAN_SUMMON" | "CRACKED" | "DRAG"
+        | "EYE" | "CONDITIONAL" | "BOTTOM" | "SHORT" | "HAS_BOOK" | "HAS_RECORD" | "LOCKED"
+        | "UP" | "DOWN" | "NORTH" | "EAST" | "SOUTH" | "WEST" => {
+            Some((field.to_ascii_lowercase(), vec!["true".into(), "false".into()]))
+        }
+        _ => None,
+    }
+}
 
 /// The position of a constructor's `BlockBehaviour.Properties` among its arguments.
 fn property_argument(descriptor: &str) -> Option<usize> {
-    const PROPERTIES: &str = "Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;";
+    argument_of(descriptor, "Lnet/minecraft/world/level/block/state/BlockBehaviour$Properties;")
+}
+
+/// The position of the first argument of type `wanted` (a descriptor) in a method descriptor.
+pub(super) fn argument_of(descriptor: &str, wanted: &str) -> Option<usize> {
     let parameters = descriptor.strip_prefix('(')?.split_once(')')?.0;
     let (mut at, mut index) = (0, 0);
     let bytes = parameters.as_bytes();
@@ -241,12 +443,26 @@ fn property_argument(descriptor: &str) -> Option<usize> {
         } else {
             at += 1;
         }
-        if &parameters[start..at] == PROPERTIES {
+        if &parameters[start..at] == wanted {
             return Some(index);
         }
         index += 1;
     }
     None
+}
+
+/// The block Pumpkin registered for a mod's block, once registered.
+pub(super) fn registered_block(index: usize) -> Option<&'static Block> {
+    BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.registered
+}
+
+/// A block as the module holds it: vanilla's, or a mod's once registered.
+pub(super) fn block_of(object: &Object) -> Option<&'static Block> {
+    match object {
+        Object::Block(block) => Some(block),
+        Object::ModBlock(index) => registered_block(*index),
+        _ => None,
+    }
 }
 
 /// The class a mod's block was made as: the mod's own, or the vanilla one it constructed.
@@ -427,13 +643,32 @@ pub(super) fn serve(
         ("BlockSetType", field) if field.starts_with("static.") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
         // `new BlockItem(block, properties)`, or a mod's subclass whose constructor is `super(...)`.
         (_, "<init>") if descriptor.starts_with("(Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/item/Item$Properties;)") => {
-            let (Some(Object::Block(block)), Some(Object::ItemProperties(index))) = (first(), argument(arguments[1])) else {
+            let (Some(object), Some(Object::ItemProperties(index))) = (first(), argument(arguments[1])) else {
                 return Some(None);
+            };
+            // A block Pumpkin could not register: a plain item of it (see `Registry.register`).
+            let Some(block) = block_of(&object) else {
+                return Some(Some(super::items::plain_item(full, index)?));
             };
             let stack = super::items::properties_stack(index)?;
             Some(add(Object::ModBlockItem(block.name.to_owned(), stack)))
         }
-        ("BlockItem" | "Item" | "ItemLike", "instanceof") if matches!(this, Some(Object::ModBlockItem(..))) => Some(1),
+        // `new SignItem(properties, standing, wall)` and `new HangingSignItem(ceiling, wall,
+        // properties)`: it places its first block, 16 a stack.
+        ("SignItem" | "HangingSignItem", "<init>") if argument_of(descriptor, "Lnet/minecraft/world/level/block/Block;").is_some() => {
+            let at = argument_of(descriptor, "Lnet/minecraft/world/level/block/Block;")?;
+            let Some(block) = argument(*arguments.get(at)?).as_ref().and_then(block_of) else { return Some(None) };
+            Some(add(Object::ModBlockItem(block.name.to_owned(), 16)))
+        }
+        // shortcut: every vanilla block item class (`ItemNameBlockItem`, a sign's) is one kind
+        // here, so `instanceof` of any of them holds for each; give each its kind when a mod
+        // tells them apart.
+        (class, "instanceof")
+            if matches!(this, Some(Object::ModBlockItem(..)))
+                && (class.ends_with("BlockItem") || matches!(class, "Item" | "ItemLike" | "SignItem" | "HangingSignItem")) =>
+        {
+            Some(1)
+        }
         // `BlockBehaviour.Properties`.
         ("BlockBehaviour$Properties", "of") => Some(new_properties(Properties::default())),
         ("BlockBehaviour$Properties", "ofFullCopy" | "ofLegacyCopy") => match first()? {
@@ -489,6 +724,7 @@ pub(super) fn serve(
                 ("lightLevel", _) => properties.luminance = Some(arguments[0]),
                 ("speedFactor", _) => properties.speed_factor = float(0),
                 ("jumpFactor", _) => properties.jump_factor = float(0),
+                ("friction", _) => properties.friction = float(0),
                 // The key FML gives the block, and what only the client draws.
                 ("setId" | "overrideLootTable" | "overrideDescription" | "noLootTable" | "pushReaction"
                 | "isValidSpawn" | "isRedstoneConductor" | "isSuffocating" | "isViewBlocking"
@@ -541,6 +777,12 @@ pub(super) fn serve(
             construct_block(index, properties(argument(*arguments.get(at)?))?)
         }
         // The fields of a mod's block class.
+        // `stateDefinition` of a mod's block: its builder stands for the finished definition,
+        // whose `any()` is each property's first value.
+        (_, "get.stateDefinition" | "getStateDefinition") if matches!(this, Some(Object::ModBlock(_))) => {
+            let Some(Object::ModBlock(index)) = this else { return Some(None) };
+            Some(add(Object::StateBuilder(index)))
+        }
         (_, field) if field.starts_with("get.") && matches!(this, Some(Object::ModBlock(_))) => {
             let Some(Object::ModBlock(index)) = this else { return Some(None) };
             let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
@@ -554,8 +796,219 @@ pub(super) fn serve(
         }
         // Its states, before it is registered.
         ("BooleanProperty", "create") => Some(property(&read_string(arguments[0])?, &["true", "false"])),
-        ("HorizontalDirectionalBlock" | "BlockStateProperties", "static.FACING" | "static.HORIZONTAL_FACING") => {
-            Some(property("facing", &["north", "south", "west", "east"]))
+        ("EnumProperty", "create") if descriptor.starts_with("(Ljava/lang/String;Ljava/lang/Class;)") => {
+            Some(enum_property(&read_string(arguments[0])?, arguments[1])?)
+        }
+        ("Shapes", "empty") => Some(add(Object::Shape(Vec::new()))),
+        // `Shapes.or(a, b)` and `Shapes.or(a, others...)`: all the shapes' boxes.
+        ("Shapes", "or") if descriptor.starts_with("(Lnet/minecraft/world/phys/shapes/VoxelShape;") => {
+            let boxes = |word: i64| match argument(word)? {
+                Object::Shape(boxes) => Some(boxes),
+                Object::FullShape => Some(vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]),
+                _ => None,
+            };
+            let rest = if descriptor.contains(";[L") {
+                pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])?
+            } else {
+                vec![arguments[1]]
+            };
+            let mut all = Vec::new();
+            for word in std::iter::once(arguments[0]).chain(rest) {
+                let Some(more) = boxes(word) else { return Some(None) };
+                all.extend(more);
+            }
+            Some(add(Object::Shape(all)))
+        }
+        // `DirectionProperty.create(name)`: every direction, in `Direction`'s order.
+        ("DirectionProperty", "create") if descriptor == "(Ljava/lang/String;)Lnet/minecraft/world/level/block/state/properties/DirectionProperty;" => {
+            Some(property(&read_string(arguments[0])?, &["down", "up", "north", "south", "west", "east"]))
+        }
+        // `Shapes.box(x1, y1, z1, x2, y2, z2)` and `Shapes.create(...)`, in blocks.
+        ("Shapes", "box" | "create") if descriptor.starts_with("(DDDDDD)") => {
+            let at = |index: usize| f64::from_bits(arguments[index] as u64);
+            Some(add(Object::Shape(vec![[at(0), at(1), at(2), at(3), at(4), at(5)]])))
+        }
+        // `Block.box(x1, y1, z1, x2, y2, z2)` in sixteenths of a block.
+        (owner, "box") if owner.ends_with("Block") && descriptor.starts_with("(DDDDDD)") => {
+            let at = |index: usize| f64::from_bits(arguments[index] as u64) / 16.0;
+            Some(add(Object::Shape(vec![[at(0), at(1), at(2), at(3), at(4), at(5)]])))
+        }
+        ("IntegerProperty", "create") => {
+            let (min, max) = (arguments[1] as i32, arguments[2] as i32);
+            let values: Vec<String> = (min..=max).map(|value| value.to_string()).collect();
+            Some(property(&read_string(arguments[0])?, &values.iter().map(String::as_str).collect::<Vec<_>>()))
+        }
+        // The facings, in vanilla's order: all six (a dispenser's), or the horizontal four (a
+        // furnace's).
+        ("DirectionalBlock" | "BlockStateProperties", "static.FACING") => Some(vanilla_property("minecraft:dispenser", "facing")?),
+        ("HorizontalDirectionalBlock", "static.FACING") | ("BlockStateProperties", "static.HORIZONTAL_FACING") => {
+            Some(vanilla_property("minecraft:furnace", "facing")?)
+        }
+        // `HALF` of a two-block plant or a door is upper or lower (`DOUBLE_BLOCK_HALF`).
+        (_, "static.HALF")
+            if is_a(full, "net/minecraft/world/level/block/DoublePlantBlock") || is_a(full, "net/minecraft/world/level/block/DoorBlock") =>
+        {
+            Some(vanilla_property("minecraft:tall_grass", "half")?)
+        }
+        // A block class's own property (`CropBlock.AGE`), as a vanilla block of that class.
+        (owner, field) if class_property(owner, field).is_some() => {
+            let (block, key) = class_property(owner, field)?;
+            Some(vanilla_property(block, key)?)
+        }
+        // An enum property of vanilla's (`FACE`, `HALF`…), as a vanilla block that has it.
+        (owner, field)
+            if (owner == "BlockStateProperties" || owner.ends_with("Block"))
+                && field.strip_prefix("static.").and_then(vanilla_enum_property).is_some() =>
+        {
+            let (block, key) = vanilla_enum_property(&field[7..])?;
+            Some(vanilla_property(block, key)?)
+        }
+        // `FACING` through a subclass (`FaceAttachedHorizontalDirectionalBlock`): its
+        // superclass's, from the server's hierarchy.
+        (_, "static.FACING") if is_a(full, "net/minecraft/world/level/block/HorizontalDirectionalBlock") => {
+            Some(vanilla_property("minecraft:furnace", "facing")?)
+        }
+        (_, "static.FACING") if is_a(full, "net/minecraft/world/level/block/DirectionalBlock") => {
+            Some(vanilla_property("minecraft:dispenser", "facing")?)
+        }
+        // `defaultDestroyTime()` and `getExplosionResistance()`: what the block was made with.
+        (_, "defaultDestroyTime" | "getExplosionResistance") if descriptor == "()F" => {
+            let hardness = name == "defaultDestroyTime";
+            let value = match this {
+                Some(Object::ModBlock(index)) => {
+                    let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+                    let properties = &blocks.get(index)?.properties;
+                    if hardness { properties.hardness } else { properties.blast_resistance }
+                }
+                Some(Object::Block(block)) => if hardness { block.hardness } else { block.blast_resistance },
+                _ => return Some(None),
+            };
+            Some(i64::from(value.to_bits()))
+        }
+        // `forAllBoxes(consumer)`: the module's lambda, with each box's corners.
+        ("VoxelShape", "forAllBoxes") => {
+            let boxes = match this {
+                Some(Object::Shape(boxes)) => boxes,
+                Some(Object::FullShape) => vec![[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]],
+                _ => return Some(None),
+            };
+            let module = super::MODULE.get()?;
+            let ((class, method, signature), captured) = module.lambda_call(arguments[0])?;
+            for one in boxes {
+                let mut words = captured.clone();
+                words.extend(one.map(|value| value.to_bits() as i64));
+                if !matches!(module.call(&class, &method, &signature, &words), Ok((0, _))) {
+                    return Some(None);
+                }
+            }
+            Some(0)
+        }
+        ("VoxelShape", "instanceof") => Some(matches!(this, Some(Object::Shape(_) | Object::FullShape)).into()),
+        ("MapColor", "get.id") => match this {
+            Some(Object::MapColor(id)) => Some(i64::from(id)),
+            _ => return Some(None),
+        },
+        ("RotatedPillarBlock" | "BlockStateProperties", "static.AXIS") => Some(property("axis", &["x", "y", "z"])),
+        // `BlockStateProperties.AGE_2`, or the same constant through a block class that
+        // re-exports it (`LeavesBlock.WATERLOGGED`).
+        (owner, field)
+            if (owner == "BlockStateProperties" || owner.ends_with("Block"))
+                && descriptor.ends_with("Property;")
+                && field.strip_prefix("static.").and_then(block_state_property).is_some() =>
+        {
+            let (name, values) = block_state_property(&field[7..])?;
+            Some(property(&name, &values.iter().map(String::as_str).collect::<Vec<_>>()))
+        }
+        // Vanilla's dispenser behaviours by item, which a mod adds to.
+        // shortcut: not kept; Pumpkin's dispensers act as vanilla's. Keep them when a mod's
+        // item must dispense its own way.
+        ("DispenserBlock", "static.DISPENSER_REGISTRY") => {
+            Some(constant(Object::DispenserBehaviors, |known| matches!(known, Object::DispenserBehaviors)))
+        }
+        ("Map", "put" | "get" | "remove" | "putIfAbsent") if matches!(this, Some(Object::DispenserBehaviors)) => Some(0),
+        ("Map", "containsKey") if matches!(this, Some(Object::DispenserBehaviors)) => Some(0),
+        ("DispenserBlock", "registerBehavior" | "registerProjectileBehavior") => Some(0),
+        // `((FireBlock) Blocks.FIRE).setFlammable(block, burn, spread)`.
+        // shortcut: not kept; Pumpkin's fire spreads over vanilla's flammable blocks. Keep it
+        // when a mod's block must burn.
+        ("FireBlock", "setFlammable") => Some(0),
+        // Fabric's composting chances.
+        // shortcut: not kept; Pumpkin's composter takes vanilla's items. Keep them when a
+        // mod's item must compost.
+        ("CompostingChanceRegistry", "static.INSTANCE") => Some(constant(Object::Inert, |known| matches!(known, Object::Inert))),
+        ("CompostingChanceRegistry", "add") if matches!(this, Some(Object::Inert)) => Some(0),
+        // Fabric's axe stripping table: kept for the axe.
+        // shortcut: recorded only; Pumpkin's axe strips vanilla logs. Upgrade when a mod's log
+        // must strip in play.
+        // A Fabric initializer's `Registry.register(BuiltInRegistries.BLOCK, key, block)`:
+        // Pumpkin registers the block, with the states and properties it was made with.
+        ("Registry", "register")
+            if arguments.len() == 3 && matches!(first(), Some(Object::BuiltInRegistry("minecraft:block"))) =>
+        {
+            let (Some(Object::Identifier(id)), Some(Object::ModBlock(index))) = (argument(arguments[1]), argument(arguments[2])) else {
+                return Some(None);
+            };
+            let module = super::MODULE.get()?;
+            let block = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.clone();
+            let states: usize = block.state.iter().map(|(_, values)| values.len()).product();
+            static TOTAL: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+            let total = TOTAL.fetch_add(states, std::sync::atomic::Ordering::Relaxed) + states;
+            if states > 256 || total % 1000 < states {
+                warn(&format!("bloque {id}: {states} estados, {total} en total ({:?})", block.state.iter().map(|(name, values)| (name, values.len())).collect::<Vec<_>>()));
+            }
+            let registered = match crate::fabric_content::register_block(&block.into_content(&id, module)) {
+                Ok(registered) => registered,
+                // shortcut: a block Pumpkin cannot register (its 16-bit state ids run out under
+                // Cobblemon) stays the mod's object only, and its item is a plain item. Register
+                // it once `BlockStateId` is wider.
+                Err(error) => {
+                    warn(&format!("{error}: queda solo en el mod"));
+                    return Some(Some(arguments[2]));
+                }
+            };
+            BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.registered = Some(registered);
+            Some(arguments[2])
+        }
+        ("StrippableBlockRegistry", "register") => {
+            let (Some(from), Some(to)) = (BlockRef::of(arguments[0]), BlockRef::of(arguments[1])) else { return Some(None) };
+            STRIPPABLE.lock().unwrap_or_else(PoisonError::into_inner).push((from, to));
+            Some(0)
+        }
+        // Which property class a mod's property is, from its values.
+        (class @ ("Property" | "BooleanProperty" | "IntegerProperty" | "EnumProperty" | "DirectionProperty"), "instanceof")
+            if matches!(this, Some(Object::ModProperty(..))) =>
+        {
+            let Some(Object::ModProperty(_, values)) = this else { return Some(None) };
+            let boolean = values == ["true", "false"];
+            let integer = values.iter().all(|value| value.parse::<i32>().is_ok());
+            Some(match class {
+                "Property" => 1,
+                "BooleanProperty" => boolean.into(),
+                "IntegerProperty" => integer.into(),
+                _ => (!boolean && !integer).into(),
+            })
+        }
+        // Vanilla's `createBlockStateDefinition` of the class a mod's block extends: that
+        // class's properties, with their vanilla defaults.
+        (vanilla, "super.createBlockStateDefinition")
+            if matches!(this, Some(Object::ModBlock(_))) && SUPER_STATES.iter().any(|(class, _)| *class == vanilla) =>
+        {
+            let Some(Object::ModBlock(index)) = this else { return Some(None) };
+            let Some(model) = SUPER_STATES.iter().find(|(class, _)| *class == vanilla)?.1 else { return Some(Some(0)) };
+            let (state, default_state) = vanilla_states(Block::from_name(model)?);
+            let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            let block = blocks.get_mut(index)?;
+            for (name, values) in state {
+                if !block.state.iter().any(|(other, _)| *other == name) {
+                    block.state.push((name, values));
+                }
+            }
+            for (name, value) in default_state {
+                if !block.default_state.iter().any(|(other, _)| *other == name) {
+                    block.default_state.push((name, value));
+                }
+            }
+            Some(0)
         }
         ("StateDefinition$Builder", "add") => {
             let Some(Object::StateBuilder(index)) = this else { return Some(None) };
@@ -567,8 +1020,48 @@ pub(super) fn serve(
                 })
                 .collect::<Option<_>>()?;
             let mut blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
-            blocks.get_mut(index)?.state.extend(added);
+            // A property once: Java's builder refuses a second of the same name, and a block
+            // whose definition runs again (its superclass's first) adds it again.
+            let state = &mut blocks.get_mut(index)?.state;
+            for (name, values) in added {
+                if !state.iter().any(|(other, _)| *other == name) {
+                    state.push((name, values));
+                }
+            }
             Some(add(Object::StateBuilder(index)))
+        }
+        // `getPossibleStates()`: every combination, the last property (by name) varying
+        // fastest, as vanilla numbers them.
+        ("StateDefinition", "getPossibleStates") if matches!(this, Some(Object::StateBuilder(_))) => {
+            let Some(Object::StateBuilder(index)) = this else { return Some(None) };
+            let mut state = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.state.clone();
+            // `StateDefinition` keeps its properties sorted by name.
+            state.sort_by(|a, b| a.0.cmp(&b.0));
+            let mut all: Vec<Vec<(String, String)>> = vec![Vec::new()];
+            for (name, values) in &state {
+                all = all
+                    .into_iter()
+                    .flat_map(|prefix| {
+                        values.iter().map(move |value| {
+                            let mut next = prefix.clone();
+                            next.push((name.clone(), value.clone()));
+                            next
+                        })
+                    })
+                    .collect();
+            }
+            use pumpkin_hybrid_compat::aot::general_runtime::{array_list, list_push};
+            let list = array_list()?;
+            for values in all {
+                list_push(list, add(Object::ModState(index, values)))?;
+            }
+            Some(list)
+        }
+        ("StateDefinition", "any") if matches!(this, Some(Object::StateBuilder(_))) => {
+            let Some(Object::StateBuilder(index)) = this else { return Some(None) };
+            let blocks = BLOCKS.lock().unwrap_or_else(PoisonError::into_inner);
+            let values = blocks.get(index)?.state.iter().map(|(name, values)| (name.clone(), values[0].clone())).collect();
+            Some(add(Object::ModState(index, values)))
         }
         (_, "defaultBlockState") if matches!(this, Some(Object::ModBlock(_))) => {
             let Some(Object::ModBlock(index)) = this else { return Some(None) };
@@ -606,6 +1099,19 @@ pub(super) fn serve(
             Some(0)
         }
         // `MapColor.WOOD` and the like, and `SoundType.WOOD`.
+        // `MapColor.MATERIAL_COLORS`: each colour at its id, `null` past the last.
+        ("MapColor", "static.MATERIAL_COLORS") => {
+            let colors: Vec<i64> = (0..64u8)
+                .map(|id| {
+                    if usize::from(id) < MAP_COLORS.len() {
+                        constant(Object::MapColor(id), move |known| matches!(known, Object::MapColor(other) if *other == id))
+                    } else {
+                        0
+                    }
+                })
+                .collect();
+            Some(pumpkin_hybrid_compat::aot::general_runtime::object_array(&colors))
+        }
         ("MapColor", field) if field.starts_with("static.") => {
             let id = u8::try_from(MAP_COLORS.iter().position(|color| *color == &field[7..])?).ok()?;
             Some(constant(Object::MapColor(id), |known| matches!(known, Object::MapColor(other) if *other == id)))

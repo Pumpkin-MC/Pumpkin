@@ -284,7 +284,10 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
                 || plain.mixin_interfaces.contains(class.as_ref())
                 || plain.hosted.contains(class.as_ref())
                 // A JAR interface only hosted classes implement: the server's objects are its.
-                || plain.hosted_implements.values().any(|all| all.contains(class.as_ref())) =>
+                || plain.hosted_implements.values().any(|all| all.contains(class.as_ref()))
+                // A JDK interface server classes implement: the server's enums are
+                // `Comparable` (a state value), its registries `Iterable`.
+                || (!foreign.is_empty() && super::server_jdk_interfaces().contains(class.as_ref())) =>
         {
             let op = if matches!(opcode, Opcode::Instanceof(_)) {
                 HostOp::Instanceof
@@ -298,6 +301,14 @@ pub(super) fn host_key(opcode: &Opcode<'_>, plain: &Plain) -> Option<(Key, HostO
                 "instanceof.hosted"
             };
             ((class.to_string(), name.to_owned(), "()Z".to_owned()), op)
+        }
+        // The class literal of a hosted class, which has no `Class` here: the server's, as
+        // `SynchedEntityData.defineId(NPCEntity.class, …)` names the entity class.
+        Opcode::Ldc(cafebabe::constant_pool::Loadable::ClassInfo(class))
+        | Opcode::LdcW(cafebabe::constant_pool::Loadable::ClassInfo(class))
+            if plain.hosted.contains(class.as_ref()) && !plain.ids.contains_key(class.as_ref()) =>
+        {
+            ((class.to_string(), "class".to_owned(), "()Ljava/lang/Class;".to_owned()), HostOp::Static)
         }
         _ => return None,
     })
@@ -475,7 +486,10 @@ pub(super) fn host_interfaces(
                 // A hosted class's fields and the calls that make its object carry the
                 // module's objects, as a block's `Supplier`, which the server keeps for it.
                 let hosted_own = plain.hosted.contains(&key.0)
-                    && (key.1.starts_with("get.") || key.1.starts_with("set.") || key.1.starts_with("pumpkin$"));
+                    && (key.1.starts_with("get.")
+                        || key.1.starts_with("set.")
+                        || key.1.starts_with("pumpkin$")
+                        || key.1 == "class");
                 let types = if plain.host_classes.contains(&key.0)
                     || key.0 == "java/util/Set"
                     || !plain.server_mixins.is_empty()
@@ -532,12 +546,12 @@ pub(super) fn host_interfaces(
     }
     // Against Minecraft, a server object may be a JDK list, as an NBT `ListTag`: its calls
     // through `List` and `Collection` go to the server, which answers them or refuses. Also
-    // `Set`, as a Bukkit section's `getKeys`.
+    // `Set`, as a Bukkit section's `getKeys`, and `Map`, as `DispenserBlock.DISPENSER_REGISTRY`.
     if against_minecraft(&plain.host_classes) {
         let types = plain.wire_types();
         for member in &members {
             let key = super::member_key(member);
-            if !matches!(key.0.as_str(), "java/util/List" | "java/util/Collection" | "java/util/Set")
+            if !matches!(key.0.as_str(), "java/util/List" | "java/util/Collection" | "java/util/Set" | "java/util/Map")
                 || slots.contains_key(&key)
             {
                 continue;

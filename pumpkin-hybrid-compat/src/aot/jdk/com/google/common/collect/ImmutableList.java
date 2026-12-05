@@ -227,9 +227,10 @@ public final class ImmutableList<E> implements List<E> {
         return true;
     }
 
+    /** Guava's own type: callers compiled against Guava name `UnmodifiableIterator`. */
     @Override
-    public Iterator<E> iterator() {
-        return listIterator(0);
+    public UnmodifiableIterator<E> iterator() {
+        return new Cursor<>(this, 0);
     }
 
     @Override
@@ -245,7 +246,7 @@ public final class ImmutableList<E> implements List<E> {
         return new Cursor<>(this, start);
     }
 
-    private static final class Cursor<E> implements ListIterator<E> {
+    private static final class Cursor<E> extends UnmodifiableIterator<E> implements ListIterator<E> {
         private final ImmutableList<E> list;
         private int next;
 
@@ -270,7 +271,6 @@ public final class ImmutableList<E> implements List<E> {
         }
         public int nextIndex() { return next; }
         public int previousIndex() { return next - 1; }
-        public void remove() { throw new UnsupportedOperationException(); }
         public void set(E element) { throw new UnsupportedOperationException(); }
         public void add(E element) { throw new UnsupportedOperationException(); }
     }

@@ -58,62 +58,7 @@ pub(super) fn register(
             );
         }
         for block in &content.blocks {
-            let (namespace, path) = block
-                .key
-                .split_once(':')
-                .ok_or_else(|| fail("clave".into()))?;
-            let extras = BlockExtras {
-                speed_factor: Some(block.speed_factor),
-                jump_factor: Some(block.jump_factor),
-                instrument: Some(instrument(&block.instrument).ok_or_else(|| {
-                    fail(format!("instrumento {} desconocido", block.instrument))
-                })?),
-                experience: block
-                    .experience
-                    .map(|(min_inclusive, max_inclusive)| Experience {
-                        experience: IntProvider::Object(NormalIntProvider::Uniform(
-                            UniformIntProvider {
-                                min_inclusive,
-                                max_inclusive,
-                            },
-                        )),
-                    }),
-            };
-            let registered = Block::register_dynamic_with(
-                BlockRegistration {
-                    key: block.key.clone(),
-                    properties: block
-                        .properties
-                        .iter()
-                        .map(|(name, values)| PropertyDefinition {
-                            name: name.clone(),
-                            kind: if values == &["true", "false"] {
-                                PropertyKind::Bool
-                            } else {
-                                PropertyKind::Enum(values.clone())
-                            },
-                        })
-                        .collect(),
-                    default_state: block.default_state.clone(),
-                    hardness: block.hardness,
-                    blast_resistance: block.blast_resistance,
-                    requires_correct_tool: block.requires_correct_tool,
-                    sound_type: block.sound_type.to_ascii_lowercase(),
-                    luminance: block.luminance,
-                    can_occlude: block.can_occlude,
-                    replaceable: false,
-                    map_color: block.map_color,
-                    collision_shape: ShapeDefinition::FullCube,
-                    selection_shape: ShapeDefinition::FullCube,
-                    connect_rules: Vec::new(),
-                    // Vanilla's default loot table of a block, filled by the JAR's data.
-                    drops: BlockDrops::LootTable(format!("{namespace}:blocks/{path}")),
-                    // The JAR's block tags name it.
-                    tags: Vec::new(),
-                },
-                extras,
-            )
-            .map_err(|error| fail(format!("bloque {}: {error:?}", block.key)))?;
+            let registered = register_block(block).map_err(fail)?;
             if let Some(class) = &block.class {
                 if module.is_none() {
                     module = Some(crate::world_host::load(jar)?);
@@ -151,6 +96,68 @@ pub(super) fn register(
         }
     }
     Ok(behaviours)
+}
+
+/// Registers one block with Pumpkin, as a Fabric initializer's `Registry.register` does.
+pub(super) fn register_block(
+    block: &pumpkin_hybrid_compat::aot::fabric_content::ContentBlock,
+) -> std::result::Result<&'static Block, String> {
+    let (namespace, path) = block
+        .key
+        .split_once(':')
+        .ok_or_else(|| "clave".to_owned())?;
+    let extras = BlockExtras {
+        speed_factor: Some(block.speed_factor),
+        jump_factor: Some(block.jump_factor),
+        instrument: Some(instrument(&block.instrument).ok_or_else(|| {
+            format!("instrumento {} desconocido", block.instrument)
+        })?),
+        experience: block
+            .experience
+            .map(|(min_inclusive, max_inclusive)| Experience {
+                experience: IntProvider::Object(NormalIntProvider::Uniform(
+                    UniformIntProvider {
+                        min_inclusive,
+                        max_inclusive,
+                    },
+                )),
+            }),
+    };
+    Block::register_dynamic_with(
+        BlockRegistration {
+            key: block.key.clone(),
+            properties: block
+                .properties
+                .iter()
+                .map(|(name, values)| PropertyDefinition {
+                    name: name.clone(),
+                    kind: if values == &["true", "false"] {
+                        PropertyKind::Bool
+                    } else {
+                        PropertyKind::Enum(values.clone())
+                    },
+                })
+                .collect(),
+            default_state: block.default_state.clone(),
+            hardness: block.hardness,
+            blast_resistance: block.blast_resistance,
+            requires_correct_tool: block.requires_correct_tool,
+            sound_type: block.sound_type.to_ascii_lowercase(),
+            luminance: block.luminance,
+            can_occlude: block.can_occlude,
+            replaceable: false,
+            map_color: block.map_color,
+            collision_shape: ShapeDefinition::FullCube,
+            selection_shape: ShapeDefinition::FullCube,
+            connect_rules: Vec::new(),
+            // Vanilla's default loot table of a block, filled by the JAR's data.
+            drops: BlockDrops::LootTable(format!("{namespace}:blocks/{path}")),
+            // The JAR's block tags name it.
+            tags: Vec::new(),
+        },
+        extras,
+    )
+    .map_err(|error| format!("bloque {}: {error:?}", block.key))
 }
 
 /// A `useBlockDescriptionPrefix` item's name, `block.<ns>.<path>` (vanilla `Block.getDescriptionId`).

@@ -283,7 +283,7 @@ pub fn general_identity(jars: &[&Path], options: &[&str]) -> Result<String> {
     let target = native::target()?;
     let mut key = Sha256::new();
     key.update(native::ABI_VERSION.to_le_bytes());
-    for source in general::COMPILER_SOURCES {
+    for source in general::COMPILER_SOURCES.into_iter().chain(general::model_bytes()) {
         key.update(Sha256::digest(source));
     }
     key.update(target.triple().to_string());

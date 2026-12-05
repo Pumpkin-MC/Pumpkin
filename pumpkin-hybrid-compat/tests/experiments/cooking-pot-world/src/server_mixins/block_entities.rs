@@ -341,14 +341,28 @@ pub(super) fn serve(
 ) -> Option<Option<i64>> {
     let first = || argument(arguments.first().copied().unwrap_or(0));
     let answer = match (class, name) {
-        // `new BlockEntityType(factory, blocks...)`.
-        ("BlockEntityType", "<init>") if descriptor.starts_with("(Lnet/minecraft/world/level/block/entity/BlockEntityType$BlockEntitySupplier;[") => {
+        // `new BlockEntityType(factory, blocks...)`, and 1.21.1's `BlockEntityType.Builder.of`
+        // with the same, whose `build(null)` is the type.
+        ("BlockEntityType$Builder", "build") if matches!(this, Some(Object::ModBlockEntityType(_))) => {
+            let Some(Object::ModBlockEntityType(index)) = this else { return None };
+            Some(add(Object::ModBlockEntityType(index)))
+        }
+        // `Registry.register(BLOCK_ENTITY_TYPE, key, type)`.
+        ("Registry", "register")
+            if arguments.len() == 3 && matches!(argument(arguments[2]), Some(Object::ModBlockEntityType(_))) =>
+        {
+            let (Some(Object::Identifier(id)), Some(Object::ModBlockEntityType(index))) = (argument(arguments[1]), argument(arguments[2])) else {
+                return None;
+            };
+            register_type(index, &id)?;
+            Some(arguments[2])
+        }
+        ("BlockEntityType", "<init>") | ("BlockEntityType$Builder", "of")
+            if descriptor.starts_with("(Lnet/minecraft/world/level/block/entity/BlockEntityType$BlockEntitySupplier;[") =>
+        {
             let blocks = pumpkin_hybrid_compat::aot::general_runtime::read_array(arguments[1])?
                 .into_iter()
-                .map(|word| match argument(word)? {
-                    Object::Block(block) => Some(block),
-                    _ => None,
-                })
+                .map(|word| super::deferred::block_of(&argument(word)?))
                 .collect::<Option<Vec<_>>>()?;
             // The factory lives with the type.
             pumpkin_hybrid_compat::aot::general_runtime::retain();
@@ -462,7 +476,13 @@ pub(super) fn serve(
             };
             Some(add(Object::ModDataResult(decode(index, &tag).map(Box::new))))
         }
-        ("Codec", "instanceof") => Some(i64::from(matches!(this, Some(Object::ModCodec(_) | Object::InertCodec)))),
+        // Every codec the host models is a `Codec` (a record codec, a validated one, a unit).
+        // shortcut: a `MapCodec` and a `Codec` are not told apart; tell them apart when a mod
+        // branches on which it holds.
+        ("Codec" | "MapCodec", "instanceof") => Some(i64::from(matches!(
+            this,
+            Some(Object::ModCodec(_) | Object::InertCodec | Object::RecordCodec(_) | Object::CompoundCodec | Object::ValidatedCodec(..) | Object::UnitCodec(_))
+        ))),
         // `Dynamic.renameField(from, to)`: the same value with the field renamed, when it has it.
         ("Dynamic", "renameField") => {
             let Some(Object::Dynamic(tag)) = this else { return Some(None) };

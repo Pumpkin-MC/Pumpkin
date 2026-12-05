@@ -5,7 +5,7 @@
  */
 package java.io;
 
-public abstract class Writer implements Closeable {
+public abstract class Writer implements Appendable, Closeable {
     protected Writer() {}
 
     public abstract void write(char[] buffer, int offset, int length) throws IOException;
@@ -20,5 +20,21 @@ public abstract class Writer implements Closeable {
 
     public void write(String text) throws IOException {
         write(text.toCharArray(), 0, text.length());
+    }
+
+    /** `Appendable`, as Gson's `toJson(src, writer)` writes through it. */
+    public Writer append(CharSequence text) throws IOException {
+        write(String.valueOf(text));
+        return this;
+    }
+
+    public Writer append(CharSequence text, int start, int end) throws IOException {
+        write(String.valueOf(text == null ? "null" : text).substring(start, end));
+        return this;
+    }
+
+    public Writer append(char c) throws IOException {
+        write(c);
+        return this;
     }
 }

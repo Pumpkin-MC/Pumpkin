@@ -1863,6 +1863,177 @@ pub(super) fn object_array_clones(parsed: &mut [ClassFile<'_>]) {
     }
 }
 
+/// Double-brace collections, as `new HashMap<>() {{ put(...); }}`: a JAR class that extends a
+/// JDK collection with no fields and no instance methods but its no-argument constructor.
+/// Its objects become the collection itself, and its constructor a static
+/// `pumpkin$fill(collection)` that runs the body on it, as the constructor did on `this`.
+pub(super) fn double_brace_collections(parsed: &mut [ClassFile<'_>]) {
+    const COLLECTIONS: [&str; 4] = ["java/util/HashMap", "java/util/LinkedHashMap", "java/util/ArrayList", "java/util/HashSet"];
+    let filled: HashMap<String, String> = parsed
+        .iter()
+        .filter(|class| {
+            class.fields.is_empty()
+                && class.methods.iter().all(|method| {
+                    method.access_flags.contains(MethodAccessFlags::STATIC)
+                        || (method.name == "<init>" && method.descriptor.to_string() == "()V")
+                })
+                && class.methods.iter().any(|method| method.name == "<init>")
+        })
+        .filter_map(|class| {
+            let parent = class.super_class.as_deref()?;
+            COLLECTIONS.contains(&parent).then(|| (class.this_class.to_string(), parent.to_owned()))
+        })
+        .collect();
+    if filled.is_empty() {
+        return;
+    }
+    for class in parsed.iter_mut() {
+        let own = class.this_class.to_string();
+        if let Some(parent) = filled.get(&own) {
+            // The constructor: `this` is the collection, its `super()` a pop of it, and its
+            // own calls the collection's.
+            for method in &mut class.methods {
+                if method.name != "<init>" {
+                    continue;
+                }
+                method.name = Cow::Owned(FILL.to_owned());
+                method.access_flags = MethodAccessFlags::PUBLIC | MethodAccessFlags::STATIC | MethodAccessFlags::SYNTHETIC;
+                method.descriptor = method_descriptor(&format!("(L{parent};)V")).expect("descriptor");
+                let Some(code) = code_of(method) else { continue };
+                for bytecode in code.bytecode.iter_mut() {
+                    for (_, op) in &mut bytecode.opcodes {
+                        match op {
+                            Opcode::Invokespecial(call) if call.class_name == parent.as_str() && call.name_and_type.name == "<init>" => {
+                                *op = Opcode::Pop;
+                            }
+                            Opcode::Invokevirtual(call) | Opcode::Invokespecial(call) if call.class_name == own.as_str() => {
+                                *op = Opcode::Invokevirtual(member_ref(parent, &call.name_and_type.name, &call.name_and_type.descriptor));
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+            }
+            class.super_class = ClassName::try_from(Cow::Borrowed("java/lang/Object")).ok();
+        }
+        // Its uses: `new` of the collection, then the fill.
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else { continue };
+            let mut edits = Edits::default();
+            for bytecode in code.bytecode.iter_mut() {
+                for (at, (_, op)) in bytecode.opcodes.iter_mut().enumerate() {
+                    match op {
+                        Opcode::New(made) if filled.contains_key(made.as_ref()) => {
+                            *op = Opcode::New(Cow::Owned(filled[made.as_ref()].clone()));
+                        }
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(made)) if filled.contains_key(made.as_ref()) => {
+                            *op = Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Owned(filled[made.as_ref()].clone())));
+                        }
+                        Opcode::Invokespecial(call) if call.name_and_type.name == "<init>" && filled.contains_key(call.class_name.as_ref()) => {
+                            let made = call.class_name.to_string();
+                            let parent = &filled[&made];
+                            edits.replace.insert(
+                                at,
+                                vec![
+                                    Opcode::Invokespecial(member_ref(parent, "<init>", "()V")),
+                                    Opcode::Dup,
+                                    Opcode::Invokestatic(member_ref(&made, FILL, &format!("(L{parent};)V"))),
+                                ],
+                            );
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            if !edits.replace.is_empty() {
+                code.max_stack = code.max_stack.saturating_add(1);
+                splice(code, edits);
+            }
+        }
+    }
+}
+
+/// Kotlin's full reflection (`kotlin-reflect`), which a mod uses to walk its own classes'
+/// properties (Cobblemon checks its config's constraint annotations with it): its
+/// `KClasses.getMemberProperties` gives no properties here.
+// shortcut: no property walk, so what a mod checks through it (Cobblemon's config constraints
+// and version resets) does not run; model the properties from the class file at compile time,
+// as `gson_bindings` does, when a mod depends on it.
+pub(super) fn kotlin_reflection(parsed: &mut [ClassFile<'_>]) {
+    for class in parsed.iter_mut() {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else { continue };
+            let mut edits = Edits::default();
+            for bytecode in code.bytecode.iter() {
+                for (at, (_, op)) in bytecode.opcodes.iter().enumerate() {
+                    if let Opcode::Invokestatic(call) = op
+                        && call.class_name == "kotlin/reflect/full/KClasses"
+                        && matches!(call.name_and_type.name.as_ref(), "getMemberProperties" | "getDeclaredMemberProperties")
+                    {
+                        edits.replace.insert(
+                            at,
+                            vec![
+                                Opcode::Pop,
+                                Opcode::New(Cow::Borrowed("java/util/ArrayList")),
+                                Opcode::Dup,
+                                Opcode::Invokespecial(member_ref("java/util/ArrayList", "<init>", "()V")),
+                            ],
+                        );
+                    }
+                }
+            }
+            if !edits.replace.is_empty() {
+                code.max_stack = code.max_stack.saturating_add(2);
+                splice(code, edits);
+            }
+        }
+    }
+}
+
+/// The static method a double-brace collection's constructor becomes.
+const FILL: &str = "pumpkin$fill";
+
+/// `new HashMap(map)` and `new LinkedHashMap(map)`, Kotlin's `toMutableMap`: the empty map,
+/// then the library's `Maps.putAll` of the source, as the copy constructor does.
+pub(super) fn map_copy_constructors(parsed: &mut [ClassFile<'_>]) {
+    const MAPS: [&str; 2] = ["java/util/HashMap", "java/util/LinkedHashMap"];
+    for class in parsed.iter_mut().filter(|class| !class.this_class.starts_with("pumpkin/library/")) {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            let mut edits = Edits::default();
+            for bytecode in code.bytecode.iter() {
+                for (at, (_, op)) in bytecode.opcodes.iter().enumerate() {
+                    let Opcode::Invokespecial(call) = op else { continue };
+                    if !MAPS.contains(&call.class_name.as_ref())
+                        || call.name_and_type.name != "<init>"
+                        || call.name_and_type.descriptor != "(Ljava/util/Map;)V"
+                    {
+                        continue;
+                    }
+                    let class = call.class_name.to_string();
+                    // [map, map, source] → [map, source, map] → [map, map, source, map]
+                    // → `<init>()` → [map, map, source] → `putAll` → [map].
+                    edits.replace.insert(
+                        at,
+                        vec![
+                            Opcode::Swap,
+                            Opcode::DupX1,
+                            Opcode::Invokespecial(member_ref(&class, "<init>", "()V")),
+                            Opcode::Invokestatic(member_ref("pumpkin/library/Maps", "putAll", "(Ljava/util/Map;Ljava/util/Map;)V")),
+                        ],
+                    );
+                }
+            }
+            if !edits.replace.is_empty() {
+                code.max_stack = code.max_stack.saturating_add(1);
+                splice(code, edits);
+            }
+        }
+    }
+}
+
 /// A method that starts a thread and then waits for it in the same method (a
 /// `CountDownLatch.await` or a `join` after the `start`) runs it at the start: the call becomes
 /// the `Thread` model's `pumpkin$run`, as one thread runs the module and nothing else would run
@@ -2307,6 +2478,7 @@ pub(super) fn regex_calls(parsed: &mut [ClassFile<'_>]) -> bool {
         descriptor
             .replace("Ljava/util/regex/Pattern;", &format!("L{REGEX};"))
             .replace("Ljava/util/regex/Matcher;", &format!("L{MATCHER};"))
+            .replace("Ljava/util/regex/MatchResult;", &format!("L{MATCHER};"))
     };
     let mut used = false;
     for class in parsed
@@ -2355,6 +2527,18 @@ pub(super) fn regex_calls(parsed: &mut [ClassFile<'_>]) -> bool {
                         {
                             let descriptor = call.name_and_type.descriptor.replacen('(', "(Ljava/lang/String;", 1);
                             Some(Opcode::Invokestatic(member_ref(REGEX, &call.name_and_type.name, &descriptor)))
+                        }
+                        // `MatchResult`, which `Matcher` implements (Kotlin's `MatcherMatchResult`
+                        // keeps one): the matcher or its `toMatchResult` snapshot.
+                        Opcode::Invokeinterface(call, _) if call.class_name == "java/util/regex/MatchResult" => {
+                            Some(Opcode::Invokevirtual(member_ref(
+                                MATCHER,
+                                &call.name_and_type.name,
+                                &retype(&call.name_and_type.descriptor),
+                            )))
+                        }
+                        Opcode::Checkcast(ObjectArrayType::BinaryName(name)) if name.as_ref() == "java/util/regex/MatchResult" => {
+                            Some(Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(MATCHER))))
                         }
                         Opcode::Checkcast(ObjectArrayType::BinaryName(name))
                             if matches!(name.as_ref(), "java/util/regex/Pattern" | "java/util/regex/Matcher") =>
@@ -3267,7 +3451,14 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
     const MAKER: &str = "com/google/common/collect/MapMaker";
     const CONCURRENT: &str = "java/util/concurrent/ConcurrentHashMap";
     const HASH_MAP: &str = "java/util/HashMap";
-    let map_class = |name: &str| matches!(name, MAKER | CONCURRENT).then_some(HASH_MAP);
+    // The copy-on-write collections too: the module runs one call at a time under its lock,
+    // so a list or set in insertion order is what each read sees.
+    const COPY_ON_WRITE: [(&str, &str); 2] = [
+        ("java/util/concurrent/CopyOnWriteArrayList", "java/util/ArrayList"),
+        ("java/util/concurrent/CopyOnWriteArraySet", "java/util/LinkedHashSet"),
+    ];
+    let copied = |name: &str| COPY_ON_WRITE.iter().find(|(from, _)| *from == name).map(|(_, to)| *to);
+    let map_class = |name: &str| matches!(name, MAKER | CONCURRENT).then_some(HASH_MAP).or_else(|| copied(name));
     for class in parsed.iter_mut() {
         for method in &mut class.methods {
             let Some(code) = code_of(method) else {
@@ -3280,12 +3471,19 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
                         Opcode::Checkcast(ObjectArrayType::BinaryName(name)) => match &**name {
                             CONCURRENT => Some(HASH_MAP),
                             "java/util/concurrent/ConcurrentMap" => Some("java/util/Map"),
-                            _ => None,
+                            other => copied(other),
                         }
                         .map(|to| Opcode::Checkcast(ObjectArrayType::BinaryName(Cow::Borrowed(to)))),
                         Opcode::Invokespecial(call) if map_class(&call.class_name).is_some() => {
                             Some(Opcode::Invokespecial(member_ref(
-                                HASH_MAP,
+                                map_class(&call.class_name).unwrap_or(HASH_MAP),
+                                &call.name_and_type.name,
+                                &call.name_and_type.descriptor,
+                            )))
+                        }
+                        Opcode::Invokevirtual(call) if copied(&call.class_name).is_some() => {
+                            Some(Opcode::Invokevirtual(member_ref(
+                                copied(&call.class_name).unwrap_or(HASH_MAP),
                                 &call.name_and_type.name,
                                 &call.name_and_type.descriptor,
                             )))
@@ -3345,8 +3543,14 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
     let retype = |text: &str| {
         text.replace("Ljava/util/concurrent/ConcurrentHashMap;", "Ljava/util/HashMap;")
             .replace("Ljava/util/concurrent/ConcurrentMap;", "Ljava/util/Map;")
+            .replace("Ljava/util/concurrent/CopyOnWriteArrayList;", "Ljava/util/ArrayList;")
+            .replace("Ljava/util/concurrent/CopyOnWriteArraySet;", "Ljava/util/LinkedHashSet;")
     };
-    let mentions = |text: &str| text.contains("Ljava/util/concurrent/ConcurrentHashMap;") || text.contains("Ljava/util/concurrent/ConcurrentMap;");
+    let mentions = |text: &str| {
+        text.contains("Ljava/util/concurrent/ConcurrentHashMap;")
+            || text.contains("Ljava/util/concurrent/ConcurrentMap;")
+            || text.contains("Ljava/util/concurrent/CopyOnWriteArray")
+    };
     for class in parsed.iter_mut() {
         for field in &mut class.fields {
             let descriptor = field.descriptor.to_string();

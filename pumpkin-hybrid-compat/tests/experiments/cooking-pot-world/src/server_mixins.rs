@@ -86,6 +86,10 @@ mod end_city;
 mod engine_hooks;
 mod forge_config;
 mod items;
+mod entities;
+mod fabric_registries;
+mod hosted_objects;
+mod futures;
 mod block_entities;
 mod deferred;
 mod neoforge;
@@ -136,6 +140,21 @@ pub(super) enum Lifecycle {
     AttackBlock,
     AttackEntity,
     UseBlock,
+    /// `ServerTickEvents.START_SERVER_TICK(server)` and `END_SERVER_TICK(server)`.
+    ServerTickStart,
+    ServerTickEnd,
+    /// Listeners kept and not run yet: Pumpkin fires no counterpart with what they take.
+    // shortcut: kept, not fired; fire each from Pumpkin's event when the engine gives its
+    // arguments (a packet listener, a death source, a loot table builder).
+    DataPackSync,
+    UseEntity,
+    ConnectionJoin,
+    ConnectionDisconnect,
+    StopSleeping,
+    ChangeWorld,
+    AllowDeath,
+    AfterRespawn,
+    LootModify,
 }
 
 /// The listeners of each lifecycle event, in registration order: the module's lambda objects,
@@ -520,6 +539,36 @@ enum Object {
     ModState(usize, Vec<(String, String)>),
     /// A mod's `BlockEntityType` and block entity, by their `deferred` indices.
     ModBlockEntityType(usize),
+    /// A mod's `EntityType.Builder` and the `EntityType` it built, by their `entities` index.
+    ModEntityTypeBuilder(usize),
+    ModEntityType(usize),
+    /// An `AttributeSupplier.Builder` (by `entities` index) and an attribute, by key.
+    AttributeBuilder(usize),
+    Attribute(String),
+    /// An iterator the server made over its own entries, by `items` index.
+    HostIterator(usize),
+    /// A hosted class's `Class`, by name.
+    HostedClass(String),
+    /// An entity data slot: its class and index within it.
+    DataAccessor(String, usize),
+    /// `PayloadTypeRegistry.playS2C()` (true) or `playC2S()`.
+    PayloadRegistry(bool),
+    /// A point of interest's type: its matching states (the module's set), tickets and range.
+    PoiType(i64, i32, i32),
+    /// A mod's villager profession, by name.
+    ModProfession(String),
+    /// A `MobEffectInstance`: its effect's `MobEffects` field, duration and amplifier.
+    EffectInstance(String, i32, i32),
+    /// A text's `Style`: one inert style, as texts keep none here.
+    TextStyle,
+    /// An object of a mod's class over a server class no model serves, by `hosted_objects` index.
+    Hosted(usize),
+    /// A menu type a mod registers, by name.
+    ModMenuType(String),
+    /// `DispenserBlock.DISPENSER_REGISTRY`, which keeps nothing here.
+    DispenserBehaviors,
+    /// A `CompletableFuture` of the module's (`futures`).
+    ModFuture(Rc<RefCell<futures::Future>>),
     ModBlockEntity(usize),
     /// A `BlockItem` (or a mod's subclass) a `DeferredRegister` supplier made: its block and
     /// stack size.
@@ -730,6 +779,8 @@ enum Object {
     GenLevel(*mut (dyn pumpkin_world::generation::feature::configured_features::FeatureWorld + 'static)),
     /// `Shapes.block()`, the full block's shape, and an `AABB`'s bounds.
     FullShape,
+    /// A shape of boxes, in blocks: `Block.box(...)`, `Shapes.or(...)`.
+    Shape(Vec<[f64; 6]>),
     Aabb([f64; 6]),
     /// `MapCodec.unit(supplier)` of a code mod's feature type.
     UnitCodec(i64),
@@ -949,6 +1000,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Storage(_)
             | Object::Identifier(_)
             | Object::Text(_)
+            | Object::TextStyle
             | Object::SyntaxError(_)
             | Object::SimpleExceptionType(_)
             | Object::IntegerType(..)
@@ -969,6 +1021,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Tag(..)
             | Object::UnitCodec(_)
             | Object::FullShape
+            | Object::Shape(_)
             | Object::HeightmapType(_)
             | Object::ChunkPos(..)
             | Object::RecordCodec(_)
@@ -1639,6 +1692,10 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
                 .ok_or_else(|| format!("{}: {}.onInitialize falló", member.display(), method.0))?;
         }
     }
+    let (to_client, to_server, receivers) = fabric_registries::counts();
+    if to_client + to_server + receivers > 0 {
+        println!("Red de los mods: {to_client} paquetes al cliente, {to_server} al servidor, {receivers} receptores");
+    }
     // `DimensionType.minY` and `height`, which vanilla reads whenever it needs a level's range:
     // the handlers' values once the initializers ran, which nothing changes until a restart.
     let min_y = find("net/minecraft/world/level/dimension/DimensionType", "minY");
@@ -1913,12 +1970,36 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
                 Some(Object::BuiltInRegistry(registry) | Object::RegistryKey(registry)) => registry.to_owned(),
                 _ => "?".to_owned(),
             };
+            // An item or block that reaches here is one no model made: name what it is.
+            if matches!(registry.as_str(), "minecraft:item" | "minecraft:block") {
+                let kind = match argument(arguments[2]) {
+                    Some(Object::ModItem(_)) => "ModItem",
+                    Some(Object::ModBlockItem(..)) => "ModBlockItem",
+                    Some(Object::ModBlock(_)) => "ModBlock",
+                    Some(Object::Inert) => "Inert",
+                    Some(_) => "objeto del servidor",
+                    None => "objeto del módulo",
+                };
+                let key = match argument(arguments[1]) {
+                    Some(Object::Identifier(id)) => id,
+                    _ => "clave no Identifier".to_owned(),
+                };
+                warn(&format!("Registro {registry}: {key} es {kind}"));
+            }
+            // Kept for iterating the registry (`items::registry_entries`).
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            items::record_mod_entry(&registry, arguments[2]);
             let mut named = NAMED.lock().unwrap_or_else(PoisonError::into_inner);
             if !named.contains(&registry) {
                 warn(&format!("Registro {registry}: lo que el mod registra queda en el mod"));
                 named.push(registry);
             }
             Some(arguments[2])
+        }
+        // A hosted class's literal (`NPCEntity.class`): the class, by name.
+        (_, "class") if slot.descriptor == "()Ljava/lang/Class;" => {
+            let class = slot.class.clone();
+            Some(constant(Object::HostedClass(class.clone()), move |known| matches!(known, Object::HostedClass(other) if *other == class)))
         }
         ("Registry", "registerForHolder") => Some(add(Object::Inert)),
         ("SoundEvent", "createVariableRangeEvent" | "createFixedRangeEvent") => Some(add(Object::Inert)),
@@ -1937,9 +2018,10 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
         // same field, of its class.
         // shortcut: its methods (`name`, `ordinal`…) stay unserved; model the enum when a mod
         // reads one.
+        // Also a holder constant of such a class (`Potions.WATER`): the holder by its field.
         (_, field)
             if field.starts_with("static.")
-                && slot.descriptor == format!("()L{};", slot.class)
+                && (slot.descriptor == format!("()L{};", slot.class) || slot.descriptor == "()Lnet/minecraft/core/Holder;")
                 && slot.class.starts_with("net/minecraft/") =>
         {
             let (class, name) = (slot.class.clone(), field[7..].to_owned());
@@ -1947,7 +2029,17 @@ fn unmodelled_registration(slot: &HostSlot, receiver: Option<u64>, arguments: &[
                 matches!(known, Object::ServerConstant(c, n) if *c == class && *n == name)
             }))
         }
-        (_, "instanceof") if matches!(get(receiver), Some(Object::ServerConstant(..))) => {
+        // A JDK interface (`Comparable`, `Iterable`) of a server object: its server class's.
+        (_, "instanceof" | "instanceof.hosted") if slot.class.starts_with("java/") => {
+            let class = match get(receiver)? {
+                Object::Direction(_) => "net/minecraft/core/Direction".to_owned(),
+                Object::BuiltInRegistry(_) => "net/minecraft/core/Registry".to_owned(),
+                Object::ServerConstant(class, _) => class,
+                _ => return None,
+            };
+            Some(i64::from(pumpkin_hybrid_compat::aot::general_runtime::server_is_a(&class, &slot.class)))
+        }
+        (_, "instanceof" | "instanceof.hosted") if matches!(get(receiver), Some(Object::ServerConstant(..))) => {
             let Some(Object::ServerConstant(class, _)) = get(receiver) else { return None };
             Some(i64::from(class == slot.class || pumpkin_hybrid_compat::aot::general_runtime::server_is_a(&class, &slot.class)))
         }
@@ -1985,6 +2077,14 @@ fn hot(class: &str, name: &str, this: Option<&Object>) -> Option<i64> {
         ("Direction", "instanceof", Some(this)) => matches!(this, Object::Direction(_)).into(),
         ("Direction", "name", Some(Object::Direction(side))) => direction_name(*side),
         ("Direction", "ordinal", Some(Object::Direction(side))) => i64::from(*side as u8),
+        // Vanilla's horizontal index: south, west, north, east; -1 up or down.
+        ("Direction", "get2DDataValue", Some(Object::Direction(side))) => match side {
+            BlockDirection::South => 0,
+            BlockDirection::West => 1,
+            BlockDirection::North => 2,
+            BlockDirection::East => 3,
+            BlockDirection::Up | BlockDirection::Down => -1,
+        },
         ("IServerLevel" | "ServerLevel" | "Level", "instanceof", Some(this)) => {
             matches!(this, Object::World(_)).into()
         }
@@ -2031,7 +2131,8 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if slot.class == "java/lang/Object" && matches!(name, "equals" | "hashCode") {
         return identity(name, receiver?, &this?, arguments);
     }
-    if name == "instanceof.hosted" {
+    // A JDK interface (`Comparable`) is no hosted class: the server's own objects answer it.
+    if name == "instanceof.hosted" && !slot.class.starts_with("java/") {
         return items::hosted_instance(&slot.class, &this?);
     }
     if slot.class.starts_with("org/graalvm/polyglot/") {
@@ -2068,6 +2169,18 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     ) {
         return answer;
     }
+    if let Some(answer) = entities::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = fabric_registries::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
+    // A mod's futures; Bukkit's, made by the server for a plugin, stay `bukkit`'s.
+    if matches!(this, None | Some(Object::ModFuture(_)))
+        && let Some(answer) = futures::serve(class, name, this.clone(), arguments)
+    {
+        return answer;
+    }
     if let Some(answer) = biome_modifications::serve((class, name), this.clone(), arguments) {
         return answer;
     }
@@ -2075,6 +2188,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         return answer;
     }
     if let Some(answer) = components::serve(class, name, this.clone(), arguments) {
+        return answer;
+    }
+    if let Some(answer) = hosted_objects::serve((&slot.class, class, name, &slot.descriptor), this.clone(), arguments) {
         return answer;
     }
     if let Some(module) = MODULE.get()
@@ -2486,9 +2602,18 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::Chunk(world, ..) => add(Object::World(world)),
             _ => return None,
         },
+        ("AABB", "<init>") if slot.descriptor.starts_with("(DDDDDD)") => {
+            let at = |index: usize| f64::from_bits(arguments[index] as u64);
+            add(Object::Aabb([at(0), at(1), at(2), at(3), at(4), at(5)]))
+        }
         ("Shapes", "block") => constant(Object::FullShape, |known| matches!(known, Object::FullShape)),
         ("VoxelShape", "bounds") => match this? {
             Object::FullShape => add(Object::Aabb([0.0, 0.0, 0.0, 1.0, 1.0, 1.0])),
+            // The box around all of them.
+            Object::Shape(boxes) if !boxes.is_empty() => add(Object::Aabb(boxes.iter().fold(
+                [f64::MAX, f64::MAX, f64::MAX, f64::MIN, f64::MIN, f64::MIN],
+                |all, one| [all[0].min(one[0]), all[1].min(one[1]), all[2].min(one[2]), all[3].max(one[3]), all[4].max(one[4]), all[5].max(one[5])],
+            ))),
             _ => return None,
         },
         ("IServerLevel", "alternate_current$getWireHandler")
@@ -2709,6 +2834,21 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("EnvType", "static.SERVER") => {
             constant(Object::EnvType(false), |known| matches!(known, Object::EnvType(false)))
         }
+        // The enum's own, as a `when` over it asks (`EnvType.values()`, then `ordinal()`):
+        // `CLIENT`, then `SERVER`.
+        ("EnvType", "values") => object_array(&[
+            constant(Object::EnvType(true), |known| matches!(known, Object::EnvType(true))),
+            constant(Object::EnvType(false), |known| matches!(known, Object::EnvType(false))),
+        ]),
+        ("EnvType", "ordinal") => match this? {
+            Object::EnvType(client) => i64::from(!client),
+            _ => return None,
+        },
+        ("EnvType", "name") => match this? {
+            Object::EnvType(client) => string(if client { "CLIENT" } else { "SERVER" }),
+            _ => return None,
+        },
+        ("EnvType", "instanceof") => matches!(this, Some(Object::EnvType(_))).into(),
         // The frontend's `java.io` streams read and write whole files, one char per byte.
         ("HostFiles", "read") => match argument(arguments[0])? {
             Object::Path(path) => match std::fs::read(inside_server(path)?) {
@@ -3032,7 +3172,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }
             _ => return None,
         },
-        ("Writer", "instanceof") => matches!(this, Some(Object::Writer(_))).into(),
+        ("Writer" | "FileWriter", "instanceof") => matches!(this, Some(Object::Writer(_))).into(),
+        // A `FileReader` is a `Reader` (Gson's `fromJson(reader, …)` takes one).
+        ("Reader" | "FileReader", "instanceof") => matches!(this, Some(Object::Chars(_))).into(),
         ("Writer" | "FileWriter", "write") if slot.descriptor == "(Ljava/lang/String;)V" => {
             match this? {
                 Object::Writer(writer) => {
@@ -3804,6 +3946,43 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             }),
             _ => return None,
         },
+        ("Direction", "getCounterClockWise") => match this? {
+            Object::Direction(side) => direction(match side {
+                BlockDirection::North => BlockDirection::West,
+                BlockDirection::West => BlockDirection::South,
+                BlockDirection::South => BlockDirection::East,
+                BlockDirection::East => BlockDirection::North,
+                _ => return None,
+            }),
+            _ => return None,
+        },
+        // Yaw in degrees: south 0, west 90, north 180, east 270.
+        ("Direction", "toYRot") => match this? {
+            Object::Direction(side) => {
+                let yaw: f32 = match side {
+                    BlockDirection::South => 0.0,
+                    BlockDirection::West => 90.0,
+                    BlockDirection::North => 180.0,
+                    BlockDirection::East => 270.0,
+                    _ => return None,
+                };
+                i64::from(yaw.to_bits())
+            }
+            _ => return None,
+        },
+        ("Direction", "fromYRot") => {
+            let yaw = f64::from_bits(arguments[0] as u64);
+            let index = ((yaw / 90.0 + 0.5).floor() as i64).rem_euclid(4);
+            direction([BlockDirection::South, BlockDirection::West, BlockDirection::North, BlockDirection::East][index as usize])
+        }
+        // `byName`: the direction of that lowercase name, else `null`.
+        ("Direction", "byName") => {
+            let name = read_string(arguments[0]).unwrap_or_default();
+            BlockDirection::all()
+                .into_iter()
+                .find(|side| format!("{side:?}").eq_ignore_ascii_case(&name))
+                .map_or(0, direction)
+        }
         // The enum's own: its constant's name and index, as `Direction`'s order.
         ("Direction", "name") => match this? {
             Object::Direction(side) => direction_name(side),
@@ -4216,7 +4395,9 @@ pub(super) fn command_loader() -> Result<Option<PilotLoader>> {
         .lock()
         .unwrap_or_else(PoisonError::into_inner)
         .iter()
-        .any(|(event, _)| matches!(event, Lifecycle::PlayerJoin | Lifecycle::LevelTickStart));
+        .any(|(event, _)| {
+            matches!(event, Lifecycle::PlayerJoin | Lifecycle::LevelTickStart | Lifecycle::ServerTickStart | Lifecycle::ServerTickEnd)
+        });
     if COMMANDS_INIT.get().is_none()
         && callbacks.is_empty()
         && !collective::installed()
@@ -4352,6 +4533,7 @@ impl EventRwHandler<ServerTickStartEvent> for CodeEvents {
         _event: &'a mut ServerTickStartEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            fire(Lifecycle::ServerTickStart, &|| vec![add(Object::Server(server.clone()))]);
             for world in server.worlds.load().iter() {
                 fire(Lifecycle::LevelTickStart, &|| vec![add(Object::World(world.clone()))]);
             }
@@ -4368,6 +4550,7 @@ impl EventRwHandler<ServerTickEndEvent> for CodeEvents {
         _event: &'a mut ServerTickEndEvent,
     ) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            fire(Lifecycle::ServerTickEnd, &|| vec![add(Object::Server(server.clone()))]);
             neoforge::server_tick(server, false);
             if let Some(module) = MODULE.get()
                 && collective::installed()
@@ -4734,6 +4917,17 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 ("AttackBlockCallback", "static.EVENT") => Lifecycle::AttackBlock,
                 ("AttackEntityCallback", "static.EVENT") => Lifecycle::AttackEntity,
                 ("UseBlockCallback", "static.EVENT") => Lifecycle::UseBlock,
+                ("ServerTickEvents", "static.START_SERVER_TICK") => Lifecycle::ServerTickStart,
+                ("ServerTickEvents", "static.END_SERVER_TICK") => Lifecycle::ServerTickEnd,
+                ("ServerLifecycleEvents", "static.SYNC_DATA_PACK_CONTENTS") => Lifecycle::DataPackSync,
+                ("UseEntityCallback", "static.EVENT") => Lifecycle::UseEntity,
+                ("ServerPlayConnectionEvents", "static.JOIN") => Lifecycle::ConnectionJoin,
+                ("ServerPlayConnectionEvents", "static.DISCONNECT") => Lifecycle::ConnectionDisconnect,
+                ("EntitySleepEvents", "static.STOP_SLEEPING") => Lifecycle::StopSleeping,
+                ("ServerEntityWorldChangeEvents", "static.AFTER_PLAYER_CHANGE_WORLD") => Lifecycle::ChangeWorld,
+                ("ServerLivingEntityEvents", "static.ALLOW_DEATH") => Lifecycle::AllowDeath,
+                ("ServerPlayerEvents", "static.AFTER_RESPAWN") => Lifecycle::AfterRespawn,
+                ("LootTableEvents", "static.MODIFY") => Lifecycle::LootModify,
                 _ => return None,
             };
             constant(Object::LifecycleEvent(event), |known| {

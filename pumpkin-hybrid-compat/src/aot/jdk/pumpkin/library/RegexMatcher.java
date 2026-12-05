@@ -8,7 +8,10 @@ public final class RegexMatcher {
     private static final int ACCEPT = 3;
 
     private final Regex pattern;
-    private final String text;
+    private String text;
+    /** The region: matching starts at `from` and sees the text up to `limit`. */
+    private int from;
+    private int limit;
     /** The groups of the last match, `start, end` per group with group 0 first; -1 unset. */
     private int[] groups;
     private boolean matched;
@@ -23,6 +26,7 @@ public final class RegexMatcher {
     RegexMatcher(Regex pattern, String text) {
         this.pattern = pattern;
         this.text = text;
+        this.limit = text.length();
         this.groups = new int[(pattern.groups + 1) * 2];
     }
 
@@ -48,9 +52,9 @@ public final class RegexMatcher {
             case RegexNode.CHAR:
             case RegexNode.CLASS:
             case RegexNode.ANY:
-                return i < text.length() && node.accepts(text.charAt(i)) && then(k, i + 1);
+                return i < limit && node.accepts(text.charAt(i)) && then(k, i + 1);
             case RegexNode.START:
-                return i == 0 && then(k, i);
+                return i == from && then(k, i);
             case RegexNode.END:
                 return atEnd(i) && then(k, i);
             case RegexNode.SEQ:
@@ -71,7 +75,7 @@ public final class RegexMatcher {
 
     /** `$` without `MULTILINE`: the end, or before a line terminator that ends the text. */
     private boolean atEnd(int i) {
-        int n = text.length();
+        int n = limit;
         if (i == n) {
             return true;
         }
@@ -137,7 +141,7 @@ public final class RegexMatcher {
                 }
                 return repeat(k.node, k.index, i, k.next);
             default:
-                if (whole && i != text.length()) {
+                if (whole && i != limit) {
                     return false;
                 }
                 groups[0] = k.at;
@@ -148,7 +152,7 @@ public final class RegexMatcher {
 
     private boolean search(int start, boolean anchored) {
         first = -1;
-        for (int at = start; at <= text.length(); at++) {
+        for (int at = start; at <= limit; at++) {
             for (int g = 0; g < groups.length; g++) {
                 groups[g] = -1;
             }
@@ -168,17 +172,22 @@ public final class RegexMatcher {
 
     public boolean matches() {
         whole = true;
-        boolean found = search(0, true);
+        boolean found = search(from, true);
         whole = false;
         return found;
     }
 
+    /** A match starting at the region's start, not needing to reach its end. */
+    public boolean lookingAt() {
+        return search(from, true);
+    }
+
     public boolean find() {
-        int start = last;
+        int start = Math.max(last, from);
         if (start == first) {
             start++;
         }
-        if (start > text.length()) {
+        if (start > limit) {
             matched = false;
             first = -1;
             return false;
@@ -186,9 +195,73 @@ public final class RegexMatcher {
         return search(start, false);
     }
 
+    /**
+     * `region(start, end)`: what matching sees.
+     * shortcut: bounds are opaque and anchoring, Java's defaults, whatever
+     * `useTransparentBounds` and `useAnchoringBounds` ask; honour them when a pattern looks
+     * outside its region.
+     */
+    public RegexMatcher region(int start, int end) {
+        if (start < 0 || start > end || end > text.length()) {
+            throw new IndexOutOfBoundsException("start " + start + ", end " + end);
+        }
+        reset();
+        from = start;
+        limit = end;
+        return this;
+    }
+
+    public RegexMatcher useTransparentBounds(boolean transparent) {
+        return this;
+    }
+
+    public RegexMatcher useAnchoringBounds(boolean anchoring) {
+        return this;
+    }
+
+    /** `reset(input)`: the same pattern over another text. */
+    public RegexMatcher reset(CharSequence input) {
+        text = input.toString();
+        return reset();
+    }
+
+    /** `toMatchResult()`: the last match, kept apart from later searches. */
+    public RegexMatcher toMatchResult() {
+        RegexMatcher snapshot = new RegexMatcher(pattern, text);
+        snapshot.groups = groups.clone();
+        snapshot.matched = matched;
+        snapshot.first = first;
+        snapshot.last = last;
+        snapshot.from = from;
+        snapshot.limit = limit;
+        return snapshot;
+    }
+
+    public Regex pattern() {
+        return pattern;
+    }
+
+    /** Whether the last search reached the region's end. */
+    // shortcut: true only when the last match ended there or none was found; track every read
+    // when a mod asks after a partial match.
+    public boolean hitEnd() {
+        return !matched || last == limit;
+    }
+
+    /** `find(start)`: resets, then the next match from `start`, as Java's. */
+    public boolean find(int start) {
+        if (start < 0 || start > text.length()) {
+            throw new IndexOutOfBoundsException("Illegal start index");
+        }
+        reset();
+        return search(start, false);
+    }
+
     public RegexMatcher reset() {
         first = -1;
         last = 0;
+        from = 0;
+        limit = text.length();
         matched = false;
         appendPosition = 0;
         return this;
@@ -229,6 +302,38 @@ public final class RegexMatcher {
             throw new IllegalStateException("No match available");
         }
         return groups[1];
+    }
+
+    public int start(int group) {
+        requireMatch();
+        if (group < 0 || group > pattern.groups) {
+            throw new IndexOutOfBoundsException("No group " + group);
+        }
+        return groups[group * 2];
+    }
+
+    public int end(int group) {
+        requireMatch();
+        if (group < 0 || group > pattern.groups) {
+            throw new IndexOutOfBoundsException("No group " + group);
+        }
+        return groups[group * 2 + 1];
+    }
+
+    public int start(String name) {
+        return start(namedGroup(name));
+    }
+
+    public int end(String name) {
+        return end(namedGroup(name));
+    }
+
+    private int namedGroup(String name) {
+        int number = pattern.named(name);
+        if (number < 0) {
+            throw new IllegalArgumentException("No group with name <" + name + ">");
+        }
+        return number;
     }
 
     public int groupCount() {

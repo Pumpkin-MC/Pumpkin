@@ -327,6 +327,8 @@ struct Plain {
     /// A NeoForge group: the server installs it and runs its lambdas and `@SubscribeEvent`
     /// methods, which `IEventBus.register` names by reflection.
     neoforge: bool,
+    /// A Fabric code mod the server runs by its entrypoints: it runs its lambdas too.
+    installed: bool,
     subscribers: BTreeSet<Key>,
     /// Server classes, as Minecraft's world types: every use of one goes through the table.
     host_classes: BTreeSet<String>,
@@ -572,18 +574,26 @@ impl Plain {
         (self.hosted_methods.contains(&key) && !overridden).then_some(key)
     }
 
+    /// `super.m()` naming a hosted class that declares `m`: that method, whatever its
+    /// subclasses override, as `invokespecial` runs.
+    fn hosted_special(&self, member: &MemberRef<'_>) -> Option<Key> {
+        let key = member_key(member);
+        self.hosted_methods.contains(&key).then_some(key)
+    }
+
     fn dispatch(&self, member: &MemberRef<'_>, virtual_call: bool) -> Option<Vec<(Vec<i64>, Key)>> {
         let name = member.name_and_type.name.as_ref();
         let descriptor = member.name_and_type.descriptor.as_ref();
         let class = member.class_name.as_ref();
         if self.hosted.contains(class) {
-            return self
-                .hosted_target(member)
-                .map(|key| vec![(Vec::new(), key)]);
+            let target = if virtual_call { self.hosted_target(member) } else { self.hosted_special(member) };
+            return target.map(|key| vec![(Vec::new(), key)]);
         }
         // An interface of the JAR whose only implementors are hosted classes, as a Fabric
-        // entrypoint's: the method they all select, theirs or the interface's default.
-        if !self.classes.contains_key(class)
+        // entrypoint's: the method they all select, theirs or the interface's default. Not
+        // `Interface.super.m()`, which runs the interface's own default.
+        if virtual_call
+            && !self.classes.contains_key(class)
             && self.implementors.get(class).is_none_or(Vec::is_empty)
         {
             let mut found: Option<Key> = None;
@@ -1519,6 +1529,15 @@ fn plain_classes(
         .collect();
     // The server's classes a mod names by literal (`CompoundTag.class`): `Class` objects of the
     // module, named as Java names them, which a map may key by. Against Minecraft only.
+    // Also the JAR's interfaces, as Gson's `registerTypeAdapter(CaptureCalculator.class, …)`,
+    // and the JAR's classes only a literal names, which the JVM does not load for it.
+    let jar_interfaces: BTreeSet<String> = parsed
+        .iter()
+        .filter(|class| class.access_flags.contains(ClassAccessFlags::INTERFACE))
+        .map(|class| class.this_class.to_string())
+        .collect();
+    let loaded: BTreeSet<String> = parsed.iter().map(|class| class.this_class.to_string()).collect();
+    let literal_only = |name: &str| !loaded.contains(name) && !name.starts_with("java/") && !name.starts_with("javax/") && !name.starts_with("net/minecraft/");
     if host::against_minecraft(host_classes) {
         for class in parsed {
             for method in &class.methods {
@@ -1531,7 +1550,9 @@ fn plain_classes(
                 for (_, opcode) in &code.opcodes {
                     if let Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name)) = opcode
                         && !name.starts_with('[')
-                        && host_classes.contains(name.as_ref())
+                        && (host_classes.contains(name.as_ref())
+                            || jar_interfaces.contains(name.as_ref())
+                            || literal_only(name.as_ref()))
                         && !plain.ids.contains_key(name.as_ref())
                     {
                         plain.ids.insert(name.to_string(), plain.ids.len() as i64 + 1);
@@ -1750,6 +1771,22 @@ fn server_hierarchy() -> &'static HashMap<String, (String, Vec<String>)> {
     })
 }
 
+/// The JDK interfaces the server's classes name as theirs (`Iterable` of a registry), and an
+/// enum's `Comparable`: a server object may pass such a test, which the server answers.
+pub(super) fn server_jdk_interfaces() -> &'static BTreeSet<String> {
+    static SET: std::sync::OnceLock<BTreeSet<String>> = std::sync::OnceLock::new();
+    SET.get_or_init(|| {
+        let mut set = BTreeSet::new();
+        for (parent, interfaces) in server_hierarchy().values() {
+            if parent == "java/lang/Enum" {
+                set.insert("java/lang/Comparable".to_owned());
+            }
+            set.extend(interfaces.iter().filter(|name| name.starts_with("java/")).cloned());
+        }
+        set
+    })
+}
+
 /// Classes Java can initialize here: no `<clinit>` or a compiled one, and a superclass that is
 /// `Object`, such a class of the JAR or a server class, which the server has initialized.
 fn initializable(
@@ -1916,6 +1953,22 @@ fn step(
             if objects::class_literal(name, context.plain) =>
         {
             stack.push(Ref);
+        }
+        // With `PUMPKIN_AOT_TRACE`, why a class literal has no `Class` here.
+        Opcode::Ldc(Loadable::ClassInfo(name)) | Opcode::LdcW(Loadable::ClassInfo(name))
+            if std::env::var_os("PUMPKIN_AOT_TRACE").is_some() && {
+                eprintln!(
+                    "LITERAL {name}: id {}, clase {}, interfaz {}, alojada {}, del servidor {}",
+                    context.plain.ids.contains_key(name.as_ref()),
+                    context.plain.classes.contains_key(name.as_ref()),
+                    context.plain.interfaces.contains(name.as_ref()),
+                    context.plain.hosted.contains(name.as_ref()),
+                    context.plain.host_classes.contains(name.as_ref()),
+                );
+                false
+            } =>
+        {
+            unreachable!("la guarda solo traza")
         }
         Opcode::Ldc(Loadable::LiteralConstant(literal))
         | Opcode::LdcW(Loadable::LiteralConstant(literal))
@@ -2352,6 +2405,8 @@ fn step(
                 .classes
                 .contains_key(member.class_name.as_ref())
                 || context.plain.hosted_target(member).is_some()
+                || (matches!(opcode, Opcode::Invokespecial(_))
+                    && context.plain.hosted_special(member).is_some())
                 || (matches!(opcode, Opcode::Invokeinterface(..))
                     && context
                         .plain
@@ -3043,6 +3098,8 @@ fn calls(candidate: &Candidate<'_, '_>, plain: &Plain) -> BTreeSet<Key> {
                 if !is_object_init(member)
                     && (plain.classes.contains_key(member.class_name.as_ref())
                         || plain.hosted_target(member).is_some()
+                        || (matches!(opcode, Opcode::Invokespecial(_))
+                            && plain.hosted_special(member).is_some())
                         || plain.interfaces.contains(member.class_name.as_ref())) =>
             {
                 plain
@@ -3111,21 +3168,27 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
     // A static lambda body of a mod, which the server runs with the words the lambda captured
     // (the module's objects and arrays) and hands back what it makes, as a config's default;
     // also a method a reference names, as a codec's `WorldTargets::load`.
-    // Only a mod the server installs (one with server mixins): the measured sets keep theirs.
+    // Only a mod the server installs (server mixins, NeoForge, Fabric entrypoints): the
+    // measured sets keep theirs.
     // A body that captures `this` takes it first, as the lambda's first captured word.
     let lambda_body = host::against_minecraft(&plain.host_classes)
-        && (!plain.server_mixins.is_empty() || plain.neoforge)
+        && (!plain.server_mixins.is_empty() || plain.neoforge || plain.installed)
         && plain
             .lambdas
             .values()
             .any(|lambda| lambda.instance != is_static && lambda.target == key(candidate));
     // A NeoForge listener the server calls by its annotation, on its object if not static.
     let subscriber = plain.subscribers.contains(&key(candidate));
+    // A JAR enum the server reads as `StringRepresentable` (the values of a block's
+    // `EnumProperty`): its constants and their serialized names.
+    let representable = host::against_minecraft(&plain.host_classes)
+        && server_representable(candidate, plain);
     !added.contains(&key(candidate))
         && candidate.method.name != "<clinit>"
-        && (is_static || hosted || lambda_body || subscriber)
+        && (is_static || hosted || lambda_body || subscriber || representable)
         && (handler
             || lambda_body
+            || representable
             || host::exportable(
                 &candidate.method.descriptor.to_string(),
                 &plain.foreign.union(&plain.mixed).cloned().collect(),
@@ -3140,6 +3203,7 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                 })))
         && (candidate.result != Kind::Ref
             || lambda_body
+            || representable
             // A redirect's handler returns what the call it replaces did, for the server.
             || handler
             || ((hosted || (is_static && host::against_minecraft(&plain.host_classes)))
@@ -3158,6 +3222,24 @@ fn entry_point(candidate: &Candidate<'_, '_>, plain: &Plain, added: &BTreeSet<Ke
                     .access_flags
                     .contains(MethodAccessFlags::SYNTHETIC)
                 && host::against_minecraft(&plain.host_classes)))
+}
+
+/// `values()` and `getSerializedName()` of a JAR enum that implements the server's
+/// `StringRepresentable`: what `EnumProperty.create(name, Foo.class)` reads of it.
+fn server_representable(candidate: &Candidate<'_, '_>, plain: &Plain) -> bool {
+    const REPRESENTABLE: &str = "net/minecraft/util/StringRepresentable";
+    let class = candidate.class.as_str();
+    let is_enum = plain.supers.get(class).is_some_and(|parent| parent == "java/lang/Enum");
+    if !is_enum || !plain.implements.get(class).is_some_and(|all| all.contains(REPRESENTABLE)) {
+        return false;
+    }
+    let descriptor = candidate.method.descriptor.to_string();
+    let is_static = candidate.method.access_flags.contains(MethodAccessFlags::STATIC);
+    match candidate.method.name.as_ref() {
+        "values" => is_static && descriptor == format!("()[L{class};"),
+        "getSerializedName" => !is_static && descriptor == "()Ljava/lang/String;",
+        _ => false,
+    }
 }
 
 /// The candidates an entry point can reach, so only those are typed and compiled: calls,
@@ -3184,11 +3266,15 @@ fn reachable<'a, 'bytes>(
         objects::TO_STRING,
         ("compareTo", "(Ljava/lang/Object;)I"),
     ];
+    // A class's initialization runs its superclasses' and the superinterfaces that declare a
+    // default method (JLS 12.4.2, step 7).
     let initializers = |class: &str| {
+        let clinit = |name: String| (name, "<clinit>".to_owned(), "()V".to_owned());
         let mut chain = Vec::new();
         let mut current = Some(class.to_owned());
         while let Some(name) = current {
-            chain.push((name.clone(), "<clinit>".to_owned(), "()V".to_owned()));
+            chain.extend(default_superinterfaces(&name, classes).into_iter().map(clinit));
+            chain.push(clinit(name.clone()));
             current = classes.get(&name).and_then(|info| info.super_class.clone());
         }
         chain
@@ -6731,7 +6817,7 @@ const MIXIN_CLASSES: [&[u8]; 5] = [
 ];
 /// Library classes a mod uses through Minecraft, as `jdk/java/util/…`, `jdk/pumpkin/library`,
 /// `jdk/com/google/gson/…` and `jdk/it/unimi/dsi/fastutil/…` compile them.
-const LIBRARY_MODELS: [&[u8]; 87] = [
+const LIBRARY_MODELS: [&[u8]; 106] = [
     // `Collections`' singletons, views, `reverse`, `sort` and `addAll` (`mixins::library_calls`).
     include_bytes!("jdk/library/CollectionsOf.class"),
     // `EnumSet` of the JAR's enums (`mixins::enum_sets`).
@@ -6822,11 +6908,30 @@ const LIBRARY_MODELS: [&[u8]; 87] = [
     include_bytes!("jdk/library/ImmutableList.class"),
     include_bytes!("jdk/library/ImmutableList$Builder.class"),
     include_bytes!("jdk/library/ImmutableList$Cursor.class"),
+    include_bytes!("jdk/library/ImmutableSet.class"),
+    include_bytes!("jdk/library/ImmutableSet$Builder.class"),
+    include_bytes!("jdk/library/ImmutableSet$Cursor.class"),
+    include_bytes!("jdk/library/ImmutableMap.class"),
+    include_bytes!("jdk/library/UnmodifiableIterator.class"),
+    include_bytes!("jdk/library/BiMap.class"),
+    include_bytes!("jdk/library/HashBiMap.class"),
+    include_bytes!("jdk/library/Table.class"),
+    include_bytes!("jdk/library/HashBasedTable.class"),
+    include_bytes!("jdk/library/Multimap.class"),
+    include_bytes!("jdk/library/ArrayListMultimap.class"),
+    include_bytes!("jdk/library/GuavaLists.class"),
+    include_bytes!("jdk/library/GuavaSets.class"),
+    include_bytes!("jdk/library/GuavaFunction.class"),
+    include_bytes!("jdk/library/ThreadFactoryBuilder.class"),
+    include_bytes!("jdk/library/CacheLoader.class"),
+    include_bytes!("jdk/library/LoadingCache.class"),
+    include_bytes!("jdk/library/CacheBuilder.class"),
+    include_bytes!("jdk/library/CacheBuilder$Cache.class"),
     include_bytes!("jdk/library/Splitter.class"),
 ];
 /// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
 /// `uses_streams` says when.
-const STREAM_MODELS: [&[u8]; 12] = [
+const STREAM_MODELS: [&[u8]; 14] = [
     include_bytes!("jdk/library/Reader.class"),
     include_bytes!("jdk/library/BufferedReader.class"),
     include_bytes!("jdk/library/InputStreamReader.class"),
@@ -6838,6 +6943,8 @@ const STREAM_MODELS: [&[u8]; 12] = [
     include_bytes!("jdk/library/OutputStreamWriter.class"),
     include_bytes!("jdk/library/OutputStream.class"),
     include_bytes!("jdk/library/FileOutputStream.class"),
+    include_bytes!("jdk/library/FileReader.class"),
+    include_bytes!("jdk/library/FileWriter.class"),
     include_bytes!("jdk/library/IOUtils.class"),
 ];
 
@@ -6990,6 +7097,20 @@ pub const LINK_OPTIONS: [&str; 5] = [
 
 /// What the general compiler is made of, for the module cache's identity: its sources, the
 /// C runtime, HotSpot's routines and the JDK classes it embeds.
+/// Every class model the frontend compiles into a module: part of a module's identity, as the
+/// compiler's sources are, so a changed model (a method added to `Writer`) gives a new module.
+pub fn model_bytes() -> impl Iterator<Item = &'static [u8]> {
+    [ENUM_CLASS, RECORD_CLASS, ARRAY_EVENT, CHARS, PARSED, HOLDERS, COLLECTIVE_GLOBALS, DIRECTORY_LISTING, CLASSES, FORMATS]
+        .into_iter()
+        .chain([LINKED_HASH_SET_BASE, LINKED_LIST_BASE, CONFIG_ENUMS, INERT_EXECUTOR, OPERATION_TEMPLATE])
+        .chain(MIXIN_CLASSES)
+        .chain(LIBRARY_MODELS)
+        .chain(STREAM_MODELS)
+        .chain(SAVED_DATA_MODELS)
+        .chain(REGEX_MODELS)
+        .chain(MINECRAFT_MODELS)
+}
+
 pub const COMPILER_SOURCES: [&[u8]; 22] = [
     include_bytes!("general.rs"),
     include_bytes!("general_boxes.rs"),
@@ -7813,6 +7934,9 @@ fn compile_woven(
     mixins::enum_maps(&mut parsed);
     mixins::inherited_statics(&mut parsed);
     mixins::object_array_clones(&mut parsed);
+    mixins::double_brace_collections(&mut parsed);
+    mixins::kotlin_reflection(&mut parsed);
+    mixins::map_copy_constructors(&mut parsed);
     mixins::entry_runners(&mut parsed, entrypoints);
     let subscribers: BTreeSet<Key> = if neoforge {
         let mods = mixins::neoforge_mods(&parsed, fml.unwrap_or(mixins::Fml::NeoForge))
@@ -7929,6 +8053,7 @@ fn compile_woven(
     }
     let mut plain = plain_classes(&parsed, &host_classes, &server_mixins, server_objects);
     plain.neoforge = neoforge;
+    plain.installed = !entrypoints.is_empty();
     plain.subscribers = subscribers;
     emitter.string_id = plain.ids[strings::STRING];
     emitter.pattern_id = plain.ids[strings::PATTERN];

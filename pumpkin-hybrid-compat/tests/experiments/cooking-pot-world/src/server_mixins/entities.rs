@@ -1,0 +1,209 @@
+//! A code mod's entity types: what `EntityType.Builder` makes of the mod's factory, and the key
+//! `Registry.register(BuiltInRegistries.ENTITY_TYPE, …)` gives it.
+
+use super::{Object, add, argument, constant};
+use pumpkin_hybrid_compat::aot::general_runtime::retain;
+use std::sync::{Mutex, PoisonError};
+
+/// An entity type a mod builds: its factory (the module's `EntityFactory`), category, size and
+/// tracking range; its key once registered.
+// The factory, category and size are what spawning the type reads (the entities stage).
+#[allow(dead_code)]
+struct ModEntityType {
+    factory: i64,
+    category: i64,
+    size: (f32, f32),
+    tracking_range: i32,
+    key: Option<String>,
+    /// Its default attributes (`FabricDefaultAttributeRegistry`): each attribute's key and the
+    /// base value the mod gives, else the attribute's own default.
+    attributes: Vec<(String, Option<f64>)>,
+}
+
+static TYPES: Mutex<Vec<ModEntityType>> = Mutex::new(Vec::new());
+
+/// The data slots entity classes define, in order: the class and the serializer's word.
+static DATA_SLOTS: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+
+/// The `AttributeSupplier.Builder`s being filled, by index.
+static ATTRIBUTE_BUILDERS: Mutex<Vec<Vec<(String, Option<f64>)>>> = Mutex::new(Vec::new());
+
+/// What `LivingEntity.createLivingAttributes()` starts from, in 1.21.1.
+const LIVING_ATTRIBUTES: [&str; 17] = [
+    "max_health",
+    "knockback_resistance",
+    "movement_speed",
+    "armor",
+    "armor_toughness",
+    "max_absorption",
+    "step_height",
+    "scale",
+    "gravity",
+    "safe_fall_distance",
+    "fall_damage_multiplier",
+    "jump_strength",
+    "oxygen_bonus",
+    "burning_time",
+    "explosion_knockback_resistance",
+    "water_movement_efficiency",
+    "movement_efficiency",
+];
+
+fn attribute_builder(attributes: Vec<(String, Option<f64>)>) -> i64 {
+    let mut builders = ATTRIBUTE_BUILDERS.lock().unwrap_or_else(PoisonError::into_inner);
+    builders.push(attributes);
+    add(Object::AttributeBuilder(builders.len() - 1))
+}
+
+fn float(word: i64) -> f32 {
+    f32::from_bits(word as u32)
+}
+
+pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[i64]) -> Option<Option<i64>> {
+    let builder = || match this {
+        Some(Object::ModEntityTypeBuilder(index)) => Some(index),
+        _ => None,
+    };
+    let answer = match (class, name) {
+        ("EntityType$Builder", "of") => {
+            retain();
+            let mut types = TYPES.lock().unwrap_or_else(PoisonError::into_inner);
+            // Vanilla's defaults: 0.6 × 1.8, tracked within 5 chunks.
+            types.push(ModEntityType {
+                factory: arguments[0],
+                category: arguments[1],
+                size: (0.6, 1.8),
+                tracking_range: 5,
+                key: None,
+                attributes: Vec::new(),
+            });
+            Some(add(Object::ModEntityTypeBuilder(types.len() - 1)))
+        }
+        ("EntityType$Builder", "sized") => {
+            let index = builder()?;
+            TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.size = (float(arguments[0]), float(arguments[1]));
+            Some(add(Object::ModEntityTypeBuilder(index)))
+        }
+        ("EntityType$Builder", "clientTrackingRange") => {
+            let index = builder()?;
+            TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.tracking_range = arguments[0] as i32;
+            Some(add(Object::ModEntityTypeBuilder(index)))
+        }
+        // What only the client or vanilla's spawning reads, which Pumpkin's entities decide.
+        // shortcut: not kept; keep them when Pumpkin runs a mod's entity by its type.
+        (
+            "EntityType$Builder",
+            "updateInterval" | "fireImmune" | "noSummon" | "noSave" | "canSpawnFarFromPlayer" | "immuneTo" | "eyeHeight"
+            | "ridingOffset" | "nameTagOffset" | "passengerAttachments" | "vehicleAttachment",
+        ) => Some(add(Object::ModEntityTypeBuilder(builder()?))),
+        ("EntityType$Builder", "build") => Some(add(Object::ModEntityType(builder()?))),
+        // `createLivingAttributes()` and `Mob.createMobAttributes()` through any entity class.
+        (_, "createLivingAttributes" | "createMobAttributes") => {
+            let mut attributes: Vec<(String, Option<f64>)> =
+                LIVING_ATTRIBUTES.iter().map(|name| (format!("minecraft:{name}"), None)).collect();
+            if name == "createMobAttributes" {
+                attributes.push(("minecraft:follow_range".into(), Some(16.0)));
+            }
+            Some(attribute_builder(attributes))
+        }
+        ("Attributes", field) if field.starts_with("static.") => {
+            let key = format!("minecraft:{}", field[7..].to_ascii_lowercase());
+            Some(add(Object::Attribute(key)))
+        }
+        // `add(attribute)` keeps its default; `add(attribute, base)` sets the base.
+        ("AttributeSupplier$Builder", "add") => {
+            let (Some(Object::AttributeBuilder(index)), Some(Object::Attribute(key))) = (this, argument(arguments[0])) else {
+                return Some(None);
+            };
+            let base = arguments.get(1).map(|word| f64::from_bits(*word as u64));
+            let mut builders = ATTRIBUTE_BUILDERS.lock().unwrap_or_else(PoisonError::into_inner);
+            let attributes = builders.get_mut(index)?;
+            attributes.retain(|(other, _)| *other != key);
+            attributes.push((key, base));
+            Some(add(Object::AttributeBuilder(index)))
+        }
+        ("FabricDefaultAttributeRegistry", "register") => {
+            let (Some(Object::ModEntityType(kind)), Some(Object::AttributeBuilder(index))) = (argument(arguments[0]), argument(arguments[1])) else {
+                return Some(None);
+            };
+            let attributes = ATTRIBUTE_BUILDERS.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.clone();
+            TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(kind)?.attributes = attributes;
+            Some(0)
+        }
+        // `SynchedEntityData.defineId(Foo.class, serializer)`: the class's next data slot.
+        // shortcut: numbered within the class alone; vanilla counts its superclasses' slots
+        // first, which the entities' sync to the client needs (the spawning stage).
+        ("SynchedEntityData", "defineId") => {
+            let owner = match argument(arguments[0]) {
+                Some(Object::HostedClass(class)) => class,
+                _ => super::MODULE.get()?.class_of(arguments[0])?.1?.to_owned(),
+            };
+            let mut slots = DATA_SLOTS.lock().unwrap_or_else(PoisonError::into_inner);
+            let index = slots.iter().filter(|(class, _)| *class == owner).count();
+            retain();
+            slots.push((owner.clone(), arguments[1]));
+            Some(add(Object::DataAccessor(owner, index)))
+        }
+        // Vanilla's data serializers and mob effects, each its own object.
+        // shortcut: an effect is its name alone; give it Pumpkin's effect when a mod applies one.
+        (owner @ ("EntityDataSerializers" | "MobEffects"), field) if field.starts_with("static.") => {
+            let package = if owner == "MobEffects" { "net/minecraft/world/effect" } else { "net/minecraft/network/syncher" };
+            let (class, name) = (format!("{package}/{owner}"), field[7..].to_owned());
+            Some(constant(Object::ServerConstant(class.clone(), name.clone()), move |known| {
+                matches!(known, Object::ServerConstant(c, n) if *c == class && *n == name)
+            }))
+        }
+        // `new MobEffectInstance(effect, duration, amplifier[, ambient, visible[, icon]])` and
+        // its copy: the effect by its `MobEffects` field, which `addEffect` gives Pumpkin.
+        ("MobEffectInstance", "<init>") => {
+            let made = match argument(arguments[0])? {
+                Object::ServerConstant(_, effect) => Object::EffectInstance(effect, arguments[1] as i32, arguments[2] as i32),
+                copy @ Object::EffectInstance(..) => copy,
+                _ => return Some(None),
+            };
+            Some(add(made))
+        }
+        ("MobEffectInstance", "getAmplifier" | "get.duration" | "getDuration" | "getEffect") => {
+            let Some(Object::EffectInstance(effect, duration, amplifier)) = this else { return Some(None) };
+            Some(match name {
+                "getAmplifier" => i64::from(amplifier),
+                "getEffect" => {
+                    let class = "net/minecraft/world/effect/MobEffects".to_owned();
+                    constant(Object::ServerConstant(class.clone(), effect.clone()), move |known| {
+                        matches!(known, Object::ServerConstant(c, n) if *c == class && *n == effect)
+                    })
+                }
+                _ => i64::from(duration),
+            })
+        }
+        ("MobEffectInstance", "instanceof") => Some(matches!(this, Some(Object::EffectInstance(..))).into()),
+        ("EntityDataAccessor", "instanceof") => Some(matches!(this, Some(Object::DataAccessor(..))).into()),
+        ("EntityType", "instanceof") => Some(matches!(this, Some(Object::ModEntityType(_))).into()),
+        ("Registry", "register")
+            if arguments.len() == 3
+                && matches!(argument(arguments[0]), Some(Object::BuiltInRegistry("minecraft:entity_type"))) =>
+        {
+            let (Some(Object::Identifier(id)), Some(Object::ModEntityType(index))) = (argument(arguments[1]), argument(arguments[2])) else {
+                return Some(None);
+            };
+            TYPES.lock().unwrap_or_else(PoisonError::into_inner).get_mut(index)?.key = Some(id);
+            Some(arguments[2])
+        }
+        _ => return None,
+    };
+    Some(answer)
+}
+
+/// The key of a mod's entity type, once registered.
+#[allow(dead_code)]
+pub(super) fn key(index: usize) -> Option<String> {
+    TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.key.clone()
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn floats_cross_as_their_bits() {
+        assert_eq!(super::float(i64::from(0.6f32.to_bits())), 0.6);
+    }
+}

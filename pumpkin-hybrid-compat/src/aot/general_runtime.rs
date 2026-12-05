@@ -375,6 +375,11 @@ impl GeneralModule {
     /// Whether a hosted class's objects are instances of `of`: the class itself, one of the
     /// JAR's interfaces it implements, or so its superclass's objects; for a server class, its
     /// own hierarchy (`server_is_a`).
+    /// A hosted class's superclass: another hosted class, or the server's it extends.
+    pub fn hosted_super(&self, class: &str) -> Option<&str> {
+        self.hosted_interfaces.get(class).map(|(parent, _)| parent.as_str()).filter(|parent| !parent.is_empty())
+    }
+
     pub fn hosted_is_a(&self, class: &str, of: &str) -> bool {
         if class == of {
             return true;
@@ -1215,6 +1220,10 @@ pub fn server_is_a(class: &str, of: &str) -> bool {
     while let Some(at) = pending.pop() {
         if at == of {
             return true;
+        }
+        // The table holds the server's classes; an enum's own interfaces are the JDK's.
+        if at == "java/lang/Enum" {
+            pending.extend(["java/lang/Comparable".to_owned(), "java/io/Serializable".to_owned()]);
         }
         if seen.insert(at.clone())
             && let Some(parents) = table.get(&at)

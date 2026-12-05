@@ -43,6 +43,10 @@ struct ModItem {
     class: String,
     properties: Properties,
     registered: Option<(u16, i64)>,
+    /// The fields of the mod's item class, as the module's words.
+    fields: std::collections::HashMap<String, i64>,
+    /// The block a mod's `BlockItem` places.
+    block: Option<super::deferred::BlockRef>,
 }
 
 static PROPERTIES: Mutex<Vec<Properties>> = Mutex::new(Vec::new());
@@ -52,6 +56,16 @@ static ITEMS: Mutex<Vec<ModItem>> = Mutex::new(Vec::new());
 pub(super) fn properties_stack(index: usize) -> Option<u8> {
     let properties = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
     Some(properties.get(index)?.stack.unwrap_or(64))
+}
+
+/// A mod's item of `class` with the properties at `index` and no block: what a block item of a
+/// block Pumpkin could not register becomes.
+pub(super) fn plain_item(class: &str, index: usize) -> Option<i64> {
+    let properties = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.clone();
+    pumpkin_hybrid_compat::aot::general_runtime::retain();
+    let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+    items.push(ModItem { class: class.to_owned(), properties, registered: None, fields: Default::default(), block: None });
+    Some(add(Object::ModItem(items.len() - 1)))
 }
 
 /// The stack size of an item of a mod's class, for `deferred`'s items.
@@ -120,12 +134,53 @@ pub(super) fn hosted_instance(class: &str, object: &Object) -> Option<i64> {
             let module = super::MODULE.get()?;
             Some(i64::from(module.hosted_is_a(&made, class)))
         }
+        // An object of a mod's class over a server class no model serves.
+        Object::Hosted(index) => {
+            let made = super::hosted_objects::class_of(*index)?;
+            Some(i64::from(super::MODULE.get()?.hosted_is_a(&made, class)))
+        }
         // A code mod's entrypoint is the loader's object of a hosted class.
         Object::Entrypoint => None,
         // A NeoForge event a mod made of its own subclass (`super::neoforge`).
         Object::NeoEvent(posted) => Some(i64::from(posted.is_a(class))),
         _ => Some(0),
     }
+}
+
+/// What mods registered into registries no model serves, by registry: the module's words.
+static MOD_ENTRIES: Mutex<Vec<(String, i64)>> = Mutex::new(Vec::new());
+
+/// The open iterators over registries: their entries and the next position.
+static ITERATORS: Mutex<Vec<(Vec<i64>, usize)>> = Mutex::new(Vec::new());
+
+pub(super) fn record_mod_entry(registry: &str, word: i64) {
+    MOD_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner).push((registry.to_owned(), word));
+}
+
+/// A registry's entries as the module sees them: vanilla's, then the mods'.
+// shortcut: only the villager professions are listed; add a registry's vanilla entries when a
+// mod iterates it.
+fn registry_entries(registry: &str) -> Option<Vec<i64>> {
+    const PROFESSIONS: [&str; 15] = [
+        "NONE", "ARMORER", "BUTCHER", "CARTOGRAPHER", "CLERIC", "FARMER", "FISHERMAN", "FLETCHER",
+        "LEATHERWORKER", "LIBRARIAN", "MASON", "NITWIT", "SHEPHERD", "TOOLSMITH", "WEAPONSMITH",
+    ];
+    let vanilla: Vec<i64> = match registry {
+        "minecraft:villager_profession" => PROFESSIONS
+            .iter()
+            .map(|name| {
+                // The server-side name the API bridge gives 1.21.1's class.
+                let class = "net/minecraft/world/entity/npc/villager/VillagerProfession".to_owned();
+                let name = (*name).to_owned();
+                constant(Object::ServerConstant(class.clone(), name.clone()), move |known| {
+                    matches!(known, Object::ServerConstant(c, n) if *c == class && *n == name)
+                })
+            })
+            .collect(),
+        _ => return None,
+    };
+    let mods = MOD_ENTRIES.lock().unwrap_or_else(PoisonError::into_inner);
+    Some(vanilla.into_iter().chain(mods.iter().filter(|(other, _)| other == registry).map(|(_, word)| *word)).collect())
 }
 
 /// The class a mod's item was made as.
@@ -152,6 +207,8 @@ fn item_id(object: &Object) -> Option<u16> {
             .registered
             .map(|(id, _)| id),
         Object::Item(item) => Some(item.id),
+        // A block item: the item Pumpkin linked to its block.
+        Object::ModBlockItem(block, _) => pumpkin_data::Block::from_name(block).map(|block| block.item_id).filter(|id| *id != 0),
         _ => None,
     }
 }
@@ -304,7 +361,23 @@ fn registry_of(field: &str) -> Option<&'static str> {
         "STRUCTURE_TYPE" => "minecraft:worldgen/structure_type",
         "STRUCTURE_PIECE" => "minecraft:worldgen/structure_piece",
         "STRUCTURE_PROCESSOR" => "minecraft:worldgen/structure_processor",
-        _ => return None,
+        "TRIGGER_TYPE" => "minecraft:trigger_type",
+        "ROOT_REGISTRY_NAME" => return None,
+        // The rest are named as their field, as vanilla's `Registries` keys are
+        // (`ENTITY_SUB_PREDICATE_TYPE` is `minecraft:entity_sub_predicate_type`).
+        other => {
+            static NAMED: Mutex<Vec<&'static str>> = Mutex::new(Vec::new());
+            let key = format!("minecraft:{}", other.to_ascii_lowercase());
+            let mut named = NAMED.lock().unwrap_or_else(PoisonError::into_inner);
+            match named.iter().find(|known| **known == key) {
+                Some(known) => known,
+                None => {
+                    let leaked: &'static str = Box::leak(key.into_boxed_str());
+                    named.push(leaked);
+                    leaked
+                }
+            }
+        }
     })
 }
 
@@ -593,6 +666,26 @@ pub(super) fn serve(
             _ => None,
         },
         ("Holder$Reference", "instanceof") => Some(matches!(this, Some(Object::Holder(_))).into()),
+        // Iterating a registry: vanilla's entries, then what mods registered into it.
+        ("Iterable", "iterator") if matches!(this, Some(Object::BuiltInRegistry(_))) => {
+            let Some(Object::BuiltInRegistry(registry)) = this else { return None };
+            let entries = registry_entries(registry)?;
+            let mut iterators = ITERATORS.lock().unwrap_or_else(PoisonError::into_inner);
+            iterators.push((entries, 0));
+            Some(add(Object::HostIterator(iterators.len() - 1)))
+        }
+        ("Iterator", "hasNext" | "next") if matches!(this, Some(Object::HostIterator(_))) => {
+            let Some(Object::HostIterator(index)) = this else { return None };
+            let mut iterators = ITERATORS.lock().unwrap_or_else(PoisonError::into_inner);
+            let (entries, at) = iterators.get_mut(index)?;
+            if name == "hasNext" {
+                Some(i64::from(*at < entries.len()))
+            } else {
+                let next = *entries.get(*at)?;
+                *at += 1;
+                Some(next)
+            }
+        }
         ("Registry", "instanceof") => Some(matches!(this, Some(Object::BuiltInRegistry(_))).into()),
         ("ResourceKey", "create") => match (first(), argument(arguments[1])) {
             (Some(Object::RegistryKey(_)), Some(Object::Identifier(id))) => {
@@ -600,6 +693,7 @@ pub(super) fn serve(
             }
             _ => None,
         },
+        ("ResourceKey", "instanceof") => Some(matches!(this, Some(Object::ResourceKey(_) | Object::RegistryKey(_))).into()),
         ("ResourceKey", "identifier") => match this? {
             Object::ResourceKey(id) => Some(add(Object::Identifier(id))),
             _ => None,
@@ -623,6 +717,37 @@ pub(super) fn serve(
         ("Item$Properties", "instanceof") => {
             Some(matches!(this, Some(Object::ItemProperties(_))).into())
         }
+        // `durability(n)`: one per stack, `n` uses, undamaged, as vanilla's.
+        ("Item$Properties", "durability") if matches!(this, Some(Object::ItemProperties(_))) => {
+            let Some(Object::ItemProperties(index)) = this else { return None };
+            let uses = i32::try_from(arguments[0]).ok()?;
+            let mut all = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner);
+            let properties = all.get_mut(index)?;
+            properties.stack = Some(1);
+            for (slot, value) in [(DataComponent::MaxDamage, uses), (DataComponent::Damage, 0)] {
+                properties.components.retain(|(other, _)| *other != slot);
+                properties.components.push((slot, ModValue::Int(value)));
+            }
+            drop(all);
+            Some(add(Object::ItemProperties(index)))
+        }
+        // A food's properties and what crafting leaves of the item.
+        // shortcut: not kept; eating a mod's food and its crafting remainder need the item's
+        // `FOOD` component and recipe remainder, the items stage.
+        ("FoodProperties$Builder", "<init>") => Some(add(Object::Inert)),
+        ("FoodProperties$Builder", _) if matches!(this, Some(Object::Inert)) => Some(add(Object::Inert)),
+        ("FoodProperties", "instanceof") if matches!(this, Some(Object::Inert)) => Some(1),
+        ("Item$Properties", "food" | "craftRemainder") if matches!(this, Some(Object::ItemProperties(_))) => {
+            let Some(Object::ItemProperties(index)) = this else { return None };
+            Some(add(Object::ItemProperties(index)))
+        }
+        // What the item's name looks like and whether lava burns it as an item entity.
+        // shortcut: not kept; the modded client draws the rarity from its own item. Keep
+        // `fireResistant` when Pumpkin's item entities read a mod item's components.
+        ("Item$Properties", "rarity" | "fireResistant") if matches!(this, Some(Object::ItemProperties(_))) => {
+            let Some(Object::ItemProperties(index)) = this else { return None };
+            Some(add(Object::ItemProperties(index)))
+        }
         ("Item$Properties", "stacksTo" | "setId" | "component") => (|| {
             let Some(Object::ItemProperties(index)) = this.clone() else {
                 return None;
@@ -634,15 +759,58 @@ pub(super) fn serve(
                 // The key is the one the item registers with.
                 "setId" => {}
                 _ => {
-                    let slot = super::components::slot(&first()?)?;
-                    let value = unboxed(arguments[1])?;
-                    properties.components.retain(|(other, _)| *other != slot);
-                    properties.components.push((slot, value));
+                    // shortcut: a component Pumpkin has no slot for yet, or whose value is an
+                    // object (a record of the mod, as `PokemonItem`'s), is not a default of
+                    // the registered item; the module's stacks set it. Keep it once mod
+                    // components carry objects.
+                    if let (Some(slot), Some(value)) = (first().as_ref().and_then(super::components::slot), unboxed(arguments[1])) {
+                        properties.components.retain(|(other, _)| *other != slot);
+                        properties.components.push((slot, value));
+                    }
                 }
             }
             drop(all);
             Some(add(Object::ItemProperties(index)))
         })(),
+        // A mod's item whose constructor is compiled (`mixins::hosted_constructors`): the
+        // server makes the object, then vanilla's `Item` constructor takes its properties.
+        // Any vanilla item class the mod's extends (`Item`, `BlockItem`, `ItemNameBlockItem`…).
+        (_, "pumpkin$new")
+            if descriptor.starts_with("()Lnet/minecraft/world/item/")
+                && descriptor.ends_with("Item;")
+                && !descriptor[28..].contains('/') =>
+        {
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+            items.push(ModItem { class: full_class.to_owned(), properties: Properties::default(), registered: None, fields: Default::default(), block: None });
+            Some(add(Object::ModItem(items.len() - 1)))
+        }
+        // The fields of a mod's item class.
+        (_, field) if field.starts_with("get.") && matches!(this, Some(Object::ModItem(_))) => {
+            let Some(Object::ModItem(index)) = this else { return None };
+            let items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+            Some(items.get(index)?.fields.get(&field[4..]).copied().unwrap_or(0))
+        }
+        (_, field) if field.starts_with("set.") && matches!(this, Some(Object::ModItem(_))) => {
+            let Some(Object::ModItem(index)) = this else { return None };
+            let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+            items.get_mut(index)?.fields.insert(field[4..].to_owned(), arguments[0]);
+            Some(0)
+        }
+        (_, "pumpkin$super") if matches!(this, Some(Object::ModItem(_))) => {
+            let Some(Object::ModItem(index)) = this else { return None };
+            let at = super::deferred::argument_of(descriptor, "Lnet/minecraft/world/item/Item$Properties;")?;
+            let Some(Object::ItemProperties(made)) = argument(*arguments.get(at)?) else { return None };
+            let properties = PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).get(made)?.clone();
+            // `BlockItem(block, properties)`: the block it places.
+            let block = super::deferred::argument_of(descriptor, "Lnet/minecraft/world/level/block/Block;")
+                .and_then(|at| super::deferred::BlockRef::of(*arguments.get(at)?));
+            let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+            let item = items.get_mut(index)?;
+            item.properties = properties;
+            item.block = block;
+            Some(0)
+        }
         // `new XPTomeItem(properties)`: a class of the mod whose constructor is `super(...)`.
         (_, "<init>")
             if descriptor.starts_with("(Lnet/minecraft/world/item/Item$Properties;)")
@@ -661,6 +829,8 @@ pub(super) fn serve(
                         class: full_class.to_owned(),
                         properties,
                         registered: None,
+                        fields: Default::default(),
+                        block: None,
                     });
                     let index = items.len() - 1;
                     drop(items);
@@ -668,6 +838,39 @@ pub(super) fn serve(
                 }
                 _ => None,
             }
+        }
+        // A vanilla item class's static factory (`SmithingTemplateItem.createArmorTrimTemplate`):
+        // an item of that class with the default properties.
+        (_, factory)
+            if full_class.starts_with("net/minecraft/world/item/")
+                && class.ends_with("Item")
+                && factory.starts_with("create")
+                && descriptor.ends_with(&format!(")L{full_class};")) =>
+        {
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+            items.push(ModItem { class: full_class.to_owned(), properties: Properties::default(), registered: None, fields: Default::default(), block: None });
+            Some(add(Object::ModItem(items.len() - 1)))
+        }
+        // Any other vanilla item class's constructor (`SmithingTemplateItem(texts…)`): an item
+        // of that class, with its `Item.Properties` wherever they are, else the default ones.
+        // shortcut: what the class adds (a template's texts) is not kept; the modded client
+        // shows it from its own item.
+        (_, "<init>")
+            if full_class.starts_with("net/minecraft/world/item/")
+                && class.ends_with("Item")
+                && descriptor.ends_with(&format!(")L{full_class};")) =>
+        {
+            let properties = super::deferred::argument_of(descriptor, "Lnet/minecraft/world/item/Item$Properties;")
+                .and_then(|at| match argument(*arguments.get(at)?) {
+                    Some(Object::ItemProperties(index)) => PROPERTIES.lock().unwrap_or_else(PoisonError::into_inner).get(index).cloned(),
+                    _ => None,
+                })
+                .unwrap_or_default();
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            let mut items = ITEMS.lock().unwrap_or_else(PoisonError::into_inner);
+            items.push(ModItem { class: full_class.to_owned(), properties, registered: None, fields: Default::default(), block: None });
+            Some(add(Object::ModItem(items.len() - 1)))
         }
         ("DataComponentType", "instanceof") => {
             Some(matches!(this, Some(Object::ComponentType(_))).into())
@@ -678,7 +881,8 @@ pub(super) fn serve(
         // `Registry.register(BuiltInRegistries.ITEM, id, item)`.
         ("Registry", "register")
             if arguments.len() == 3
-                && matches!(first(), Some(Object::BuiltInRegistry("minecraft:item"))) =>
+                && matches!(first(), Some(Object::BuiltInRegistry("minecraft:item")))
+                && matches!(argument(arguments[2]), Some(Object::ModItem(_))) =>
         {
             (|| {
                 let (Some(Object::Identifier(id)), Some(Object::ModItem(index))) =
@@ -707,12 +911,39 @@ pub(super) fn serve(
                 .map_err(|error| warn(&format!("objeto {id}: {error:?}")))
                 .ok()?;
                 item.registered = Some((registered.id, arguments[2]));
+                // A mod's `BlockItem`: its block drops and picks as it.
+                if let Some(block) = item.block.and_then(|block| match block {
+                    super::deferred::BlockRef::Vanilla(block) => Some(block),
+                    super::deferred::BlockRef::Mod(index) => super::deferred::registered_block(index),
+                }) {
+                    pumpkin_data::Block::link_dynamic_item(block.name, registered.id)
+                        .map_err(|error| warn(&format!("objeto {id}: {error:?}")))
+                        .ok()?;
+                }
                 Some(arguments[2])
             })()
         }
+        // `Registry.register(ITEM, key, new BlockItem(block, properties))`.
+        ("Registry", "register")
+            if arguments.len() == 3
+                && matches!(first(), Some(Object::BuiltInRegistry("minecraft:item")))
+                && matches!(argument(arguments[2]), Some(Object::ModBlockItem(..))) =>
+        {
+            let (Some(Object::Identifier(id)), Some(Object::ModBlockItem(block, stack))) = (argument(arguments[1]), argument(arguments[2])) else {
+                return None;
+            };
+            let registered = Item::register_dynamic(ItemRegistration { key: id.clone(), components: Vec::new(), max_stack_size: Some(stack) })
+                .map_err(|error| warn(&format!("objeto {id}: {error:?}")))
+                .ok()?;
+            pumpkin_data::Block::link_dynamic_item(&block, registered.id).map_err(|error| warn(&format!("objeto {id}: {error:?}"))).ok()?;
+            Some(arguments[2])
+        }
         // Creative tabs are the client's: the server registers nothing for them.
         ("CreativeModeTabs", _) | ("CreativeModeTab$TabVisibility", _) => Some(add(Object::Inert)),
+        ("FabricItemGroup", "builder") | ("CreativeModeTab", "builder") => Some(add(Object::Inert)),
+        ("CreativeModeTab$Builder", _) if matches!(this, Some(Object::Inert)) => Some(add(Object::Inert)),
         ("CreativeModeTabEvents", "modifyOutputEvent") => Some(add(Object::Inert)),
+        ("ItemGroupEvents", "modifyEntriesEvent" | "static.MODIFY_ENTRIES_ALL") => Some(add(Object::Inert)),
         ("Event", "register") if matches!(this, Some(Object::Inert)) => Some(0),
         // A translated text: in English where Collective has the key, as NeoForge's server
         // language has the mods' texts; else the key, as tooltips, which only the client shows.
@@ -729,9 +960,36 @@ pub(super) fn serve(
             };
             Some(add(Object::Text(super::collective::translate(&key, &values))))
         }
-        ("MutableComponent", "withStyle") => Some(add(this?)),
+        // A text is its string here: its style, copies and appends.
+        // shortcut: the style is not kept on the text (the client gets plain text); keep it
+        // when chat from a mod (battle messages) must show its colours, with Pumpkin's
+        // `TextComponent` in place of the string.
+        ("MutableComponent", "withStyle" | "setStyle" | "withColor") if matches!(this, Some(Object::Text(_))) => Some(add(this?)),
+        ("Component" | "MutableComponent", "copy" | "plainCopy") if matches!(this, Some(Object::Text(_))) => Some(add(this?)),
+        ("Component", "empty") if full_class.starts_with("net/minecraft/") => Some(add(Object::Text(String::new()))),
+        ("MutableComponent", "append") if full_class.starts_with("net/minecraft/") => {
+            let Some(Object::Text(mut text)) = this else { return None };
+            match argument(arguments[0]) {
+                Some(Object::Text(more)) => text.push_str(&more),
+                _ => text.push_str(&read_string(arguments[0])?),
+            }
+            Some(add(Object::Text(text)))
+        }
+        ("Component" | "MutableComponent", "getStyle") if matches!(this, Some(Object::Text(_))) => {
+            Some(constant(Object::TextStyle, |known| matches!(known, Object::TextStyle)))
+        }
+        ("Style", "static.EMPTY") => Some(constant(Object::TextStyle, |known| matches!(known, Object::TextStyle))),
+        ("Style", field) if field.starts_with("with") || field == "applyTo" => {
+            Some(constant(Object::TextStyle, |known| matches!(known, Object::TextStyle)))
+        }
+        ("Style", "getColor") => Some(0),
+        ("Style", "instanceof") => Some(matches!(this, Some(Object::TextStyle)).into()),
         // A colour by its index, as Collective's `ColourFunctions` gives it; the styles stay
         // inert, as only the client draws them.
+        // Vanilla's items: `Items.BOWL` is `bowl`.
+        ("Items", field) if field.starts_with("static.") && Item::from_registry_key(&field[7..].to_ascii_lowercase()).is_some() => {
+            Some(item(Item::from_registry_key(&field[7..].to_ascii_lowercase())?))
+        }
         ("ChatFormatting", _) if name.starts_with("static.") => Some(
             super::collective::colour_named(&name[7..]).unwrap_or_else(|| add(Object::Inert)),
         ),
@@ -849,14 +1107,31 @@ pub(super) fn serve(
             }
             _ => None,
         },
+        // A potion's stack, as `PotionContents.createItemStack(Items.POTION, Potions.WATER)`.
+        // shortcut: the potion's contents are not set on the stack; set Pumpkin's
+        // `PotionContents` component when a mod's brewing must make the real potion.
+        ("PotionContents", "createItemStack") => {
+            let item = Item::from_id(item_id(&first()?)?)?;
+            Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(1, item))))))
+        }
+        // `new ItemStack(item)` and `new ItemStack(item, count)`.
         ("ItemStack", "<init>")
-            if descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;)") =>
+            if descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;)") || descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;I)") =>
         {
-            let id = item_id(&first()?)?;
+            let object = first()?;
+            let Some(id) = item_id(&object) else {
+                let kind = match &object {
+                    Object::ModItem(index) => format!("ítem del mod {} sin registrar", item_class(*index).unwrap_or_default()),
+                    Object::ModBlockItem(block, _) => format!("ítem del bloque {block} sin enlazar"),
+                    Object::ModBlock(_) | Object::Block(_) => "un bloque".to_owned(),
+                    _ => "otro objeto".to_owned(),
+                };
+                warn(&format!("ItemStack de {kind}"));
+                return None;
+            };
             let item = Item::from_id(id)?;
-            Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(
-                1, item,
-            ))))))
+            let count = if descriptor.starts_with("(Lnet/minecraft/world/level/ItemLike;I)") { u8::try_from(arguments[1]).ok()? } else { 1 };
+            Some(add(Object::Stack(Rc::new(RefCell::new(ItemStack::new(count, item))))))
         }
         ("ItemStack", "static.EMPTY") => Some(add(Object::Stack(Rc::new(RefCell::new(
             ItemStack::EMPTY.clone(),
