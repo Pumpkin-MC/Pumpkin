@@ -644,20 +644,18 @@ impl VillagerEntity {
         if let Some(trade_set) = trade_set {
             let mut rng = StdRng::from_rng(&mut rand::rng());
             let mut remaining_trades = trade_set.trades.clone();
+            let amount = trade_set.amount.get_int(&mut rng).max(0) as usize;
             let mut added = 0;
-            while added < trade_set.amount && !remaining_trades.is_empty() {
+            while added < amount && !remaining_trades.is_empty() {
                 let index = rng.random_range(0..remaining_trades.len());
                 let trade = remaining_trades.remove(index);
                 if !trade.allowed_types.is_empty() && !trade.allowed_types.contains(&villager_type)
                 {
                     continue;
                 }
-                let mut base_cost_a = ItemStack::new(trade.wants.count as u8, trade.wants.item);
                 let mut output = ItemStack::new(trade.gives.count as u8, trade.gives.item);
-                let mut cost_b = trade
-                    .wants_b
-                    .as_ref()
-                    .map(|b| ItemStack::new(b.count as u8, b.item));
+                let mut additional_cost = 0;
+                let mut replaced_costs = None;
 
                 match &trade.modifier {
                     DynamicTradeModifier::None => {}
@@ -665,22 +663,17 @@ impl VillagerEntity {
                         let Some(items) = enchanted_book_offer_items(&mut rng) else {
                             continue;
                         };
-                        (base_cost_a, output, cost_b) = items;
+                        replaced_costs = Some((items.0, items.2));
+                        output = items.1;
                     }
                     DynamicTradeModifier::EnchantWithLevels { min, max } => {
-                        let Some((enchanted, additional_cost)) =
+                        let Some((enchanted, cost)) =
                             enchant_trade_item(&mut rng, trade.gives.item, *min, *max)
                         else {
                             continue;
                         };
                         output = enchanted;
-                        let count = i32::from(base_cost_a.item_count)
-                            .saturating_add(additional_cost)
-                            .clamp(0, i32::from(base_cost_a.get_max_stack_size()));
-                        if count == 0 {
-                            continue;
-                        }
-                        base_cost_a.set_count(count as u8);
+                        additional_cost = cost;
                     }
                     DynamicTradeModifier::ExplorationMap { destination } => {
                         let Some(map) = self.create_explorer_map(destination, &output) else {
@@ -703,16 +696,36 @@ impl VillagerEntity {
                     }
                     DynamicTradeModifier::Potion(potion) => apply_potion(&mut output, potion),
                 }
+
+                // `EnchantRandomly` still replaces the whole price with the
+                // old hardcoded book cost; everything else goes through
+                // `TradeCost#toItemCost` with what the modifier charged.
+                let (base_cost_a, cost_b) = if let Some(costs) = replaced_costs {
+                    costs
+                } else {
+                    let Some(cost_a) = trade.wants.to_item_cost(&mut rng, additional_cost) else {
+                        continue;
+                    };
+                    let cost_b = match trade.wants_b.as_ref() {
+                        Some(cost) => match cost.to_item_cost(&mut rng, 0) {
+                            Some(cost) => Some(cost),
+                            None => continue,
+                        },
+                        None => None,
+                    };
+                    (cost_a, cost_b)
+                };
+
                 new_offers.push(pumpkin_protocol::java::client::play::MerchantOffer {
                     base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
                     output: ItemStackSerializer(Cow::Owned(output)),
                     cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
                     reward_exp: true,
                     uses: 0,
-                    max_uses: trade.max_uses,
-                    xp: trade.xp,
+                    max_uses: trade.max_uses.get_int(&mut rng).max(1),
+                    xp: trade.xp.get_int(&mut rng).max(0),
                     special_price: 0,
-                    price_multiplier: trade.price_multiplier,
+                    price_multiplier: trade.price_multiplier.get_float(&mut rng).max(0.0),
                     demand: 0,
                 });
                 added += 1;
@@ -817,7 +830,13 @@ impl VillagerEntity {
         };
 
         let mut pop_xp = 3 + self.get_random().random_range(0..4);
-        let current_xp = self.xp.fetch_add(xp_gain, Ordering::Relaxed) + xp_gain;
+        let current_xp = self
+            .xp
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |xp| {
+                Some(xp.saturating_add(xp_gain))
+            })
+            .unwrap_or_else(|xp| xp)
+            .saturating_add(xp_gain);
         let villager_data = *self
             .villager_data
             .lock()
@@ -2004,12 +2023,62 @@ impl Mob for VillagerEntity {
 #[cfg(test)]
 #[allow(clippy::expect_used, clippy::unwrap_used)]
 mod tests {
+    use std::borrow::Cow;
+
     use pumpkin_data::data_component_impl::{EnchantmentsImpl, StoredEnchantmentsImpl};
+    use pumpkin_data::entity::EntityType;
     use pumpkin_data::villager::VillagerTradeModifier;
+    use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
     use pumpkin_protocol::java::client::play::Metadata;
+    use pumpkin_util::math::vector3::Vector3;
     use pumpkin_util::version::JavaMinecraftVersion;
 
     use super::*;
+    use crate::entity::ai::test_support::world;
+
+    #[tokio::test]
+    async fn completed_trade_saturates_villager_xp() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let villager = VillagerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::VILLAGER,
+        ));
+        villager
+            .offers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(pumpkin_protocol::java::client::play::MerchantOffer {
+                base_cost_a: ItemStackSerializer(Cow::Owned(ItemStack::new(1, &Item::EMERALD))),
+                output: ItemStackSerializer(Cow::Owned(ItemStack::new(1, &Item::BREAD))),
+                cost_b: None,
+                reward_exp: false,
+                uses: 0,
+                max_uses: 12,
+                xp: 1_073_741_824,
+                special_price: 0,
+                price_multiplier: 0.05,
+                demand: 0,
+            });
+
+        villager.complete_trade(0, &world, Uuid::nil());
+        assert_eq!(villager.xp.load(Ordering::Relaxed), 1_073_741_824);
+        villager
+            .increase_profession_level_on_update
+            .store(false, Ordering::Relaxed);
+        villager.complete_trade(0, &world, Uuid::nil());
+
+        assert_eq!(villager.xp.load(Ordering::Relaxed), i32::MAX);
+        assert!(
+            villager
+                .increase_profession_level_on_update
+                .load(Ordering::Relaxed)
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn villager_data_metadata_uses_the_villager_tracker_slot() {

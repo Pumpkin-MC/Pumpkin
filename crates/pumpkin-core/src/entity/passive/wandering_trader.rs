@@ -76,13 +76,7 @@ fn add_offers_from_dynamic_trades(
     while added < amount && !remaining.is_empty() {
         let index = rng.random_range(0..remaining.len());
         let trade = remaining.remove(index);
-
-        let base_cost_a = ItemStack::new(trade.wants.count as u8, trade.wants.item);
         let mut output = ItemStack::new(trade.gives.count as u8, trade.gives.item);
-        let cost_b = trade
-            .wants_b
-            .as_ref()
-            .map(|b| ItemStack::new(b.count as u8, b.item));
 
         match &trade.modifier {
             DynamicTradeModifier::RandomDyes => apply_random_dye(rng, &mut output),
@@ -100,16 +94,27 @@ fn add_offers_from_dynamic_trades(
             _ => {}
         }
 
+        let Some(base_cost_a) = trade.wants.to_item_cost(rng, 0) else {
+            continue;
+        };
+        let cost_b = match trade.wants_b.as_ref() {
+            Some(cost) => match cost.to_item_cost(rng, 0) {
+                Some(cost) => Some(cost),
+                None => continue,
+            },
+            None => None,
+        };
+
         offers.push(pumpkin_protocol::java::client::play::MerchantOffer {
             base_cost_a: ItemStackSerializer(Cow::Owned(base_cost_a)),
             output: ItemStackSerializer(Cow::Owned(output)),
             cost_b: cost_b.map(|stack| ItemStackSerializer(Cow::Owned(stack))),
             reward_exp: true,
             uses: 0,
-            max_uses: trade.max_uses,
-            xp: trade.xp,
+            max_uses: trade.max_uses.get_int(rng).max(1),
+            xp: trade.xp.get_int(rng).max(0),
             special_price: 0,
-            price_multiplier: trade.price_multiplier,
+            price_multiplier: trade.price_multiplier.get_float(rng).max(0.0),
             demand: 0,
         });
         added += 1;
@@ -304,12 +309,8 @@ impl WanderingTraderEntity {
             .as_ref()
             .and_then(|dm| dm.get_wandering_trader_trade_set("buying"))
         {
-            add_offers_from_dynamic_trades(
-                &mut offers,
-                &buying.trades,
-                buying.amount as usize,
-                &mut rng,
-            );
+            let amount = buying.amount.get_int(&mut rng).max(0) as usize;
+            add_offers_from_dynamic_trades(&mut offers, &buying.trades, amount, &mut rng);
         } else {
             add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_BUYING, 2, &mut rng);
         }
@@ -318,12 +319,8 @@ impl WanderingTraderEntity {
             .as_ref()
             .and_then(|dm| dm.get_wandering_trader_trade_set("uncommon"))
         {
-            add_offers_from_dynamic_trades(
-                &mut offers,
-                &uncommon.trades,
-                uncommon.amount as usize,
-                &mut rng,
-            );
+            let amount = uncommon.amount.get_int(&mut rng).max(0) as usize;
+            add_offers_from_dynamic_trades(&mut offers, &uncommon.trades, amount, &mut rng);
         } else {
             add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_UNCOMMON, 2, &mut rng);
         }
@@ -332,12 +329,8 @@ impl WanderingTraderEntity {
             .as_ref()
             .and_then(|dm| dm.get_wandering_trader_trade_set("common"))
         {
-            add_offers_from_dynamic_trades(
-                &mut offers,
-                &common.trades,
-                common.amount as usize,
-                &mut rng,
-            );
+            let amount = common.amount.get_int(&mut rng).max(0) as usize;
+            add_offers_from_dynamic_trades(&mut offers, &common.trades, amount, &mut rng);
         } else {
             add_offers_from_trade_set(&mut offers, TRADES_WANDERING_TRADER_COMMON, 5, &mut rng);
         }
