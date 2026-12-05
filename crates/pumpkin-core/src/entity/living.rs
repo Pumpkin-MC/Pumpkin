@@ -3028,7 +3028,7 @@ impl LivingEntity {
             self.entity.pose.store(EntityPose::Dying);
 
             if should_drop_loot {
-                self.drop_equipment(looting_level);
+                self.drop_equipment(has_player_kill, looting_level);
             }
             if perished && let Some(mob) = dyn_self.get_mob() {
                 mob.drop_inventory();
@@ -3058,7 +3058,7 @@ impl LivingEntity {
         }
     }
 
-    fn drop_equipment(&self, looting_level: u32) {
+    fn drop_equipment(&self, killed_by_player: bool, looting_level: u32) {
         let world = self.entity.world.load();
         let block_pos = self.entity.block_pos.load();
 
@@ -3084,26 +3084,29 @@ impl LivingEntity {
                 .unwrap_or(DEFAULT_EQUIPMENT_DROP_CHANCE);
             // A chance above 1.0 marks a guaranteed, undamaged drop.
             let preserved = chance > 1.0;
-            // Vanilla approximation: EnchantmentHelper.processEquipmentDropChance
-            // adds lootingLevel * 0.01 to the per-slot equipment drop chance.
+            if chance == 0.0 || !(killed_by_player || preserved) {
+                continue;
+            }
             chance += looting_level as f32 * 0.01;
-            chance = chance.min(1.0);
-            if !preserved && rand::random::<f32>() >= chance {
-                continue;
-            }
-            let mut item = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .equipment
-                .remove(slot)
-                .unwrap_or_else(|| ItemStack::EMPTY.clone());
-            if item.is_empty() {
-                continue;
-            }
-            if prevents_equipment_drop(&item) {
-                continue;
-            }
+            let mut item = {
+                let mut equipment = self
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let std::collections::hash_map::Entry::Occupied(entry) =
+                    equipment.equipment.entry(slot.clone())
+                else {
+                    continue;
+                };
+                let stack = entry.get();
+                if stack.is_empty()
+                    || prevents_equipment_drop(stack)
+                    || rand::random::<f32>() >= chance
+                {
+                    continue;
+                }
+                entry.remove()
+            };
             // Vanilla approximation: Mob.dropCustomDeathLoot applies random
             // damage to dropped equipment using two chained random calls:
             // setDamageValue(maxDamage - random.nextInt(1 + random.nextInt(max(maxDamage - 3, 1))))
@@ -5740,6 +5743,52 @@ pub(crate) fn prevents_equipment_drop(stack: &ItemStack) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn equipment_drops_respect_player_credit_and_disabled_slots()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::item::Item;
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let living = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::default(),
+            &EntityType::SKELETON,
+        ));
+        let bow = &EquipmentSlot::MAIN_HAND;
+        let helmet = &EquipmentSlot::HEAD;
+        {
+            let mut equipment = living.entity_equipment.lock().unwrap();
+            equipment.put(bow, ItemStack::new(1, &Item::BOW));
+            equipment.put(helmet, ItemStack::new(1, &Item::IRON_HELMET));
+        }
+        {
+            let mut chances = living.equipment_drop_chances.lock().unwrap();
+            chances.insert(bow.clone(), 1.0);
+            chances.insert(helmet.clone(), 2.0);
+        }
+        living.drop_equipment(false, 0);
+        assert!(!living.entity_equipment.lock().unwrap().get(bow).is_empty());
+        assert!(
+            living
+                .entity_equipment
+                .lock()
+                .unwrap()
+                .get(helmet)
+                .is_empty()
+        );
+
+        living
+            .equipment_drop_chances
+            .lock()
+            .unwrap()
+            .insert(bow.clone(), 0.0);
+        living.drop_equipment(true, 100);
+        assert!(!living.entity_equipment.lock().unwrap().get(bow).is_empty());
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     // ── bypasses_armor_durability ─────────────────────────────────────
 
