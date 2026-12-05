@@ -612,6 +612,30 @@ impl LivingEntity {
         succeeded
     }
 
+    fn resolve_player_responsible_for_damage(&self, attacker: Option<&dyn EntityBase>) {
+        use crate::entity::passive::{tamable::TamableAnimal, wolf::WolfEntity};
+
+        let Some(attacker) = attacker else { return };
+        let player = if let Some(player) = attacker.get_player() {
+            Some(player.gameprofile.id)
+        } else if let Some(wolf) = attacker.cast_any().downcast_ref::<WolfEntity>()
+            && wolf.is_tame()
+        {
+            wolf.get_owner()
+        } else {
+            return;
+        };
+        self.last_hurt_by_player.store(player);
+        self.last_hurt_by_player_memory_time.store(
+            if player.is_some() {
+                LAST_HURT_BY_PLAYER_MEMORY_TIME
+            } else {
+                0
+            },
+            Relaxed,
+        );
+    }
+
     pub fn get_last_hurt_by_player(&self) -> Option<Arc<crate::entity::player::Player>> {
         let uuid = self.last_hurt_by_player.load()?;
         self.entity.world.load().get_player_by_uuid(uuid)
@@ -4448,6 +4472,7 @@ impl LivingEntity {
         {
             self.set_last_hurt_by_mob(Some(attacker));
         }
+        self.resolve_player_responsible_for_damage(cause.or(source));
         let config = &server.advanced_config.pvp;
 
         // Vanilla flashes only for a full hit, not the rest landing within the cooldown
@@ -4612,10 +4637,6 @@ impl LivingEntity {
                     CustomStatistic::DamageDealt as i32,
                     (dmg_to_health * 10.0).round() as i32,
                 );
-                self.last_hurt_by_player
-                    .store(Some(attacker_player.gameprofile.id));
-                self.last_hurt_by_player_memory_time
-                    .store(LAST_HURT_BY_PLAYER_MEMORY_TIME, Relaxed);
             }
         }
 
@@ -5787,6 +5808,54 @@ mod tests {
             .insert(bow.clone(), 0.0);
         living.drop_equipment(true, 100);
         assert!(!living.entity_equipment.lock().unwrap().get(bow).is_empty());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn only_tamed_wolves_change_their_victims_player_credit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::passive::{tamable::TamableAnimal, wolf::WolfEntity};
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let victim = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::default(),
+            &EntityType::SKELETON,
+        ));
+        let wolf = WolfEntity::new(Entity::new(
+            world.clone(),
+            Vector3::default(),
+            &EntityType::WOLF,
+        ));
+        let owner = Uuid::new_v4();
+        wolf.set_tame(true);
+        wolf.set_owner(Some(owner));
+        let attack = || {
+            victim.hurt_cooldown.store(0, Relaxed);
+            victim.damage_with_context(
+                &victim,
+                1.0,
+                DamageType::MOB_ATTACK,
+                Some(wolf.as_ref()),
+                Some(wolf.as_ref()),
+                None,
+            );
+        };
+
+        attack();
+        assert_eq!(victim.last_hurt_by_player.load(), Some(owner));
+        assert_eq!(victim.last_hurt_by_player_memory_time.load(Relaxed), 100);
+        wolf.set_tame(false);
+        wolf.set_owner(None);
+        attack();
+        assert_eq!(victim.last_hurt_by_player.load(), Some(owner));
+        wolf.set_tame(true);
+        attack();
+        assert_eq!(victim.last_hurt_by_player.load(), None);
+        assert_eq!(victim.last_hurt_by_player_memory_time.load(Relaxed), 0);
         world.level.shutdown().await;
         Ok(())
     }
