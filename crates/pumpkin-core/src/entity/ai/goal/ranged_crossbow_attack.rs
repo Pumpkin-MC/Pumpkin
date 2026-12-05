@@ -54,19 +54,29 @@ impl RangedCrossbowAttackGoal {
         }
     }
 
-    fn is_holding_crossbow(mob: &dyn Mob) -> bool {
-        let equipment_guard = mob
+    /// Vanilla chooses the main hand first if both hands hold a crossbow.
+    fn held_crossbow(mob: &dyn Mob) -> Option<(Hand, ItemStack)> {
+        let equipment = mob
             .get_mob_entity()
             .living_entity
             .entity_equipment
-            .try_lock();
-        equipment_guard.is_ok_and(|equipment| {
-            equipment.get(&EquipmentSlot::MAIN_HAND).item.id == Item::CROSSBOW.id
-                || equipment.get(&EquipmentSlot::OFF_HAND).item.id == Item::CROSSBOW.id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        [
+            (Hand::Right, &EquipmentSlot::MAIN_HAND),
+            (Hand::Left, &EquipmentSlot::OFF_HAND),
+        ]
+        .into_iter()
+        .find_map(|(hand, slot)| {
+            let stack = equipment.equipment.get(slot)?;
+            (stack.item == &Item::CROSSBOW).then(|| (hand, stack.clone()))
         })
     }
 
     fn shoot(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
+        let Some((_, weapon)) = Self::held_crossbow(mob) else {
+            return;
+        };
         let entity = mob.get_entity();
         let world = entity.world.load();
         let world_full = entity.world.load_full();
@@ -75,35 +85,18 @@ impl RangedCrossbowAttackGoal {
         let target_entity = target.get_entity();
         let target_pos = target_entity.pos.load();
 
-        let equipment_guard = mob
-            .get_mob_entity()
-            .living_entity
-            .entity_equipment
-            .try_lock();
-        let weapon_opt = equipment_guard
-            .as_ref()
-            .ok()
-            .map(|eq| eq.get(&EquipmentSlot::MAIN_HAND));
-
         let arrow_entity = Entity::new(world.clone(), mob_pos, &EntityType::ARROW);
         let projectile = ItemStack::new(1, &Item::ARROW);
-        let arrow = if let Some(ref weapon) = weapon_opt {
-            ArrowEntity::new_shot_with_weapon(
-                arrow_entity,
-                entity,
-                &projectile,
-                weapon,
-                ArrowPickup::Allowed,
-            )
-        } else {
-            ArrowEntity::new_shot(arrow_entity, entity, &projectile, ArrowPickup::Allowed)
-        };
-
-        if let Some(ref item) = weapon_opt {
-            arrow.set_pierce_level(
-                crate::enchantment::EnchantmentHelper::process_projectile_piercing(item, 0),
-            );
-        }
+        let arrow = ArrowEntity::new_shot_with_weapon(
+            arrow_entity,
+            entity,
+            &projectile,
+            &weapon,
+            ArrowPickup::Allowed,
+        );
+        arrow.set_pierce_level(
+            crate::enchantment::EnchantmentHelper::process_projectile_piercing(&weapon, 0),
+        );
         arrow.apply_on_projectile_spawned(&projectile);
         if entity.is_on_fire() {
             arrow.set_flame(true);
@@ -159,7 +152,7 @@ impl Goal for RangedCrossbowAttackGoal {
         if !target.get_entity().is_alive() {
             return false;
         }
-        Self::is_holding_crossbow(mob)
+        Self::held_crossbow(mob).is_some()
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
@@ -167,7 +160,7 @@ impl Goal for RangedCrossbowAttackGoal {
         let Some(target) = target else {
             return false;
         };
-        target.get_entity().is_alive() && Self::is_holding_crossbow(mob)
+        target.get_entity().is_alive() && Self::held_crossbow(mob).is_some()
     }
 
     fn start(&mut self, _mob: &dyn Mob) {
@@ -239,21 +232,10 @@ impl Goal for RangedCrossbowAttackGoal {
 
         match self.state {
             CrossbowState::Uncharged => {
-                if !needs_to_move {
-                    let stack = mob
-                        .get_mob_entity()
+                if !needs_to_move && let Some((hand, stack)) = Self::held_crossbow(mob) {
+                    mob.get_mob_entity()
                         .living_entity
-                        .entity_equipment
-                        .try_lock()
-                        .map_or_else(
-                            |_| ItemStack::EMPTY.clone(),
-                            |eq| eq.get(&EquipmentSlot::MAIN_HAND),
-                        );
-                    mob.get_mob_entity().living_entity.set_active_hand(
-                        Hand::Right,
-                        stack,
-                        i32::MAX,
-                    );
+                        .set_active_hand(hand, stack, i32::MAX);
                     self.state = CrossbowState::Charging;
                     self.charge_ticks = 0;
                     if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
@@ -310,5 +292,105 @@ impl Goal for RangedCrossbowAttackGoal {
 
     fn controls(&self) -> Controls {
         self.goal_control
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{
+        ai::test_support, living::LivingEntity, mob::pillager::PillagerEntity,
+        projectile::ProjectileHit,
+    };
+    use pumpkin_data::{Enchantment, data_component_impl::EnchantmentsImpl};
+    use pumpkin_nbt::compound::NbtCompound;
+    use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
+    use pumpkin_world::chunk::ChunkData;
+    use std::borrow::Cow;
+
+    #[tokio::test]
+    async fn pillager_charges_and_fires_the_crossbow_in_its_selected_hand()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let pos = Vector3::new(1.0, 64.0, 1.0);
+        let mut sword = ItemStack::new(1, &Item::IRON_SWORD);
+        sword.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(&Enchantment::SHARPNESS, 5)]),
+        });
+        let mut piercing = ItemStack::new(1, &Item::CROSSBOW);
+        piercing.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(&Enchantment::PIERCING, 3)]),
+        });
+
+        for (main_hand, expected_hand, pierce_level) in [
+            (sword, Hand::Left, 3),
+            (ItemStack::new(1, &Item::CROSSBOW), Hand::Right, 0),
+        ] {
+            let pillager =
+                PillagerEntity::new(Entity::new(world.clone(), pos, &EntityType::PILLAGER));
+            let mob = &pillager.mob_entity;
+            mob.set_item_slot(&EquipmentSlot::MAIN_HAND, main_hand);
+            mob.set_item_slot(&EquipmentSlot::OFF_HAND, piercing.clone());
+            let target_pos = Vector3::new(1.0, 64.0, 5.0);
+            let victim = Arc::new(LivingEntity::new(Entity::new(
+                world.clone(),
+                target_pos,
+                &EntityType::VILLAGER,
+            )));
+            mob.set_target(Some(victim.clone()));
+
+            let mut goal = RangedCrossbowAttackGoal::new(1.0, 8.0);
+            assert!(goal.can_start(pillager.as_ref()));
+            goal.start(pillager.as_ref());
+            for _ in 0..5 {
+                goal.tick(pillager.as_ref());
+            }
+            assert_eq!(
+                *mob.living_entity
+                    .active_hand
+                    .lock()
+                    .map_err(|e| e.to_string())?,
+                Some(expected_hand)
+            );
+
+            // The goal waits up to 39 ticks after its 25-tick charge.
+            let before = world.entities.load().len();
+            for _ in 0..70 {
+                goal.tick(pillager.as_ref());
+                if world.entities.load().len() > before {
+                    break;
+                }
+            }
+            let entities = world.entities.load();
+            assert_eq!(entities.len(), before + 1);
+            let arrow = entities.last().expect("fired arrow");
+            assert_eq!(arrow.get_entity().entity_type, &EntityType::ARROW);
+            let mut nbt = NbtCompound::new();
+            arrow.write_nbt(&mut nbt);
+            assert_eq!(
+                nbt.get_compound("weapon").and_then(|w| w.get_string("id")),
+                Some("minecraft:crossbow")
+            );
+            assert_eq!(nbt.get_byte("PierceLevel"), Some(pierce_level));
+            arrow
+                .get_entity()
+                .velocity
+                .store(Vector3::new(1.0, 0.0, 0.0));
+            let health = victim.health.load();
+            arrow.on_hit(ProjectileHit::Entity {
+                entity: victim.clone(),
+                hit_pos: target_pos,
+                normal: Vector3::new(-1.0, 0.0, 0.0),
+            });
+            assert_eq!(health - victim.health.load(), 2.0);
+        }
+        world.level.shutdown().await;
+        Ok(())
     }
 }
