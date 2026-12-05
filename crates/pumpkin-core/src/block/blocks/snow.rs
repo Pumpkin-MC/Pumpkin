@@ -25,7 +25,7 @@ impl BlockBehaviour for LayeredSnowBlock {
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        placement_state(args.block, args.replacing)
+        placement_state(args.block, &args.replacing)
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
@@ -57,9 +57,9 @@ fn can_update_at_layers(layers: u8, direction: BlockDirection) -> bool {
     layers < 8 && direction == BlockDirection::Up
 }
 
-fn placement_state(block: &Block, replacing: BlockIsReplacing) -> BlockStateId {
+fn placement_state(block: &Block, replacing: &BlockIsReplacing) -> BlockStateId {
     if let BlockIsReplacing::Itself(state_id) = replacing {
-        let mut props = SnowLikeProperties::from_state_id(state_id);
+        let mut props = SnowLikeProperties::from_state_id(*state_id);
         props.layers = (props.layers + 1).min(8);
         return props.to_state_id(block);
     }
@@ -99,7 +99,7 @@ mod tests {
 
     #[test]
     fn first_snow_placement_has_one_layer() {
-        let state_id = placement_state(&Block::SNOW, BlockIsReplacing::None);
+        let state_id = placement_state(&Block::SNOW, &BlockIsReplacing::None);
         assert_eq!(SnowLikeProperties::from_state_id(state_id).layers, 1);
     }
 
@@ -119,13 +119,13 @@ mod tests {
 
     #[test]
     fn snow_layers_stack_to_eight_but_not_nine() {
-        let mut state_id = placement_state(&Block::SNOW, BlockIsReplacing::None);
+        let mut state_id = placement_state(&Block::SNOW, &BlockIsReplacing::None);
         for layers in 2..=8 {
             assert!(can_update_at_layers(
                 SnowLikeProperties::from_state_id(state_id).layers,
                 BlockDirection::Up
             ));
-            state_id = placement_state(&Block::SNOW, BlockIsReplacing::Itself(state_id));
+            state_id = placement_state(&Block::SNOW, &BlockIsReplacing::Itself(state_id));
             assert_eq!(SnowLikeProperties::from_state_id(state_id).layers, layers);
         }
 
@@ -133,7 +133,7 @@ mod tests {
         assert_eq!(
             SnowLikeProperties::from_state_id(placement_state(
                 &Block::SNOW,
-                BlockIsReplacing::Itself(state_id)
+                &BlockIsReplacing::Itself(state_id)
             ))
             .layers,
             8
