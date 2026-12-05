@@ -60,15 +60,7 @@ async fn main() -> ExitCode {
     harness::spawn_java_listener(listener, server.clone(), cancel.clone(), &tasks);
 
     let mut summary_lines = Vec::new();
-    let explosion_knockback_only =
-        std::env::args().any(|argument| argument == "--explosion-knockback-only");
-    let result = bot_tests::run_bot_tests(
-        &server,
-        local_addr,
-        &mut summary_lines,
-        explosion_knockback_only,
-    )
-    .await;
+    let result = bot_tests::run_bot_tests(&server, local_addr, &mut summary_lines).await;
 
     cancel.cancel();
     for player in server.get_all_players() {

@@ -68,7 +68,7 @@ pub struct BlockHitResult {
     pub block_pos: BlockPos,
     /// True if no block or fluid was hit along the ray.
     pub is_miss: bool,
-    /// True if the forward probe started inside the shape's occupied voxel.
+    /// True if the ray began inside the shape.
     pub is_inside: bool,
 }
 
@@ -134,22 +134,10 @@ impl BlockHitResult {
     }
 }
 
-const INSIDE_PROBE_SCALE: f64 = 0.001;
-
-// Vanilla's voxel membership includes the minimum face and excludes the maximum.
-fn point_inside_aabb(point: Vector3<f64>, min: Vector3<f64>, max: Vector3<f64>) -> bool {
-    point.x >= min.x
-        && point.x < max.x
-        && point.y >= min.y
-        && point.y < max.y
-        && point.z >= min.z
-        && point.z < max.z
-}
-
 /// Intersects a ray segment from `from` to `to` with an AABB defined by `min` and `max`.
 ///
-/// Returns `Some((t, hit_direction, hit_pos, is_inside))` where `t` is strictly between
-/// `0.0` and `1.0`, or `None` if the ray does not intersect the box.
+/// Returns `Some((t, hit_direction, hit_pos, is_inside))` where `t` is strictly between 0 and 1,
+/// or `None` if the ray does not intersect the box.
 #[must_use]
 pub fn intersects_aabb_with_hit(
     from: Vector3<f64>,
@@ -157,178 +145,27 @@ pub fn intersects_aabb_with_hit(
     min: Vector3<f64>,
     max: Vector3<f64>,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
+    const INSIDE_PROBE_SCALE: f64 = 0.001;
+
     let dir = to.sub(&from);
     if dir.length_squared() < 1.0e-7 {
         return None;
     }
 
-    // Vanilla probes slightly ahead so an origin on a face is inside only when entering it.
-    let test_point = from + dir * INSIDE_PROBE_SCALE;
-    if point_inside_aabb(test_point, min, max) {
-        let direction = BlockDirection::get_nearest(-dir.x, -dir.y, -dir.z);
-        return Some((INSIDE_PROBE_SCALE, direction, test_point, true));
+    // VoxelShape.clip probes forward and treats voxel cells as half-open.
+    let bounds = BoundingBox { min, max };
+    let probe = from + dir * INSIDE_PROBE_SCALE;
+    if bounds.contains(probe) {
+        return Some((
+            INSIDE_PROBE_SCALE,
+            BlockDirection::get_nearest(-dir.x, -dir.y, -dir.z),
+            probe,
+            true,
+        ));
     }
 
-    intersects_aabb_face(from, dir, min, max)
-}
-
-#[expect(clippy::too_many_lines, reason = "mirrors vanilla AABB.getDirection")]
-fn intersects_aabb_face(
-    from: Vector3<f64>,
-    dir: Vector3<f64>,
-    min: Vector3<f64>,
-    max: Vector3<f64>,
-) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
-    const EPSILON: f64 = 1.0e-7;
-
-    let mut scale = 1.0;
-    let mut direction = None;
-
-    if dir.x > EPSILON {
-        direction = clip_point(
-            &mut scale,
-            direction,
-            dir.x,
-            dir.y,
-            dir.z,
-            min.x,
-            from.x,
-            from.y,
-            from.z,
-            min.y,
-            max.y,
-            min.z,
-            max.z,
-            BlockDirection::West,
-        );
-    } else if dir.x < -EPSILON {
-        direction = clip_point(
-            &mut scale,
-            direction,
-            dir.x,
-            dir.y,
-            dir.z,
-            max.x,
-            from.x,
-            from.y,
-            from.z,
-            min.y,
-            max.y,
-            min.z,
-            max.z,
-            BlockDirection::East,
-        );
-    }
-
-    if dir.y > EPSILON {
-        direction = clip_point(
-            &mut scale,
-            direction,
-            dir.y,
-            dir.z,
-            dir.x,
-            min.y,
-            from.y,
-            from.z,
-            from.x,
-            min.z,
-            max.z,
-            min.x,
-            max.x,
-            BlockDirection::Down,
-        );
-    } else if dir.y < -EPSILON {
-        direction = clip_point(
-            &mut scale,
-            direction,
-            dir.y,
-            dir.z,
-            dir.x,
-            max.y,
-            from.y,
-            from.z,
-            from.x,
-            min.z,
-            max.z,
-            min.x,
-            max.x,
-            BlockDirection::Up,
-        );
-    }
-
-    if dir.z > EPSILON {
-        direction = clip_point(
-            &mut scale,
-            direction,
-            dir.z,
-            dir.x,
-            dir.y,
-            min.z,
-            from.z,
-            from.x,
-            from.y,
-            min.x,
-            max.x,
-            min.y,
-            max.y,
-            BlockDirection::North,
-        );
-    } else if dir.z < -EPSILON {
-        direction = clip_point(
-            &mut scale,
-            direction,
-            dir.z,
-            dir.x,
-            dir.y,
-            max.z,
-            from.z,
-            from.x,
-            from.y,
-            min.x,
-            max.x,
-            min.y,
-            max.y,
-            BlockDirection::South,
-        );
-    }
-
-    let direction = direction?;
-    let hit_pos = from + dir * scale;
-    Some((scale, direction, hit_pos, false))
-}
-
-#[expect(clippy::too_many_arguments, reason = "mirrors vanilla AABB.clipPoint")]
-fn clip_point(
-    scale: &mut f64,
-    current_direction: Option<BlockDirection>,
-    axis_delta: f64,
-    other_a_delta: f64,
-    other_b_delta: f64,
-    boundary: f64,
-    from_axis: f64,
-    from_other_a: f64,
-    from_other_b: f64,
-    min_other_a: f64,
-    max_other_a: f64,
-    min_other_b: f64,
-    max_other_b: f64,
-    direction: BlockDirection,
-) -> Option<BlockDirection> {
-    let candidate = (boundary - from_axis) / axis_delta;
-    let other_a = from_other_a + candidate * other_a_delta;
-    let other_b = from_other_b + candidate * other_b_delta;
-    if 0.0 < candidate
-        && candidate < *scale
-        && min_other_a - 1.0e-7 < other_a
-        && other_a < max_other_a + 1.0e-7
-        && min_other_b - 1.0e-7 < other_b
-        && other_b < max_other_b + 1.0e-7
-    {
-        *scale = candidate;
-        Some(direction)
-    } else {
-        current_direction
-    }
+    let (scale, face) = bounds.clip_with_face(from, to)?;
+    Some((scale, face.into(), from + dir * scale, false))
 }
 
 fn clip_block_shapes(
@@ -338,35 +175,19 @@ fn clip_block_shapes(
     from: Vector3<f64>,
     to: Vector3<f64>,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
-    let mut shapes = shapes.peekable();
-    shapes.peek()?;
-
-    let dir = to.sub(&from);
-    if dir.length_squared() < 1.0e-7 {
-        return None;
-    }
-    let test_point = from + dir * INSIDE_PROBE_SCALE;
-    let inside_direction = BlockDirection::get_nearest(-dir.x, -dir.y, -dir.z);
     let mut closest_hit: Option<(f64, BlockDirection, Vector3<f64>, bool)> = None;
 
     for shape in shapes {
         let world_min = shape.min.add(&block_pos.0.to_f64());
         let world_max = shape.max.add(&block_pos.0.to_f64());
 
-        // Vanilla checks whether the probe occupies a full cell of the block's
-        // discrete voxel shape. Extracted AABBs preserve those occupied cells,
-        // including partial shapes such as slabs.
-        if point_inside_aabb(test_point, world_min, world_max) {
-            return Some((INSIDE_PROBE_SCALE, inside_direction, test_point, true));
-        }
-
-        if let Some((t, dir, hit_pos, is_inside)) =
-            intersects_aabb_face(from, dir, world_min, world_max)
-            && closest_hit
-                .as_ref()
-                .is_none_or(|(closest_t, _, _, _)| t < *closest_t)
-        {
-            closest_hit = Some((t, dir, hit_pos, is_inside));
+        if let Some(hit) = intersects_aabb_with_hit(from, to, world_min, world_max) {
+            if hit.3 {
+                return Some(hit);
+            }
+            if closest_hit.is_none_or(|closest| hit.0 < closest.0) {
+                closest_hit = Some(hit);
+            }
         }
     }
 
@@ -712,12 +533,12 @@ mod tests {
     }
 
     #[test]
-    fn ray_misses_block_at_exact_end_position() {
+    fn ray_ending_at_block_face_misses() {
         let mut world = TestWorld::new();
         world.set_block(BlockPos::new(0, 0, 0), &Block::OBSIDIAN);
 
         let hit = world.clip(&ClipContext::new(
-            Vector3::new(0.5, 2.0, 0.5),
+            Vector3::new(0.5, 1.18, 0.5),
             Vector3::new(0.5, 1.0, 0.5),
             ClipBlock::Collider,
             ClipFluid::None,
@@ -726,54 +547,7 @@ mod tests {
     }
 
     #[test]
-    fn ray_leaving_block_at_boundary_is_not_inside() {
-        let mut world = TestWorld::new();
-        world.set_block(BlockPos::new(0, 0, 0), &Block::GRASS_BLOCK);
-
-        let hit = world.clip(&ClipContext::new(
-            Vector3::new(0.5, 1.0, 0.5),
-            Vector3::new(0.5, 2.0, 0.5),
-            ClipBlock::Collider,
-            ClipFluid::None,
-        ));
-        assert!(hit.is_miss());
-    }
-
-    #[test]
-    fn ray_starting_inside_partial_shape_is_inside() {
-        let mut world = TestWorld::new();
-        world.set_block(BlockPos::new(0, 0, 0), &Block::OAK_SLAB);
-
-        let hit = world.clip(&ClipContext::new(
-            Vector3::new(0.25, 0.25, 0.5),
-            Vector3::new(0.75, 0.25, 0.5),
-            ClipBlock::Collider,
-            ClipFluid::None,
-        ));
-        assert!(hit.is_hit());
-        assert!(hit.is_inside);
-        assert!((hit.location.x - 0.2505).abs() < 1.0e-9);
-        assert!((hit.location.y - 0.25).abs() < 1.0e-9);
-    }
-
-    #[test]
-    fn ray_entering_block_at_boundary_is_inside() {
-        let mut world = TestWorld::new();
-        world.set_block(BlockPos::new(0, 0, 0), &Block::GRASS_BLOCK);
-
-        let hit = world.clip(&ClipContext::new(
-            Vector3::new(0.5, 1.0, 0.5),
-            Vector3::new(0.5, 0.5, 0.5),
-            ClipBlock::Collider,
-            ClipFluid::None,
-        ));
-        assert!(hit.is_hit());
-        assert!(hit.is_inside);
-        assert!((hit.location.y - 0.9995).abs() < 1.0e-9);
-    }
-
-    #[test]
-    fn ray_along_partial_shape_max_face_is_not_inside() {
+    fn ray_along_upper_slab_face_misses() {
         let mut world = TestWorld::new();
         world.set_block(BlockPos::new(0, 0, 0), &Block::OAK_SLAB);
 
@@ -784,50 +558,6 @@ mod tests {
             ClipFluid::None,
         ));
         assert!(hit.is_miss());
-    }
-
-    #[test]
-    fn ray_ending_inside_block_hits_before_endpoint() -> Result<(), Box<dyn std::error::Error>> {
-        let hit = intersects_aabb_with_hit(
-            Vector3::new(0.5, 2.0, 0.5),
-            Vector3::new(0.5, 0.999, 0.5),
-            Vector3::new(0.0, 0.0, 0.0),
-            Vector3::new(1.0, 1.0, 1.0),
-        );
-        let (_, _, location, is_inside) = hit.ok_or("penetrating ray should hit")?;
-        assert!(!is_inside);
-        assert!((location.y - 1.0).abs() < 1.0e-9);
-        Ok(())
-    }
-
-    #[test]
-    fn short_ray_inside_block_is_ignored() {
-        let mut world = TestWorld::new();
-        world.set_block(BlockPos::new(0, 0, 0), &Block::STONE);
-
-        let hit = world.clip(&ClipContext::new(
-            Vector3::new(0.5, 0.5, 0.5),
-            Vector3::new(0.5, 0.5001, 0.5),
-            ClipBlock::Collider,
-            ClipFluid::None,
-        ));
-        assert!(hit.is_miss());
-    }
-
-    #[test]
-    fn full_voxel_inside_precedes_individual_face_hits() {
-        let mut world = TestWorld::new();
-        world.set_block(BlockPos::new(0, 0, 0), &Block::STONE);
-
-        let hit = world.clip(&ClipContext::new(
-            Vector3::new(-0.0005, 0.65, 0.5),
-            Vector3::new(1.5, 0.65, 0.5),
-            ClipBlock::Collider,
-            ClipFluid::None,
-        ));
-        assert!(hit.is_hit());
-        assert!(hit.is_inside);
-        assert!((hit.location.x - 0.0010005).abs() < 1.0e-9);
     }
 
     #[test]

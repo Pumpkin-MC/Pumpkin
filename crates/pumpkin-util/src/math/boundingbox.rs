@@ -1,4 +1,4 @@
-use crate::math::vector3::Axis;
+use crate::{BlockDirection, math::vector3::Axis};
 
 use super::{position::BlockPos, vector3::Vector3};
 
@@ -505,20 +505,40 @@ impl BoundingBox {
     /// Where the segment first enters this box. A segment starting inside never hits.
     #[must_use]
     pub fn clip(&self, from: Vector3<f64>, to: Vector3<f64>) -> Option<Vector3<f64>> {
+        self.clip_with_face(from, to)
+            .map(|(scale, _)| from + (to - from) * scale)
+    }
+
+    /// Returns the segment fraction and face of the first entry into the box.
+    #[must_use]
+    pub fn clip_with_face(
+        &self,
+        from: Vector3<f64>,
+        to: Vector3<f64>,
+    ) -> Option<(f64, BlockDirection)> {
         let min = [self.min.x, self.min.y, self.min.z];
         let max = [self.max.x, self.max.y, self.max.z];
         let origin = [from.x, from.y, from.z];
         let delta = [to.x - from.x, to.y - from.y, to.z - from.z];
         let mut scale = 1.0;
-        let mut hit = false;
-        for axis in 0..3 {
+        let mut face = None;
+        let faces = [
+            (BlockDirection::West, BlockDirection::East),
+            (BlockDirection::Down, BlockDirection::Up),
+            (BlockDirection::North, BlockDirection::South),
+        ];
+        for (axis, (min_face, max_face)) in faces.into_iter().enumerate() {
             if delta[axis] > 1.0e-7 {
-                hit |= Self::clip_point(&mut scale, axis, min[axis], &origin, &delta, &min, &max);
-            } else if delta[axis] < -1.0e-7 {
-                hit |= Self::clip_point(&mut scale, axis, max[axis], &origin, &delta, &min, &max);
+                if Self::clip_point(&mut scale, axis, min[axis], &origin, &delta, &min, &max) {
+                    face = Some(min_face);
+                }
+            } else if delta[axis] < -1.0e-7
+                && Self::clip_point(&mut scale, axis, max[axis], &origin, &delta, &min, &max)
+            {
+                face = Some(max_face);
             }
         }
-        hit.then(|| from.add(&(to.sub(&from) * scale)))
+        face.map(|face| (scale, face))
     }
 
     fn clip_point(

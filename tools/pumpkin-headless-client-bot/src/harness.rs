@@ -8,13 +8,12 @@ use pumpkin_core::{
     server::Server,
 };
 use pumpkin_data::dimension::Dimension;
-use pumpkin_util::{PermissionLvl, math::vector2::Vector2, world_seed::Seed};
+use pumpkin_util::{PermissionLvl, math::vector2::Vector2};
 use tokio::net::TcpListener;
 use tokio_util::{sync::CancellationToken, task::TaskTracker};
 
 pub fn test_configs(temp_dir: &tempfile::TempDir) -> (BasicConfiguration, AdvancedConfiguration) {
     let basic_config = BasicConfiguration {
-        seed: Seed(0),
         default_level_name: temp_dir.path().to_string_lossy().into_owned(),
         allow_nether: false,
         allow_end: false,

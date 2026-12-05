@@ -15,7 +15,6 @@ use std::{
 
 use tracing::{debug, error, warn};
 
-use crate::net::PacketEnqueueResult;
 use bytes::Bytes;
 use pumpkin_config::networking::compression::CompressionInfo;
 use pumpkin_protocol::{
@@ -191,8 +190,6 @@ pub struct BedrockClient {
     outgoing_packet_queue_send: UnboundedSender<OutgoingPacket>,
     /// FIFO queue of serialized packets for the network
     outgoing_packet_queue_recv: Mutex<Option<UnboundedReceiver<OutgoingPacket>>>,
-    /// Serializes the final predicate check, FIFO insertion, and committed state update.
-    outgoing_commit_lock: std::sync::Mutex<()>,
 
     /// Tracks total buffered payload bytes in the outgoing queues.
     pub pending_bytes: Arc<AtomicUsize>,
@@ -271,7 +268,6 @@ impl BedrockClient {
             rt_handle,
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Mutex::new(Some(recv)),
-            outgoing_commit_lock: std::sync::Mutex::new(()),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
             next_form_id: AtomicU32::new(0),
             inventory_opened: AtomicBool::new(false),
@@ -335,7 +331,6 @@ impl BedrockClient {
             rt_handle: self.rt_handle.clone(),
             outgoing_packet_queue_send: self.outgoing_packet_queue_send.clone(),
             outgoing_packet_queue_recv: Mutex::new(None),
-            outgoing_commit_lock: std::sync::Mutex::new(()),
             pending_bytes: self.pending_bytes.clone(),
             next_form_id: AtomicU32::new(0),
             inventory_opened: AtomicBool::new(false),
@@ -948,7 +943,7 @@ impl BedrockClient {
 
     /// `false` when the packet was dropped instead of queued.
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_if(packet_data, true, false, || true, || {})
+        self.try_enqueue_packet_data_inner(packet_data, true, false)
     }
 
     /// Like [`Self::try_enqueue_packet_data`] without firing `PacketSentEvent` on current-version
@@ -972,70 +967,9 @@ impl BedrockClient {
         )
     }
 
-    /// `false` when the packet was dropped instead of queued.
-    ///
-    /// `should_enqueue` runs after `PacketSentEvent` handling and before the
-    /// primary packet is committed to the client's FIFO. `on_queued` runs after
-    /// the primary packet is inserted, while the commit lock is still held.
-    pub(super) fn try_enqueue_packet_data_if(
-        &self,
-        packet_data: Bytes,
-        observe: bool,
-        require_primary: bool,
-        should_enqueue: impl FnOnce() -> bool,
-        on_queued: impl FnOnce(),
-    ) -> bool {
-        matches!(
-            self.try_enqueue_packet_data_if_detailed(
-                packet_data,
-                observe,
-                require_primary,
-                should_enqueue,
-                on_queued,
-            ),
-            PacketEnqueueResult::Queued
-        )
-    }
-
-    pub(super) fn try_enqueue_packet_data_if_detailed(
-        &self,
-        packet_data: Bytes,
-        observe: bool,
-        require_primary: bool,
-        should_enqueue: impl FnOnce() -> bool,
-        on_queued: impl FnOnce(),
-    ) -> PacketEnqueueResult {
-        if self.is_closed() {
-            return PacketEnqueueResult::Dropped;
-        }
-        let (packet_data, extras) = self.translate_outgoing(packet_data, observe);
-        let Some(packet_data) = packet_data else {
-            return if self.queue_extra_packets(extras) && !require_primary {
-                PacketEnqueueResult::Queued
-            } else {
-                PacketEnqueueResult::Cancelled
-            };
-        };
-        let _commit_guard = self
-            .outgoing_commit_lock
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !should_enqueue() {
-            self.queue_extra_packets(extras);
-            return PacketEnqueueResult::Dropped;
-        }
-        let Some(packet_len) = self.reserve_bytes(packet_data.len()) else {
-            return PacketEnqueueResult::Dropped;
-        };
-        if !self.queue_outgoing(
-            OutgoingPacket::normal(packet_data, self.sub_client_id, self.id),
-            packet_len,
-        ) {
-            return PacketEnqueueResult::Dropped;
-        }
-        on_queued();
-        self.queue_extra_packets(extras);
-        PacketEnqueueResult::Queued
+    /// Reports whether the primary packet was queued, even if a hook queued extra packets.
+    pub(super) fn try_queue_packet_data(&self, packet_data: Bytes) -> bool {
+        self.try_enqueue_packet_data_inner(packet_data, true, true)
     }
 
     fn try_enqueue_packet_data_inner(
