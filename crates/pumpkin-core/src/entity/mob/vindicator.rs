@@ -1,12 +1,11 @@
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, PoisonError, Weak};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
-use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 
 use crate::entity::ageable::AgeableMob;
@@ -44,7 +43,7 @@ const VINDICATOR_HUNTS: &[Hunt] = &[
 ];
 
 const TAG_JOHNNY: &str = "Johnny";
-const JOHNNY_NAME: &str = "Johnny";
+pub(crate) const JOHNNY_NAME: &str = "Johnny";
 /// The door break time passed to `BreakDoorGoal`; the goal still takes at least 240 ticks.
 const DOOR_BREAK_TIME: i32 = 6;
 /// `nextInt(reducedTickDelay(10))` in `VindicatorBreakDoorGoal.canUse`.
@@ -58,20 +57,15 @@ const LOOK_AT_MOB_CHANCE: f32 = 0.02;
 pub struct VindicatorEntity {
     pub mob_entity: MobEntity,
     pub raider_data: RaiderData,
-    is_johnny: AtomicBool,
-    seen_name: Mutex<Arc<Option<TextComponent>>>,
 }
 
 impl VindicatorEntity {
     #[must_use]
     pub fn new(entity: Entity) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
-        let seen_name = mob_entity.living_entity.entity.custom_name.load_full();
         let vindicator = Self {
-            seen_name: Mutex::new(seen_name),
             mob_entity,
             raider_data: RaiderData::default(),
-            is_johnny: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(vindicator);
         let mob_weak: Weak<dyn Mob> = {
@@ -126,28 +120,8 @@ impl VindicatorEntity {
         mob_arc
     }
 
-    /// Vanilla sets `isJohnny` in `setCustomName` and never clears it. Pumpkin has no hook on
-    /// the name, so a changed name is picked up on the next tick or save.
-    fn latch_johnny_name(&self) {
-        let name = self.get_entity().custom_name.load_full();
-        let mut seen = self
-            .seen_name
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner);
-        if Arc::ptr_eq(&seen, &name) {
-            return;
-        }
-        if (*name)
-            .as_ref()
-            .is_some_and(|name| name.clone().get_text() == JOHNNY_NAME)
-        {
-            self.is_johnny.store(true, Ordering::Relaxed);
-        }
-        *seen = name;
-    }
-
     fn is_johnny(&self) -> bool {
-        self.is_johnny.load(Ordering::Relaxed)
+        self.get_entity().is_johnny.load(Ordering::Relaxed)
     }
 }
 
@@ -312,10 +286,6 @@ impl Mob for VindicatorEntity {
         Some(self)
     }
 
-    fn mob_tick(&self, _caller: &dyn EntityBase) {
-        self.latch_johnny_name();
-    }
-
     fn get_ambient_sound(&self) -> Option<Sound> {
         self.get_entity().entity_type.ambient_sound
     }
@@ -364,7 +334,6 @@ impl Mob for VindicatorEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        self.latch_johnny_name();
         self.write_raider_nbt(nbt);
         if self.is_johnny() {
             nbt.put_bool(TAG_JOHNNY, true);
@@ -373,12 +342,9 @@ impl Mob for VindicatorEntity {
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.read_raider_nbt(nbt);
-        // Vanilla loads the name before overwriting `isJohnny` with the saved flag.
-        *self
-            .seen_name
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = self.get_entity().custom_name.load_full();
-        self.is_johnny
+        // The name is already loaded here, and as in vanilla the saved flag overrides it.
+        self.get_entity()
+            .is_johnny
             .store(nbt.get_bool(TAG_JOHNNY).unwrap_or(false), Ordering::Relaxed);
     }
 }
@@ -422,12 +388,10 @@ mod tests {
         let world = world(&folder);
         let named = vindicator(&world);
 
-        let tick = |vindicator: &VindicatorEntity| vindicator.mob_tick(vindicator);
         let rename = |vindicator: &VindicatorEntity, name: &str| {
             vindicator
                 .get_entity()
                 .set_custom_name(TextComponent::text(name.to_owned()));
-            tick(vindicator);
         };
 
         rename(&named, "Bob");
@@ -449,7 +413,6 @@ mod tests {
             .get_entity()
             .set_custom_name(TextComponent::text(JOHNNY_NAME));
         from_nbt.mob_read_nbt(&NbtCompound::new());
-        tick(&from_nbt);
         assert!(!from_nbt.is_johnny());
         rename(&from_nbt, JOHNNY_NAME);
         assert!(from_nbt.is_johnny());
