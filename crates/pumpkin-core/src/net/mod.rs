@@ -1,6 +1,9 @@
 use crate::{
     entity::player::{ChatMode, Player},
-    net::{bedrock::BedrockClient, java::JavaClient},
+    net::{
+        bedrock::BedrockClient,
+        java::{Enqueued, JavaClient},
+    },
     server::Server,
 };
 use arc_swap::ArcSwap;
@@ -31,7 +34,7 @@ pub mod authentication;
 pub mod bedrock;
 pub mod chat;
 pub mod chunk_sender;
-pub use chunk_sender::{ChunkSendOutcome, ChunkSender};
+pub use chunk_sender::{ChunkSendOutcome, ChunkSender, DeliveryFailure, JavaCommit, JavaDelivery};
 pub mod java;
 pub mod lan_broadcast;
 pub mod packet_limiter;
@@ -332,22 +335,38 @@ impl ClientPlatform {
         je_packet: &J,
         be_packet: &B,
     ) {
-        self.try_queue_packet_editioned(je_packet, be_packet);
+        match self {
+            Self::Java(java) => {
+                java.try_send_packet(je_packet);
+            }
+            Self::Bedrock(bedrock) => {
+                if let Ok(data) = bedrock.serialize_packet(be_packet) {
+                    bedrock.try_queue_packet_data(data);
+                }
+            }
+            Self::SimulatedPlayer(_) => {}
+        }
     }
 
-    pub(crate) fn try_queue_packet_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        je_packet: &J,
-        be_packet: &B,
-    ) -> bool {
+    pub(crate) fn try_queue_transfer(&self, host: &str, port: u16) -> Enqueued {
         match self {
-            Self::Java(java) => java
-                .serialize_packet(je_packet)
-                .is_ok_and(|data| java.try_enqueue_packet_data(data)),
-            Self::Bedrock(bedrock) => bedrock
-                .serialize_packet(be_packet)
-                .is_ok_and(|data| bedrock.try_queue_packet_data(data)),
-            Self::SimulatedPlayer(_) => false,
+            Self::Java(java) => java.try_queue_transfer(host, port),
+            Self::Bedrock(bedrock) => {
+                let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                    host.to_owned(),
+                    port,
+                    false,
+                );
+                if bedrock
+                    .serialize_packet(&packet)
+                    .is_ok_and(|data| bedrock.try_queue_packet_data(data))
+                {
+                    Enqueued::Queued
+                } else {
+                    Enqueued::Dropped
+                }
+            }
+            Self::SimulatedPlayer(_) => Enqueued::Dropped,
         }
     }
 
