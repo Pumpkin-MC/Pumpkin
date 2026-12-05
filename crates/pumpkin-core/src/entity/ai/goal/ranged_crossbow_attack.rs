@@ -180,7 +180,6 @@ impl Goal for RangedCrossbowAttackGoal {
         mob.get_mob_entity().steered().navigator().stop();
     }
 
-    #[expect(clippy::too_many_lines)]
     fn tick(&mut self, mob: &dyn Mob) {
         let target = mob.get_mob_entity().get_target().clone();
         let Some(target) = target else {

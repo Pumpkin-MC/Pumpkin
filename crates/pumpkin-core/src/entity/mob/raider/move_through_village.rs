@@ -56,10 +56,7 @@ impl Goal for RaiderMoveThroughVillageGoal {
         if self.visited.len() > 2 {
             self.visited.pop_front();
         }
-        if !mob
-            .as_raider()
-            .is_some_and(|raider| raider.has_ongoing_raid())
-        {
+        if !mob.as_raider().is_some_and(super::Raider::has_ongoing_raid) {
             return false;
         }
         let entity = mob.get_entity();
@@ -197,8 +194,8 @@ mod tests {
         {
             let mut pois = world.portal_poi.lock().unwrap();
             pois.add_poi(BlockPos::new(4, 64, 2), PoiType::Meeting);
-            pois.add_poi(BlockPos::new(50, 64, 1), PoiType::Home);
-        }
+            pois.add_poi(BlockPos::new(50, 64, 1), PoiType::Home)
+        };
         assert!(!goal.can_start(mob));
         world
             .portal_poi

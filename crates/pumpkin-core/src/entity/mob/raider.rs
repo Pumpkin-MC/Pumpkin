@@ -294,7 +294,7 @@ pub use move_through_village::RaiderMoveThroughVillageGoal;
 
 pub use crate::entity::ai::goal::pathfind_to_raid::PathfindToRaidGoal;
 
-/// Inherited goals in the insertion order of PatrollingMonster and Raider.
+/// Inherited goals in the insertion order of `PatrollingMonster` and `Raider`.
 pub(super) fn register_goals(goals: &GoalSelector) {
     goals.add_goal(4, Box::new(LongDistancePatrolGoal::new(0.7, 0.595)));
     goals.add_goal(1, Box::new(ObtainRaidLeaderBannerGoal::default()));
