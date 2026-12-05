@@ -24,10 +24,7 @@ use crate::entity::{
     mob::{
         Mob, MobEntity, RangedAttackMob,
         patrol::{PatrolData, PatrollingMonster},
-        raider::{
-            PathfindToRaidGoal, Raider, RaiderCelebrationGoal, RaiderData,
-            RaiderMoveThroughVillageGoal, is_raider,
-        },
+        raider::{self, Raider, RaiderData, is_raider},
     },
     projectile::splash_potion::SplashPotionEntity,
 };
@@ -85,6 +82,7 @@ impl WitchEntity {
 
         {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
+            raider::register_goals(goal_selector);
             let target_selector = &mob_arc.mob_entity.target_selector;
 
             goal_selector.add_goal(1, Box::new(SwimGoal::default()));
@@ -92,9 +90,6 @@ impl WitchEntity {
                 2,
                 Box::new(RangedAttackGoal::new(ranged_weak, 1.0, 60, 10.0)),
             );
-            goal_selector.add_goal(3, Box::new(RaiderMoveThroughVillageGoal::new(1.05)));
-            goal_selector.add_goal(3, Box::new(PathfindToRaidGoal::default()));
-            goal_selector.add_goal(4, Box::new(RaiderCelebrationGoal));
             goal_selector.add_goal(4, Box::new(WanderAroundGoal::new(1.0)));
             goal_selector.add_goal(
                 5,

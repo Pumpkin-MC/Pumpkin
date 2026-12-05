@@ -32,11 +32,8 @@ use crate::entity::{
         Mob, MobEntity,
         equipment::RegionalDifficulty,
         evoker::IllagerSpell,
-        patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster},
-        raider::{
-            self, ObtainRaidLeaderBannerGoal, PathfindToRaidGoal, Raider, RaiderCelebrationGoal,
-            RaiderData, RaiderMoveThroughVillageGoal,
-        },
+        patrol::{PatrolData, PatrollingMonster},
+        raider::{self, Raider, RaiderData},
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
 };
@@ -70,12 +67,7 @@ impl IllusionerEntity {
         let mob: Arc<dyn Mob> = illusioner.clone();
         let mob_weak = Arc::downgrade(&mob);
         let goals = &illusioner.mob_entity.goals_selector;
-
-        goals.add_goal(4, Box::new(LongDistancePatrolGoal::new(0.7, 0.595)));
-        goals.add_goal(1, Box::new(ObtainRaidLeaderBannerGoal::default()));
-        goals.add_goal(3, Box::new(PathfindToRaidGoal::default()));
-        goals.add_goal(4, Box::new(RaiderMoveThroughVillageGoal::new(1.05)));
-        goals.add_goal(5, Box::new(RaiderCelebrationGoal));
+        raider::register_goals(goals);
 
         goals.add_goal(0, Box::new(SwimGoal::default()));
         goals.add_goal(

@@ -17,11 +17,8 @@ use crate::entity::{
     },
     mob::{
         Mob, MobEntity,
-        patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster},
-        raider::{
-            self, HoldGroundAttackGoal, PathfindToRaidGoal, Raider, RaiderCelebrationGoal,
-            RaiderData, RaiderMoveThroughVillageGoal,
-        },
+        patrol::{PatrolData, PatrollingMonster},
+        raider::{self, HoldGroundAttackGoal, Raider, RaiderData},
     },
 };
 use crate::world::World;
@@ -57,14 +54,11 @@ impl RavagerEntity {
 
         {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
+            raider::register_goals(goal_selector);
 
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
             goal_selector.add_goal(2, Box::new(HoldGroundAttackGoal::new(10.0)));
             goal_selector.add_goal(4, Box::new(MeleeAttackGoal::new(1.0, true)));
-            goal_selector.add_goal(4, Box::new(LongDistancePatrolGoal::new(0.7, 0.595)));
-            goal_selector.add_goal(4, Box::new(RaiderMoveThroughVillageGoal::new(1.05)));
-            goal_selector.add_goal(4, Box::new(PathfindToRaidGoal::default()));
-            goal_selector.add_goal(5, Box::new(RaiderCelebrationGoal));
             goal_selector.add_goal(5, Box::new(WanderAroundGoal::new(1.0)));
             goal_selector.add_goal(
                 6,

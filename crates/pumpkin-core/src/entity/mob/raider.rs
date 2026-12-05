@@ -8,15 +8,14 @@ use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::ai::behavior::fleeing::Flee;
+use crate::entity::ai::goal::goal_selector::GoalSelector;
 use crate::entity::ai::goal::revenge::RevengeGoal;
 use crate::entity::ai::goal::{Controls, Goal};
-use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::mob::Mob;
-use crate::entity::mob::patrol::{PatrolData, PatrollingMonster};
+use crate::entity::mob::patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster};
 use crate::world::raid::Raid;
 
 #[must_use]
@@ -290,51 +289,16 @@ impl Goal for RaiderCelebrationGoal {
     }
 }
 
-/// Goal for moving through village homes during active raids.
-pub struct RaiderMoveThroughVillageGoal {
-    speed_modifier: f64,
-}
-
-impl RaiderMoveThroughVillageGoal {
-    #[must_use]
-    pub const fn new(speed_modifier: f64) -> Self {
-        Self { speed_modifier }
-    }
-}
-
-impl Goal for RaiderMoveThroughVillageGoal {
-    fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        let Some(raider) = mob.as_raider() else {
-            return false;
-        };
-        if !raider.has_ongoing_raid() {
-            return false;
-        }
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_none()
-    }
-
-    fn controls(&self) -> Controls {
-        Controls::MOVE
-    }
-
-    fn tick(&mut self, mob: &dyn Mob) {
-        let entity = mob.get_entity();
-        let pos = entity.pos.load();
-        let steered = mob.get_mob_entity().steered();
-        let mut nav = steered.navigator();
-
-        if nav.is_idle() {
-            let dx: f64 = (rand::random::<f64>() - 0.5) * 32.0;
-            let dz: f64 = (rand::random::<f64>() - 0.5) * 32.0;
-            let dest = Vector3::new(pos.x + dx, pos.y, pos.z + dz);
-            nav.set_progress(NavigatorGoal {
-                current_progress: pos,
-                destination: dest,
-                speed: self.speed_modifier,
-            });
-        }
-    }
-}
+mod move_through_village;
+pub use move_through_village::RaiderMoveThroughVillageGoal;
 
 pub use crate::entity::ai::goal::pathfind_to_raid::PathfindToRaidGoal;
+
+/// Inherited goals in the insertion order of PatrollingMonster and Raider.
+pub(super) fn register_goals(goals: &GoalSelector) {
+    goals.add_goal(4, Box::new(LongDistancePatrolGoal::new(0.7, 0.595)));
+    goals.add_goal(1, Box::new(ObtainRaidLeaderBannerGoal::default()));
+    goals.add_goal(3, Box::new(PathfindToRaidGoal::default()));
+    goals.add_goal(4, Box::new(RaiderMoveThroughVillageGoal::new(1.05)));
+    goals.add_goal(5, Box::new(RaiderCelebrationGoal));
+}
