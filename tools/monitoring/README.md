@@ -1,0 +1,111 @@
+# Pumpkin monitoring
+
+Build with `cargo build --locked -p pumpkin --features monitoring` to enable the native `/metrics` endpoint. It listens on `0.0.0.0:9090` by default. To change the listener, set the following in `pumpkin.toml` and restart Pumpkin.
+
+```toml
+[monitoring]
+address = "0.0.0.0:9090"
+tick_tail_window = 6000
+```
+
+The exporter serves metrics at `/metrics` and also responds on other paths. It serves its health check at `/health`. The listener uses plain HTTP and has no authentication. If only a native scraper on the same host needs access, set the address to `127.0.0.1:9090`. An invalid address or bind failure is logged and the game server continues running.
+
+Pumpkin loads and saves the monitoring configuration in every build. The listener starts when Pumpkin is built with the `monitoring` feature. Native plugins built for ABI version 11 can use either feature setting.
+
+```yaml
+scrape_configs:
+  - job_name: pumpkin
+    metrics_path: /metrics
+    scrape_interval: 15s
+    static_configs:
+      - targets: ["127.0.0.1:9090"]
+```
+
+## Run Prometheus and Grafana with Docker
+
+Start Pumpkin on the Docker host with monitoring enabled and its default listener. With Docker running, launch the monitoring stack from the repository root.
+
+```sh
+./tools/monitoring/up.sh
+```
+
+The first run uses OpenSSL to generate a Grafana admin password and saves it in `tools/monitoring/.env`. Later runs reuse that file. On the Docker host, open `http://127.0.0.1:3000` and sign in as `admin` with the saved password. Grafana disables self-registration and anonymous access and marks session cookies as Secure. Grafana reaches Prometheus over the Compose network at `http://prometheus:9090`. Prometheus has no published host port.
+
+For public access, run an HTTPS reverse proxy on the Docker host and forward the Grafana domain to `http://127.0.0.1:3000`. Set `GRAFANA_ROOT_URL=https://grafana.example.com/` in `tools/monitoring/.env`, using your public Grafana URL, then run `up.sh` to apply it. Sign in using the HTTPS URL. Bind Pumpkin’s `/metrics` listener to a private host address that the Prometheus container can reach, and update the scrape target as needed. Forward only Grafana through the public proxy. [Grafana reverse proxy guide](https://grafana.com/tutorials/run-grafana-behind-a-proxy/)
+
+**Pumpkin Overview** opens by default and links to the provisioned dashboards in the **Pumpkin** folder. Rate graphs need several scrapes, and the latency graph needs a connected player with a measured ping. Docker volumes retain Grafana settings and up to seven days of Prometheus data.
+
+If Pumpkin uses a different scrape address, update the target in `tools/monitoring/prometheus.yml`. Before the first startup, make the edit and run `up.sh` as shown above. A running stack needs to be restarted to pick up the edit because Compose does not configure automatic reload. Run the following command from the repository root.
+
+```sh
+./tools/monitoring/down.sh && ./tools/monitoring/up.sh
+```
+
+This recreates the containers with the updated configuration and preserves the named volumes.
+
+Run `./tools/monitoring/down.sh` to stop the stack and keep its data and saved password.
+
+Dashboard panels hide automatically when none of their queries return data for the selected time range. The grid closes the gaps as panels appear and disappear.
+
+Use the Grafana time picker to change the Peak tick time window. Prometheus records the number of ticks above five seconds from the difference between the two cumulative buckets. Until the selected range contains at least two recording samples, the panel uses the histogram estimate. For a standalone Prometheus setup, load `tick-rules.yml` through `rule_files` to enable overflow detection.
+
+To change the scrape cadence, set `scrape_interval` in `prometheus.yml`, the rule group `interval` in `tick-rules.yml`, and Grafana's datasource `timeInterval` in `grafana-datasource.yml` to the same value, then recreate the stack. To change the slow-tail averaging window, set `monitoring.tick_tail_window` in `pumpkin.toml` to a tick count from 1 to 65,535 and restart Pumpkin. It defaults to 6,000 captured ticks, or about five minutes at 20 TPS.
+
+## Metrics
+
+| Metric | Meaning |
+| --- | --- |
+| `pumpkin_ticks_total` | Completed server ticks, including ticks while frozen or sprinting. |
+| `pumpkin_tick_duration_seconds` | Histogram of tick work time, using the same duration as Pumpkin's tick statistics. |
+| `pumpkin_tick_duration_min_seconds`, `pumpkin_tick_duration_max_seconds` | Shortest and longest completed ticks since the exporter started. |
+| `pumpkin_tick_duration_tail_mean_seconds` | Mean of the slowest 1% or 0.1% of captured ticks in the configured tick window, selected by the `tail` label. |
+| `pumpkin_tick_overruns_total` | Ticks whose work exceeded 50 ms, independent of the configured tick rate. |
+| `pumpkin_tick_consecutive_overruns` | Current streak of completed ticks over 50 ms. |
+| `pumpkin_tick_budget_seconds` | Configured target period. Divide average tick work by this value for budget utilization, or subtract average work from it for headroom. |
+| `pumpkin_tick_interval_seconds` | Histogram of the time between starts. The reciprocal of its average gives actual tick frequency. |
+| `pumpkin_tick_scheduling_delay_seconds`, `pumpkin_tick_jitter_seconds` | Histograms of deadline lateness and the absolute error in the interval between scheduled tick starts. |
+| `pumpkin_tick_idle_seconds` | Histogram of time spent waiting for the next scheduled tick. |
+| `pumpkin_tick_catchups_total` | Scheduled ticks following an interval where work left no time to wait. |
+| `pumpkin_tick_samples_dropped_total` | Observations omitted from the histogram when the tick sample queue filled. |
+| `pumpkin_world_tick_duration_seconds` | Histogram of work per world tick, labeled by world name and dimension. |
+| `pumpkin_subsystem_tick_duration_seconds` | Per-world-invocation histograms for packet, chunk, player, entity, and block entity tick phases, labeled by `subsystem`. |
+| `pumpkin_world_tick_samples_dropped_total` | World and subsystem observations omitted when their queue filled. |
+| `pumpkin_players_online` | Connected Java and Bedrock players, sampled every five seconds. Pumpkin's simulated players are excluded. |
+| `pumpkin_player_round_trip_seconds` | Histogram of the latest nonzero smoothed RTT for each connected player, sampled every five seconds. |
+| `pumpkin_process_cpu_usage_ratio` | Process CPU usage every five seconds. `1` means one logical CPU was fully used and multithreaded use can exceed `1`. |
+| `pumpkin_process_resident_memory_bytes` | Process RSS, sampled every five seconds. |
+
+Tick samples are drained every second. A large tick sprint or a delayed drain can fill the bounded queues. Completed-tick, overrun, and catch-up counters, current overrun streak, and extrema still include all ticks they measure. The slow-tail averages use at least one tick and round the number of ticks in each tail up. Histogram percentiles are estimates based on bucket boundaries. Scheduling delay, jitter, and catch-up accounting apply to scheduled ticks. World timings cover the first 32 distinct world and dimension pairs observed during the process lifetime, with additional worlds grouped under `world="other"`. Worlds can run in parallel, so their durations can overlap. CPU usage needs two samples to establish a rate. Metrics are stored in memory and reset on restart.
+
+## PromQL examples
+
+Actual TPS, average MSPT, and average player RTT in milliseconds over five minutes.
+
+```promql
+rate(pumpkin_ticks_total[5m])
+
+1000 * rate(pumpkin_tick_duration_seconds_sum[5m])
+  / rate(pumpkin_tick_duration_seconds_count[5m])
+
+1000 * rate(pumpkin_player_round_trip_seconds_sum[5m])
+  / rate(pumpkin_player_round_trip_seconds_count[5m])
+```
+
+Tick P99.9 and player RTT P95 in milliseconds. Use `0.50`, `0.90`, `0.95`, `0.99`, or `0.999` for tick percentiles and `0.50`, `0.95`, or `0.99` for RTT percentiles.
+
+```promql
+1000 * histogram_quantile(0.999, rate(pumpkin_tick_duration_seconds_bucket[5m]))
+
+1000 * histogram_quantile(0.95, rate(pumpkin_player_round_trip_seconds_bucket[5m]))
+```
+
+Overruns per second and the fraction of ticks that overran.
+
+```promql
+rate(pumpkin_tick_overruns_total[5m])
+
+rate(pumpkin_tick_overruns_total[5m]) / rate(pumpkin_ticks_total[5m])
+
+```
+
+## Dashboard measurement scope
