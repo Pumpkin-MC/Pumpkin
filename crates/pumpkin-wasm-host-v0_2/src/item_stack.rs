@@ -124,6 +124,19 @@ impl HostItemStack for PluginHostState {
         self.add(Arc::new(Mutex::new(stack)))
     }
 
+    fn from_nbt(
+        &mut self,
+        nbt_data: WitNbtTree,
+    ) -> wasmtime::Result<Option<Resource<ItemStackHandle>>> {
+        let Ok(NbtTag::Compound(compound)) = from_wit_nbt_tree(&nbt_data) else {
+            return Ok(None);
+        };
+        let Some(stack) = pumpkin_data::item_stack::ItemStack::read_item_stack(&compound) else {
+            return Ok(None);
+        };
+        Ok(Some(self.add(Arc::new(Mutex::new(stack)))?))
+    }
+
     fn drop(&mut self, rep: Resource<ItemStackHandle>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
@@ -706,7 +719,7 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let attr = super::living_entity::from_wit_attribute(modifier.attribute);
         let slot = super::enchantment::to_data_slot(modifier.slot);
         let op = from_wit_item_operation(modifier.modifier.operation);
-        let leaked_id: &'static str = Box::leak(modifier.modifier.id.into_boxed_str());
+        let mod_id = modifier.modifier.id;
 
         let mut current_mods = stack
             .get_data_component::<AttributeModifiersImpl>()
@@ -714,13 +727,14 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
                 comp.attribute_modifiers.clone().into_owned()
             });
 
-        current_mods.retain(|m| !(m.r#type == attr && m.id == leaked_id && m.slot == slot));
+        current_mods.retain(|m| !(m.r#type == attr && m.id.as_ref() == mod_id && m.slot == slot));
         current_mods.push(Modifier {
             r#type: attr,
-            id: leaked_id,
+            id: Cow::Owned(mod_id),
             amount: modifier.modifier.amount,
             operation: op,
             slot,
+            display: pumpkin_data::data_component_impl::ModifierDisplay::Default,
         });
 
         stack.set_data_component(AttributeModifiersImpl {
@@ -957,5 +971,55 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         let id = from_wit_data_component(component);
         stack.patch.retain(|(pid, _)| *pid != id);
         Ok(())
+    }
+
+    async fn to_nbt(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+    ) -> wasmtime::Result<Result<Option<WitNbtTree>, String>> {
+        let stack = accessor.get_res(&res)?;
+        let stack = stack.lock().await;
+        if stack.is_empty() {
+            return Ok(Ok(None));
+        }
+        let Some(compound) = stack.to_nbt() else {
+            return Ok(Err(
+                "Failed to serialize non-empty item stack to NBT".to_string()
+            ));
+        };
+        Ok(Ok(Some(to_wit_nbt_tree(NbtTag::Compound(compound)))))
+    }
+
+    async fn get_raw_custom_data(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+    ) -> wasmtime::Result<Option<WitNbtTree>> {
+        let stack = accessor.get_res(&res)?;
+        let stack = stack.lock().await;
+        Ok(stack
+            .get_data_component::<pumpkin_data::data_component_impl::CustomDataImpl>()
+            .map(|c| to_wit_nbt_tree(NbtTag::Compound(c.data.clone()))))
+    }
+
+    async fn set_raw_custom_data(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+        nbt_data: WitNbtTree,
+    ) -> wasmtime::Result<Result<(), String>> {
+        let tag = match from_wit_nbt_tree(&nbt_data) {
+            Ok(tag) => tag,
+            Err(e) => return Ok(Err(format!("Invalid NBT tree: {e}"))),
+        };
+        let NbtTag::Compound(compound) = tag else {
+            return Ok(Err(
+                "Expected a root NBT compound tag for custom data".to_string()
+            ));
+        };
+        let stack = accessor.get_res(&res)?;
+        let mut stack = stack.lock().await;
+        stack.set_data_component(pumpkin_data::data_component_impl::CustomDataImpl::new(
+            compound,
+        ));
+        Ok(Ok(()))
     }
 }

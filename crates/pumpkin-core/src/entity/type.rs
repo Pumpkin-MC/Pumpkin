@@ -17,6 +17,7 @@ use crate::entity::decoration::{
     end_crystal::EndCrystalEntity,
     item_frame::ItemFrameEntity,
     leash_knot::LeashKnotEntity,
+    mannequin::MannequinEntity,
     painting::PaintingEntity,
 };
 use crate::entity::experience_orb::ExperienceOrbEntity;
@@ -64,6 +65,7 @@ use crate::entity::mob::zoglin::ZoglinEntity;
 use crate::entity::mob::zombie::zombie_villager::ZombieVillagerEntity;
 use crate::entity::mob::zombie::{drowned::DrownedEntity, husk::HuskEntity, zombie::ZombieEntity};
 use crate::entity::mob::zombified_piglin::ZombifiedPiglinEntity;
+use crate::entity::ominous_item_spawner::OminousItemSpawnerEntity;
 use crate::entity::passive::allay::AllayEntity;
 use crate::entity::passive::armadillo::ArmadilloEntity;
 use crate::entity::passive::axolotl::AxolotlEntity;
@@ -109,8 +111,10 @@ use crate::entity::passive::villager::VillagerEntity;
 use crate::entity::passive::wandering_trader::WanderingTraderEntity;
 use crate::entity::passive::wolf::WolfEntity;
 use crate::entity::passive::zombie_horse::ZombieHorseEntity;
+use crate::entity::passive::zombie_nautilus::ZombieNautilusEntity;
 use crate::entity::projectile::ThrownItemEntity;
 use crate::entity::projectile::arrow::ArrowEntity;
+use crate::entity::projectile::dragon_fireball::DragonFireballEntity;
 use crate::entity::projectile::egg::EggEntity;
 use crate::entity::projectile::ender_pearl::EnderPearlEntity;
 use crate::entity::projectile::experience_bottle::ExperienceBottleEntity;
@@ -128,12 +132,11 @@ use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEnti
 use crate::entity::projectile::wither_skull::WitherSkullEntity;
 use crate::entity::tnt::TNTEntity;
 use crate::entity::vehicle::boat::BoatEntity;
-use crate::entity::vehicle::minecart::MinecartEntity;
+use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase, mob};
 use crate::world::World;
 use pumpkin_data::Block;
 use pumpkin_nbt::compound::NbtCompound;
-use std::sync::atomic::AtomicBool;
 use tracing::{debug, warn};
 
 #[expect(clippy::too_many_lines)]
@@ -143,6 +146,14 @@ pub fn from_type(
     world: &Arc<World>,
     uuid: Uuid,
 ) -> Arc<dyn EntityBase> {
+    if let Some(kind) = MinecartType::of(entity_type) {
+        return Arc::new(AbstractMinecart::from_uuid(
+            uuid,
+            world.clone(),
+            position,
+            kind,
+        ));
+    }
     let entity = Entity::from_uuid(uuid, world.clone(), position, entity_type);
 
     let mob: Arc<dyn EntityBase> = match entity_type.id {
@@ -233,6 +244,7 @@ pub fn from_type(
         id if id == EntityType::TADPOLE.id => TadpoleEntity::new(entity),
         id if id == EntityType::DOLPHIN.id => DolphinEntity::new(entity),
         id if id == EntityType::NAUTILUS.id => NautilusEntity::new(entity),
+        id if id == EntityType::ZOMBIE_NAUTILUS.id => ZombieNautilusEntity::new(entity),
 
         id if id == EntityType::SNOW_GOLEM.id => SnowGolemEntity::new(entity),
         id if id == EntityType::IRON_GOLEM.id => IronGolemEntity::new(entity),
@@ -244,6 +256,7 @@ pub fn from_type(
             crate::entity::area_effect_cloud::AreaEffectCloudEntity::new(entity)
         }
         id if id == EntityType::ARMOR_STAND.id => Arc::new(ArmorStandEntity::new(entity)),
+        id if id == EntityType::MANNEQUIN.id => MannequinEntity::new(entity),
         id if id == EntityType::CUSHION.id => Arc::new(CushionEntity::new(entity, 0)),
         id if id == EntityType::BLOCK_DISPLAY.id => BlockDisplayEntity::new(entity),
         id if id == EntityType::ITEM_DISPLAY.id => ItemDisplayEntity::new(entity),
@@ -282,25 +295,14 @@ pub fn from_type(
         id if id == EntityType::ARROW.id => Arc::new(ArrowEntity::new(entity, None)),
         id if id == EntityType::SPECTRAL_ARROW.id => Arc::new(ArrowEntity::new(entity, None)),
         id if id == EntityType::TRIDENT.id => Arc::new(TridentEntity::new(entity, None)),
-        id if id == EntityType::MINECART.id
-            || id == EntityType::CHEST_MINECART.id
-            || id == EntityType::FURNACE_MINECART.id
-            || id == EntityType::TNT_MINECART.id
-            || id == EntityType::HOPPER_MINECART.id
-            || id == EntityType::COMMAND_BLOCK_MINECART.id
-            || id == EntityType::SPAWNER_MINECART.id =>
-        {
-            Arc::new(MinecartEntity::new(entity))
-        }
         id if id == EntityType::FIREBALL.id => Arc::new(FireballEntity::new(entity)),
+        id if id == EntityType::DRAGON_FIREBALL.id => Arc::new(DragonFireballEntity::new(entity)),
         id if id == EntityType::SMALL_FIREBALL.id => Arc::new(SmallFireballEntity::new(entity)),
         id if id == EntityType::WITHER_SKULL.id => Arc::new(WitherSkullEntity::new(entity)),
         id if id == EntityType::WIND_CHARGE.id => {
             let thrown = ThrownItemEntity {
                 entity,
                 owner: ProjectileOwner::none(),
-                collides_with_projectiles: false,
-                has_hit: AtomicBool::new(false),
                 gravity: WIND_CHARGE_GRAVITY,
             };
             Arc::new(WindChargeEntity::new_normal(thrown))
@@ -309,14 +311,13 @@ pub fn from_type(
             let thrown = ThrownItemEntity {
                 entity,
                 owner: ProjectileOwner::none(),
-                collides_with_projectiles: false,
-                has_hit: AtomicBool::new(false),
                 gravity: WIND_CHARGE_GRAVITY,
             };
             Arc::new(WindChargeEntity::new_breeze(thrown))
         }
         id if id == EntityType::LIGHTNING_BOLT.id => Arc::new(LightningBoltEntity::new(entity)),
         id if id == EntityType::MARKER.id => MarkerEntity::new(entity),
+        id if id == EntityType::OMINOUS_ITEM_SPAWNER.id => OminousItemSpawnerEntity::new(entity),
         id if id == EntityType::INTERACTION.id => InteractionEntity::new(entity),
         id if id == EntityType::FIREWORK_ROCKET.id => Arc::new(FireworkRocketEntity::new(entity)),
         id if id == EntityType::SPLASH_POTION.id => Arc::new(SplashPotionEntity::new(entity)),
@@ -522,7 +523,7 @@ pub fn check_spawn_rules(
         ) {
             return false;
         }
-        let mut check_sky_pos = *pos;
+        let mut check_sky_pos = pos.up();
         while world.get_block(&check_sky_pos) == &pumpkin_data::Block::POWDER_SNOW {
             check_sky_pos = check_sky_pos.up();
         }
@@ -603,14 +604,7 @@ pub fn check_spawn_rules(
 
     // Strider
     if id == EntityType::STRIDER.id {
-        let mut check_pos = *pos;
-        while world
-            .get_fluid(&check_pos)
-            .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_LAVA)
-        {
-            check_pos = check_pos.up();
-        }
-        return world.get_block(&check_pos).is_air();
+        return StriderEntity::check_strider_spawn_rules(entity_type, world, pos, reason);
     }
 
     // Bat
@@ -775,10 +769,7 @@ pub fn check_spawn_rules(
             && world
                 .get_fluid(&pos.down())
                 .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
-            && (world.get_block(&pos.up()) == &pumpkin_data::Block::WATER
-                || world
-                    .get_fluid(&pos.up())
-                    .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER));
+            && world.get_block(&pos.up()) == &pumpkin_data::Block::WATER;
     }
     if id == EntityType::DROWNED.id {
         let water = |pos: &BlockPos| {

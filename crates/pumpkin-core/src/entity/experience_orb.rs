@@ -346,7 +346,7 @@ impl EntityBase for ExperienceOrbEntity {
             amount,
         );
         if let Some(server) = self.entity.world.load().server.upgrade() {
-            server.plugin_manager.fire_blocking(&server, &mut event);
+            event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
             return false;
@@ -388,7 +388,7 @@ impl EntityBase for ExperienceOrbEntity {
         if can_pickup {
             player.living_entity.pickup(&self.entity, 1);
             self.entity.remove();
-            let amount = self.amount as i32;
+            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);

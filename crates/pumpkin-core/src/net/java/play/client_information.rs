@@ -12,13 +12,6 @@ impl JavaClient {
             Hand::try_from(client_information.main_hand.0),
             ChatMode::try_from(client_information.chat_mode.0),
         ) {
-            if client_information.view_distance <= 0 {
-                self.try_kick(&TextComponent::text(
-                    "Cannot have zero or negative view distance!",
-                ));
-                return;
-            }
-
             let (update_settings, update_watched, main_hand_changed, locale_changed) = {
                 // 1. Load current snapshot
                 let current_config = player.config.load();
@@ -31,23 +24,20 @@ impl JavaClient {
 
                 let old_view_distance = current_config.view_distance;
                 let new_view_distance_raw = client_information.view_distance as u8;
+                let new_view_distance =
+                    NonZero::new(new_view_distance_raw).unwrap_or(NonZero::<u8>::MIN);
 
-                let update_watched = if old_view_distance.get() == new_view_distance_raw {
+                let update_watched = if old_view_distance == new_view_distance {
                     false
                 } else {
                     debug!(
                         "Player {} ({}) updated their render distance: {} -> {}.",
-                        player.gameprofile.name, self.id, old_view_distance, new_view_distance_raw
+                        player.gameprofile.name, self.id, old_view_distance, new_view_distance
                     );
                     true
                 };
 
                 // 3. Construct the new config
-                // If view_distance is 0, we exit early (safe guard)
-                let Some(new_view_distance) = NonZero::new(new_view_distance_raw) else {
-                    return;
-                };
-
                 let new_config = PlayerConfig {
                     locale: client_information.locale.to_string(),
                     view_distance: new_view_distance,
@@ -75,17 +65,17 @@ impl JavaClient {
             }
 
             if main_hand_changed {
-                let mut event = PlayerChangedMainHandEvent::new(player.clone(), main_hand);
-                server.plugin_manager.fire_blocking(server, &mut event);
+                let event = PlayerChangedMainHandEvent::new(player.clone(), main_hand);
+                server.plugin_manager.fire_blocking(server, event);
             }
 
             if locale_changed {
-                let mut event = crate::plugin::api::events::player::player_locale_change::PlayerLocaleChangeEvent {
+                let event = crate::plugin::api::events::player::player_locale_change::PlayerLocaleChangeEvent {
                     player: player.clone(),
                     new_locale: client_information.locale.to_string(),
                     cancelled: false,
                 };
-                server.plugin_manager.fire_blocking(server, &mut event);
+                server.plugin_manager.fire_blocking(server, event);
             }
 
             if update_settings {

@@ -1,7 +1,7 @@
 use std::any::Any;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, RwLock};
+use std::sync::{Mutex, RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_inventory::generic_container_screen_handler::{create_generic_9x3, create_hopper};
@@ -16,7 +16,7 @@ use pumpkin_util::text::TextComponent;
 
 use crate::entity::{Entity, player::Player};
 
-pub(super) struct MinecartInventory {
+pub struct MinecartInventory {
     items: RwLock<Vec<ItemStack>>,
     size: usize,
     loot_table: Mutex<Option<(String, i64)>>,
@@ -24,7 +24,7 @@ pub(super) struct MinecartInventory {
 }
 
 impl MinecartInventory {
-    pub(super) fn new(size: usize) -> Self {
+    pub fn new(size: usize) -> Self {
         Self {
             items: RwLock::new(vec![ItemStack::EMPTY.clone(); size]),
             size,
@@ -33,11 +33,23 @@ impl MinecartInventory {
         }
     }
 
-    pub(super) fn claim_drops(&self) -> bool {
+    fn read_items(&self) -> RwLockReadGuard<'_, Vec<ItemStack>> {
+        self.items
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn write_items(&self) -> RwLockWriteGuard<'_, Vec<ItemStack>> {
+        self.items
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    pub fn claim_drops(&self) -> bool {
         !self.drops_claimed.swap(true, Ordering::AcqRel)
     }
 
-    pub(super) fn read_nbt(&self, nbt: &NbtCompound) {
+    pub fn read_nbt(&self, nbt: &NbtCompound) {
         let loot_table = nbt.get_string("LootTable").map(|loot_table| {
             (
                 loot_table.to_owned(),
@@ -49,13 +61,16 @@ impl MinecartInventory {
             *guard = loot_table;
         }
 
-        if !has_loot_table && let Ok(mut items) = self.items.try_write() {
+        // Vanilla `readChestVehicleSaveData` clears the items even when a loot table replaces them.
+        if let Ok(mut items) = self.items.try_write() {
             items.fill_with(|| ItemStack::EMPTY.clone());
-            self.read_data(nbt, &mut items);
+            if !has_loot_table {
+                self.read_data(nbt, &mut items);
+            }
         }
     }
 
-    pub(super) fn write_nbt(&self, nbt: &mut NbtCompound) {
+    pub fn write_nbt(&self, nbt: &mut NbtCompound) {
         let loot_table = self
             .loot_table
             .try_lock()
@@ -69,10 +84,8 @@ impl MinecartInventory {
         } else if let Ok(items) = self.items.try_read() {
             let mut list: Vec<pumpkin_nbt::tag::NbtTag> = Vec::new();
             for (slot, stack) in items.iter().enumerate() {
-                if !stack.is_empty() {
-                    let mut compound = NbtCompound::new();
+                if let Some(mut compound) = stack.to_nbt() {
                     compound.put_byte("Slot", slot as i8);
-                    stack.write_item_stack(&mut compound);
                     list.push(pumpkin_nbt::tag::NbtTag::Compound(compound));
                 }
             }
@@ -80,17 +93,29 @@ impl MinecartInventory {
         }
     }
 
-    pub(super) fn has_loot_table(&self) -> bool {
+    /// Vanilla `AbstractContainerMenu.getRedstoneSignalFromContainer`.
+    /// Over-stacked slots can push it past 15, as in vanilla.
+    pub fn redstone_signal(&self) -> i32 {
+        let items = self.read_items();
+        let fill: f32 = items
+            .iter()
+            .filter(|stack| !stack.is_empty())
+            .map(|stack| f32::from(stack.item_count) / f32::from(stack.get_max_stack_size()))
+            .sum();
+        if fill <= 0.0 {
+            return 0;
+        }
+        (fill / self.size as f32 * 14.0).floor() as i32 + 1
+    }
+
+    pub fn has_loot_table(&self) -> bool {
         self.loot_table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .is_some()
     }
 
-    pub(super) fn unpack_loot(
-        self: &Arc<Self>,
-        params: &crate::world::loot::LootContextParameters<'_>,
-    ) {
+    pub fn unpack_loot(self: &Arc<Self>, params: &crate::world::loot::LootContextParameters<'_>) {
         let loot_table = self
             .loot_table
             .lock()
@@ -118,44 +143,38 @@ impl Inventory for MinecartInventory {
     }
 
     fn is_empty(&self) -> bool {
-        let items = self
-            .items
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.iter().all(ItemStack::is_empty)
+        self.read_items().iter().all(ItemStack::is_empty)
     }
 
     fn get_stack(&self, slot: usize) -> ItemStack {
-        self.items
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[slot]
-            .clone()
+        self.read_items()
+            .get(slot)
+            .cloned()
+            .unwrap_or_else(|| ItemStack::EMPTY.clone())
     }
 
     fn remove_stack(&self, slot: usize) -> ItemStack {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        std::mem::replace(&mut items[slot], ItemStack::EMPTY.clone())
+        self.write_items().get_mut(slot).map_or_else(
+            || ItemStack::EMPTY.clone(),
+            |stack| std::mem::replace(stack, ItemStack::EMPTY.clone()),
+        )
     }
 
     fn remove_stack_specific(&self, slot: usize, amount: u8) -> ItemStack {
-        let mut items = self
-            .items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !items[slot].is_empty() && amount > 0 {
-            items[slot].split(amount)
-        } else {
-            ItemStack::EMPTY.clone()
+        match self.write_items().get_mut(slot) {
+            Some(stack) if !stack.is_empty() && amount > 0 => stack.split(amount),
+            _ => ItemStack::EMPTY.clone(),
         }
     }
 
     fn set_stack(&self, slot: usize, stack: ItemStack) {
-        self.items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)[slot] = stack;
+        if let Some(slot_stack) = self.write_items().get_mut(slot) {
+            *slot_stack = stack;
+        }
+    }
+
+    fn update_stack(&self, slot: usize, update: &mut dyn FnMut(&mut ItemStack) -> bool) -> bool {
+        pumpkin_inventory::update_locked_stack(&self.items, slot, update)
     }
 
     fn as_any(&self) -> &dyn Any {
@@ -165,10 +184,7 @@ impl Inventory for MinecartInventory {
 
 impl Clearable for MinecartInventory {
     fn clear(&self) {
-        self.items
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .fill_with(|| ItemStack::EMPTY.clone());
+        self.write_items().fill_with(|| ItemStack::EMPTY.clone());
     }
 }
 
@@ -202,7 +218,7 @@ impl ScreenHandlerFactory for MinecartScreenFactory {
     }
 }
 
-pub(super) fn open(
+pub fn open(
     entity: &Entity,
     player: &Arc<Player>,
     inventory: &Arc<MinecartInventory>,
@@ -235,48 +251,21 @@ pub(super) fn open(
         .is_some()
 }
 
-pub(super) fn velocity(
+/// Vanilla `AbstractMinecartContainer.applyNaturalSlowdown`: fuller carts roll further.
+pub(super) fn slowdown(
     entity: &Entity,
     inventory: &MinecartInventory,
     velocity: Vector3<f64>,
 ) -> Vector3<f64> {
-    let has_loot = inventory
-        .loot_table
-        .try_lock()
-        .is_ok_and(|guard| guard.is_some());
-    let signal = if has_loot {
-        0
-    } else if let Ok(items) = inventory.items.try_read() {
-        let mut total_fill = 0.0;
-        let mut has_items = false;
-        for stack in items.iter() {
-            if !stack.is_empty() {
-                let max_count = stack.get_max_stack_size();
-                total_fill += f64::from(stack.item_count) / f64::from(max_count);
-                has_items = true;
-            }
-        }
-        if has_items {
-            let factor = total_fill / inventory.size as f64;
-            (factor * 14.0).floor() as u8 + 1
-        } else {
-            0
-        }
-    } else {
-        0
-    };
-    let mut friction = if has_loot {
-        0.98
-    } else {
-        0.98 + f64::from(15 - signal) * 0.001
-    };
-    if entity
-        .touching_water
-        .load(std::sync::atomic::Ordering::Relaxed)
-    {
-        friction *= 0.95;
+    let mut keep = 0.98f32;
+    if !inventory.has_loot_table() {
+        keep += (15 - inventory.redstone_signal()) as f32 * 0.001;
     }
-    velocity.multiply(friction, 0.0, friction)
+    if entity.is_in_water() {
+        keep *= 0.95;
+    }
+    let keep = f64::from(keep);
+    velocity.multiply(keep, 0.0, keep)
 }
 
 #[cfg(test)]
@@ -314,6 +303,35 @@ mod tests {
         inventory.write_nbt(&mut unpacked);
         assert!(unpacked.get_string("LootTable").is_none());
         assert!(unpacked.get_list("Items").is_some());
+    }
+
+    #[test]
+    fn slot_outside_the_inventory_is_ignored() {
+        let inventory = MinecartInventory::new(5);
+        inventory.set_stack(5, ItemStack::new(1, &Item::STONE));
+
+        assert!(inventory.get_stack(5).is_empty());
+        assert!(inventory.remove_stack(5).is_empty());
+        assert!(inventory.remove_stack_specific(5, 1).is_empty());
+        assert!(!inventory.update_stack(5, &mut |_| true));
+        assert!(inventory.is_empty());
+    }
+
+    #[test]
+    fn hopper_insert_tops_up_then_fills_the_next_slot() {
+        let inventory = MinecartInventory::new(5);
+        inventory.set_stack(0, ItemStack::new(60, &Item::STONE));
+
+        let rest = crate::block::entities::hopper::HopperBlockEntity::add_item(
+            None,
+            &inventory,
+            ItemStack::new(10, &Item::STONE),
+            None,
+        );
+
+        assert!(rest.is_empty());
+        assert_eq!(inventory.get_stack(0).item_count, 64);
+        assert_eq!(inventory.get_stack(1).item_count, 6);
     }
 
     #[test]
