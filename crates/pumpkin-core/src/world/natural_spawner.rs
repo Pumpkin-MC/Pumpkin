@@ -1,6 +1,6 @@
 use crate::block::PathComputationType;
 use crate::entity::EntityBase;
-use crate::entity::mob::spawn::finalize_spawn;
+use crate::entity::mob::spawn::{SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
 use arc_swap::ArcSwap;
@@ -24,6 +24,7 @@ use pumpkin_util::random::xoroshiro128::Xoroshiro;
 use pumpkin_util::random::{RandomImpl, get_seed};
 use pumpkin_world::chunk::{ChunkData, ChunkHeightmapType};
 use pumpkin_world::generation::proto_chunk::GenerationCache;
+use pumpkin_world::world::BlockAccessor;
 use rand::seq::IndexedRandom;
 use rand::{RngExt, rng};
 use std::fmt;
@@ -578,6 +579,52 @@ pub fn get_random_pos_within(
     BlockPos::new(x, y, z)
 }
 
+struct SpawnRegion<'a> {
+    world: &'a World,
+    cache: &'a dyn GenerationCache,
+}
+
+impl BlockAccessor for SpawnRegion<'_> {
+    fn get_block(&self, position: &BlockPos) -> &'static Block {
+        BlockAccessor::get_block(self.cache, position)
+    }
+
+    fn get_block_state(&self, position: &BlockPos) -> &'static BlockState {
+        BlockAccessor::get_block_state(self.cache, position)
+    }
+
+    fn get_block_state_id(&self, position: &BlockPos) -> pumpkin_data::BlockStateId {
+        BlockAccessor::get_block_state_id(self.cache, position)
+    }
+
+    fn get_block_and_state(&self, position: &BlockPos) -> (&'static Block, &'static BlockState) {
+        BlockAccessor::get_block_and_state(self.cache, position)
+    }
+}
+
+impl SpawnRuleLevel for SpawnRegion<'_> {
+    fn world(&self) -> &World {
+        self.world
+    }
+
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.cache.get_sky_light_level(pos)
+    }
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.cache.get_block_light_level(pos)
+    }
+
+    fn get_sky_darken(&self) -> u8 {
+        0
+    }
+
+    fn get_biome(&self, pos: &BlockPos) -> &'static Biome {
+        self.cache
+            .get_biome_for_terrain_gen(pos.0.x, pos.0.y, pos.0.z)
+    }
+}
+
 /// Spawns the initial passive creatures for a newly generated chunk, like vanilla
 /// `NaturalSpawner::spawnMobsForChunkGeneration`.
 pub fn spawn_mobs_for_chunk_generation(
@@ -645,7 +692,7 @@ pub fn spawn_mobs_for_chunk_generation(
                         fz,
                     )) || !check_spawn_rules(
                         entity_type,
-                        world,
+                        &SpawnRegion { world, cache },
                         &check_pos,
                         false,
                         crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
@@ -1084,7 +1131,7 @@ pub fn is_valid_spawn_position_for_type(
     }
     if !check_spawn_rules(
         entity_type,
-        world,
+        world.as_ref(),
         block_pos,
         is_thundering,
         crate::entity::mob::spawn::EntitySpawnReason::Natural,

@@ -21,7 +21,9 @@ use uuid::Uuid;
 use crate::block::PathComputationType;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::attributes::{Modifier, ModifierOperation};
-use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData, finalize_spawn};
+use crate::entity::mob::spawn::{
+    EntitySpawnReason, SpawnGroupData, SpawnRuleLevel, finalize_spawn,
+};
 use crate::entity::r#type::from_type;
 use crate::entity::{
     Entity, EntityBase,
@@ -291,7 +293,7 @@ impl StriderEntity {
     #[must_use]
     pub fn check_strider_spawn_rules(
         _entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         _reason: EntitySpawnReason,
     ) -> bool {
@@ -817,14 +819,14 @@ mod tests {
 
         assert!(StriderEntity::check_strider_spawn_rules(
             &EntityType::STRIDER,
-            &world,
+            world.as_ref(),
             &lava_pos,
             EntitySpawnReason::Natural,
         ));
 
         assert!(StriderEntity::check_strider_spawn_rules(
             &EntityType::STRIDER,
-            &world,
+            world.as_ref(),
             &solid_pos,
             EntitySpawnReason::Natural,
         ));
@@ -836,7 +838,7 @@ mod tests {
         );
         assert!(!StriderEntity::check_strider_spawn_rules(
             &EntityType::STRIDER,
-            &world,
+            world.as_ref(),
             &lava_pos,
             EntitySpawnReason::Natural,
         ));

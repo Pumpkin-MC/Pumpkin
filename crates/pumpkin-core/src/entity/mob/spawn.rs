@@ -11,8 +11,71 @@ use crate::entity::EntityBase;
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::mob::MobEntity;
 use crate::world::World;
+use pumpkin_data::chunk::Biome;
+use pumpkin_data::fluid::Fluid;
+use pumpkin_util::math::position::BlockPos;
+use pumpkin_world::world::BlockAccessor;
 
 pub(crate) const RANDOM_SPAWN_BONUS_ID: &str = "minecraft:random_spawn_bonus";
+
+pub trait SpawnRuleLevel: BlockAccessor {
+    fn world(&self) -> &World;
+
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8;
+
+    fn get_sky_darken(&self) -> u8;
+
+    fn get_biome(&self, pos: &BlockPos) -> &'static Biome;
+
+    fn get_fluid(&self, pos: &BlockPos) -> &'static Fluid {
+        Fluid::of_block_state(self.get_block_state_id(pos))
+    }
+
+    fn get_raw_brightness(&self, pos: &BlockPos, sky_darken: u8) -> u8 {
+        self.get_sky_light_level(pos)
+            .saturating_sub(sky_darken)
+            .max(self.get_block_light_level(pos))
+    }
+
+    fn get_max_local_raw_brightness(&self, pos: &BlockPos) -> u8 {
+        self.get_raw_brightness(pos, self.get_sky_darken())
+    }
+
+    fn can_see_sky(&self, pos: &BlockPos) -> bool {
+        let dimension = &self.world().dimension;
+        pos.0.y >= dimension.min_y
+            && pos.0.y < dimension.min_y + dimension.height
+            && self.get_sky_light_level(pos) >= crate::world::MAX_LIGHT_LEVEL
+    }
+}
+
+impl SpawnRuleLevel for World {
+    fn world(&self) -> &World {
+        self
+    }
+
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        Self::get_sky_light_level(self, pos)
+    }
+
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        Self::get_block_light_level(self, pos).unwrap_or(0)
+    }
+
+    fn get_sky_darken(&self) -> u8 {
+        Self::get_sky_darken(self) as u8
+    }
+
+    fn get_biome(&self, pos: &BlockPos) -> &'static Biome {
+        Self::get_biome(self, pos)
+    }
+
+    fn can_see_sky(&self, pos: &BlockPos) -> bool {
+        Self::can_see_sky(self, pos)
+    }
+}
 
 /// State shared by every mob of one spawn group (vanilla `SpawnGroupData`).
 pub enum SpawnGroupData {
