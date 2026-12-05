@@ -169,6 +169,11 @@ impl BlockState {
         self.state_flags & HAS_ANALOG_OUTPUT_SIGNAL != 0
     }
 
+    #[must_use]
+    pub const fn use_shape_for_light_occlusion(&self) -> bool {
+        self.state_flags & USE_SHAPE_FOR_LIGHT_OCCLUSION != 0
+    }
+
     ///`isFaceSturdy()` in Java!
     #[must_use]
     pub const fn is_side_solid(&self, side: BlockDirection) -> bool {
@@ -431,8 +436,9 @@ const HAS_RANDOM_TICKS: u16 = 1 << 9;
 const IS_SOLID_RENDER: u16 = 1 << 10;
 const CAN_OCCLUDE: u16 = 1 << 11;
 const HAS_ANALOG_OUTPUT_SIGNAL: u16 = 1 << 12;
+const USE_SHAPE_FOR_LIGHT_OCCLUSION: u16 = 1 << 13;
 // codegen flag
-const IS_WATERLOGGED: u16 = 1 << 13;
+const IS_WATERLOGGED: u16 = 1 << 14;
 
 // side_flags
 const DOWN_SIDE_SOLID: u8 = 1 << 0;
