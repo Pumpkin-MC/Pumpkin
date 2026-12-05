@@ -20,6 +20,12 @@ use pumpkin_protocol::bedrock::server::item_stack_request::{
     ItemStackRequestSlotInfo, SItemStackRequest,
 };
 
+pub(super) enum StackResponseDelivery {
+    Current,
+    ResyncNow,
+    ResyncScheduled,
+}
+
 impl BedrockClient {
     pub fn handle_item_stack_request(&self, player: &Arc<Player>, packet: SItemStackRequest) {
         self.handle_item_stack_request_for_owner(player, packet, &player.screen_owner());
@@ -1012,21 +1018,24 @@ impl BedrockClient {
         };
 
         let response = CItemStackResponse { responses };
-        let current = self.enqueue_stack_request_response(
+        let delivery = self.enqueue_stack_request_response(
             player,
             &screen,
             &affected_slots,
             &response,
             Some(owner),
         );
-        if !current {
-            resync_stack_request_screens(player);
-        } else if recover_partial_request {
-            // An acknowledgement without slot data can remain valid when its
-            // observers change the inventory. Capture recovery after they run.
-            player.resync_active_inventory_screen();
-        } else {
-            player.flush_screen_updates(&screen, epoch, sync, true);
+        match delivery {
+            StackResponseDelivery::ResyncNow => resync_stack_request_screens(player),
+            StackResponseDelivery::ResyncScheduled => {}
+            StackResponseDelivery::Current if recover_partial_request => {
+                // An acknowledgement without slot data can remain valid when its
+                // observers change the inventory. Capture recovery after they run.
+                player.resync_active_inventory_screen();
+            }
+            StackResponseDelivery::Current => {
+                player.flush_screen_updates(&screen, epoch, sync, true);
+            }
         }
         for effect in effects {
             effect.publish(player.as_ref());
@@ -1044,9 +1053,9 @@ impl BedrockClient {
         slots: &[AcknowledgedSlots],
         response: &CItemStackResponse,
         owner: Option<&ScreenOwner>,
-    ) -> bool {
+    ) -> StackResponseDelivery {
         let Ok(data) = self.serialize_packet(response) else {
-            return false;
+            return StackResponseDelivery::ResyncNow;
         };
         let inventory = player.inventory();
         let physical_inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
@@ -1068,9 +1077,12 @@ impl BedrockClient {
         self.try_enqueue_packet_data_projecting(
             data,
             || {
-                let (active, handler) = if let Some(owner) = owner {
+                let (active, mut handler) = if let Some(owner) = owner {
                     let Some((active, handler)) = player.lock_screen_action(owner) else {
-                        invalid.replace(Some(vec![true; slots.len()]));
+                        invalid.replace(Some((
+                            vec![true; slots.len()],
+                            StackResponseDelivery::ResyncNow,
+                        )));
                         return None;
                     };
                     (Some(active), handler)
@@ -1102,8 +1114,18 @@ impl BedrockClient {
                         }
                     }
                 }
-                let inventory_delivery =
-                    (!physical.is_empty()).then(|| inventory.lock_for_delivery());
+                let inventory_delivery = if physical.is_empty() {
+                    None
+                } else if owner.is_none() {
+                    Some(inventory.lock_for_delivery())
+                } else if let Some(delivery) = inventory.try_lock_for_delivery() {
+                    Some(delivery)
+                } else {
+                    // Report committed statuses without an unverified slot payload.
+                    handler.get_behaviour_mut().request_full_sync();
+                    invalid.replace(Some((superseded, StackResponseDelivery::ResyncScheduled)));
+                    return None;
+                };
                 if let Some(delivery) = inventory_delivery.as_ref() {
                     for (request_index, slot, expected) in physical {
                         superseded[request_index] |= delivery.get(slot).is_none_or(|actual| {
@@ -1112,7 +1134,7 @@ impl BedrockClient {
                     }
                 }
                 if superseded.iter().any(|changed| *changed) {
-                    invalid.replace(Some(superseded));
+                    invalid.replace(Some((superseded, StackResponseDelivery::ResyncNow)));
                     return None;
                 }
                 Some((active, handler, inventory_delivery))
@@ -1128,11 +1150,11 @@ impl BedrockClient {
             },
             |_, _, _| {},
         );
-        let Some(invalid) = invalid.into_inner() else {
-            return true;
+        let Some((invalid, delivery)) = invalid.into_inner() else {
+            return StackResponseDelivery::Current;
         };
         self.enqueue_stack_request_fallback(response, invalid, protocol);
-        false
+        delivery
     }
 
     fn enqueue_stack_request_fallback(

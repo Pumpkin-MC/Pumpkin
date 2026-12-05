@@ -1066,7 +1066,7 @@ impl JavaClient {
         let screen = personal.try_lock().map_err(|_| ())?;
         let screen = screen.get_behaviour();
         let cursor = screen.cursor_stack.try_lock().map_err(|_| ())?;
-        let inventory = player.inventory().lock_for_delivery();
+        let inventory = player.inventory().try_lock_for_delivery().ok_or(())?;
         let slots = screen
             .slots
             .iter()

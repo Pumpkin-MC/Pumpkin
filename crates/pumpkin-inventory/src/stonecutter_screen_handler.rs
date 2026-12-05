@@ -263,6 +263,7 @@ impl ScreenHandler for StonecutterScreenHandler {
                 .selected_recipe_index
                 .store(button_id, Ordering::Relaxed);
             self.state.setup_result_slot(button_id);
+            self.behaviour.invalidate_sync();
         }
         true
     }

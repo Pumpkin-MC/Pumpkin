@@ -139,7 +139,11 @@ impl ItemRegistry {
     pub(crate) fn release_item(&self, player: &Player) {
         player.living_entity.release_active_hand(
             |hand| player.inventory().get_stack_in_hand(hand),
-            |held| self.on_stopped_using(held, player),
+            |held, revision| {
+                if let Some(behaviour) = self.get_pumpkin_item(held.item.id) {
+                    behaviour.on_stopped_using_at_revision(held, player, revision);
+                }
+            },
         );
     }
 

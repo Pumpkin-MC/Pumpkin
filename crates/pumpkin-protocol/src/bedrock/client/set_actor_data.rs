@@ -612,6 +612,39 @@ mod tests {
     }
 
     #[test]
+    fn actor_metadata_projection_accepts_the_packet_writers_output() -> Result<(), Error> {
+        let mut actor_data = SyncedActorDataList::new();
+        // Keep one entry of each map after projection so iteration order cannot
+        // change its byte-for-byte comparison with the expected packet.
+        actor_data.set(entity_data_key::NAME, MetadataValue::String("Actor".into()));
+        actor_data.set(entity_data_key::FLAGS, MetadataValue::Int64(8));
+        actor_data.set(entity_data_key::FLAGS_TWO, MetadataValue::Int64(4));
+        let mut packet = CSetActorData {
+            target_runtime_id: VarULong(5),
+            actor_data,
+            synced_properties: PropertySyncData {
+                int_entries_list: HashMap::from([(2, 3)]),
+                float_entries_list: HashMap::from([(4, 0.75)]),
+            },
+            tick: VarULong(3),
+        };
+        let mut payload = Vec::new();
+        packet.write(&mut payload)?;
+        let flags = [entity_data_key::FLAGS, entity_data_key::FLAGS_TWO];
+        for key in flags {
+            packet.actor_data.0.remove(&key);
+        }
+        let mut expected = Vec::new();
+        packet.write(&mut expected)?;
+        assert_eq!(
+            CSetActorData::without_keys(&payload, packet.target_runtime_id, 2225, &flags)?
+                .as_deref(),
+            Some(expected.as_slice())
+        );
+        Ok(())
+    }
+
+    #[test]
     fn partial_metadata_does_not_reset_flags() {
         let metadata = SyncedActorDataList::new();
 

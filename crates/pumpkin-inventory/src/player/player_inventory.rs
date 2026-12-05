@@ -19,7 +19,7 @@ use pumpkin_util::Hand;
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, TryLockError};
 
 use tracing::warn;
 
@@ -585,6 +585,23 @@ impl PlayerInventory {
         &self,
         slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
     ) -> Option<PlayerInventoryDelivery<'_>> {
+        self.matching_slot_delivery(slots, || Some(self.lock_for_delivery()))
+    }
+
+    /// Validates a packet without waiting for physical storage while holding screen guards.
+    #[must_use]
+    pub fn try_lock_matching_slots<'stack>(
+        &self,
+        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
+    ) -> Option<PlayerInventoryDelivery<'_>> {
+        self.matching_slot_delivery(slots, || self.try_lock_for_delivery())
+    }
+
+    fn matching_slot_delivery<'a, 'stack>(
+        &'a self,
+        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
+        lock: impl FnOnce() -> Option<PlayerInventoryDelivery<'a>>,
+    ) -> Option<PlayerInventoryDelivery<'a>> {
         let mut slots = slots.into_iter().peekable();
         if slots.peek().is_none() {
             return Some(PlayerInventoryDelivery {
@@ -593,7 +610,7 @@ impl PlayerInventory {
                 equipment_slots: &self.equipment_slots,
             });
         }
-        let delivery = self.lock_for_delivery();
+        let delivery = lock()?;
         slots
             .all(|(index, expected)| {
                 delivery.get(index).is_some_and(|current| {
@@ -620,6 +637,26 @@ impl PlayerInventory {
             equipment: Some(equipment),
             equipment_slots: &self.equipment_slots,
         }
+    }
+
+    /// Acquires a delivery guard without waiting for either storage area.
+    #[must_use]
+    pub fn try_lock_for_delivery(&self) -> Option<PlayerInventoryDelivery<'_>> {
+        let main = match self.main_inventory.try_read() {
+            Ok(main) => main,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        let equipment = match self.entity_equipment.try_lock() {
+            Ok(equipment) => equipment,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return None,
+        };
+        Some(PlayerInventoryDelivery {
+            main: Some(main),
+            equipment: Some(equipment),
+            equipment_slots: &self.equipment_slots,
+        })
     }
 
     /// Sets the item in the specified slot (synchronously).
@@ -864,6 +901,71 @@ mod tests {
         let equipment_slots = Arc::new(build_equipment_slots());
         let entity_equipment = Arc::new(Mutex::new(EntityEquipment::new()));
         PlayerInventory::new(entity_equipment, equipment_slots)
+    }
+
+    #[test]
+    fn screen_slot_delivery_defers_when_physical_storage_is_busy() {
+        use crate::player::player_screen_handler::PlayerScreenHandler;
+        use crate::screen_handler::SharedScreenHandler;
+        use crate::sync_handler::ScreenUpdateContext;
+        use std::{sync::mpsc::channel, thread, time::Duration};
+
+        let inventory = Arc::new(create_test_inventory());
+        let expected = ItemStack::new(1, &Item::STONE);
+        inventory.set_slot(0, expected.clone());
+        for hold_equipment in [false, true] {
+            let screen: SharedScreenHandler = Arc::new(Mutex::new(PlayerScreenHandler::new(
+                &inventory, None, 0, None,
+            )));
+            let active = Mutex::new(screen.clone());
+            let context = ScreenUpdateContext {
+                screen: &screen,
+                active: Some(&active),
+                epoch: 0,
+            };
+            let main = (!hold_equipment).then(|| {
+                inventory
+                    .main_inventory
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            let equipment = hold_equipment.then(|| {
+                inventory
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            let (done, result) = channel();
+            let deferred = thread::scope(|scope| {
+                scope.spawn(|| {
+                    let guard = context
+                        .lock_for_delivery(|| inventory.try_lock_matching_slots([(0, &expected)]));
+                    let _ = done.send(guard.is_none());
+                });
+                let deferred = result.recv_timeout(Duration::from_secs(2));
+                // Release the writer before joining even if validation blocked.
+                drop(equipment);
+                drop(main);
+                deferred
+            });
+            assert_eq!(deferred, Ok(true));
+            assert!(
+                screen
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_behaviour()
+                    .needs_full_sync
+            );
+            let delivery =
+                context.lock_for_delivery(|| inventory.try_lock_matching_slots([(0, &expected)]));
+            assert_eq!(
+                delivery
+                    .as_ref()
+                    .and_then(|(_, guard)| guard.get(0))
+                    .map(|stack| stack.uid),
+                Some(expected.uid)
+            );
+        }
     }
 
     #[test]

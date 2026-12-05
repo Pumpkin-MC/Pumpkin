@@ -262,7 +262,8 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockState, Enchantment, screen::WindowType, tag, translation};
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
-    player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
+    player_inventory::{PlayerInventory, PlayerInventoryDelivery},
+    player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
@@ -2474,6 +2475,7 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
         let result = self.apply_item_damage(&mut stack, amount, true);
+        let broken_slot = (result == DamageResult::Broken).then(|| stack.clone());
         if result == DamageResult::Untouched
             || !self
                 .inventory
@@ -2482,7 +2484,7 @@ impl Player {
             return false;
         }
         self.notify_committed_item_damage(original_item, result);
-        if result == DamageResult::Broken {
+        if let Some(broken_slot) = broken_slot {
             self.increment_stat(
                 statistics::StatisticCategory::Broken,
                 original_item.id as i32,
@@ -2495,7 +2497,11 @@ impl Player {
                     &self.living_entity.entity.pos.load(),
                 );
             }
-            if self.inventory.equipment_slot_index(slot) == Some(slot_index) {
+            let current = self.inventory.get_slot(slot_index);
+            if self.inventory.equipment_slot_index(slot) == Some(slot_index)
+                && current.are_equal(&broken_slot)
+                && (broken_slot.is_empty() || current.uid == broken_slot.uid)
+            {
                 self.world().send_entity_status(
                     &self.living_entity.entity,
                     super::equipment_break_status(slot),
@@ -7619,6 +7625,11 @@ impl Player {
         {
             drop(active);
             personal.copy_shared_slots(owner.handler.clone());
+            if self.client.bedrock().is_some() {
+                // Personal crafting slots are not shared with the old menu.
+                // A captured update may have been suppressed while it was active.
+                personal.get_behaviour_mut().request_full_sync();
+            }
         }
 
         let world = self.living_entity.entity.world.load();
@@ -9788,7 +9799,7 @@ impl Player {
                 let physical =
                     self.screen_player_slots(is_current, packet.slot_data.iter().enumerate());
                 java.try_enqueue_inventory_update_validated(packet, is_current, || {
-                    self.inventory.lock_matching_slots(physical)
+                    self.lock_screen_packet_slots(is_current, physical)
                 });
             }
             ClientPlatform::Bedrock(bedrock) => {
@@ -9880,7 +9891,8 @@ impl Player {
                 armor.iter(),
                 is_current,
                 || {
-                    self.inventory.lock_matching_slots(
+                    self.lock_screen_packet_slots(
+                        is_current,
                         armor
                             .iter()
                             .enumerate()
@@ -9897,8 +9909,10 @@ impl Player {
                 std::iter::once(offhand),
                 is_current,
                 || {
-                    self.inventory
-                        .lock_matching_slots([(PlayerInventory::OFF_HAND_SLOT, &*offhand.0)])
+                    self.lock_screen_packet_slots(
+                        is_current,
+                        [(PlayerInventory::OFF_HAND_SLOT, &*offhand.0)],
+                    )
                 },
             );
         }
@@ -9936,8 +9950,10 @@ impl Player {
             slots.clone(),
             is_current,
             || {
-                self.inventory
-                    .lock_matching_slots(slots.enumerate().map(|(index, stack)| (index, &*stack.0)))
+                self.lock_screen_packet_slots(
+                    is_current,
+                    slots.enumerate().map(|(index, stack)| (index, &*stack.0)),
+                )
             },
         );
     }
@@ -9997,6 +10013,18 @@ impl Player {
             .collect()
     }
 
+    fn lock_screen_packet_slots<'stack>(
+        &self,
+        context: Option<ScreenUpdateContext<'_>>,
+        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
+    ) -> Option<PlayerInventoryDelivery<'_>> {
+        if context.is_some() {
+            self.inventory.try_lock_matching_slots(slots)
+        } else {
+            self.inventory.lock_matching_slots(slots)
+        }
+    }
+
     fn send_screen_slot(
         &self,
         packet: &CSetContainerSlot,
@@ -10014,7 +10042,7 @@ impl Player {
                         .map(|slot| (slot, packet.slot_data)),
                 );
                 java.try_enqueue_inventory_update_validated(packet, is_current, || {
-                    self.inventory.lock_matching_slots(physical)
+                    self.lock_screen_packet_slots(is_current, physical)
                 });
             }
             ClientPlatform::Bedrock(bedrock) => {
@@ -10076,7 +10104,8 @@ impl Player {
                             &bedrock_packet,
                             is_current,
                             || {
-                                self.inventory.lock_matching_slots(
+                                self.lock_screen_packet_slots(
+                                    is_current,
                                     (container_id == 0)
                                         .then_some((slot_id as usize, &*packet.slot_data.0)),
                                 )
@@ -10111,7 +10140,8 @@ impl Player {
                 &packet.slot_data.0,
                 context,
                 || {
-                    self.inventory.lock_matching_slots(
+                    self.lock_screen_packet_slots(
+                        context,
                         pumpkin_inventory::screen_handler::player_screen_inventory_index(
                             i32::from(packet.slot),
                         )

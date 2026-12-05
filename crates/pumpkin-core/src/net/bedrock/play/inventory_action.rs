@@ -699,8 +699,16 @@ impl BedrockClient {
             };
             let personal: pumpkin_inventory::screen_handler::SharedScreenHandler =
                 player.player_screen_handler.clone();
-            if !self.enqueue_stack_request_response(player, &personal, &[affected], &response, None)
-            {
+            if matches!(
+                self.enqueue_stack_request_response(
+                    player,
+                    &personal,
+                    &[affected],
+                    &response,
+                    None
+                ),
+                super::item_stack_request::StackResponseDelivery::ResyncNow
+            ) {
                 player.resync_player_inventory_screen();
             }
         }

@@ -1314,7 +1314,7 @@ impl LivingEntity {
     pub(crate) fn release_active_hand(
         &self,
         held_stack: impl FnOnce(Hand) -> ItemStack,
-        on_release: impl FnOnce(&ItemStack),
+        on_release: impl FnOnce(&ItemStack, u64),
     ) {
         let (item_id, hand, revision) = {
             let active = self
@@ -1348,7 +1348,7 @@ impl LivingEntity {
                 }
                 *active = Some(held.clone());
                 drop(active);
-                on_release(&held);
+                on_release(&held, revision);
             }
         }
         self.clear_active_hand_if(revision);

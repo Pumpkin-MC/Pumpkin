@@ -499,6 +499,9 @@ async fn assert_shield_break_replacement(replacement: ShieldBreakReplacement) ->
     };
     living.set_active_hand(Hand::Right, shield, elapsed);
     assert!(living.is_blocking());
+    if matches!(replacement, ShieldBreakReplacement::SwordDuringAttribute) {
+        assert!(client.try_send_packet(&CKeepAlive::new(72)));
+    }
     let observer = Arc::new(ReplaceOnShieldBreak {
         pig: pig.clone(),
         replacement,
@@ -523,7 +526,16 @@ async fn assert_shield_break_replacement(replacement: ShieldBreakReplacement) ->
         assert!(speed < living.get_attribute_base(&Attributes::ATTACK_SPEED));
         assert!(client.try_send_packet(&CKeepAlive::new(73)));
         let (attack, movement) = read_attribute_updates(peer, pig.get_entity().entity_id).await?;
-        assert_eq!(attack.map(f64::to_bits), Some(speed.to_bits()));
+        assert_eq!(
+            attack.last().map(|value| value.to_bits()),
+            Some(speed.to_bits())
+        );
+        assert!(
+            attack
+                .iter()
+                .all(|value| value.to_bits() != 77.0f64.to_bits()),
+            "superseded attack speed on the wire: {attack:?}"
+        );
         assert_eq!(movement, Some(0.75));
         world.level.shutdown().await;
         return Ok(());
@@ -672,51 +684,68 @@ async fn read_equipment_updates(
     .await?
 }
 
-async fn read_attribute_updates(
-    peer: tokio::io::DuplexStream,
-    actor_id: i32,
-) -> Result<(Option<f64>, Option<f64>), Box<dyn std::error::Error>> {
-    use pumpkin_data::attributes::Attributes;
-    use pumpkin_protocol::{
-        ServerPacket,
-        java::{
-            client::play::{CKeepAlive, CUpdateAttributes},
-            packet_decoder::TCPNetworkDecoder,
-        },
-    };
-    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+async fn read_java_packets_through_marker(
+    decoder: &mut pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder<
+        tokio::io::BufReader<tokio::io::DuplexStream>,
+    >,
+    version: pumpkin_util::version::JavaMinecraftVersion,
+    marker: i64,
+) -> Result<Vec<pumpkin_protocol::RawPacket>, Box<dyn std::error::Error>> {
+    use pumpkin_protocol::java::client::play::CKeepAlive;
+
     tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        let mut speed = None;
-        let mut movement = None;
+        let mut packets = Vec::new();
         loop {
             let packet = decoder.get_raw_packet().await?;
-            if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
-                return Ok((speed, movement));
+            if packet.id == CKeepAlive::to_id(version) {
+                assert_eq!(packet.payload.as_ref().get_i64_be()?, marker);
+                return Ok(packets);
             }
-            if packet.id == CUpdateAttributes::to_id(CURRENT_MC_VERSION) {
-                let packet =
-                    CUpdateAttributes::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
-                if packet.entity_id.0 == actor_id {
-                    for property in packet.properties {
-                        if property.id.0 == i32::from(Attributes::MOVEMENT_SPEED.id) {
-                            movement = Some(property.value);
-                        }
-                        if property.id.0 == i32::from(Attributes::ATTACK_SPEED.id) {
-                            speed = Some(
-                                property.value
-                                    + property
-                                        .modifiers
-                                        .iter()
-                                        .map(|modifier| modifier.amount)
-                                        .sum::<f64>(),
-                            );
-                        }
-                    }
-                }
-            }
+            packets.push(packet);
         }
     })
     .await?
+}
+
+async fn read_attribute_updates(
+    peer: tokio::io::DuplexStream,
+    actor_id: i32,
+) -> Result<(Vec<f64>, Option<f64>), Box<dyn std::error::Error>> {
+    use pumpkin_data::attributes::Attributes;
+    use pumpkin_protocol::{
+        ServerPacket,
+        java::{client::play::CUpdateAttributes, packet_decoder::TCPNetworkDecoder},
+    };
+
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 72).await?;
+    let mut speed = Vec::new();
+    let mut movement = None;
+    for packet in read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 73).await? {
+        if packet.id != CUpdateAttributes::to_id(CURRENT_MC_VERSION) {
+            continue;
+        }
+        let packet = CUpdateAttributes::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+        if packet.entity_id.0 != actor_id {
+            continue;
+        }
+        for property in packet.properties {
+            if property.id.0 == i32::from(Attributes::MOVEMENT_SPEED.id) {
+                movement = Some(property.value);
+            }
+            if property.id.0 == i32::from(Attributes::ATTACK_SPEED.id) {
+                speed.push(
+                    property.value
+                        + property
+                            .modifiers
+                            .iter()
+                            .map(|modifier| modifier.amount)
+                            .sum::<f64>(),
+                );
+            }
+        }
+    }
+    Ok((speed, movement))
 }
 
 struct ObserveShieldUse {
@@ -3294,11 +3323,7 @@ fn read_single_stack_response(
     result: u8,
 ) -> Result<StackResponseSlots, Box<dyn std::error::Error>> {
     use pumpkin_protocol::{
-        Packet,
-        bedrock::{
-            client::item_stack_response::CItemStackResponse, network_item::FullContainerName,
-        },
-        codec::{var_int::VarInt, var_uint::VarUInt},
+        Packet, bedrock::client::item_stack_response::CItemStackResponse, codec::var_uint::VarUInt,
         serial::PacketRead,
     };
 
@@ -3310,34 +3335,55 @@ fn read_single_stack_response(
         .ok_or("Item stack acknowledgement")?;
     let mut wire = payload.as_ref();
     assert_eq!(VarUInt::read(&mut wire)?.0, 1);
-    assert_eq!(u8::read(&mut wire)?, result, "Request {request_id}");
-    assert_eq!(VarInt::read(&mut wire)?.0, request_id);
+    let slots = read_stack_response_entry(&mut wire, request_id, result)?;
+    assert!(wire.is_empty());
+    Ok(slots)
+}
+
+fn read_stack_response_entry(
+    wire: &mut &[u8],
+    request_id: i32,
+    result: u8,
+) -> Result<StackResponseSlots, Box<dyn std::error::Error>> {
+    use pumpkin_protocol::{
+        bedrock::network_item::FullContainerName,
+        codec::{var_int::VarInt, var_uint::VarUInt},
+        serial::PacketRead,
+    };
+
+    assert_eq!(u8::read(wire)?, result, "Request {request_id}");
+    assert_eq!(VarInt::read(wire)?.0, request_id);
     let mut slots = Vec::new();
-    if !bool::read(&mut wire)? {
-        assert!(wire.is_empty());
+    let has_containers = bool::read(wire)?;
+    if result != 0 {
+        assert!(
+            !has_containers,
+            "Failed request {request_id} carried container data"
+        );
+    }
+    if !has_containers {
         return Ok(slots);
     }
-    for _ in 0..VarUInt::read(&mut wire)?.0 {
-        let container = FullContainerName::read(&mut wire)?;
-        for _ in 0..VarUInt::read(&mut wire)?.0 {
-            let [requested, slot, amount] = <[u8; 3]>::read(&mut wire)?;
-            let stack_id = if bool::read(&mut wire)? {
-                Some(VarInt::read(&mut wire)?.0)
+    for _ in 0..VarUInt::read(wire)?.0 {
+        let container = FullContainerName::read(wire)?;
+        for _ in 0..VarUInt::read(wire)?.0 {
+            let [requested, slot, amount] = <[u8; 3]>::read(wire)?;
+            let stack_id = if bool::read(wire)? {
+                Some(VarInt::read(wire)?.0)
             } else {
                 None
             };
-            String::read(&mut wire)?;
-            if bool::read(&mut wire)? {
-                String::read(&mut wire)?;
+            String::read(wire)?;
+            if bool::read(wire)? {
+                String::read(wire)?;
             }
-            VarInt::read(&mut wire)?;
+            VarInt::read(wire)?;
             slots.push((
                 container.container_name,
                 (requested, slot, amount, stack_id),
             ));
         }
     }
-    assert!(wire.is_empty());
     Ok(slots)
 }
 
@@ -4337,7 +4383,9 @@ mod java_legacy_content_repair {
     use pumpkin_protocol::{
         codec::item_stack_seralizer::ItemStackSerializer,
         java::{
-            client::play::{CSetContainerContent, CSetContainerSlot, CSetPlayerInventory},
+            client::play::{
+                CKeepAlive, CSetContainerContent, CSetContainerSlot, CSetPlayerInventory,
+            },
             packet_decoder::TCPNetworkDecoder,
         },
         ser::NetworkReadExt,
@@ -4349,6 +4397,7 @@ mod java_legacy_content_repair {
     use super::{
         BoxFuture, CURRENT_MC_VERSION, EventPriority, EventRwHandler, MultiVersionJavaPacket,
         PacketSentEvent, PoisonError, Server, TestResult, inventory_world, java_equipment_watcher,
+        read_java_packets_through_marker,
     };
 
     const REVISION: u8 = 5;
@@ -4616,35 +4665,37 @@ mod java_legacy_content_repair {
             );
         }
 
+        assert!(
+            client.try_enqueue_raw_packet_direct(CKeepAlive::to_id(version), &73i64.to_be_bytes(),)
+        );
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        let (sibling, packet) = tokio::time::timeout(TIMEOUT, async {
-            let sibling = decoder.get_raw_packet().await?;
-            let content = decoder.get_raw_packet().await?;
-            Ok::<_, Box<dyn std::error::Error>>((sibling, content))
-        })
-        .await??;
-        assert_eq!(sibling.id, CSetContainerSlot::to_id(version));
-        assert_eq!(sibling.payload.as_ref(), sibling_update(version).as_slice());
+        let updates: Vec<_> = read_java_packets_through_marker(&mut decoder, version, 73)
+            .await?
+            .into_iter()
+            .filter(|packet| {
+                packet.id == CSetContainerSlot::to_id(version)
+                    || packet.id == CSetContainerContent::to_id(version)
+            })
+            .map(|packet| (packet.id, packet.payload.to_vec()))
+            .collect();
         assert_eq!(
             observer.translations.load(Ordering::Relaxed),
             1 + translation_changes + u32::from(contention == CursorContention::FinalValidation)
         );
-        assert_eq!(packet.id, CSetContainerContent::to_id(version));
+        let sibling_name = if translation_changes > 1 {
+            "latest sibling"
+        } else {
+            "new sibling"
+        };
         assert_eq!(
-            packet.payload.as_ref(),
-            content(
-                version,
-                expected,
+            updates,
+            [
+                (CSetContainerSlot::to_id(version), sibling_update(version)),
                 (
-                    24,
-                    if translation_changes > 1 {
-                        "latest sibling"
-                    } else {
-                        "new sibling"
-                    }
-                )
-            )
-            .as_slice()
+                    CSetContainerContent::to_id(version),
+                    content(version, expected, (24, sibling_name))
+                ),
+            ],
         );
         world.level.shutdown().await;
         Ok(())
@@ -5017,38 +5068,22 @@ fn bedrock_click_block(
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_block_use_reports_a_break_in_the_offhand() -> TestResult {
     use pumpkin_data::{
-        Block, data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+        Block, data_component_impl::EquipmentSlot, entity_status::EntityStatus, item::Item,
+        item_stack::ItemStack,
     };
     use pumpkin_protocol::{
         bedrock::server::inventory_transaction::{HandSlot, TransactionData},
-        java::client::play::CEntityStatus,
+        java::{
+            client::play::{CEntityStatus, CKeepAlive},
+            packet_decoder::TCPNetworkDecoder,
+        },
     };
     use pumpkin_util::math::position::BlockPos;
-    use std::sync::atomic::AtomicU8;
-
-    struct BreakStatus(i32, AtomicU8);
-    impl EventRwHandler<PacketSentEvent> for BreakStatus {
-        fn handle<'a>(
-            &'a self,
-            _: &'a Arc<Server>,
-            event: &'a mut PacketSentEvent,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                if event.packet_id == CEntityStatus::to_id(CURRENT_MC_VERSION) {
-                    let mut payload = event.payload.as_ref();
-                    if payload.get_i32_be().ok() == Some(self.0)
-                        && let Ok(status) = payload.get_u8()
-                    {
-                        self.1.store(status, Ordering::Relaxed);
-                    }
-                }
-            })
-        }
-    }
 
     let folder = tempfile::tempdir()?;
     let (server, world) = inventory_world(&folder).await?;
-    let (watcher, _peer) = java_equipment_watcher(&server, &world)?;
+    let (watcher, peer) = java_equipment_watcher(&server, &world)?;
+    let watcher_client = watcher.client.java().ok_or("Java watcher")?;
     let (player, _packets) = bedrock_player(&server, &world, "BlockItemUser").await?;
     let actor: Arc<dyn EntityBase> = player.clone();
     world.entity_tracker.add_entity(&actor, &world);
@@ -5071,10 +5106,7 @@ async fn bedrock_block_use_reports_a_break_in_the_offhand() -> TestResult {
         .equipment_slot_index(&EquipmentSlot::OFF_HAND)
         .ok_or("Offhand slot")?;
     inventory.set_slot(offhand, tool.clone());
-    let observer = Arc::new(BreakStatus(player.entity_id(), AtomicU8::new(0)));
-    server
-        .plugin_manager
-        .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+    assert!(watcher_client.try_send_packet(&CKeepAlive::new(72)));
     let mut request = bedrock_click_block(pos, &tool, 0);
     let TransactionData::UseItem(data) = &mut request.transaction_data else {
         return Err("Expected click-block transaction".into());
@@ -5087,10 +5119,33 @@ async fn bedrock_block_use_reports_a_break_in_the_offhand() -> TestResult {
         .handle_inventory_action(&player, request);
 
     assert!(inventory.get_slot(offhand).is_empty());
-    assert_eq!(
-        observer.1.load(Ordering::Relaxed),
-        crate::entity::equipment_break_status(&EquipmentSlot::OFF_HAND) as u8,
-    );
+    assert!(watcher_client.try_send_packet(&CKeepAlive::new(73)));
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 72).await?;
+    let break_statuses = [
+        EntityStatus::MainhandBreak,
+        EntityStatus::OffhandBreak,
+        EntityStatus::HeadBreak,
+        EntityStatus::ChestBreak,
+        EntityStatus::LegsBreak,
+        EntityStatus::FeetBreak,
+        EntityStatus::BodyBreak,
+        EntityStatus::SaddleBreak,
+    ]
+    .map(|status| status as u8);
+    let mut updates = Vec::new();
+    for packet in read_java_packets_through_marker(&mut decoder, CURRENT_MC_VERSION, 73).await? {
+        let mut payload = packet.payload.as_ref();
+        if packet.id == CEntityStatus::to_id(CURRENT_MC_VERSION)
+            && payload.get_i32_be()? == player.entity_id()
+        {
+            let status = payload.get_u8()?;
+            if break_statuses.contains(&status) {
+                updates.push(status);
+            }
+        }
+    }
+    assert_eq!(updates, [EntityStatus::OffhandBreak as u8]);
     world.level.shutdown().await;
     Ok(())
 }
@@ -5105,9 +5160,7 @@ async fn bedrock_block_insertions_reject_a_replaced_source_stack() -> TestResult
     use pumpkin_inventory::Inventory;
     use pumpkin_protocol::{
         Packet,
-        bedrock::client::{
-            inventory_slot::CInventorySlot, item_stack_response::CItemStackResponse,
-        },
+        bedrock::client::item_stack_response::CItemStackResponse,
         codec::{var_int::VarInt, var_uint::VarUInt},
         serial::PacketRead,
     };
@@ -5179,12 +5232,7 @@ async fn bedrock_block_insertions_reject_a_replaced_source_stack() -> TestResult
         inventory.set_slot(0, replacement.clone());
         while packets.try_recv().is_ok() {}
         client.handle_inventory_action(&player, bedrock_click_block(position, &stale, 0));
-        assert!(
-            std::iter::from_fn(|| packets.try_recv().ok()).any(|packet| {
-                crate::net::bedrock::split_raw_packet(&packet.data)
-                    .is_some_and(|(id, _)| i32::from(id) == CInventorySlot::PACKET_ID)
-            })
-        );
+        assert_bedrock_source_correction(&mut packets, &replacement)?;
         assert!(destination_is_empty());
         client.handle_inventory_action(&player, bedrock_click_block(position, &replacement, 1));
         assert_eq!(inventory.get_slot(0).uid, replacement.uid);
@@ -5199,6 +5247,54 @@ async fn bedrock_block_insertions_reject_a_replaced_source_stack() -> TestResult
     client.clear_player();
     client.close().await;
     world.level.shutdown().await;
+    Ok(())
+}
+
+fn assert_bedrock_source_correction(
+    packets: &mut BedrockQueue,
+    replacement: &pumpkin_data::item_stack::ItemStack,
+) -> TestResult {
+    use pumpkin_protocol::{
+        Packet,
+        bedrock::{
+            client::inventory_slot::CInventorySlot,
+            network_item::{FullContainerName, NetworkItemStackDescriptor},
+            server::inventory_transaction::WINDOW_ID_INVENTORY,
+        },
+        codec::var_uint::VarUInt,
+        serial::PacketRead,
+    };
+
+    let expected = NetworkItemStackDescriptor::from(replacement);
+    let mut slots = Vec::new();
+    while let Ok(packet) = packets.try_recv() {
+        let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
+            continue;
+        };
+        if i32::from(id) != CInventorySlot::PACKET_ID {
+            continue;
+        }
+
+        let mut wire = payload.as_ref();
+        let container_id = VarUInt::read(&mut wire)?.0;
+        let slot = VarUInt::read(&mut wire)?.0;
+        let _container = Option::<FullContainerName>::read(&mut wire)?;
+        let _storage = Option::<NetworkItemStackDescriptor>::read(&mut wire)?;
+        let item = NetworkItemStackDescriptor::read(&mut wire)?;
+        assert!(wire.is_empty());
+        if container_id == WINDOW_ID_INVENTORY as u32 {
+            slots.push((slot, item.id, item.net_id, item.stack_size));
+        }
+    }
+    assert_eq!(
+        slots,
+        [(
+            0,
+            expected.id,
+            Some(replacement.uid),
+            u16::from(replacement.item_count)
+        )]
+    );
     Ok(())
 }
 
@@ -5941,14 +6037,13 @@ async fn bedrock_failed_stack_request_resends_its_partial_writes() -> TestResult
         Packet,
         bedrock::{
             client::{
-                inventory_content::CInventoryContent,
-                item_stack_response::{CItemStackResponse, ItemStackResponseInfo},
+                inventory_content::CInventoryContent, item_stack_response::CItemStackResponse,
             },
-            network_item::NetworkItemStackDescriptor,
+            network_item::{ContainerName, NetworkItemStackDescriptor},
             server::inventory_transaction::WINDOW_ID_ARMOUR,
         },
-        codec::{var_int::VarInt, var_uint::VarUInt},
-        serial::{PacketRead, PacketWrite},
+        codec::var_uint::VarUInt,
+        serial::PacketRead,
     };
 
     let folder = tempfile::tempdir()?;
@@ -6003,21 +6098,12 @@ async fn bedrock_failed_stack_request_resends_its_partial_writes() -> TestResult
         let mut payload = payload.as_ref();
         if i32::from(id) == CItemStackResponse::PACKET_ID {
             assert_eq!(VarUInt::read(&mut payload)?.0, 2);
-            assert_eq!(u8::read(&mut payload)?, 0);
-            assert_eq!(VarInt::read(&mut payload)?.0, -3);
-            // The successful drop carries container data; the failed request ends
-            // the response with its ID and a false has-containers flag.
-            let mut failed_response = Vec::new();
-            ItemStackResponseInfo {
-                result: 1,
-                client_request_id: VarInt(-1),
-                containers: Vec::new(),
-            }
-            .write(&mut failed_response)?;
-            assert!(
-                payload.ends_with(&failed_response),
-                "missing failed acknowledgement"
+            assert_eq!(
+                read_stack_response_entry(&mut payload, -3, 0)?,
+                [(ContainerName::Inventory, (0, 0, 0, None))]
             );
+            assert!(read_stack_response_entry(&mut payload, -1, 1)?.is_empty());
+            assert!(payload.is_empty());
             acknowledged_failure = true;
         } else if i32::from(id) == CInventoryContent::PACKET_ID
             && VarUInt::read(&mut payload)?.0 == WINDOW_ID_ARMOUR as u32
@@ -6030,6 +6116,185 @@ async fn bedrock_failed_stack_request_resends_its_partial_writes() -> TestResult
         }
     }
     assert!(resynced_armor);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+const INVENTORY_CONTENTION_WAIT: std::time::Duration = std::time::Duration::from_secs(5);
+
+struct ContendDuringAcknowledgement {
+    start: std::sync::mpsc::Sender<()>,
+    locked: Mutex<std::sync::mpsc::Receiver<()>>,
+    release: Mutex<Option<std::sync::mpsc::Sender<()>>>,
+    attempts: AtomicU32,
+}
+
+impl EventRwHandler<PacketSentEvent> for ContendDuringAcknowledgement {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        use pumpkin_protocol::{Packet, bedrock::client::item_stack_response::CItemStackResponse};
+
+        Box::pin(async move {
+            if event.packet_id != CItemStackResponse::PACKET_ID {
+                return;
+            }
+            if self.attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                assert!(self.start.send(()).is_ok());
+                assert!(
+                    self.locked
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .recv_timeout(INVENTORY_CONTENTION_WAIT)
+                        .is_ok()
+                );
+            } else if let Some(release) = self
+                .release
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .take()
+            {
+                assert!(release.send(()).is_ok());
+            }
+        })
+    }
+}
+
+fn stage_acknowledgement_contention(
+    server: &Server,
+    inventory: Arc<pumpkin_inventory::player::player_inventory::PlayerInventory>,
+) -> (
+    Arc<ContendDuringAcknowledgement>,
+    std::thread::JoinHandle<bool>,
+) {
+    use std::sync::mpsc;
+
+    let (start, started) = mpsc::channel();
+    let (ready, locked) = mpsc::channel();
+    let (release, released) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        if started.recv_timeout(INVENTORY_CONTENTION_WAIT).is_err() {
+            return false;
+        }
+        let _main = inventory
+            .main_inventory
+            .write()
+            .unwrap_or_else(PoisonError::into_inner);
+        ready.send(()).is_ok() && released.recv_timeout(INVENTORY_CONTENTION_WAIT).is_ok()
+    });
+    let observer = Arc::new(ContendDuringAcknowledgement {
+        start,
+        locked: Mutex::new(locked),
+        release: Mutex::new(Some(release)),
+        attempts: AtomicU32::new(0),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+    (observer, worker)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_busy_acknowledgement_resyncs_on_tick() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::screen_handler::ScreenHandler;
+    use pumpkin_protocol::{
+        Packet,
+        bedrock::{
+            client::{
+                inventory_content::CInventoryContent, item_stack_response::CItemStackResponse,
+            },
+            network_item::NetworkItemStackDescriptor,
+            server::inventory_transaction::WINDOW_ID_ARMOUR,
+        },
+        codec::var_uint::VarUInt,
+        serial::PacketRead,
+    };
+
+    fn chestplate_id(
+        id: u16,
+        mut payload: &[u8],
+    ) -> Result<Option<i16>, Box<dyn std::error::Error>> {
+        if i32::from(id) != CInventoryContent::PACKET_ID
+            || VarUInt::read(&mut payload)?.0 != WINDOW_ID_ARMOUR as u32
+        {
+            return Ok(None);
+        }
+        assert_eq!(VarUInt::read(&mut payload)?.0, 4);
+        NetworkItemStackDescriptor::read(&mut payload)?;
+        Ok(Some(NetworkItemStackDescriptor::read(&mut payload)?.id))
+    }
+
+    fn chestplate_ids(packets: &mut BedrockQueue) -> Result<Vec<i16>, Box<dyn std::error::Error>> {
+        let mut ids = Vec::new();
+        while let Ok(packet) = packets.try_recv() {
+            if let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data)
+                && let Some(chestplate) = chestplate_id(id, &payload)?
+            {
+                ids.push(chestplate);
+            }
+        }
+        Ok(ids)
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, mut packets) = bedrock_player(&server, &world, "InventoryOwner").await?;
+    let chestplate = ItemStack::new(1, &Item::DIAMOND_CHESTPLATE);
+    let sync = player.screen_handler_sync_handler.clone();
+    sync.store_player(player.clone());
+    {
+        let mut screen = player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        screen.get_slot(6).set_stack(chestplate.clone());
+        screen.get_behaviour_mut().sync_handler = Some(sync);
+    };
+    player.resync_active_inventory_screen();
+    assert!(matches!(chestplate_ids(&mut packets)?.as_slice(), [id] if *id != 0));
+
+    let (observer, worker) = stage_acknowledgement_contention(&server, player.inventory().clone());
+    let mut request = drop_and_armor_requests(ItemStack::EMPTY, &chestplate);
+    request.requests.remove(0);
+    player
+        .client
+        .bedrock()
+        .ok_or("Bedrock player")?
+        .handle_item_stack_request(&player, request);
+    assert!(matches!(worker.join(), Ok(true)));
+    assert_eq!(observer.attempts.load(Ordering::Relaxed), 2);
+
+    let mut successes = 0;
+    while let Ok(packet) = packets.try_recv() {
+        let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
+            continue;
+        };
+        let mut payload = payload.as_ref();
+        if i32::from(id) == CItemStackResponse::PACKET_ID {
+            assert_eq!(VarUInt::read(&mut payload)?.0, 1);
+            assert!(read_stack_response_entry(&mut payload, -1, 0)?.is_empty());
+            assert!(payload.is_empty());
+            successes += 1;
+        }
+        assert!(chestplate_id(id, payload)?.is_none());
+    }
+    assert_eq!(successes, 1);
+
+    // Releasing storage alone should be enough for the next tick to deliver the armor.
+    player.tick(&server);
+    assert_eq!(chestplate_ids(&mut packets)?, [0]);
+    assert!(
+        player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .get_slot(6)
+            .get_stack()
+            .is_empty()
+    );
     world.level.shutdown().await;
     Ok(())
 }
@@ -6880,5 +7145,588 @@ async fn java_equippable_use_does_not_publish_the_reentrant_equip_twice() -> Tes
         "the outer use must not publish the callback's equip event again"
     );
     world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_break_observer_preserves_the_replacement_without_animating_it() -> TestResult {
+    use pumpkin_data::{
+        data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack,
+        statistic::StatisticCategory,
+    };
+    use pumpkin_protocol::{
+        codec::item_stack_seralizer::ItemStackSerializer,
+        java::{
+            client::play::{CEntityStatus, CKeepAlive, CSetPlayerInventory},
+            packet_decoder::TCPNetworkDecoder,
+        },
+    };
+
+    struct RefillBrokenSlot(AtomicBool);
+    impl EventRwHandler<PlayerItemBreakEvent> for RefillBrokenSlot {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerItemBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.load(Ordering::Relaxed) {
+                    assert!(event.player.inventory().get_slot(0).is_empty());
+                    event
+                        .player
+                        .inventory()
+                        .set_slot(0, ItemStack::new(1, &Item::STICK));
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, peer) = java_equipment_watcher(&server, &world)?;
+    let actor: Arc<dyn EntityBase> = player.clone();
+    world.entity_tracker.add_entity(&actor, &world);
+    let listener = Arc::new(RefillBrokenSlot(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<PlayerItemBreakEvent, _>(
+            listener.clone(),
+            EventPriority::Normal,
+            None,
+        );
+    let client = player.client.java().ok_or("Java client")?;
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    let rod = &Item::WARPED_FUNGUS_ON_A_STICK;
+    let status = crate::entity::equipment_break_status(&EquipmentSlot::MAIN_HAND) as u8;
+    for (replace, stat) in [(false, 1), (true, 2)] {
+        listener.0.store(replace, Ordering::Relaxed);
+        let mut stack = ItemStack::new(1, rod);
+        stack.set_damage(stack.get_max_damage().ok_or("Rod durability")? - 1);
+        player.inventory().set_slot(0, stack);
+        assert!(player.damage_item_in_slot(&EquipmentSlot::MAIN_HAND, 1));
+        assert_eq!(player.inventory().get_selected_slot(), 0);
+        let expected = if replace { &Item::STICK } else { &Item::AIR };
+        assert_eq!(player.inventory().get_slot(0).item, expected);
+        assert_eq!(
+            player.get_stat(StatisticCategory::Broken, i32::from(rod.id)),
+            stat
+        );
+        assert!(client.try_send_packet(&CKeepAlive::new(73)));
+        let (animations, updates) =
+            tokio::time::timeout(std::time::Duration::from_secs(5), async {
+                let mut animations = Vec::new();
+                let mut updates = Vec::new();
+                loop {
+                    let packet = decoder.get_raw_packet().await?;
+                    let mut payload = packet.payload.as_ref();
+                    if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                        return Ok::<_, Box<dyn std::error::Error>>((animations, updates));
+                    }
+                    if packet.id == CEntityStatus::to_id(CURRENT_MC_VERSION)
+                        && payload.get_i32_be()? == player.entity_id()
+                        && payload.get_u8()? == status
+                    {
+                        animations.push(status);
+                    }
+                    if packet.id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION)
+                        && payload.get_var_int()?.0 == 0
+                    {
+                        let stack = ItemStackSerializer::read_with_version(
+                            &mut payload,
+                            &CURRENT_MC_VERSION,
+                        )?;
+                        updates.push(stack.0.item);
+                    }
+                }
+            })
+            .await??;
+        assert_eq!(animations.len(), usize::from(!replace));
+        assert_eq!(updates, [expected]);
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_air_use_preserves_the_interaction_listeners_successor() -> TestResult {
+    use crate::plugin::api::events::player::player_interact_event::PlayerInteractEvent;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::server::play::SUseItem;
+
+    struct StartShield(ReplacePlayerItemUse);
+    impl EventRwHandler<PlayerInteractEvent> for StartShield {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            _: &'a mut PlayerInteractEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.calls.fetch_add(1, Ordering::Relaxed);
+                self.0.start_successor();
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, _peer) = java_equipment_watcher(&server, &world)?;
+    player.hunger_manager.level.store(10);
+    let apple = ItemStack::new(1, &Item::APPLE);
+    player.inventory().set_held_item(apple.clone());
+    let observer = Arc::new(StartShield(ReplacePlayerItemUse {
+        player: player.clone(),
+        trigger: GameEvent::ItemInteractStart,
+        calls: std::sync::atomic::AtomicU32::new(0),
+        replace: true,
+    }));
+    server
+        .plugin_manager
+        .register_blocking::<PlayerInteractEvent, _>(observer.clone(), EventPriority::Normal, None);
+    player.client.java().ok_or("Java client")?.handle_use_item(
+        &player,
+        &SUseItem {
+            hand: 0.into(),
+            sequence: 1.into(),
+            yaw: 0.0,
+            pitch: 0.0,
+        },
+        &server,
+    );
+    assert_eq!(observer.0.calls.load(Ordering::Relaxed), 1);
+    observer.0.assert_successor();
+    assert_eq!(player.inventory().held_item().uid, apple.uid);
+    assert_eq!(player.get_food_level(), 10);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_air_use_rechecks_spectator_after_the_statistic_listener() -> TestResult {
+    use crate::plugin::api::events::player::player_statistic_increment::PlayerStatisticIncrementEvent;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::java::server::play::SUseItem;
+    use pumpkin_util::{GameMode, Hand};
+
+    struct ChangeMode(AtomicBool);
+    impl EventRwHandler<PlayerStatisticIncrementEvent> for ChangeMode {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PlayerStatisticIncrementEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.load(Ordering::Relaxed) {
+                    event.player.set_gamemode(GameMode::Spectator);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, _peer) = java_equipment_watcher(&server, &world)?;
+    player.hunger_manager.level.store(10);
+    let apple = ItemStack::new(1, &Item::APPLE);
+    player.inventory().set_held_item(apple.clone());
+    let observer = Arc::new(ChangeMode(AtomicBool::new(true)));
+    server
+        .plugin_manager
+        .register_blocking::<PlayerStatisticIncrementEvent, _>(
+            observer.clone(),
+            EventPriority::Normal,
+            None,
+        );
+    let client = player.client.java().ok_or("Java client")?;
+    for (sequence, change_mode, mode, hand) in [
+        (1, true, GameMode::Spectator, None),
+        (2, false, GameMode::Survival, Some(Hand::Right)),
+    ] {
+        observer.0.store(change_mode, Ordering::Relaxed);
+        player.set_gamemode(GameMode::Survival);
+        client.handle_use_item(
+            &player,
+            &SUseItem {
+                hand: 0.into(),
+                sequence: sequence.into(),
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+            &server,
+        );
+        assert_eq!(player.gamemode.load(), mode);
+        assert_eq!(
+            *player
+                .living_entity
+                .active_hand
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner),
+            hand
+        );
+        assert_eq!(player.inventory().held_item().uid, apple.uid);
+        assert_eq!(player.get_food_level(), 10);
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RiptideCallback {
+    Riptide,
+    Damage,
+    Neither,
+}
+
+struct StartUseDuringRiptide {
+    callback: RiptideCallback,
+    successor: ReplacePlayerItemUse,
+}
+
+impl StartUseDuringRiptide {
+    fn on_callback(&self, callback: RiptideCallback) {
+        if self.callback == callback {
+            self.successor.calls.fetch_add(1, Ordering::Relaxed);
+            self.successor.start_successor();
+        }
+    }
+}
+
+impl EventRwHandler<crate::plugin::api::events::player::player_riptide::PlayerRiptideEvent>
+    for StartUseDuringRiptide
+{
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        _: &'a mut crate::plugin::api::events::player::player_riptide::PlayerRiptideEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.on_callback(RiptideCallback::Riptide) })
+    }
+}
+
+impl EventRwHandler<PlayerItemDamageEvent> for StartUseDuringRiptide {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        _: &'a mut PlayerItemDamageEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move { self.on_callback(RiptideCallback::Damage) })
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_riptide_release_obeys_use_ownership_through_callbacks() -> TestResult {
+    use crate::plugin::api::events::player::player_riptide::PlayerRiptideEvent;
+    use pumpkin_data::{
+        data_component_impl::EnchantmentsImpl, enchantment::Enchantment, item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_util::Hand;
+
+    for callback in [
+        RiptideCallback::Riptide,
+        RiptideCallback::Damage,
+        RiptideCallback::Neither,
+    ] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = inventory_world(&folder).await?;
+        let (player, _peer) = java_equipment_watcher(&server, &world)?;
+        // Supply wetness directly to exercise release and application of Riptide.
+        player
+            .get_entity()
+            .touching_water
+            .store(true, Ordering::Relaxed);
+        let mut trident = ItemStack::new(1, &Item::TRIDENT);
+        trident.set_data_component(EnchantmentsImpl {
+            enchantment: vec![(&Enchantment::RIPTIDE, 1)].into(),
+        });
+        player.inventory().set_held_item(trident.clone());
+        player
+            .living_entity
+            .set_active_hand(Hand::Right, trident.clone(), 71_980);
+        let observer = Arc::new(StartUseDuringRiptide {
+            callback,
+            successor: ReplacePlayerItemUse {
+                player: player.clone(),
+                trigger: GameEvent::ItemInteractFinish,
+                calls: AtomicU32::new(0),
+                replace: true,
+            },
+        });
+        server
+            .plugin_manager
+            .register_blocking::<PlayerRiptideEvent, _>(
+                observer.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        server
+            .plugin_manager
+            .register_blocking::<PlayerItemDamageEvent, _>(
+                observer.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        let launched = callback == RiptideCallback::Neither;
+        let velocity = player.get_entity().velocity.load();
+        assert!(!player.living_entity.is_auto_spin_attack());
+        send_java_item_release(&player, &server)?;
+        assert_eq!(
+            observer.successor.calls.load(Ordering::Relaxed),
+            u32::from(!launched)
+        );
+        assert_eq!(player.get_entity().velocity.load() != velocity, launched);
+        assert_eq!(player.living_entity.is_auto_spin_attack(), launched);
+        let stored = player.inventory().held_item();
+        assert_eq!(stored.uid, trident.uid);
+        assert_eq!(stored.get_damage(), i32::from(launched));
+        if !launched {
+            observer.successor.assert_successor();
+        }
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_personal_crafting_sync_recovers_after_closing_a_chest() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::{
+        generic_container_screen_handler::create_generic_9x3, inventory::SimpleInventory,
+        screen_handler::ScreenHandler,
+    };
+    use pumpkin_protocol::{
+        Packet,
+        bedrock::{
+            client::inventory_slot::CInventorySlot,
+            network_item::{ContainerName, FullContainerName, NetworkItemStackDescriptor},
+            server::inventory_transaction::WINDOW_ID_UI,
+        },
+        codec::var_uint::VarUInt,
+        serial::PacketRead,
+    };
+    use pumpkin_util::text::TextComponent;
+
+    fn crafting_input_updates(
+        packets: &mut BedrockQueue,
+    ) -> Result<Vec<(u32, NetworkItemStackDescriptor)>, Box<dyn std::error::Error>> {
+        let mut updates = Vec::new();
+        while let Ok(packet) = packets.try_recv() {
+            if let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data)
+                && i32::from(id) == CInventorySlot::PACKET_ID
+            {
+                let mut payload = payload.as_ref();
+                let container = VarUInt::read(&mut payload)?.0;
+                let slot = VarUInt::read(&mut payload)?.0;
+                let name = Option::<FullContainerName>::read(&mut payload)?;
+                if container == WINDOW_ID_UI as u32
+                    && name.is_some_and(|name| name.container_name == ContainerName::CraftingInput)
+                {
+                    Option::<NetworkItemStackDescriptor>::read(&mut payload)?;
+                    let stack = NetworkItemStackDescriptor::read(&mut payload)?;
+                    assert!(payload.is_empty());
+                    updates.push((slot, stack));
+                }
+            }
+        }
+        Ok(updates)
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, mut packets) = bedrock_player(&server, &world, "Crafter").await?;
+    let sync = player.screen_handler_sync_handler.clone();
+    sync.store_player(player.clone());
+    player
+        .player_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_behaviour_mut()
+        .sync_handler = Some(sync);
+    player.resync_player_inventory_screen();
+    assert!(
+        crafting_input_updates(&mut packets)?
+            .iter()
+            .any(|(slot, stack)| *slot == 28 && stack.id == 0)
+    );
+
+    let chest = create_generic_9x3(
+        1,
+        player.inventory(),
+        Arc::new(SimpleInventory::new(27)),
+        player.as_ref(),
+    );
+    let chest: pumpkin_inventory::screen_handler::SharedScreenHandler = Arc::new(Mutex::new(chest));
+    player.open_handled_screen_direct(chest.clone(), &TextComponent::text("Chest"));
+    assert!(player.is_active_screen(&chest));
+    while packets.try_recv().is_ok() {}
+
+    let input = ItemStack::new(3, &Item::COBBLESTONE);
+    player
+        .player_screen_handler
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .get_slot(1)
+        .set_stack(input.clone());
+    player.sync_inventory_to_client();
+    assert!(crafting_input_updates(&mut packets)?.is_empty());
+
+    player.close_handled_screen();
+    assert!(!player.is_active_screen(&chest));
+    player.tick(&server);
+    let updates: Vec<_> = crafting_input_updates(&mut packets)?
+        .into_iter()
+        .filter_map(|(slot, stack)| (slot == 28).then_some((stack.net_id, stack.stack_size)))
+        .collect();
+    assert_eq!(updates, [(Some(input.uid), 3)]);
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn java_stonecutter_button_retires_a_captured_recipe_property() -> TestResult {
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_inventory::{Inventory, stonecutter_screen_handler::StonecutterScreenHandler};
+    use pumpkin_protocol::{
+        ServerPacket,
+        java::{
+            client::play::{CKeepAlive, CSetContainerProperty},
+            packet_decoder::TCPNetworkDecoder,
+            server::play::SContainerButtonClick,
+        },
+    };
+    use pumpkin_util::text::TextComponent;
+
+    struct SelectAnotherRecipe(AtomicBool);
+    impl EventRwHandler<PacketSentEvent> for SelectAnotherRecipe {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CSetContainerProperty::to_id(CURRENT_MC_VERSION)
+                    && CSetContainerProperty::read(&mut event.payload.as_ref(), &CURRENT_MC_VERSION)
+                        .is_ok_and(|property| {
+                            property.window_id.0 == 1
+                                && property.property == 0
+                                && property.value == 0
+                        })
+                    && !self.0.swap(true, Ordering::Relaxed)
+                {
+                    event
+                        .player
+                        .on_container_button_click(&SContainerButtonClick {
+                            window_id: 1.into(),
+                            button_id: 1.into(),
+                        });
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = inventory_world(&folder).await?;
+    let (player, peer) = java_player(&server, &world, "StonecutterUser")?;
+    let client = player.client.java().ok_or("Java player")?;
+    client.player.store(Arc::new(Some(player.clone())));
+    player
+        .screen_handler_sync_handler
+        .store_player(player.clone());
+    let stonecutter = StonecutterScreenHandler::new(1, player.inventory(), None);
+    let input = ItemStack::new(1, &Item::COPPER_BLOCK);
+    let recipes = stonecutter.get_available_recipes(&input);
+    let first = recipes
+        .first()
+        .ok_or("First stonecutter recipe")?
+        .assemble();
+    let second = recipes
+        .get(1)
+        .ok_or("Second stonecutter recipe")?
+        .assemble();
+    assert_ne!(first.item, second.item);
+    stonecutter.input_inventory.set_stack(0, input);
+    let output = stonecutter.output_inventory.clone();
+    player.open_handled_screen_direct(
+        Arc::new(Mutex::new(stonecutter)),
+        &TextComponent::text("Stonecutter"),
+    );
+
+    let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+    assert!(client.try_send_packet(&CKeepAlive::new(73)));
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while decoder.get_raw_packet().await?.id != CKeepAlive::to_id(CURRENT_MC_VERSION) {}
+        Ok::<(), Box<dyn std::error::Error>>(())
+    })
+    .await??;
+
+    let listener = Arc::new(SelectAnotherRecipe(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(listener.clone(), EventPriority::Normal, None);
+    player.on_container_button_click(&SContainerButtonClick {
+        window_id: 1.into(),
+        button_id: 0.into(),
+    });
+    assert_eq!(output.get_stack(0).item, first.item);
+    player.resync_active_inventory_screen();
+    assert!(listener.0.load(Ordering::Relaxed));
+    assert_eq!(output.get_stack(0).item, second.item);
+    player.tick(&server);
+    assert!(client.try_send_packet(&CKeepAlive::new(73)));
+
+    assert_stonecutter_updates(
+        &mut decoder,
+        &[
+            (first.item, first.item_count),
+            (second.item, second.item_count),
+        ],
+    )
+    .await?;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+async fn assert_stonecutter_updates(
+    decoder: &mut pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder<
+        tokio::io::BufReader<tokio::io::DuplexStream>,
+    >,
+    expected_previews: &[(&'static pumpkin_data::item::Item, u8)],
+) -> TestResult {
+    use pumpkin_protocol::{
+        ServerPacket,
+        codec::item_stack_seralizer::ItemStackSerializer,
+        java::client::play::{CKeepAlive, CSetContainerContent, CSetContainerProperty},
+    };
+
+    let (recipe_values, preview_items) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut recipes = Vec::new();
+            let mut previews = Vec::new();
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                let mut payload = packet.payload.as_ref();
+                if packet.id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                    return Ok::<_, Box<dyn std::error::Error>>((recipes, previews));
+                }
+                if packet.id == CSetContainerProperty::to_id(CURRENT_MC_VERSION) {
+                    let property = CSetContainerProperty::read(&mut payload, &CURRENT_MC_VERSION)?;
+                    if property.window_id.0 == 1 && property.property == 0 {
+                        recipes.push(property.value);
+                    }
+                }
+                if packet.id == CSetContainerContent::to_id(CURRENT_MC_VERSION)
+                    && payload.get_container_id(&CURRENT_MC_VERSION)?.0 == 1
+                {
+                    let _revision = payload.get_var_int()?;
+                    assert!(payload.get_var_int()?.0 >= 2);
+                    ItemStackSerializer::read_with_version(&mut payload, &CURRENT_MC_VERSION)?;
+                    let preview =
+                        ItemStackSerializer::read_with_version(&mut payload, &CURRENT_MC_VERSION)?;
+                    previews.push((preview.0.item, preview.0.item_count));
+                }
+            }
+        })
+        .await??;
+    assert_eq!(recipe_values, [1]);
+    assert_eq!(preview_items, expected_previews);
     Ok(())
 }

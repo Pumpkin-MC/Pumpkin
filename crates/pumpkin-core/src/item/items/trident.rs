@@ -6,7 +6,7 @@ use crate::enchantment::EnchantmentHelper;
 use crate::entity::player::Player;
 use crate::entity::projectile::arrow::ArrowPickup;
 use crate::entity::projectile::trident::TridentEntity;
-use crate::entity::{Entity, EntityBase};
+use crate::entity::{Entity, EntityBase, hand_equipment_slot};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use pumpkin_data::data_component_impl::{EnchantmentsImpl, EquipmentSlot};
 use pumpkin_data::entity::EntityType;
@@ -14,7 +14,6 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::{DamageResult, ItemStack};
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::statistic::StatisticCategory;
-use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::{GameMode, Hand};
 
@@ -148,6 +147,14 @@ impl ItemBehaviour for TridentItem {
     }
 
     fn on_stopped_using(&self, expected: &ItemStack, player: &Player) {
+        self.on_stopped_using_at_revision(
+            expected,
+            player,
+            player.living_entity.item_use_revision(),
+        );
+    }
+
+    fn on_stopped_using_at_revision(&self, expected: &ItemStack, player: &Player, revision: u64) {
         let remaining_time = player.living_entity.item_use_time.load(Ordering::Relaxed);
         let time_held = Self::USE_DURATION - remaining_time;
         if time_held < Self::THROW_THRESHOLD_TIME {
@@ -161,17 +168,18 @@ impl ItemBehaviour for TridentItem {
             .unwrap_or_else(std::sync::PoisonError::into_inner))
         .unwrap_or(Hand::Right);
         let inventory = player.inventory();
-        let (slot, slot_index) = if hand == Hand::Left {
-            (EquipmentSlot::OFF_HAND, PlayerInventory::OFF_HAND_SLOT)
-        } else {
-            (
-                EquipmentSlot::MAIN_HAND,
-                inventory.get_selected_slot() as usize,
-            )
+        let slot = hand_equipment_slot(hand);
+        let Some(slot_index) = inventory.equipment_slot_index(&slot) else {
+            return;
         };
 
         let mut stack = inventory.get_slot(slot_index);
-        if stack.is_empty()
+        let is_current_use = || {
+            player.living_entity.item_use_revision() == revision
+                && inventory.equipment_slot_index(&slot) == Some(slot_index)
+        };
+        if !is_current_use()
+            || stack.is_empty()
             || stack.item.id != Item::TRIDENT.id
             || stack.uid != expected.uid
             || !stack.are_equal(expected)
@@ -202,7 +210,11 @@ impl ItemBehaviour for TridentItem {
             };
             let event = server.plugin_manager.fire_blocking(&server, event);
             let current = inventory.get_slot(slot_index);
-            if event.cancelled || current.uid != expected.uid || !current.are_equal(expected) {
+            if event.cancelled
+                || !is_current_use()
+                || current.uid != expected.uid
+                || !current.are_equal(expected)
+            {
                 return;
             }
         }
@@ -210,6 +222,9 @@ impl ItemBehaviour for TridentItem {
         let sound = Self::trident_sound(&stack);
         let is_creative = player.gamemode.load() == GameMode::Creative;
         let damage_result = player.apply_item_damage(&mut stack, 1, false);
+        if !is_current_use() {
+            return;
+        }
 
         let update = if riptide_strength == 0.0 && !is_creative {
             let mut remaining = stack.clone();
@@ -240,7 +255,10 @@ impl ItemBehaviour for TridentItem {
         if riptide_strength == 0.0 {
             Self::throw_trident(player, &stack.copy_with_count(1), is_creative, sound);
         } else {
-            Self::activate_riptide(player, stack, slot, riptide_strength, sound);
+            let current = inventory.get_slot(slot_index);
+            if is_current_use() && current.uid == stack.uid && current.are_equal(&stack) {
+                Self::activate_riptide(player, stack, slot, riptide_strength, sound);
+            }
         }
     }
 
