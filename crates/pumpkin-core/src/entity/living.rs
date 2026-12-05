@@ -5836,9 +5836,9 @@ mod tests {
                 &victim,
                 1.0,
                 DamageType::MOB_ATTACK,
-                Some(wolf.as_ref()),
-                Some(wolf.as_ref()),
                 None,
+                Some(wolf.as_ref()),
+                Some(wolf.as_ref()),
             );
         };
 
