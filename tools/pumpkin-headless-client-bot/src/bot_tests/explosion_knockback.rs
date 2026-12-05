@@ -54,6 +54,11 @@ pub async fn run_explosion_knockback_test(
         Block::OBSIDIAN.default_state.id,
         BlockFlags::NOTIFY_ALL,
     );
+    world.set_block_state(
+        &BlockPos::new(base.0.x - 1, base.0.y, base.0.z),
+        Block::OBSIDIAN.default_state.id,
+        BlockFlags::NOTIFY_ALL,
+    );
 
     let health_states: Vec<_> = server
         .get_all_players()
@@ -126,7 +131,23 @@ async fn detonate_crystal(
     center: Vector3<f64>,
     expected_knockback: Vector3<f64>,
 ) -> Result<(), String> {
+    const PRE_DETONATION_FENCE: i64 = -2;
     const END_OF_EXPLOSION: i64 = -1;
+
+    let keep_alive_id = CKeepAlive::to_id(CURRENT_MC_VERSION);
+    player.get_entity().sync_velocity.store(false, Relaxed);
+    player.try_send_client_packet(&CKeepAlive::new(PRE_DETONATION_FENCE));
+    loop {
+        let packet = bot.next_packet().await?;
+        if is_keep_alive_fence(
+            packet.id,
+            &packet.payload,
+            keep_alive_id,
+            PRE_DETONATION_FENCE,
+        ) {
+            break;
+        }
+    }
 
     let crystal = Arc::new(EndCrystalEntity::new(Entity::new(
         world.clone(),
@@ -152,20 +173,19 @@ async fn detonate_crystal(
 
     let velocity_id = CEntityVelocity::to_id(CURRENT_MC_VERSION);
     let explosion_id = CExplosion::to_id(CURRENT_MC_VERSION);
-    let keep_alive_id = CKeepAlive::to_id(CURRENT_MC_VERSION);
     let mut impulse = None;
     loop {
         let packet = bot.next_packet().await?;
         let mut payload = &packet.payload[..];
-        if packet.id == keep_alive_id
-            && CKeepAlive::read(&mut payload, &CURRENT_MC_VERSION)
-                .is_ok_and(|packet| packet.keep_alive_id == END_OF_EXPLOSION)
-        {
+        if is_keep_alive_fence(packet.id, payload, keep_alive_id, END_OF_EXPLOSION) {
             break;
         }
         if packet.id == explosion_id {
             let (packet_center, knockback) = decode_explosion(payload)?;
             if packet_center == center {
+                if impulse.is_some() {
+                    return Err("Explosion sent two knockback impulses".into());
+                }
                 impulse = Some(knockback);
             }
         }
@@ -183,6 +203,17 @@ async fn detonate_crystal(
         ));
     }
     Ok(())
+}
+
+fn is_keep_alive_fence(
+    packet_id: i32,
+    mut payload: &[u8],
+    keep_alive_id: i32,
+    fence_id: i64,
+) -> bool {
+    packet_id == keep_alive_id
+        && CKeepAlive::read(&mut payload, &CURRENT_MC_VERSION)
+            .is_ok_and(|packet| packet.keep_alive_id == fence_id)
 }
 
 fn decode_explosion(mut payload: &[u8]) -> Result<(Vector3<f64>, Vector3<f64>), String> {
@@ -207,5 +238,35 @@ fn decode_explosion(mut payload: &[u8]) -> Result<(Vector3<f64>, Vector3<f64>), 
     if !knockback.x.is_finite() || !knockback.y.is_finite() || !knockback.z.is_finite() {
         return Err("Explosion knockback was not finite".into());
     }
+
+    decode_explosion_tail(payload)?;
     Ok((center, knockback))
+}
+
+/// Decodes the rest of the 26.3 `CExplosion` payload, so a truncated packet fails instead of passing.
+fn decode_explosion_tail(mut payload: &[u8]) -> Result<(), String> {
+    use pumpkin_protocol::{IdOr, SoundEvent, ser::NetworkReadExt};
+
+    let particle = payload
+        .get_var_int()
+        .map_err(|_| "Explosion packet ended before the particle")?;
+    if particle.0 != pumpkin_data::particle::Particle::ExplosionEmitter as i32 {
+        return Err(format!("Unexpected explosion particle: {particle:?}"));
+    }
+    IdOr::<SoundEvent>::read(&mut payload, |read| {
+        let sound_name = read.get_str()?.into();
+        let range = read.get_option(NetworkReadExt::get_f32)?;
+        Ok(SoundEvent { sound_name, range })
+    })
+    .map_err(|_| "Explosion packet ended inside the sound")?;
+    payload
+        .get_var_int()
+        .map_err(|_| "Explosion packet ended before the block particle pool")?;
+    payload
+        .get_bool()
+        .map_err(|_| "Explosion packet ended before the sound flag")?;
+    if !payload.is_empty() {
+        return Err("Explosion packet had trailing bytes".into());
+    }
+    Ok(())
 }

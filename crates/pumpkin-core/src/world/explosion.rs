@@ -842,19 +842,24 @@ impl<'a> Explosion<'a> {
             };
             if let Some(knockback) = knockback {
                 if let (Some(player), Some(hit_players)) = (java_player, hit_players) {
-                    let previous_velocity = entity.velocity.load();
-                    if let Some(velocity) =
-                        player.fire_velocity_event(previous_velocity + knockback)
-                    {
-                        let impulse = velocity - previous_velocity;
-                        entity.push_by(impulse);
-                        hit_players.insert(
-                            entity.entity_id,
-                            PlayerExplosionImpulse {
-                                vector: impulse,
-                                own_velocity_packets: player.own_velocity_packets(),
-                            },
-                        );
+                    let requested = entity.velocity.load() + knockback;
+                    if let Some(velocity) = player.fire_velocity_event(requested) {
+                        if velocity == requested {
+                            entity.push_by(knockback);
+                            hit_players.insert(
+                                entity.entity_id,
+                                PlayerExplosionImpulse {
+                                    vector: knockback,
+                                    own_velocity_packets: player.own_velocity_packets(),
+                                },
+                            );
+                        } else {
+                            // A plugin overrode the velocity with an absolute value; send it directly
+                            // instead of a relative explosion impulse so client and server stay aligned.
+                            entity.velocity.store(velocity);
+                            entity.send_velocity_to_watchers();
+                            player.send_own_velocity(velocity);
+                        }
                     } else {
                         entity.velocity.store(entity.known_movement());
                         entity.velocity_dirty.store(true, SeqCst);
