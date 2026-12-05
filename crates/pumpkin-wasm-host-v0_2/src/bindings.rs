@@ -1,12 +1,33 @@
 #![allow(clippy::empty_enums)]
 
-use wasmtime::component::bindgen;
+macro_rules! define_v0_2_bindings {
+    (
+        imports: { $($imports:tt)* },
+    ) => {
+        wasmtime::component::bindgen!({
+            path: "../pumpkin-plugin-wit/v0.2",
+            world: "plugin",
+            imports: { $($imports)* },
+            exports: { default: async | store | trappable },
+        });
 
-bindgen!({
-    path: "../pumpkin-plugin-wit/v0.2",
-    world: "plugin",
+        pub mod native {
+            pumpkin_native_wit::bindgen!({
+                path: "../pumpkin-plugin-wit/v0.2",
+                world: "plugin",
+                concurrent: true,
+                store_data: pumpkin_wasm_host_common::state::PluginHostState,
+                imports: { $($imports)* },
+            });
+        }
+    };
+}
+
+define_v0_2_bindings! {
     imports: {
         "pumpkin:plugin/command@0.2.0.[method]command-sender.has-permission": async | store | trappable,
+        "pumpkin:plugin/context@0.2.0.[method]context.register-command": async | store | trappable,
+        "pumpkin:plugin/context@0.2.0.[method]context.reload-commands-for-everyone": async | store | trappable,
         "pumpkin:plugin/datapack@0.2.0.[method]datapack-manager.disable-pack": async | store | trappable,
         "pumpkin:plugin/datapack@0.2.0.[method]datapack-manager.enable-pack": async | store | trappable,
         "pumpkin:plugin/datapack@0.2.0.[method]datapack-manager.execute-function": async | store | trappable,
@@ -32,8 +53,10 @@ bindgen!({
         "pumpkin:plugin/player@0.2.0.[method]player.set-food-level": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.set-gamemode": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.set-permission-level": async | store | trappable,
+        "pumpkin:plugin/player@0.2.0.[method]player.set-respawn-location-full": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.teleport": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]player.teleport-world": async | store | trappable,
+        "pumpkin:plugin/player@0.2.0.[method]player.wake-up": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]java-player.show-dialog": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]java-player.clear-dialog": async | store | trappable,
         "pumpkin:plugin/player@0.2.0.[method]java-player.kick": async | store | trappable,
@@ -42,18 +65,21 @@ bindgen!({
         "pumpkin:plugin/server@0.2.0.[method]ban-manager.ban-player": async | store | trappable,
         "pumpkin:plugin/server@0.2.0.[method]op-manager.deop-player": async | store | trappable,
         "pumpkin:plugin/server@0.2.0.[method]op-manager.op-player": async | store | trappable,
-        "pumpkin:plugin/server@0.2.0.[method]server.broadcast": async | store | trappable,
+        "pumpkin:plugin/server@0.2.0.[method]server.broadcast-message": async | store | trappable,
         "pumpkin:plugin/server@0.2.0.[method]server.create-world": async | store | trappable,
         "pumpkin:plugin/server@0.2.0.[method]server.execute-command": async | store | trappable,
         "pumpkin:plugin/server@0.2.0.[method]server.save-all": async | store | trappable,
+        "pumpkin:plugin/server@0.2.0.[method]server.shutdown": async | store | trappable,
         "pumpkin:plugin/server@0.2.0.[method]server.unload-world": async | store | trappable,
         "pumpkin:plugin/server@0.2.0.[method]whitelist-manager.set-enabled": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]entity.add-passenger": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]entity.eject-passengers": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]entity.remove-passenger": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]entity.set-pose": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]entity.set-swimming": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]entity.set-vehicle": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]entity.teleport": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]entity.teleport-with-rotation": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]living-entity.damage": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]mob.clear-ai-goals": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.create-explosion": async | store | trappable,
@@ -65,9 +91,11 @@ bindgen!({
         "pumpkin:plugin/world@0.2.0.[method]world.set-raining": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.set-thundering": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.spawn-entity": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.spawn-entity-with-uuid": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.spawn-experience-orb-with-uuid": async | store | trappable,
+        "pumpkin:plugin/world@0.2.0.[method]world.spawn-item-with-uuid": async | store | trappable,
         "pumpkin:plugin/world@0.2.0.[method]world.strike-lightning": async | store | trappable,
         "pumpkin:plugin/block-entity@0.2.0.[method]container-block-entity.set-stack": async | trappable,
-        "pumpkin:plugin/boss-bar@0.2.0.[drop]boss-bar": async | trappable,
         "pumpkin:plugin/boss-bar@0.2.0.[method]boss-bar.add-player": async | trappable,
         "pumpkin:plugin/boss-bar@0.2.0.[method]boss-bar.get-color": async | trappable,
         "pumpkin:plugin/boss-bar@0.2.0.[method]boss-bar.get-division": async | trappable,
@@ -163,5 +191,4 @@ bindgen!({
         "pumpkin:plugin/world@0.2.0.[method]living-entity.set-equipment": async | trappable,
         default: trappable,
     },
-    exports: { default: async | store | trappable },
-});
+}
