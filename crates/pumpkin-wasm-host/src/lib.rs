@@ -172,6 +172,12 @@ impl PluginLoader for NativeWitPluginLoader {
         !cfg!(target_os = "windows")
     }
 
+    fn is_signed(&self, _path: &Path) -> bool {
+        // Native dynamic libraries have no Pumpkin signature format yet, so reject them when
+        // `allow_unsigned = false` is configured.
+        false
+    }
+
     fn on_tick(&self, server: &Arc<Server>) {
         scheduler::tick(&self.task_scheduler, server);
     }

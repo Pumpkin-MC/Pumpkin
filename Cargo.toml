@@ -273,17 +273,17 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "toki
 subtle = { version = "2.6", default-features = false }
 webrtc = { version = "0.21.1" }
 async-trait = "0.1"
-wit-bindgen = { git = "https://github.com/bytecodealliance/wit-bindgen", rev = "d276c62bb6dff9efc2b1cb2024ab4b5d29a7d364", default-features = false, features = ["macros"] }
-wit-bindgen-core = { git = "https://github.com/bytecodealliance/wit-bindgen", rev = "d276c62bb6dff9efc2b1cb2024ab4b5d29a7d364", default-features = false }
-wit-component = { version = "0.263.0", default-features = false }
-wit-parser = { version = "0.263.0", default-features = false, features = ["decoding"] }
+wit-bindgen = { version = "0.64.0", default-features = false, features = ["macros"] }
+wit-bindgen-core = { version = "0.64.0", default-features = false }
+wit-component = { version = "0.264.0", default-features = false }
+wit-parser = { version = "0.264.0", default-features = false, features = ["decoding"] }
 object = { version = "0.40.0", default-features = false, features = ["read_core", "elf", "macho", "pe"] }
 anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
 
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 tracing-serde-structured = { version = "0.4", default-features = false }
-wasmparser = { version = "0.263", default-features = false, features = ["component-model", "std"] }
-wasm-encoder = { version = "0.263", default-features = false, features = ["component-model", "std"] }
+wasmparser = { version = "0.264", default-features = false, features = ["component-model", "std"] }
+wasm-encoder = { version = "0.264", default-features = false, features = ["component-model", "std"] }
 webpki-root-certs = { version = "1.0.11", default-features = false }
 # ring-only: must match the provider the rest of the tree (wasmtime-wasi-http, rtc) uses
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }

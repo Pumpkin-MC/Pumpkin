@@ -38,8 +38,18 @@ impl Opts {
     pub fn generate(&self, resolve: &mut Resolve, world: WorldId) -> anyhow::Result<String> {
         resolve.generate_nominal_type_ids(world);
         let mut generator = Generator {
+            world_id: world,
+            src: String::new(),
             opts: self.clone(),
-            ..Generator::default()
+            import_interfaces: IndexMap::default(),
+            world_export_functions: Vec::new(),
+            types: Types::default(),
+            interface_names: IndexMap::default(),
+            wasmtime_export_only: HashSet::default(),
+            import_registrations: Vec::new(),
+            world_metadata_symbol: String::new(),
+            world_wit_name: String::new(),
+            sizes: SizeAlign::default(),
         };
         generator.generate(resolve, world)
     }
@@ -54,19 +64,21 @@ impl Opts {
             if let Some(&mode) = self.imports.get(&unversioned_exact) {
                 return mode;
             }
-            if let Some(&mode) = self.imports.get(unversioned) {
-                return mode;
-            }
         }
         if let Some(&mode) = self.imports.get(iface_id) {
+            return mode;
+        }
+        if let Some((unversioned, _)) = iface_id.split_once('@')
+            && let Some(&mode) = self.imports.get(unversioned)
+        {
             return mode;
         }
         self.default_import
     }
 }
 
-#[derive(Default)]
 struct Generator {
+    world_id: WorldId,
     src: String,
     opts: Opts,
     import_interfaces: IndexMap<InterfaceId, ImportInterface>,
@@ -161,7 +173,7 @@ impl Generator {
     fn generate(&mut self, resolve: &Resolve, world_id: WorldId) -> anyhow::Result<String> {
         self.types.analyze(resolve, world_id);
         self.sizes
-            .fill(resolve)
+            .fill(resolve, world_id)
             .map_err(|err| anyhow::anyhow!("failed to compute WIT type sizes: {err}"))?;
         self.world_metadata_symbol = symbol_name::world_metadata_symbol(resolve, world_id);
         self.world_wit_name = symbol_name::world_wit_name(resolve, world_id);
@@ -172,6 +184,7 @@ impl Generator {
         self.emit_reliable_type_aliases(resolve);
         self.emit_type_conversion_fns(resolve);
         self.generate_import_callbacks(resolve, world_id)?;
+        self.emit_task_return_callbacks(resolve);
         self.generate_plugin_struct(resolve, world_id);
 
         let modules = mem::take(&mut self.import_interfaces);
@@ -647,6 +660,103 @@ impl Generator {
         Ok(())
     }
 
+    fn emit_task_return_callbacks(&mut self, resolve: &Resolve) {
+        let mut out = String::new();
+        let mut regs = Vec::new();
+        for (module, func) in &self.world_export_functions {
+            let is_wit_async = matches!(
+                func.kind,
+                FunctionKind::AsyncFreestanding
+                    | FunctionKind::AsyncMethod(_)
+                    | FunctionKind::AsyncStatic(_)
+            );
+            if !is_wit_async {
+                continue;
+            }
+
+            let canonical = symbol_name::canonical_export_name(module.as_deref(), &func.name);
+            let encoded = symbol_name::encode_component(&canonical);
+            let cb_name = format!("__task_return_cb_{encoded}");
+            let tr_module = module
+                .as_deref()
+                .map_or_else(|| "[export]$root".to_string(), |m| format!("[export]{m}"));
+            let tr_name = format!("[task-return]{}", func.name);
+
+            if let Some(res_ty) = func.result {
+                let helper_name = format!("__task_return_set_{encoded}");
+                let native_ty = abi_gen::rust_type_for_native(resolve, &res_ty);
+                let _ = writeln!(
+                    out,
+                    "#[allow(clippy::all, dead_code)]\n\
+                     fn {helper_name}(value: {native_ty}) {{\n\
+                     ::pumpkin_native_wit::set_task_return_value::<{native_ty}>(value);\n\
+                     }}"
+                );
+
+                let synthetic = Function {
+                    name: func.name.clone(),
+                    kind: FunctionKind::Freestanding,
+                    params: vec![wit_parser::Param {
+                        name: "res".to_string(),
+                        ty: res_ty,
+                        span: wit_parser::Span::default(),
+                    }],
+                    result: None,
+                    docs: wit_parser::Docs::default(),
+                    stability: wit_parser::Stability::Unknown,
+                    span: wit_parser::Span::default(),
+                    external_id: None,
+                };
+                // Async task.return uses MAX_FLAT_PARAMS (16), matching sync GuestImport.
+                let sig =
+                    resolve.wasm_signature(self.world_id, AbiVariant::GuestImport, &synthetic);
+                let cabi_params: Vec<String> = sig
+                    .params
+                    .iter()
+                    .enumerate()
+                    .map(|(i, ty)| format!("arg{i}: {}", abi_gen::wasm_type_rust(*ty)))
+                    .collect();
+                let args: Vec<String> = (0..cabi_params.len()).map(|i| format!("arg{i}")).collect();
+                let body = abi_gen::generate_import_body(
+                    resolve,
+                    self.world_id,
+                    &self.sizes,
+                    &synthetic,
+                    args,
+                    helper_name,
+                );
+                let _ = writeln!(
+                    out,
+                    "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::cast_ptr_alignment, clippy::ptr_as_ptr, dead_code, unused_variables, unused_mut)]\n\
+                     unsafe extern \"C\" fn {cb_name}({}) {{\n\
+                     ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{\n\
+                     unsafe {{ {body} }}\n\
+                     }})).unwrap_or_else(|e| ::pumpkin_native_wit::ffi_panic_guard(e))\n\
+                     }}",
+                    cabi_params.join(", ")
+                );
+            } else {
+                let _ = writeln!(
+                    out,
+                    "#[allow(clippy::all, dead_code)]\n\
+                     unsafe extern \"C\" fn {cb_name}() {{\n\
+                     ::pumpkin_native_wit::set_task_return_value::<()>(());\n\
+                     }}"
+                );
+            }
+
+            regs.push(ImportRegistration {
+                callback: cb_name,
+                module: tr_module,
+                name: tr_name,
+                uses_plugin_slot: false,
+            });
+        }
+
+        self.src.push_str(&out);
+        self.import_registrations.extend(regs);
+    }
+
     fn emit_import_group(
         &mut self,
         resolve: &Resolve,
@@ -672,7 +782,7 @@ impl Generator {
                 f,
                 &helper_name,
             );
-            self.emit_import_cabi_wrapper(&mut out, resolve, f, &helper_name, &cb_name);
+            self.emit_import_cabi_wrapper(&mut out, resolve, f, &helper_name, &cb_name, false);
 
             regs.push(ImportRegistration {
                 callback: cb_name,
@@ -680,6 +790,24 @@ impl Generator {
                 name: f.name.clone(),
                 uses_plugin_slot: self.opts.concurrent && !f.is_resource_method && !f.is_drop,
             });
+
+            if f.is_wit_async {
+                let async_cb_name = format!("__async_import_cb_{}", f.symbol);
+                self.emit_import_cabi_wrapper(
+                    &mut out,
+                    resolve,
+                    f,
+                    &helper_name,
+                    &async_cb_name,
+                    true,
+                );
+                regs.push(ImportRegistration {
+                    callback: async_cb_name,
+                    module: f.module.clone(),
+                    name: format!("[async-lower]{}", f.name),
+                    uses_plugin_slot: self.opts.concurrent && !f.is_resource_method && !f.is_drop,
+                });
+            }
         }
 
         self.src.push_str(&out);
@@ -793,30 +921,43 @@ impl Generator {
             raw_call
         };
 
+        let fallback_expr = f.result_type.as_ref().map_or_else(
+            || "()".to_string(),
+            |result_ty| default_native_value(resolve, result_ty),
+        );
+
         let _ = writeln!(
             out,
             "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, dead_code, unused_variables, unused_mut)]\n\
              fn {helper_name}({native_params}){native_ret} {{\n\
+             if ::pumpkin_native_wit::has_host_trap() {{ return {fallback_expr}; }}\n\
              unsafe {{ ::pumpkin_native_wit::with_active_store::<{store_data}, _>(\"{import_label}\", |__store| {{"
         );
         if f.is_drop {
             let _ = writeln!(out, "let _ = {evaluated};");
+        } else if mode.trappable {
+            let ok_arm = f.result_type.as_ref().map_or_else(
+                || "()".to_string(),
+                |result_ty| {
+                    convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, false)
+                },
+            );
+            let _ = writeln!(
+                out,
+                "match {evaluated} {{\n\
+                 ::core::result::Result::Ok(__r) => {ok_arm},\n\
+                 ::core::result::Result::Err(__err) => {{\n\
+                 ::pumpkin_native_wit::record_host_trap(__err);\n\
+                 {fallback_expr}\n\
+                 }}\n\
+                 }}"
+            );
+        } else if let Some(result_ty) = f.result_type.as_ref() {
+            let _ = writeln!(out, "let __r = {evaluated};");
+            let back = convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, false);
+            let _ = writeln!(out, "{back}");
         } else {
-            let unwrapped = if mode.trappable {
-                format!(
-                    "{evaluated}.unwrap_or_else(|e| panic!(\"native WIT host call `{import_label}` trapped: {{e}}\"))"
-                )
-            } else {
-                evaluated
-            };
-            if let Some(result_ty) = f.result_type.as_ref() {
-                let _ = writeln!(out, "let __r = {unwrapped};");
-                let back =
-                    convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, false);
-                let _ = writeln!(out, "{back}");
-            } else {
-                let _ = writeln!(out, "{unwrapped};");
-            }
+            let _ = writeln!(out, "{evaluated};");
         }
         out.push_str("}) }\n}\n");
     }
@@ -844,10 +985,16 @@ impl Generator {
         let (native_params, native_ret) = native_helper_signature(resolve, f);
         let wt_args = self.build_wt_args(resolve, f);
 
+        let fallback_expr = f.result_type.as_ref().map_or_else(
+            || "()".to_string(),
+            |result_ty| default_native_value(resolve, result_ty),
+        );
+
         let _ = writeln!(
             out,
             "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, dead_code, unused_variables, unused_mut)]\n\
-             fn {helper_name}({native_params}){native_ret} {{"
+             fn {helper_name}({native_params}){native_ret} {{\n\
+             if ::pumpkin_native_wit::has_host_trap() {{ return {fallback_expr}; }}"
         );
         let mut arg_names = Vec::with_capacity(wt_args.len());
         for (idx, expr) in wt_args.iter().enumerate() {
@@ -908,16 +1055,22 @@ impl Generator {
         if f.is_drop {
             let _ = writeln!(out, "let _ = {dispatch_expr};");
         } else {
-            let unwrapped = format!(
-                "{dispatch_expr}.unwrap_or_else(|e| panic!(\"native WIT host call `{import_label}` trapped: {{e}}\"))"
+            let ok_arm = f.result_type.as_ref().map_or_else(
+                || "()".to_string(),
+                |result_ty| {
+                    convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, true)
+                },
             );
-            if let Some(result_ty) = f.result_type.as_ref() {
-                let _ = writeln!(out, "let __r = {unwrapped};");
-                let back = convert_expr(resolve, result_ty, "__r", Dir::ToNative, Src::Owned, true);
-                let _ = writeln!(out, "{back}");
-            } else {
-                let _ = writeln!(out, "{unwrapped};");
-            }
+            let _ = writeln!(
+                out,
+                "match {dispatch_expr} {{\n\
+                 ::core::result::Result::Ok(__r) => {ok_arm},\n\
+                 ::core::result::Result::Err(__err) => {{\n\
+                 ::pumpkin_native_wit::record_host_trap(__err);\n\
+                 {fallback_expr}\n\
+                 }}\n\
+                 }}"
+            );
         }
         out.push_str("}\n");
     }
@@ -929,18 +1082,26 @@ impl Generator {
         f: &ImportFn,
         helper_name: &str,
         cb_name: &str,
+        is_async_lower: bool,
     ) {
         let store_data = &self.opts.store_data;
         let import_label = format!("{}#{}", f.module, f.name);
         if let Some(func) = f.source.as_ref() {
-            let sig = resolve.wasm_signature(AbiVariant::GuestImport, func);
+            let variant = if is_async_lower {
+                AbiVariant::GuestImportAsync
+            } else {
+                AbiVariant::GuestImport
+            };
+            let sig = resolve.wasm_signature(self.world_id, variant, func);
             let mut cabi_params: Vec<String> = sig
                 .params
                 .iter()
                 .enumerate()
                 .map(|(i, ty)| format!("arg{i}: {}", abi_gen::wasm_type_rust(*ty)))
                 .collect();
-            let cabi_ret = if sig.retptr || sig.results.is_empty() {
+            let cabi_ret = if is_async_lower {
+                " -> u32".to_string()
+            } else if sig.retptr || sig.results.is_empty() {
                 String::new()
             } else {
                 format!(" -> {}", abi_gen::wasm_type_rust(sig.results[0]))
@@ -952,13 +1113,25 @@ impl Generator {
                 *last = format!("arg{last_idx}: *mut u8");
             }
             let args: Vec<String> = (0..cabi_params.len()).map(|i| format!("arg{i}")).collect();
-            let body = abi_gen::generate_import_body(
-                resolve,
-                &self.sizes,
-                func,
-                args.clone(),
-                helper_name.to_string(),
-            );
+            let body = if is_async_lower {
+                abi_gen::generate_async_import_body(
+                    resolve,
+                    self.world_id,
+                    &self.sizes,
+                    func,
+                    args.clone(),
+                    helper_name.to_string(),
+                )
+            } else {
+                abi_gen::generate_import_body(
+                    resolve,
+                    self.world_id,
+                    &self.sizes,
+                    func,
+                    args.clone(),
+                    helper_name.to_string(),
+                )
+            };
             if self.opts.concurrent && !f.is_resource_method {
                 let inner_params = if cabi_params.is_empty() {
                     "__plugin_id: u8".to_string()
@@ -987,8 +1160,13 @@ impl Generator {
                 );
             } else {
                 let concurrent_guard = if self.opts.concurrent {
+                    let hint_expr = if sig.indirect_params {
+                        "unsafe { *(arg0 as *const i32) as u32 }"
+                    } else {
+                        "arg0 as u32"
+                    };
                     format!(
-                        "let _concurrent_guard = ::pumpkin_native_wit::enter_concurrent_import::<{store_data}>(::core::option::Option::Some(arg0 as u32), \"{import_label}\");\n"
+                        "let _concurrent_guard = ::pumpkin_native_wit::enter_concurrent_import::<{store_data}>(::core::option::Option::Some({hint_expr}), \"{import_label}\");\n"
                     )
                 } else {
                     String::new()
@@ -1021,6 +1199,7 @@ impl Generator {
                 out,
                 "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, dead_code, unused_variables)]\n\
                  unsafe extern \"C\" fn {cb_name}(rep: i32) {{\n\
+                 if ::pumpkin_native_wit::has_host_trap() {{ return; }}\n\
                  ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{\n\
                  {borrow_check}{concurrent_guard}{helper_name}(rep as u32);\n\
                  }})).unwrap_or_else(|e| ::pumpkin_native_wit::ffi_panic_guard(e));\n\
@@ -1035,10 +1214,19 @@ impl Generator {
         let export_pointers: Vec<ExportPointer> = self
             .world_export_functions
             .iter()
-            .map(|(module, func)| ExportPointer::new(resolve, module.as_deref(), func))
+            .map(|(module, func)| ExportPointer::new(resolve, world_id, module.as_deref(), func))
             .collect();
 
         let mut out = String::new();
+        for p in &export_pointers {
+            if let Some(async_info) = &p.async_info {
+                let _ = writeln!(
+                    out,
+                    "#[derive(Copy, Clone)]\nstruct {} {{\nstart: {},\ncallback: unsafe extern \"C\" fn(u32, u32, u32) -> u32,\n}}",
+                    async_info.struct_name, async_info.start_fn_ty
+                );
+            }
+        }
         let _ = writeln!(
             out,
             "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::cast_ptr_alignment, clippy::ptr_as_ptr, dead_code, unused_variables, unused_mut)]\n\
@@ -1053,9 +1241,23 @@ impl Generator {
             );
         }
         for p in &export_pointers {
-            let _ = writeln!(out, "{}: {},", p.field, p.fn_ty);
-            if let Some((field, fn_ty, _)) = &p.post_return {
-                let _ = writeln!(out, "{field}: {fn_ty},");
+            if p.async_info.is_some() {
+                let _ = writeln!(out, "{}: ::core::option::Option<{}>,", p.field, p.fn_ty);
+                if let Some((field, fn_ty, _)) = &p.post_return {
+                    let _ = writeln!(out, "{field}: ::core::option::Option<{fn_ty}>,");
+                }
+                if let Some(async_info) = &p.async_info {
+                    let _ = writeln!(
+                        out,
+                        "{}: ::core::option::Option<{}>,",
+                        async_info.field, async_info.struct_name
+                    );
+                }
+            } else {
+                let _ = writeln!(out, "{}: {},", p.field, p.fn_ty);
+                if let Some((field, fn_ty, _)) = &p.post_return {
+                    let _ = writeln!(out, "{field}: {fn_ty},");
+                }
             }
         }
         out.push_str("}\n");
@@ -1093,10 +1295,10 @@ impl Generator {
         let _ = writeln!(
             out,
             "pub unsafe fn new(path: &::std::path::Path) -> ::pumpkin_native_wit::wasmtime::Result<Self> {{\n\
-             let lib = unsafe {{ ::pumpkin_native_wit::libloading::Library::new(path) }}\n\
+             let raw_lib = unsafe {{ ::pumpkin_native_wit::libloading::Library::new(path) }}\n\
              .map_err(|e| ::pumpkin_native_wit::wasmtime::Error::msg(format!(\"failed to load native WIT library {{}}: {{e}}\", path.display())))?;\n\
              let world_meta_fn: ::pumpkin_native_wit::WorldMetadataFn = unsafe {{\n\
-             *lib.get::<::pumpkin_native_wit::WorldMetadataFn>(b\"{world_marker}\\0\")\n\
+             *raw_lib.get::<::pumpkin_native_wit::WorldMetadataFn>(b\"{world_marker}\\0\")\n\
              .map_err(|e| ::pumpkin_native_wit::wasmtime::Error::msg(format!(\n\
              \"plugin does not export WIT world `{world_wit_name}` (symbol `{world_marker}` not found): {{e}}\")))?\n\
              }};\n\
@@ -1108,16 +1310,14 @@ impl Generator {
              }}\n\
              let guest_metadata = unsafe {{ ::core::slice::from_raw_parts(meta_ptr, meta_len) }};\n\
              ::pumpkin_native_wit::validate_world_metadata(guest_metadata, HOST_WORLD_METADATA)?;\n\
+             let lib = ::pumpkin_native_wit::register_loaded_library(meta_ptr as usize, raw_lib)?;\n\
              let __cabi_realloc: ::pumpkin_native_wit::CabiRealloc = unsafe {{\n\
              *lib.get::<::pumpkin_native_wit::CabiRealloc>(::pumpkin_native_wit::CABI_REALLOC_SYMBOL)\n\
              .map_err(|e| ::pumpkin_native_wit::wasmtime::Error::msg(format!(\n\
              \"plugin does not export native cabi_realloc entrypoint: {{e}}\")))?\n\
              }};"
         );
-        let mut fields = vec![
-            "_lib: ::std::sync::Arc::new(lib)".to_string(),
-            "__cabi_realloc".to_string(),
-        ];
+        let mut fields = vec!["_lib: lib".to_string(), "__cabi_realloc".to_string()];
         if self.opts.concurrent {
             let store_data = &self.opts.store_data;
             let _ = writeln!(
@@ -1129,12 +1329,21 @@ impl Generator {
         self.emit_import_resolver(out);
         for p in export_pointers {
             let what = format!("export `{}`", p.canonical);
-            ExportPointer::emit_resolution(out, &p.field, &p.fn_ty, &p.symbol, &what);
-            fields.push(p.field.clone());
-            if let Some((field, fn_ty, symbol)) = &p.post_return {
-                let what = format!("post-return for export `{}`", p.canonical);
-                ExportPointer::emit_resolution(out, field, fn_ty, symbol, &what);
-                fields.push(field.clone());
+            if let Some(async_info) = &p.async_info {
+                ExportPointer::emit_optional_async_resolution(out, p, async_info, &what);
+                fields.push(p.field.clone());
+                if let Some((field, _, _)) = &p.post_return {
+                    fields.push(field.clone());
+                }
+                fields.push(async_info.field.clone());
+            } else {
+                ExportPointer::emit_resolution(out, &p.field, &p.fn_ty, &p.symbol, &what);
+                fields.push(p.field.clone());
+                if let Some((field, fn_ty, symbol)) = &p.post_return {
+                    let what = format!("post-return for export `{}`", p.canonical);
+                    ExportPointer::emit_resolution(out, field, fn_ty, symbol, &what);
+                    fields.push(field.clone());
+                }
             }
         }
         let _ = writeln!(out, "Ok(Self {{ {} }})", fields.join(", "));
@@ -1169,6 +1378,17 @@ impl Generator {
             );
         }
         out.push_str("match (module, name) {\n");
+        let _ = writeln!(
+            out,
+            "(b\"$root\", b\"[context-get-0]\") => ::pumpkin_native_wit::intrinsic_context_get_0 as *mut (),\n\
+             (b\"$root\", b\"[context-set-0]\") => ::pumpkin_native_wit::intrinsic_context_set_0 as *mut (),\n\
+             (b\"$root\", b\"[thread-yield]\") => ::pumpkin_native_wit::intrinsic_thread_yield as *mut (),\n\
+             (b\"$root\", b\"[backpressure-inc]\") => ::pumpkin_native_wit::intrinsic_backpressure as *mut (),\n\
+             (b\"$root\", b\"[backpressure-dec]\") => ::pumpkin_native_wit::intrinsic_backpressure as *mut (),\n\
+             (b\"$root\", b\"[subtask-drop]\") => ::pumpkin_native_wit::intrinsic_subtask_drop as *mut (),\n\
+             (b\"$root\", b\"[subtask-cancel]\") => ::pumpkin_native_wit::intrinsic_subtask_cancel as *mut (),\n\
+             (b\"[export]$root\", b\"[task-cancel]\") => ::pumpkin_native_wit::intrinsic_task_cancel as *mut (),"
+        );
         for reg in &self.import_registrations {
             if reg.uses_plugin_slot {
                 let _ = writeln!(
@@ -1213,6 +1433,13 @@ impl Generator {
     ) {
         let store_data = &self.opts.store_data;
         let concurrent = self.opts.concurrent;
+        let is_wit_async = matches!(
+            func.kind,
+            FunctionKind::AsyncFreestanding
+                | FunctionKind::AsyncMethod(_)
+                | FunctionKind::AsyncStatic(_)
+        );
+        let canonical = symbol_name::canonical_export_name(module, &func.name);
         let wt = self.wasmtime_types();
         let call_name = format!("call_{}", rust_function_name(func));
         let api_params: Vec<String> = func
@@ -1246,19 +1473,89 @@ impl Generator {
                 )
             })
             .collect();
-        let body = abi_gen::generate_export_body(resolve, &self.sizes, func, params, module);
-        let ffi_expr = func.result.as_ref().map_or_else(
-            || format!("unsafe {{ {body} }}"),
-            |ty| {
-                let lifted =
-                    convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned, concurrent);
-                if lifted == "r" {
-                    format!("unsafe {{ {body} }}")
-                } else {
-                    format!("unsafe {{ {body} }}.map(|r| {lifted})")
-                }
-            },
+        let sync_body = abi_gen::generate_export_body(
+            resolve,
+            self.world_id,
+            &self.sizes,
+            func,
+            params.clone(),
+            module,
+            is_wit_async,
         );
+        let wrap_sync_result = |raw: String| -> String {
+            let body_with_trap = format!(
+                "{{\n\
+                 let __res = unsafe {{ {raw} }};\n\
+                 if let ::core::option::Option::Some(__trap) = ::pumpkin_native_wit::take_host_trap() {{\n\
+                 return ::core::result::Result::Err(__trap);\n\
+                 }}\n\
+                 __res\n\
+                 }}"
+            );
+            func.result.as_ref().map_or_else(
+                || body_with_trap.clone(),
+                |ty| {
+                    let lifted =
+                        convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned, concurrent);
+                    if lifted == "r" {
+                        body_with_trap.clone()
+                    } else {
+                        format!("{body_with_trap}.map(|r| {lifted})")
+                    }
+                },
+            )
+        };
+        let ffi_expr = if is_wit_async {
+            let async_field = symbol_name::async_export_field(&canonical);
+            let async_start_body = abi_gen::generate_async_export_start_body(
+                resolve,
+                self.world_id,
+                &self.sizes,
+                func,
+                params,
+                module,
+            );
+            let native_ret_ty = func.result.as_ref().map_or_else(
+                || "()".to_string(),
+                |ty| abi_gen::rust_type_for_native(resolve, ty),
+            );
+            let async_converted = func.result.as_ref().map_or_else(
+                || format!("::pumpkin_native_wit::take_task_return_value::<()>( \"{canonical}\" )"),
+                |ty| {
+                    let lifted = convert_expr(resolve, ty, "r", Dir::ToWasmtime, Src::Owned, concurrent);
+                    let base = format!(
+                        "::pumpkin_native_wit::take_task_return_value::<{native_ret_ty}>(\"{canonical}\")"
+                    );
+                    if lifted == "r" {
+                        base
+                    } else {
+                        format!("{base}.map(|r| {lifted})")
+                    }
+                },
+            );
+            let sync_arm = wrap_sync_result(sync_body);
+            format!(
+                "if let ::core::option::Option::Some(__async_export) = &self.{async_field} {{\n\
+                 let mut __status = unsafe {{ {async_start_body} }};\n\
+                 while (__status & 0xf) == 1 {{\n\
+                 __status = unsafe {{ (__async_export.callback)(0, 0, 0) }} as i32;\n\
+                 }}\n\
+                 if let ::core::option::Option::Some(__trap) = ::pumpkin_native_wit::take_host_trap() {{\n\
+                 return ::core::result::Result::Err(__trap);\n\
+                 }}\n\
+                 if __status != 0 {{\n\
+                 return ::core::result::Result::Err(::pumpkin_native_wit::wasmtime::Error::msg(format!(\n\
+                 \"native WIT async export `{canonical}` exited with unsupported status {{__status:#x}}\"\n\
+                 )));\n\
+                 }}\n\
+                 {async_converted}\n\
+                 }} else {{\n\
+                 {sync_arm}\n\
+                 }}"
+            )
+        } else {
+            wrap_sync_result(sync_body)
+        };
 
         let extra_params = if api_params.is_empty() {
             String::new()
@@ -1270,6 +1567,7 @@ impl Generator {
                 out,
                 "pub fn {call_name}(&self{extra_params}) -> ::pumpkin_native_wit::wasmtime::Result<{api_ret}> {{\n\
                  ::pumpkin_native_wit::run_export(|| {{\n\
+                 let _export_guard = ::pumpkin_native_wit::begin_native_export();\n\
                  let _allocator = ::pumpkin_native_wit::install_allocator(self.__cabi_realloc);\n\
                  let _bridge = ::pumpkin_native_wit::install_concurrent_bridge(::std::sync::Arc::clone(&self.__bridge));\n\
                  {ffi_expr}\n\
@@ -1281,6 +1579,7 @@ impl Generator {
                 out,
                 "pub fn {call_name}(&self, mut store: ::pumpkin_native_wit::wasmtime::StoreContextMut<'_, {store_data}>{extra_params}) -> ::pumpkin_native_wit::wasmtime::Result<{api_ret}> {{\n\
                  ::pumpkin_native_wit::run_export(|| {{\n\
+                 let _export_guard = ::pumpkin_native_wit::begin_native_export();\n\
                  let _allocator = ::pumpkin_native_wit::install_allocator(self.__cabi_realloc);\n\
                  let _store = unsafe {{ ::pumpkin_native_wit::install_store(&mut store) }};\n\
                  {ffi_expr}\n\
@@ -1609,18 +1908,27 @@ impl ImportFn {
     }
 }
 
+struct AsyncExportInfo {
+    field: String,
+    struct_name: String,
+    start_fn_ty: String,
+    start_symbol: String,
+    callback_symbol: String,
+}
+
 struct ExportPointer {
     canonical: String,
     field: String,
     fn_ty: String,
     symbol: String,
     post_return: Option<(String, String, String)>,
+    async_info: Option<AsyncExportInfo>,
 }
 
 impl ExportPointer {
-    fn new(resolve: &Resolve, module: Option<&str>, func: &Function) -> Self {
+    fn new(resolve: &Resolve, world_id: WorldId, module: Option<&str>, func: &Function) -> Self {
         let canonical = symbol_name::canonical_export_name(module, &func.name);
-        let sig = resolve.wasm_signature(AbiVariant::GuestExport, func);
+        let sig = resolve.wasm_signature(world_id, AbiVariant::GuestExport, func);
         let params = sig
             .params
             .iter()
@@ -1650,11 +1958,37 @@ impl ExportPointer {
                 )
             });
 
+        let is_wit_async = matches!(
+            func.kind,
+            FunctionKind::AsyncFreestanding
+                | FunctionKind::AsyncMethod(_)
+                | FunctionKind::AsyncStatic(_)
+        );
+        let async_info = is_wit_async.then(|| {
+            let async_sig = resolve.wasm_signature(world_id, AbiVariant::GuestExportAsync, func);
+            let async_params = async_sig
+                .params
+                .iter()
+                .copied()
+                .map(abi_gen::wasm_type_rust)
+                .collect::<Vec<_>>()
+                .join(", ");
+            let encoded = symbol_name::encode_component(&canonical);
+            AsyncExportInfo {
+                field: symbol_name::async_export_field(&canonical),
+                struct_name: format!("__AsyncExport{encoded}"),
+                start_fn_ty: format!("unsafe extern \"C\" fn({async_params}) -> i32"),
+                start_symbol: symbol_name::async_export_symbol(&canonical),
+                callback_symbol: symbol_name::async_callback_symbol(&canonical),
+            }
+        });
+
         Self {
             field: symbol_name::export_field(&canonical),
             fn_ty: format!("unsafe extern \"C\" fn({params}){ret}"),
             symbol: symbol_name::export_symbol(&canonical),
             post_return,
+            async_info,
             canonical,
         }
     }
@@ -1666,6 +2000,58 @@ impl ExportPointer {
              ::pumpkin_native_wit::wasmtime::Error::msg(format!(\"plugin is missing {what} \
              (symbol `{symbol}`): {{e}}\")))? }};"
         );
+    }
+
+    fn emit_optional_async_resolution(
+        src: &mut String,
+        p: &Self,
+        async_info: &AsyncExportInfo,
+        what: &str,
+    ) {
+        let sync_field = &p.field;
+        let sync_fn_ty = &p.fn_ty;
+        let sync_sym = &p.symbol;
+        let async_field = &async_info.field;
+        let struct_name = &async_info.struct_name;
+        let start_fn_ty = &async_info.start_fn_ty;
+        let start_sym = &async_info.start_symbol;
+        let cb_sym = &async_info.callback_symbol;
+
+        let post_decl = if let Some((post_field, post_fn_ty, post_sym)) = &p.post_return {
+            format!(
+                "let ({sync_field}, {post_field}, {async_field}) = \
+                 if let ::core::result::Result::Ok(sym) = unsafe {{ lib.get::<{sync_fn_ty}>(b\"{sync_sym}\\0\") }} {{\n\
+                 let post = unsafe {{ *lib.get::<{post_fn_ty}>(b\"{post_sym}\\0\").map_err(|e| \
+                 ::pumpkin_native_wit::wasmtime::Error::msg(format!(\"plugin is missing post-return for {what} \
+                 (symbol `{post_sym}`): {{e}}\")))? }};\n\
+                 (::core::option::Option::Some(*sym), ::core::option::Option::Some(post), ::core::option::Option::None)\n\
+                 }} else {{\n\
+                 let start: {start_fn_ty} = unsafe {{ *lib.get(b\"{start_sym}\\0\").map_err(|e| \
+                 ::pumpkin_native_wit::wasmtime::Error::msg(format!(\"plugin is missing {what} \
+                 (expected symbol `{sync_sym}` or `{start_sym}`): {{e}}\")))? }};\n\
+                 let callback: unsafe extern \"C\" fn(u32, u32, u32) -> u32 = unsafe {{ *lib.get(b\"{cb_sym}\\0\").map_err(|e| \
+                 ::pumpkin_native_wit::wasmtime::Error::msg(format!(\"plugin is missing async callback for {what} \
+                 (symbol `{cb_sym}`): {{e}}\")))? }};\n\
+                 (::core::option::Option::None, ::core::option::Option::None, ::core::option::Option::Some({struct_name} {{ start, callback }}))\n\
+                 }};"
+            )
+        } else {
+            format!(
+                "let ({sync_field}, {async_field}) = \
+                 if let ::core::result::Result::Ok(sym) = unsafe {{ lib.get::<{sync_fn_ty}>(b\"{sync_sym}\\0\") }} {{\n\
+                 (::core::option::Option::Some(*sym), ::core::option::Option::None)\n\
+                 }} else {{\n\
+                 let start: {start_fn_ty} = unsafe {{ *lib.get(b\"{start_sym}\\0\").map_err(|e| \
+                 ::pumpkin_native_wit::wasmtime::Error::msg(format!(\"plugin is missing {what} \
+                 (expected symbol `{sync_sym}` or `{start_sym}`): {{e}}\")))? }};\n\
+                 let callback: unsafe extern \"C\" fn(u32, u32, u32) -> u32 = unsafe {{ *lib.get(b\"{cb_sym}\\0\").map_err(|e| \
+                 ::pumpkin_native_wit::wasmtime::Error::msg(format!(\"plugin is missing async callback for {what} \
+                 (symbol `{cb_sym}`): {{e}}\")))? }};\n\
+                 (::core::option::Option::None, ::core::option::Option::Some({struct_name} {{ start, callback }}))\n\
+                 }};"
+            )
+        };
+        let _ = writeln!(src, "{post_decl}");
     }
 }
 
@@ -2177,5 +2563,106 @@ pub fn rust_function_name(func: &Function) -> String {
     match func.kind {
         FunctionKind::Constructor(_) => "new".to_string(),
         _ => to_rust_ident(func.item_name()),
+    }
+}
+
+/// Produces a syntactically and ABI-valid dummy `NativeType` value when a trappable host import
+/// fails, so the native C wrapper returns without panicking across FFI before the export handler
+/// surfaces the recorded `wasmtime::Error`.
+fn default_native_value(resolve: &Resolve, ty: &Type) -> String {
+    let resolved = resolve_alias(resolve, *ty);
+    match resolved {
+        Type::Bool => "false".to_string(),
+        Type::U8
+        | Type::U16
+        | Type::U32
+        | Type::U64
+        | Type::S8
+        | Type::S16
+        | Type::S32
+        | Type::S64 => "0".to_string(),
+        Type::F32 | Type::F64 => "0.0".to_string(),
+        Type::Char => "'\\0'".to_string(),
+        Type::String => "::std::string::String::new()".to_string(),
+        Type::ErrorContext => "0".to_string(),
+        Type::Id(id) => match &resolve.types[id].kind {
+            TypeDefKind::Type(inner) => default_native_value(resolve, inner),
+            TypeDefKind::Handle(_) => "u32::MAX".to_string(),
+            TypeDefKind::Option(_) => "::core::option::Option::None".to_string(),
+            TypeDefKind::List(_) => "::std::vec::Vec::new()".to_string(),
+            TypeDefKind::Map(_, _) => "::std::collections::HashMap::new()".to_string(),
+            TypeDefKind::Flags(flags) => format!("[0u32; {}]", flags.repr().count()),
+            TypeDefKind::Tuple(tuple) => {
+                let parts: Vec<String> = tuple
+                    .types
+                    .iter()
+                    .map(|t| default_native_value(resolve, t))
+                    .collect();
+                if parts.len() == 1 {
+                    format!("({},)", parts[0])
+                } else {
+                    format!("({})", parts.join(", "))
+                }
+            }
+            TypeDefKind::Result(result) => match (&result.ok, &result.err) {
+                (None, _) => "::core::result::Result::Ok(())".to_string(),
+                (_, None) => "::core::result::Result::Err(())".to_string(),
+                (Some(ok), _) => {
+                    format!(
+                        "::core::result::Result::Ok({})",
+                        default_native_value(resolve, ok)
+                    )
+                }
+            },
+            TypeDefKind::Record(record) => {
+                let name = abi_gen::type_name(resolve, id);
+                let inits: Vec<String> = record
+                    .fields
+                    .iter()
+                    .map(|f| {
+                        format!(
+                            "{}: {}",
+                            to_rust_ident(&f.name),
+                            default_native_value(resolve, &f.ty)
+                        )
+                    })
+                    .collect();
+                format!("{name} {{ {} }}", inits.join(", "))
+            }
+            TypeDefKind::Enum(enum_) => {
+                let name = abi_gen::type_name(resolve, id);
+                let case_name = enum_
+                    .cases
+                    .first()
+                    .map_or_else(String::new, |c| c.name.to_upper_camel_case());
+                format!("{name}::{case_name}")
+            }
+            TypeDefKind::Variant(variant) => {
+                let name = abi_gen::type_name(resolve, id);
+                if let Some(unit_case) = variant.cases.iter().find(|c| c.ty.is_none()) {
+                    format!("{name}::{}", unit_case.name.to_upper_camel_case())
+                } else if let Some(first) = variant.cases.first() {
+                    let case_name = first.name.to_upper_camel_case();
+                    match &first.ty {
+                        Some(payload) => {
+                            format!(
+                                "{name}::{case_name}({})",
+                                default_native_value(resolve, payload)
+                            )
+                        }
+                        None => format!("{name}::{case_name}"),
+                    }
+                } else {
+                    format!("{name}::Invalid")
+                }
+            }
+            TypeDefKind::FixedLengthList(elem, len) => {
+                format!("[{}; {len}]", default_native_value(resolve, elem))
+            }
+            TypeDefKind::Future(_)
+            | TypeDefKind::Stream(_)
+            | TypeDefKind::Resource
+            | TypeDefKind::Unknown => "0".to_string(),
+        },
     }
 }

@@ -5,7 +5,8 @@ use std::fmt::Write as _;
 use heck::ToUpperCamelCase;
 use wit_bindgen_core::abi::{AbiVariant, Bindgen, Bitcast, Instruction, LiftLower, WasmType};
 use wit_parser::{
-    Alignment, ArchitectureSize, Function, Resolve, SizeAlign, Type, TypeDefKind, TypeId, TypeOwner,
+    Alignment, ArchitectureSize, Function, Resolve, SizeAlign, Type, TypeDefKind, TypeId,
+    TypeOwner, WorldId,
 };
 
 use crate::rust::{TypeNames, render_type, to_rust_ident, to_rust_upper_camel_case};
@@ -31,6 +32,9 @@ pub struct NativeBindgen<'a> {
     wraps_result: bool,
     export_module: Option<String>,
     import_target: Option<String>,
+    capture_ret_name: Option<String>,
+    async_export: bool,
+    sync_optional: bool,
     needs_post_return: bool,
     post_return: Option<(String, String)>,
 }
@@ -54,6 +58,9 @@ impl<'a> NativeBindgen<'a> {
             wraps_result,
             export_module,
             import_target,
+            capture_ret_name: None,
+            async_export: false,
+            sync_optional: false,
             needs_post_return,
             post_return: None,
         }
@@ -123,9 +130,30 @@ pub fn type_name(resolve: &Resolve, id: TypeId) -> String {
     let TypeOwner::Interface(owner_id) = resolve.types[id].owner else {
         return type_camel;
     };
-    let iface_camel =
-        to_rust_upper_camel_case(resolve.interfaces[owner_id].name.as_deref().unwrap_or(""));
-    format!("{iface_camel}{type_camel}")
+    let iface = &resolve.interfaces[owner_id];
+    let pkg_prefix = iface.package.map_or_else(String::new, |pkg_id| {
+        let pkg = &resolve.packages[pkg_id];
+        let versions_with_same_name = resolve
+            .packages
+            .iter()
+            .filter(|(_, p)| p.name.namespace == pkg.name.namespace && p.name.name == pkg.name.name)
+            .count();
+        let ver_suffix = if versions_with_same_name > 1 {
+            pkg.name
+                .version
+                .as_ref()
+                .map_or_else(String::new, |v| to_rust_upper_camel_case(&v.to_string()))
+        } else {
+            String::new()
+        };
+        format!(
+            "{}{}{ver_suffix}",
+            to_rust_upper_camel_case(&pkg.name.namespace),
+            to_rust_upper_camel_case(&pkg.name.name),
+        )
+    });
+    let iface_camel = to_rust_upper_camel_case(iface.name.as_deref().unwrap_or(""));
+    format!("{pkg_prefix}{iface_camel}{type_camel}")
 }
 
 struct NativeNames;
@@ -650,24 +678,37 @@ impl Bindgen for NativeBindgen<'_> {
             Instruction::CallWasm { name, sig } => {
                 let tmp = self.tmp();
                 let canonical = canonical_export_name(self.export_module.as_deref(), name);
-                let field = export_field(&canonical);
-                if !sig.results.is_empty() {
-                    let _ = write!(self.src, "let ret{tmp} = ");
-                    results.push(format!("ret{tmp}"));
-                }
+                if self.async_export {
+                    let _ = writeln!(
+                        self.src,
+                        "let __async_status = unsafe {{ (__async_export.start)({}) }};",
+                        operands.join(", ")
+                    );
+                } else {
+                    let field = export_field(&canonical);
+                    let callee = if self.sync_optional {
+                        format!("self.{field}.expect(\"sync export verified present\")")
+                    } else {
+                        format!("self.{field}")
+                    };
+                    if !sig.results.is_empty() {
+                        let _ = write!(self.src, "let ret{tmp} = ");
+                        results.push(format!("ret{tmp}"));
+                    }
 
-                let _ = writeln!(
-                    self.src,
-                    "unsafe {{ (self.{field})({}) }};",
-                    operands.join(", ")
-                );
+                    let _ = writeln!(
+                        self.src,
+                        "unsafe {{ ({callee})({}) }};",
+                        operands.join(", ")
+                    );
 
-                if self.needs_post_return {
-                    let retptr = results
-                        .last()
-                        .expect("an export needing a post-return returns its result area")
-                        .clone();
-                    self.post_return = Some((retptr, post_return_field(&canonical)));
+                    if self.needs_post_return {
+                        let retptr = results
+                            .last()
+                            .expect("an export needing a post-return returns its result area")
+                            .clone();
+                        self.post_return = Some((retptr, post_return_field(&canonical)));
+                    }
                 }
             }
             Instruction::CallInterface { func, .. } => {
@@ -675,10 +716,18 @@ impl Bindgen for NativeBindgen<'_> {
                     .import_target
                     .clone()
                     .expect("import_target must be set for GuestImport");
-                self.let_results(usize::from(func.result.is_some()), results);
-                let _ = writeln!(self.src, "{target}({});", operands.join(", "));
+                if let Some(cap) = &self.capture_ret_name {
+                    let _ = writeln!(self.src, "let {cap} = {target}({});", operands.join(", "));
+                } else {
+                    self.let_results(usize::from(func.result.is_some()), results);
+                    let _ = writeln!(self.src, "{target}({});", operands.join(", "));
+                }
             }
             Instruction::Return { amt, .. } => {
+                if self.async_export {
+                    let _ = writeln!(self.src, "__async_status");
+                    return;
+                }
                 let inner = match amt {
                     0 => "()".to_string(),
                     1 => operands[0].clone(),
@@ -699,15 +748,23 @@ impl Bindgen for NativeBindgen<'_> {
                     return;
                 };
 
+                let post_callee = if self.sync_optional {
+                    format!("self.{field}.expect(\"post-return verified present\")")
+                } else {
+                    format!("self.{field}")
+                };
                 let tmp = self.tmp();
                 let _ = writeln!(self.src, "let ret{tmp} = {inner};");
-                let _ = writeln!(self.src, "unsafe {{ (self.{field})({retptr}) }};");
+                let _ = writeln!(self.src, "unsafe {{ ({post_callee})({retptr}) }};");
                 if self.wraps_result {
                     let _ = writeln!(self.src, "::core::result::Result::Ok(ret{tmp})");
                 } else {
                     let _ = writeln!(self.src, "ret{tmp}");
                 }
             }
+
+            // Async imports return their status code through the caller instead of `task.return`.
+            Instruction::AsyncTaskReturn { .. } => {}
 
             _ => {
                 unreachable!("{inst:?} is not supported by pumpkin-native-wit");
@@ -773,10 +830,12 @@ impl Bindgen for NativeBindgen<'_> {
 
 pub fn generate_export_body(
     resolve: &Resolve,
+    world: WorldId,
     sizes: &SizeAlign,
     func: &Function,
     params: Vec<String>,
     export_module: Option<&str>,
+    sync_optional: bool,
 ) -> String {
     let needs_post_return = wit_bindgen_core::abi::guest_export_needs_post_return(resolve, func);
     let mut bindgen = NativeBindgen::new(
@@ -787,8 +846,10 @@ pub fn generate_export_body(
         None,
         needs_post_return,
     );
+    bindgen.sync_optional = sync_optional;
     wit_bindgen_core::abi::call(
         resolve,
+        world,
         AbiVariant::GuestExport,
         LiftLower::LowerArgsLiftResults,
         func,
@@ -798,8 +859,40 @@ pub fn generate_export_body(
     bindgen.src
 }
 
+pub fn generate_async_export_start_body(
+    resolve: &Resolve,
+    world: WorldId,
+    sizes: &SizeAlign,
+    func: &Function,
+    params: Vec<String>,
+    export_module: Option<&str>,
+) -> String {
+    let mut no_res = func.clone();
+    no_res.result = None;
+    let mut bindgen = NativeBindgen::new(
+        sizes,
+        params,
+        false,
+        export_module.map(str::to_string),
+        None,
+        false,
+    );
+    bindgen.async_export = true;
+    wit_bindgen_core::abi::call(
+        resolve,
+        world,
+        AbiVariant::GuestExport,
+        LiftLower::LowerArgsLiftResults,
+        &no_res,
+        &mut bindgen,
+        false,
+    );
+    bindgen.src
+}
+
 pub fn generate_import_body(
     resolve: &Resolve,
+    world: WorldId,
     sizes: &SizeAlign,
     func: &Function,
     params: Vec<String>,
@@ -808,11 +901,56 @@ pub fn generate_import_body(
     let mut bindgen = NativeBindgen::new(sizes, params, false, None, Some(import_target), false);
     wit_bindgen_core::abi::call(
         resolve,
+        world,
         AbiVariant::GuestImport,
         LiftLower::LiftArgsLowerResults,
         func,
         &mut bindgen,
         false,
     );
+    bindgen.src
+}
+
+pub fn generate_async_import_body(
+    resolve: &Resolve,
+    world: WorldId,
+    sizes: &SizeAlign,
+    func: &Function,
+    params: Vec<String>,
+    import_target: String,
+) -> String {
+    let mut no_res = func.clone();
+    no_res.result = None;
+    let has_result = func.result.is_some();
+    let retptr = has_result.then(|| {
+        params
+            .last()
+            .cloned()
+            .unwrap_or_else(|| unreachable!("async import with result has retptr parameter"))
+    });
+    let mut bindgen = NativeBindgen::new(sizes, params, false, None, Some(import_target), false);
+    if has_result {
+        bindgen.capture_ret_name = Some("__async_ret".to_string());
+    }
+    wit_bindgen_core::abi::call(
+        resolve,
+        world,
+        AbiVariant::GuestImportAsync,
+        LiftLower::LiftArgsLowerResults,
+        &no_res,
+        &mut bindgen,
+        true,
+    );
+    if let (Some(res_ty), Some(retptr)) = (func.result.as_ref(), retptr) {
+        wit_bindgen_core::abi::lower_to_memory(
+            resolve,
+            world,
+            &mut bindgen,
+            retptr,
+            "__async_ret".to_string(),
+            res_ty,
+        );
+    }
+    let _ = writeln!(bindgen.src, "2u32");
     bindgen.src
 }

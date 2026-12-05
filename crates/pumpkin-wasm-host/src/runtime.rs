@@ -258,13 +258,14 @@ impl PluginRuntime {
 /// Shared lightweight Wasmtime engine with concurrency support used purely to back concurrent v0.2
 /// `Store<PluginHostState>` for native WIT plugins.
 #[cfg(feature = "v0_2")]
-static NATIVE_CONCURRENT_ENGINE: std::sync::LazyLock<Engine> = std::sync::LazyLock::new(|| {
-    let mut config = wasmtime::Config::new();
-    config.wasm_component_model(true);
-    config.wasm_component_model_async(true);
-    config.concurrency_support(true);
-    Engine::new(&config).expect("failed to construct concurrent Wasmtime engine for native WIT")
-});
+static NATIVE_CONCURRENT_ENGINE: std::sync::LazyLock<Result<Engine, String>> =
+    std::sync::LazyLock::new(|| {
+        let mut config = wasmtime::Config::new();
+        config.wasm_component_model(true);
+        config.wasm_component_model_async(true);
+        config.concurrency_support(true);
+        Engine::new(&config).map_err(|error| error.to_string())
+    });
 
 #[cfg(feature = "v0_2")]
 struct StoreHandleConcurrentRunner(
@@ -289,8 +290,12 @@ async fn init_native_v0_2_plugin(
     task_scheduler: Arc<TaskScheduler>,
     store_spawner: Arc<dyn RuntimeSpawner>,
 ) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
-    let (plugin, store) =
-        pumpkin_wasm_host_v0_2::load_native_plugin(&NATIVE_CONCURRENT_ENGINE, path)?;
+    let engine = NATIVE_CONCURRENT_ENGINE.as_ref().map_err(|error| {
+        PluginInitError::InstantiationFailed(wasmtime::Error::msg(format!(
+            "failed to construct concurrent Wasmtime engine for native WIT: {error}"
+        )))
+    })?;
+    let (plugin, store) = pumpkin_wasm_host_v0_2::load_native_plugin(engine, path)?;
     let plugin = Arc::new(plugin);
 
     let store = concurrent_store::start_legacy_store(
@@ -633,7 +638,13 @@ pub async fn on_load(
 
     let native_data_folder = if is_native {
         let data_folder = context.get_data_folder();
-        let _ = fs::create_dir_all(&data_folder);
+        if let Err(error) = fs::create_dir_all(&data_folder) {
+            tracing::warn!(
+                %error,
+                path = %data_folder.display(),
+                "Failed to create native WIT plugin data folder"
+            );
+        }
         Some(data_folder.to_string_lossy().into_owned())
     } else {
         let may_write_data = has_permission(permissions::FS_WRITE_DATA);

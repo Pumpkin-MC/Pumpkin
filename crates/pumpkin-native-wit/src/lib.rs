@@ -5,10 +5,11 @@
 //! Wasmtime `Store` and `Host` trait implementations.
 
 use std::any::{Any, TypeId};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
+use std::collections::HashMap;
 use std::future::Future;
 use std::marker::PhantomData;
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 pub use libloading;
 pub use pumpkin_native_wit_macro::bindgen;
@@ -67,9 +68,158 @@ pub fn ffi_panic_guard(payload: Box<dyn Any + Send>) -> ! {
     std::process::abort()
 }
 
+static LOADED_LIBRARIES: OnceLock<Mutex<HashMap<usize, Weak<libloading::Library>>>> =
+    OnceLock::new();
+
+/// Tracks loaded native dynamic library images by their static metadata address so duplicate or
+/// Windows-retained images cannot run `init-plugin` twice in the same process.
+#[doc(hidden)]
+pub fn register_loaded_library(
+    image_key: usize,
+    lib: libloading::Library,
+) -> wasmtime::Result<Arc<libloading::Library>> {
+    let registry = LOADED_LIBRARIES.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut guard = registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    guard.retain(|_, weak| weak.strong_count() > 0);
+    if guard
+        .get(&image_key)
+        .is_some_and(|weak| weak.strong_count() > 0)
+    {
+        drop(lib);
+        return Err(wasmtime::Error::msg(
+            "native WIT plugin library is already loaded in this process",
+        ));
+    }
+    let arc = Arc::new(lib);
+    guard.insert(image_key, Arc::downgrade(&arc));
+    Ok(arc)
+}
+
 thread_local! {
     static ALLOCATOR: Cell<Option<CabiRealloc>> = const { Cell::new(None) };
     static ACTIVE_STORE: Cell<Option<(*mut (), TypeId)>> = const { Cell::new(None) };
+    static HOST_TRAP: RefCell<Option<wasmtime::Error>> = const { RefCell::new(None) };
+    static ASYNC_CONTEXT_0: Cell<*mut u8> = const { Cell::new(std::ptr::null_mut()) };
+    static TASK_RETURN_VALUE: RefCell<Option<Box<dyn Any>>> = const { RefCell::new(None) };
+}
+
+/// Saves and restores per-export thread-local trap and async state across reentrant calls.
+#[doc(hidden)]
+pub struct NativeExportGuard {
+    prev_trap: Option<wasmtime::Error>,
+    prev_ctx: *mut u8,
+    prev_return: Option<Box<dyn Any>>,
+    _not_send: PhantomData<*const ()>,
+}
+
+impl Drop for NativeExportGuard {
+    fn drop(&mut self) {
+        HOST_TRAP.with(|cell| *cell.borrow_mut() = self.prev_trap.take());
+        ASYNC_CONTEXT_0.set(self.prev_ctx);
+        TASK_RETURN_VALUE.with(|cell| *cell.borrow_mut() = self.prev_return.take());
+    }
+}
+
+/// Enters a native WIT export scope with a clean trap and async context state.
+#[doc(hidden)]
+#[must_use]
+pub fn begin_native_export() -> NativeExportGuard {
+    let prev_trap = HOST_TRAP.with(|cell| cell.borrow_mut().take());
+    let prev_ctx = ASYNC_CONTEXT_0.replace(std::ptr::null_mut());
+    let prev_return = TASK_RETURN_VALUE.with(|cell| cell.borrow_mut().take());
+    NativeExportGuard {
+        prev_trap,
+        prev_ctx,
+        prev_return,
+        _not_send: PhantomData,
+    }
+}
+
+/// Records the first host import error for the active native WIT export without unwinding.
+#[doc(hidden)]
+pub fn record_host_trap(error: wasmtime::Error) {
+    HOST_TRAP.with(|cell| {
+        let mut slot = cell.borrow_mut();
+        if slot.is_none() {
+            *slot = Some(error);
+        }
+    });
+}
+
+/// Returns whether a trappable host import has already failed during the current native export.
+#[doc(hidden)]
+#[must_use]
+pub fn has_host_trap() -> bool {
+    HOST_TRAP.with(|cell| cell.borrow().is_some())
+}
+
+/// Takes any recorded host import error from the active native export.
+#[doc(hidden)]
+pub fn take_host_trap() -> Option<wasmtime::Error> {
+    HOST_TRAP.with(|cell| cell.borrow_mut().take())
+}
+
+/// Stores the lifted `[task-return]` value produced by an async-lifted native guest export.
+#[doc(hidden)]
+pub fn set_task_return_value<T: 'static>(value: T) {
+    TASK_RETURN_VALUE.with(|cell| {
+        *cell.borrow_mut() = Some(Box::new(value));
+    });
+}
+
+/// Retrieves the `[task-return]` value after an async-lifted native guest export exits.
+#[doc(hidden)]
+pub fn take_task_return_value<T: 'static>(export_name: &str) -> wasmtime::Result<T> {
+    let boxed = TASK_RETURN_VALUE
+        .with(|cell| cell.borrow_mut().take())
+        .ok_or_else(|| {
+            wasmtime::Error::msg(format!(
+                "native WIT async export `{export_name}` exited without calling task.return"
+            ))
+        })?;
+    boxed.downcast::<T>().map(|b| *b).map_err(|_| {
+        wasmtime::Error::msg(format!(
+            "native WIT async export `{export_name}` produced an unexpected task.return type"
+        ))
+    })
+}
+
+/// `wit-bindgen` canonical ABI `[context-get-0]` intrinsic for native async exports.
+#[doc(hidden)]
+pub unsafe extern "C" fn intrinsic_context_get_0() -> *mut u8 {
+    ASYNC_CONTEXT_0.get()
+}
+
+/// `wit-bindgen` canonical ABI `[context-set-0]` intrinsic for native async exports.
+#[doc(hidden)]
+pub unsafe extern "C" fn intrinsic_context_set_0(ptr: *mut u8) {
+    ASYNC_CONTEXT_0.set(ptr);
+}
+
+/// `wit-bindgen` canonical ABI `[task-cancel]` intrinsic for native async exports.
+#[doc(hidden)]
+pub extern "C" fn intrinsic_task_cancel() {}
+
+/// `wit-bindgen` canonical ABI `[thread-yield]` intrinsic for native async exports.
+#[doc(hidden)]
+pub extern "C" fn intrinsic_thread_yield() -> bool {
+    false
+}
+
+/// `wit-bindgen` canonical ABI `[backpressure-inc]` / `[backpressure-dec]` stub.
+#[doc(hidden)]
+pub extern "C" fn intrinsic_backpressure() {}
+
+/// `wit-bindgen` canonical ABI `[subtask-drop]` intrinsic stub.
+#[doc(hidden)]
+pub extern "C" fn intrinsic_subtask_drop(_handle: u32) {}
+
+/// `wit-bindgen` canonical ABI `[subtask-cancel]` intrinsic returning `STATUS_RETURNED`.
+#[doc(hidden)]
+pub extern "C" fn intrinsic_subtask_cancel(_handle: u32) -> u32 {
+    2
 }
 
 /// Restores the thread-local guest allocator on drop.

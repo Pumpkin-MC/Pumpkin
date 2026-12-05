@@ -30,12 +30,24 @@ pub fn export_symbol(canonical_name: &str) -> String {
     encode_component(canonical_name)
 }
 
+pub fn async_export_symbol(canonical_name: &str) -> String {
+    encode_component(&format!("[async-lift]{canonical_name}"))
+}
+
+pub fn async_callback_symbol(canonical_name: &str) -> String {
+    encode_component(&format!("[callback][async-lift]{canonical_name}"))
+}
+
 pub fn post_return_symbol(canonical_name: &str) -> String {
     encode_component(&format!("cabi_post_{canonical_name}"))
 }
 
 pub fn export_field(canonical_name: &str) -> String {
     format!("__export_{}", export_symbol(canonical_name))
+}
+
+pub fn async_export_field(canonical_name: &str) -> String {
+    format!("__async_export_{}", export_symbol(canonical_name))
 }
 
 pub fn post_return_field(canonical_name: &str) -> String {
