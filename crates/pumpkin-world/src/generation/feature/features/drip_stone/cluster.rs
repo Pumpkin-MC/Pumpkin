@@ -15,9 +15,7 @@ impl DripstoneClusterFeature {
             for dz in -radius..=radius {
                 if dx * dx + dz * dz <= radius * radius {
                     let mut current_pos = BlockPos::new(pos.0.x + dx, pos.0.y, pos.0.z + dz);
-                    while chunk.is_air(&current_pos.0)
-                        && current_pos.0.y > chunk.bottom_y() as i32 + 2
-                    {
+                    while chunk.is_air(&current_pos.0) && current_pos.0.y > chunk.bottom_y() + 2 {
                         current_pos = current_pos.down();
                     }
                     if super::gen_dripstone(chunk, current_pos) {

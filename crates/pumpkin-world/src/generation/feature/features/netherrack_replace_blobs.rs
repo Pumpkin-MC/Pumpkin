@@ -19,7 +19,7 @@ impl ReplaceBlobsFeature {
         &self,
         chunk: &mut T,
         _block_registry: &dyn WorldPortalExt,
-        _min_y: i8,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
         random: &mut RandomGenerator,
@@ -57,7 +57,7 @@ impl ReplaceBlobsFeature {
         chunk: &T,
         target: &'static Block,
     ) -> Option<BlockPos> {
-        while pos.0.y > chunk.bottom_y() as i32 + 1 {
+        while pos.0.y > chunk.bottom_y() + 1 {
             let state = GenerationCache::get_block_state(chunk, &pos.0);
             if state.to_block_id() == target.id {
                 return Some(pos);

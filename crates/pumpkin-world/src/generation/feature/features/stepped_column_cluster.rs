@@ -131,7 +131,7 @@ impl SteppedColumnClusterFeature {
         pos: BlockPos,
         mut limit: i32,
     ) -> Option<BlockPos> {
-        let min_y = chunk.bottom_y() as i32;
+        let min_y = chunk.bottom_y();
         let mut cursor = pos;
         while cursor.0.y > min_y + 1 && limit > 0 {
             limit -= 1;
@@ -167,7 +167,7 @@ impl SteppedColumnClusterFeature {
         pos: BlockPos,
         mut limit: i32,
     ) -> Option<BlockPos> {
-        let max_y = chunk.bottom_y() as i32 + chunk.height() as i32 - 1;
+        let max_y = chunk.bottom_y() + chunk.height() as i32 - 1;
         let mut cursor = pos;
         while cursor.0.y <= max_y && limit > 0 {
             limit -= 1;

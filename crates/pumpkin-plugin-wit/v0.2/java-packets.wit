@@ -536,8 +536,7 @@ interface java-packets {
   enum test-instance-block-status {
     cleared,
     running,
-    success,
-    failed,
+    finished,
   }
   record s-update-sign {
     location: tuple<s32, s32, s32>,
@@ -1049,6 +1048,10 @@ interface java-packets {
   record argument-type-resource-key {
     identifier: string,
   }
+  /// Generated; extracted from variant arm. See `argument-type.resource-selector` for details.
+  record argument-type-resource-selector {
+    identifier: string,
+  }
   variant argument-type {
     %bool,
     float(argument-type-float),
@@ -1098,7 +1101,7 @@ interface java-packets {
     resource-or-tag-key(argument-type-resource-or-tag-key),
     %resource(argument-type-resource),
     resource-key(argument-type-resource-key),
-    resource-selector,
+    resource-selector(argument-type-resource-selector),
     template-mirror,
     template-rotation,
     heightmap,
@@ -1402,6 +1405,11 @@ interface java-packets {
     label: string,
     duration-ms: s32,
   }
+  /// Highlights the block targeted by `/test pos` with its structure-relative position.
+  record c-game-test-relative-pos {
+    absolute-pos: tuple<s32, s32, s32>,
+    relative-pos: tuple<s32, s32, s32>,
+  }
   /// Rotates an entity's head to a specific yaw.
   /// 
   /// In Minecraft, an entity's "body yaw" and "head yaw" are separate.
@@ -1577,6 +1585,7 @@ interface java-packets {
     is-regular-villager: bool,
     can-restock: bool,
   }
+  /// Vanilla `NewMinecartBehavior.MinecartStep`.
   record minecart-step {
     position: tuple<f64, f64, f64>,
     movement: tuple<f64, f64, f64>,
@@ -2141,9 +2150,8 @@ interface java-packets {
     on-ground: bool,
   }
   record c-test-instance-block-status {
-    pos: tuple<s32, s32, s32>,
-    status: s32,
-    message: option<string>,
+    status: string,
+    size: option<list<s32>>,
   }
   record c-ticking-state {
     tick-rate: f32,
@@ -2669,6 +2677,8 @@ interface java-packets {
     c-game-event(c-game-event),
     c-game-rule-values(c-game-rule-values),
     c-game-test-highlight-pos(c-game-test-highlight-pos),
+    /// Highlights the block targeted by `/test pos` with its structure-relative position.
+    c-game-test-relative-pos(c-game-test-relative-pos),
     /// Rotates an entity's head to a specific yaw.
     /// 
     /// In Minecraft, an entity's "body yaw" and "head yaw" are separate.

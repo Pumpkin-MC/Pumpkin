@@ -5,6 +5,7 @@ use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{FileIO, LoadedData, run_blocking};
+use crate::chunk::palette::BlockPalette;
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -62,15 +63,28 @@ fn load_proto_chunk(chunk: &crate::chunk::ChunkData, level: &Level) -> ProtoChun
 fn process_loaded_chunk(chunk: Arc<crate::chunk::ChunkData>, level: &Level) -> Chunk {
     let pos = ChunkPos::new(chunk.x, chunk.z);
     if chunk.status == ChunkStatus::Full {
+        let generator = level.world_gen.load();
+        let dimension = generator.dimension();
+        let expected_sections = dimension.height as usize / BlockPalette::SIZE;
+        let layout_changed =
+            chunk.section.min_y != dimension.min_y || chunk.section.count != expected_sections;
         let needs_relight = needs_relighting(&chunk, level.lighting_config);
-        if needs_relight {
-            debug!(
-                "Chunk {pos:?} has uniform lighting, downgrading to Features stage for relighting"
-            );
+
+        if needs_relight || layout_changed {
+            if layout_changed {
+                debug!(
+                    "Chunk {pos:?} vertical layout ({}..+{} sections) differs from active dimension ({}..+{} sections), rebuilding layout",
+                    chunk.section.min_y, chunk.section.count, dimension.min_y, expected_sections,
+                );
+            } else {
+                debug!(
+                    "Chunk {pos:?} has uniform lighting, downgrading to Features stage for relighting"
+                );
+            }
 
             let mut proto = load_proto_chunk(&chunk, level);
 
-            // Clear all lighting data
+            // Clear all lighting data so the lighting stage computes fresh lighting for the active layout
             let section_count = proto.light.sky_light.len();
             proto.light.sky_light = (0..section_count)
                 .map(|_| LightContainer::new_empty(15))
@@ -315,5 +329,181 @@ pub fn run_generation(
                 error: msg.to_string(),
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::chunk::{
+        ChunkData, ChunkHeightmapType, ChunkHeightmaps, ChunkLight, ChunkSections,
+        format::LightContainer,
+    };
+    use crate::level::Level;
+    use crate::tick::scheduler::ChunkTickScheduler;
+    use pumpkin_config::world::LevelConfig;
+    use pumpkin_data::Block;
+    use pumpkin_data::dimension::Dimension;
+    use std::sync::atomic::AtomicBool;
+    use std::sync::{Arc, Mutex, OnceLock};
+
+    fn make_test_saved_chunk(min_y: i32, height: i32, stone_y: i32) -> Arc<ChunkData> {
+        let num_sections = (height / 16) as usize;
+        let section = ChunkSections::new(num_sections, min_y);
+        section.set_block_absolute_y(0, stone_y, 0, Block::STONE.default_state.id);
+
+        let light = ChunkLight {
+            sky_light: (0..num_sections + 2)
+                .map(|_| LightContainer::new_filled(15))
+                .collect(),
+            block_light: (0..num_sections + 2)
+                .map(|_| LightContainer::new_filled(0))
+                .collect(),
+        };
+
+        let mut chunk = ChunkData {
+            light_engine: Mutex::new(light),
+            section,
+            heightmap: Mutex::new(ChunkHeightmaps::default()),
+            x: 0,
+            z: 0,
+            block_ticks: ChunkTickScheduler::default(),
+            fluid_ticks: ChunkTickScheduler::default(),
+            pending_block_entities: Mutex::default(),
+            light_populated: AtomicBool::new(true),
+            blending_data: None,
+            inhabited_time: 0.into(),
+            status: ChunkStatus::Full,
+            dirty: AtomicBool::new(false),
+            custom_data: Mutex::default(),
+            preserved_tags: Mutex::default(),
+            structure_spawn_bounds: OnceLock::default(),
+        };
+        *chunk.heightmap.get_mut().unwrap() = chunk.calculate_heightmap();
+        Arc::new(chunk)
+    }
+
+    #[tokio::test]
+    async fn process_loaded_chunk_preserves_spawning_and_recomputes_heightmaps() {
+        let cfg = LevelConfig::default();
+        let base_dim = Dimension::OVERWORLD;
+        let base_min_y = base_dim.min_y;
+        let base_height = base_dim.height;
+
+        let mut tall = base_dim;
+        tall.height = 512;
+        let tall_min_y = tall.min_y;
+        let lvl_tall =
+            Level::from_root_folder(&cfg, std::env::temp_dir().join("pumpkin_t_512"), 42, tall);
+
+        let saved = make_test_saved_chunk(base_min_y, base_height, 64);
+        let mut p1 = process_loaded_chunk(saved, &lvl_tall);
+        assert!(
+            matches!(&p1, Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features && proto.spawning_completed)
+        );
+        let mut light_cd = Arc::try_unwrap(make_test_saved_chunk(base_min_y, base_height, 64))
+            .ok()
+            .unwrap();
+        light_cd.status = ChunkStatus::Light;
+        let p_light = process_loaded_chunk(Arc::new(light_cd), &lvl_tall);
+        assert!(
+            matches!(&p_light, Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features && !proto.spawning_completed)
+        );
+        p1.upgrade_to_level_chunk(&tall_min_y_dim(), &LightingEngineConfig::Default);
+        let Chunk::Level(lc1) = p1 else {
+            panic!("expected LevelChunk");
+        };
+        assert_eq!(lc1.section.block_sections.read().unwrap().len(), 32);
+        assert_eq!(
+            lc1.heightmap.lock().unwrap().get_with_height(
+                ChunkHeightmapType::WorldSurface,
+                0,
+                0,
+                tall_min_y,
+                (lc1.section.count * 16) as u32
+            ),
+            64
+        );
+    }
+
+    fn tall_min_y_dim() -> Dimension {
+        let mut d = Dimension::OVERWORLD;
+        d.height = 512;
+        d
+    }
+
+    #[tokio::test]
+    async fn process_loaded_chunk_adjusts_section_layout_when_world_height_or_min_y_changes() {
+        let cfg = LevelConfig::default();
+        let base_dim = Dimension::OVERWORLD;
+
+        let light_saved = make_test_saved_chunk(base_dim.min_y, base_dim.height, 64);
+        light_saved.light_engine.lock().unwrap().sky_light[8].set(0, 0, 0, 7);
+
+        let mut short = base_dim.clone();
+        short.height = 128;
+        let short_min_y = short.min_y;
+        let lvl_short = Level::from_root_folder(
+            &cfg,
+            std::env::temp_dir().join("pumpkin_t_128"),
+            42,
+            short.clone(),
+        );
+        let mut p2 = process_loaded_chunk(light_saved, &lvl_short);
+        assert!(matches!(&p2, Chunk::Proto(proto) if proto.stage == StagedChunkEnum::Features));
+        p2.upgrade_to_level_chunk(&short, &LightingEngineConfig::Default);
+        let Chunk::Level(lc2) = p2 else {
+            panic!("expected LevelChunk");
+        };
+        assert_eq!(lc2.section.block_sections.read().unwrap().len(), 8);
+        assert_eq!(lc2.light_engine.lock().unwrap().sky_light.len(), 8);
+        assert_eq!(
+            lc2.light_engine.lock().unwrap().sky_light[7].get(0, 0, 0),
+            15
+        );
+        assert_eq!(
+            lc2.heightmap.lock().unwrap().get_with_height(
+                ChunkHeightmapType::WorldSurface,
+                0,
+                0,
+                short_min_y,
+                (lc2.section.count * 16) as u32
+            ),
+            short_min_y - 1
+        );
+
+        let mut shifted = base_dim;
+        shifted.min_y = 0;
+        let shifted_min_y = shifted.min_y;
+        let lvl_shifted = Level::from_root_folder(
+            &cfg,
+            std::env::temp_dir().join("pumpkin_t_min0"),
+            42,
+            shifted.clone(),
+        );
+        let saved_shifted = make_test_saved_chunk(-64, 384, 64);
+        let mut p3 = process_loaded_chunk(saved_shifted, &lvl_shifted);
+        p3.upgrade_to_level_chunk(&shifted, &LightingEngineConfig::Default);
+        let Chunk::Level(lc3) = p3 else {
+            panic!("expected LevelChunk");
+        };
+        assert_eq!(lc3.section.min_y, 0);
+        assert_eq!(lc3.section.block_sections.read().unwrap().len(), 24);
+        assert_eq!(
+            lc3.section
+                .get_block_absolute_y(0, 64, 0)
+                .unwrap()
+                .to_block_id(),
+            Block::STONE.id
+        );
+        assert_eq!(
+            lc3.heightmap.lock().unwrap().get(
+                ChunkHeightmapType::WorldSurface,
+                0,
+                0,
+                shifted_min_y
+            ),
+            64
+        );
     }
 }

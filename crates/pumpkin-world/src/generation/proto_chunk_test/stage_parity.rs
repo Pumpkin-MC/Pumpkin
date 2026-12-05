@@ -327,7 +327,7 @@ impl crate::generation::height_limit::HeightLimitView for TestGridCache {
     fn height(&self) -> u16 {
         384
     }
-    fn bottom_y(&self) -> i8 {
+    fn bottom_y(&self) -> i32 {
         -64
     }
 }
@@ -516,7 +516,7 @@ pub struct ChunkStageSectionChecksums {
 #[must_use]
 pub fn compute_section_checksum(chunk: &ProtoChunk, section_index: usize) -> u64 {
     const FNV_PRIME: u64 = 0x0000_0100_0000_01B3;
-    let section_bottom_y = chunk.bottom_y() as i32 + (section_index as i32 * 16);
+    let section_bottom_y = chunk.bottom_y() + (section_index as i32 * 16);
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
 
     for y in 0..16 {
@@ -536,7 +536,7 @@ pub fn assert_chunk_sections_match(chunk: &ProtoChunk, expected_hashes: &[u64], 
     for (sec_idx, &expected_hash) in expected_hashes.iter().enumerate().take(section_count) {
         let actual_hash = compute_section_checksum(chunk, sec_idx);
         if actual_hash != expected_hash {
-            let section_y = chunk.bottom_y() as i32 + (sec_idx as i32 * 16);
+            let section_y = chunk.bottom_y() + (sec_idx as i32 * 16);
             panic!(
                 "[{stage_name}] Section #{sec_idx} (Y: {section_y}..{}) hash mismatch at chunk ({}, {})! Actual hash: {actual_hash:016x}, Expected: {expected_hash:016x}",
                 section_y + 15,

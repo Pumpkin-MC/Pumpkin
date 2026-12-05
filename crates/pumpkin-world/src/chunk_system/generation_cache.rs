@@ -39,7 +39,7 @@ impl SurfaceBiomePalette {
             Chunk::Proto(chunk) => Some(Self {
                 chunk_x: chunk.x,
                 chunk_z: chunk.z,
-                bottom_quart_y: biome_coords::from_block(chunk.bottom_y() as i32),
+                bottom_quart_y: biome_coords::from_block(chunk.bottom_y()),
                 height_quarts: chunk.height() as usize >> 2,
                 biomes: chunk.flat_biome_map.clone(),
             }),
@@ -183,7 +183,7 @@ impl HeightLimitView for Cache {
         }
     }
 
-    fn bottom_y(&self) -> i8 {
+    fn bottom_y(&self) -> i32 {
         let mid = ((self.size * self.size) >> 1) as usize;
         match &self.chunks[mid] {
             Chunk::Proto(chunk) => chunk.bottom_y(),
@@ -365,7 +365,13 @@ impl GenerationCache for Cache {
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
 
-                heightmap.get(ChunkHeightmapType::MotionBlocking, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::MotionBlocking,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_motion_blocking_block_height_exclusive(x, z),
         }
@@ -383,7 +389,13 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::MotionBlockingNoLeaves, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::MotionBlockingNoLeaves,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_motion_blocking_block_no_leaves_height_exclusive(x, z),
         }
@@ -401,7 +413,13 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_block_height_exclusive(x, z),
         }
@@ -419,7 +437,13 @@ impl GenerationCache for Cache {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let min_y = data.section.min_y;
-                heightmap.get(ChunkHeightmapType::WorldSurface, x, z, min_y) + 1
+                heightmap.get_with_height(
+                    ChunkHeightmapType::WorldSurface,
+                    x,
+                    z,
+                    min_y,
+                    (data.section.count * 16) as u32,
+                ) + 1
             }
             Chunk::Proto(data) => data.top_block_wg_height_exclusive(x, z),
         }

@@ -174,18 +174,61 @@ pub struct ChunkEntityData {
 
     pub dirty: AtomicBool,
 }
+/// Bitmask tracking which chunk sections contain randomly ticking blocks or fluids.
+/// Supports up to 256 sections (4096 blocks tall, covering the 4064-block Minecraft height limit).
+#[derive(Default)]
+pub struct RandomlyTickingMask([std::sync::atomic::AtomicU64; 4]);
 
-/// Represents pure block data for a chunk.
-/// Subchunks are vertical portions of a chunk. They are 16 blocks tall.
-/// There are currently 24 subchunks per chunk.
-///
-/// A chunk can be:
-/// - Subchunks: 24 separate subchunks are stored.
+impl RandomlyTickingMask {
+    #[must_use]
+    pub const fn new(bits: [u64; 4]) -> Self {
+        Self([
+            std::sync::atomic::AtomicU64::new(bits[0]),
+            std::sync::atomic::AtomicU64::new(bits[1]),
+            std::sync::atomic::AtomicU64::new(bits[2]),
+            std::sync::atomic::AtomicU64::new(bits[3]),
+        ])
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn any(&self) -> bool {
+        use std::sync::atomic::Ordering::Relaxed;
+        (self.0[0].load(Relaxed)
+            | self.0[1].load(Relaxed)
+            | self.0[2].load(Relaxed)
+            | self.0[3].load(Relaxed))
+            != 0
+    }
+
+    #[inline]
+    #[must_use]
+    pub fn get(&self, section_index: usize) -> bool {
+        let word = section_index >> 6;
+        let bit = section_index & 63;
+        word < 4 && (self.0[word].load(std::sync::atomic::Ordering::Relaxed) & (1u64 << bit)) != 0
+    }
+
+    #[inline]
+    pub fn set(&self, section_index: usize, active: bool) {
+        let word = section_index >> 6;
+        let bit = section_index & 63;
+        if word < 4 {
+            let mask = 1u64 << bit;
+            if active {
+                self.0[word].fetch_or(mask, std::sync::atomic::Ordering::Relaxed);
+            } else {
+                self.0[word].fetch_and(!mask, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+    }
+}
+
 pub struct ChunkSections {
     pub count: usize,
     pub block_sections: RwLock<Box<[BlockPalette]>>,
     pub random_tick_sections: RwLock<Option<Box<[RandomTickSectionCache]>>>,
-    pub randomly_ticking_mask: std::sync::atomic::AtomicU32,
+    pub randomly_ticking_mask: RandomlyTickingMask,
     pub biome_sections: RwLock<Box<[BiomePalette]>>,
     pub min_y: i32,
 }
@@ -275,60 +318,82 @@ pub struct ChunkHeightmaps {
 }
 
 impl ChunkHeightmaps {
-    /// Longs a heightmap occupies: 256 columns of 9 bits, 7 columns per long.
+    /// Default longs a vanilla heightmap occupies: 256 columns of 9 bits, 7 columns per long.
     pub const LONGS: usize = 37;
 
+    #[must_use]
+    pub const fn bits_per_entry(dimension_height: u32) -> usize {
+        let bits = dimension_height.bit_width() as usize;
+        if bits < 9 { 9 } else { bits }
+    }
+
+    #[must_use]
+    pub const fn longs_for_height(dimension_height: u32) -> usize {
+        let values_per_long = 64 / Self::bits_per_entry(dimension_height);
+        256usize.div_ceil(values_per_long)
+    }
+
     pub fn set(&mut self, heightmap: ChunkHeightmapType, x: i32, z: i32, height: i32, min_y: i32) {
+        self.set_with_height(heightmap, x, z, height, min_y, 384);
+    }
+
+    pub fn set_with_height(
+        &mut self,
+        heightmap: ChunkHeightmapType,
+        x: i32,
+        z: i32,
+        height: i32,
+        min_y: i32,
+        dimension_height: u32,
+    ) {
         let data = match heightmap {
             ChunkHeightmapType::WorldSurface => &mut self.world_surface,
             ChunkHeightmapType::MotionBlocking => &mut self.motion_blocking,
             ChunkHeightmapType::MotionBlockingNoLeaves => &mut self.motion_blocking_no_leaves,
         };
-
-        let data = data.get_or_insert_with(|| vec![0; Self::LONGS].into_boxed_slice());
-
-        let local_x = (x & 15) as usize;
-        let local_z = (z & 15) as usize;
-        let column_idx = local_z * 16 + local_x;
-
-        // In Minecraft 1.16+, height is stored as (y - min_y + 1). 0 means below min_y.
-        // It uses 9 bits per value, packed such that they do not cross u64 boundaries.
-        // 64 / 9 = 7 values per u64.
+        let bits = Self::bits_per_entry(dimension_height);
+        let required_longs = Self::longs_for_height(dimension_height);
+        let data = data.get_or_insert_with(|| vec![0; required_longs].into_boxed_slice());
+        let values_per_long = 64 / bits;
+        let entry_mask = (1u64 << bits) - 1;
+        let column_idx = ((z & 15) as usize) * 16 + ((x & 15) as usize);
         let val = (height - min_y + 1).max(0) as u64;
-
-        let array_idx = column_idx / 7;
-        let shift = (column_idx % 7) * 9;
-
-        let mask = 0x1FFu64 << shift;
-
-        let mut current = data[array_idx] as u64;
-        current = (current & !mask) | ((val & 0x1FF) << shift);
+        let array_idx = column_idx / values_per_long;
+        let shift = (column_idx % values_per_long) * bits;
+        let current =
+            (data[array_idx] as u64 & !(entry_mask << shift)) | ((val & entry_mask) << shift);
         data[array_idx] = current as i64;
     }
 
     #[must_use]
     pub fn get(&self, heightmap: ChunkHeightmapType, x: i32, z: i32, min_y: i32) -> i32 {
+        self.get_with_height(heightmap, x, z, min_y, 384)
+    }
+
+    #[must_use]
+    pub fn get_with_height(
+        &self,
+        heightmap: ChunkHeightmapType,
+        x: i32,
+        z: i32,
+        min_y: i32,
+        dimension_height: u32,
+    ) -> i32 {
         let data = match heightmap {
             ChunkHeightmapType::WorldSurface => &self.world_surface,
             ChunkHeightmapType::MotionBlocking => &self.motion_blocking,
             ChunkHeightmapType::MotionBlockingNoLeaves => &self.motion_blocking_no_leaves,
         };
-
         let Some(data) = data else {
             return min_y - 1;
         };
-
-        let local_x = (x & 15) as usize;
-        let local_z = (z & 15) as usize;
-        let column_idx = local_z * 16 + local_x;
-
-        let array_idx = column_idx / 7;
-        let shift = (column_idx % 7) * 9;
-
-        let current = data[array_idx] as u64;
-        let val = (current >> shift) & 0x1FF;
-
-        (val as i32) + min_y - 1
+        let bits = Self::bits_per_entry(dimension_height);
+        let values_per_long = 64 / bits;
+        let entry_mask = (1u64 << bits) - 1;
+        let column_idx = ((z & 15) as usize) * 16 + ((x & 15) as usize);
+        let array_idx = column_idx / values_per_long;
+        let shift = (column_idx % values_per_long) * bits;
+        (((data[array_idx] as u64 >> shift) & entry_mask) as i32) + min_y - 1
     }
 
     #[expect(clippy::too_many_arguments)]
@@ -340,30 +405,53 @@ impl ChunkHeightmaps {
         local_z: i32,
         block_state: &BlockState,
         min_y: i32,
+        dimension_height: u32,
         get_block: F,
     ) -> bool
     where
         F: Fn(i32) -> &'static BlockState,
     {
-        let first_available = self.get(heightmap_type, local_x, local_z, min_y) + 1;
+        let first_available =
+            self.get_with_height(heightmap_type, local_x, local_z, min_y, dimension_height) + 1;
         if local_y <= first_available - 2 {
             return false;
         }
 
         if heightmap_type.is_opaque(block_state) {
             if local_y >= first_available {
-                self.set(heightmap_type, local_x, local_z, local_y, min_y);
+                self.set_with_height(
+                    heightmap_type,
+                    local_x,
+                    local_z,
+                    local_y,
+                    min_y,
+                    dimension_height,
+                );
                 return true;
             }
         } else if first_available - 1 == local_y {
             for y in (min_y..local_y).rev() {
                 let state = get_block(y);
                 if heightmap_type.is_opaque(state) {
-                    self.set(heightmap_type, local_x, local_z, y, min_y);
+                    self.set_with_height(
+                        heightmap_type,
+                        local_x,
+                        local_z,
+                        y,
+                        min_y,
+                        dimension_height,
+                    );
                     return true;
                 }
             }
-            self.set(heightmap_type, local_x, local_z, min_y - 1, min_y);
+            self.set_with_height(
+                heightmap_type,
+                local_x,
+                local_z,
+                min_y - 1,
+                min_y,
+                dimension_height,
+            );
             return true;
         }
 
@@ -386,8 +474,8 @@ impl ChunkSections {
     #[must_use]
     pub fn build_random_tick_sections_cache(
         block_sections: &[BlockPalette],
-    ) -> (Option<Box<[RandomTickSectionCache]>>, u32) {
-        let mut mask = 0;
+    ) -> (Option<Box<[RandomTickSectionCache]>>, [u64; 4]) {
+        let mut mask = [0u64; 4];
         let mut has_ticks = false;
         let cache = block_sections
             .iter()
@@ -396,7 +484,10 @@ impl ChunkSections {
                 let (random_ticking_block_count, random_ticking_fluid_count) =
                     section.random_ticking_counts();
                 if random_ticking_block_count > 0 || random_ticking_fluid_count > 0 {
-                    mask |= 1 << i;
+                    let word = i >> 6;
+                    if word < 4 {
+                        mask[word] |= 1u64 << (i & 63);
+                    }
                     has_ticks = true;
                 }
                 RandomTickSectionCache {
@@ -410,7 +501,7 @@ impl ChunkSections {
         if has_ticks {
             (Some(cache), mask)
         } else {
-            (None, 0)
+            (None, [0; 4])
         }
     }
 
@@ -425,7 +516,7 @@ impl ChunkSections {
             count: num_sections,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomlyTickingMask::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -450,7 +541,7 @@ impl ChunkSections {
             count,
             block_sections: RwLock::new(block_sections),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: RandomlyTickingMask::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_sections),
             min_y,
         }
@@ -631,16 +722,8 @@ impl ChunkSections {
                 }
 
                 // Update the bitmask
-                let mut mask = self
-                    .randomly_ticking_mask
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                if random_tick_cache.is_randomly_ticking() {
-                    mask |= 1 << section_index;
-                } else {
-                    mask &= !(1 << section_index);
-                }
                 self.randomly_ticking_mask
-                    .store(mask, std::sync::atomic::Ordering::Relaxed);
+                    .set(section_index, random_tick_cache.is_randomly_ticking());
             }
 
             return Some(replaced_block_state_id);
@@ -848,18 +931,9 @@ impl ChunkData {
                                 .saturating_add(1);
                         }
 
-                        let mut mask = self
-                            .section
-                            .randomly_ticking_mask
-                            .load(std::sync::atomic::Ordering::Relaxed);
-                        if random_tick_cache.is_randomly_ticking() {
-                            mask |= 1 << section_index;
-                        } else {
-                            mask &= !(1 << section_index);
-                        }
                         self.section
                             .randomly_ticking_mask
-                            .store(mask, std::sync::atomic::Ordering::Relaxed);
+                            .set(section_index, random_tick_cache.is_randomly_ticking());
                     }
                 }
                 results.push((rel_x, y, rel_z, replaced_id));
@@ -908,13 +982,22 @@ impl ChunkData {
             ChunkHeightmapType::MotionBlocking,
             ChunkHeightmapType::MotionBlockingNoLeaves,
         ] {
-            heightmap.update(hm_type, x, y, z, block_state, min_y, |y_at| {
-                let id = self
-                    .section
-                    .get_block_absolute_y(relative_x, y_at, relative_z)
-                    .unwrap_or(BlockStateId::AIR);
-                BlockState::from_id(id)
-            });
+            heightmap.update(
+                hm_type,
+                x,
+                y,
+                z,
+                block_state,
+                min_y,
+                (self.section.count * 16) as u32,
+                |y_at| {
+                    let id = self
+                        .section
+                        .get_block_absolute_y(relative_x, y_at, relative_z)
+                        .unwrap_or(BlockStateId::AIR);
+                    BlockState::from_id(id)
+                },
+            );
         }
     }
 
@@ -990,7 +1073,7 @@ impl ChunkData {
         x: usize,
         z: usize,
     ) {
-        let start_height = (start_sub_chunk as i32) * 16 - self.section.min_y.abs() + 15;
+        let start_height = (start_sub_chunk as i32) * 16 + self.section.min_y + 15;
         let mut has_found = [false, false, false];
 
         for y in (self.section.min_y..=start_height).rev() {
@@ -1006,7 +1089,14 @@ impl ChunkData {
             ] {
                 let idx = hm_type as usize;
                 if !has_found[idx] && hm_type.is_opaque(block_state) {
-                    heightmaps.set(hm_type, x as i32, z as i32, y, self.section.min_y);
+                    heightmaps.set_with_height(
+                        hm_type,
+                        x as i32,
+                        z as i32,
+                        y,
+                        self.section.min_y,
+                        (self.section.count * 16) as u32,
+                    );
                     has_found[idx] = true;
                 }
             }
@@ -1018,12 +1108,13 @@ impl ChunkData {
 
         for (idx, is_set) in has_found.iter().enumerate() {
             if !(*is_set) && let Ok(hm_type) = idx.try_into() {
-                heightmaps.set(
+                heightmaps.set_with_height(
                     hm_type,
                     x as i32,
                     z as i32,
                     self.section.min_y - 1,
                     self.section.min_y,
+                    (self.section.count * 16) as u32,
                 );
             }
         }

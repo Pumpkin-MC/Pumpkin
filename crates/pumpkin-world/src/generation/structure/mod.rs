@@ -207,7 +207,7 @@ pub fn try_generate_structure(
         chunk_z: chunk.z,
         random,
         sea_level,
-        min_y: (chunk.generation_bottom_y() as i32).max(chunk.bottom_y() as i32),
+        min_y: chunk.generation_bottom_y().max(chunk.bottom_y()),
         height: chunk.generation_height().min(chunk.height()),
         height_sampler,
         structure_key: Some(*key),
@@ -215,7 +215,7 @@ pub fn try_generate_structure(
     generate_structure_position_checked(*key, structure, context, |start_pos| {
         let biome_y = biome_coords::from_block(start_pos.0.y);
         let biome_height = (chunk.height() >> 2) as i32;
-        let biome_bottom = biome_coords::from_block(chunk.bottom_y() as i32);
+        let biome_bottom = biome_coords::from_block(chunk.bottom_y());
         let clamped_biome_y = biome_y.clamp(biome_bottom, biome_bottom + biome_height - 1);
 
         let current_biome = chunk.get_biome_id(
