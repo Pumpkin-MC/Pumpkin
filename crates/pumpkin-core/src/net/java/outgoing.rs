@@ -156,6 +156,8 @@ pub(super) enum OutgoingPacket {
         completion: Option<Completion>,
         chunk_batch: Option<ChunkBatchPacket>,
     },
+    /// Packets already resolved by a caller that needs a synchronous cancellation result.
+    Prepared(Transformed),
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
 }
@@ -231,6 +233,11 @@ impl OutgoingPacket {
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
+            Self::Prepared(transformed) => {
+                for data in transformed.packet.into_iter().chain(transformed.extras) {
+                    Self::normal(data).ingest(flush_request, packets);
+                }
+            }
             Self::Data {
                 data,
                 reserved,
@@ -580,8 +587,8 @@ fn drain_until_barrier(
     let mut disconnected = false;
     match first {
         OutgoingPacket::Flush => flush_request = FlushRequest::Always,
-        data @ OutgoingPacket::Data { .. } => {
-            data.ingest(&mut flush_request, &mut packets);
+        packet => {
+            packet.ingest(&mut flush_request, &mut packets);
             loop {
                 match packet_receiver.try_recv() {
                     Ok(OutgoingPacket::Flush) => {

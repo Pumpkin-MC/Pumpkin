@@ -332,20 +332,30 @@ impl ClientPlatform {
         je_packet: &J,
         be_packet: &B,
     ) {
-        self.try_queue_packet_editioned(je_packet, be_packet);
+        match self {
+            Self::Java(java) => {
+                java.try_send_packet(je_packet);
+            }
+            Self::Bedrock(bedrock) => {
+                if let Ok(data) = bedrock.serialize_packet(be_packet) {
+                    bedrock.try_queue_packet_data(data);
+                }
+            }
+            Self::SimulatedPlayer(_) => {}
+        }
     }
 
-    pub(crate) fn try_queue_packet_editioned<J: ClientPacket, B: BClientPacket>(
-        &self,
-        je_packet: &J,
-        be_packet: &B,
-    ) -> bool {
+    pub(crate) fn try_queue_transfer(&self, host: &str, port: u16) -> bool {
         match self {
-            Self::Java(java) => java
-                .serialize_packet(je_packet)
-                .is_ok_and(|data| java.try_enqueue_packet_data(data)),
+            Self::Java(java) => java.try_queue_transfer(host, port),
             Self::Bedrock(bedrock) => bedrock
-                .serialize_packet(be_packet)
+                .serialize_packet(
+                    &pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
+                        host.to_owned(),
+                        port,
+                        false,
+                    ),
+                )
                 .is_ok_and(|data| bedrock.try_queue_packet_data(data)),
             Self::SimulatedPlayer(_) => false,
         }

@@ -1,4 +1,6 @@
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
+use pumpkin_protocol::java::client::play::{
+    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CTransfer,
+};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
@@ -104,6 +106,39 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
     framed.write_var_int(&VarInt(packet_id)).ok()?;
     framed.extend_from_slice(payload);
     Some(framed.into())
+}
+
+struct OutgoingEvent {
+    player: Arc<Player>,
+    server: Arc<Server>,
+    current_version: bool,
+}
+
+fn packet_sent_event(player: Arc<Player>, data: &Bytes) -> Option<PacketSentEvent> {
+    let mut reader = data.as_ref();
+    let packet_id = reader.get_var_int().ok()?.0;
+    let payload = data.slice(data.len() - reader.len()..);
+    Some(PacketSentEvent::new_raw(player, packet_id, payload))
+}
+
+fn finish_outgoing_event(
+    data: Bytes,
+    event: PacketSentEvent,
+    current_version: bool,
+) -> Transformed {
+    let extras = event
+        .extra_packets
+        .into_iter()
+        .filter_map(|(id, payload)| frame_packet(id, &payload))
+        .collect();
+    let packet = if event.cancelled {
+        None
+    } else if current_version {
+        Some(data)
+    } else {
+        frame_packet(event.packet_id, &event.payload)
+    };
+    Transformed { packet, extras }
 }
 
 #[repr(C)]
@@ -571,12 +606,7 @@ impl JavaClient {
     /// (cancellable) for packets in the play state when `observe` is set, so packet-level
     /// plugins (anti-cheats, protocol libraries) see every outbound packet. `observe` is
     /// `false` for packets a plugin injected itself, to avoid echoing them back.
-    ///
-    /// The event is fired by the outgoing writer task, not here: packets are queued from
-    /// the tick, often while it holds world and entity-tracker locks, and blocking there on
-    /// a plugin call deadlocks once every Tokio worker waits on one of those locks.
-    /// `None` when the packet goes out as is.
-    fn outgoing_transform(&self, observe: bool) -> Option<Transform> {
+    fn outgoing_event(&self, observe: bool) -> Option<OutgoingEvent> {
         let current_version = self.version.load() == CURRENT_MC_VERSION;
         if current_version
             && (!observe || !matches!(self.connection_state.load(), ConnectionState::Play))
@@ -590,34 +620,75 @@ impl JavaClient {
             return None;
         }
 
-        Some(Box::new(move |packet_data| {
+        Some(OutgoingEvent {
+            player,
+            server,
+            current_version,
+        })
+    }
+
+    /// Defers packet events to the writer so tick-time enqueues never wait on plugins.
+    fn outgoing_transform(&self, observe: bool) -> Option<Transform> {
+        let outgoing = self.outgoing_event(observe)?;
+        Some(Box::new(move |data| {
             Box::pin(async move {
-                let mut reader = &packet_data[..];
-                let Ok(packet_id) = reader.get_var_int() else {
+                let Some(event) = packet_sent_event(outgoing.player, &data) else {
                     return Transformed {
-                        packet: Some(packet_data),
+                        packet: Some(data),
                         extras: Vec::new(),
                     };
                 };
-                let payload = packet_data.slice(packet_data.len() - reader.len()..);
-                let event = PacketSentEvent::new_raw(player, packet_id.0, payload);
-                let event = server.plugin_manager.fire(&server, event).await;
-
-                let extras = event
-                    .extra_packets
-                    .iter()
-                    .filter_map(|(id, payload)| frame_packet(*id, payload))
-                    .collect();
-                let packet = if event.cancelled {
-                    None
-                } else if current_version {
-                    Some(packet_data)
-                } else {
-                    frame_packet(event.packet_id, &event.payload)
-                };
-                Transformed { packet, extras }
+                let event = outgoing
+                    .server
+                    .plugin_manager
+                    .fire(&outgoing.server, event)
+                    .await;
+                finish_outgoing_event(data, event, outgoing.current_version)
             })
         }))
+    }
+
+    /// Reports whether the transfer packet survived cancellation and was queued.
+    pub(super) fn try_queue_transfer(&self, host: &str, port: u16) -> bool {
+        if self.close_token.is_cancelled() {
+            return false;
+        }
+        let Ok(data) = self.serialize_packet(&CTransfer::new(host, VarInt(i32::from(port)))) else {
+            return false;
+        };
+        // Transfer callers need the event result synchronously and can run inside a packet handler.
+        let transformed = if let Some(outgoing) = self.outgoing_event(true)
+            && let Some(event) = packet_sent_event(outgoing.player, &data)
+        {
+            let event = outgoing
+                .server
+                .plugin_manager
+                .fire_blocking(&outgoing.server, event);
+            finish_outgoing_event(data, event, outgoing.current_version)
+        } else {
+            Transformed {
+                packet: Some(data),
+                extras: Vec::new(),
+            }
+        };
+        if self.close_token.is_cancelled() {
+            return false;
+        }
+        let accepted = transformed.packet.is_some();
+        let bytes = transformed
+            .packet
+            .iter()
+            .chain(&transformed.extras)
+            .map(Bytes::len)
+            .sum();
+        if bytes == 0 {
+            return false;
+        }
+        let Some(reserved) = self.reserve_bytes(bytes) else {
+            return false;
+        };
+        // Extras still go out when the transfer itself was cancelled.
+        self.queue_outgoing(OutgoingPacket::Prepared(transformed), reserved) && accepted
     }
 
     pub fn try_enqueue_packet(&self, packet_data: Bytes) {
