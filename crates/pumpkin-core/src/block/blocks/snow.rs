@@ -21,22 +21,11 @@ impl BlockBehaviour for LayeredSnowBlock {
 
     fn can_update_at(&self, args: CanUpdateAtArgs<'_>) -> bool {
         let props = SnowLikeProperties::from_state_id(args.state_id);
-        if props.layers < 8 {
-            args.direction == BlockDirection::Down
-        } else {
-            false
-        }
+        can_update_at_layers(props.layers, args.direction)
     }
 
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
-        if let BlockIsReplacing::Itself(state_id) = args.replacing {
-            let mut props = SnowLikeProperties::from_state_id(state_id);
-            props.layers = (props.layers + 1).min(8);
-            return props.to_state_id(args.block);
-        }
-        let mut props = SnowLikeProperties::default(args.block);
-        props.layers = 1;
-        props.to_state_id(&Block::SNOW)
+        placement_state(args.block, &args.replacing)
     }
 
     fn random_tick(&self, args: RandomTickArgs<'_>) {
@@ -64,6 +53,22 @@ impl BlockBehaviour for LayeredSnowBlock {
     }
 }
 
+fn can_update_at_layers(layers: u8, direction: BlockDirection) -> bool {
+    layers < 8 && direction == BlockDirection::Up
+}
+
+fn placement_state(block: &Block, replacing: &BlockIsReplacing) -> BlockStateId {
+    if let BlockIsReplacing::Itself(state_id) = replacing {
+        let mut props = SnowLikeProperties::from_state_id(*state_id);
+        props.layers = (props.layers + 1).min(8);
+        return props.to_state_id(block);
+    }
+
+    let mut props = SnowLikeProperties::default(block);
+    props.layers = 1;
+    props.to_state_id(&Block::SNOW)
+}
+
 pub(crate) fn can_place_at(block_accessor: &dyn BlockAccessor, position: &BlockPos) -> bool {
     let below_pos = position.down();
     let (below_block, state) = block_accessor.get_block_and_state(&below_pos);
@@ -84,4 +89,54 @@ pub(crate) fn can_place_at(block_accessor: &dyn BlockAccessor, position: &BlockP
             && shape.min.z <= 0.0
             && shape.max.z >= 1.0
     }) || (below_block == &Block::SNOW && SnowLikeProperties::from_state_id(state.id).layers == 8)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{can_update_at_layers, placement_state};
+    use crate::block::BlockIsReplacing;
+    use pumpkin_data::{Block, BlockDirection, block_properties::SnowLikeProperties};
+
+    #[test]
+    fn first_snow_placement_has_one_layer() {
+        let state_id = placement_state(&Block::SNOW, &BlockIsReplacing::None);
+        assert_eq!(SnowLikeProperties::from_state_id(state_id).layers, 1);
+    }
+
+    #[test]
+    fn only_top_face_stacks_snow_in_place() {
+        for direction in [
+            BlockDirection::Down,
+            BlockDirection::North,
+            BlockDirection::South,
+            BlockDirection::West,
+            BlockDirection::East,
+        ] {
+            assert!(!can_update_at_layers(1, direction));
+        }
+        assert!(can_update_at_layers(1, BlockDirection::Up));
+    }
+
+    #[test]
+    fn snow_layers_stack_to_eight_but_not_nine() {
+        let mut state_id = placement_state(&Block::SNOW, &BlockIsReplacing::None);
+        for layers in 2..=8 {
+            assert!(can_update_at_layers(
+                SnowLikeProperties::from_state_id(state_id).layers,
+                BlockDirection::Up
+            ));
+            state_id = placement_state(&Block::SNOW, &BlockIsReplacing::Itself(state_id));
+            assert_eq!(SnowLikeProperties::from_state_id(state_id).layers, layers);
+        }
+
+        assert!(!can_update_at_layers(8, BlockDirection::Up));
+        assert_eq!(
+            SnowLikeProperties::from_state_id(placement_state(
+                &Block::SNOW,
+                &BlockIsReplacing::Itself(state_id)
+            ))
+            .layers,
+            8
+        );
+    }
 }
