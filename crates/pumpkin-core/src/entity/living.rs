@@ -33,6 +33,7 @@ use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
+use crate::entity::projectile::abstract_arrow::AbstractArrow;
 use crate::server::Server;
 use crate::world::loot::LootContextParameters;
 use crossbeam::atomic::AtomicCell;
@@ -3479,7 +3480,7 @@ impl LivingEntity {
         if source.is_some_and(|src| {
             src.cast_any()
                 .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
-                .is_some_and(|arrow| arrow.pierce_level.load(Ordering::Relaxed) > 0)
+                .is_some_and(|arrow| arrow.pierce_level() > 0)
         }) {
             return 0.0;
         }

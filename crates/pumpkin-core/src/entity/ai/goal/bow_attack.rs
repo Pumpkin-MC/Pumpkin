@@ -447,6 +447,66 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn illusioner_piercing_bow_hits_each_target_once_and_stops_at_its_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::{Enchantment, data_component_impl::EnchantmentsImpl};
+        use pumpkin_nbt::compound::NbtCompound;
+        use std::borrow::Cow;
+
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let (shooter, _target, mut goal) = bow_and_target(&world);
+        let mut bow = ItemStack::new(1, &Item::BOW);
+        bow.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(&Enchantment::PIERCING, 2)]),
+        });
+        shooter
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, bow);
+        for _ in 0..21 {
+            goal.tick(shooter.as_ref());
+        }
+        let shot = world.entities.load()[0].clone();
+        let arrow = shot
+            .cast_any()
+            .downcast_ref::<ArrowEntity>()
+            .expect("fired arrow");
+        let mut saved = NbtCompound::new();
+        shot.write_nbt(&mut saved);
+        assert_eq!(saved.get_byte("PierceLevel"), Some(2));
+        arrow.set_base_damage(0.2);
+        shot.get_entity().set_pos(Vector3::new(0.5, 65.0, 0.5));
+        shot.get_entity()
+            .velocity
+            .store(Vector3::new(5.0, 0.0, 0.0));
+        let victims = [2.0, 3.3, 4.6, 7.7].map(|x| {
+            let cow = CowEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(x, 64.0, 0.5),
+                &EntityType::COW,
+            ));
+            let health = cow.get_mob_entity().living_entity.health.load();
+            world.add_entity_silent(cow.clone());
+            (cow, health)
+        });
+        shot.tick(shot.as_ref(), &server);
+        assert!(shot.get_entity().is_alive());
+        for (cow, health) in &victims[..3] {
+            assert_eq!(
+                cow.get_mob_entity().living_entity.health.load(),
+                health - 1.0
+            );
+        }
+        shot.tick(shot.as_ref(), &server);
+        assert!(shot.get_entity().is_removed());
+        let (last, health) = &victims[3];
+        assert_eq!(last.get_mob_entity().living_entity.health.load(), *health);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn illusioner_keeps_drawing_after_equipping_armor()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;

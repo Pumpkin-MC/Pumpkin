@@ -94,9 +94,6 @@ impl RangedCrossbowAttackGoal {
             &weapon,
             ArrowPickup::Allowed,
         );
-        arrow.set_pierce_level(
-            crate::enchantment::EnchantmentHelper::process_projectile_piercing(&weapon, 0),
-        );
         arrow.apply_on_projectile_spawned(&projectile);
         if entity.is_on_fire() {
             arrow.set_flame(true);

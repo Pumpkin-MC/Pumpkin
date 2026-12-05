@@ -139,6 +139,10 @@ impl ArrowEntity {
     ) -> Self {
         let mut arrow = Self::new_shot(entity, shooter, item_stack, pickup);
         arrow.weapon = RwLock::new(Some(weapon.copy_with_count(1)));
+        let pierce = crate::enchantment::EnchantmentHelper::process_projectile_piercing(weapon, 0);
+        if pierce > 0 {
+            arrow.set_pierce_level(pierce);
+        }
         arrow
     }
 
@@ -444,8 +448,7 @@ impl EntityBase for ArrowEntity {
         }
         self.flight.read_nbt(nbt);
         if let Some(pierce) = nbt.get_byte("PierceLevel") {
-            self.pierce_level
-                .store(pierce.max(0) as u8, Ordering::Relaxed);
+            self.pierce_level.store(pierce as u8, Ordering::Relaxed);
         }
     }
 
@@ -677,7 +680,7 @@ impl ArrowEntity {
             .clamp(0.0, f64::from(i32::MAX))
             .ceil() as i32;
 
-        let pierce = self.pierce_level.load(Ordering::Relaxed);
+        let pierce = self.pierce_level();
         if pierce > 0 {
             let mut pierced = self
                 .flight
@@ -832,7 +835,8 @@ impl AbstractArrow for ArrowEntity {
     }
 
     fn pierce_level(&self) -> u8 {
-        self.pierce_level.load(Ordering::Relaxed)
+        // Vanilla stores a signed byte and only positive levels pierce.
+        (self.pierce_level.load(Ordering::Relaxed) as i8).max(0) as u8
     }
 
     fn set_in_ground(&self, in_ground: bool) {
