@@ -21,6 +21,7 @@ use std::num::NonZero;
 use std::sync::atomic::{AtomicU32, Ordering};
 
 mod categories;
+pub mod ominous_banner;
 
 /// The outcome of a [`ItemStack::damage_item`] call.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -981,6 +982,11 @@ impl ItemStack {
 
         // Process any additional data in the components compound
         if let Some(tag) = compound.get_compound("components") {
+            if item == &Item::WHITE_BANNER && ominous_banner::is_legacy_banner(tag) {
+                let mut banner = ominous_banner::create_ominous_banner();
+                banner.set_count(count);
+                return Some(banner);
+            }
             for (name, data) in &tag.child_tags {
                 if let Some(name) = name.strip_prefix("!") {
                     let id = DataComponent::try_from_name(name)?;

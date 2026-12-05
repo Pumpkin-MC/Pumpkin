@@ -3,8 +3,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::entity::EntityType;
-use pumpkin_data::item::Item;
-use pumpkin_data::item_stack::ItemStack;
+pub use pumpkin_data::item_stack::ominous_banner::{create_ominous_banner, is_ominous_banner};
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
@@ -41,56 +40,6 @@ pub const fn flee_creaking(priority: u8, walk_speed: f64, sprint_speed: f64) -> 
         walk_speed,
         sprint_speed,
     )
-}
-
-static OMINOUS_BANNER: std::sync::LazyLock<ItemStack> = std::sync::LazyLock::new(|| {
-    use pumpkin_data::banner_pattern::BannerPattern;
-    use pumpkin_data::data_component::DataComponent;
-    use pumpkin_data::data_component_impl::{
-        BannerPatternLayer, BannerPatternsImpl, ItemNameImpl, Rarity, RarityImpl,
-        TooltipDisplayImpl,
-    };
-    use pumpkin_data::dye_color::DyeColor;
-
-    let mut stack = ItemStack::new(1, &Item::WHITE_BANNER);
-    let layers = [
-        (BannerPattern::Rhombus, DyeColor::Cyan),
-        (BannerPattern::StripeBottom, DyeColor::LightGray),
-        (BannerPattern::StripeCenter, DyeColor::Gray),
-        (BannerPattern::Border, DyeColor::LightGray),
-        (BannerPattern::StripeMiddle, DyeColor::Black),
-        (BannerPattern::HalfHorizontal, DyeColor::LightGray),
-        (BannerPattern::Circle, DyeColor::LightGray),
-        (BannerPattern::Border, DyeColor::Black),
-    ]
-    .map(|(pattern, color)| BannerPatternLayer {
-        pattern: pattern.asset_id().into(),
-        color,
-    });
-    stack.set_data_component(BannerPatternsImpl {
-        layers: layers.into(),
-    });
-    stack.set_data_component(TooltipDisplayImpl {
-        hidden_components: std::borrow::Cow::Borrowed(&[DataComponent::BannerPatterns]),
-        ..TooltipDisplayImpl::DEFAULT
-    });
-    stack.set_data_component(ItemNameImpl {
-        name: "block.minecraft.ominous_banner".into(),
-    });
-    stack.set_data_component(RarityImpl {
-        rarity: Rarity::Uncommon,
-    });
-    stack
-});
-
-#[must_use]
-pub fn create_ominous_banner() -> ItemStack {
-    OMINOUS_BANNER.copy_with_count(1)
-}
-
-#[must_use]
-pub fn is_ominous_banner(stack: &ItemStack) -> bool {
-    stack.are_equal(&OMINOUS_BANNER)
 }
 
 pub struct RaiderData {
