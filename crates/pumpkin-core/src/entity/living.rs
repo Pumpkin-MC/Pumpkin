@@ -3527,7 +3527,9 @@ impl LivingEntity {
         }
 
         let player_pos = self.entity.pos.load();
-        let angle_rad = position.map_or(std::f64::consts::PI, |pos| {
+        // DamageSource.getSourcePosition falls back to the direct entity for melee hits.
+        let source_pos = position.or_else(|| source.map(|e| e.get_entity().pos.load()));
+        let angle_rad = source_pos.map_or(std::f64::consts::PI, |pos| {
             let look_vec = Vector3::rotation_vector(0.0, f64::from(self.entity.head_yaw.load()));
             let mut to_source = pos - player_pos;
             to_source.y = 0.0;
@@ -3623,6 +3625,9 @@ impl LivingEntity {
             if !damage_type.has_tag(&tag::DamageType::MINECRAFT_IS_PROJECTILE)
                 && let Some(direct_attacker) = source
                 && direct_attacker.get_living_entity().is_some()
+                && !direct_attacker
+                    .get_mob()
+                    .is_some_and(|mob| mob.on_blocked_by_item(caller))
             {
                 let disable_seconds =
                     if direct_attacker.get_entity().entity_type == &EntityType::WARDEN {

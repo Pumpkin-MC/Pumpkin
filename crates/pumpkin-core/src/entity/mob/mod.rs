@@ -1199,6 +1199,13 @@ impl MobEntity {
         Self::check_surface_water_animal_spawn_rules(world, pos)
     }
 
+    fn has_line_of_sight(&self, target: &Entity) -> bool {
+        self.sensing
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .has_line_of_sight(&self.living_entity.entity, target)
+    }
+
     pub fn try_attack(&self, caller: &dyn EntityBase, target: &dyn EntityBase) -> bool {
         if self.living_entity.dead.load(Relaxed) {
             return false;
@@ -1772,12 +1779,7 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn has_line_of_sight(&self, target: &crate::entity::Entity) -> bool {
-        let mob_entity = self.get_mob_entity();
-        mob_entity
-            .sensing
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .has_line_of_sight(&mob_entity.living_entity.entity, target)
+        self.get_mob_entity().has_line_of_sight(target)
     }
 
     fn requires_custom_persistence(&self) -> bool {
@@ -2480,6 +2482,11 @@ pub trait Mob: EntityBase + Send + Sync {
         _source: Option<&dyn EntityBase>,
         _cause: Option<&dyn EntityBase>,
     ) {
+    }
+
+    /// Returns true when the mob supplies its own response to a blocked melee hit.
+    fn on_blocked_by_item(&self, _defender: &dyn EntityBase) -> bool {
+        false
     }
 
     fn on_attack(&self, _target: &dyn EntityBase) {}
