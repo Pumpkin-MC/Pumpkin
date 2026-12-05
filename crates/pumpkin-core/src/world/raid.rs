@@ -555,6 +555,38 @@ impl Raid {
         }
     }
 
+    fn update_celebration_bossbar(&mut self, world: &World) {
+        let victory = self.is_victory();
+        let title = TextComponent::translate(
+            if victory {
+                "event.minecraft.raid.victory.full"
+            } else {
+                "event.minecraft.raid.defeat.full"
+            },
+            [],
+        );
+        let reset_progress = victory && self.bossbar.health != 0.0;
+        let rename = self.bossbar.title != title;
+        if !reset_progress && !rename {
+            return;
+        }
+
+        if reset_progress {
+            self.bossbar.health = 0.0;
+        }
+        self.bossbar.title = title;
+        for player in world.players.load().iter() {
+            if self.players_in_raid.contains(&player.gameprofile.id) {
+                if reset_progress {
+                    player.update_bossbar_health(&self.bossbar.uuid, 0.0);
+                }
+                if rename {
+                    player.update_bossbar_title(&self.bossbar.uuid, self.bossbar.title.clone());
+                }
+            }
+        }
+    }
+
     #[must_use]
     pub fn get_health_of_living_raiders(&self, world: &World) -> f32 {
         let mut health = 0.0;
@@ -719,15 +751,7 @@ impl Raid {
 
             if self.celebration_ticks.is_multiple_of(20) {
                 self.update_players(world);
-                if self.is_victory() {
-                    self.bossbar.health = 0.0;
-                    self.bossbar.title =
-                        TextComponent::translate("event.minecraft.raid.victory.full", []);
-                } else {
-                    self.bossbar.title =
-                        TextComponent::translate("event.minecraft.raid.defeat.full", []);
-                }
-                self.update_bossbar(world);
+                self.update_celebration_bossbar(world);
             }
         }
     }
@@ -936,6 +960,18 @@ mod tests {
             .release(&home);
         raid.tick(&world);
         assert!(raid.is_loss());
+        let old_title = raid.bossbar.title.clone();
+        raid.bossbar.health = 0.5;
+        for _ in 0..19 {
+            raid.tick(&world);
+        }
+        assert_eq!(raid.bossbar.title, old_title);
+        raid.tick(&world);
+        assert_eq!(
+            raid.bossbar.title,
+            TextComponent::translate("event.minecraft.raid.defeat.full", [])
+        );
+        assert_eq!(raid.bossbar.health, 0.5);
         let mut unstarted = Raid::new(2, center, Difficulty::Normal);
         unstarted.tick(&world);
         assert!(unstarted.is_stopped());
