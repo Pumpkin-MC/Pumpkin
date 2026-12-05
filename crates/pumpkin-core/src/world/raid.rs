@@ -884,7 +884,8 @@ mod tests {
     #[tokio::test]
     async fn raid_relocates_to_occupied_village_sections_then_loses_when_they_are_gone()
     -> Result<(), Box<dyn std::error::Error>> {
-        use pumpkin_world::{chunk::ChunkData, poi::PoiType};
+        use pumpkin_data::poi_type::PoiType;
+        use pumpkin_world::chunk::ChunkData;
         let folder = tempfile::tempdir()?;
         let world = test_support::world(&folder);
         let center = BlockPos::new(8, 72, 8);
