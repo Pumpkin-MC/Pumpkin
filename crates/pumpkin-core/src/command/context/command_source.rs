@@ -16,7 +16,13 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::wrap_degrees;
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::text::color::{Color, NamedColor};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+
+#[derive(Default)]
+pub(crate) struct AutomationOutput {
+    pub success_count: u32,
+    pub messages: Vec<TextComponent>,
+}
 
 pub const REQUIRES_PLAYER: CommandErrorType<0> = CommandErrorType::new(
     translation::java::PERMISSIONS_REQUIRES_PLAYER,
@@ -59,21 +65,16 @@ pub struct CommandSource {
     pub silent: bool,
     pub command_result_taker: ResultValueTaker,
     pub entity_anchor: EntityAnchor,
+    pub(crate) automation_output: Option<Arc<Mutex<Option<AutomationOutput>>>>,
 }
 
 impl CommandSource {
-    /// Creates a dummy [`CommandSource`], great for unit testing.
+    /// Creates a command source for tests that do not need a server or a world.
     ///
-    /// # Note
-    /// **This should only be used for unit tests!!!**
-    ///
-    /// The returned [`CommandSource`] does not contain
-    /// a server or a world. If there is attempt to fetch the server or a world from
-    /// the returned source, there will be a panic!
+    /// Calling `server()` or `world()` on this source panics.
+    #[doc(hidden)]
     #[must_use]
-    // We use it in tests
-    #[allow(dead_code)]
-    pub(crate) fn dummy() -> Self {
+    pub fn dummy() -> Self {
         Self {
             output: CommandSender::Dummy,
             world: None,
@@ -86,6 +87,7 @@ impl CommandSource {
             silent: false,
             command_result_taker: ResultValueTaker::new(),
             entity_anchor: EntityAnchor::Feet,
+            automation_output: None,
         }
     }
 
@@ -113,6 +115,7 @@ impl CommandSource {
             silent: false,
             command_result_taker: ResultValueTaker(Vec::new()),
             entity_anchor: EntityAnchor::Feet,
+            automation_output: None,
         }
     }
 
@@ -132,6 +135,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -151,6 +155,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -172,6 +177,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -191,6 +197,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -210,6 +217,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -237,6 +245,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor: self.entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -256,6 +265,7 @@ impl CommandSource {
             silent: self.silent,
             command_result_taker,
             entity_anchor: self.entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -275,6 +285,7 @@ impl CommandSource {
             silent: true,
             command_result_taker: self.command_result_taker,
             entity_anchor,
+            automation_output: self.automation_output,
         }
     }
 
@@ -367,8 +378,21 @@ impl CommandSource {
     /// Sends a message to this source.
     pub fn send_message(&self, message: TextComponent) {
         if !self.silent {
-            self.output.send_message(message);
+            self.send_to_output(message);
         }
+    }
+
+    fn send_to_output(&self, message: TextComponent) {
+        if let Some(buffer) = &self.automation_output
+            && let Some(output) = buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+        {
+            output.messages.push(message);
+            return;
+        }
+        self.output.send_message(message);
     }
 
     /// Sends a message to all online operators.
@@ -406,7 +430,7 @@ impl CommandSource {
                 broadcast_to_ops && self.output.should_broadcast_console_to_ops();
 
             if should_send_to_output {
-                self.output.send_message(message.clone());
+                self.send_to_output(message.clone());
             }
             if should_send_to_ops {
                 self.send_to_ops(message);
@@ -424,7 +448,7 @@ impl CommandSource {
     /// without reporting command failure directly.
     pub fn send_error(&self, error: TextComponent) {
         if !self.silent && self.output.should_track_output() {
-            self.output.send_message(
+            self.send_to_output(
                 TextComponent::empty()
                     .add_child(error)
                     .color(Color::Named(NamedColor::Red)),
@@ -480,6 +504,15 @@ impl pumpkin_command::source::CommandSource for CommandSource {
                 .success_count
                 .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         }
+        if result.success_value()
+            && let Some(buffer) = &self.automation_output
+            && let Some(output) = buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .as_mut()
+        {
+            output.success_count += 1;
+        }
         self.command_result_taker.call(result);
     }
 
@@ -525,5 +558,45 @@ impl pumpkin_command::source::CommandSource for CommandSource {
         self.entity
             .as_ref()
             .map_or_else(|| pos, |e| anchor.transform_position(pos, e.get_entity()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn automation_output_captures_feedback_until_the_reply_is_taken()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let output = Arc::new(Mutex::new(Some(AutomationOutput::default())));
+        let mut source = CommandSource::dummy().with_output(CommandSender::Console);
+        source.automation_output = Some(output.clone());
+        let deferred = source.clone().with_position(Vector3::default());
+
+        source.send_message(TextComponent::text("message"));
+        deferred.send_feedback(TextComponent::text("feedback"), false);
+        source.send_error(TextComponent::text("error"));
+        source
+            .clone()
+            .with_silent()
+            .send_message(TextComponent::text("silent"));
+        pumpkin_command::source::CommandSource::call_result(&deferred, ReturnValue::Success(1));
+        pumpkin_command::source::CommandSource::call_result(&source, ReturnValue::Failure);
+
+        let captured = output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .ok_or("Missing captured output")?;
+        assert_eq!(captured.success_count, 1);
+        assert_eq!(
+            captured
+                .messages
+                .into_iter()
+                .map(TextComponent::get_text)
+                .collect::<Vec<_>>(),
+            ["message", "feedback", "error"],
+        );
+        Ok(())
     }
 }
