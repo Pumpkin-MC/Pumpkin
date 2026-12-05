@@ -2,6 +2,7 @@ use std::sync::Arc;
 
 use pumpkin_data::entity::EntityType;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity,
     ai::goal::{
@@ -74,13 +75,12 @@ impl GiantEntity {
 }
 
 impl Mob for GiantEntity {
-    fn get_walk_target_value(&self, pos: &pumpkin_util::math::position::BlockPos) -> f32 {
-        self.mob_entity
-            .living_entity
-            .entity
-            .world
-            .load()
-            .get_pathfinding_cost_from_light_levels(pos)
+    fn get_walk_target_value_in(
+        &self,
+        pos: &pumpkin_util::math::position::BlockPos,
+        level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        level.get_pathfinding_cost_from_light_levels(pos)
     }
 
     fn get_mob_entity(&self) -> &MobEntity {

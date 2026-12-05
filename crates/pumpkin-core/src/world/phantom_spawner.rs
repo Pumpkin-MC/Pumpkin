@@ -63,7 +63,7 @@ impl PhantomSpawner {
             let south = -10 + rng.random_range(0..21);
             let spawn_pos = player_pos.offset(Vector3::new(east, up, south));
             if !is_valid_empty_spawn_block(
-                world,
+                world.as_ref(),
                 world.get_block_state(&spawn_pos),
                 &EntityType::PHANTOM,
             ) {

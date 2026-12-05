@@ -643,6 +643,8 @@ pub fn spawn_mobs_for_chunk_generation(
 
     let xo = chunk_x << 4;
     let zo = chunk_z << 4;
+    let cache: &dyn GenerationCache = cache;
+    let region = SpawnRegion { world, cache };
 
     while rand::random::<f32>() < biome.creature_spawn_probability {
         let Some(spawner_data) = choose_spawner(creatures, &mut rand::rng()) else {
@@ -686,13 +688,13 @@ pub fn spawn_mobs_for_chunk_generation(
                     let spawn_pos_f64 = Vector3::new(fx, f64::from(pos.0.y), fz);
                     let check_pos = BlockPos::new(fx.floor() as i32, pos.0.y, fz.floor() as i32);
 
-                    if !world.is_space_empty(entity_type.get_spawn_bounding_box(
+                    if !region.is_space_empty(entity_type.get_spawn_bounding_box(
                         fx,
                         f64::from(pos.0.y),
                         fz,
                     )) || !check_spawn_rules(
                         entity_type,
-                        &SpawnRegion { world, cache },
+                        &region,
                         &check_pos,
                         false,
                         crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
@@ -704,10 +706,9 @@ pub fn spawn_mobs_for_chunk_generation(
                     entity
                         .get_entity()
                         .set_rotation(rand::random::<f32>() * 360.0, 0.0);
-                    if entity
-                        .get_mob()
-                        .is_some_and(|mob| mob.check_spawn_obstruction(world))
-                    {
+                    if entity.get_mob().is_some_and(|mob| {
+                        mob.check_spawn_rules(&region) && mob.check_spawn_obstruction(&region)
+                    }) {
                         group_data = finalize_spawn(
                             &entity,
                             world,
@@ -903,8 +904,8 @@ pub fn spawn_category_for_position(
                         let despawn_dist = f64::from(entity_type.category.despawn_distance);
                         !(player_distance_sq > despawn_dist * despawn_dist
                             && mob.remove_when_far_away(player_distance_sq))
-                            && mob.check_spawn_rules()
-                            && mob.check_spawn_obstruction(world)
+                            && mob.check_spawn_rules(world.as_ref())
+                            && mob.check_spawn_obstruction(world.as_ref())
                     });
 
                     if is_valid_for_mob {
@@ -1181,8 +1182,8 @@ pub fn is_spawn_position_ok(
             let is_valid_spawn_below = is_valid_spawn_floor(down, entity_type);
 
             if is_valid_spawn_below {
-                is_valid_empty_spawn_block(world, cur, entity_type)
-                    && is_valid_empty_spawn_block(world, up, entity_type)
+                is_valid_empty_spawn_block(world.as_ref(), cur, entity_type)
+                    && is_valid_empty_spawn_block(world.as_ref(), up, entity_type)
             } else {
                 false
             }
@@ -1245,7 +1246,7 @@ pub fn is_spawn_position_ok_cache(
 
 #[must_use]
 pub fn is_valid_empty_spawn_block(
-    world: &World,
+    level: &dyn SpawnRuleLevel,
     state: &'static BlockState,
     entity_type: &'static EntityType,
 ) -> bool {
@@ -1253,7 +1254,7 @@ pub fn is_valid_empty_spawn_block(
         return false;
     }
     let block = Block::from_state_id(state.id);
-    if world.block_registry.is_signal_source(block, state) {
+    if level.world().block_registry.is_signal_source(block, state) {
         return false;
     }
     if state.is_liquid() {

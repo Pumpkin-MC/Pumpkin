@@ -107,11 +107,8 @@ pub mod zombified_piglin;
 pub use metadata::MobMetadata;
 
 /// Vanilla `Monster.getWalkTargetValue`: darker spots score higher.
-pub fn monster_walk_target_value<M: Mob + ?Sized>(mob: &M, pos: &BlockPos) -> f32 {
-    -mob.get_entity()
-        .world
-        .load()
-        .get_pathfinding_cost_from_light_levels(pos)
+pub fn monster_walk_target_value(level: &dyn SpawnRuleLevel, pos: &BlockPos) -> f32 {
+    -level.get_pathfinding_cost_from_light_levels(pos)
 }
 
 /// Vanilla `AbstractSkeleton.rideTick` and `Drowned.rideTick`: face the way the steered mob faces.
@@ -2175,13 +2172,14 @@ pub trait Mob: EntityBase + Send + Sync {
         Some(true)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let entity = self.get_entity();
-        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
+        !level.contains_any_liquid(entity.bounding_box.load())
+            && level.world().is_unobstructed(entity)
     }
 
-    fn check_spawn_rules(&self) -> bool {
-        self.get_walk_target_value(&self.get_entity().block_pos.load()) >= 0.0
+    fn check_spawn_rules(&self, level: &dyn SpawnRuleLevel) -> bool {
+        self.get_walk_target_value_in(&self.get_entity().block_pos.load(), level) >= 0.0
     }
 
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
@@ -2653,11 +2651,16 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
+        let world = self.get_entity().world.load();
+        self.get_walk_target_value_in(pos, world.as_ref())
+    }
+
+    fn get_walk_target_value_in(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
         if let Some(animal) = self.as_animal() {
-            return animal.animal_walk_target_value(pos);
+            return animal.animal_walk_target_value(pos, level);
         }
         if self.is_monster_class() {
-            return monster_walk_target_value(self, pos);
+            return monster_walk_target_value(level, pos);
         }
         0.0
     }

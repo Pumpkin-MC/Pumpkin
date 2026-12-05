@@ -11,8 +11,10 @@ use crate::entity::EntityBase;
 use crate::entity::attributes::{Modifier, ModifierOperation};
 use crate::entity::mob::MobEntity;
 use crate::world::World;
+use crate::world::brightness::light_level_curve;
 use pumpkin_data::chunk::Biome;
 use pumpkin_data::fluid::Fluid;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::BlockAccessor;
 
@@ -43,6 +45,39 @@ pub trait SpawnRuleLevel: BlockAccessor {
         self.get_raw_brightness(pos, self.get_sky_darken())
     }
 
+    fn get_pathfinding_cost_from_light_levels(&self, pos: &BlockPos) -> f32 {
+        light_level_curve(
+            self.get_max_local_raw_brightness(pos),
+            self.world().dimension.ambient_light,
+        ) - 0.5
+    }
+
+    fn contains_any_liquid(&self, bounding_box: BoundingBox) -> bool {
+        let min = BlockPos::new(
+            bounding_box.min.x.floor() as i32,
+            bounding_box.min.y.floor() as i32,
+            bounding_box.min.z.floor() as i32,
+        );
+        let max = BlockPos::new(
+            bounding_box.max.x.ceil() as i32 - 1,
+            bounding_box.max.y.ceil() as i32 - 1,
+            bounding_box.max.z.ceil() as i32 - 1,
+        );
+        BlockPos::iterate(min, max).any(|pos| self.get_fluid(&pos).id != Fluid::EMPTY.id)
+    }
+
+    fn is_space_empty(&self, bounding_box: BoundingBox) -> bool {
+        BlockPos::iterate(bounding_box.min_block_pos(), bounding_box.max_block_pos()).all(|pos| {
+            !World::check_collision(
+                &bounding_box,
+                pos,
+                self.get_block_state(&pos),
+                false,
+                |_| (),
+            )
+        })
+    }
+
     fn can_see_sky(&self, pos: &BlockPos) -> bool {
         let dimension = &self.world().dimension;
         pos.0.y >= dimension.min_y
@@ -70,6 +105,18 @@ impl SpawnRuleLevel for World {
 
     fn get_biome(&self, pos: &BlockPos) -> &'static Biome {
         Self::get_biome(self, pos)
+    }
+
+    fn get_pathfinding_cost_from_light_levels(&self, pos: &BlockPos) -> f32 {
+        Self::get_pathfinding_cost_from_light_levels(self, pos)
+    }
+
+    fn contains_any_liquid(&self, bounding_box: BoundingBox) -> bool {
+        Self::contains_any_liquid(self, bounding_box)
+    }
+
+    fn is_space_empty(&self, bounding_box: BoundingBox) -> bool {
+        Self::is_space_empty(self, bounding_box)
     }
 
     fn can_see_sky(&self, pos: &BlockPos) -> bool {
