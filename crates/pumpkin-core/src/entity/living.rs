@@ -269,13 +269,25 @@ impl LivingEntity {
         item_stack: ItemStack,
         slot: Option<EquipmentSlot>,
     ) {
+        self.prepare_auto_spin_attack(activation_ticks, dmg, item_stack, slot);
+        self.send_living_bedrock_flags();
+    }
+
+    /// Records spin state before any observers can run.
+    pub(crate) fn prepare_auto_spin_attack(
+        &self,
+        activation_ticks: i32,
+        dmg: f32,
+        item_stack: ItemStack,
+        slot: Option<EquipmentSlot>,
+    ) {
         self.auto_spin_attack_ticks.store(activation_ticks, Relaxed);
         self.auto_spin_attack_dmg.store(dmg);
         *self
             .auto_spin_attack_item_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((item_stack, slot));
-        self.publish_riptide_flag(true);
+        self.set_riptide_flag(true);
     }
 
     pub fn stop_auto_spin_attack(&self) {
@@ -285,10 +297,11 @@ impl LivingEntity {
             .auto_spin_attack_item_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.publish_riptide_flag(false);
+        self.set_riptide_flag(false);
+        self.send_living_bedrock_flags();
     }
 
-    fn publish_riptide_flag(&self, spinning: bool) {
+    fn set_riptide_flag(&self, spinning: bool) {
         use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag::DAMAGE_NEARBY_MOBS;
         self.set_living_flag(Self::USING_RIPTIDE_FLAG, spinning);
         Self::set_bedrock_use_bit(
@@ -296,7 +309,6 @@ impl LivingEntity {
             1i64 << DAMAGE_NEARBY_MOBS,
             spinning,
         );
-        self.send_living_bedrock_flags();
     }
 
     /// Vanilla `LivingEntity.checkAutoSpinAttack`.
@@ -1170,7 +1182,7 @@ impl LivingEntity {
         clippy::too_many_lines,
         reason = "Keep the flag snapshot, guarded publication and one retry together"
     )]
-    fn send_living_bedrock_flags(&self) {
+    pub(crate) fn send_living_bedrock_flags(&self) {
         use pumpkin_protocol::{
             bedrock::client::set_actor_data::{
                 CSetActorData, MetadataValue, PropertySyncData, SyncedActorDataList,

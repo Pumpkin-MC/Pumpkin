@@ -523,7 +523,8 @@ async fn assert_shield_break_replacement(replacement: ShieldBreakReplacement) ->
         use pumpkin_data::attributes::Attributes;
         assert!(observer.called.load(Ordering::Relaxed));
         let speed = living.get_attribute_value(&Attributes::ATTACK_SPEED);
-        assert!(speed < living.get_attribute_base(&Attributes::ATTACK_SPEED));
+        let cleared_speed = living.get_attribute_base(&Attributes::ATTACK_SPEED);
+        assert!(speed < cleared_speed);
         assert!(client.try_send_packet(&CKeepAlive::new(73)));
         let (attack, movement) = read_attribute_updates(peer, pig.get_entity().entity_id).await?;
         assert_eq!(
@@ -533,7 +534,8 @@ async fn assert_shield_break_replacement(replacement: ShieldBreakReplacement) ->
         assert!(
             attack
                 .iter()
-                .all(|value| value.to_bits() != 77.0f64.to_bits()),
+                .all(|value| ![77.0f64.to_bits(), cleared_speed.to_bits()]
+                    .contains(&value.to_bits())),
             "superseded attack speed on the wire: {attack:?}"
         );
         assert_eq!(movement, Some(0.75));
@@ -7372,13 +7374,18 @@ async fn java_air_use_rechecks_spectator_after_the_statistic_listener() -> TestR
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RiptideCallback {
     Riptide,
+    Statistic,
     Damage,
-    Neither,
+    Inventory,
+    CancelDamage,
+    None,
 }
 
 struct StartUseDuringRiptide {
     callback: RiptideCallback,
     successor: ReplacePlayerItemUse,
+    initial_velocity: Vector3<f64>,
+    statistic_seen: AtomicBool,
 }
 
 impl StartUseDuringRiptide {
@@ -7406,9 +7413,67 @@ impl EventRwHandler<PlayerItemDamageEvent> for StartUseDuringRiptide {
     fn handle<'a>(
         &'a self,
         _: &'a Arc<Server>,
-        _: &'a mut PlayerItemDamageEvent,
+        event: &'a mut PlayerItemDamageEvent,
     ) -> BoxFuture<'a, ()> {
-        Box::pin(async move { self.on_callback(RiptideCallback::Damage) })
+        Box::pin(async move {
+            if self.callback == RiptideCallback::CancelDamage {
+                event.cancelled = true;
+            }
+            self.on_callback(RiptideCallback::Damage);
+        })
+    }
+}
+
+use crate::plugin::api::events::player::player_statistic_increment::PlayerStatisticIncrementEvent;
+
+impl EventRwHandler<PlayerStatisticIncrementEvent> for StartUseDuringRiptide {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerStatisticIncrementEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            use pumpkin_data::item::Item;
+            if event.player.gameprofile.id == self.successor.player.gameprofile.id
+                && event.statistic_id == format!("Used:{}", Item::TRIDENT.id)
+            {
+                assert_eq!(event.player.inventory().held_item().get_damage(), 0);
+                assert_eq!(
+                    event.player.get_entity().velocity.load(),
+                    self.initial_velocity
+                );
+                assert!(!event.player.living_entity.is_auto_spin_attack());
+                self.statistic_seen.store(true, Ordering::Relaxed);
+                self.on_callback(RiptideCallback::Statistic);
+            }
+        })
+    }
+}
+
+impl EventRwHandler<PacketSentEvent> for StartUseDuringRiptide {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PacketSentEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            use pumpkin_protocol::java::client::play::CSetPlayerInventory;
+            if self.callback == RiptideCallback::Inventory
+                && event.player.gameprofile.id == self.successor.player.gameprofile.id
+                && event.packet_id == CSetPlayerInventory::to_id(CURRENT_MC_VERSION)
+                && event.payload.as_ref().get_var_int().is_ok_and(|slot| {
+                    slot.0 == i32::from(event.player.inventory().get_selected_slot())
+                })
+            {
+                assert_eq!(event.player.inventory().held_item().get_damage(), 1);
+                assert_ne!(
+                    event.player.get_entity().velocity.load(),
+                    self.initial_velocity
+                );
+                assert!(event.player.living_entity.is_auto_spin_attack());
+                self.on_callback(RiptideCallback::Inventory);
+            }
+        })
     }
 }
 
@@ -7423,8 +7488,11 @@ async fn java_riptide_release_obeys_use_ownership_through_callbacks() -> TestRes
 
     for callback in [
         RiptideCallback::Riptide,
+        RiptideCallback::Statistic,
         RiptideCallback::Damage,
-        RiptideCallback::Neither,
+        RiptideCallback::Inventory,
+        RiptideCallback::CancelDamage,
+        RiptideCallback::None,
     ] {
         let folder = tempfile::tempdir()?;
         let (server, world) = inventory_world(&folder).await?;
@@ -7442,8 +7510,12 @@ async fn java_riptide_release_obeys_use_ownership_through_callbacks() -> TestRes
         player
             .living_entity
             .set_active_hand(Hand::Right, trident.clone(), 71_980);
+        let velocity = player.get_entity().velocity.load();
+        assert!(!player.living_entity.is_auto_spin_attack());
         let observer = Arc::new(StartUseDuringRiptide {
             callback,
+            initial_velocity: velocity,
+            statistic_seen: AtomicBool::new(false),
             successor: ReplacePlayerItemUse {
                 player: player.clone(),
                 trigger: GameEvent::ItemInteractFinish,
@@ -7465,20 +7537,42 @@ async fn java_riptide_release_obeys_use_ownership_through_callbacks() -> TestRes
                 EventPriority::Normal,
                 None,
             );
-        let launched = callback == RiptideCallback::Neither;
-        let velocity = player.get_entity().velocity.load();
-        assert!(!player.living_entity.is_auto_spin_attack());
+        server
+            .plugin_manager
+            .register_blocking::<PlayerStatisticIncrementEvent, _>(
+                observer.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+        let launched = matches!(
+            callback,
+            RiptideCallback::Inventory | RiptideCallback::CancelDamage | RiptideCallback::None
+        );
+        let successor = !matches!(
+            callback,
+            RiptideCallback::CancelDamage | RiptideCallback::None
+        );
         send_java_item_release(&player, &server)?;
         assert_eq!(
+            observer.statistic_seen.load(Ordering::Relaxed),
+            callback != RiptideCallback::Riptide
+        );
+        assert_eq!(
             observer.successor.calls.load(Ordering::Relaxed),
-            u32::from(!launched)
+            u32::from(successor)
         );
         assert_eq!(player.get_entity().velocity.load() != velocity, launched);
         assert_eq!(player.living_entity.is_auto_spin_attack(), launched);
         let stored = player.inventory().held_item();
         assert_eq!(stored.uid, trident.uid);
-        assert_eq!(stored.get_damage(), i32::from(launched));
-        if !launched {
+        assert_eq!(
+            stored.get_damage(),
+            i32::from(launched && callback != RiptideCallback::CancelDamage)
+        );
+        if successor {
             observer.successor.assert_successor();
         }
         world.level.shutdown().await;

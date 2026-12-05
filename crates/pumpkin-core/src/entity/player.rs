@@ -3034,6 +3034,12 @@ impl Player {
         self.update_player_pose();
     }
 
+    pub(crate) fn publish_auto_spin_attack(&self) {
+        self.release_shoulders();
+        self.living_entity.send_living_bedrock_flags();
+        self.update_player_pose();
+    }
+
     fn can_fit_pose(&self, pose: EntityPose) -> bool {
         let entity = self.get_entity();
         let dimensions = entity.get_dimensions(pose);

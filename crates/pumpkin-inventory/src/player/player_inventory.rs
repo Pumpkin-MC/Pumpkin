@@ -682,28 +682,49 @@ impl PlayerInventory {
         expected: &ItemStack,
         update: ItemStack,
     ) -> bool {
-        let matches =
-            |current: &ItemStack| current.uid == expected.uid && current.are_equal(expected);
+        self.update_slot_if_same(slot, expected, |current| {
+            *current = update;
+            true
+        })
+    }
+
+    /// Runs a conditional update while the matching physical slot is locked.
+    /// Return `true` to accept the update. A callback returning `false` must leave
+    /// the slot unchanged. The callback runs under the inventory storage lock and
+    /// must avoid re-entering the inventory or dispatching observers.
+    #[must_use]
+    pub fn update_slot_if_same(
+        &self,
+        slot: usize,
+        expected: &ItemStack,
+        update: impl FnOnce(&mut ItemStack) -> bool,
+    ) -> bool {
+        let update_matching = |current: &mut ItemStack| {
+            current.uid == expected.uid && current.are_equal(expected) && update(current)
+        };
         if slot < Self::MAIN_SIZE {
             let mut inv = self
                 .main_inventory
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if matches(&inv[slot]) {
-                inv[slot] = update;
-                return true;
-            }
+            update_matching(&mut inv[slot])
         } else if let Some(slot) = self.equipment_slots.get(&slot) {
             let mut equipment = self
                 .entity_equipment
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if matches(equipment.equipment.get(slot).unwrap_or(ItemStack::EMPTY)) {
-                equipment.put(slot, update);
-                return true;
+            if let Some(current) = equipment.equipment.get_mut(slot) {
+                return update_matching(current);
             }
+            let mut current = ItemStack::EMPTY.clone();
+            if !update_matching(&mut current) {
+                return false;
+            }
+            equipment.put(slot, current);
+            true
+        } else {
+            false
         }
-        false
     }
 
     /// Gives a stack to the player or drops it if inventory is full.
@@ -965,6 +986,53 @@ mod tests {
                     .map(|stack| stack.uid),
                 Some(expected.uid)
             );
+        }
+    }
+
+    #[test]
+    fn conditional_slot_update_waits_for_a_reader_and_checks_the_live_stack() {
+        use std::{sync::mpsc::channel, thread, time::Duration};
+
+        let inventory = create_test_inventory();
+        for slot in [0, PlayerInventory::OFF_HAND_SLOT] {
+            let expected = ItemStack::new(1, &Item::STONE);
+            let replacement = ItemStack::new(1, &Item::ARROW);
+            inventory.set_slot(slot, expected.clone());
+            let main = (slot == 0).then(|| {
+                inventory
+                    .main_inventory
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            let equipment = (slot != 0).then(|| {
+                inventory
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+            });
+            let (started, ready) = channel();
+            let (done, result) = channel();
+            let (early, outcome) = thread::scope(|scope| {
+                scope.spawn(|| {
+                    let _ = started.send(());
+                    let updated = inventory.update_slot_if_same(slot, &expected, |current| {
+                        *current = replacement.clone();
+                        true
+                    });
+                    let _ = done.send(updated);
+                });
+                let ready = ready.recv_timeout(Duration::from_secs(2));
+                let early = result.recv_timeout(Duration::from_millis(100));
+                drop(equipment);
+                drop(main);
+                assert!(ready.is_ok());
+                (early, result.recv_timeout(Duration::from_secs(2)))
+            });
+            assert_eq!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
+            assert_eq!(outcome, Ok(true));
+            assert_eq!(inventory.get_slot(slot).uid, replacement.uid);
+            assert!(!inventory.update_slot_if_same(slot, &expected, |_| true));
+            assert!(inventory.update_slot_if_same(slot, &replacement, |_| true));
         }
     }
 

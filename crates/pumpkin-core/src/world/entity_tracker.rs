@@ -1651,17 +1651,60 @@ impl TrackedEntity {
             }
             return;
         };
-        let slots = Self::occupied_slots(&snapshot);
+        let mut slots = Vec::new();
+        self.add_equipment_snapshot_slots(&snapshot, session, &mut slots);
         self.send_equipment_pairing(living, player, session, snapshot, slots, 2);
     }
 
-    fn occupied_slots(snapshot: &EntityEquipment) -> Vec<EquipmentSlot> {
-        snapshot
-            .equipment
-            .iter()
-            .filter(|(_, stack)| !stack.is_empty())
-            .map(|(slot, _)| slot.clone())
-            .collect()
+    fn add_equipment_snapshot_slots(
+        &self,
+        snapshot: &EntityEquipment,
+        session: EquipmentSession,
+        slots: &mut Vec<EquipmentSlot>,
+    ) {
+        use pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND;
+
+        let mut include = |slot: &EquipmentSlot| {
+            if !slots.contains(slot) {
+                slots.push(slot.clone());
+            }
+        };
+        for (slot, stack) in &snapshot.equipment {
+            if !stack.is_empty() {
+                include(slot);
+            }
+        }
+        // A slot already sent to this pairing may now be empty.
+        let mut pairings = self.lock_equipment_pairings();
+        let Some(state) = Self::current_equipment_pairing(&mut pairings, session) else {
+            return;
+        };
+        for slot in [
+            EquipmentSlot::MAIN_HAND,
+            EquipmentSlot::OFF_HAND,
+            EquipmentSlot::SADDLE,
+        ]
+        .iter()
+        .chain(&Self::ARMOR_SLOTS)
+        {
+            if state.java_items.contains_key(&slot.discriminant()) {
+                include(slot);
+            }
+        }
+        for group in state.bedrock_items.keys() {
+            if group.packet_id == CMobEquipment::PACKET_ID as u32 {
+                match group.container {
+                    Some(0) => include(&EquipmentSlot::MAIN_HAND),
+                    Some(container) if container == WINDOW_ID_OFF_HAND as u8 => {
+                        include(&EquipmentSlot::OFF_HAND);
+                    }
+                    _ => {}
+                }
+            } else if group.packet_id == CMobArmorEquipment::PACKET_ID as u32 {
+                // Any armor slot schedules the entire Bedrock armor group.
+                include(&EquipmentSlot::HEAD);
+            }
+        }
     }
 
     fn send_equipment_pairing(
@@ -1786,16 +1829,12 @@ impl TrackedEntity {
             needs_snapshot,
         } in pending
         {
-            // An earlier viewer's callback can change which slots are occupied.
+            // An earlier viewer's callback can change equipment or deliver a slot.
             let snapshot = self.try_equipment_snapshot(living);
             let snapshot_busy = snapshot.is_none();
             if let Some(snapshot) = snapshot {
                 if needs_snapshot {
-                    for slot in Self::occupied_slots(&snapshot) {
-                        if !slots.contains(&slot) {
-                            slots.push(slot);
-                        }
-                    }
+                    self.add_equipment_snapshot_slots(&snapshot, session, &mut slots);
                 }
                 self.send_equipment_pairing(
                     living,
@@ -4148,6 +4187,31 @@ mod tests {
         Ok(())
     }
 
+    type JavaEquipmentEntry = (i8, &'static pumpkin_data::item::Item, u8);
+
+    fn tracker_java_equipment_entries(
+        packets: Vec<RawPacket>,
+        entity_id: i32,
+    ) -> Result<Vec<JavaEquipmentEntry>, Box<dyn std::error::Error>> {
+        let mut equipment = Vec::new();
+        for packet in packets {
+            if packet.id != CSetEquipment::to_id(CURRENT_MC_VERSION) {
+                continue;
+            }
+            let packet = CSetEquipment::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+            if packet.entity_id.0 == entity_id {
+                equipment.extend(
+                    packet
+                        .equipment
+                        .into_iter()
+                        .map(|(slot, item)| (slot, item.0.item, item.0.item_count)),
+                );
+            }
+        }
+        equipment.sort_unstable_by_key(|(slot, _, _)| *slot);
+        Ok(equipment)
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_full_equipment_retry_observes_an_earlier_viewers_change() -> TestResult {
         use crate::entity::{mob::Mob, passive::pig::PigEntity};
@@ -4172,14 +4236,16 @@ mod tests {
                         })
                         && !self.2.swap(true, Relaxed)
                     {
-                        // Only the retry should publish this newly occupied slot.
-                        self.0
+                        // Only the retry should publish either of these changes.
+                        let mut equipment = self
+                            .0
                             .get_mob_entity()
                             .living_entity
                             .entity_equipment
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .put(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::APPLE));
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        equipment.equipment.remove(&EquipmentSlot::HEAD);
+                        equipment.put(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::APPLE));
                     }
                 })
             }
@@ -4220,6 +4286,20 @@ mod tests {
         let client = second.client.java().ok_or("Second Java viewer")?;
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let _setup = queued_packets(client, &mut decoder).await?;
+        let helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(&EquipmentSlot::HEAD, helmet.clone());
+        tracked.broadcast_equipment(living, &[(EquipmentSlot::HEAD, helmet)]);
+        assert_eq!(
+            tracker_java_equipment_entries(
+                queued_packets(client, &mut decoder).await?,
+                tracked.entity_id
+            )?,
+            [(EquipmentSlot::HEAD.discriminant(), &Item::IRON_HELMET, 1)],
+        );
         let observer = Arc::new(EquipOnClear(pig, first, AtomicBool::new(false)));
         server
             .plugin_manager
@@ -4227,24 +4307,127 @@ mod tests {
 
         tracked.flush_pairing_equipment();
         assert!(observer.2.load(Relaxed));
-        let mut equipment = Vec::new();
-        for packet in queued_packets(client, &mut decoder).await? {
-            if packet.id == CSetEquipment::to_id(CURRENT_MC_VERSION) {
-                let packet =
-                    CSetEquipment::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
-                if packet.entity_id.0 == tracked.entity_id {
-                    equipment.extend(
-                        packet
-                            .equipment
-                            .into_iter()
-                            .map(|(slot, item)| (slot, item.0.item, item.0.item_count)),
-                    );
-                }
-            }
-        }
         assert_eq!(
-            equipment,
-            [(EquipmentSlot::OFF_HAND.discriminant(), &Item::APPLE, 1)]
+            tracker_java_equipment_entries(
+                queued_packets(client, &mut decoder).await?,
+                tracked.entity_id
+            )?,
+            [
+                (EquipmentSlot::OFF_HAND.discriminant(), &Item::APPLE, 1),
+                (EquipmentSlot::HEAD.discriminant(), &Item::AIR, 0),
+            ]
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct BedrockEquipmentEntries {
+        armor: Vec<[i16; 5]>,
+        offhand: Vec<i16>,
+    }
+
+    fn tracker_bedrock_equipment_entries(
+        packets: &mut tokio::sync::mpsc::UnboundedReceiver<crate::net::bedrock::OutgoingPacket>,
+        entity_id: i32,
+    ) -> Result<BedrockEquipmentEntries, Box<dyn std::error::Error>> {
+        use pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND;
+
+        let mut armor = Vec::new();
+        let mut offhand = Vec::new();
+        while let Ok(packet) = packets.try_recv() {
+            let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
+                continue;
+            };
+            let id = i32::from(id);
+            if id != CMobEquipment::PACKET_ID && id != CMobArmorEquipment::PACKET_ID {
+                continue;
+            }
+            let mut payload = payload.as_ref();
+            if VarULong::read(&mut payload)?.0 != entity_id as u64 {
+                continue;
+            }
+            if id == CMobEquipment::PACKET_ID {
+                let item = NetworkItemStackDescriptor::read(&mut payload)?;
+                let _slot = u8::read(&mut payload)?;
+                let _selected = u8::read(&mut payload)?;
+                assert_eq!(u8::read(&mut payload)?, WINDOW_ID_OFF_HAND as u8);
+                offhand.push(item.id);
+            } else {
+                let mut slots = [0; 5];
+                for slot in &mut slots {
+                    *slot = NetworkItemStackDescriptor::read(&mut payload)?.id;
+                }
+                armor.push(slots);
+            }
+            assert!(payload.is_empty());
+        }
+        Ok(BedrockEquipmentEntries { armor, offhand })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_full_equipment_retry_clears_previously_delivered_groups() -> TestResult {
+        use crate::entity::{mob::Mob, passive::pig::PigEntity};
+        use crate::world::item_inventory_tests::bedrock_player;
+        use pumpkin_data::item::Item;
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (viewer, mut packets) = bedrock_player(&server, &world, "BedrockViewer").await?;
+        let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+        let tracked = TrackedEntity::new(pig.clone(), 8, 3, true);
+        let living = &pig.get_mob_entity().living_entity;
+        let equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = tracked.insert_viewer(&viewer).ok_or("New viewer")?;
+        tracked.send_pairing_equipment(living, &viewer, session);
+        drop(equipment);
+        let helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        let apple = ItemStack::new(1, &Item::APPLE);
+        let helmet_id = NetworkItemStackDescriptor::from(&helmet).id;
+        let apple_id = NetworkItemStackDescriptor::from(&apple).id;
+        assert_ne!(helmet_id, 0);
+        assert_ne!(apple_id, 0);
+        {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            equipment.put(&EquipmentSlot::HEAD, helmet.clone());
+            equipment.put(&EquipmentSlot::OFF_HAND, apple.clone())
+        };
+        tracked.broadcast_equipment(
+            living,
+            &[
+                (EquipmentSlot::HEAD, helmet),
+                (EquipmentSlot::OFF_HAND, apple),
+            ],
+        );
+        assert_eq!(
+            tracker_bedrock_equipment_entries(&mut packets, tracked.entity_id)?,
+            BedrockEquipmentEntries {
+                armor: vec![[helmet_id, 0, 0, 0, 0]],
+                offhand: vec![apple_id],
+            }
+        );
+
+        // A silent clear cannot rely on a queued per-slot reconciliation.
+        {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            equipment.equipment.remove(&EquipmentSlot::HEAD);
+            equipment.equipment.remove(&EquipmentSlot::OFF_HAND)
+        };
+        tracked.flush_pairing_equipment();
+        assert_eq!(
+            tracker_bedrock_equipment_entries(&mut packets, tracked.entity_id)?,
+            BedrockEquipmentEntries {
+                armor: vec![[0; 5]],
+                offhand: vec![0],
+            }
         );
         world.level.shutdown().await;
         Ok(())
