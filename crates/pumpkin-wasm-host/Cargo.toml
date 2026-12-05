@@ -13,6 +13,7 @@ doctest = false
 # Plugins built against the v0.2 API. Off until the v0.2 ABI is finished; without it a v0.2
 # plugin is rejected at load time and the v0.2 host stays out of the server binary.
 v0_2 = ["dep:pumpkin-wasm-host-v0_2"]
+monitoring = ["pumpkin-wasm-host-v0_1/monitoring", "pumpkin-wasm-host-v0_2?/monitoring"]
 
 [dependencies]
 pumpkin-core.workspace = true
