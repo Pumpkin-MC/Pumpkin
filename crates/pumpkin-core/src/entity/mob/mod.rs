@@ -547,9 +547,7 @@ impl MobEntity {
 
     /// Vanilla `Mob.serverAiStep`: sensing, goals, navigation and controls.
     pub fn server_ai_step(&self, mob: &dyn Mob, caller: &dyn EntityBase) {
-        self.living_entity
-            .no_action_time
-            .fetch_add(if mob.as_raider().is_some() { 2 } else { 1 }, Relaxed);
+        self.living_entity.no_action_time.fetch_add(1, Relaxed);
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
@@ -2252,6 +2250,11 @@ pub trait Mob: EntityBase + Send + Sync {
     fn before_mob_ai_step(&self) {
         if let Some(raider) = self.as_raider() {
             raider.tick_raid_membership();
+            // Monster.aiStep calls Raider.updateNoActionTime before LivingEntity runs AI.
+            self.get_mob_entity()
+                .living_entity
+                .no_action_time
+                .fetch_add(2, Relaxed);
         }
     }
 

@@ -186,7 +186,10 @@ mod tests {
             .lock()
             .map_err(|e| e.to_string())?
             .world_age = 19;
+        let idle = &mob.mob_entity.living_entity.no_action_time;
+        idle.store(2398, Ordering::Relaxed);
         mob.before_mob_ai_step();
+        assert_eq!(idle.load(Ordering::Relaxed), 2400);
         assert_eq!(mob.get_raider_data().raid_id.load(), None);
         world
             .level_time
@@ -196,6 +199,9 @@ mod tests {
         mob.before_mob_ai_step();
         assert_eq!(mob.get_raider_data().raid_id.load(), Some(2));
         assert_eq!(mob.get_wave(), 3);
+        assert_eq!(idle.load(Ordering::Relaxed), 2402);
+        mob.mob_entity.server_ai_step(mob.as_ref(), mob.as_ref());
+        assert_eq!(idle.load(Ordering::Relaxed), 2403);
         world.level.shutdown().await;
         Ok(())
     }
