@@ -28,7 +28,7 @@ mod test {
         let chunk_x = 0;
         let chunk_z = 0;
 
-        let generator = Box::new(VanillaGenerator::new(
+        let generator = std::sync::Arc::new(VanillaGenerator::new(
             Seed(seed as u64),
             Dimension::OVERWORLD,
         ));

@@ -201,6 +201,7 @@ impl PluginRuntime {
                     engine,
                     plugin_pre,
                     &self.legacy_sync_reentry,
+                    &self.cache_dir,
                 )
                 .await?;
                 (

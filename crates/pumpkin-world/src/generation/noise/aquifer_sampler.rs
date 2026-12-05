@@ -218,6 +218,7 @@ macro_rules! from_grid_y {
     };
 }
 
+#[derive(Clone)]
 pub struct WorldAquiferSampler {
     fluid_level_sampler: StandardChunkFluidLevelSampler,
     start_x: i32,

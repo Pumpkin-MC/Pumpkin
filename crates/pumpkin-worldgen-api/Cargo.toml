@@ -1,0 +1,11 @@
+[package]
+name = "pumpkin-worldgen-api"
+version.workspace = true
+edition.workspace = true
+license = "MIT OR Apache-2.0"
+
+[dependencies]
+tracing.workspace = true
+
+[lints]
+workspace = true

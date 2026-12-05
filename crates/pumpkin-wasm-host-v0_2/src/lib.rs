@@ -53,6 +53,7 @@ pub mod status_effect;
 pub mod text;
 pub mod uuid;
 pub mod world;
+pub mod worldgen_worker;
 
 pub use crate::bindings::pumpkin;
 
@@ -877,8 +878,15 @@ pub async fn init_plugin(
     engine: &Engine,
     plugin_pre: PluginPre<PluginHostState>,
     legacy_sync_reentry: &LegacySyncReentry,
+    cache_dir: &std::path::Path,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
-    let mut store = Store::new(engine, PluginHostState::new());
+    let mut store = Store::new(
+        engine,
+        PluginHostState {
+            cache_dir: Some(cache_dir.to_owned()),
+            ..PluginHostState::new()
+        },
+    );
     store.limiter(|state| &mut state.limits);
     let plugin = legacy_sync_reentry
         .scope_bootstrap(plugin_pre.instantiate_async(&mut store))

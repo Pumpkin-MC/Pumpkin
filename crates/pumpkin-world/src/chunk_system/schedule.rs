@@ -77,6 +77,8 @@ pub struct GenerationSchedule {
     /// one or more of their required neighbor chunks haven't been delivered yet.
     /// Parked here and re-queued by `check_waiting_tasks()` as chunk data arrives.
     waiting_for_chunks: HashSetType<NodeKey>,
+    // Saved chunks must stay off the generation queue until their biome names resolve.
+    waiting_for_biomes: HashMapType<NodeKey, Box<str>>,
 
     io_lock: IOLock,
     running_task_count: u16,
@@ -175,6 +177,7 @@ impl GenerationSchedule {
                     loaded_chunk_changes: level_sched.loaded_chunk_changes.clone(),
                     unload_chunks: HashSetType::default(),
                     waiting_for_chunks: HashSetType::default(),
+                    waiting_for_biomes: HashMapType::default(),
                     io_lock,
                     running_task_count: 0,
                     running_gen_count: 0,
@@ -320,6 +323,7 @@ impl GenerationSchedule {
         last_level: &ChunkLevel,
         last_high_priority: &[ChunkPos],
         waiting_for_chunks: &HashSetType<NodeKey>,
+        waiting_for_biomes: &HashMapType<NodeKey, Box<str>>,
     ) -> usize {
         debug_assert!(queue.is_empty());
 
@@ -330,6 +334,7 @@ impl GenerationSchedule {
             if node.stage == StagedChunkEnum::None
                 || node.in_flight
                 || waiting_for_chunks.contains(&key)
+                || waiting_for_biomes.contains_key(&key)
             {
                 continue;
             }
@@ -1057,7 +1062,32 @@ impl GenerationSchedule {
         }
     }
 
+    fn retry_biome_chunk_reads(&mut self) {
+        self.waiting_for_biomes.retain(|&task, name| {
+            let Some(node) = self.graph.nodes.get_mut(task) else {
+                return false;
+            };
+            if crate::biome::custom::id(name).is_none() {
+                return true;
+            }
+            if node.in_degree == 0 && !node.in_queue {
+                node.in_queue = true;
+                self.queue.push(TaskHeapNode(
+                    Self::calc_priority(
+                        &self.last_level,
+                        &self.last_high_priority,
+                        node.pos,
+                        node.stage,
+                    ),
+                    task,
+                ));
+            }
+            false
+        });
+    }
+
     fn drop_node(&mut self, node: NodeKey) {
+        self.waiting_for_biomes.remove(&node);
         let Some(old) = self.graph.nodes.remove(node) else {
             return;
         };
@@ -1067,7 +1097,10 @@ impl GenerationSchedule {
             if let Some(node) = self.graph.nodes.get_mut(cur.to) {
                 debug_assert!(node.in_degree >= 1);
                 node.in_degree -= 1;
-                if node.in_degree == 0 && !node.in_queue {
+                if node.in_degree == 0
+                    && !node.in_queue
+                    && !self.waiting_for_biomes.contains_key(&cur.to)
+                {
                     self.queue.push(TaskHeapNode(
                         Self::calc_priority(
                             &self.last_level,
@@ -1150,6 +1183,18 @@ impl GenerationSchedule {
 
                 // A new chunk arrived — unblock any waiting generation tasks
                 self.check_waiting_tasks();
+            }
+            RecvChunk::MissingCustomBiome(name) => {
+                warn!("Chunk {pos:?} is waiting for custom biome {name}");
+                if let Some(holder) = self.chunk_map.get_mut(&pos) {
+                    let task = holder.tasks[StagedChunkEnum::Empty as usize];
+                    if let Some(node) = self.graph.nodes.get_mut(task) {
+                        node.in_flight = false;
+                        self.waiting_for_biomes.insert(task, name);
+                    }
+                    let occupied = std::mem::replace(&mut holder.occupied, NodeKey::null());
+                    self.drop_node(occupied);
+                }
             }
             RecvChunk::Generation(data) => {
                 let mut dx = 0;
@@ -1381,6 +1426,7 @@ impl GenerationSchedule {
                 self.garbage_collect_dependencies();
                 self.process_unload_queue();
                 self.check_waiting_tasks();
+                self.retry_biome_chunk_reads();
                 self.last_unload = std::time::Instant::now();
             }
 
@@ -1429,7 +1475,7 @@ impl GenerationSchedule {
 
                 if let Some(node) = self.graph.nodes.get_mut(task.1) {
                     node.in_queue = false;
-                    if node.in_degree != 0 {
+                    if node.in_degree != 0 || self.waiting_for_biomes.contains_key(&task.1) {
                         continue;
                     }
                     if node.stage != StagedChunkEnum::Empty
@@ -1689,6 +1735,7 @@ impl GenerationSchedule {
                             &self.last_level,
                             &self.last_high_priority,
                             &self.waiting_for_chunks,
+                            &self.waiting_for_biomes,
                         )
                     } else {
                         0
@@ -1705,7 +1752,9 @@ impl GenerationSchedule {
                         }
                         continue;
                     }
-                    debug_assert!(self.debug_check());
+                    if self.waiting_for_biomes.is_empty() {
+                        debug_assert!(self.debug_check());
+                    }
                     debug_assert_eq!(self.running_task_count, 0);
                     if self.resort_work(self.send_level.wait_and_get(level)) {
                         self.check_waiting_tasks();
