@@ -792,6 +792,7 @@ impl ProtoChunk {
         }
     }
 
+    /// Writes a block at world coordinates, ignoring Y outside the dimension.
     pub fn set_block_state(&mut self, x: i32, y: i32, z: i32, block_state: &BlockState) {
         let local_x = x & 15;
         let local_y = y - self.bottom_y() as i32;
@@ -801,6 +802,20 @@ impl ProtoChunk {
             return;
         }
 
+        self.set_block_state_direct(local_x, local_y, local_z, y as i16, block_state);
+    }
+
+    /// Writes a block using chunk-local coordinates and its absolute Y for heightmaps.
+    /// The caller must ensure X/Z are within the chunk and local Y is within its height.
+    #[inline]
+    fn set_block_state_direct(
+        &mut self,
+        local_x: i32,
+        local_y: i32,
+        local_z: i32,
+        block_y: i16,
+        block_state: &BlockState,
+    ) {
         let index = Self::local_pos_to_block_index(local_x, local_y, local_z);
         if index >= self.flat_block_map.len() {
             if block_state.id == BlockStateId::AIR {
@@ -813,7 +828,7 @@ impl ProtoChunk {
         self.flat_block_map[index] = block_state.id;
 
         let hm_index = Self::local_position_to_height_map_index(local_x, local_z);
-        self.update_height_map_column(hm_index, local_x, local_y, local_z, y as i16, block_state);
+        self.update_height_map_column(hm_index, local_x, local_y, local_z, block_y, block_state);
     }
 
     #[inline]
@@ -1116,6 +1131,7 @@ impl ProtoChunk {
         }
     }
 
+    /// Populates the initial terrain using chunk-local coordinates for block writes.
     pub fn populate_noise(
         &mut self,
         generator: &super::generator::VanillaGenerator,
@@ -1125,13 +1141,18 @@ impl ProtoChunk {
     ) {
         let volume = *noise_sampler.volume();
         let densities = noise_sampler.sample_density();
+        let bottom_y = i32::from(self.bottom_y());
+        let height = i32::from(self.height());
 
         for z in 0..volume.size_z {
             let block_z = volume.block_z(z);
+            let local_z = block_z & 15;
             for x in 0..volume.size_x {
                 let block_x = volume.block_x(x);
+                let local_x = block_x & 15;
                 for y in (0..volume.size_y).rev() {
                     let block_y = volume.block_y(y);
+                    let local_y = block_y - bottom_y;
                     let index = volume.index_unchecked(x, y, z);
                     let block_state = noise_sampler
                         .sample_block_state(
@@ -1143,8 +1164,14 @@ impl ProtoChunk {
                         )
                         .unwrap_or(generator.default_block);
                     // Noise is the first stage to place blocks, so air is already there.
-                    if block_state.id != BlockStateId::AIR {
-                        self.set_block_state(block_x, block_y, block_z, block_state);
+                    if block_state.id != BlockStateId::AIR && (0..height).contains(&local_y) {
+                        self.set_block_state_direct(
+                            local_x,
+                            local_y,
+                            local_z,
+                            block_y as i16,
+                            block_state,
+                        );
                     }
                 }
             }
@@ -2068,4 +2095,121 @@ fn structure_entity_position(nbt: &NbtCompound) -> Option<(i32, i32, i32)> {
             .map(|value| value.floor() as i32)
     };
     Some((coordinate(0)?, coordinate(1)?, coordinate(2)?))
+}
+
+#[cfg(test)]
+mod direct_block_write_tests {
+    use super::ProtoChunk;
+    use crate::{chunk::CHUNK_AREA, generation::get_world_gen};
+    use pumpkin_data::{Block, dimension::Dimension};
+    use pumpkin_util::world_seed::Seed;
+
+    /// Compare the backing storage and every heightmap after each write phase.
+    fn assert_matching_chunks(normal: &ProtoChunk, direct: &ProtoChunk) {
+        assert_eq!(normal.flat_block_map, direct.flat_block_map);
+        assert_eq!(
+            normal.flat_surface_height_map,
+            direct.flat_surface_height_map
+        );
+        assert_eq!(
+            normal.flat_ocean_floor_height_map,
+            direct.flat_ocean_floor_height_map
+        );
+        assert_eq!(
+            normal.flat_motion_blocking_height_map,
+            direct.flat_motion_blocking_height_map
+        );
+        assert_eq!(
+            normal.flat_motion_blocking_no_leaves_height_map,
+            direct.flat_motion_blocking_no_leaves_height_map
+        );
+        assert_eq!(
+            normal.flat_surface_wg_height_map,
+            direct.flat_surface_wg_height_map
+        );
+        assert_eq!(
+            normal.flat_ocean_floor_wg_height_map,
+            direct.flat_ocean_floor_wg_height_map
+        );
+    }
+
+    #[test]
+    fn direct_writes_match_world_coordinate_writes_across_chunk_heights() {
+        for dimension in [
+            Dimension::OVERWORLD,
+            Dimension::THE_NETHER,
+            Dimension::THE_END,
+        ] {
+            let generator = get_world_gen(Seed(42), dimension, false, Vec::new(), String::new());
+            for (chunk_x, chunk_z) in [(0, 0), (-3, 5), (4, -2)] {
+                let mut normal = ProtoChunk::new(chunk_x, chunk_z, &generator);
+                let mut direct = ProtoChunk::new(chunk_x, chunk_z, &generator);
+                let bottom_y = i32::from(normal.bottom_y());
+                let height = i32::from(normal.height());
+                let writes = [
+                    (-1, Block::STONE.default_state),
+                    (height, Block::STONE.default_state),
+                    (height - 1, Block::AIR.default_state),
+                    (0, Block::STONE.default_state),
+                    (1, Block::WATER.default_state),
+                    (2, Block::OAK_LEAVES.default_state),
+                    (15, Block::STONE.default_state),
+                    (16, Block::WATER.default_state),
+                    (height - 1, Block::STONE.default_state),
+                    (height - 1, Block::STONE.default_state),
+                    (height - 1, Block::AIR.default_state),
+                    (16, Block::AIR.default_state),
+                    (15, Block::AIR.default_state),
+                    (2, Block::AIR.default_state),
+                    (1, Block::AIR.default_state),
+                    (0, Block::AIR.default_state),
+                ];
+
+                for (local_y, state) in writes {
+                    let block_y = bottom_y + local_y;
+                    for local_x in 0..16 {
+                        for local_z in 0..16 {
+                            normal.set_block_state(
+                                normal.start_block_x() + local_x,
+                                block_y,
+                                normal.start_block_z() + local_z,
+                                state,
+                            );
+                            if (0..height).contains(&local_y) {
+                                direct.set_block_state_direct(
+                                    local_x,
+                                    local_y,
+                                    local_z,
+                                    block_y as i16,
+                                    state,
+                                );
+                                assert_eq!(
+                                    direct.get_block_state_raw(local_x, local_y, local_z),
+                                    state.id
+                                );
+                            }
+                        }
+                    }
+                    assert_matching_chunks(&normal, &direct);
+                }
+
+                assert_eq!(
+                    direct.flat_surface_height_map,
+                    [(bottom_y - 1) as i16; CHUNK_AREA]
+                );
+                assert_eq!(
+                    direct.flat_ocean_floor_height_map,
+                    [(bottom_y - 1) as i16; CHUNK_AREA]
+                );
+                assert_eq!(
+                    direct.flat_motion_blocking_height_map,
+                    [(bottom_y - 1) as i16; CHUNK_AREA]
+                );
+                assert_eq!(
+                    direct.flat_motion_blocking_no_leaves_height_map,
+                    [(bottom_y - 1) as i16; CHUNK_AREA]
+                );
+            }
+        }
+    }
 }
