@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicI32;
+use std::sync::atomic::{AtomicI32, Ordering};
 
 use pumpkin_util::math::vector3::Vector3;
 
@@ -6,6 +6,8 @@ use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::util::default_random_pos;
 use crate::entity::mob::Mob;
+
+const MAX_RECRUIT_IDLE_TICKS: i32 = 2400;
 
 pub struct PathfindToRaidGoal {
     recruitment_tick: AtomicI32,
@@ -66,7 +68,7 @@ impl Goal for PathfindToRaidGoal {
 
         let entity = mob.get_entity();
         let world = entity.world.load();
-        let current_age = entity.tick_count.load(std::sync::atomic::Ordering::Relaxed);
+        let current_age = entity.tick_count.load(Ordering::Relaxed);
 
         let raid_center = {
             let raids = world
@@ -83,32 +85,39 @@ impl Goal for PathfindToRaidGoal {
         };
 
         // Periodic recruitment of nearby raiders
-        let next_recruit = self
-            .recruitment_tick
-            .load(std::sync::atomic::Ordering::Relaxed);
-        if current_age >= next_recruit {
+        let next_recruit = self.recruitment_tick.load(Ordering::Relaxed);
+        if current_age > next_recruit {
             self.recruitment_tick
-                .store(current_age + 20, std::sync::atomic::Ordering::Relaxed);
+                .store(current_age + 20, Ordering::Relaxed);
 
             let bb = entity.bounding_box.load().expand(16.0, 16.0, 16.0);
             let nearby = world.get_entities_at_box(&bb);
 
-            for cand in nearby {
-                if cand.get_entity().entity_id != entity.entity_id
-                    && let Some(cand_mob) = cand.get_mob()
-                    && let Some(cand_raider) = cand_mob.as_raider()
-                    && !cand_raider.has_active_raid()
-                    && cand_raider.can_join_raid()
-                    && let Some(raid) = world
-                        .raids
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .get_mut(raid_id)
+            let mut raids = world
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            for candidate in nearby {
+                let Some(raider) = candidate.get_mob().and_then(Mob::as_raider) else {
+                    continue;
+                };
+                let living = &raider.get_mob_entity().living_entity;
+                let already_in_raid = raider
+                    .get_raider_data()
+                    .raid_id
+                    .load()
+                    .and_then(|id| raids.get(id))
+                    .is_some_and(crate::world::raid::Raid::is_active);
+                if !already_in_raid
+                    && living.is_alive()
+                    && raider.can_join_raid()
+                    && living.no_action_time.load(Ordering::Relaxed) <= MAX_RECRUIT_IDLE_TICKS
+                    && let Some(raid) = raids.get_mut(raid_id)
                 {
                     raid.join_raid(
                         raid.get_groups_spawned(),
-                        cand.get_entity().entity_uuid,
-                        &cand,
+                        candidate.get_entity().entity_uuid,
+                        &candidate,
                     );
                 }
             }
@@ -140,5 +149,71 @@ impl Goal for PathfindToRaidGoal {
                     ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{
+        Entity, EntityBase,
+        ai::test_support,
+        mob::{pillager::PillagerEntity, raider::Raider},
+    };
+    use crate::world::raid::Raid;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::{Difficulty, math::position::BlockPos};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn recruits_only_living_eligible_raiders_within_vanilla_idle_limit()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let spawn = || {
+            let mob = PillagerEntity::new(Entity::new(world.clone(), pos, &EntityType::PILLAGER));
+            mob.set_can_join_raid(true);
+            world.spawn_entity(mob.clone());
+            mob
+        };
+        let recruiter = spawn();
+        let eligible = spawn();
+        let idle = spawn();
+        let dead = spawn();
+        eligible
+            .mob_entity
+            .living_entity
+            .no_action_time
+            .store(2400, Ordering::Relaxed);
+        idle.mob_entity
+            .living_entity
+            .no_action_time
+            .store(2401, Ordering::Relaxed);
+        dead.mob_entity.living_entity.health.store(0.0);
+        let mut raid = Raid::new(1, BlockPos::floored_v(pos), Difficulty::Normal);
+        let member: Arc<dyn EntityBase> = recruiter.clone();
+        raid.join_raid(0, member.get_entity().entity_uuid, &member);
+        world.raids.lock().unwrap().raid_map.insert(1, raid);
+        recruiter
+            .get_entity()
+            .tick_count
+            .store(1, Ordering::Relaxed);
+        PathfindToRaidGoal::default().tick(recruiter.as_ref());
+        assert!(eligible.has_active_raid());
+        assert!(!idle.has_active_raid());
+        assert!(!dead.has_active_raid());
+        assert_eq!(
+            world
+                .raids
+                .lock()
+                .unwrap()
+                .get(1)
+                .unwrap()
+                .get_total_raiders_alive(),
+            2
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 }
