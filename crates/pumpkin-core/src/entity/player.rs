@@ -748,7 +748,10 @@ pub struct Player {
     pub spawn_extra_particles_on_fall: AtomicBool,
     pub post_effects: std::sync::Mutex<Vec<String>>,
     /// Inbound packets waiting to be processed during player tick.
+    #[cfg(not(feature = "monitoring"))]
     pub inbound_packets: SegQueue<RawPacket>,
+    #[cfg(feature = "monitoring")]
+    pub inbound_packets: SegQueue<crate::monitoring::network::QueuedPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
 }
 
@@ -3267,6 +3270,25 @@ impl Player {
         }
     }
 
+    #[cfg_attr(not(feature = "monitoring"), inline)]
+    pub(crate) fn queue_inbound_packet(&self, packet: RawPacket) {
+        #[cfg(feature = "monitoring")]
+        let packet = crate::monitoring::network::QueuedPacket {
+            queued_at: self.network_metrics().map(|_| std::time::Instant::now()),
+            packet,
+        };
+        self.inbound_packets.push(packet);
+    }
+
+    #[cfg(feature = "monitoring")]
+    fn network_metrics(&self) -> Option<&crate::monitoring::network::NetworkProtocol> {
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => client.network_metrics.as_deref(),
+            ClientPlatform::Bedrock(client) => client.network_metrics.as_deref(),
+            ClientPlatform::SimulatedPlayer(_) => None,
+        }
+    }
+
     pub fn process_inbound_packets(&self) {
         const MAX_PACKETS_PER_TICK: usize = 64;
 
@@ -3295,15 +3317,34 @@ impl Player {
 
         let mut count = 0;
 
-        while let Some(mut packet) = self.inbound_packets.pop() {
+        #[cfg(feature = "monitoring")]
+        let network = self.network_metrics();
+        while let Some(packet) = self.inbound_packets.pop() {
             if self.client.closed() {
                 break;
             }
 
+            #[cfg(feature = "monitoring")]
+            let mut packet = {
+                use pumpkin_protocol::monitoring::{CodecObserver, Stage};
+                if let (Some(network), Some(queued)) = (network, packet.queued_at) {
+                    network.duration(Stage::InboundWait, queued.elapsed());
+                }
+                packet.packet
+            };
+            #[cfg(not(feature = "monitoring"))]
+            let mut packet = packet;
+            #[cfg(feature = "monitoring")]
+            let _timer = network
+                .and_then(|network| network.timer(pumpkin_protocol::monitoring::Stage::Processing));
             match self.client.as_ref() {
                 ClientPlatform::Java(client) => {
                     if let Err(e) = client.handle_play_packet(&player_arc, &server_arc, &packet) {
                         if e.is_kick() {
+                            #[cfg(feature = "monitoring")]
+                            if let Some(network) = network {
+                                network.invalid.increment(1);
+                            }
                             if let Some(kick_reason) = e.client_kick_reason() {
                                 client.try_kick(&TextComponent::text(kick_reason));
                             } else {
@@ -3346,6 +3387,10 @@ impl Player {
                         && let Err(err) =
                             client.handle_play_packet(&player_arc, &server_arc, &packet)
                     {
+                        #[cfg(feature = "monitoring")]
+                        if let Some(network) = network {
+                            network.invalid.increment(1);
+                        }
                         tracing::error!("Failed to handle Bedrock play packet: {err}");
                     }
                 }
