@@ -495,6 +495,14 @@ impl World {
         chunk_loading.send_change();
         drop(chunk_loading);
 
+        let scoreboard = Scoreboard::load_teams(Self::scoreboard_folder(&level, &dimension))
+            .unwrap_or_else(|error| {
+                warn!(
+                    "Failed to load teams for {}: {error}",
+                    dimension.minecraft_name
+                );
+                Scoreboard::default()
+            });
         Self {
             uuid: Uuid::new_v4(),
             level,
@@ -503,7 +511,7 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
-            scoreboard: std::sync::Mutex::new(Scoreboard::default()),
+            scoreboard: std::sync::Mutex::new(scoreboard),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
@@ -8392,6 +8400,33 @@ impl World {
         }
     }
 
+    fn scoreboard_folder<'a>(level: &'a Level, dimension: &Dimension) -> &'a std::path::Path {
+        if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name {
+            &level.level_folder.root_folder
+        } else {
+            &level.level_folder.dim_folder
+        }
+    }
+
+    fn save_teams(&self) {
+        let teams = self
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get_teams()
+            .values()
+            .cloned()
+            .collect();
+        let folder = Self::scoreboard_folder(&self.level, &self.dimension);
+        let data_version = self.level_info.load().data_version;
+        if let Err(error) = Scoreboard::save_teams(folder, data_version, teams) {
+            warn!(
+                "Failed to save teams for {}: {error}",
+                self.dimension.minecraft_name
+            );
+        }
+    }
+
     pub async fn save(&self) {
         self.save_forced_chunks().await;
         let entities = self.entities.load_full();
@@ -8773,6 +8808,10 @@ pub struct WorldPortal(pub Arc<World>);
 
 // Pure Beauty :cap:
 impl WorldPortalExt for WorldPortal {
+    fn save_scoreboard_teams(&self) {
+        self.0.save_teams();
+    }
+
     fn can_place_at(
         &self,
         block: &pumpkin_data::Block,
