@@ -923,9 +923,11 @@ impl JavaClient {
         self.send_packet_now_data(packet).await;
     }
 
-    /// Enqueue on the per-connection FIFO and wait until the writer has
-    /// `write_frame`d into the `BufWriter`. Never waits for a TCP flush.
-    /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
+    /// Enqueues a packet and waits for the writer to write it into the `BufWriter`
+    /// before the TCP flush. Returns `false` if enqueueing fails or the writer drops it.
+    ///
+    /// If the writer is already running a `PacketSentEvent` handler when the send starts,
+    /// returns the enqueue result. A handler can still cancel the queued packet later.
     pub async fn send_packet_now_data(&self, packet: Bytes) -> bool {
         self.send_and_wait(
             packet,
@@ -987,7 +989,9 @@ impl JavaClient {
         Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION)
     }
 
-    /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
+    /// `false` when serialization or enqueueing fails (closed, buffer full). A
+    /// `PacketSentEvent` cancel happens later, on the writer. See
+    /// [`Self::try_enqueue_packet_data_tracked`] for the writer's result.
     pub fn try_send_packet<P: ClientPacket>(&self, packet: &P) -> bool {
         self.serialize_packet(packet)
             .is_ok_and(|data| self.try_enqueue_packet_data(data))
