@@ -12,6 +12,7 @@ use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
 pub mod activity;
+mod cpu;
 pub mod network;
 #[cfg(target_os = "linux")]
 pub mod tcp;
@@ -144,12 +145,13 @@ pub fn start(server: &Arc<Server>) {
     };
 
     let recorder = Arc::new(recorder);
-    let (background, tick_collector, population) =
+    let (background, tick_collector, cpu, population) =
         metrics::with_local_recorder(recorder.as_ref(), || {
             server.set_monitoring(Monitoring::register());
             (
                 BackgroundMetrics::register(),
                 TickCollector::register(NonZeroUsize::from(config.tick_tail_window).get()),
+                cpu::CpuMetrics::register(),
                 activity::Population::register(),
             )
         });
@@ -181,6 +183,7 @@ pub fn start(server: &Arc<Server>) {
         server.clone(),
         background,
         recorder,
+        cpu,
         population,
     ));
 }
@@ -214,12 +217,13 @@ async fn collect_background(
     server: Arc<Server>,
     metrics: BackgroundMetrics,
     recorder: Arc<PrometheusRecorder>,
+    cpu: cpu::CpuMetrics,
     mut population: activity::Population,
 ) {
     let mut sampler = match sysinfo::get_current_pid()
         .and_then(|pid| System::new().map(|system| (pid, system)))
     {
-        Ok((pid, system)) => Some((pid, system)),
+        Ok((pid, system)) => Some((pid, system, cpu)),
         Err(err) => {
             warn!("Failed to initialize process resource sampling for Prometheus: {err}");
             None
@@ -260,7 +264,8 @@ async fn collect_background(
                 let _ = tokio::task::spawn_blocking(move || tcp.sample()).await;
             }
         }
-        if let Some((pid, mut system)) = sampler.take() {
+        if let Some((pid, mut system, mut cpu)) = sampler.take() {
+            let recorder = recorder.clone();
             let refresh = tokio::task::spawn_blocking(move || {
                 system.refresh_processes_specifics(
                     ProcessesToUpdate::Some(&[pid]),
@@ -270,10 +275,11 @@ async fn collect_background(
                         .with_cpu()
                         .with_memory(),
                 );
-                system
+                cpu.sample(&mut system, recorder.as_ref());
+                (system, cpu)
             });
             match refresh.await {
-                Ok(system) => {
+                Ok((system, cpu)) => {
                     if let Some(process) = system.process(pid) {
                         metrics.rss.set(process.memory() as f64);
                         if cpu_has_baseline {
@@ -281,7 +287,7 @@ async fn collect_background(
                         }
                         cpu_has_baseline = true;
                     }
-                    sampler = Some((pid, system));
+                    sampler = Some((pid, system, cpu));
                 }
                 Err(err) => {
                     warn!("Failed to sample process resources for Prometheus: {err}");
