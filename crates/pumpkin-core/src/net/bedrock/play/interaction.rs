@@ -3,6 +3,8 @@ use super::*;
 
 impl BedrockClient {
     pub fn handle_interaction(&self, player: &Arc<Player>, packet: &SInteract) {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Interaction);
         match packet.action {
             Action::OpenInventory => {
                 if player.open_vehicle_inventory() {

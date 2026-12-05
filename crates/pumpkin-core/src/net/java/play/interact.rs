@@ -9,6 +9,8 @@ impl JavaClient {
         interact: &SInteract,
         server: &Arc<Server>,
     ) {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Interaction);
         if !player.has_client_loaded() {
             return;
         }
