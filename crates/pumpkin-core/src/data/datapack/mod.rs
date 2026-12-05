@@ -7,6 +7,7 @@ pub mod dynamic_registry_manager;
 pub mod function_loader;
 pub mod item_modifier_loader;
 pub mod loot_table_loader;
+pub mod number_provider;
 pub mod predicate_loader;
 pub mod recipe_loader;
 pub mod slot_source_loader;
