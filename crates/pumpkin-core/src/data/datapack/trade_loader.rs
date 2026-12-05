@@ -367,9 +367,9 @@ impl TradeRegistry {
                 item: gives_item,
                 count: gives_count,
             },
-            max_uses: def.max_uses.unwrap_or(16.0) as i32,
-            xp: def.xp.unwrap_or(2.0) as i32,
-            price_multiplier: def.reputation_discount.unwrap_or(0.05),
+            max_uses: def.max_uses.unwrap_or(4.0) as i32,
+            xp: def.xp.unwrap_or(1.0) as i32,
+            price_multiplier: def.reputation_discount.unwrap_or(0.0),
             modifier,
             allowed_types,
         })
@@ -820,5 +820,22 @@ mod tests {
             trade.allowed_types,
             vec![VillagerType::Desert, VillagerType::Taiga]
         );
+    }
+
+    #[test]
+    fn missing_trade_fields_use_the_vanilla_codec_defaults() {
+        let json = r#"{
+            "wants": { "id": "minecraft:emerald" },
+            "gives": { "id": "minecraft:bread" }
+        }"#;
+        let def: VillagerTradeDefinition = serde_json::from_str(json).unwrap();
+        let mut reg = TradeRegistry::new();
+        reg.trades.insert("test:defaults".to_string(), def);
+
+        let trade = reg.resolve_trade_definition("test:defaults").unwrap();
+        assert_eq!(trade.wants.count, 1);
+        assert_eq!(trade.max_uses, 4);
+        assert_eq!(trade.xp, 1);
+        assert_eq!(trade.price_multiplier, 0.0);
     }
 }
