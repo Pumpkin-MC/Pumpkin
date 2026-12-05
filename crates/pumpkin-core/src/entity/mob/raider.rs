@@ -76,6 +76,52 @@ pub trait Raider: PatrollingMonster {
             .store(can_join, Ordering::Relaxed);
     }
 
+    fn eligible_to_join_raid(&self) -> bool {
+        let living = &self.get_mob_entity().living_entity;
+        self.can_join_raid()
+            && living.is_alive()
+            && living.no_action_time.load(Ordering::Relaxed) <= 2400
+    }
+
+    /// Vanilla Raider.aiStep, before the normal mob AI increments the idle timer.
+    fn tick_raid_membership(&self) {
+        let mob = self.get_mob_entity();
+        if !self.can_join_raid() || !mob.living_entity.is_alive() {
+            return;
+        }
+        if self.current_raid_matches(|_| true) {
+            if mob.get_target().as_ref().is_some_and(|target| {
+                let ty = target.get_entity().entity_type;
+                ty == &EntityType::PLAYER || ty == &EntityType::IRON_GOLEM
+            }) {
+                mob.living_entity.no_action_time.store(0, Ordering::Relaxed);
+            }
+            return;
+        }
+        let entity = self.get_entity();
+        let world = entity.world.load();
+        if world.get_world_age() % 20 != 0 || !self.eligible_to_join_raid() {
+            return;
+        }
+        let mut raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self
+            .get_raider_data()
+            .raid_id
+            .load()
+            .is_some_and(|id| raids.get(id).is_some())
+        {
+            return;
+        }
+        if let Some(raid) = raids.get_raid_at_mut(&entity.block_pos.load())
+            && let Some(member) = world.get_entity_by_uuid(entity.entity_uuid)
+        {
+            raid.join_raid(raid.get_groups_spawned(), entity.entity_uuid, &member);
+        }
+    }
+
     fn get_wave(&self) -> i32 {
         self.get_raider_data().wave.load(Ordering::Relaxed)
     }

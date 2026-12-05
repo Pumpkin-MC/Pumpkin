@@ -736,21 +736,12 @@ impl Raids {
 
     #[must_use]
     pub fn get_raid_at(&self, pos: &BlockPos) -> Option<&Raid> {
-        let pos_f64 = pos.to_f64();
-        self.raid_map.values().find(|r| {
-            r.is_active()
-                && r.center.to_f64().squared_distance_to_vec(&pos_f64)
-                    <= Raid::VALID_RAID_RADIUS_SQR
-        })
+        self.get_nearby_raid(pos, Raid::VALID_RAID_RADIUS_SQR)
     }
 
     pub fn get_raid_at_mut(&mut self, pos: &BlockPos) -> Option<&mut Raid> {
-        let pos_f64 = pos.to_f64();
-        self.raid_map.values_mut().find(|r| {
-            r.is_active()
-                && r.center.to_f64().squared_distance_to_vec(&pos_f64)
-                    <= Raid::VALID_RAID_RADIUS_SQR
-        })
+        let id = self.get_raid_at(pos)?.id;
+        self.get_mut(id)
     }
 
     #[must_use]

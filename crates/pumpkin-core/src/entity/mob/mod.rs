@@ -547,7 +547,9 @@ impl MobEntity {
 
     /// Vanilla `Mob.serverAiStep`: sensing, goals, navigation and controls.
     pub fn server_ai_step(&self, mob: &dyn Mob, caller: &dyn EntityBase) {
-        self.living_entity.no_action_time.fetch_add(1, Relaxed);
+        self.living_entity
+            .no_action_time
+            .fetch_add(if mob.as_raider().is_some() { 2 } else { 1 }, Relaxed);
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
 
@@ -2235,7 +2237,11 @@ pub trait Mob: EntityBase + Send + Sync {
         self.play_default_swim_sound(volume);
     }
 
-    fn before_mob_ai_step(&self) {}
+    fn before_mob_ai_step(&self) {
+        if let Some(raider) = self.as_raider() {
+            raider.tick_raid_membership();
+        }
+    }
 
     fn mob_ai_step(&self) {}
 
@@ -2722,9 +2728,15 @@ pub trait Mob: EntityBase + Send + Sync {
     fn finalize_spawn(
         &self,
         world: &Arc<World>,
-        _reason: crate::entity::mob::spawn::EntitySpawnReason,
+        reason: crate::entity::mob::spawn::EntitySpawnReason,
         group_data: Option<spawn::SpawnGroupData>,
     ) -> Option<spawn::SpawnGroupData> {
+        if let Some(raider) = self.as_raider() {
+            raider.set_can_join_raid(
+                self.get_entity().entity_type != &EntityType::WITCH
+                    || reason != spawn::EntitySpawnReason::Natural,
+            );
+        }
         self.default_finalize_spawn(world, group_data)
     }
 

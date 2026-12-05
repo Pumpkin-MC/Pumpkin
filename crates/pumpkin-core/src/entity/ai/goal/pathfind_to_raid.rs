@@ -7,8 +7,6 @@ use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::util::default_random_pos;
 use crate::entity::mob::Mob;
 
-const MAX_RECRUIT_IDLE_TICKS: i32 = 2400;
-
 pub struct PathfindToRaidGoal {
     recruitment_tick: AtomicI32,
     speed_modifier: f64,
@@ -101,7 +99,6 @@ impl Goal for PathfindToRaidGoal {
                 let Some(raider) = candidate.get_mob().and_then(Mob::as_raider) else {
                     continue;
                 };
-                let living = &raider.get_mob_entity().living_entity;
                 let already_in_raid = raider
                     .get_raider_data()
                     .raid_id
@@ -109,9 +106,7 @@ impl Goal for PathfindToRaidGoal {
                     .and_then(|id| raids.get(id))
                     .is_some_and(crate::world::raid::Raid::is_active);
                 if !already_in_raid
-                    && living.is_alive()
-                    && raider.can_join_raid()
-                    && living.no_action_time.load(Ordering::Relaxed) <= MAX_RECRUIT_IDLE_TICKS
+                    && raider.eligible_to_join_raid()
                     && let Some(raid) = raids.get_mut(raid_id)
                 {
                     raid.join_raid(
@@ -164,6 +159,46 @@ mod tests {
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::{Difficulty, math::position::BlockPos};
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn isolated_raider_joins_the_closest_raid_on_the_world_clock()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::mob::{illusioner::IllusionerEntity, spawn::EntitySpawnReason};
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let mob = IllusionerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ILLUSIONER,
+        ));
+        mob.finalize_spawn(&world, EntitySpawnReason::Command, None);
+        world.spawn_entity(mob.clone());
+        {
+            let mut raids = world.raids.lock().map_err(|e| e.to_string())?;
+            for (id, distance) in [(1, 90), (2, 40)] {
+                let mut raid = Raid::new(id, BlockPos::new(distance, 64, 0), Difficulty::Normal);
+                raid.groups_spawned = 3;
+                raids.raid_map.insert(id, raid);
+            }
+        }
+        world
+            .level_time
+            .lock()
+            .map_err(|e| e.to_string())?
+            .world_age = 19;
+        mob.before_mob_ai_step();
+        assert_eq!(mob.get_raider_data().raid_id.load(), None);
+        world
+            .level_time
+            .lock()
+            .map_err(|e| e.to_string())?
+            .world_age = 20;
+        mob.before_mob_ai_step();
+        assert_eq!(mob.get_raider_data().raid_id.load(), Some(2));
+        assert_eq!(mob.get_wave(), 3);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn recruits_only_living_eligible_raiders_within_vanilla_idle_limit()
