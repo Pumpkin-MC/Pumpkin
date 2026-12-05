@@ -1080,7 +1080,7 @@ impl MobEntity {
     }
 
     pub fn is_breeding_ready(&self) -> bool {
-        self.living_entity.entity.age.load(Relaxed) >= 0
+        self.living_entity.entity.age.load(Relaxed) == 0
             && self.breeding_cooldown.load(Relaxed) <= 0
     }
 
@@ -2543,7 +2543,11 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_ambient_sound_interval(&self) -> i32 {
-        MobEntity::DEFAULT_AMBIENT_SOUND_INTERVAL
+        if self.as_animal().is_some() {
+            crate::entity::passive::animal::DEFAULT_AMBIENT_SOUND_INTERVAL
+        } else {
+            MobEntity::DEFAULT_AMBIENT_SOUND_INTERVAL
+        }
     }
 
     fn play_ambient_sound(&self) {
@@ -3526,9 +3530,13 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn set_breeding_cooldown(&self, ticks: i32) {
-        self.get_mob_entity()
-            .breeding_cooldown
-            .store(ticks, Relaxed);
+        if let Some(ageable) = self.as_ageable() {
+            ageable.set_age(ticks);
+        } else {
+            self.get_mob_entity()
+                .breeding_cooldown
+                .store(ticks, Relaxed);
+        }
     }
 
     fn is_panicking(&self) -> bool {
