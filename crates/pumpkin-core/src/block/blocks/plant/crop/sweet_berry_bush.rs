@@ -70,21 +70,27 @@ impl BlockBehaviour for SweetBerryBushBlock {
                             )
                         },
                     );
-                if let Some(player_arc) = args.world.get_player_by_uuid(args.player.gameprofile.id)
-                    && let Some(server) = args.world.server.upgrade()
-                {
-                    let mut event = crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent {
-                        player: player_arc,
-                        block_pos: *args.position,
-                        harvested_items: drops.clone(),
-                        cancelled: false,
-                    };
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled {
-                        return BlockActionResult::Pass;
-                    }
-                    drops = event.harvested_items;
+                let Some(player_arc) = args.world.get_player_by_uuid(args.player.gameprofile.id)
+                else {
+                    return BlockActionResult::Pass;
+                };
+                let event = crate::plugin::api::events::player::player_harvest_block::PlayerHarvestBlockEvent {
+                    player: player_arc,
+                    block_pos: *args.position,
+                    harvested_items: drops.clone(),
+                    cancelled: false,
+                };
+                let Some(event) =
+                    args.world
+                        .fire_block_event(args.position, &Block::SWEET_BERRY_BUSH, event)
+                else {
+                    return BlockActionResult::Pass;
+                };
+                // handlers may move the player
+                if !Arc::ptr_eq(&args.player.world(), args.world) {
+                    return BlockActionResult::Pass;
                 }
+                drops = event.harvested_items;
                 props.age = 1;
                 for stack in drops {
                     args.world.drop_stack(args.position, stack);

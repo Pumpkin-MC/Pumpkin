@@ -6370,6 +6370,7 @@ impl World {
         self.break_block_inner(position, None, flags, Some(expected))
     }
 
+    #[expect(clippy::too_many_lines)]
     fn break_block_inner(
         self: &Arc<Self>,
         position: &BlockPos,
@@ -6413,7 +6414,12 @@ impl World {
         if let Some(server) = self.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        // event handlers may replace the block or move the player
+        let unchanged = |expected: BlockStateId| {
+            self.get_block_state_id(position) == expected
+                && cause.is_none_or(|player| Arc::ptr_eq(&player.world(), self))
+        };
+        if event.cancelled || !unchanged(broken_block_state.id) {
             return None;
         }
 
@@ -6451,6 +6457,10 @@ impl World {
                 ..Default::default()
             };
             crate::block::drop_loot(self, broken_block, position, true, &params);
+            // TODO: vanilla removes the block before `playerDestroy` drops its loot
+            if committed.is_none() && !unchanged(broken_block_state.id) {
+                return None;
+            }
         }
 
         let block_entity = cause
@@ -7268,6 +7278,22 @@ impl World {
     pub fn get_block_and_state_id(&self, position: &BlockPos) -> (&'static Block, BlockStateId) {
         let id = self.get_block_state_id(position);
         (Block::from_state_id(id), id)
+    }
+
+    /// Fires `event` and returns it, or `None` if it was cancelled, `block` is not at `position`,
+    /// or a handler changed the state there.
+    pub fn fire_block_event<E>(&self, position: &BlockPos, block: &Block, mut event: E) -> Option<E>
+    where
+        E: crate::plugin::api::events::Payload + crate::plugin::api::events::Cancellable + 'static,
+    {
+        let state_id = self.get_block_state_id(position);
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        (!event.cancelled()
+            && Block::from_state_id(state_id) == block
+            && self.get_block_state_id(position) == state_id)
+            .then_some(event)
     }
 
     /// Updates neighboring blocks of a block with a specified source block

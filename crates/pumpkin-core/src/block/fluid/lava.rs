@@ -124,16 +124,15 @@ impl FlowingLava {
                 return false;
             }
             if below_is_soul_soil && world.get_block(&neighbor_pos) == &Block::BLUE_ICE {
-                if let Some(server) = world.server.upgrade() {
-                    let mut event =
-                        crate::plugin::api::events::block::block_form::BlockFormEvent::new(
-                            *block_pos,
-                            &Block::BASALT,
-                        );
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    if event.cancelled {
-                        return false;
-                    }
+                let event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+                    *block_pos,
+                    &Block::BASALT,
+                );
+                if world
+                    .fire_block_event(block_pos, &Block::LAVA, event)
+                    .is_none()
+                {
+                    return false;
                 }
                 world.set_block_state(
                     block_pos,
