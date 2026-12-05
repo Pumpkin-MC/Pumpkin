@@ -96,6 +96,44 @@ pub struct GenerationSchedule {
     generation_pool: Arc<rayon::ThreadPool>,
 }
 
+/// Generation threads for `cpus` cores.
+///
+/// On Linux they run at idle priority (see [`start_generation_thread`]): they only get CPU time
+/// that the tick, the network and the rest of the server don't want, so generation can use every
+/// core without slowing the tick. Elsewhere they would compete with the tick on equal terms, so
+/// they keep half the cores.
+const fn generation_thread_count(cpus: usize) -> usize {
+    let threads = if cfg!(target_os = "linux") {
+        cpus
+    } else {
+        cpus / 2
+    };
+    if threads < 2 {
+        2
+    } else if threads > 16 {
+        16
+    } else {
+        threads
+    }
+}
+
+/// Runs when a generation thread starts: on Linux, moves it to `SCHED_IDLE`.
+fn start_generation_thread() {
+    #[cfg(target_os = "linux")]
+    {
+        let param = libc::sched_param { sched_priority: 0 };
+        // SAFETY: `pid` 0 is the calling thread, `SCHED_IDLE` takes a priority of 0, and `param`
+        // is a valid `sched_param` on the stack that `sched_setscheduler` only reads.
+        let result = unsafe { libc::sched_setscheduler(0, libc::SCHED_IDLE, &raw const param) };
+        if result != 0 {
+            debug!(
+                "Could not move a chunk generation thread to idle priority: {}",
+                std::io::Error::last_os_error()
+            );
+        }
+    }
+}
+
 impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk);
@@ -150,11 +188,12 @@ impl GenerationSchedule {
         ));
 
         let cpus = thread::available_parallelism().map_or(1, std::num::NonZero::get);
-        let gen_threads = (cpus / 2).clamp(2, 16);
+        let gen_threads = generation_thread_count(cpus);
         let generation_pool = Arc::new(
             rayon::ThreadPoolBuilder::new()
                 .num_threads(gen_threads)
                 .thread_name(|i| format!("ChunkGen-{i}"))
+                .start_handler(|_| start_generation_thread())
                 .build()
                 .expect("Failed to build Chunk Generation ThreadPool"),
         );
@@ -1840,5 +1879,20 @@ impl GenerationSchedule {
             }
         }
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::generation_thread_count;
+
+    #[test]
+    fn generation_uses_every_core_where_it_runs_at_idle_priority() {
+        let linux = cfg!(target_os = "linux");
+        assert_eq!(generation_thread_count(1), 2);
+        assert_eq!(generation_thread_count(2), 2);
+        assert_eq!(generation_thread_count(4), if linux { 4 } else { 2 });
+        assert_eq!(generation_thread_count(12), if linux { 12 } else { 6 });
+        assert_eq!(generation_thread_count(64), 16);
     }
 }
