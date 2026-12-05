@@ -489,36 +489,14 @@ fn sort_records(records: &mut [PoiRecord], center: BlockPos) {
     });
 }
 
-fn sections_at_distance(section: SectionPos, distance: i32) -> Vec<SectionPos> {
-    if distance == 0 {
-        return vec![section];
-    }
-
-    let mut result = Vec::new();
-    for dx in -distance..=distance {
-        let dx_abs = dx.abs();
-        for dy in -distance..=distance {
-            let remaining = distance - dx_abs - dy.abs();
-            if remaining < 0 {
-                continue;
-            }
-            if remaining == 0 {
-                result.push(SectionPos::new(section.x + dx, section.y + dy, section.z));
-            } else {
-                result.push(SectionPos::new(
-                    section.x + dx,
-                    section.y + dy,
-                    section.z + remaining,
-                ));
-                result.push(SectionPos::new(
-                    section.x + dx,
-                    section.y + dy,
-                    section.z - remaining,
-                ));
-            }
-        }
-    }
-    result
+/// One step of vanilla's SectionTracker reaches all 26 neighboring sections.
+fn sections_at_distance(section: SectionPos, distance: i32) -> impl Iterator<Item = SectionPos> {
+    BlockPos::between_closed_coords(
+        -distance, -distance, -distance, distance, distance, distance,
+    )
+    .map(|offset| offset.0)
+    .filter(move |v| v.x.abs().max(v.y.abs()).max(v.z.abs()) == distance)
+    .map(move |v| SectionPos::new(section.x + v.x, section.y + v.y, section.z + v.z))
 }
 
 /// Region-based POI storage using MCA format
@@ -813,15 +791,20 @@ impl PoiStorage {
     pub const MAX_VILLAGE_DISTANCE: i32 = 6;
 
     pub fn sections_to_village(&mut self, section: SectionPos) -> i32 {
-        for distance in 0..=Self::MAX_VILLAGE_DISTANCE {
-            if sections_at_distance(section, distance)
-                .into_iter()
+        self.distance_to_village_within(section, Self::MAX_VILLAGE_DISTANCE)
+            .unwrap_or(Self::MAX_VILLAGE_DISTANCE + 1)
+    }
+
+    pub fn is_close_to_village(&mut self, section: SectionPos, distance: i32) -> bool {
+        distance <= Self::MAX_VILLAGE_DISTANCE
+            && self.distance_to_village_within(section, distance).is_some()
+    }
+
+    fn distance_to_village_within(&mut self, section: SectionPos, limit: i32) -> Option<i32> {
+        (0..=limit).find(|distance| {
+            sections_at_distance(section, *distance)
                 .any(|candidate| self.is_village_center(candidate))
-            {
-                return distance;
-            }
-        }
-        Self::MAX_VILLAGE_DISTANCE + 1
+        })
     }
 
     pub fn refresh_section(&mut self, section: SectionPos, found: &[(BlockPos, PoiType)]) {
@@ -1189,6 +1172,10 @@ mod tests {
             storage.take(&|poi_type| poi_type == PoiType::Home, &|_, _| true, home, 1),
             Some(home)
         );
+        let diagonal = SectionPos::new(origin.x + 1, origin.y - 1, origin.z + 1);
+        assert_eq!(storage.sections_to_village(diagonal), 1);
+        assert!(storage.is_close_to_village(diagonal, 1));
+        assert!(!storage.is_close_to_village(diagonal, 0));
         assert_eq!(storage.sections_to_village(origin), 0);
         assert_eq!(
             storage.sections_to_village(SectionPos::new(origin.x + 3, origin.y, origin.z)),
