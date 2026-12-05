@@ -475,7 +475,7 @@ mod tests {
         let mut saved = NbtCompound::new();
         shot.write_nbt(&mut saved);
         assert_eq!(saved.get_byte("PierceLevel"), Some(2));
-        arrow.set_base_damage(0.2);
+        arrow.set_base_damage(0.125);
         shot.get_entity().set_pos(Vector3::new(0.5, 65.0, 0.5));
         shot.get_entity()
             .velocity
