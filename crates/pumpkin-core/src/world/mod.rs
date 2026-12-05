@@ -299,6 +299,7 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
+    pub(crate) random: std::sync::Mutex<pumpkin_util::random::legacy_rand::LegacyRand>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
     pub scoreboard: std::sync::Mutex<Scoreboard>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -503,6 +504,9 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
+            random: std::sync::Mutex::new(
+                pumpkin_util::random::legacy_rand::LegacyRand::from_seed(get_seed()),
+            ),
             scoreboard: std::sync::Mutex::new(Scoreboard::default()),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
@@ -2960,6 +2964,24 @@ impl World {
                 && (range < 0.0
                     || player.get_entity().pos.load().squared_distance_to_vec(&pos) < range * range)
         })
+    }
+
+    pub(crate) fn loaded_and_entity_can_stand_on_face(
+        &self,
+        pos: &BlockPos,
+        entity: &dyn EntityBase,
+        face: BlockDirection,
+    ) -> bool {
+        let Some(state) = self.get_block_state_if_loaded(pos) else {
+            return false;
+        };
+        if state.id.to_block() == &Block::POWDER_SNOW {
+            crate::block::blocks::powder_snow::collision_shape_for_entity(entity, pos).is_some_and(
+                |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
+            )
+        } else {
+            state.is_collision_face_full(face)
+        }
     }
 
     pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {

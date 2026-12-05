@@ -150,8 +150,7 @@ fn dismount_poses(passenger: &dyn EntityBase) -> &'static [EntityPose] {
 
 /// Vanilla `getLocalBoundsForPose` moved to `location`.
 fn pose_box(passenger: &dyn EntityBase, pose: EntityPose, location: Vector3<f64>) -> BoundingBox {
-    let dimensions = passenger.get_entity().get_dimensions(pose);
-    BoundingBox::new_from_pos(location.x, location.y, location.z, &dimensions)
+    passenger.get_entity().dismount_candidate(location, pose).1
 }
 
 /// Vanilla `DismountHelper.canDismountTo(level, passenger, box)`.

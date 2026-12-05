@@ -128,6 +128,8 @@ const LEASH_RESTORE_TIMEOUT: i32 = 100;
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
 
+pub(crate) const COLLISION_QUERY_MARGIN: f64 = 1.0E-7;
+
 const MAX_LOADED_MOTION: f64 = 10.0;
 const MAX_HORIZONTAL_POSITION: f64 = 3.000_051_2E7;
 const MAX_VERTICAL_POSITION: f64 = 2.0E7;
@@ -696,6 +698,22 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         projectile_deflection::default_deflection(self.get_entity())
     }
 
+    fn on_redirect_projectile(&self, projectile: &dyn EntityBase) {
+        let Some(owner) = self.get_projectile_owner() else {
+            return;
+        };
+        let world = self.get_entity().world.load();
+        let shooter = owner.get(&world);
+        projectile_deflection::deflect(
+            projectile,
+            ProjectileDeflection::AimDeflect,
+            shooter.as_deref(),
+            owner.uuid(),
+            true,
+            Vector3::new(1.0, 1.0, 1.0),
+        );
+    }
+
     /// Whether a projectile that hit this entity bounces off or stops, `was_hurt` telling if the
     /// hit did damage. Endermen let missed projectiles fly on.
     fn projectile_receives_side_effects_on_hit(&self, _was_hurt: bool) -> bool {
@@ -1157,6 +1175,18 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().move_entity(caller, motion);
     }
 
+    fn move_by_shulker(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+        if caller.get_player().is_some() {
+            self.get_entity().move_by_shulker(caller, motion);
+        } else {
+            self.move_entity(caller, motion);
+        }
+    }
+
+    fn on_started_riding(&self) {}
+
+    fn on_stopped_riding(&self) {}
+
     fn is_pushable(&self) -> bool {
         false
     }
@@ -1172,6 +1202,9 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn push(&self, entity: &dyn EntityBase) {
+        if self.get_mob().is_some_and(|mob| !mob.mob_can_push()) {
+            return;
+        }
         // Vanilla `LivingEntity.push`: sleeping entities neither push nor get pushed here.
         if self.get_living_entity().is_some()
             && self.get_entity().pose.load() == EntityPose::Sleeping
@@ -1593,7 +1626,7 @@ pub struct Entity {
     /// Indicates whether the entity is flying due to a fall
     pub fall_flying: AtomicBool,
     /// The entity's current velocity vector, aka knockback
-    pub velocity: AtomicCell<Vector3<f64>>,
+    pub velocity: EntityVelocity,
     /// Tracks a horizontal collision
     pub horizontal_collision: AtomicBool,
     pub vertical_collision: AtomicBool,
@@ -1619,6 +1652,7 @@ pub struct Entity {
     pub pose: AtomicCell<EntityPose>,
     /// The bounding box of an entity (hitbox)
     pub bounding_box: EntityBoundingBox,
+    pub(crate) behavior: Option<Arc<dyn EntityBehavior>>,
     ///The size (width and height) of the bounding box
     pub entity_dimension: AtomicCell<EntityDimensions>,
     /// Vanilla `getDefaultDimensions` when it differs from the type size (baby, slime, ...)
@@ -1721,6 +1755,59 @@ pub struct Entity {
     pub last_sent_velocity: AtomicCell<Vector3<f64>>,
     /// Persistent custom data container for plugins
     pub custom_data: std::sync::Mutex<NbtCompound>,
+}
+
+/// Overrides needed by position and size APIs that operate directly on `Entity`.
+/// Implementations own shared state, without a reference back to the entity.
+pub(crate) trait EntityBehavior: Send + Sync {
+    fn position(&self, _entity: &Entity, position: Vector3<f64>) -> Vector3<f64> {
+        position
+    }
+
+    fn dismount_position(&self, position: Vector3<f64>) -> Vector3<f64> {
+        position
+    }
+
+    fn height_scale(&self) -> f32 {
+        1.0
+    }
+
+    fn bounding_box(&self, _entity: &Entity, _position: Vector3<f64>) -> Option<BoundingBox> {
+        None
+    }
+
+    fn on_position_changed(&self, _entity: &Entity, _old: BlockPos) {}
+
+    fn sanitize_scale(&self, scale: f32) -> f32 {
+        scale
+    }
+
+    fn renders_fire(&self) -> bool {
+        true
+    }
+
+    fn affected_by_blocks_without_physics(&self) -> bool {
+        false
+    }
+}
+
+/// Entity motion, including vanilla shulkers' no-op `setDeltaMovement`.
+pub struct EntityVelocity {
+    value: AtomicCell<Vector3<f64>>,
+    movable: bool,
+}
+
+impl EntityVelocity {
+    #[must_use]
+    pub fn load(&self) -> Vector3<f64> {
+        self.value.load()
+    }
+
+    pub fn store(&self, value: Vector3<f64>) {
+        if self.movable {
+            self.value.store(value);
+        }
+    }
 }
 
 /// Entity bounds that keep the world's spatial queries current when written.
@@ -1925,11 +2012,15 @@ impl Entity {
             head_yaw: AtomicCell::new(0.0),
             body_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
-            velocity: AtomicCell::new(Vector3::new(0.0, 0.0, 0.0)),
+            velocity: EntityVelocity {
+                value: AtomicCell::new(Vector3::default()),
+                movable: true,
+            },
             pose: AtomicCell::new(EntityPose::Standing),
             bounding_box,
             entity_dimension: AtomicCell::new(bounding_box_size),
             default_dimensions: AtomicCell::new(None),
+            behavior: None,
             scale: AtomicCell::new(1.0),
             invulnerable: AtomicBool::new(false),
             damage_immunities: std::sync::Mutex::new(Vec::new()),
@@ -2351,7 +2442,13 @@ impl Entity {
         {
             return EntityDimensions::new(default.width, 1.0, 0.85);
         }
-        default.scale(self.scale.load())
+        let mut dimensions = default.scale(self.scale.load());
+        if let Some(behavior) = &self.behavior {
+            let height_scale = behavior.height_scale();
+            dimensions.height *= height_scale;
+            dimensions.eye_height *= height_scale;
+        }
+        dimensions
     }
 
     /// Vanilla `getEyeHeight`: of the current size, which follows the pose
@@ -2359,18 +2456,50 @@ impl Entity {
         f64::from(self.entity_dimension.load().eye_height)
     }
 
+    fn current_bounding_box(
+        &self,
+        position: Vector3<f64>,
+        dimensions: &EntityDimensions,
+    ) -> BoundingBox {
+        self.behavior
+            .as_ref()
+            .and_then(|behavior| behavior.bounding_box(self, position))
+            .unwrap_or_else(|| Self::make_bounding_box(self.entity_type, position, dimensions))
+    }
+
+    fn dismount_candidate(
+        &self,
+        position: Vector3<f64>,
+        pose: EntityPose,
+    ) -> (Vector3<f64>, BoundingBox) {
+        let dimensions = self.get_dimensions(pose);
+        let position = self
+            .behavior
+            .as_ref()
+            .map_or(position, |behavior| behavior.dismount_position(position));
+        let bounds = self
+            .behavior
+            .as_ref()
+            .and_then(|behavior| behavior.bounding_box(self, position))
+            .unwrap_or_else(|| {
+                BoundingBox::new_from_pos(position.x, position.y, position.z, &dimensions)
+            });
+        (position, bounds)
+    }
+
     /// Updates the entity's position, block position, and chunk position.
     ///
     /// This function calculates the new position, block position, and chunk position based on the provided coordinates. If any of these values change, the corresponding fields are updated.
     pub fn set_pos(&self, new_position: Vector3<f64>) {
+        let new_position = self.behavior.as_ref().map_or(new_position, |behavior| {
+            behavior.position(self, new_position)
+        });
+        let old_block_pos = self.block_pos.load();
         let pos = self.pos.load();
         if pos != new_position {
             self.pos.store(new_position);
-            self.bounding_box.store(Self::make_bounding_box(
-                self.entity_type,
-                new_position,
-                &self.entity_dimension.load(),
-            ));
+            self.bounding_box
+                .store(self.current_bounding_box(new_position, &self.entity_dimension.load()));
 
             let floor_x = new_position.x.floor() as i32;
             let floor_y = new_position.y.floor() as i32;
@@ -2400,6 +2529,9 @@ impl Entity {
                         get_section_cord(new_block_pos.z),
                     ));
                 }
+            }
+            if let Some(behavior) = &self.behavior {
+                behavior.on_position_changed(self, old_block_pos);
             }
         }
     }
@@ -2514,27 +2646,29 @@ impl Entity {
             {
                 let distance_to_ground = bounding_box.min.y - grounded_box.min.y;
                 let stepped = step_from_ground - Vector3::new(0.0, distance_to_ground, 0.0);
-                let on_ground = movement.y != stepped.y && movement.y < 0.0;
-                self.vertical_collision
-                    .store(movement.y != stepped.y, Ordering::SeqCst);
-                self.on_ground.store(on_ground, Ordering::SeqCst);
-                // Vanilla checks support after the step, the pre-step support is stale.
-                let supporting = on_ground
-                    .then(|| {
-                        let area = Self::support_test_area(&bounding_box.shift(stepped))
-                            .expand_towards(-stepped.x, 0.0, -stepped.z);
-                        let (collisions, block_positions) =
-                            self.world.load().get_block_collisions(area, caller);
-                        Self::supporting_block_after(
-                            &collisions,
-                            &block_positions,
-                            &bounding_box,
-                            stepped,
-                            self.pos.load(),
-                        )
-                    })
-                    .flatten();
-                self.supporting_block_pos.store(supporting);
+                if movement.y != 0.0 || self.entity_type != &EntityType::PLAYER {
+                    let on_ground = movement.y != stepped.y && movement.y < 0.0;
+                    self.vertical_collision
+                        .store(movement.y != stepped.y, Ordering::SeqCst);
+                    self.on_ground.store(on_ground, Ordering::SeqCst);
+                    // Vanilla checks support after the step, the pre-step support is stale.
+                    let supporting = on_ground
+                        .then(|| {
+                            let area = Self::support_test_area(&bounding_box.shift(stepped))
+                                .expand_towards(-stepped.x, 0.0, -stepped.z);
+                            let (collisions, block_positions) =
+                                self.world.load().get_block_collisions(area, caller);
+                            Self::supporting_block_after(
+                                &collisions,
+                                &block_positions,
+                                &bounding_box,
+                                stepped,
+                                self.pos.load(),
+                            )
+                        })
+                        .flatten();
+                    self.supporting_block_pos.store(supporting);
+                }
                 self.horizontal_collision.store(
                     movement.x != stepped.x || movement.z != stepped.z,
                     Ordering::SeqCst,
@@ -2647,19 +2781,24 @@ impl Entity {
         caller: &dyn EntityBase,
         entity_colliders: &[BoundingBox],
     ) -> Vector3<f64> {
-        self.vertical_collision.store(false, Ordering::SeqCst);
+        if self.entity_type != &EntityType::PLAYER {
+            self.vertical_collision.store(false, Ordering::SeqCst);
+        }
         if movement.length_squared() == 0.0 {
             return movement;
         }
         let collision = self.collide_with_entities(movement, caller, entity_colliders);
         // Vanilla `onGround`: stopped while moving down, even with no supporting block found.
-        self.on_ground
-            .store(collision.vertical && movement.y < 0.0, Ordering::SeqCst);
-        self.supporting_block_pos.store(collision.supporting);
+        // Vanilla keeps remote players' ground state on purely horizontal movement.
+        if movement.y != 0.0 || self.entity_type != &EntityType::PLAYER {
+            self.on_ground
+                .store(collision.vertical && movement.y < 0.0, Ordering::SeqCst);
+            self.supporting_block_pos.store(collision.supporting);
+            self.vertical_collision
+                .store(collision.vertical, Ordering::SeqCst);
+        }
         self.horizontal_collision
             .store(collision.horizontal, Ordering::SeqCst);
-        self.vertical_collision
-            .store(collision.vertical, Ordering::SeqCst);
         collision.movement
     }
 
@@ -3399,8 +3538,21 @@ impl Entity {
     // Move by a delta, adjust for collisions, and send
 
     // Does not send movement. That must be done separately
-    pub fn move_entity(&self, caller: &dyn EntityBase, mut motion: Vector3<f64>) {
-        if caller.get_player().is_some() {
+    pub fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+        self.move_entity_internal(caller, motion, false);
+    }
+
+    pub(crate) fn move_by_shulker(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+        self.move_entity_internal(caller, motion, true);
+    }
+
+    fn move_entity_internal(
+        &self,
+        caller: &dyn EntityBase,
+        mut motion: Vector3<f64>,
+        shulker_move: bool,
+    ) {
+        if caller.get_player().is_some() && !shulker_move {
             return;
         }
 
@@ -4268,9 +4420,14 @@ impl Entity {
 
     #[must_use]
     pub fn is_on_fire(&self) -> bool {
-        !self.is_fire_immune()
-            && (self.fire_ticks.load(Ordering::Relaxed) > 0
-                || self.has_visual_fire.load(Ordering::Relaxed))
+        if self
+            .behavior
+            .as_ref()
+            .is_some_and(|behavior| !behavior.renders_fire())
+        {
+            return false;
+        }
+        self.fire_ticks.load(Ordering::Relaxed) > 0 || self.has_visual_fire.load(Ordering::Relaxed)
     }
 
     pub fn get_horizontal_facing(&self) -> HorizontalFacing {
@@ -4669,7 +4826,7 @@ impl Entity {
         let pose = pose as i32;
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(entity_data_key::POSE_INDEX, MetadataValue::Int(pose));
-        self.refresh_dimensions_into(&mut bedrock_meta);
+        self.refresh_dimensions_into(&mut bedrock_meta, true);
         self.set_synced_data(tracked_data::entity::DATA_POSE, VarInt(pose));
         self.send_bedrock_actor_data(&bedrock_meta);
     }
@@ -4696,19 +4853,22 @@ impl Entity {
     /// Vanilla `refreshDimensions`: size and bounding box for the current pose.
     pub fn refresh_dimensions(&self) {
         let mut metadata = SyncedActorDataList::new();
-        self.refresh_dimensions_into(&mut metadata);
+        self.refresh_dimensions_into(&mut metadata, true);
         self.send_bedrock_actor_data(&metadata);
     }
 
-    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList) {
+    pub(crate) fn refresh_dimensions_without_relocation(&self) {
+        let mut metadata = SyncedActorDataList::new();
+        self.refresh_dimensions_into(&mut metadata, false);
+        self.send_bedrock_actor_data(&metadata);
+    }
+
+    fn refresh_dimensions_into(&self, metadata: &mut SyncedActorDataList, relocate: bool) {
         let dimensions = self.get_dimensions(self.pose.load());
         let old = self.entity_dimension.swap(dimensions);
         // Vanilla `reapplyPosition`: the box is rebuilt even at the same size
-        self.bounding_box.store(Self::make_bounding_box(
-            self.entity_type,
-            self.pos.load(),
-            &dimensions,
-        ));
+        self.bounding_box
+            .store(self.current_bounding_box(self.pos.load(), &dimensions));
         metadata.set(
             entity_data_key::WIDTH,
             MetadataValue::Float(dimensions.width),
@@ -4717,7 +4877,8 @@ impl Entity {
             entity_data_key::HEIGHT,
             MetadataValue::Float(dimensions.height),
         );
-        if !self.first_tick.load(Ordering::Relaxed)
+        if relocate
+            && !self.first_tick.load(Ordering::Relaxed)
             && !self.no_physics.load(Ordering::Relaxed)
             && dimensions.width <= 4.0
             && dimensions.height <= 4.0
@@ -4888,6 +5049,7 @@ impl Entity {
     ) {
         // Update server-side position and bounding box
         self.set_pos(position);
+        let position = self.pos.load();
         if let Some(yaw) = yaw {
             self.yaw.store(yaw);
         }
@@ -4960,7 +5122,12 @@ impl Entity {
 
     #[must_use]
     pub fn is_affected_by_blocks(&self) -> bool {
-        !self.is_removed() && !self.no_physics.load(Ordering::Relaxed)
+        !self.is_removed()
+            && (!self.no_physics.load(Ordering::Relaxed)
+                || self
+                    .behavior
+                    .as_ref()
+                    .is_some_and(|behavior| behavior.affected_by_blocks_without_physics()))
     }
 
     #[must_use]
@@ -5900,6 +6067,7 @@ impl Entity {
             return false;
         }
 
+        passenger.on_started_riding();
         *passenger_entity
             .vehicle
             .lock()
@@ -6027,6 +6195,7 @@ impl Entity {
                 .get_entity()
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
+        passenger.on_started_riding();
         *passenger_entity
             .vehicle
             .lock()
@@ -6183,6 +6352,7 @@ impl Entity {
             }
             let vehicle_box = self.bounding_box.load();
             let passenger_entity = passenger.get_entity();
+            passenger.on_stopped_riding();
 
             // Pre-allocate teleport ID and block movement packets BEFORE sending
             // CSetPassengers. This prevents a race condition where the client receives
@@ -6257,6 +6427,8 @@ impl Entity {
                 self.dismount_target(vehicle.and_then(|vehicle| vehicle.upgrade()), &passenger);
 
             // Clean up any remaining reference to the dismounted passenger.
+            let (dismount_pos, _) =
+                passenger_entity.dismount_candidate(dismount_pos, passenger_entity.pose.load());
             passenger_entity.set_pos(dismount_pos);
 
             // Phase 2: Teleport to safety (unblocks movement)
@@ -6552,7 +6724,7 @@ impl Entity {
             );
             if pos.x.is_finite() && pos.y.is_finite() && pos.z.is_finite() {
                 self.set_pos(pos);
-                self.last_sent_pos.store(pos);
+                self.last_sent_pos.store(self.pos.load());
             }
         }
         if let Some(velocity) = nbt.get_list("Motion")
@@ -6725,7 +6897,12 @@ impl Entity {
         }
 
         // Check if visual fire should be sent
-        let should_render_fire = self.fire_ticks.load(Ordering::Relaxed) > 0 && !is_immune;
+        let should_render_fire = self.fire_ticks.load(Ordering::Relaxed) > 0
+            && !is_immune
+            && self
+                .behavior
+                .as_ref()
+                .is_none_or(|behavior| behavior.renders_fire());
         self.set_on_fire(should_render_fire);
 
         let riding_cooldown = self.riding_cooldown.load(Ordering::Relaxed);
@@ -7028,6 +7205,115 @@ mod dimension_tests {
 
     fn close(a: f64, b: f64) -> bool {
         (a - b).abs() < 1e-6
+    }
+
+    #[tokio::test]
+    async fn horizontal_shell_displacement_preserves_client_ground_state() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let shulker = crate::entity::mob::shulker::ShulkerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::SHULKER,
+        ));
+        world.spawn_entity(shulker.clone());
+        let player = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 65.0, 0.5),
+            &EntityType::PLAYER,
+        );
+        player
+            .on_ground
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(player.supporting_block_pos.load().is_none());
+        player.move_by_shulker(&player, Vector3::new(1.0, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        player.set_pos(Vector3::new(0.5, 64.5, 1.2));
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        shulker
+            .get_living_entity()
+            .ok_or("missing living entity")?
+            .set_health(0.0);
+        player.set_pos(Vector3::new(0.5, 65.0, 0.5));
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        player
+            .on_ground
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(!player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vertical_shell_displacement_lands_on_entities_without_a_supporting_block() -> TestResult
+    {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let shulker = crate::entity::mob::shulker::ShulkerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::SHULKER,
+        ));
+        world.spawn_entity(shulker);
+        let player = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 65.25, 0.5),
+            &EntityType::PLAYER,
+        );
+        player.move_by_shulker(&player, Vector3::new(0.0, -0.5, 0.0));
+        assert_eq!(player.pos.load().y, 65.0);
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(player.supporting_block_pos.load().is_none());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn vertical_shell_displacement_updates_player_support() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(
+            &pumpkin_util::math::position::BlockPos::new(0, 63, 0),
+            pumpkin_data::Block::STONE.default_state.id,
+            crate::world::BlockFlags::SKIP_BLOCK_ADDED_CALLBACK
+                | crate::world::BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        let player = Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PLAYER,
+        );
+        player
+            .on_ground
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        player.move_by_shulker(&player, Vector3::new(0.1, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        player.move_by_shulker(&player, Vector3::new(0.0, 0.25, 0.0));
+        assert!(!player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert!(player.supporting_block_pos.load().is_none());
+        player.move_by_shulker(&player, Vector3::new(0.0, -0.5, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            player.supporting_block_pos.load(),
+            Some(pumpkin_util::math::position::BlockPos::new(0, 63, 0))
+        );
+        player.move_by_shulker(&player, Vector3::new(1.0, 0.0, 0.0));
+        assert!(player.on_ground.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(
+            player.supporting_block_pos.load(),
+            Some(pumpkin_util::math::position::BlockPos::new(0, 63, 0))
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]
