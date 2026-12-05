@@ -3,7 +3,7 @@ use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::{VarInt, java::client::play::CProjectilePower};
+use pumpkin_protocol::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::LazyLock;
 use std::{
@@ -176,12 +176,6 @@ impl EntityBase for WindChargeEntity {
 
     fn on_deflection(&self, by_attack: bool) {
         self.thrown_item_entity.on_deflection(by_attack);
-        let entity = self.get_entity();
-        let power = self.thrown_item_entity.acceleration_power();
-        entity.world.load().send_to_tracking_players(
-            entity,
-            &CProjectilePower::new(VarInt(entity.entity_id), power, 0.0, 0.0),
-        );
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
