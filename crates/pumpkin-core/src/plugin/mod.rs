@@ -1610,6 +1610,7 @@ impl PluginManager {
     }
 
     /// Start loading a plugin asynchronously
+    #[allow(clippy::too_many_lines)]
     async fn start_loading_plugin(
         self: &Arc<Self>,
         server: &Arc<Server>,
