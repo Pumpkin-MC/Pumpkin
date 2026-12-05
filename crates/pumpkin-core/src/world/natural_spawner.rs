@@ -661,6 +661,7 @@ pub fn spawn_mobs_for_chunk_generation(
                                 crate::entity::mob::spawn::EntitySpawnReason::ChunkGeneration,
                                 group_data,
                             );
+                            entity.init_data_tracker();
                             world.spawn_entity_non_save(entity);
                             success = true;
                         }
@@ -860,6 +861,7 @@ pub fn spawn_category_for_position(
                         let max_group_size_reached = entity
                             .get_mob()
                             .is_some_and(|mob| mob.is_max_group_size_reached(group_size));
+                        entity.init_data_tracker();
                         world.spawn_entity_non_save(entity);
                         if cluster_size >= entity_type.limit_per_chunk {
                             return;
