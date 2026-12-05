@@ -5227,10 +5227,7 @@ impl World {
                 continue;
             };
             for entity in self_and_passengers(&root) {
-                match entity.get_mob() {
-                    Some(mob) => mob.mob_init_data_tracker(),
-                    None => entity.init_data_tracker(),
-                }
+                entity.init_loaded_data_tracker();
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
@@ -5915,6 +5912,18 @@ impl World {
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
+        self.spawn_entity_with(entity, |entity| entity.init_data_tracker())
+    }
+
+    pub(crate) fn spawn_loaded_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
+        self.spawn_entity_with(entity, |entity| entity.init_loaded_data_tracker())
+    }
+
+    fn spawn_entity_with(
+        self: &Arc<Self>,
+        entity: Arc<dyn EntityBase>,
+        initialize_tracker: impl FnOnce(&dyn EntityBase),
+    ) -> bool {
         let mut event = crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent::new(
             entity.get_entity().entity_id,
             entity.get_entity().entity_type.id.to_string(),
@@ -5928,7 +5937,7 @@ impl World {
             return false;
         }
 
-        entity.init_data_tracker();
+        initialize_tracker(entity.as_ref());
         self.add_entity_silent(entity)
     }
 

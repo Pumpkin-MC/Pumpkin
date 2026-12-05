@@ -383,6 +383,15 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         None
     }
 
+    /// Restore tracked metadata without rolling new equipment over loaded mob data.
+    fn init_loaded_data_tracker(&self) {
+        if let Some(mob) = self.get_mob() {
+            mob.mob_init_data_tracker();
+        } else {
+            self.init_data_tracker();
+        }
+    }
+
     fn init_data_tracker(&self) {
         let entity = self.get_entity();
 

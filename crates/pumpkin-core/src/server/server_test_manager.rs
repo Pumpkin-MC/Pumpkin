@@ -1620,12 +1620,12 @@ impl GameTestWorld for ServerGameTestWorld {
         root.get_entity()
             .body_yaw
             .store(root.get_entity().yaw.load());
-        if self.world.spawn_entity(root.clone()) {
+        if self.world.spawn_loaded_entity(root.clone()) {
             for entity in crate::entity::r#type::self_and_passengers(&root)
                 .into_iter()
                 .skip(1)
             {
-                self.world.spawn_entity(entity);
+                self.world.spawn_loaded_entity(entity);
             }
         }
         Ok(())

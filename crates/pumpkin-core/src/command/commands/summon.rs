@@ -94,7 +94,11 @@ impl CommandExecutor for SummonExecutor {
             );
         }
         for entity in entities {
-            world.spawn_entity(entity);
+            if self.has_nbt {
+                world.spawn_loaded_entity(entity);
+            } else {
+                world.spawn_entity(entity);
+            }
         }
 
         context.source.send_feedback(
@@ -147,6 +151,55 @@ mod tests {
     use crate::command::commands::fetchprofile;
     use crate::command::context::command_source::CommandSource;
     use std::sync::Arc;
+
+    #[tokio::test]
+    async fn explicit_summon_nbt_preserves_skeleton_equipment()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::{command::CommandSender, entity::ai::test_support};
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_nbt::compound::NbtCompound;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let source = CommandSender::Console.into_source(&server).with_silent();
+        let dispatcher = server.command_dispatcher.load();
+        for (x, nbt, item) in [
+            (1, "", Some("minecraft:bow")),
+            (2, " {}", None),
+            (
+                3,
+                r#" {equipment:{mainhand:{id:"minecraft:iron_sword",count:1}},drop_chances:{mainhand:1.0f}}"#,
+                Some("minecraft:iron_sword"),
+            ),
+        ] {
+            let command = format!("summon skeleton {x} 64 0{nbt}");
+            assert_eq!(dispatcher.execute_input(&command, &source).unwrap(), 1);
+            let entities = world.entities.load();
+            let skeleton = entities
+                .iter()
+                .find(|e| BlockPos::floored_v(e.get_entity().pos.load()).0.x == x)
+                .unwrap();
+            let mut data = NbtCompound::new();
+            skeleton.write_nbt(&mut data);
+            assert_eq!(
+                data.get_compound("equipment")
+                    .and_then(|equipment| equipment.get_compound("mainhand"))
+                    .and_then(|stack| stack.get_string("id")),
+                item,
+                "{command}"
+            );
+            if item == Some("minecraft:iron_sword") {
+                assert_eq!(
+                    data.get_compound("drop_chances")
+                        .and_then(|chances| chances.get_float("mainhand")),
+                    Some(1.0)
+                );
+            }
+        }
+        server.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn parse_summon_cat() {
