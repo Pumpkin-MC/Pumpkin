@@ -942,14 +942,12 @@ mod tests {
                 .loaded_chunks
                 .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
         }
-        {
+        let occupied = {
             let mut poi = world.portal_poi.lock().map_err(|e| e.to_string())?;
             poi.add_poi(home, PoiType::Home);
-            assert_eq!(
-                poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1),
-                Some(home)
-            )
+            poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1)
         };
+        assert_eq!(occupied, Some(home));
         raid.tick(&world);
         assert_eq!(raid.center, relocated);
         assert!(raid.is_active() && !raid.is_loss());
@@ -1049,14 +1047,12 @@ mod tests {
             raid.update_living_raiders(&world);
         }
         let home = living.entity.block_pos.load();
-        {
+        let occupied = {
             let mut poi = world.portal_poi.lock().map_err(|e| e.to_string())?;
             poi.add_poi(home, PoiType::Home);
-            assert_eq!(
-                poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1),
-                Some(home)
-            )
+            poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1)
         };
+        assert_eq!(occupied, Some(home));
         raid.update_living_raiders(&world);
         assert_eq!(outside.load(Relaxed), 29);
         assert_eq!(raid.get_total_raiders_alive(), 1);
