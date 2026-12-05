@@ -51,11 +51,30 @@ pub fn to_wit_nbt_tree(tag: NbtTag) -> WitNbtTree {
     WitNbtTree { root, tags }
 }
 
+const MAX_WIT_NBT_NODES: usize = 65_536;
+const MAX_WIT_NBT_DEPTH: usize = 512;
+
 pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
-    fn read_tag(index: u32, tags: &[WitNbtTag], visiting: &mut Vec<u32>) -> Result<NbtTag, String> {
+    fn read_tag(
+        index: u32,
+        tags: &[WitNbtTag],
+        visiting: &mut Vec<u32>,
+        remaining_nodes: &mut usize,
+    ) -> Result<NbtTag, String> {
         let Some(tag) = tags.get(index as usize) else {
             return Err(format!("NBT tag index {index} is out of bounds"));
         };
+        if visiting.len() >= MAX_WIT_NBT_DEPTH {
+            return Err(format!(
+                "NBT tag tree exceeds maximum depth limit of {MAX_WIT_NBT_DEPTH}"
+            ));
+        }
+        if *remaining_nodes == 0 {
+            return Err(format!(
+                "NBT tag tree exceeds maximum node limit of {MAX_WIT_NBT_NODES}"
+            ));
+        }
+        *remaining_nodes -= 1;
         if visiting.contains(&index) {
             return Err(format!("NBT tag tree contains a cycle at index {index}"));
         }
@@ -72,14 +91,14 @@ pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
             WitNbtTag::ListTag(value) => NbtTag::List(
                 value
                     .iter()
-                    .map(|value| read_tag(*value, tags, visiting))
+                    .map(|value| read_tag(*value, tags, visiting, remaining_nodes))
                     .collect::<Result<Vec<_>, _>>()?,
             ),
             WitNbtTag::Compound(value) => NbtTag::Compound(NbtCompound {
                 child_tags: value
                     .iter()
                     .map(|entry| {
-                        read_tag(entry.value, tags, visiting)
+                        read_tag(entry.value, tags, visiting, remaining_nodes)
                             .map(|value| (entry.key.clone().into(), value))
                     })
                     .collect::<Result<_, _>>()?,
@@ -91,5 +110,49 @@ pub fn from_wit_nbt_tree(tree: &WitNbtTree) -> Result<NbtTag, String> {
         Ok(tag)
     }
 
-    read_tag(tree.root, &tree.tags, &mut Vec::new())
+    let mut remaining_nodes = MAX_WIT_NBT_NODES;
+    read_tag(tree.root, &tree.tags, &mut Vec::new(), &mut remaining_nodes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn from_wit_nbt_tree_rejects_cycles() {
+        let tree = WitNbtTree {
+            root: 0,
+            tags: vec![WitNbtTag::ListTag(vec![0])],
+        };
+        let err = from_wit_nbt_tree(&tree).unwrap_err();
+        assert!(err.contains("cycle"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn from_wit_nbt_tree_rejects_dag_blowup() {
+        let mut tags = vec![WitNbtTag::Byte(1)];
+        for i in 0..20 {
+            tags.push(WitNbtTag::ListTag(vec![i, i]));
+        }
+        let tree = WitNbtTree {
+            root: (tags.len() - 1) as u32,
+            tags,
+        };
+        let err = from_wit_nbt_tree(&tree).unwrap_err();
+        assert!(err.contains("node limit"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn from_wit_nbt_tree_rejects_excessive_depth() {
+        let mut tags = vec![WitNbtTag::Byte(1)];
+        for i in 0..MAX_WIT_NBT_DEPTH {
+            tags.push(WitNbtTag::ListTag(vec![i as u32]));
+        }
+        let tree = WitNbtTree {
+            root: (tags.len() - 1) as u32,
+            tags,
+        };
+        let err = from_wit_nbt_tree(&tree).unwrap_err();
+        assert!(err.contains("depth limit"), "unexpected error: {err}");
+    }
 }
