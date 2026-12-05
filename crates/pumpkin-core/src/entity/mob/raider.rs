@@ -17,6 +17,7 @@ use crate::entity::ai::goal::{Controls, Goal, to_goal_ticks};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::mob::Mob;
 use crate::entity::mob::patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster};
+use crate::world::World;
 use crate::world::raid::Raid;
 
 #[must_use]
@@ -82,6 +83,21 @@ pub trait Raider: PatrollingMonster {
         self.can_join_raid()
             && living.is_alive()
             && living.no_action_time.load(Ordering::Relaxed) <= 2400
+    }
+
+    /// Raid.updateRaiders samples once every 20 active ticks.
+    fn idled_outside_raid(&self, world: &World) -> bool {
+        let living = &self.get_mob_entity().living_entity;
+        if living.entity.tick_count.load(Ordering::Relaxed) <= 600 {
+            return false;
+        }
+        let outside = &self.get_raider_data().ticks_outside_raid;
+        if living.no_action_time.load(Ordering::Relaxed) > 2400
+            && !world.is_village(&living.entity.block_pos.load())
+        {
+            outside.fetch_add(1, Ordering::Relaxed);
+        }
+        outside.load(Ordering::Relaxed) >= 30
     }
 
     /// Vanilla Raider.aiStep, before the normal mob AI increments the idle timer.

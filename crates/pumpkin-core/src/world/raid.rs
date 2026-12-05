@@ -1,5 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use uuid::Uuid;
 
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -418,8 +419,13 @@ impl Raid {
     pub fn join_raid(&mut self, wave: i32, uuid: Uuid, entity_base: &Arc<dyn EntityBase>) {
         let joined = self.group_raider_map.entry(wave).or_default().insert(uuid);
         if let Some(raider) = entity_base.get_mob().and_then(|mob| mob.as_raider()) {
-            raider.get_raider_data().raid_id.store(Some(self.id));
+            let data = raider.get_raider_data();
+            data.raid_id.store(Some(self.id));
             raider.set_wave(wave);
+            if joined {
+                raider.set_can_join_raid(true);
+                data.ticks_outside_raid.store(0, Relaxed);
+            }
         }
 
         if joined && let Some(living) = entity_base.get_living_entity() {
@@ -502,12 +508,16 @@ impl Raid {
 
                 match entity {
                     Some(e) => {
-                        let is_dead = e
-                            .get_living_entity()
-                            .is_none_or(|living| living.health.load() <= 0.0);
-                        let pos = e.get_entity().pos.load();
-                        let dist_sq = pos.squared_distance_to_vec(&center_f64);
-                        if is_dead || dist_sq >= Self::RAID_REMOVAL_THRESHOLD_SQR {
+                        let living = e.get_living_entity();
+                        let pos = e.get_entity().block_pos.load();
+                        let dist_sq = pos.to_f64().squared_distance_to_vec(&center_f64);
+                        if living.is_none_or(|living| !living.is_alive())
+                            || dist_sq >= Self::RAID_REMOVAL_THRESHOLD_SQR
+                            || e.get_mob()
+                                .and_then(|mob| mob.as_raider())
+                                .is_some_and(|raider| raider.idled_outside_raid(world))
+                        {
+                            self.total_health -= living.map_or(0.0, |living| living.health.load());
                             Self::clear_membership(self.id, e.as_ref());
                             wave_dead.push(raider_uuid);
                         }
@@ -969,6 +979,68 @@ mod tests {
         assert!(!mob.requires_custom_persistence() && mob.remove_when_far_away(16385.0));
         mob.get_raider_data().raid_id.store(Some(99));
         assert!(!mob.requires_custom_persistence() && mob.remove_when_far_away(16385.0));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raid_evicts_idle_members_only_after_thirty_outside_village_checks()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::mob::{Mob, raider::Raider};
+        use pumpkin_data::poi_type::PoiType;
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let center = BlockPos::new(0, 64, 0);
+        let pos = Vector3::new(32.0, 64.0, 0.0);
+        let mob = PillagerEntity::new(Entity::new(world.clone(), pos, &EntityType::PILLAGER));
+        let member: Arc<dyn EntityBase> = mob.clone();
+        let uuid = mob.get_entity().entity_uuid;
+        world.spawn_entity(member.clone());
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        raid.join_raid(2, uuid, &member);
+        raid.group_to_leader_map.insert(2, uuid);
+        let living = &mob.get_mob_entity().living_entity;
+        let outside = &mob.get_raider_data().ticks_outside_raid;
+        living.entity.tick_count.store(600, Relaxed);
+        living.no_action_time.store(2401, Relaxed);
+        raid.update_living_raiders(&world);
+        living.entity.tick_count.store(601, Relaxed);
+        living.no_action_time.store(2400, Relaxed);
+        raid.update_living_raiders(&world);
+        assert_eq!(outside.load(Relaxed), 0);
+        living.no_action_time.store(2401, Relaxed);
+        for _ in 0..29 {
+            raid.update_living_raiders(&world);
+        }
+        let home = living.entity.block_pos.load();
+        {
+            let mut poi = world.portal_poi.lock().map_err(|e| e.to_string())?;
+            poi.add_poi(home, PoiType::Home);
+            assert_eq!(
+                poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1),
+                Some(home)
+            );
+        }
+        raid.update_living_raiders(&world);
+        assert_eq!(outside.load(Relaxed), 29);
+        assert_eq!(raid.get_total_raiders_alive(), 1);
+        world
+            .portal_poi
+            .lock()
+            .map_err(|e| e.to_string())?
+            .release(&home);
+        raid.update_living_raiders(&world);
+        assert_eq!(raid.get_total_raiders_alive(), 0);
+        assert!(!raid.group_to_leader_map.contains_key(&2));
+        assert_eq!(mob.get_raider_data().raid_id.load(), None);
+        assert_eq!(raid.total_health, 0.0);
+        raid.join_raid(2, uuid, &member);
+        assert_eq!(outside.load(Relaxed), 0);
+        // Positions within the same block share the same distance in Raid.updateRaiders.
+        living.entity.set_pos(Vector3::new(-111.5, 64.0, 0.0));
+        raid.update_living_raiders(&world);
+        assert_eq!(raid.get_total_raiders_alive(), 0);
+        assert_eq!(raid.total_health, 0.0);
         world.level.shutdown().await;
         Ok(())
     }
