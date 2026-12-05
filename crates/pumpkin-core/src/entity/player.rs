@@ -6947,8 +6947,13 @@ impl Player {
     /// Add experience levels to the player.
     pub fn add_experience_levels(&self, added_levels: i32) {
         let current_level = self.experience_level.load(Ordering::Relaxed);
-        let new_level = current_level + added_levels;
-        self.set_experience_level(new_level, true);
+        let new_level = current_level.saturating_add(added_levels);
+        // Vanilla's `Player#giveExperienceLevels` resets the level and progress when they go below zero.
+        if new_level < 0 {
+            self.set_experience(0, 0.0, 0);
+        } else {
+            self.set_experience_level(new_level, true);
+        }
     }
 
     /// Set the player's experience points directly. Returns `true` if successful.

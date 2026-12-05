@@ -88,23 +88,17 @@ impl ExperienceExecutor {
 
         let bedrock_key = match self.exp_type {
             ExpType::Points => pumpkin_data::translation::bedrock::COMMANDS_XP_SUCCESS,
-            ExpType::Levels => {
-                if amount >= 0 {
-                    pumpkin_data::translation::bedrock::COMMANDS_XP_SUCCESS_LEVELS
-                } else {
-                    pumpkin_data::translation::bedrock::COMMANDS_XP_SUCCESS_NEGATIVE_LEVELS
-                }
-            }
+            ExpType::Levels => pumpkin_data::translation::bedrock::COMMANDS_XP_SUCCESS_LEVELS,
         };
 
-        let bedrock_amount = if amount >= 0 { amount } else { amount.abs() };
-
+        // Vanilla passes the signed amount to the message, so subtracting reads as a loss.
+        // The arguments are shared between the Java and Bedrock renderings.
         if targets.len() > 1 {
             TextComponent::translate_cross(
                 format!("commands.experience.{mode_str}.{type_str}.success.multiple"),
                 bedrock_key,
                 [
-                    TextComponent::text(bedrock_amount.to_string()),
+                    TextComponent::text(amount.to_string()),
                     TextComponent::text(targets.len().to_string()),
                 ],
             )
@@ -112,10 +106,7 @@ impl ExperienceExecutor {
             TextComponent::translate_cross(
                 format!("commands.experience.{mode_str}.{type_str}.success.single"),
                 bedrock_key,
-                [
-                    TextComponent::text(bedrock_amount.to_string()),
-                    first_target_name,
-                ],
+                [TextComponent::text(amount.to_string()), first_target_name],
             )
         }
     }
