@@ -192,10 +192,7 @@ impl JavaClient {
         };
         data.put_string("status", status.serialized_name().to_string());
         if let Some(error) = packet.data.error_message.as_ref() {
-            data.put(
-                "error_message",
-                error.to_nbt_tag_for_version(&pumpkin_data::packet::CURRENT_MC_VERSION),
-            );
+            data.put("error_message", error.to_nbt_tag());
         }
         *controller
             .data
