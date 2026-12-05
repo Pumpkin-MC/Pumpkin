@@ -9961,19 +9961,39 @@ impl InventoryPlayer for Player {
 #[cfg(test)]
 mod tests {
     use super::{
-        bedrock_container_slot, bedrock_container_type, read_last_death_location,
+        Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
         read_root_vehicle, write_last_death_location, write_root_vehicle,
     };
     use crate::{
-        plugin::{BoxFuture, EventRwHandler, player::player_transfer::PlayerTransferEvent},
+        data::VanillaData,
+        net::{
+            ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+            java::{JavaClient, pending::PendingConnection},
+        },
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler, player::player_transfer::PlayerTransferEvent,
+        },
         server::Server,
     };
-    use std::sync::Arc;
+    use std::{sync::Arc, time::Duration};
 
-    use pumpkin_data::{Block, screen::WindowType};
+    use arc_swap::ArcSwap;
+    use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+    use pumpkin_data::{Block, packet::CURRENT_MC_VERSION, screen::WindowType};
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-    use pumpkin_protocol::bedrock::network_item::ContainerName;
-    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+    use pumpkin_protocol::{
+        ConnectionState,
+        bedrock::network_item::ContainerName,
+        java::{
+            client::play::{CKeepAlive, CTransfer},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        packet::MultiVersionJavaPacket,
+    };
+    use pumpkin_util::{
+        GameMode,
+        math::{position::BlockPos, vector3::Vector3},
+    };
     use uuid::Uuid;
 
     #[test]
@@ -10084,29 +10104,6 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn transfer_event_can_cancel_or_redirect_a_packet()
     -> Result<(), Box<dyn std::error::Error>> {
-        use super::Player;
-        use crate::{
-            data::VanillaData,
-            net::{
-                ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
-                java::{JavaClient, pending::PendingConnection},
-            },
-            plugin::EventPriority,
-        };
-        use arc_swap::ArcSwap;
-        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-        use pumpkin_data::packet::CURRENT_MC_VERSION;
-        use pumpkin_protocol::{
-            ConnectionState,
-            java::{
-                client::play::{CKeepAlive, CTransfer},
-                packet_decoder::TCPNetworkDecoder,
-            },
-            packet::MultiVersionJavaPacket,
-        };
-        use pumpkin_util::GameMode;
-        use std::time::Duration;
-
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
