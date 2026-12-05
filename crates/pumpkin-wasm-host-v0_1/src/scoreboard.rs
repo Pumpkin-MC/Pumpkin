@@ -57,18 +57,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .add_objective(world.as_ref(), objective);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player
-                    .custom_scoreboard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !matches!(
-                    *custom_guard,
-                    Some(pumpkin_core::entity::player::CustomScoreboard::Java(_))
-                ) {
-                    *custom_guard = Some(pumpkin_core::entity::player::CustomScoreboard::Java(
-                        pumpkin_core::world::scoreboard::Scoreboard::default(),
-                    ));
-                }
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
@@ -107,18 +96,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .update_objective(world.as_ref(), objective);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player
-                    .custom_scoreboard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !matches!(
-                    *custom_guard,
-                    Some(pumpkin_core::entity::player::CustomScoreboard::Java(_))
-                ) {
-                    *custom_guard = Some(pumpkin_core::entity::player::CustomScoreboard::Java(
-                        pumpkin_core::world::scoreboard::Scoreboard::default(),
-                    ));
-                }
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
@@ -176,18 +154,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .set_display_objective(world.as_ref(), slot, Some(&objective_name));
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player
-                    .custom_scoreboard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !matches!(
-                    *custom_guard,
-                    Some(pumpkin_core::entity::player::CustomScoreboard::Java(_))
-                ) {
-                    *custom_guard = Some(pumpkin_core::entity::player::CustomScoreboard::Java(
-                        pumpkin_core::world::scoreboard::Scoreboard::default(),
-                    ));
-                }
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
@@ -249,18 +216,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .update_score(world.as_ref(), score);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player
-                    .custom_scoreboard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !matches!(
-                    *custom_guard,
-                    Some(pumpkin_core::entity::player::CustomScoreboard::Java(_))
-                ) {
-                    *custom_guard = Some(pumpkin_core::entity::player::CustomScoreboard::Java(
-                        pumpkin_core::world::scoreboard::Scoreboard::default(),
-                    ));
-                }
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
@@ -286,18 +242,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .add_score(world.as_ref(), entity_name, objective_name, delta),
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player
-                    .custom_scoreboard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !matches!(
-                    *custom_guard,
-                    Some(pumpkin_core::entity::player::CustomScoreboard::Java(_))
-                ) {
-                    *custom_guard = Some(pumpkin_core::entity::player::CustomScoreboard::Java(
-                        pumpkin_core::world::scoreboard::Scoreboard::default(),
-                    ));
-                }
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 else {
@@ -385,18 +330,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .add_team(world.as_ref(), team);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player
-                    .custom_scoreboard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                if !matches!(
-                    *custom_guard,
-                    Some(pumpkin_core::entity::player::CustomScoreboard::Java(_))
-                ) {
-                    *custom_guard = Some(pumpkin_core::entity::player::CustomScoreboard::Java(
-                        pumpkin_core::world::scoreboard::Scoreboard::default(),
-                    ));
-                }
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 if let Some(pumpkin_core::entity::player::CustomScoreboard::Java(sb)) =
                     custom_guard.as_mut()
                 {
