@@ -214,6 +214,8 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
     reason: TargetReason,
 ) -> Result<Option<Arc<dyn EntityBase>>, ()> {
     let mob = caller.get_mob_entity();
+    // Normalize the caller's proposal as the setter always has. A listener supplying
+    // a different ID must name an eligible target; only an explicit None can clear it.
     let mut target = caller.as_valid_target(target);
     let target_id = target.as_ref().map(|t| t.get_entity().entity_id);
     // Unchanged: refresh the handle, no event.
@@ -228,10 +230,14 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
             return Err(());
         }
         if event.target_id != target_id {
-            target = event
-                .target_id
-                .and_then(|id| world.get_entity_by_id(id))
-                .filter(|entity| entity.get_living_entity().is_some());
+            target = match event.target_id {
+                Some(id) => Some(
+                    caller
+                        .as_valid_target(world.get_entity_by_id(id))
+                        .ok_or(())?,
+                ),
+                None => None,
+            };
         }
     }
     Ok(target)
@@ -595,13 +601,13 @@ impl MobEntity {
         }
         mob.custom_server_ai_step(caller);
 
-        {
+        if mob.ticks_move_control() {
             let mut move_control = self
                 .move_control
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             move_control.tick(mob);
-        };
+        }
 
         if mob.ticks_look_control() {
             let mut look_control = self
@@ -611,10 +617,14 @@ impl MobEntity {
             look_control.tick(mob);
         }
 
-        self.jump_control
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick(mob);
+        if mob.ticks_jump_control() {
+            self.jump_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .tick(mob);
+        } else {
+            mob.tick_jump_control(false);
+        }
     }
 
     fn update_control_flags(&self, mob: &dyn Mob) {
@@ -2237,9 +2247,30 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn before_mob_ai_step(&self) {}
 
+    /// Returns false while an entity's required world data is still loading.
+    fn prepare_mob_tick(&self) -> bool {
+        true
+    }
+
     fn mob_ai_step(&self) {}
 
     fn ticks_navigation(&self) -> bool {
+        true
+    }
+
+    fn ticks_move_control(&self) -> bool {
+        true
+    }
+
+    fn ticks_jump_control(&self) -> bool {
+        true
+    }
+
+    fn mob_can_use_portal(&self) -> bool {
+        true
+    }
+
+    fn mob_accepts_push_impulses(&self) -> bool {
         true
     }
 
@@ -2318,6 +2349,16 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn has_global_tick_reach(&self) -> bool {
+        false
+    }
+
+    /// Remote writes another entity can trigger, even while this mob is idle.
+    fn passive_block_writes(&self) -> Option<crate::world::entity_islands::PassiveBlockWrites> {
+        None
+    }
+
+    /// Plugin listeners that can act outside this mob's planned reach.
+    fn requires_serial_tick(&self, _plugins: &crate::plugin::PluginManager) -> bool {
         false
     }
 
@@ -2469,7 +2510,11 @@ pub trait Mob: EntityBase + Send + Sync {
     fn on_attack(&self, _target: &dyn EntityBase) {}
 
     fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
-        self.get_mob_entity().try_attack(self.get_entity(), target)
+        // Damage attribution needs the living attacker, not just its entity data.
+        let attacker = self
+            .get_mob()
+            .map_or(self.get_entity() as &dyn EntityBase, |mob| mob);
+        self.get_mob_entity().try_attack(attacker, target)
     }
 
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
@@ -2484,6 +2529,21 @@ pub trait Mob: EntityBase + Send + Sync {
         _cause: Option<&dyn EntityBase>,
     ) -> Option<bool> {
         None
+    }
+
+    /// Returns true when the mob handles its own death animation and removal.
+    fn mob_tick_death(&self, _death_time: u8) -> bool {
+        false
+    }
+
+    /// Number of death-animation ticks during which travel continues.
+    fn mob_death_animation_ticks(&self) -> u8 {
+        20
+    }
+
+    /// Emits the death vibration before loot, then broadcasts the death status.
+    fn emits_entity_die_game_event(&self) -> bool {
+        false
     }
 
     /// Lets a mob replace the default knockback; true when it applied its own.
@@ -2886,7 +2946,7 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Set or clear the mob's target through `EntityTargetEvent`.
-    /// Returns `false` when a plugin cancelled the change.
+    /// Returns `false` when a plugin vetoes the change or redirects to an invalid target.
     fn set_mob_target(&self, target: Option<Arc<dyn EntityBase>>, reason: TargetReason) -> bool {
         let mob = self.get_mob_entity();
         let previous = if mob.use_brain_attack_target {
@@ -3364,7 +3424,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         }
 
         mob_entity.check_despawn(self);
-        if mob_entity.living_entity.entity.is_removed() {
+        if mob_entity.living_entity.entity.is_removed() || !self.prepare_mob_tick() {
             return;
         }
 
