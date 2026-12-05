@@ -787,7 +787,12 @@ fn setup_stdin_console(server: &Arc<Server>) {
             if line.is_empty() || line.as_bytes()[line.len() - 1] != b'\n' {
                 warn!("Console command was not terminated with a newline");
             }
-            if tx.blocking_send(line.trim().to_string()).is_err() {
+            let command = line.trim();
+            // Vanilla ignores empty console input instead of answering with an unknown-command error.
+            if command.is_empty() {
+                continue;
+            }
+            if tx.blocking_send(command.to_string()).is_err() {
                 break;
             }
         }
@@ -831,6 +836,10 @@ fn setup_console(mut rl: Editor<PumpkinCommandCompleter, FileHistory>, server: A
             let readline = rl.readline("$ ");
             match readline {
                 Ok(line) => {
+                    // Vanilla ignores an empty console line instead of answering with an unknown-command error.
+                    if line.trim().is_empty() {
+                        continue;
+                    }
                     let _ = rl.add_history_entry(line.clone());
                     if tx.blocking_send(line).is_err() {
                         break;
