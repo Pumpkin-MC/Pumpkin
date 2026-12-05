@@ -167,6 +167,9 @@ pub struct JavaClient {
     suspend_flushing: Arc<AtomicBool>,
     /// Packets waiting for `PacketSentEvent`, see `translation_queue`.
     translations: std::sync::OnceLock<UnboundedSender<PendingTranslation>>,
+    /// Packets in `translations` that the writer has not got yet. While there are any, later
+    /// packets go through the queue as well to keep the send order.
+    queued_translations: AtomicUsize,
     /// Asked on every send whether a plugin listens, without touching the shared
     /// player, world and server refcounts.
     plugin_manager: Option<Arc<PluginManager>>,
@@ -229,6 +232,7 @@ impl JavaClient {
             above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
             translations: std::sync::OnceLock::new(),
+            queued_translations: AtomicUsize::new(0),
             plugin_manager,
         }
     }
@@ -545,8 +549,6 @@ impl JavaClient {
     }
 
     /// Per-connection FIFO that fires `PacketSentEvent` off the sender's thread.
-    /// A plugin host call that sends a packet would otherwise wait on its own plugin chain.
-    /// Once started, every packet goes through it to keep the send order.
     fn translation_queue(&self, observe: bool) -> Option<&UnboundedSender<PendingTranslation>> {
         if let Some(queue) = self.translations.get() {
             return Some(queue);
@@ -572,6 +574,43 @@ impl JavaClient {
         Some(queue)
     }
 
+    /// The translation queue when `PacketSentEvent` can't fire on the sender's thread: inside
+    /// a plugin call it would wait on the caller's own plugin chain, and packets still queued
+    /// there must go out first.
+    fn deferral_queue(&self, observe: bool) -> Option<&UnboundedSender<PendingTranslation>> {
+        if self.queued_translations.load(Ordering::Acquire) == 0 && !self.in_plugin_call() {
+            return None;
+        }
+        self.translation_queue(observe)
+    }
+
+    /// Fires `PacketSentEvent` on the sender's thread. The packet is `None` when cancelled.
+    fn translate_outgoing(&self, packet_data: Bytes, observe: bool) -> (Option<Bytes>, Vec<Bytes>) {
+        let Some((player, server)) = self.translation_target(observe) else {
+            return (Some(packet_data), Vec::new());
+        };
+        let Some(event) = packet_sent_event(&player, &packet_data) else {
+            return (Some(packet_data), Vec::new());
+        };
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        packet_sent_result(
+            &event,
+            packet_data,
+            self.version.load() == CURRENT_MC_VERSION,
+        )
+    }
+
+    /// Fires `PacketSentEvent` on the sender's thread and queues the result.
+    /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
+    fn enqueue_now(&self, packet_data: Bytes, observe: bool) -> bool {
+        let (packet, extra) = self.translate_outgoing(packet_data, observe);
+        let queued = packet.is_some_and(|packet| self.enqueue_translated(packet));
+        for packet in extra {
+            self.enqueue_translated(packet);
+        }
+        queued
+    }
+
     /// Counts the untranslated packet against `MAX_PENDING_BYTES` while it waits.
     fn defer_translation(
         &self,
@@ -589,7 +628,18 @@ impl JavaClient {
             completion,
             fire: self.fires_packet_sent(observe),
         };
+        self.send_deferred(queue, pending)
+    }
+
+    fn send_deferred(
+        &self,
+        queue: &UnboundedSender<PendingTranslation>,
+        pending: PendingTranslation,
+    ) -> bool {
+        let reserved = pending.reserved;
+        self.queued_translations.fetch_add(1, Ordering::AcqRel);
         if queue.send(pending).is_err() {
+            self.queued_translations.fetch_sub(1, Ordering::AcqRel);
             decrement_pending_bytes(&self.pending_bytes, reserved);
             return false;
         }
@@ -663,18 +713,18 @@ impl JavaClient {
     /// `false` when the packet was dropped instead (closed, buffer full). Deferred counts as
     /// queued: a later `PacketSentEvent` cancel is not reported.
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
-        match self.translation_queue(true) {
+        match self.deferral_queue(true) {
             Some(queue) => self.defer_translation(queue, packet_data, None, true),
-            None => self.enqueue_translated(packet_data),
+            None => self.enqueue_now(packet_data, true),
         }
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
     /// current-version clients. For packets that a plugin already observed itself.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
-        match self.translation_queue(false) {
+        match self.deferral_queue(false) {
             Some(queue) => self.defer_translation(queue, packet_data, None, false),
-            None => self.enqueue_translated(packet_data),
+            None => self.enqueue_now(packet_data, false),
         }
     }
 
@@ -692,7 +742,11 @@ impl JavaClient {
         let Some(packet_data) = frame_packet(packet_id, payload) else {
             return false;
         };
-        let Some(queue) = self.translations.get() else {
+        let queue = self
+            .translations
+            .get()
+            .filter(|_| self.queued_translations.load(Ordering::Acquire) > 0);
+        let Some(queue) = queue else {
             return self.enqueue_translated(packet_data);
         };
         let Some((data, reserved)) = self.reserve_pending_bytes(packet_data) else {
@@ -704,11 +758,7 @@ impl JavaClient {
             completion: None,
             fire: false,
         };
-        if queue.send(pending).is_err() {
-            decrement_pending_bytes(&self.pending_bytes, reserved);
-            return false;
-        }
-        true
+        self.send_deferred(queue, pending)
     }
 
     /// `false` once the writer is gone. Then the connection is closed.
@@ -782,7 +832,7 @@ impl JavaClient {
     }
 
     pub fn try_kick(&self, reason: &TextComponent) {
-        if let Some(queue) = self.translation_queue(false) {
+        if let Some(queue) = self.deferral_queue(false) {
             warn!(
                 "Closing connection for {}: {}",
                 self.id,
@@ -791,7 +841,10 @@ impl JavaClient {
             self.kick_deferred(queue, self.serialize_disconnect(reason), false);
             return;
         }
-        if let Some(data) = self.serialize_disconnect(reason) {
+        if let Some(data) = self
+            .serialize_disconnect(reason)
+            .and_then(|data| self.translate_outgoing(data, false).0)
+        {
             let packet_len = data.len();
             let _ = self.pending_bytes.fetch_add(packet_len, Ordering::AcqRel);
             // The writer drains and flushes it after `close()`
@@ -818,10 +871,7 @@ impl JavaClient {
     }
 
     pub async fn kick_explicit(&self, reason: &TextComponent, send_packet: bool) {
-        if send_packet
-            && self.in_plugin_call()
-            && let Some(queue) = self.translation_queue(true)
-        {
+        if send_packet && let Some(queue) = self.deferral_queue(true) {
             warn!(
                 "Closing connection for {}: {}",
                 self.id,
@@ -863,7 +913,7 @@ impl JavaClient {
         make: fn(Bytes, oneshot::Sender<()>) -> OutgoingPacket,
     ) -> bool {
         let (completion_tx, completion_rx) = oneshot::channel();
-        if let Some(queue) = self.translation_queue(true) {
+        if let Some(queue) = self.deferral_queue(true) {
             if !self.defer_translation(queue, packet, Some((make, completion_tx)), true) {
                 return false;
             }
@@ -872,10 +922,22 @@ impl JavaClient {
                 return true;
             }
         } else {
-            let Some((packet, packet_len)) = self.reserve_pending_bytes(packet) else {
-                return false;
+            let (packet, extra) = match self.translation_target(true) {
+                Some((player, server)) => {
+                    let observe_only = self.version.load() == CURRENT_MC_VERSION;
+                    fire_packet_sent(&server, &player, packet, observe_only).await
+                }
+                None => (Some(packet), Vec::new()),
             };
-            if !self.queue_outgoing(make(packet, completion_tx), packet_len) {
+            let queued = packet
+                .and_then(|packet| self.reserve_pending_bytes(packet))
+                .is_some_and(|(packet, packet_len)| {
+                    self.queue_outgoing(make(packet, completion_tx), packet_len)
+                });
+            for packet in extra {
+                self.enqueue_translated(packet);
+            }
+            if !queued {
                 return false;
             }
         }
@@ -1421,36 +1483,39 @@ async fn run_translations(
         let ClientPlatform::Java(client) = player.client.as_ref() else {
             break;
         };
-        let (packet, extra) = if !pending.fire {
-            (Some(pending.data), Vec::new())
-        } else if client.version.load() == CURRENT_MC_VERSION {
-            // Observation only: cancellable, not rewritten.
-            let (packet, extra) = fire_packet_sent(&server, &player, pending.data.clone()).await;
-            (packet.map(|_| pending.data), extra)
+        let (packet, extra) = if pending.fire {
+            let observe_only = client.version.load() == CURRENT_MC_VERSION;
+            fire_packet_sent(&server, &player, pending.data, observe_only).await
         } else {
-            fire_packet_sent(&server, &player, pending.data).await
+            (Some(pending.data), Vec::new())
         };
         decrement_pending_bytes(&client.pending_bytes, pending.reserved);
         client.queue_translated(packet, extra, pending.completion);
+        client.queued_translations.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
-/// `PacketSentEvent` for clients the multiversion plugin admitted below
-/// `CURRENT_MC_VERSION`: it gets the server's id + payload and rewrites both.
-/// The packet is `None` when cancelled; the extra packets go right after it, as is.
-async fn fire_packet_sent(
-    server: &Arc<Server>,
-    player: &Arc<Player>,
-    packet_data: Bytes,
-) -> (Option<Bytes>, Vec<Bytes>) {
+/// `PacketSentEvent` for a framed packet. `None` when it has no readable id.
+fn packet_sent_event(player: &Arc<Player>, packet_data: &Bytes) -> Option<PacketSentEvent> {
     let mut reader = &packet_data[..];
-    let Ok(packet_id) = reader.get_var_int() else {
-        return (Some(packet_data), Vec::new());
-    };
+    let packet_id = reader.get_var_int().ok()?;
     let payload = packet_data.slice(packet_data.len() - reader.len()..);
-    let event = PacketSentEvent::new_raw(player.clone(), packet_id.0, payload);
-    let event = server.plugin_manager.fire(server, event).await;
+    Some(PacketSentEvent::new_raw(
+        player.clone(),
+        packet_id.0,
+        payload,
+    ))
+}
 
+/// The packet after `PacketSentEvent`, `None` when cancelled, and the extra packets that go
+/// right after it, as is. Clients below `CURRENT_MC_VERSION` get the packet as the
+/// multiversion plugin rewrote it. For `observe_only` clients the event is an observation, so
+/// their packet goes out unchanged.
+fn packet_sent_result(
+    event: &PacketSentEvent,
+    packet_data: Bytes,
+    observe_only: bool,
+) -> (Option<Bytes>, Vec<Bytes>) {
     let extra = event
         .extra_packets
         .iter()
@@ -1459,5 +1524,22 @@ async fn fire_packet_sent(
     if event.cancelled {
         return (None, extra);
     }
+    if observe_only {
+        return (Some(packet_data), extra);
+    }
     (frame_packet(event.packet_id, &event.payload), extra)
+}
+
+/// Fires `PacketSentEvent` without blocking, see [`packet_sent_result`].
+async fn fire_packet_sent(
+    server: &Arc<Server>,
+    player: &Arc<Player>,
+    packet_data: Bytes,
+    observe_only: bool,
+) -> (Option<Bytes>, Vec<Bytes>) {
+    let Some(event) = packet_sent_event(player, &packet_data) else {
+        return (Some(packet_data), Vec::new());
+    };
+    let event = server.plugin_manager.fire(server, event).await;
+    packet_sent_result(&event, packet_data, observe_only)
 }
