@@ -316,7 +316,7 @@ use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
-use crate::net::{DisconnectReason, PlayerConfig};
+use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
@@ -1369,6 +1369,28 @@ impl Player {
                 .entity_tracker
                 .update_player_chunks(&player, world, chunks);
         }
+    }
+
+    fn settle_chunk_delivery(
+        world: &World,
+        uuid: Uuid,
+        deliveries: &[(Vector2<i32>, u64)],
+        dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
+        unsent_batch_state: Option<&Arc<()>>,
+    ) -> Option<Arc<Self>> {
+        let player = world.get_player_by_uuid(uuid)?;
+        let mut sender = player
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sender_state) = unsent_batch_state {
+            sender.release_unsent_batch(sender_state);
+        }
+        let mut ready = sender.fail_delivery(dropped);
+        ready.extend(sender.mark_delivered(deliveries));
+        drop(sender);
+        player.pair_entities_in_chunks(world, &ready);
+        Some(player)
     }
 
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
@@ -3616,18 +3638,10 @@ impl Player {
                                 match awaiting.written.await {
                                     Ok(true) => deliveries.push(key),
                                     Ok(false) => {
-                                        dropped.push((
-                                            key.0,
-                                            key.1,
-                                            crate::net::DeliveryFailure::Cancelled,
-                                        ));
+                                        dropped.push((key.0, key.1, DeliveryFailure::Cancelled));
                                     }
                                     Err(_) => {
-                                        dropped.push((
-                                            key.0,
-                                            key.1,
-                                            crate::net::DeliveryFailure::Deferred,
-                                        ));
+                                        dropped.push((key.0, key.1, DeliveryFailure::Deferred));
                                     }
                                 }
                             }
@@ -3635,19 +3649,13 @@ impl Player {
                                 Some(end) => end.wait_for_unsent().await,
                                 None => None,
                             };
-                            if let Some(player) = world.get_player_by_uuid(uuid) {
-                                let mut sender = player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                if let Some(sender_state) = unsent_batch_state {
-                                    sender.release_unsent_batch(&sender_state);
-                                }
-                                let mut ready = sender.fail_delivery(&dropped);
-                                ready.extend(sender.mark_delivered(&deliveries));
-                                drop(sender);
-                                player.pair_entities_in_chunks(&world, &ready);
-                            }
+                            let _ = Self::settle_chunk_delivery(
+                                &world,
+                                uuid,
+                                &deliveries,
+                                &dropped,
+                                unsent_batch_state.as_ref(),
+                            );
                         });
                     }
                 }
@@ -3674,16 +3682,13 @@ impl Player {
                                 .into_iter()
                                 .map(|(pos, token)| (pos, token, outcome.failure(pos)))
                                 .collect();
-                            if let Some(player) = world.get_player_by_uuid(uuid) {
-                                // dispatcher sets a reset or a re-enqueue since then holds a newer token.
-                                let mut sender = player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let mut ready = sender.fail_delivery(&dropped);
-                                ready.extend(sender.mark_delivered(&deliveries));
-                                drop(sender);
-                                player.pair_entities_in_chunks(&world, &ready);
+                            if let Some(player) = Self::settle_chunk_delivery(
+                                &world,
+                                uuid,
+                                &deliveries,
+                                &dropped,
+                                None,
+                            ) {
                                 player.try_bedrock_spawn();
                             }
                         });
