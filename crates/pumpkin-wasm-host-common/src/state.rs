@@ -136,6 +136,8 @@ pub struct PluginHostState {
     pub marketplace_metadata: Option<crate::signature::PumpkinMetadata>,
     /// Where the runtime caches compiled Wasm, for modules the plugin hands to the server.
     pub cache_dir: Option<std::path::PathBuf>,
+    /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
+    pub native_data_folder: Option<String>,
 }
 
 impl Default for PluginHostState {
@@ -163,6 +165,7 @@ impl PluginHostState {
             name: None,
             marketplace_metadata: None,
             cache_dir: None,
+            native_data_folder: None,
         }
     }
 
