@@ -2048,6 +2048,10 @@ impl LivingEntity {
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
+            // Bright light speeds up a monster's random despawn.
+            if mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5 {
+                self.no_action_time.fetch_add(2, Relaxed);
+            }
         }
         let client_controlled = caller.get_mob().is_some()
             && caller
