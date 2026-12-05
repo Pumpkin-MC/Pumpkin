@@ -1,6 +1,6 @@
 use crate::block::blocks::bubble_column;
+use crate::block::entities::piston;
 use crate::{
-    block::stop_vertical_movement_after_fall,
     entity::{
         ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag},
         decoration::leash_knot::LeashKnotEntity,
@@ -22,6 +22,7 @@ use projectile_deflection::ProjectileDeflection;
 use pumpkin_data::BlockState;
 use pumpkin_data::biome::Biome;
 use pumpkin_data::block_properties::blocks_movement;
+use pumpkin_data::block_state::PistonBehavior;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::{EntityAttachments, EntityStatus};
@@ -81,6 +82,7 @@ pub mod ai;
 pub mod area_effect_cloud;
 pub mod attributes;
 pub mod boss;
+pub mod bouncy;
 pub mod breath;
 pub mod bucketable;
 pub mod crackiness;
@@ -127,6 +129,29 @@ const LEASH_RESTORE_TIMEOUT: i32 = 100;
 
 /// The maximum number of scoreboard tags an entity can carry, matching Vanilla.
 pub const MAX_SCOREBOARD_TAGS: usize = 1024;
+
+/// Vanilla `MoverType`, for the movers that move differently.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum MoverType {
+    /// Vanilla `SELF`: the entity's own movement.
+    SelfMove,
+    /// Vanilla `PISTON`: pushed or dragged by a moving block.
+    Piston,
+}
+
+/// How far pistons moved an entity along each axis in one game tick.
+#[derive(Clone, Copy, Default)]
+struct PistonDeltas {
+    game_time: i64,
+    amounts: [f64; 3],
+}
+
+/// Offset of vanilla `getOnPos()`.
+const ON_POS_OFFSET: f32 = 1.0e-5;
+/// Offset of vanilla `getOnPosLegacy()`, the block that gets `stepOn`, `fallOn` and bounces.
+const ON_POS_LEGACY_OFFSET: f32 = 0.2;
+/// Offset of vanilla `getBlockPosBelowThatAffectsMyMovement()`.
+const BELOW_AFFECTING_MOVEMENT_OFFSET: f32 = 0.500_001;
 
 const MAX_LOADED_MOTION: f64 = 10.0;
 const MAX_HORIZONTAL_POSITION: f64 = 3.000_051_2E7;
@@ -426,6 +451,23 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     fn get_gravity(&self) -> f64 {
         0.0
+    }
+
+    /// Vanilla `getAirDrag` for non-living entities; living entities use
+    /// `LivingEntity::get_air_drag`.
+    fn get_air_drag(&self) -> f64 {
+        f64::from(0.98f32)
+    }
+
+    /// Vanilla `isSuppressingBounce`.
+    fn is_suppressing_bounce(&self) -> bool {
+        self.get_entity().is_sneaking()
+    }
+
+    /// Vanilla `getPistonPushReaction`: `Normal` is vanilla `PUSH_PULL`, `Ignore` is
+    /// `IGNORE_ENTITY`.
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Normal
     }
 
     /// Extra metadata to accompany this entity when spawned for Bedrock clients (e.g. falling block variant, TNT fuse).
@@ -1154,7 +1196,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     }
 
     fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
-        self.get_entity().move_entity(caller, motion);
+        self.move_by(caller, MoverType::SelfMove, motion);
+    }
+
+    /// Vanilla `move(moverType, motion)`.
+    fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
+        self.get_entity().move_by(caller, mover, motion);
     }
 
     fn is_pushable(&self) -> bool {
@@ -1576,6 +1623,8 @@ pub struct Entity {
     pub block_pos: AtomicCell<BlockPos>,
     /// The block supporting the entity
     pub supporting_block_pos: AtomicCell<Option<BlockPos>>,
+    /// Vanilla `onGroundNoBlocks`: on the ground last time without a supporting block found.
+    on_ground_no_blocks: AtomicBool,
     /// The chunk coordinates of the entity's current position
     pub chunk_pos: AtomicCell<Vector2<i32>>,
     /// Indicates whether the entity is sneaking
@@ -1698,6 +1747,8 @@ pub struct Entity {
     pub synched_data: synched_entity_data::SynchedEntityData,
     /// Multiplies movement for one tick before being reset
     pub movement_multiplier: AtomicCell<Vector3<f64>>,
+    /// Vanilla `pistonDeltas` / `pistonDeltasGameTime`.
+    piston_deltas: AtomicCell<PistonDeltas>,
     /// Vanilla `needsSync`: tracker resyncs position and velocity of entities
     pub velocity_dirty: AtomicBool,
     /// Vanilla `requiresPrecisePosition`: forces absolute position syncs instead of delta move packets.
@@ -1908,6 +1959,7 @@ impl Entity {
             movement: AtomicCell::new(Vector3::default()),
             block_pos: AtomicCell::new(BlockPos(Vector3::new(floor_x, floor_y, floor_z))),
             supporting_block_pos: AtomicCell::new(None),
+            on_ground_no_blocks: AtomicBool::new(false),
             chunk_pos: AtomicCell::new(Vector2::new(
                 get_section_cord(floor_x),
                 get_section_cord(floor_z),
@@ -1975,6 +2027,7 @@ impl Entity {
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
             movement_multiplier: AtomicCell::new(Vector3::default()),
+            piston_deltas: AtomicCell::new(PistonDeltas::default()),
             velocity_dirty: AtomicBool::new(true),
             requires_precise_position: AtomicBool::new(false),
             sync_velocity: AtomicBool::new(false),
@@ -2779,6 +2832,34 @@ impl Entity {
         )
     }
 
+    /// Vanilla `checkSupportingBlock`, for movement the client already resolved.
+    pub(crate) fn check_supporting_block(
+        &self,
+        caller: &dyn EntityBase,
+        on_ground: bool,
+        movement: Vector3<f64>,
+    ) {
+        if !on_ground {
+            self.on_ground_no_blocks.store(false, Ordering::Relaxed);
+            self.supporting_block_pos.store(None);
+            return;
+        }
+        let world = self.world.load();
+        let position = self.pos.load();
+        let find = |area: BoundingBox| {
+            let (collisions, block_positions) = world.get_block_collisions(area, caller);
+            Self::find_supporting_block(&collisions, &block_positions, &area, &position)
+        };
+        let test_area = Self::support_test_area(&self.bounding_box.load());
+        let mut supporting = find(test_area);
+        if supporting.is_none() && !self.on_ground_no_blocks.load(Ordering::Relaxed) {
+            supporting = find(test_area.shift(Vector3::new(-movement.x, 0.0, -movement.z)));
+        }
+        self.supporting_block_pos.store(supporting);
+        self.on_ground_no_blocks
+            .store(supporting.is_none(), Ordering::Relaxed);
+    }
+
     fn support_test_area(final_box: &BoundingBox) -> BoundingBox {
         BoundingBox::new(
             Vector3::new(final_box.min.x, final_box.min.y - 1.0e-6, final_box.min.z),
@@ -2930,75 +3011,25 @@ impl Entity {
         self.velocity.store(motion);
     }
 
-    #[expect(dead_code)]
-    const fn tick_block_underneath() {
-        // let world = self.world.read();
-
-        // let (pos, block, state) = self.get_block_with_y_offset(0.2);
-
-        // world
-        //     .block_registry
-        //     .on_stepped_on(&world, caller, pos, block, state)
-        //     ;
-
-        // TODO: Add this to on_stepped_on
-
-        /*
-
-
-        if self.on_ground.load(Ordering::SeqCst) {
-
-
-            let (_pos, block, state) = self.get_block_with_y_offset(0.2);
-
-
-            if let Some(live) = living {
-
-
-                if block == Block::CAMPFIRE
-
-
-                    || block == Block::SOUL_CAMPFIRE
-
-
-                        && CampfireLikeProperties::from_state_id(state.id).r#signal_fire
-
-
-                {
-
-
-                    let _ = live.damage(1.0, DamageType::CAMPFIRE);
-
-
-                }
-
-
-
-
-
-                if block == Block::MAGMA_BLOCK {
-
-
-                    let _ = live.damage(1.0, DamageType::HOT_FLOOR);
-
-
-                }
-
-
-            }
-
-
-        }
-
-
-        */
-    }
-
-    // TODO: vanilla `applyEffectsFromBlocks` checks the blocks along every move of the tick,
-    // not only the final box.
-    pub fn tick_block_collisions(&self, caller: &dyn EntityBase) -> bool {
+    /// Vanilla `applyEffectsFromBlocks`: `stepOn` for the block under the feet, then the blocks
+    /// the entity is inside. Returns whether the eyes are inside a suffocating block.
+    // TODO: vanilla checks the blocks along every move of the tick, not only the final box.
+    pub fn apply_effects_from_blocks(&self, caller: &dyn EntityBase) -> bool {
         if !self.is_affected_by_blocks() {
             return false;
+        }
+
+        let world = self.world.load_full();
+        if self.on_ground.load(Ordering::Relaxed) {
+            let effect_pos = self.get_on_pos_legacy();
+            let (effect_block, effect_state) = world.get_block_and_state(&effect_pos);
+            world.block_registry.on_entity_step(
+                effect_block,
+                &world,
+                caller,
+                &effect_pos,
+                effect_state,
+            );
         }
 
         let bounding_box = self.bounding_box.load();
@@ -3020,7 +3051,6 @@ impl Entity {
         eye_level_box.max.y = eye_level_box.min.y;
 
         let mut suffocating = false;
-        let world = self.world.load();
 
         for pos in BlockPos::iterate(min, max) {
             let (block, state) = world.get_block_and_state(&pos);
@@ -3255,60 +3285,50 @@ impl Entity {
         }
     }
 
-    fn get_pos_with_y_offset(
-        &self,
-        offset: f64,
-    ) -> (
-        BlockPos,
-        Option<&'static Block>,
-        Option<&'static BlockState>,
-    ) {
-        if let Some(mut supporting_block) = self.supporting_block_pos.load() {
-            if offset > 1.0e-5 {
-                let (block, state) = self.world.load().get_block_and_state(&supporting_block);
-
-                // if let Some(props) = block.properties(state.id) {
-                //     let name = props.;
-
-                //     if offset <= 0.5
-                //         && (name == "OakFenceLikeProperties"
-                //             || name == "ResinBrickWallLikeProperties"
-                //             || name == "OakFenceGateLikeProperties"
-                //                 && OakFenceGateLikeProperties::from_state_id(state.id)
-                //                     .r#open)
-                //     {
-                //         return (supporting_block, Some(block), Some(state));
-                //     }
-                // }
-
-                supporting_block.0.y = (self.pos.load().y - offset).floor() as i32;
-
-                return (supporting_block, Some(block), Some(state));
+    /// Vanilla `getOnPos(float)`: the supporting block, moved down to `offset` below the feet
+    /// unless it is a fence (for small offsets), a wall or a fence gate.
+    fn get_on_pos_with_offset(&self, offset: f32) -> BlockPos {
+        let y = (self.pos.load().y - f64::from(offset)).floor() as i32;
+        if let Some(supporting) = self.supporting_block_pos.load() {
+            if offset <= ON_POS_OFFSET {
+                return supporting;
             }
-
-            return (supporting_block, None, None);
+            let below = self.world.load().get_block(&supporting);
+            if (offset <= 0.5 && below.has_tag(&tag::Block::MINECRAFT_FENCES))
+                || below.has_tag(&tag::Block::MINECRAFT_WALLS)
+                || below.has_tag(&tag::Block::MINECRAFT_FENCE_GATES)
+            {
+                return supporting;
+            }
+            return BlockPos::new(supporting.0.x, y, supporting.0.z);
         }
 
-        let mut block_pos = self.block_pos.load();
-
-        block_pos.0.y = (self.pos.load().y - offset).floor() as i32;
-
-        (block_pos, None, None)
+        let block_pos = self.block_pos.load();
+        BlockPos::new(block_pos.0.x, y, block_pos.0.z)
     }
 
     fn get_block_with_y_offset(
         &self,
-        offset: f64,
+        offset: f32,
     ) -> (BlockPos, &'static Block, &'static BlockState) {
-        let (pos, block, state) = self.get_pos_with_y_offset(offset);
+        let pos = self.get_on_pos_with_offset(offset);
+        let (block, state) = self.world.load().get_block_and_state(&pos);
+        (pos, block, state)
+    }
 
-        if let (Some(b), Some(s)) = (block, state) {
-            (pos, b, s)
-        } else {
-            let (b, s) = self.world.load().get_block_and_state(&pos);
+    /// Vanilla `getOnPosLegacy`: the block that gets `stepOn`, `fallOn` and bounces.
+    #[must_use]
+    pub fn get_on_pos_legacy(&self) -> BlockPos {
+        self.get_on_pos_with_offset(ON_POS_LEGACY_OFFSET)
+    }
 
-            (pos, b, s)
-        }
+    /// Vanilla `getBlockStateOnLegacy`: the block under the feet for block effects such as
+    /// soul speed.
+    #[must_use]
+    pub fn get_block_state_on_legacy(&self) -> (&'static Block, &'static BlockState) {
+        self.world
+            .load()
+            .get_block_and_state(&self.get_on_pos_legacy())
     }
 
     // Entity.updateVelocity in yarn
@@ -3349,12 +3369,12 @@ impl Entity {
 
     #[must_use]
     pub fn get_on_pos(&self) -> BlockPos {
-        self.get_pos_with_y_offset(1.0e-5).0
+        self.get_on_pos_with_offset(ON_POS_OFFSET)
     }
 
     #[must_use]
     pub fn get_block_pos_below_that_affects_my_movement(&self) -> BlockPos {
-        self.get_pos_with_y_offset(0.500_001).0
+        self.get_on_pos_with_offset(BELOW_AFFECTING_MOVEMENT_OFFSET)
     }
 
     #[must_use]
@@ -3385,7 +3405,7 @@ impl Entity {
             .jump_velocity_multiplier;
 
         let g = self
-            .get_block_with_y_offset(0.500_001)
+            .get_block_with_y_offset(BELOW_AFFECTING_MOVEMENT_OFFSET)
             .1
             .jump_velocity_multiplier;
 
@@ -3396,10 +3416,15 @@ impl Entity {
         self.set_pos(self.pos.load() + delta);
     }
 
-    // Move by a delta, adjust for collisions, and send
+    /// Vanilla `move(MoverType.SELF, motion)`. Does not send movement; that must be done
+    /// separately.
+    pub fn move_entity(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+        self.move_by(caller, MoverType::SelfMove, motion);
+    }
 
-    // Does not send movement. That must be done separately
-    pub fn move_entity(&self, caller: &dyn EntityBase, mut motion: Vector3<f64>) {
+    /// Vanilla `Entity.move`. Players are moved by their client, see
+    /// `Player::apply_piston_move` for pistons.
+    pub fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, mut motion: Vector3<f64>) {
         if caller.get_player().is_some() {
             return;
         }
@@ -3413,14 +3438,23 @@ impl Entity {
             return;
         }
 
+        if mover == MoverType::Piston {
+            motion = self.limit_piston_movement(motion);
+            if motion == Vector3::default() {
+                return;
+            }
+        }
+
         let movement_multiplier = self.movement_multiplier.swap(Vector3::default());
 
         if movement_multiplier.length_squared() > 1.0e-7 {
-            motion = motion.multiply(
-                movement_multiplier.x,
-                movement_multiplier.y,
-                movement_multiplier.z,
-            );
+            if mover != MoverType::Piston {
+                motion = motion.multiply(
+                    movement_multiplier.x,
+                    movement_multiplier.y,
+                    movement_multiplier.z,
+                );
+            }
 
             self.velocity.store(Vector3::default());
         }
@@ -3429,45 +3463,84 @@ impl Entity {
 
         self.move_pos(final_move);
 
-        // Vanilla `Entity.move`: velocity is kept, a wall zeroes its axis, the speed factor only slows X/Z.
-        let speed_factor = f64::from(caller.get_block_speed_factor());
-        let mut velocity = self.velocity.load();
-        if (motion.x - final_move.x).abs() >= 1.0e-5 {
-            velocity.x = 0.0;
-        }
-        if (motion.z - final_move.z).abs() >= 1.0e-5 {
-            velocity.z = 0.0;
-        }
-        self.velocity
-            .store(velocity.multiply(speed_factor, 1.0, speed_factor));
+        // Vanilla `Mth.equal`: sideways cuts under 1e-5 are not a collision.
+        let x_collision = (motion.x - final_move.x).abs() >= 1.0e-5;
+        let z_collision = (motion.z - final_move.z).abs() >= 1.0e-5;
+        let moved_vertically = motion.y.abs() > 0.0;
+        let vertical_collision = motion.y != final_move.y;
 
+        let (effect_pos, effect_block, effect_state) =
+            self.get_block_with_y_offset(ON_POS_LEGACY_OFFSET);
         caller.check_fall_damage(caller, final_move.y, self.on_ground.load(Ordering::SeqCst));
-
-        let (effect_pos, effect_block, effect_state) = self.get_block_with_y_offset(0.2);
-        if motion.y != final_move.y {
-            if motion.y < 0.0 {
-                let world = self.world.load();
-                world
-                    .block_registry
-                    .update_entity_movement_after_fall_on(effect_block, caller);
-            } else {
-                // Vanilla `restituteMovementAfterCollisions`: block bounciness only applies when landing.
-                // TODO vanilla also applies the `BOUNCINESS` attribute (+ sulfur cubes) on
-                // walls and ceilings
-                stop_vertical_movement_after_fall(caller);
-            }
-        }
 
         if self.is_removed() {
             return;
         }
+
+        if (moved_vertically && vertical_collision) || x_collision || z_collision {
+            bouncy::restitute_movement_after_collisions(
+                caller,
+                effect_block,
+                effect_state,
+                x_collision,
+                z_collision,
+                vertical_collision && motion.y < 0.0,
+                final_move,
+            );
+        }
+
         self.emit_movement(caller, final_move, &effect_pos, effect_state);
+
+        // Vanilla `getBlockSpeedFactor` only slows X/Z.
+        let speed_factor = f64::from(caller.get_block_speed_factor());
+        self.velocity.store(
+            self.velocity
+                .load()
+                .multiply(speed_factor, 1.0, speed_factor),
+        );
+    }
+
+    /// Vanilla `limitPistonMovement`: pistons move an entity at most `TICK_MOVEMENT` per axis
+    /// each game tick, however many moving blocks hit it.
+    pub(crate) fn limit_piston_movement(&self, movement: Vector3<f64>) -> Vector3<f64> {
+        if movement.length_squared() <= 1.0e-7 {
+            return movement;
+        }
+        let game_time = self.world.load().get_world_age();
+        let mut deltas = self.piston_deltas.load();
+        if deltas.game_time != game_time {
+            deltas = PistonDeltas {
+                game_time,
+                amounts: [0.0; 3],
+            };
+        }
+        let axis = if movement.x != 0.0 {
+            Axis::X
+        } else if movement.y != 0.0 {
+            Axis::Y
+        } else if movement.z != 0.0 {
+            Axis::Z
+        } else {
+            return Vector3::default();
+        };
+        let index = axis as usize;
+        let total = (movement.get_axis(axis) + deltas.amounts[index])
+            .clamp(-piston::TICK_MOVEMENT, piston::TICK_MOVEMENT);
+        let allowed = total - deltas.amounts[index];
+        deltas.amounts[index] = total;
+        self.piston_deltas.store(deltas);
+        if allowed.abs() <= f64::from(1.0e-5f32) {
+            return Vector3::default();
+        }
+        let mut limited = Vector3::default();
+        limited.set_axis(axis, allowed);
+        limited
     }
 
     /// The emission part of vanilla `Entity.move` for movement the client already resolved,
     /// which is how players move.
     pub fn emit_client_movement(&self, caller: &dyn EntityBase, movement: Vector3<f64>) {
-        let (effect_pos, _, effect_state) = self.get_block_with_y_offset(0.2);
+        let (effect_pos, _, effect_state) = self.get_block_with_y_offset(ON_POS_LEGACY_OFFSET);
         self.emit_movement(caller, movement, &effect_pos, effect_state);
     }
 
@@ -3495,7 +3568,7 @@ impl Entity {
     ) {
         let moved_distance = (movement.length() * 0.6) as f32;
         let horizontal_moved_distance = (movement.horizontal_length() * 0.6) as f32;
-        let supporting_pos = self.get_pos_with_y_offset(1.0e-5).0;
+        let supporting_pos = self.get_on_pos();
         let (supporting_block, supporting_state) =
             self.world.load().get_block_and_state(&supporting_pos);
         let climbing = Self::is_state_climbable(supporting_block);
@@ -5671,7 +5744,7 @@ impl Entity {
         let fall_distance = self.fall_distance.swap(0.0);
         if fall_distance > 0.0 {
             let world = self.world.load_full();
-            let block = world.get_block(&self.get_pos_with_y_offset(0.2).0);
+            let block = world.get_block(&self.get_on_pos_legacy());
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);

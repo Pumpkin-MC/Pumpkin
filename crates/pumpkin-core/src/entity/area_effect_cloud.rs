@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -154,6 +155,10 @@ impl AreaEffectCloudEntity {
 }
 
 impl EntityBase for AreaEffectCloudEntity {
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn init_data_tracker(&self) {
         // Send initial radius and particle (color) so clients render correctly
         let radius = *self

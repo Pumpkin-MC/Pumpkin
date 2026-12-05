@@ -7,19 +7,24 @@ use crate::entity::player::Player;
 use crate::entity::vehicle::minecart::container::{self, MinecartInventory};
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
 use crate::server::Server;
+use crate::world::World;
 use crate::world::game_event::GameEventContext;
 
+use pumpkin_data::Block;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::CustomNameImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
+use pumpkin_data::tag;
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_util::GameMode;
+use pumpkin_util::math::boundingbox::BoundingBox;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
 
@@ -29,6 +34,25 @@ const FRONT_SEAT_OFFSET: f32 = 0.2;
 const BACK_SEAT_OFFSET: f32 = -0.6;
 const ANIMAL_SEAT_SHIFT: f32 = 0.2;
 const CHEST_BOAT_CONTAINER_SIZE: usize = 27;
+/// Vanilla ejects passengers after this many ticks under water.
+const MAX_OUT_OF_CONTROL_TICKS: f32 = 60.0;
+/// Vanilla `floatBoat` friction per status.
+const IN_WATER_FRICTION: f32 = 0.9;
+const UNDER_WATER_FRICTION: f32 = 0.45;
+const IN_AIR_FRICTION: f32 = 0.9;
+const DEFAULT_FRICTION: f32 = 0.05;
+const UNDER_WATER_BUOYANCY: f32 = 0.01;
+const UNDER_FLOWING_WATER_FALL: f64 = -7.0e-4;
+
+/// Vanilla `AbstractBoat.Status`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum BoatStatus {
+    InWater,
+    UnderWater,
+    UnderFlowingWater,
+    OnLand,
+    InAir,
+}
 
 #[must_use]
 pub const fn is_chest_boat(entity_type: &EntityType) -> bool {
@@ -48,6 +72,13 @@ pub const fn is_chest_boat(entity_type: &EntityType) -> bool {
 pub struct BoatEntity {
     pub vehicle: VehicleEntity,
     ticks_underwater: AtomicCell<f32>,
+    status: AtomicCell<Option<BoatStatus>>,
+    old_status: AtomicCell<Option<BoatStatus>>,
+    out_of_control_ticks: AtomicCell<f32>,
+    water_level: AtomicCell<f64>,
+    land_friction: AtomicCell<f32>,
+    /// Vanilla `lastYd`: the vertical speed at the last fall check.
+    last_yd: AtomicCell<f64>,
     left_paddle_moving: AtomicBool,
     right_paddle_moving: AtomicBool,
     inventory: Option<Arc<MinecartInventory>>,
@@ -62,6 +93,12 @@ impl BoatEntity {
         Self {
             vehicle: VehicleEntity::new(entity),
             ticks_underwater: AtomicCell::new(0.0),
+            status: AtomicCell::new(None),
+            old_status: AtomicCell::new(None),
+            out_of_control_ticks: AtomicCell::new(0.0),
+            water_level: AtomicCell::new(0.0),
+            land_friction: AtomicCell::new(0.0),
+            last_yd: AtomicCell::new(0.0),
             left_paddle_moving: AtomicBool::new(false),
             right_paddle_moving: AtomicBool::new(false),
             inventory,
@@ -101,6 +138,247 @@ impl BoatEntity {
         opened
     }
 
+    /// Vanilla `isLocalInstanceAuthoritative`: the server moves the boat unless a player drives it.
+    fn is_server_driven(&self) -> bool {
+        self.get_controlling_passenger()
+            .is_none_or(|passenger| passenger.get_player().is_none())
+    }
+
+    /// Vanilla `getStatus`.
+    fn get_status(&self) -> BoatStatus {
+        if let Some(water_status) = self.is_underwater() {
+            self.water_level
+                .store(self.vehicle.entity.bounding_box.load().max.y);
+            return water_status;
+        }
+        if self.check_in_water() {
+            return BoatStatus::InWater;
+        }
+        let friction = self.get_ground_friction();
+        if friction > 0.0 {
+            self.land_friction.store(friction);
+            BoatStatus::OnLand
+        } else {
+            BoatStatus::InAir
+        }
+    }
+
+    /// Vanilla `getFluidState(pos).is(FluidTags.WATER)`, then its height and `isSource`.
+    fn water_at(world: &World, pos: &BlockPos) -> Option<(f32, bool)> {
+        if !world.fluid_state_has_tag(pos, &tag::Fluid::MINECRAFT_WATER) {
+            return None;
+        }
+        let (fluid, state) = world.get_fluid_and_fluid_state(pos);
+        Some((world.get_fluid_height(pos, fluid, &state), state.is_source))
+    }
+
+    /// Vanilla `getWaterLevelAbove`.
+    fn get_water_level_above(&self) -> f32 {
+        let entity = &self.vehicle.entity;
+        let world = entity.world.load();
+        let aabb = entity.bounding_box.load();
+        let min_x = aabb.min.x.floor() as i32;
+        let max_x = aabb.max.x.ceil() as i32;
+        let min_y = aabb.max.y.floor() as i32;
+        let max_y = (aabb.max.y - self.last_yd.load()).ceil() as i32;
+        let min_z = aabb.min.z.floor() as i32;
+        let max_z = aabb.max.z.ceil() as i32;
+
+        'rows: for y in min_y..max_y {
+            let mut block_height = 0.0f32;
+            for x in min_x..max_x {
+                for z in min_z..max_z {
+                    if let Some((height, _)) = Self::water_at(&world, &BlockPos::new(x, y, z)) {
+                        block_height = block_height.max(height);
+                    }
+                    if block_height >= 1.0 {
+                        continue 'rows;
+                    }
+                }
+            }
+            if block_height < 1.0 {
+                return y as f32 + block_height;
+            }
+        }
+        (max_y + 1) as f32
+    }
+
+    /// Vanilla `getGroundFriction`: the average friction of the blocks under the boat.
+    fn get_ground_friction(&self) -> f32 {
+        let entity = &self.vehicle.entity;
+        let world = entity.world.load();
+        let bb = entity.bounding_box.load();
+        let area = BoundingBox::new(
+            Vector3::new(bb.min.x, bb.min.y - 0.001, bb.min.z),
+            Vector3::new(bb.max.x, bb.min.y, bb.max.z),
+        );
+        let x0 = area.min.x.floor() as i32 - 1;
+        let x1 = area.max.x.ceil() as i32 + 1;
+        let y0 = area.min.y.floor() as i32 - 1;
+        let y1 = area.max.y.ceil() as i32 + 1;
+        let z0 = area.min.z.floor() as i32 - 1;
+        let z1 = area.max.z.ceil() as i32 + 1;
+        let mut friction = 0.0f32;
+        let mut count = 0u16;
+        for x in x0..x1 {
+            for z in z0..z1 {
+                let edges = u8::from(x == x0 || x == x1 - 1) + u8::from(z == z0 || z == z1 - 1);
+                if edges == 2 {
+                    continue;
+                }
+                for y in y0..y1 {
+                    if edges > 0 && (y == y0 || y == y1 - 1) {
+                        continue;
+                    }
+                    let pos = BlockPos::new(x, y, z);
+                    let (block, state) = world.get_block_and_state(&pos);
+                    let supports = |shape: BoundingBox| shape.at_pos(pos).intersects(&area);
+                    let supported = if block == &Block::MOVING_PISTON {
+                        world
+                            .moving_piston_collision_shapes(&pos)
+                            .into_iter()
+                            .any(supports)
+                    } else {
+                        block != &Block::LILY_PAD
+                            && state.get_block_collision_shapes_at(&pos).any(supports)
+                    };
+                    if supported {
+                        friction += block.slipperiness;
+                        count += 1;
+                    }
+                }
+            }
+        }
+        if count == 0 {
+            // Vanilla divides 0 by 0 here; NaN is not above zero either.
+            return 0.0;
+        }
+        friction / f32::from(count)
+    }
+
+    /// Vanilla `checkInWater`.
+    fn check_in_water(&self) -> bool {
+        let entity = &self.vehicle.entity;
+        let world = entity.world.load();
+        let bb = entity.bounding_box.load();
+        let mut in_water = false;
+        let mut water_level = -f64::MAX;
+        for x in bb.min.x.floor() as i32..bb.max.x.ceil() as i32 {
+            for y in bb.min.y.floor() as i32..(bb.min.y + 0.001).ceil() as i32 {
+                for z in bb.min.z.floor() as i32..bb.max.z.ceil() as i32 {
+                    if let Some((height, _)) = Self::water_at(&world, &BlockPos::new(x, y, z)) {
+                        let height = f64::from(y as f32 + height);
+                        water_level = water_level.max(height);
+                        in_water |= bb.min.y < height;
+                    }
+                }
+            }
+        }
+        self.water_level.store(water_level);
+        in_water
+    }
+
+    /// Vanilla `isUnderwater`.
+    fn is_underwater(&self) -> Option<BoatStatus> {
+        let entity = &self.vehicle.entity;
+        let world = entity.world.load();
+        let aabb = entity.bounding_box.load();
+        let max_y = aabb.max.y + 0.001;
+        let mut under_water = false;
+        for x in aabb.min.x.floor() as i32..aabb.max.x.ceil() as i32 {
+            for y in aabb.max.y.floor() as i32..max_y.ceil() as i32 {
+                for z in aabb.min.z.floor() as i32..aabb.max.z.ceil() as i32 {
+                    if let Some((height, is_source)) =
+                        Self::water_at(&world, &BlockPos::new(x, y, z))
+                        && max_y < f64::from(y as f32 + height)
+                    {
+                        if !is_source {
+                            return Some(BoatStatus::UnderFlowingWater);
+                        }
+                        under_water = true;
+                    }
+                }
+            }
+        }
+        under_water.then_some(BoatStatus::UnderWater)
+    }
+
+    /// Vanilla `floatBoat`: gravity, friction and buoyancy for the current status.
+    fn float_boat(&self) {
+        let entity = &self.vehicle.entity;
+        let gravity = if entity.has_no_gravity() {
+            0.0
+        } else {
+            self.get_gravity()
+        };
+        let status = self.status.load();
+        if self.old_status.load() == Some(BoatStatus::InAir)
+            && status != Some(BoatStatus::InAir)
+            && status != Some(BoatStatus::OnLand)
+        {
+            let pos = entity.pos.load();
+            let height = f64::from(entity.height());
+            self.water_level.store(pos.y + height);
+            let target_y = f64::from(self.get_water_level_above()) - height + 0.101;
+            let moved = entity
+                .bounding_box
+                .load()
+                .shift(Vector3::new(0.0, target_y - pos.y, 0.0));
+            if entity.world.load().no_collision(self, moved) {
+                entity.set_pos(Vector3::new(pos.x, target_y, pos.z));
+                let velocity = entity.velocity.load();
+                entity
+                    .velocity
+                    .store(Vector3::new(velocity.x, 0.0, velocity.z));
+                self.last_yd.store(0.0);
+            }
+            self.status.store(Some(BoatStatus::InWater));
+            return;
+        }
+
+        let mut vspeed = -gravity;
+        let mut buoyancy = 0.0;
+        let inv_friction = match status {
+            Some(BoatStatus::InWater) => {
+                buoyancy =
+                    (self.water_level.load() - entity.pos.load().y) / f64::from(entity.height());
+                IN_WATER_FRICTION
+            }
+            Some(BoatStatus::UnderFlowingWater) => {
+                vspeed = UNDER_FLOWING_WATER_FALL;
+                IN_WATER_FRICTION
+            }
+            Some(BoatStatus::UnderWater) => {
+                buoyancy = f64::from(UNDER_WATER_BUOYANCY);
+                UNDER_WATER_FRICTION
+            }
+            Some(BoatStatus::InAir) => IN_AIR_FRICTION,
+            Some(BoatStatus::OnLand) => {
+                let land_friction = self.land_friction.load();
+                if self
+                    .get_controlling_passenger()
+                    .is_some_and(|passenger| passenger.get_player().is_some())
+                {
+                    self.land_friction.store(land_friction / 2.0);
+                }
+                land_friction
+            }
+            None => DEFAULT_FRICTION,
+        };
+
+        let inv_friction = f64::from(inv_friction);
+        let velocity = entity.velocity.load();
+        let mut velocity = Vector3::new(
+            velocity.x * inv_friction,
+            velocity.y + vspeed,
+            velocity.z * inv_friction,
+        );
+        if buoyancy > 0.0 {
+            velocity.y = buoyancy.mul_add(self.get_gravity() / 0.65, velocity.y) * 0.75;
+        }
+        entity.velocity.store(velocity);
+    }
+
     pub fn set_paddles(&self, left: bool, right: bool) {
         self.left_paddle_moving.store(left, Ordering::Relaxed);
         self.right_paddle_moving.store(right, Ordering::Relaxed);
@@ -118,6 +396,10 @@ impl BoatEntity {
 impl EntityBase for BoatEntity {
     fn get_gravity(&self) -> f64 {
         super::DEFAULT_GRAVITY
+    }
+
+    fn get_air_drag(&self) -> f64 {
+        1.0
     }
 
     fn passenger_attachment_point(
@@ -183,6 +465,7 @@ impl EntityBase for BoatEntity {
     /// Vanilla `AbstractBoat.checkFallDamage`: no `fallOn`, water below stops the fall.
     fn check_fall_damage(&self, caller: &dyn EntityBase, y_motion: f64, on_ground: bool) {
         let entity = &self.vehicle.entity;
+        self.last_yd.store(entity.velocity.load().y);
         if caller.is_passenger() {
             return;
         }
@@ -226,10 +509,46 @@ impl EntityBase for BoatEntity {
         Some(container.clone() as Arc<dyn Inventory>)
     }
 
-    fn tick(&self, _caller: &dyn EntityBase, _server: &Server) {
+    /// Vanilla `AbstractBoat.tick`, without paddling and bubble columns.
+    fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
+        let entity = &self.vehicle.entity;
+        self.old_status.store(self.status.load());
+        let status = self.get_status();
+        self.status.store(Some(status));
+        if matches!(
+            status,
+            BoatStatus::UnderWater | BoatStatus::UnderFlowingWater
+        ) {
+            self.out_of_control_ticks
+                .store(self.out_of_control_ticks.load() + 1.0);
+        } else {
+            self.out_of_control_ticks.store(0.0);
+        }
+        if self.out_of_control_ticks.load() >= MAX_OUT_OF_CONTROL_TICKS {
+            let passengers: Vec<i32> = entity
+                .passengers
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .iter()
+                .map(|passenger| passenger.get_entity().entity_id)
+                .collect();
+            for passenger in passengers {
+                entity.remove_passenger(passenger);
+            }
+        }
+
         // Like minecarts: the tracker syncs the velocity, `velocity_dirty` marks pushes.
-        self.vehicle.entity.update_last_pos();
+        entity.update_last_pos();
         self.vehicle.tick();
+
+        if self.is_server_driven() {
+            self.float_boat();
+            entity.move_entity(caller, entity.velocity.load());
+        } else {
+            entity.velocity.store(Vector3::default());
+        }
+        entity.apply_effects_from_blocks(caller);
+        entity.apply_effects_from_blocks(caller);
 
         let underwater = self.ticks_underwater.load();
         if self.vehicle.entity.touching_water.load(Ordering::Relaxed) {

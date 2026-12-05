@@ -235,7 +235,7 @@ impl StriderEntity {
         let world = entity.world.load();
         let block_pos = entity.block_pos.load();
         let (inside_block, _) = world.get_block_and_state(&block_pos);
-        let on_pos = entity.get_pos_with_y_offset(0.2).0;
+        let on_pos = entity.get_on_pos_legacy();
         let (on_block, _) = world.get_block_and_state(&on_pos);
         let in_warm_blocks = inside_block.has_tag(&tag::Block::MINECRAFT_STRIDER_WARM_BLOCKS)
             || on_block.has_tag(&tag::Block::MINECRAFT_STRIDER_WARM_BLOCKS)

@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
 use pumpkin_protocol::java::client::play::{
@@ -9,6 +10,7 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
+use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
 
@@ -366,6 +368,58 @@ impl Player {
         self.progress_motion(delta);
 
         ClientMoveOutcome::Applied
+    }
+
+    /// Vanilla `ServerPlayer.move(MoverType.PISTON)`: a moving block pushed or dragged this
+    /// player. The server copy moves and watchers see it, so the next client move continues
+    /// from here. Java clients run the same piston move themselves; Bedrock clients get no
+    /// moving blocks, so they get the push as motion.
+    pub fn apply_piston_move(&self, movement: Vector3<f64>) {
+        let entity = self.get_entity();
+        if entity.has_vehicle() || self.is_spectator() {
+            return;
+        }
+        let movement = entity.limit_piston_movement(movement);
+        if movement == Vector3::default() {
+            return;
+        }
+        let movement = entity.collide(movement, self).movement;
+        let last_pos = entity.pos.load();
+        let pos = last_pos + movement;
+        entity.set_pos(pos);
+        self.broadcast_client_move(
+            last_pos,
+            pos,
+            entity.on_ground.load(Ordering::Relaxed),
+            true,
+            false,
+        );
+        // The client's next move can repeat this position, which skips the update there.
+        if let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) {
+            chunker::update_position(&player);
+        }
+        // TODO: The client keeps this displacement as velocity and slides on with friction.
+        // It needs a correction that moves the player once, like `CCorrectPlayerMovePrediction`.
+        if self.client.bedrock().is_some() {
+            entity
+                .push_impulse
+                .store(entity.push_impulse.load() + movement);
+        }
+    }
+
+    /// A moving slime block launched this player along `direction`. Java clients launch
+    /// themselves, Bedrock clients get the velocity vanilla's client would set.
+    pub fn apply_piston_launch(&self, direction: BlockDirection) {
+        let Some(client) = self.client.bedrock() else {
+            return;
+        };
+        if self.get_entity().has_vehicle() || self.is_spectator() {
+            return;
+        }
+        let axis: Axis = direction.to_axis().into();
+        let mut velocity = client.client_delta.load();
+        velocity.set_axis(axis, direction.to_offset().to_f64().get_axis(axis));
+        self.send_own_velocity(velocity);
     }
 
     fn look_changed(&self, requested: ClientMove) -> bool {

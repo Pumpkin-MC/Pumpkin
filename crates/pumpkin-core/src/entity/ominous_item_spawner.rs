@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI64, Ordering},
@@ -338,6 +339,10 @@ impl OminousItemSpawnerEntity {
 }
 
 impl EntityBase for OminousItemSpawnerEntity {
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn init_data_tracker(&self) {
         let item = self.get_item();
         if !item.is_empty() {
