@@ -21,12 +21,11 @@ use crate::{
     block::{
         BlockBehaviour, BlockIsReplacing, GetInsideCollisionShapeArgs,
         GetStateForNeighborUpdateArgs, OnEntityCollisionArgs, OnPlaceArgs, OnProjectileHitArgs,
-        PathComputationType, PlacedArgs, UseWithItemArgs, registry::BlockActionResult,
+        PathComputationType, UseWithItemArgs, registry::BlockActionResult,
     },
     entity::EntityBase,
 };
 use pumpkin_world::world::BlockFlags;
-use std::sync::Arc;
 
 #[pumpkin_block_from_tag("minecraft:campfires")]
 pub struct CampfireBlock;
@@ -67,11 +66,6 @@ impl CampfireBlock {
 }
 
 impl BlockBehaviour for CampfireBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let entity = CampfireBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(entity));
-    }
-
     fn use_with_item(&self, args: UseWithItemArgs<'_>) -> BlockActionResult {
         if let Some(block_entity) = args.world.get_block_entity(args.position)
             && let Some(campfire) = block_entity.as_any().downcast_ref::<CampfireBlockEntity>()

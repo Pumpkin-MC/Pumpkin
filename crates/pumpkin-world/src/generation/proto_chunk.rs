@@ -159,6 +159,7 @@ pub struct ProtoChunk {
     pub light: ChunkLight,
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
+    pub(crate) block_entity_records_checked: bool,
     pending_structure_entities: Vec<NbtCompound>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
@@ -280,6 +281,7 @@ impl ProtoChunk {
             },
             blending_data: None,
             pending_block_entities: Vec::new(),
+            block_entity_records_checked: true,
             pending_structure_entities: Vec::new(),
             fluid_ticks: Vec::new(),
             surface_height_cache: FxHashMap::default(),
@@ -304,9 +306,9 @@ impl ProtoChunk {
             .blending_data
             .clone_from(&chunk_data.blending_data);
 
-        // Chunks loaded from disk carry their block entities in the chunk data.
-        // Keep them so the world can create the block entities when the chunk
-        // becomes active, and so saving the chunk again does not drop them.
+        // Read the marker before copying the records it covers.
+        let section_data = &chunk_data.section;
+        proto_chunk.block_entity_records_checked = section_data.block_entity_records_checked();
         proto_chunk.pending_block_entities = chunk_data
             .pending_block_entities
             .lock()
@@ -315,7 +317,6 @@ impl ProtoChunk {
             .cloned()
             .collect();
 
-        let section_data = &chunk_data.section;
         let heightmap_data = chunk_data
             .heightmap
             .lock()
