@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU32, Ordering},
     },
 };
@@ -13,6 +13,7 @@ use pumpkin_data::{
     entity::EntityType,
     fluid::Fluid,
     item_stack::ItemStack,
+    packet::CURRENT_MC_VERSION,
     particle::Particle,
     sound::Sound,
     tag::{Tag, Taggable},
@@ -27,10 +28,7 @@ use rustc_hash::FxHashSet;
 
 use crate::{
     block::{ExplodeArgs, collect_loot},
-    entity::{
-        Entity, EntityBase, item::ItemEntity, player::Player, projectile::is_redirectable,
-        tnt::TNTEntity,
-    },
+    entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
 
@@ -397,7 +395,6 @@ pub struct Explosion<'a> {
     large_particle: Particle,
     sound: Sound,
     from_wind_charge: bool,
-    hit_players: Mutex<BTreeMap<i32, RecordedKnockback>>,
 }
 
 impl<'a> Explosion<'a> {
@@ -417,7 +414,6 @@ impl<'a> Explosion<'a> {
             large_particle: Particle::ExplosionEmitter,
             sound: Sound::EntityGenericExplode,
             from_wind_charge: false,
-            hit_players: Mutex::new(BTreeMap::new()),
         }
     }
 
@@ -481,17 +477,6 @@ impl<'a> Explosion<'a> {
     #[must_use]
     pub const fn power(&self) -> f32 {
         self.power
-    }
-
-    #[must_use]
-    pub(crate) fn player_knockback_if_current(&self, player: &Player) -> Option<RecordedKnockback> {
-        let record = self
-            .hit_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .get(&player.entity_id())
-            .copied()?;
-        (record.own_motion_revision == player.own_motion_revision()).then_some(record)
     }
 
     #[must_use]
@@ -712,15 +697,15 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
-        self.hit_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clear();
-
+    fn damage_entities(
+        &self,
+        world: &Arc<World>,
+        blocks: &ExplosionChunks<'_>,
+    ) -> BTreeMap<i32, RecordedKnockback> {
+        let mut hit_players = BTreeMap::new();
         // Explosion is too small
         if self.power < 1.0e-5 {
-            return;
+            return hit_players;
         }
 
         let radius = self.power as f64 * 2.0;
@@ -764,6 +749,16 @@ impl<'a> Explosion<'a> {
                 continue;
             }
 
+            // Vanilla captures the origin and direction before applying damage. A damage
+            // listener may teleport the entity, but that must not change the direction
+            // of the explosion push.
+            let dir_pos = if entity.entity_type == &EntityType::TNT {
+                entity.pos.load()
+            } else {
+                entity.get_eye_pos()
+            };
+            let direction = (dir_pos - self.pos).normalize();
+
             // Spectators take no damage, but vanilla still pushes them.
             let should_damage = !entity_base.is_spectator()
                 && calc.should_damage_entity(self, entity_base.as_ref());
@@ -803,14 +798,6 @@ impl<'a> Explosion<'a> {
                 || damage_result == Some(false)
                 || entity.velocity.load() != velocity_before_damage;
 
-            // Calculate and apply knockback
-            let dir_pos = if entity.entity_type == &EntityType::TNT {
-                entity.pos.load()
-            } else {
-                entity.get_eye_pos()
-            };
-            let direction = (dir_pos - self.pos).normalize();
-
             // Vanilla's `RangedAttribute` keeps this in 0..=1, Pumpkin's attribute values are unclamped.
             let knockback_resistance = entity_base.get_living_entity().map_or(0.0, |living| {
                 living
@@ -832,10 +819,12 @@ impl<'a> Explosion<'a> {
                 knockback,
                 preserve_hurt_mark,
                 include_in_explosion_packet,
+                &mut hit_players,
             );
 
             self.on_explosion_hit(entity_base.as_ref());
         }
+        hit_players
     }
 
     fn push_from_explosion(
@@ -845,6 +834,7 @@ impl<'a> Explosion<'a> {
         knockback: Vector3<f64>,
         preserve_hurt_mark: bool,
         include_in_explosion_packet: bool,
+        hit_players: &mut BTreeMap<i32, RecordedKnockback>,
     ) {
         let entity = entity_base.get_entity();
         let player = entity_base.get_player();
@@ -886,9 +876,9 @@ impl<'a> Explosion<'a> {
         let velocity_event_revision = player.own_motion_revision();
         let Some(velocity) = player.fire_velocity_event(proposed_velocity) else {
             // The explosion impulse was never applied. Preserve independent motion and
-            // marks created by nested listeners. In particular, do not restore the
-            // explosion's hurt mark: cancelling the velocity event suppresses its sync.
-            entity.velocity_dirty.store(true, Ordering::SeqCst);
+            // marks created by nested listeners. In particular, do not mark the
+            // unchanged velocity for a watchers-only sync or restore the explosion's
+            // hurt mark: cancelling the velocity event suppresses its delivery.
             return;
         };
 
@@ -910,23 +900,28 @@ impl<'a> Explosion<'a> {
         } else {
             proposed_velocity
         };
+        let unchanged_zero_impulse = knockback == Vector3::default()
+            && accepted_velocity == velocity_before_player_event
+            && !event_replaced_velocity;
 
         let within_packet_range =
             player.position().squared_distance_to_vec(&self.pos) < EXPLOSION_PACKET_RANGE_SQUARED;
         let can_use_packet_impulse = player.as_java().is_some()
+            && player
+                .client
+                .java()
+                .is_some_and(|client| client.version.load() == CURRENT_MC_VERSION)
             && within_packet_range
             && include_in_explosion_packet
             && !event_replaced_velocity
             && !nested_absolute_motion;
 
-        let packet_impulse = if can_use_packet_impulse {
+        let packet_impulse = (can_use_packet_impulse && !unchanged_zero_impulse).then(|| {
             // The Java client adds this raw impulse to its predicted motion when it
             // receives ClientboundExplodePacket.
             entity.push_by(knockback);
-            Some(knockback)
-        } else {
-            None
-        };
+            knockback
+        });
 
         if event_replaced_velocity
             || nested_additive_motion
@@ -939,31 +934,29 @@ impl<'a> Explosion<'a> {
         if player.as_java().is_none() {
             // Bedrock has no additive explosion impulse. Always deliver the final
             // absolute motion instead.
-            if !(nested_absolute_motion && !event_replaced_velocity) {
+            if (!nested_absolute_motion || event_replaced_velocity) && !unchanged_zero_impulse {
                 player.send_accepted_explosion_velocity(accepted_velocity);
             }
             return;
         }
 
-        let absolute_velocity = if nested_absolute_motion && !event_replaced_velocity {
-            None
-        } else if packet_impulse.is_some() {
+        let absolute_velocity = if unchanged_zero_impulse
+            || (nested_absolute_motion && !event_replaced_velocity)
+            || packet_impulse.is_some()
+        {
             None
         } else {
             Some(accepted_velocity)
         };
         if packet_impulse.is_some() || absolute_velocity.is_some() {
-            self.hit_players
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(
-                    entity.entity_id,
-                    RecordedKnockback {
-                        packet_impulse,
-                        absolute_velocity,
-                        own_motion_revision: player.own_motion_revision(),
-                    },
-                );
+            hit_players.insert(
+                entity.entity_id,
+                RecordedKnockback {
+                    packet_impulse,
+                    absolute_velocity,
+                    own_motion_revision: player.own_motion_revision(),
+                },
+            );
         }
     }
 
@@ -1051,7 +1044,7 @@ impl<'a> Explosion<'a> {
     }
 
     /// Vanilla `ServerExplosion.explode`: returns the count of affected positions, also for `Keep`.
-    pub fn explode(&self, world: &Arc<World>) -> u32 {
+    pub(crate) fn explode(&self, world: &Arc<World>) -> (u32, BTreeMap<i32, RecordedKnockback>) {
         // TODO vanilla passes the source entity with the event. `Explosion` has no source yet.
         world.emit_game_event(
             pumpkin_data::game_event::GameEvent::Explode.name(),
@@ -1062,10 +1055,10 @@ impl<'a> Explosion<'a> {
         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
         let blocks = self.get_blocks_to_destroy(world, &chunks);
-        self.damage_entities(world, &chunks);
+        let hit_players = self.damage_entities(world, &chunks);
         drop(chunks);
 
-        match self.block_interaction {
+        let block_count = match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
             BlockInteraction::TriggerBlock => {
                 for pos in &blocks {
@@ -1094,7 +1087,7 @@ impl<'a> Explosion<'a> {
                         center_pos, yield_rate,
                     )
                 }) {
-                    return 0;
+                    return (0, hit_players);
                 }
 
                 let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
@@ -1148,7 +1141,8 @@ impl<'a> Explosion<'a> {
                 // TODO: fire
                 blocks.len() as u32
             }
-        }
+        };
+        (block_count, hit_players)
     }
 }
 
@@ -1177,8 +1171,8 @@ fn add_or_append_stack(
 #[cfg(test)]
 mod tests {
     use super::{
-        BlockInteraction, Explosion, ExplosionChunks, ExplosionDamageCalculator, RecordedKnockback,
-        SimpleExplosionDamageCalculator, add_or_append_stack,
+        BlockInteraction, Explosion, ExplosionDamageCalculator, SimpleExplosionDamageCalculator,
+        add_or_append_stack,
     };
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
@@ -1418,43 +1412,6 @@ mod tests {
                 );
             }
         }
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn damage_pass_discards_previous_player_knockback()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = crate::entity::ai::test_support::world(&folder);
-        let explosion = Explosion::new(6.0, Vector3::new(0.0, 64.0, 0.0), BlockInteraction::Keep);
-        explosion
-            .hit_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                7,
-                RecordedKnockback {
-                    packet_impulse: Some(Vector3::new(1.0, 2.0, 3.0)),
-                    absolute_velocity: None,
-                    own_motion_revision: 0,
-                },
-            );
-
-        let chunks = ExplosionChunks::around(
-            &world,
-            explosion.pos,
-            f64::from(explosion.power) * 2.0 + 2.0,
-        );
-        explosion.damage_entities(&world, &chunks);
-
-        assert!(
-            !explosion
-                .hit_players
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .contains_key(&7)
-        );
         world.level.shutdown().await;
         Ok(())
     }

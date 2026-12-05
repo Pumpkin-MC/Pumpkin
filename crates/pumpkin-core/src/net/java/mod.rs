@@ -51,6 +51,8 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use tracing::{debug, error, warn};
 
+use crate::net::PacketEnqueueResult;
+
 /// The client-to-server half of a Java connection: a TCP socket, or an in-memory pipe when the
 /// server is embedded in a client.
 pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
@@ -123,6 +125,8 @@ pub struct JavaClient {
     /// Unbounded like vanilla; `MAX_PENDING_BYTES` is the limit.
     outgoing_packet_queue_send: UnboundedSender<OutgoingPacket>,
     outgoing_packet_queue_recv: Option<UnboundedReceiver<OutgoingPacket>>,
+    /// Serializes the final predicate check, FIFO insertion, and committed state update.
+    outgoing_commit_lock: std::sync::Mutex<()>,
     /// Tracks total buffered payload bytes in the outgoing queue.
     pub pending_bytes: Arc<AtomicUsize>,
     /// The packet encoder for outgoing packets.
@@ -187,6 +191,7 @@ impl JavaClient {
             rt_handle: tokio::runtime::Handle::current(),
             outgoing_packet_queue_send: send,
             outgoing_packet_queue_recv: Some(recv),
+            outgoing_commit_lock: std::sync::Mutex::new(()),
             pending_bytes: Arc::new(AtomicUsize::new(0)),
             version: pending.version,
             network_writer: std::sync::Mutex::new(Some(pending.network_writer)),
@@ -576,15 +581,73 @@ impl JavaClient {
 
     /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
-        let Some((packet_data, packet_len, extras)) = self.reserve_pending_bytes(packet_data, true)
-        else {
-            return false;
+        self.try_enqueue_packet_data_if(packet_data, || true, || {})
+    }
+
+    /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
+    ///
+    /// `should_enqueue` runs after `PacketSentEvent` handling and before the
+    /// primary packet is committed to the client's FIFO. `on_queued` runs after
+    /// the primary packet is inserted, while the commit lock is still held.
+    pub(crate) fn try_enqueue_packet_data_if(
+        &self,
+        packet_data: Bytes,
+        should_enqueue: impl FnOnce() -> bool,
+        on_queued: impl FnOnce(),
+    ) -> bool {
+        matches!(
+            self.try_enqueue_packet_data_if_detailed(packet_data, should_enqueue, Some, on_queued,),
+            PacketEnqueueResult::Queued
+        )
+    }
+
+    /// Queues a packet after optionally replacing its serialized primary payload.
+    ///
+    /// The callbacks run while the outgoing commit lock is held. They must only
+    /// inspect state or update bookkeeping; they must not enqueue another packet.
+    pub(crate) fn try_enqueue_packet_data_if_detailed(
+        &self,
+        packet_data: Bytes,
+        should_enqueue: impl FnOnce() -> bool,
+        prepare_primary: impl FnOnce(Bytes) -> Option<Bytes>,
+        on_queued: impl FnOnce(),
+    ) -> PacketEnqueueResult {
+        if self.close_token.is_cancelled() {
+            return PacketEnqueueResult::Dropped;
+        }
+        let (packet_data, extras) = self.translate_outgoing(packet_data, true);
+        let Some(packet_data) = packet_data else {
+            self.queue_extra_packets(extras);
+            return PacketEnqueueResult::Cancelled;
+        };
+        let _commit_guard = self
+            .outgoing_commit_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.close_token.is_cancelled() {
+            return PacketEnqueueResult::Dropped;
+        }
+        if !should_enqueue() {
+            self.queue_extra_packets(extras);
+            return PacketEnqueueResult::Dropped;
+        }
+        let Some(packet_data) = prepare_primary(packet_data) else {
+            self.queue_extra_packets(extras);
+            return PacketEnqueueResult::Dropped;
+        };
+        let Some(packet_len) = self.reserve_bytes(packet_data.len()) else {
+            return PacketEnqueueResult::Dropped;
         };
         let queued = self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len);
         if queued {
+            on_queued();
             self.queue_extra_packets(extras);
         }
-        queued
+        if queued {
+            PacketEnqueueResult::Queued
+        } else {
+            PacketEnqueueResult::Dropped
+        }
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
@@ -600,6 +663,40 @@ impl JavaClient {
             self.queue_extra_packets(extras);
         }
         queued
+    }
+
+    /// Queues an already-formatted packet without firing `PacketSentEvent`.
+    ///
+    /// The commit predicate runs while the outgoing queue lock is held, so a
+    /// concurrent absolute motion can prevent a stale correction from being
+    /// queued.
+    pub(crate) fn try_enqueue_packet_data_unobserved_if_detailed(
+        &self,
+        should_enqueue: impl FnOnce() -> bool,
+        prepare_primary: impl FnOnce() -> Option<Bytes>,
+        on_queued: impl FnOnce(),
+    ) -> PacketEnqueueResult {
+        if self.close_token.is_cancelled() {
+            return PacketEnqueueResult::Dropped;
+        }
+        let _commit_guard = self
+            .outgoing_commit_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.close_token.is_cancelled() || !should_enqueue() {
+            return PacketEnqueueResult::Dropped;
+        }
+        let Some(packet_data) = prepare_primary() else {
+            return PacketEnqueueResult::Dropped;
+        };
+        let Some(packet_len) = self.reserve_bytes(packet_data.len()) else {
+            return PacketEnqueueResult::Dropped;
+        };
+        if !self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len) {
+            return PacketEnqueueResult::Dropped;
+        }
+        on_queued();
+        PacketEnqueueResult::Queued
     }
 
     /// Queues an already-formatted raw Java packet (`packet_id` + client-version `payload`)

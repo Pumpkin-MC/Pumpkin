@@ -68,7 +68,7 @@ pub struct BlockHitResult {
     pub block_pos: BlockPos,
     /// True if no block or fluid was hit along the ray.
     pub is_miss: bool,
-    /// True if the ray began inside the shape.
+    /// True if the forward probe started inside the shape's occupied voxel.
     pub is_inside: bool,
 }
 
@@ -172,69 +172,163 @@ pub fn intersects_aabb_with_hit(
     intersects_aabb_face(from, dir, min, max)
 }
 
+#[expect(clippy::too_many_lines, reason = "mirrors vanilla AABB.getDirection")]
 fn intersects_aabb_face(
     from: Vector3<f64>,
     dir: Vector3<f64>,
     min: Vector3<f64>,
     max: Vector3<f64>,
 ) -> Option<(f64, BlockDirection, Vector3<f64>, bool)> {
-    let mut tmin: f64 = 0.0;
-    let mut tmax: f64 = 1.0;
+    const EPSILON: f64 = 1.0e-7;
 
-    let mut hit_axis = None;
-    let mut hit_is_min = false;
+    let mut scale = 1.0;
+    let mut direction = None;
 
-    macro_rules! check_axis {
-        ($axis:ident, $dir_axis:ident, $min_axis:ident, $max_axis:ident) => {{
-            if dir.$dir_axis.abs() < 1e-8 {
-                if from.$dir_axis < min.$min_axis || from.$dir_axis > max.$max_axis {
-                    return None;
-                }
-            } else {
-                let inv_d = 1.0 / dir.$dir_axis;
-                let t_near = (min.$min_axis - from.$dir_axis) * inv_d;
-                let t_far = (max.$max_axis - from.$dir_axis) * inv_d;
-
-                let (t_entry, t_exit, is_min_face) = if inv_d >= 0.0 {
-                    (t_near, t_far, true)
-                } else {
-                    (t_far, t_near, false)
-                };
-
-                if t_entry > tmin {
-                    tmin = t_entry;
-                    hit_axis = Some(stringify!($axis));
-                    hit_is_min = is_min_face;
-                }
-                tmax = tmax.min(t_exit);
-                if tmax < tmin {
-                    return None;
-                }
-            }
-        }};
+    if dir.x > EPSILON {
+        direction = clip_point(
+            &mut scale,
+            direction,
+            dir.x,
+            dir.y,
+            dir.z,
+            min.x,
+            from.x,
+            from.y,
+            from.z,
+            min.y,
+            max.y,
+            min.z,
+            max.z,
+            BlockDirection::West,
+        );
+    } else if dir.x < -EPSILON {
+        direction = clip_point(
+            &mut scale,
+            direction,
+            dir.x,
+            dir.y,
+            dir.z,
+            max.x,
+            from.x,
+            from.y,
+            from.z,
+            min.y,
+            max.y,
+            min.z,
+            max.z,
+            BlockDirection::East,
+        );
     }
 
-    check_axis!(x, x, x, x);
-    check_axis!(y, y, y, y);
-    check_axis!(z, z, z, z);
-
-    // Vanilla AABB.clip accepts intersections only strictly between both endpoints.
-    if tmax < 0.0 || tmin <= 0.0 || tmin >= 1.0 {
-        return None;
+    if dir.y > EPSILON {
+        direction = clip_point(
+            &mut scale,
+            direction,
+            dir.y,
+            dir.z,
+            dir.x,
+            min.y,
+            from.y,
+            from.z,
+            from.x,
+            min.z,
+            max.z,
+            min.x,
+            max.x,
+            BlockDirection::Down,
+        );
+    } else if dir.y < -EPSILON {
+        direction = clip_point(
+            &mut scale,
+            direction,
+            dir.y,
+            dir.z,
+            dir.x,
+            max.y,
+            from.y,
+            from.z,
+            from.x,
+            min.z,
+            max.z,
+            min.x,
+            max.x,
+            BlockDirection::Up,
+        );
     }
 
-    let direction = match (hit_axis, hit_is_min) {
-        (Some("x"), true) => BlockDirection::West,
-        (Some("x"), false) => BlockDirection::East,
-        (Some("y"), true) => BlockDirection::Down,
-        (Some("y"), false) => BlockDirection::Up,
-        (Some("z"), true) => BlockDirection::North,
-        (Some("z"), false) => BlockDirection::South,
-        _ => BlockDirection::get_nearest(-dir.x, -dir.y, -dir.z),
-    };
+    if dir.z > EPSILON {
+        direction = clip_point(
+            &mut scale,
+            direction,
+            dir.z,
+            dir.x,
+            dir.y,
+            min.z,
+            from.z,
+            from.x,
+            from.y,
+            min.x,
+            max.x,
+            min.y,
+            max.y,
+            BlockDirection::North,
+        );
+    } else if dir.z < -EPSILON {
+        direction = clip_point(
+            &mut scale,
+            direction,
+            dir.z,
+            dir.x,
+            dir.y,
+            max.z,
+            from.z,
+            from.x,
+            from.y,
+            min.x,
+            max.x,
+            min.y,
+            max.y,
+            BlockDirection::South,
+        );
+    }
 
-    let hit_pos = from + dir * tmin;
-    Some((tmin, direction, hit_pos, false))
+    let direction = direction?;
+    let hit_pos = from + dir * scale;
+    Some((scale, direction, hit_pos, false))
+}
+
+#[expect(clippy::too_many_arguments, reason = "mirrors vanilla AABB.clipPoint")]
+fn clip_point(
+    scale: &mut f64,
+    current_direction: Option<BlockDirection>,
+    axis_delta: f64,
+    other_a_delta: f64,
+    other_b_delta: f64,
+    boundary: f64,
+    from_axis: f64,
+    from_other_a: f64,
+    from_other_b: f64,
+    min_other_a: f64,
+    max_other_a: f64,
+    min_other_b: f64,
+    max_other_b: f64,
+    direction: BlockDirection,
+) -> Option<BlockDirection> {
+    let candidate = (boundary - from_axis) / axis_delta;
+    let other_a = from_other_a + candidate * other_a_delta;
+    let other_b = from_other_b + candidate * other_b_delta;
+    if 0.0 < candidate
+        && candidate < *scale
+        && min_other_a - 1.0e-7 < other_a
+        && other_a < max_other_a + 1.0e-7
+        && min_other_b - 1.0e-7 < other_b
+        && other_b < max_other_b + 1.0e-7
+    {
+        *scale = candidate;
+        Some(direction)
+    } else {
+        current_direction
+    }
 }
 
 fn clip_block_shapes(
@@ -259,7 +353,9 @@ fn clip_block_shapes(
         let world_min = shape.min.add(&block_pos.0.to_f64());
         let world_max = shape.max.add(&block_pos.0.to_f64());
 
-        // Vanilla tests the whole voxel before looking for individual AABB faces.
+        // Vanilla checks whether the probe occupies a full cell of the block's
+        // discrete voxel shape. Extracted AABBs preserve those occupied cells,
+        // including partial shapes such as slabs.
         if point_inside_aabb(test_point, world_min, world_max) {
             return Some((INSIDE_PROBE_SCALE, inside_direction, test_point, true));
         }
@@ -644,6 +740,23 @@ mod tests {
     }
 
     #[test]
+    fn ray_starting_inside_partial_shape_is_inside() {
+        let mut world = TestWorld::new();
+        world.set_block(BlockPos::new(0, 0, 0), &Block::OAK_SLAB);
+
+        let hit = world.clip(&ClipContext::new(
+            Vector3::new(0.25, 0.25, 0.5),
+            Vector3::new(0.75, 0.25, 0.5),
+            ClipBlock::Collider,
+            ClipFluid::None,
+        ));
+        assert!(hit.is_hit());
+        assert!(hit.is_inside);
+        assert!((hit.location.x - 0.2505).abs() < 1.0e-9);
+        assert!((hit.location.y - 0.25).abs() < 1.0e-9);
+    }
+
+    #[test]
     fn ray_entering_block_at_boundary_is_inside() {
         let mut world = TestWorld::new();
         world.set_block(BlockPos::new(0, 0, 0), &Block::GRASS_BLOCK);
@@ -702,9 +815,9 @@ mod tests {
     }
 
     #[test]
-    fn whole_shape_inside_precedes_individual_face_hits() {
+    fn full_voxel_inside_precedes_individual_face_hits() {
         let mut world = TestWorld::new();
-        world.set_block(BlockPos::new(0, 0, 0), &Block::HOPPER);
+        world.set_block(BlockPos::new(0, 0, 0), &Block::STONE);
 
         let hit = world.clip(&ClipContext::new(
             Vector3::new(-0.0005, 0.65, 0.5),

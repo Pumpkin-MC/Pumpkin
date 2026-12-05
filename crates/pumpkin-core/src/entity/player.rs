@@ -12,9 +12,7 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{
-    AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering,
-};
+use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -317,7 +315,7 @@ use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
-use crate::net::{ClientPlatform, GameProfile};
+use crate::net::{ClientPlatform, GameProfile, PacketEnqueueResult};
 use crate::net::{DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
@@ -753,7 +751,21 @@ pub struct Player {
     pub inbound_packets: SegQueue<RawPacket>,
     shoulders: Mutex<shoulders::Shoulders>,
     /// Number of absolute motion packets sent to this player's own client.
-    own_motion_revision: AtomicU64,
+    own_motion_state: Mutex<OwnMotionState>,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct OwnMotionSnapshot {
+    pub(crate) revision: u64,
+    pub(crate) additive_impulse: Vector3<f64>,
+    pub(crate) additive_sequence: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+struct OwnMotionState {
+    revision: u64,
+    additive_impulse: Vector3<f64>,
+    additive_sequence: u64,
 }
 
 use base64::prelude::*;
@@ -972,7 +984,7 @@ impl Player {
         Self {
             living_entity,
             shoulders: Mutex::new(shoulders::Shoulders::default()),
-            own_motion_revision: AtomicU64::new(0),
+            own_motion_state: Mutex::new(OwnMotionState::default()),
             config: ArcSwap::new(Arc::new(config)),
             advancements: Arc::new(Mutex::new(
                 server
@@ -3173,51 +3185,212 @@ impl Player {
 
     /// Sends an explosion velocity that already passed through `PlayerVelocityEvent`.
     pub(crate) fn send_accepted_explosion_velocity(&self, velocity: Vector3<f64>) {
+        self.send_accepted_explosion_velocity_at_revision(velocity, self.own_motion_revision());
+    }
+
+    pub(crate) fn send_accepted_explosion_velocity_at_revision(
+        &self,
+        velocity: Vector3<f64>,
+        expected_revision: u64,
+    ) -> bool {
+        self.send_accepted_explosion_velocity_at_revision_in_world(
+            velocity,
+            expected_revision,
+            None,
+        )
+    }
+
+    pub(crate) fn send_accepted_explosion_velocity_at_revision_in_world(
+        &self,
+        velocity: Vector3<f64>,
+        expected_revision: u64,
+        expected_world: Option<&Arc<World>>,
+    ) -> bool {
+        if self.own_motion_revision() != expected_revision {
+            return false;
+        }
+        if expected_world.is_some_and(|world| !Arc::ptr_eq(world, &self.world())) {
+            return false;
+        }
         let entity = self.get_entity();
         entity.velocity.store(velocity);
-        entity.sync_velocity.store(false, Ordering::SeqCst);
         entity.velocity_dirty.store(false, Ordering::SeqCst);
-        entity.push_impulse.store(Vector3::default());
+        let motion_before_watchers = self.own_motion_snapshot();
         entity.send_velocity_to_watchers();
-        self.send_own_velocity(velocity);
+        if self.own_motion_revision() != motion_before_watchers.revision {
+            // A watcher packet listener sent newer absolute motion. Do not enqueue
+            // the older explosion velocity after it.
+            return false;
+        }
+        if expected_world.is_some_and(|world| !Arc::ptr_eq(world, &self.world())) {
+            return false;
+        }
+        self.send_own_motion_at_revision(
+            velocity,
+            motion_before_watchers.revision,
+            motion_before_watchers,
+            expected_world,
+        )
     }
 
     /// Server motion to the own client. For Bedrock -> tagged with the last processed input tick.
-    pub fn send_own_velocity(&self, velocity: Vector3<f64>) {
-        if let Some(client) = self.client.bedrock() {
-            client.own_motion_age.store(self.world().get_world_age());
-            client
-                .own_motion_tick
-                .store(client.input_tick.load(Ordering::Relaxed), Ordering::Relaxed);
-            client
-                .push_residual
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clear();
-        }
-        self.send_own_motion(velocity);
+    pub fn send_own_velocity(&self, velocity: Vector3<f64>) -> bool {
+        let snapshot = self.own_motion_snapshot();
+        self.send_own_motion_at_revision(velocity, snapshot.revision, snapshot, None)
     }
 
     pub(crate) fn own_motion_revision(&self) -> u64 {
-        self.own_motion_revision.load(Ordering::SeqCst)
+        self.own_motion_snapshot().revision
     }
 
-    fn send_own_motion(&self, velocity: Vector3<f64>) {
-        let tick = self
-            .client
-            .bedrock()
-            .map_or(0, |client| client.input_tick.load(Ordering::Relaxed));
-        let queued = self.client.try_queue_packet_editioned(
-            &CEntityVelocity::new(self.entity_id().into(), velocity),
-            &CSetActorMotion {
-                target_runtime_id: VarULong(self.entity_id() as u64),
-                motion: velocity.to_f32_lossy(),
-                tick: VarULong(tick),
+    pub(crate) fn own_motion_snapshot(&self) -> OwnMotionSnapshot {
+        let state = self
+            .own_motion_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        OwnMotionSnapshot {
+            revision: state.revision,
+            additive_impulse: state.additive_impulse,
+            additive_sequence: state.additive_sequence,
+        }
+    }
+
+    pub(crate) fn record_queued_own_additive_impulse(&self, impulse: Vector3<f64>) {
+        let mut state = self
+            .own_motion_state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        state.additive_impulse += impulse;
+        state.additive_sequence += 1;
+    }
+
+    fn send_own_motion_at_revision(
+        &self,
+        velocity: Vector3<f64>,
+        expected_revision: u64,
+        baseline: OwnMotionSnapshot,
+        expected_world: Option<&Arc<World>>,
+    ) -> bool {
+        // A listener can queue an additive explosion while the absolute motion is being
+        // translated. In that case the absolute packet would overwrite the client's
+        // additive motion, so retry it with the newly queued impulse included.
+        for _ in 0..4 {
+            let tick = self
+                .client
+                .bedrock()
+                .map_or(0, |client| client.input_tick.load(Ordering::Relaxed));
+            let snapshot = self.own_motion_snapshot();
+            if snapshot.revision != expected_revision {
+                return false;
+            }
+            let absolute_velocity =
+                velocity + (snapshot.additive_impulse - baseline.additive_impulse);
+            let result = self.client.try_queue_packet_editioned_if_detailed(
+                &CEntityVelocity::new(self.entity_id().into(), absolute_velocity),
+                &CSetActorMotion {
+                    target_runtime_id: VarULong(self.entity_id() as u64),
+                    motion: absolute_velocity.to_f32_lossy(),
+                    tick: VarULong(tick),
+                },
+                || {
+                    let current = self.own_motion_snapshot();
+                    current.revision == expected_revision
+                        && current.additive_sequence == snapshot.additive_sequence
+                        && expected_world.is_none_or(|world| Arc::ptr_eq(world, &self.world()))
+                },
+                || {
+                    let mut state = self
+                        .own_motion_state
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    state.revision += 1;
+                    state.additive_impulse = Vector3::default();
+                    if let Some(client) = self.client.bedrock() {
+                        client.own_motion_age.store(self.world().get_world_age());
+                        client.own_motion_tick.store(tick, Ordering::Relaxed);
+                        client
+                            .push_residual
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .clear();
+                        self.get_entity().push_impulse.store(Vector3::default());
+                    }
+                    drop(state);
+                },
+            );
+            match result {
+                PacketEnqueueResult::Queued => return true,
+                PacketEnqueueResult::Cancelled => return false,
+                PacketEnqueueResult::Dropped => {
+                    let current = self.own_motion_snapshot();
+                    if current.revision != expected_revision {
+                        return false;
+                    }
+                    if current.additive_sequence == snapshot.additive_sequence {
+                        return false;
+                    }
+                }
+            }
+        }
+        self.enqueue_final_own_motion(velocity, expected_revision, baseline, expected_world)
+    }
+
+    fn enqueue_final_own_motion(
+        &self,
+        velocity: Vector3<f64>,
+        expected_revision: u64,
+        baseline: OwnMotionSnapshot,
+        expected_world: Option<&Arc<World>>,
+    ) -> bool {
+        let Some(client) = self.client.java() else {
+            return false;
+        };
+        if client.version.load() != pumpkin_data::packet::CURRENT_MC_VERSION {
+            return false;
+        }
+        let result = client.try_enqueue_packet_data_unobserved_if_detailed(
+            || {
+                let current = self.own_motion_snapshot();
+                current.revision == expected_revision
+                    && expected_world.is_none_or(|world| Arc::ptr_eq(world, &self.world()))
+            },
+            || {
+                let current = self.own_motion_snapshot();
+                if current.revision != expected_revision {
+                    return None;
+                }
+                client
+                    .serialize_packet(&CEntityVelocity::new(
+                        self.entity_id().into(),
+                        velocity + (current.additive_impulse - baseline.additive_impulse),
+                    ))
+                    .ok()
+            },
+            || {
+                let mut state = self
+                    .own_motion_state
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.revision += 1;
+                state.additive_impulse = Vector3::default();
             },
         );
-        if queued {
-            self.own_motion_revision.fetch_add(1, Ordering::SeqCst);
-        }
+        result == PacketEnqueueResult::Queued
+    }
+
+    pub(crate) fn send_bedrock_collision_motion(&self, velocity: Vector3<f64>) {
+        let Some(client) = self.client.bedrock() else {
+            return;
+        };
+        let tick = client.input_tick.load(Ordering::Relaxed);
+        let Ok(packet_data) = client.serialize_packet(&CSetActorMotion {
+            target_runtime_id: VarULong(self.entity_id() as u64),
+            motion: velocity.to_f32_lossy(),
+            tick: VarULong(tick),
+        }) else {
+            return;
+        };
+        client.try_enqueue_packet_data(packet_data);
     }
 
     /// Vanilla `LivingEntity.knockback`, sent to the player like a hit with `PlayerVelocityEvent`
@@ -4835,6 +5008,28 @@ impl Player {
             return client.try_enqueue_packet_data(data);
         }
         false
+    }
+
+    pub(crate) fn try_send_java_client_packet_with_result_on_queued<
+        C: pumpkin_protocol::ClientPacket + Sync,
+    >(
+        &self,
+        packet: &C,
+        should_enqueue: impl FnOnce() -> bool,
+        prepare_primary: impl FnOnce(&crate::net::java::JavaClient, Bytes) -> Option<Bytes>,
+        on_queued: impl FnOnce(),
+    ) -> PacketEnqueueResult {
+        if let ClientPlatform::Java(client) = self.client.as_ref()
+            && let Ok(data) = client.serialize_packet(packet)
+        {
+            return client.try_enqueue_packet_data_if_detailed(
+                data,
+                should_enqueue,
+                |packet| prepare_primary(client, packet),
+                on_queued,
+            );
+        }
+        PacketEnqueueResult::Dropped
     }
 
     pub async fn send_client_packet<C: pumpkin_protocol::ClientPacket + Sync>(&self, packet: &C) {

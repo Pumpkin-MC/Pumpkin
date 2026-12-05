@@ -149,6 +149,13 @@ pub enum ClientPlatform {
     SimulatedPlayer(SimulatedPlayerClient),
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PacketEnqueueResult {
+    Queued,
+    Cancelled,
+    Dropped,
+}
+
 impl ClientPlatform {
     pub(crate) fn simulated_player(persistent: bool) -> Self {
         Self::SimulatedPlayer(SimulatedPlayerClient {
@@ -340,14 +347,60 @@ impl ClientPlatform {
         je_packet: &J,
         be_packet: &B,
     ) -> bool {
+        self.try_queue_packet_editioned_if(je_packet, be_packet, || true, || {})
+    }
+
+    pub(crate) fn try_queue_packet_editioned_if<J: ClientPacket, B: BClientPacket>(
+        &self,
+        je_packet: &J,
+        be_packet: &B,
+        should_enqueue: impl FnOnce() -> bool,
+        on_queued: impl FnOnce(),
+    ) -> bool {
+        matches!(
+            self.try_queue_packet_editioned_if_detailed(
+                je_packet,
+                be_packet,
+                should_enqueue,
+                on_queued,
+            ),
+            PacketEnqueueResult::Queued
+        )
+    }
+
+    pub(crate) fn try_queue_packet_editioned_if_detailed<J: ClientPacket, B: BClientPacket>(
+        &self,
+        je_packet: &J,
+        be_packet: &B,
+        should_enqueue: impl FnOnce() -> bool,
+        on_queued: impl FnOnce(),
+    ) -> PacketEnqueueResult {
         match self {
-            Self::Java(java) => java
-                .serialize_packet(je_packet)
-                .is_ok_and(|data| java.try_enqueue_packet_data(data)),
-            Self::Bedrock(bedrock) => bedrock
-                .serialize_packet(be_packet)
-                .is_ok_and(|data| bedrock.try_queue_packet_data(data)),
-            Self::SimulatedPlayer(_) => false,
+            Self::Java(java) => {
+                java.serialize_packet(je_packet)
+                    .map_or(PacketEnqueueResult::Dropped, |data| {
+                        java.try_enqueue_packet_data_if_detailed(
+                            data,
+                            should_enqueue,
+                            Some,
+                            on_queued,
+                        )
+                    })
+            }
+            Self::Bedrock(bedrock) => {
+                bedrock
+                    .serialize_packet(be_packet)
+                    .map_or(PacketEnqueueResult::Dropped, |data| {
+                        bedrock.try_enqueue_packet_data_if_detailed(
+                            data,
+                            true,
+                            true,
+                            should_enqueue,
+                            on_queued,
+                        )
+                    })
+            }
+            Self::SimulatedPlayer(_) => PacketEnqueueResult::Dropped,
         }
     }
 

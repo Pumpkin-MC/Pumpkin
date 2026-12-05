@@ -128,7 +128,7 @@ impl Player {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .layer(client.client_delta.load(), push, lookback);
-        self.send_own_motion(motion);
+        self.send_bedrock_collision_motion(motion);
     }
 }
 

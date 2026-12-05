@@ -16,6 +16,7 @@ use pumpkin_world::generation::generator::WorldGenerator;
 use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use rayon::prelude::*;
+use std::cell::Cell;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
@@ -59,7 +60,7 @@ use crate::{
         r#type::{load_entity_from_nbt, load_static_entity_from_nbt, self_and_passengers},
     },
     error::PumpkinError,
-    net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
+    net::{ClientPlatform, PacketEnqueueResult, bedrock::BedrockClient, java::JavaClient},
     plugin::{
         block::block_break::BlockBreakEvent,
         player::{
@@ -4703,6 +4704,10 @@ impl World {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "explosion event ordering and per-player packet delivery stay together"
+    )]
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
         let position = explosion.center();
         let power = explosion.power();
@@ -4720,11 +4725,14 @@ impl World {
             return;
         }
 
-        let block_count = explosion.explode(self);
+        let (block_count, hit_players) = explosion.explode(self);
         let particle = explosion.particle();
         let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
         for player in self.players.load().iter() {
-            let knockback = explosion.player_knockback_if_current(player);
+            let knockback = hit_players
+                .get(&player.entity_id())
+                .copied()
+                .filter(|record| record.own_motion_revision == player.own_motion_revision());
             let within_packet_range = player.position().squared_distance_to_vec(&position)
                 < EXPLOSION_PACKET_RANGE_SQUARED;
             if !within_packet_range {
@@ -4735,33 +4743,106 @@ impl World {
                 {
                     // The player moved outside the packet range, or the explosion was
                     // already outside it. Deliver the accepted motion absolutely.
-                    player.send_accepted_explosion_velocity(player.get_entity().velocity.load());
+                    player.send_accepted_explosion_velocity_at_revision_in_world(
+                        player.get_entity().velocity.load(),
+                        record.own_motion_revision,
+                        Some(self),
+                    );
                 }
                 continue;
             }
             let packet_impulse = knockback.and_then(|record| record.packet_impulse);
+            let pending_explosion_motion = knockback.is_some_and(|record| {
+                record.packet_impulse.is_some() || record.absolute_velocity.is_some()
+            });
             let pending_absolute =
                 knockback.is_some_and(|record| record.absolute_velocity.is_some());
             let velocity_before_packet = player.get_entity().velocity.load();
-            let revision_before_packet = player.own_motion_revision();
-            let explosion_queued = player.try_send_client_packet_with_result(&CExplosion::new(
+            let motion_before_packet = player.own_motion_snapshot();
+            let revision_before_packet = knockback
+                .map_or(motion_before_packet.revision, |record| {
+                    record.own_motion_revision
+                });
+            let additive_sequence_before = motion_before_packet.additive_sequence;
+            let revision_after_primary = Cell::new(revision_before_packet);
+            let additive_sequence_after_primary = Cell::new(additive_sequence_before);
+            let queued_packet_impulse = Cell::new(packet_impulse);
+            let explosion_packet = CExplosion::new(
                 position,
                 power,
                 block_count as i32,
                 packet_impulse,
                 VarInt(particle as i32),
                 sound.clone(),
-            ));
+            );
+            let enqueue_result = player.try_send_java_client_packet_with_result_on_queued(
+                &explosion_packet,
+                || {
+                    let current_world = player.world();
+                    Arc::ptr_eq(self, &current_world)
+                        && player.position().squared_distance_to_vec(&position)
+                            < EXPLOSION_PACKET_RANGE_SQUARED
+                },
+                |client, packet| {
+                    if player.own_motion_revision() == revision_before_packet {
+                        return Some(packet);
+                    }
+
+                    // The packet listener committed newer absolute motion. Keep
+                    // the explosion visual without reapplying its superseded
+                    // impulse to the client.
+                    queued_packet_impulse.set(None);
+                    let replacement = CExplosion::new(
+                        position,
+                        power,
+                        block_count as i32,
+                        None,
+                        VarInt(particle as i32),
+                        sound.clone(),
+                    );
+                    client.serialize_packet(&replacement).ok()
+                },
+                || {
+                    if let Some(impulse) = queued_packet_impulse.get() {
+                        player.record_queued_own_additive_impulse(impulse);
+                    }
+                    let motion = player.own_motion_snapshot();
+                    revision_after_primary.set(motion.revision);
+                    additive_sequence_after_primary.set(motion.additive_sequence);
+                },
+            );
+            let explosion_queued = enqueue_result == PacketEnqueueResult::Queued;
             let velocity_after_packet = player.get_entity().velocity.load();
-            let packet_changed_motion = velocity_after_packet != velocity_before_packet
-                || player.own_motion_revision() != revision_before_packet;
+            let motion_after_packet = player.own_motion_snapshot();
+            let revision_after_packet = if explosion_queued {
+                revision_after_primary.get()
+            } else {
+                motion_after_packet.revision
+            };
+            let additive_sequence_after_packet = if explosion_queued {
+                additive_sequence_after_primary.get()
+            } else {
+                motion_after_packet.additive_sequence
+            };
+            let packet_changed_motion = velocity_after_packet != velocity_before_packet;
+            let newer_absolute_queued = revision_after_packet != revision_before_packet;
+            let outer_additive_queued = explosion_queued && packet_impulse.is_some();
+            let nested_additive_queued = additive_sequence_after_packet
+                > additive_sequence_before + u64::from(outer_additive_queued);
             if player.as_java().is_some()
+                && pending_explosion_motion
+                && !newer_absolute_queued
                 && (!explosion_queued || packet_changed_motion || pending_absolute)
             {
-                // A cancelled explosion needs absolute motion. A PacketSentEvent may
-                // also have superseded the serialized impulse, and an accepted
-                // absolute result follows the explosion packet.
-                player.send_accepted_explosion_velocity(velocity_after_packet);
+                // A cancelled explosion needs absolute motion. An accepted
+                // absolute result also follows the explosion packet.
+                if !explosion_queued || !nested_additive_queued || pending_absolute {
+                    player.send_accepted_explosion_velocity_at_revision_in_world(
+                        velocity_after_packet,
+                        revision_after_packet,
+                        Some(self),
+                    );
+                }
             }
         }
     }
