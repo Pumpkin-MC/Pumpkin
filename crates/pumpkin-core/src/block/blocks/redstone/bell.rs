@@ -5,8 +5,8 @@ use crate::block::entities::bell::BellBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockHitResult, BrokenArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnProjectileHitArgs, PathComputationType,
-    PlacedArgs,
+    NormalUseArgs, OnNeighborUpdateArgs, OnPlaceArgs, OnProjectileHitArgs, OnSyncedBlockEventArgs,
+    PathComputationType, PlacedArgs,
 };
 use crate::entity::EntityBase;
 use crate::world::World;
@@ -49,6 +49,11 @@ pub(crate) fn ring_bell(
         && let Some(be) = block_entity.as_any().downcast_ref::<BellBlockEntity>()
     {
         be.activate(direction);
+        world.add_synced_block_event(
+            position,
+            BellBlockEntity::EVENT_BELL_RING,
+            direction.to_block_direction().to_index(),
+        );
     }
 
     world.play_sound_fine(
@@ -118,6 +123,19 @@ impl WallMountedBlock for BellBlock {
 }
 
 impl BlockBehaviour for BellBlock {
+    fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
+        if args.r#type == BellBlockEntity::EVENT_BELL_RING
+            && let Some(direction) = BlockDirection::from_index(args.data)
+                .and_then(|direction| direction.to_horizontal_facing())
+            && let Some(entity) = args.world.get_block_entity(args.position)
+            && let Some(bell) = entity.as_any().downcast_ref::<BellBlockEntity>()
+        {
+            bell.trigger_ring(args.world, direction);
+            return true;
+        }
+        false
+    }
+
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
         let direction = args
             .direction
