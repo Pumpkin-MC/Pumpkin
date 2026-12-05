@@ -477,30 +477,43 @@ mod tests {
     };
 
     use arc_swap::ArcSwap;
+    use bytes::Bytes;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::{
         ConnectionState,
-        java::{
-            client::play::CCommands, packet_decoder::TCPNetworkDecoder, server::play::SChatCommand,
+        bedrock::{
+            client::automation_client_connect::CAutomationClientConnect,
+            server::command_request::{CommandOriginData, SCommandRequest},
         },
-        packet::MultiVersionJavaPacket,
+        java::{
+            client::play::{CCommands, CSystemChatMessage},
+            packet_decoder::TCPNetworkDecoder,
+            server::play::SChatCommand,
+        },
+        packet::{MultiVersionJavaPacket, Packet},
         ser::NetworkReadExt,
     };
-    use pumpkin_util::GameMode;
+    use pumpkin_util::{
+        GameMode, permission::PermissionLvl, text::TextComponent, version::BedrockMinecraftVersion,
+    };
     use uuid::Uuid;
 
     use super::send_c_commands_packet;
     use crate::{
         command::{
             argument_builder::{ArgumentBuilder, command},
-            context::command_context::CommandContext,
+            commands::wsserver::REQUEST_FAILED,
+            context::{command_context::CommandContext, command_source::AutomationOutput},
             node::{CommandExecutor, CommandExecutorResult, dispatcher::CommandDispatcher},
         },
         data::VanillaData,
         entity::player::Player,
         net::{
             ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+            bedrock::{
+                BedrockClient, nethernet::test_session, play::chat_command::execute_chat_command,
+            },
             java::{JavaClient, pending::PendingConnection},
         },
         plugin::{
@@ -509,6 +522,7 @@ mod tests {
                 player_command_preprocess::PlayerCommandPreprocessEvent,
                 player_command_send::PlayerCommandSendEvent,
             },
+            server::packet::PacketSentEvent,
         },
         server::Server,
     };
@@ -548,6 +562,27 @@ mod tests {
                 event.commands.retain(|cmd| cmd != "hidden_cmd");
                 event.commands.push("op_only_cmd".to_string());
                 event.commands.push("nonexistent_cmd".to_string());
+            })
+        }
+    }
+
+    #[derive(Default)]
+    struct CancelAutomationConnect(Mutex<Vec<Bytes>>);
+
+    impl EventRwHandler<PacketSentEvent> for CancelAutomationConnect {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CAutomationClientConnect::PACKET_ID {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(event.payload.clone());
+                    event.cancelled = true;
+                }
             })
         }
     }
@@ -728,6 +763,148 @@ mod tests {
             .await;
         assert_eq!(executions.load(Ordering::SeqCst), 1);
 
+        // Reuse the registered preprocess handlers to exercise both client paths.
+        for (command, request_id, success_count) in
+            [("blocked_cmd", "blocked", 0), ("alias_cmd", "rewritten", 1)]
+        {
+            let packet = SCommandRequest {
+                command: command.into(),
+                origin: CommandOriginData {
+                    r#type: "automationplayer".into(),
+                    uuid: Uuid::new_v4(),
+                    request_id: request_id.into(),
+                    player_id: 0,
+                },
+                is_internal: false,
+                version: "".into(),
+            };
+            let reply = execute_chat_command(&player, &server, &packet)
+                .await
+                .ok_or("Missing Bedrock command reply")?;
+            assert_eq!(reply.origin.request_id, request_id);
+            assert_eq!(reply.origin.uuid, packet.origin.uuid);
+            assert_eq!(reply.success_count, success_count);
+            let result: serde_json::Value = serde_json::from_str(&reply.data_set)?;
+            assert_eq!(
+                result["statusCode"],
+                if success_count == 0 { -1 } else { 0 }
+            );
+            assert_eq!(result["statusMessage"], "");
+            assert_eq!(
+                executions.load(Ordering::SeqCst),
+                1 + success_count as usize
+            );
+        }
+
+        client.close();
+        client.await_tasks().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn wsserver_and_connect_enforce_requirements_and_packet_cancellation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_directory, server, java_player, _peer) = test_server_and_player().await?;
+        let address = "127.0.0.1:19132".parse()?;
+        let session = test_session(address).await?;
+        let client = Arc::new(BedrockClient::new(
+            1,
+            session.clone(),
+            address,
+            Arc::default(),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            Arc::downgrade(&server),
+        ));
+        client.version.store(BedrockMinecraftVersion::V_1_26_60);
+        let player = Arc::new(Player::new(
+            Arc::new(ClientPlatform::Bedrock(client.clone())),
+            java_player.gameprofile.clone(),
+            PlayerConfig::default(),
+            &java_player.world(),
+            GameMode::Survival,
+        ));
+        let source = player.get_command_source(&server);
+        let dispatcher = server.command_dispatcher.load();
+        let mut level = (**server.level_info.load()).clone();
+        level.allow_commands = true;
+        server.level_info.store(Arc::new(level.clone()));
+        let commands = [
+            "wsserver ws://localhost:8765",
+            "connect ws://localhost:8765",
+        ];
+        player.permission_lvl.store(PermissionLvl::One);
+        for input in commands {
+            assert!(dispatcher.execute_input(input, &source).is_err());
+        }
+
+        player.permission_lvl.store(PermissionLvl::Two);
+        for input in commands {
+            assert!(matches!(dispatcher.execute_input(input, &source), Ok(1)));
+        }
+
+        level.allow_commands = false;
+        server.level_info.store(Arc::new(level.clone()));
+        for input in commands {
+            assert!(dispatcher.execute_input(input, &source).is_err());
+        }
+
+        level.allow_commands = true;
+        server.level_info.store(Arc::new(level));
+        let cancelled_packets = Arc::new(CancelAutomationConnect::default());
+        server.plugin_manager.register_blocking(
+            cancelled_packets.clone(),
+            EventPriority::Normal,
+            None,
+        );
+        client.set_player(player.clone());
+        let cancelled = commands.map(|input| dispatcher.execute_input(input, &source));
+        client.clear_player();
+        for result in cancelled {
+            assert!(matches!(result, Err(error) if error.is(&REQUEST_FAILED)));
+        }
+        let expected = Bytes::from_static(b"\x13ws://localhost:8765");
+        assert_eq!(
+            *cancelled_packets
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+            [expected.clone(), expected]
+        );
+        session.close().await;
+        let java_client = java_player.client.java().ok_or("No Java client")?;
+        java_client.close();
+        java_client.await_tasks().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn deferred_automation_feedback_reaches_the_player()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let (_directory, server, player, peer) = test_server_and_player().await?;
+        let output = Arc::new(Mutex::new(Some(AutomationOutput::default())));
+        let mut source = player.get_command_source(&server);
+        source.automation_output = Some(output.clone());
+        let deferred = source.clone();
+        source.send_message(TextComponent::text("synchronous feedback"));
+        let captured = output
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take()
+            .ok_or("Missing captured output")?;
+        assert_eq!(captured.messages.len(), 1);
+        let marker = "deferred automation feedback";
+        deferred.send_message(TextComponent::text(marker));
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let packet =
+            tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+        assert_eq!(packet.id, CSystemChatMessage::to_id(CURRENT_MC_VERSION));
+        assert!(
+            packet
+                .payload
+                .windows(marker.len())
+                .any(|bytes| bytes == marker.as_bytes())
+        );
+        let client = player.client.java().ok_or("No Java client")?;
         client.close();
         client.await_tasks().await;
         Ok(())

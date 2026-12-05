@@ -197,34 +197,16 @@ pub struct ConsumedArgsResource {
 mod tests {
     use super::*;
     use pumpkin_core::command::{
-        CommandDispatcher, CommandSender, CommandSource,
+        CommandDispatcher, CommandSource,
         argument_builder::{ArgumentBuilder, argument, command},
         argument_types::game_profile::GameProfileArgumentType,
-        source::ResultValueTaker,
     };
-
-    /// A source without server, world or entity
-    fn source() -> Arc<CommandSource> {
-        Arc::new(CommandSource {
-            output: CommandSender::Dummy,
-            world: None,
-            entity: None,
-            position: Vector3::default(),
-            rotation: Vector2::default(),
-            name: String::new(),
-            display_name: TextComponent::empty(),
-            server: None,
-            silent: false,
-            command_result_taker: ResultValueTaker(Vec::new()),
-            entity_anchor: EntityAnchor::Feet,
-        })
-    }
 
     fn consumed(input: &str) -> Option<OwnedArg> {
         let mut dispatcher = CommandDispatcher::new();
         dispatcher
             .register(command("profile", "").then(argument("target", GameProfileArgumentType)));
-        let parsed = dispatcher.parse_input(input, &source());
+        let parsed = dispatcher.parse_input(input, &CommandSource::dummy());
         build_consumed_args_from_context(&parsed.context.build(input)).remove("target")
     }
 
