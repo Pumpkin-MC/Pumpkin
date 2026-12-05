@@ -11,6 +11,7 @@ use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System};
 use tokio::time::MissedTickBehavior;
 use tracing::{info, warn};
 
+pub mod activity;
 pub mod network;
 #[cfg(target_os = "linux")]
 pub mod tcp;
@@ -24,6 +25,9 @@ const TICK_BUCKETS: &[f64] = &[
     0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.02, 0.03, 0.04, 0.045, 0.05, 0.055, 0.06, 0.075,
     0.1, 0.15, 0.25, 0.5, 1.0, 2.0, 5.0,
 ];
+const COUNT_BUCKETS: &[f64] = &[
+    1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0, 128.0, 256.0, 512.0, 1024.0,
+];
 const RTT_BUCKETS: &[f64] = &[
     0.001, 0.0025, 0.005, 0.01, 0.02, 0.03, 0.04, 0.05, 0.06, 0.075, 0.1, 0.15, 0.2, 0.3, 0.5,
     0.75, 1.0, 2.0, 5.0, 10.0,
@@ -31,6 +35,7 @@ const RTT_BUCKETS: &[f64] = &[
 
 pub struct Monitoring {
     pub(crate) tick: TickMetrics,
+    pub(crate) activity: Arc<activity::Activity>,
     pub(crate) network: network::NetworkMetrics,
     pub(crate) world: Arc<world::WorldCollector>,
 }
@@ -39,6 +44,7 @@ impl Monitoring {
     fn register() -> Self {
         Self {
             tick: TickMetrics::register(TICK_SAMPLE_CAPACITY),
+            activity: Arc::new(activity::Activity::register()),
             network: network::NetworkMetrics::register(),
             world: Arc::new(world::WorldCollector::register()),
         }
@@ -97,7 +103,15 @@ fn exporter_builder() -> Result<PrometheusBuilder, metrics_exporter_prometheus::
 
     PrometheusBuilder::new()
         .set_buckets(TICK_BUCKETS)?
-        .set_buckets_for_metric(Matcher::Full(PLAYER_RTT.into()), RTT_BUCKETS)
+        .set_buckets_for_metric(Matcher::Full(PLAYER_RTT.into()), RTT_BUCKETS)?
+        .set_buckets_for_metric(
+            Matcher::Full("pumpkin_entity_island_size".into()),
+            COUNT_BUCKETS,
+        )?
+        .set_buckets_for_metric(
+            Matcher::Full("pumpkin_pathfinding_open_set_size".into()),
+            COUNT_BUCKETS,
+        )
 }
 
 pub fn start(server: &Arc<Server>) {
@@ -130,17 +144,20 @@ pub fn start(server: &Arc<Server>) {
     };
 
     let recorder = Arc::new(recorder);
-    let (background, tick_collector) = metrics::with_local_recorder(recorder.as_ref(), || {
-        server.set_monitoring(Monitoring::register());
-        (
-            BackgroundMetrics::register(),
-            TickCollector::register(NonZeroUsize::from(config.tick_tail_window).get()),
-        )
-    });
+    let (background, tick_collector, population) =
+        metrics::with_local_recorder(recorder.as_ref(), || {
+            server.set_monitoring(Monitoring::register());
+            (
+                BackgroundMetrics::register(),
+                TickCollector::register(NonZeroUsize::from(config.tick_tail_window).get()),
+                activity::Population::register(),
+            )
+        });
 
     if let Some(monitoring) = server.monitoring() {
         for world in server.worlds.load().iter() {
             world.level.attach_monitoring(&monitoring.world.metrics);
+            let _ = world.monitoring_activity.set(monitoring.activity.clone());
         }
     }
     info!("Prometheus metrics endpoint is listening on http://{address}/metrics");
@@ -155,8 +172,17 @@ pub fn start(server: &Arc<Server>) {
             () = stop.cancelled() => {}
         }
     });
-    server.spawn_task(collect_ticks(server.clone(), recorder, tick_collector));
-    server.spawn_task(collect_background(server.clone(), background));
+    server.spawn_task(collect_ticks(
+        server.clone(),
+        recorder.clone(),
+        tick_collector,
+    ));
+    server.spawn_task(collect_background(
+        server.clone(),
+        background,
+        recorder,
+        population,
+    ));
 }
 
 async fn collect_ticks(
@@ -178,12 +204,18 @@ async fn collect_ticks(
                 });
                 monitoring.network.collect();
                 monitoring.world.collect();
+                monitoring.activity.collect();
             }
         }
     }
 }
 
-async fn collect_background(server: Arc<Server>, metrics: BackgroundMetrics) {
+async fn collect_background(
+    server: Arc<Server>,
+    metrics: BackgroundMetrics,
+    recorder: Arc<PrometheusRecorder>,
+    mut population: activity::Population,
+) {
     let mut sampler = match sysinfo::get_current_pid()
         .and_then(|pid| System::new().map(|system| (pid, system)))
     {
@@ -206,7 +238,22 @@ async fn collect_background(server: Arc<Server>, metrics: BackgroundMetrics) {
             monitoring.network.sample_queues(&server);
             let world = monitoring.world.clone();
             let snapshot = server.clone();
-            let _ = tokio::task::spawn_blocking(move || world.sample(&snapshot)).await;
+            let population_recorder = recorder.clone();
+            match tokio::task::spawn_blocking(move || {
+                world.sample(&snapshot);
+                metrics::with_local_recorder(population_recorder.as_ref(), || {
+                    population.sample(&snapshot);
+                });
+                population
+            })
+            .await
+            {
+                Ok(sampled) => population = sampled,
+                Err(err) => {
+                    warn!("Failed to sample server workload for Prometheus: {err}");
+                    break;
+                }
+            }
             #[cfg(target_os = "linux")]
             {
                 let tcp = monitoring.network.tcp.clone();
