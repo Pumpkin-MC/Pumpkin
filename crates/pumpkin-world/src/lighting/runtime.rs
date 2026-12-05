@@ -49,9 +49,22 @@ impl DynamicLightEngine {
         true // Reached sky without hitting opaque blocks
     }
 
+    #[cfg(feature = "monitoring")]
+    pub fn pending_count(&self) -> usize {
+        self.block_decrease.len()
+            + self.block_increase.len()
+            + self.sky_decrease.len()
+            + self.sky_increase.len()
+    }
+
     /// Handles all lighting updates triggered by a block change (placement/break).
     /// This updates Block Light, Sky Light, and ensures the source block is valid.
     pub fn update_lighting_at(&self, level: &Arc<Level>, pos: BlockPos) {
+        #[cfg(feature = "monitoring")]
+        let _timer = level
+            .monitoring
+            .get()
+            .map(|m| m.start(crate::monitoring::Work::Lighting));
         // Block Light
         self.check_block_light_updates(level, pos);
         self.perform_block_light_updates(level);
