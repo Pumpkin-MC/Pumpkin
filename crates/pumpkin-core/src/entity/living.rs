@@ -1785,7 +1785,7 @@ impl LivingEntity {
         }
     }
 
-    fn sync_effect_particles(&self) {
+    pub(super) fn sync_effect_particles(&self) {
         let effects = self
             .active_effects
             .lock()
