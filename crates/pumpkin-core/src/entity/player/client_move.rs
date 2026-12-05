@@ -149,11 +149,10 @@ impl Player {
     pub fn reject_client_move(&self) {
         let entity = self.get_entity();
         let position = entity.pos.load();
-        let teleport_id = self.next_teleport_id();
-        self.expect_teleport_confirm(teleport_id, position);
+        let teleport_id = self.start_teleport(position);
         match self.client.as_ref() {
             ClientPlatform::Java(_) => {
-                self.try_send_client_packet(&CPlayerPosition::new(
+                self.send_teleport_packet(&CPlayerPosition::new(
                     teleport_id.into(),
                     position,
                     Vector3::new(0.0, 0.0, 0.0),

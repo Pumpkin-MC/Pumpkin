@@ -5149,6 +5149,7 @@ impl Player {
 
     /// Moves the player to another world, reporting `cause` to `PlayerTeleportEvent`.
     /// A `None` rotation axis stays relative, so the client keeps looking where it looks.
+    /// Returns whether the player moved; false when a plugin cancelled it.
     #[expect(clippy::too_many_lines)]
     pub async fn teleport_world_with_cause(
         self: &Arc<Self>,
@@ -5157,7 +5158,7 @@ impl Player {
         yaw: Option<f32>,
         pitch: Option<f32>,
         cause: TeleportCause,
-    ) {
+    ) -> bool {
         let current_world = self.living_entity.entity.world.load_full();
         // `PlayerChangeWorldEvent` needs both angles; an omitted one shows the current
         // rotation and stays relative unless a plugin changes it.
@@ -5168,7 +5169,7 @@ impl Player {
         let pitch = pitch.unwrap_or(current_pitch);
 
         let Some(server) = new_world.server.upgrade() else {
-            return;
+            return false;
         };
 
         send_cancellable! {{
@@ -5195,7 +5196,7 @@ impl Player {
                 let Some((position, yaw, pitch)) =
                     self.fire_teleport_event(position, yaw, pitch, cause)
                 else {
-                    return;
+                    return false;
                 };
                 // An axis a plugin cleared stays relative for the client.
                 let (event_yaw, event_pitch) = (yaw, pitch);
@@ -5210,7 +5211,7 @@ impl Player {
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
                 let Some(player) = current_world.remove_player(self, false).await else {
-                    return;
+                    return false;
                 };
                 // A late confirmation of a teleport sent before the transfer must not end it.
                 // Both under the lock, so a racing confirm sees a stale id, not a kick.
@@ -5333,8 +5334,10 @@ impl Player {
                     cancelled: false,
                 };
                 server.plugin_manager.fire(&server, changed_world_event).await;
+                return true;
             }
         }}
+        false
     }
 
     /// The next teleport id, like vanilla it restarts at 0 before `i32::MAX`.
@@ -5350,34 +5353,41 @@ impl Player {
         }
     }
 
-    /// Moves are ignored until the client confirms. Java clients before 1.9 have no teleport confirmation.
-    pub fn expect_teleport_confirm(&self, teleport_id: i32, position: Vector3<f64>) {
-        if matches!(
+    /// Allocates the next teleport id and records `position` as the teleport the client
+    /// has to confirm before its moves count again. Both happen under one lock, so the
+    /// pending teleport always belongs to the newest id, as in vanilla `teleport`.
+    /// Java clients before 1.9 have no teleport confirmation and get only the id.
+    pub fn start_teleport(&self, position: Vector3<f64>) -> i32 {
+        let mut awaiting = self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let teleport_id = self.next_teleport_id();
+        if !matches!(
             self.client.as_ref(),
             ClientPlatform::Java(c) if c.version.load() < JavaMinecraftVersion::V_1_9
         ) {
-            return;
+            *awaiting = Some((teleport_id.into(), position));
         }
-        *self
-            .awaiting_teleport
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) =
-            Some((teleport_id.into(), position));
+        teleport_id
     }
 
-    /// Whether a teleport is still unconfirmed. Resends it with a new id once
-    /// it has been pending for more than 20 ticks.
-    pub fn is_awaiting_teleport(&self) -> bool {
+    /// Queues the position packet of a teleport from [`Self::start_teleport`]. A teleport
+    /// started after it may already have queued its own packet, which would leave the
+    /// client at this older position, so the newest pending teleport is sent again.
+    pub fn send_teleport_packet(&self, packet: &CPlayerPosition) {
+        self.try_send_client_packet(packet);
+        if self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0 {
+            self.resend_pending_teleport();
+        }
+    }
+
+    /// Sends the pending teleport again with a new id, after every position packet
+    /// already queued.
+    fn resend_pending_teleport(&self) {
         let ClientPlatform::Java(client) = self.client.as_ref() else {
-            return self
-                .awaiting_teleport
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .is_some();
+            return;
         };
-        let mut resend = self.tick_counter.load(Ordering::Relaxed)
-            - self.teleport_issued_tick.load(Ordering::Relaxed)
-            > 20;
         loop {
             let (id, position) = {
                 let mut awaiting = self
@@ -5385,11 +5395,8 @@ impl Player {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let Some((_, position)) = *awaiting else {
-                    return false;
+                    return;
                 };
-                if !resend {
-                    return true;
-                }
                 let id = self.next_teleport_id();
                 *awaiting = Some((id.into(), position));
                 (id, position)
@@ -5409,8 +5416,26 @@ impl Player {
             }
             // A teleport issued during that event went out before this resend, so the
             // client would end at the stale position. Resend the newest one after it.
-            resend = self.teleport_id_count.load(Ordering::Relaxed) != id;
+            if self.teleport_id_count.load(Ordering::Relaxed) == id {
+                return;
+            }
         }
+    }
+
+    /// Whether a teleport is still unconfirmed. Resends it with a new id once
+    /// it has been pending for more than 20 ticks.
+    pub fn is_awaiting_teleport(&self) -> bool {
+        if matches!(self.client.as_ref(), ClientPlatform::Java(_))
+            && self.tick_counter.load(Ordering::Relaxed)
+                - self.teleport_issued_tick.load(Ordering::Relaxed)
+                > 20
+        {
+            self.resend_pending_teleport();
+        }
+        self.awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_some()
     }
 
     /// `yaw` and `pitch` are in degrees.
@@ -5485,7 +5510,7 @@ impl Player {
     /// Moves the player and sends the position packet, without firing an event.
     fn send_teleport(&self, position: Vector3<f64>, yaw: Option<f32>, pitch: Option<f32>) {
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-        let teleport_id = self.next_teleport_id();
+        let teleport_id = self.start_teleport(position);
         self.living_entity.entity.set_pos(position);
         let entity = &self.living_entity.entity;
         let (new_yaw, new_pitch) = (
@@ -5493,7 +5518,6 @@ impl Player {
             pitch.unwrap_or_else(|| entity.pitch.load()),
         );
         entity.set_rotation(new_yaw, new_pitch);
-        self.expect_teleport_confirm(teleport_id, position);
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
@@ -5514,9 +5538,7 @@ impl Player {
                     .flatten()
                     .collect(),
                 );
-                if let Ok(data) = client.serialize_packet(&packet) {
-                    client.try_enqueue_packet(data);
-                }
+                self.send_teleport_packet(&packet);
             }
             ClientPlatform::Bedrock(client) => {
                 self.send_bedrock_teleport(client);
