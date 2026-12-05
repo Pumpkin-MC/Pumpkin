@@ -685,6 +685,43 @@ pub struct Raids {
     pub raid_map: HashMap<i32, Raid>,
     pub next_id: i32,
     pub tick_counter: u64,
+    /// While the world ticks the raid map outside its lock, queue entities loaded from NBT.
+    pub(super) loading_raiders: Option<Vec<Uuid>>,
+}
+
+impl World {
+    /// Vanilla `Raider.readAdditionalSaveData` rejoins the saved wave without adding health.
+    pub(super) fn restore_raid_member(&self, entity: &dyn EntityBase) {
+        let Some(raider) = entity.get_mob().and_then(|mob| mob.as_raider()) else {
+            return;
+        };
+        let data = raider.get_raider_data();
+        let Some(id) = data.raid_id.load() else {
+            return;
+        };
+        let uuid = entity.get_entity().entity_uuid;
+        let mut raids = self
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(loading) = &mut raids.loading_raiders {
+            loading.push(uuid);
+            return;
+        }
+        let Some(raid) = raids.get_mut(id) else {
+            let _ = data.raid_id.compare_exchange(Some(id), None);
+            return;
+        };
+        let wave = raider.get_wave();
+        raid.group_raider_map.entry(wave).or_default().insert(uuid);
+        if raider.is_patrol_leader() {
+            raid.group_to_leader_map.insert(wave, uuid);
+            drop(raids);
+            raider
+                .get_mob_entity()
+                .set_item_slot_and_drop_when_killed(&EquipmentSlot::HEAD, create_ominous_banner());
+        }
+    }
 }
 
 impl Raids {
@@ -797,5 +834,82 @@ impl Raids {
                 raid.remove_all_players(world);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{
+        Entity,
+        ai::test_support,
+        mob::{patrol::PatrollingMonster, pillager::PillagerEntity},
+    };
+    use pumpkin_util::math::vector2::Vector2;
+
+    #[tokio::test]
+    async fn chunk_reload_restores_raid_members_and_leader_without_adding_health()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = Vector3::new(37.0, 64.0, 5.0);
+        let chunk_pos = Vector2::new(2, 0);
+        let chunk = world.level.get_entity_chunk(chunk_pos).await;
+        assert!(world.activate_entity_chunk(&chunk).is_some());
+        let mut raid = Raid::new(1, BlockPos::floored_v(pos), Difficulty::Normal);
+        let pillager =
+            || PillagerEntity::new(Entity::new(world.clone(), pos, &EntityType::PILLAGER));
+        let captain = pillager();
+        captain.set_patrol_leader(true);
+        let leader_id = captain.get_entity().entity_uuid;
+        raid.group_to_leader_map.insert(2, leader_id);
+        for member in [captain, pillager()] {
+            let uuid = member.get_entity().entity_uuid;
+            let entity: Arc<dyn EntityBase> = member;
+            world.spawn_entity(entity.clone());
+            raid.join_raid(2, uuid, &entity);
+        }
+        let initial_health = raid.total_health;
+        world
+            .raids
+            .lock()
+            .map_err(|e| e.to_string())?
+            .raid_map
+            .insert(1, raid);
+
+        // Restore once after the raid prunes unloaded UUIDs and again while they remain registered.
+        for prune in [true, false] {
+            world.remove_entities_in_chunks([chunk_pos]).await;
+            if prune {
+                let mut raids = world.raids.lock().map_err(|e| e.to_string())?;
+                let raid = raids.get_mut(1).ok_or("missing raid")?;
+                raid.update_living_raiders(&world);
+                assert_eq!(raid.get_total_raiders_alive(), 0);
+                assert!(!raid.group_to_leader_map.contains_key(&2));
+            }
+            let loaded = world
+                .activate_entity_chunk(&chunk)
+                .ok_or("chunk stayed live")?;
+            assert_eq!(loaded.len(), 2);
+            for entity in loaded {
+                let raider = entity
+                    .get_mob()
+                    .and_then(|mob| mob.as_raider())
+                    .ok_or("expected raider")?;
+                assert!(raider.has_active_raid());
+                assert_eq!(raider.get_wave(), 2);
+                assert_eq!(
+                    raider.is_captain(),
+                    entity.get_entity().entity_uuid == leader_id
+                );
+            }
+            let raids = world.raids.lock().map_err(|e| e.to_string())?;
+            let raid = raids.get(1).ok_or("missing raid")?;
+            assert_eq!(raid.get_total_raiders_alive(), 2);
+            assert_eq!(raid.total_health, initial_health);
+            assert_eq!(raid.group_to_leader_map.get(&2), Some(&leader_id));
+        }
+        world.level.shutdown().await;
+        Ok(())
     }
 }

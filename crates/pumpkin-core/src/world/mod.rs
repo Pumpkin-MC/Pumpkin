@@ -1835,10 +1835,12 @@ impl World {
                 .raids
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
+            let raids = std::mem::take(&mut *guard);
+            guard.loading_raiders = Some(Vec::new());
+            raids
         };
         raids.tick(self);
-        {
+        let loading_raiders = {
             let mut guard = self
                 .raids
                 .lock()
@@ -1847,8 +1849,15 @@ impl World {
                 raids.raid_map.insert(id, raid);
             }
             raids.next_id = raids.next_id.max(guard.next_id);
+            let loading_raiders = guard.loading_raiders.take().unwrap_or_default();
             *guard = raids;
+            loading_raiders
         };
+        for uuid in loading_raiders {
+            if let Some(entity) = self.get_entity_by_uuid(uuid) {
+                self.restore_raid_member(entity.as_ref());
+            }
+        }
 
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
@@ -5210,11 +5219,16 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
-                self.add_entity_silent(entity.clone());
-                entities.push(entity);
+                if self.add_entity_if_absent(&entity) {
+                    entities.push(entity);
+                }
             }
         }
         chunk.live.store(true, Ordering::Release);
+        drop(data);
+        for entity in &entities {
+            self.restore_raid_member(entity.as_ref());
+        }
         Some(entities)
     }
 
@@ -5933,6 +5947,10 @@ impl World {
 
     #[expect(clippy::needless_pass_by_value)]
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) {
+        self.add_entity_if_absent(&entity);
+    }
+
+    fn add_entity_if_absent(&self, entity: &Arc<dyn EntityBase>) -> bool {
         let base_entity = entity.get_entity();
 
         // Guard against duplicate entities with the same UUID.
@@ -5944,14 +5962,14 @@ impl World {
             .iter()
             .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid);
         if already_exists {
-            return;
+            return false;
         }
 
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
         self.spawn_state.load().add_entity(self, entity.as_ref());
-        self.entity_tracker.add_entity(&entity, self);
+        self.entity_tracker.add_entity(entity, self);
 
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
@@ -5959,7 +5977,8 @@ impl World {
             new_entities
         });
         self.record_tick_spawn(entity.get_entity().entity_id);
-        self.add_pending_riders(&entity);
+        self.add_pending_riders(entity);
+        true
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
