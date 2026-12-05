@@ -308,8 +308,7 @@ impl Goal for BowAttackGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
-        let target = mob.get_mob_entity().get_target().clone();
-        let Some(target) = target else {
+        let Some(target) = mob.get_mob_entity().get_target() else {
             return;
         };
 
@@ -321,11 +320,7 @@ impl Goal for BowAttackGoal {
         if has_line_of_sight != (self.see_time > 0) {
             self.see_time = 0;
         }
-        if has_line_of_sight {
-            self.see_time += 1;
-        } else {
-            self.see_time -= 1;
-        }
+        self.see_time += if has_line_of_sight { 1 } else { -1 };
 
         {
             let steered = mob.get_mob_entity().steered();
