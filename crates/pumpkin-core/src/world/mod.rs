@@ -157,7 +157,7 @@ use pumpkin_util::{
 };
 use pumpkin_util::{
     math::{position::chunk_section_from_pos, vector2::Vector2},
-    random::{RandomImpl, get_seed, xoroshiro128::Xoroshiro},
+    random::{RandomImpl, get_seed, legacy_rand::LegacyRand, xoroshiro128::Xoroshiro},
 };
 use pumpkin_world::world::{GetBlockError, WorldPortalExt};
 use pumpkin_world::{
@@ -287,6 +287,7 @@ impl PumpkinError for GetBlockError {
 /// - Provides a central hub for interacting with the world's entities and environment.
 #[repr(C)]
 pub struct World {
+    random: std::sync::Mutex<LegacyRand>,
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
     /// The underlying level, responsible for chunk management and terrain generation.
@@ -367,6 +368,10 @@ impl PartialEq for World {
 }
 
 impl Eq for World {}
+
+fn sound_audible_chunks(volume: f32) -> i32 {
+    f64::from(volume.max(1.0)).ceil() as i32
+}
 
 impl World {
     const TAB_LIST_ADD_FLAGS: u8 = PlayerInfoFlags::ADD_PLAYER.bits()
@@ -496,6 +501,7 @@ impl World {
         drop(chunk_loading);
 
         Self {
+            random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             uuid: Uuid::new_v4(),
             level,
             level_info,
@@ -1583,7 +1589,7 @@ impl World {
     }
 
     pub fn play_sound(&self, sound: Sound, category: SoundCategory, position: &Vector3<f64>) {
-        self.play_sound_raw(sound as u16, category, position, 1.0, 1.0);
+        self.play_sound_fine(sound, category, position, 1.0, 1.0);
     }
 
     pub fn play_sound_event(
@@ -1649,6 +1655,18 @@ impl World {
         pitch: f32,
     ) {
         self.play_sound_raw(sound as u16, category, position, volume, pitch);
+        let bedrock_event = match sound {
+            Sound::EntityBreezeCharge => "charge",
+            Sound::EntityBreezeDeflect => "reflect",
+            _ => return,
+        };
+        self.broadcast_bedrock_level_sound(
+            bedrock_event,
+            position,
+            -1,
+            "minecraft:breeze",
+            sound_audible_chunks(volume),
+        );
     }
 
     /// Plays a custom sound event by identifier for all players in range.
@@ -1704,11 +1722,22 @@ impl World {
         position: &Vector3<f64>,
         extra_data: i32,
     ) {
+        self.broadcast_bedrock_level_sound(sound_id, position, extra_data, "", 1);
+    }
+
+    fn broadcast_bedrock_level_sound(
+        &self,
+        sound_id: &str,
+        position: &Vector3<f64>,
+        extra_data: i32,
+        actor_identifier: &str,
+        audible_chunks: i32,
+    ) {
         let packet = CLevelSoundEvent {
             sound_event: sound_id.to_string(),
             position: Vector3::new(position.x as f32, position.y as f32, position.z as f32),
             data: VarInt(extra_data),
-            actor_identifier: String::new(),
+            actor_identifier: actor_identifier.to_string(),
             is_baby: false,
             is_global: false,
             actor_unique_id: 0,
@@ -1717,8 +1746,11 @@ impl World {
         let chunk_pos = BlockPos::floored_v(*position).chunk_position();
 
         for player in self.players.load().iter() {
-            if is_within_chebyshev_distance(chunk_pos, player.get_entity().chunk_pos.load(), 1)
-                && let ClientPlatform::Bedrock(client) = player.client.as_ref()
+            if is_within_chebyshev_distance(
+                chunk_pos,
+                player.get_entity().chunk_pos.load(),
+                audible_chunks,
+            ) && let ClientPlatform::Bedrock(client) = player.client.as_ref()
                 && let Ok(data) = client.serialize_packet(&packet)
             {
                 client.try_enqueue_packet(data);
@@ -1759,8 +1791,7 @@ impl World {
     ) {
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
 
-        // Calculate the number of chunks the sound can be heard from based on its volume.
-        let audible_chunks = f64::from(volume.max(1.0)).ceil() as i32;
+        let audible_chunks = sound_audible_chunks(volume);
         let chunk_pos = BlockPos::floored_v(*position).chunk_position();
 
         let players = self.players.load();
@@ -1800,6 +1831,21 @@ impl World {
         });
 
         Self::broadcast_java_players(&packet, recipients);
+    }
+
+    pub(crate) fn play_block_toggle_sound(&self, sound: Sound, position: BlockPos) {
+        let sample = self
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .next_f32();
+        self.play_sound_fine(
+            sound,
+            SoundCategory::Blocks,
+            &position.to_centered_f64(),
+            1.0,
+            sample * 0.1 + 0.9,
+        );
     }
 
     pub fn play_block_sound(&self, sound: Sound, category: SoundCategory, position: BlockPos) {
@@ -5204,8 +5250,7 @@ impl World {
                     None => entity.init_data_tracker(),
                 }
 
-                // Residual velocity from a saved item drop is stale on the client.
-                entity.get_entity().velocity.store(Vector3::default());
+                entity.clear_motion_on_chunk_load();
                 if self.add_entity_silent(entity.clone()) {
                     entities.push(entity);
                 }
@@ -8988,6 +9033,127 @@ mod tests {
         NaturalSpawnChunkCache, bedrock_block_breaking_rate, bedrock_chest_block_actor,
         merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
     };
+
+    use crate::{
+        plugin::{BoxFuture, EventRwHandler, server::packet::PacketSentEvent},
+        server::Server,
+    };
+    use pumpkin_data::{packet::clientbound::play::SOUND, sound::Sound};
+    use pumpkin_protocol::ser::NetworkReadExt;
+    use std::sync::{Arc, Mutex};
+
+    #[derive(Default)]
+    struct TogglePitches(Mutex<Vec<u32>>);
+
+    impl EventRwHandler<PacketSentEvent> for TogglePitches {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                let mut payload = event.payload.as_ref();
+                if event.packet_id == SOUND.0
+                    && let Ok(id) = payload.get_var_int()
+                    && [
+                        Sound::BlockWoodenDoorOpen,
+                        Sound::BlockWoodenTrapdoorOpen,
+                        Sound::BlockFenceGateOpen,
+                    ]
+                    .iter()
+                    .any(|sound| id.0 == i32::from(*sound as u16) + 1)
+                    && payload.get_var_int().is_ok()
+                    // Three i32 position fields and one f32 volume precede the pitch.
+                    && let Some(pitch) = payload.get(16..20)
+                    && let Ok(bytes) = <[u8; 4]>::try_from(pitch)
+                {
+                    self.0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(u32::from_be_bytes(bytes));
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn wind_burst_block_toggles_draw_from_the_world_random()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use super::{BlockFlags, BlockInteraction, Explosion, LegacyRand, RandomImpl};
+        use crate::{
+            entity::{EntityBase, ai::test_support},
+            plugin::EventPriority,
+        };
+        use pumpkin_data::dimension::Dimension;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "WindSoundTest")?;
+        player
+            .get_entity()
+            .set_pos(pumpkin_util::math::vector3::Vector3::new(8.5, 64.0, 8.5));
+        let pitches = Arc::new(TogglePitches::default());
+        server
+            .plugin_manager
+            .register_blocking(pitches.clone(), EventPriority::Normal, None);
+        let mut expected = LegacyRand::from_seed(19);
+        *world
+            .random
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = LegacyRand::from_seed(19);
+        let next_draw = || {
+            world
+                .random
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .next_f32()
+                .to_bits()
+        };
+        let position = BlockPos::new(0, 64, 0);
+        world.level.loaded_chunks.insert(
+            position.chunk_position(),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        let trigger = Explosion::new(
+            3.0,
+            position.to_centered_f64(),
+            BlockInteraction::TriggerBlock,
+        );
+        let keep = Explosion::new(3.0, position.to_centered_f64(), BlockInteraction::Keep);
+
+        for block in [
+            &Block::OAK_DOOR,
+            &Block::OAK_TRAPDOOR,
+            &Block::OAK_FENCE_GATE,
+        ] {
+            let initial = block.default_state.id;
+            world.set_block_state(&position, initial, BlockFlags::empty());
+            world
+                .block_registry
+                .explode(block, &world, &position, &keep);
+            assert_eq!(world.get_block_state_id(&position), initial);
+            assert_eq!(next_draw(), expected.next_f32().to_bits());
+
+            world
+                .block_registry
+                .explode(block, &world, &position, &trigger);
+            assert_ne!(world.get_block_state_id(&position), initial);
+            let pitch = expected.next_f32() * 0.1 + 0.9;
+            assert_eq!(
+                std::mem::take(
+                    &mut *pitches
+                        .0
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                ),
+                [pitch.to_bits()],
+            );
+            assert_eq!(next_draw(), expected.next_f32().to_bits());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
 
     fn force_test_chunk(world: &super::World) {
         let chunk = Vector2::new(0, 0);
