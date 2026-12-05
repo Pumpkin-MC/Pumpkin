@@ -150,7 +150,7 @@ pub enum AdvancementTrigger {
     },
     StartedRiding {
         vehicle_type: Option<String>,
-        passenger_type: Option<String>,
+        passenger_types: Vec<String>,
     },
     SummonedEntity {
         entity_type: String,
@@ -958,11 +958,11 @@ impl Player {
 
             AdvancementTrigger::StartedRiding {
                 vehicle_type,
-                passenger_type,
+                passenger_types,
             } => {
                 self.trigger_criterion_event("minecraft:started_riding", |cond| match cond {
                     CriterionConditions::StartedRiding(Some(pred)) => {
-                        pred.matches_riding(vehicle_type.as_deref(), passenger_type.as_deref())
+                        pred.matches_riding(vehicle_type.as_deref(), &passenger_types)
                     }
                     CriterionConditions::StartedRiding(None)
                     | CriterionConditions::Custom { .. } => true,

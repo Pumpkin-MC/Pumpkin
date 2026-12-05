@@ -1,3 +1,5 @@
+use crate::entity::player::ScreenOwner;
+
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::block::entities::beacon::BeaconBlockEntity;
@@ -10,36 +12,76 @@ use pumpkin_inventory::{
     smithing_table_screen_handler::SmithingTableScreenHandler,
     stonecutter_screen_handler::StonecutterScreenHandler,
 };
-use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo;
+use pumpkin_protocol::bedrock::client::item_stack_response::{
+    CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
+    ItemStackResponseSlotInfo,
+};
+use pumpkin_protocol::bedrock::server::item_stack_request::{
+    ItemStackRequestSlotInfo, SItemStackRequest,
+};
 
 impl BedrockClient {
+    pub fn handle_item_stack_request(&self, player: &Arc<Player>, packet: SItemStackRequest) {
+        self.handle_item_stack_request_for_owner(player, packet, &player.screen_owner());
+    }
+
     #[allow(clippy::too_many_lines)]
-    pub fn handle_item_stack_request(
+    pub(crate) fn handle_item_stack_request_for_owner(
         &self,
         player: &Arc<Player>,
-        packet: pumpkin_protocol::bedrock::server::item_stack_request::SItemStackRequest,
+        packet: SItemStackRequest,
+        owner: &ScreenOwner,
     ) {
-        use pumpkin_protocol::bedrock::client::item_stack_response::{
-            CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
-            ItemStackResponseSlotInfo,
-        };
         use pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestAction;
 
-        let (responses, inventory_updated) = {
-            let current_screen_handler = player
-                .current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .clone();
-            let mut screen_handler = current_screen_handler
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-
+        let (
+            responses,
+            inventory_updated,
+            recover_partial_request,
+            sync,
+            screen,
+            epoch,
+            effects,
+            affected_slots,
+            equipment_before,
+            equipment_committed,
+        ) = {
+            let Some((active, mut screen_handler)) = player.lock_screen_action(owner) else {
+                self.try_enqueue_client_packet(&CItemStackResponse {
+                    responses: packet
+                        .requests
+                        .into_iter()
+                        .map(|request| ItemStackResponseInfo {
+                            result: 1,
+                            client_request_id: request.request_id,
+                            containers: Vec::new(),
+                        })
+                        .collect(),
+                });
+                resync_stack_request_screens(player);
+                return;
+            };
+            let current_screen_handler = owner.handler.clone();
+            drop(active);
+            let inventory = player.inventory();
+            let physical_inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
+                inventory.clone();
+            let equipment_slots =
+                Player::SCREEN_EQUIPMENT.map(|slot| inventory.equipment_slot_index(&slot));
+            let equipment_before = player.screen_equipment();
+            let mut equipment_committed = equipment_before.clone();
+            let previous_sync = screen_handler.get_behaviour_mut().defer_updates();
             let mut responses = Vec::with_capacity(packet.requests.len());
+            let mut pending_slots = Vec::with_capacity(packet.requests.len());
 
+            let mut recover_partial_request = false;
+            let mut beacon_payment_changed = false;
             for mut request in packet.requests {
+                let request_epoch = screen_handler.get_behaviour().sync_epoch();
                 let mut created_item: Option<ItemStack> = None;
                 let mut crafting_inputs_consumed = false;
+                let is_stonecutter = screen_handler.window_type()
+                    == Some(pumpkin_data::screen::WindowType::Stonecutter);
                 let mut updates = Vec::new();
                 let mut result = 0u8; // 0 = Success, 1 = Error
 
@@ -107,8 +149,12 @@ impl BedrockClient {
                             source,
                             destination,
                         } => {
-                            let mut source_stack =
-                                get_slot_stack(&*screen_handler, &source, created_item.as_ref());
+                            let (mut source_stack, virtual_source) = request_source_stack(
+                                &*screen_handler,
+                                &source,
+                                created_item.as_ref(),
+                                is_stonecutter && crafting_inputs_consumed,
+                            );
                             if source_stack.is_empty() && created_item.is_none() {
                                 tracing::debug!("Source stack is empty in Take/Place");
                                 result = 1;
@@ -172,12 +218,7 @@ impl BedrockClient {
                                         break;
                                     }
 
-                                    update_slot_stack(
-                                        player,
-                                        handler,
-                                        &destination,
-                                        dest_stack.clone(),
-                                    );
+                                    update_slot_stack(handler, &destination, dest_stack.clone());
                                     for (container_name, slot_id, screen_slot) in [
                                         (ContainerName::Trade2Ingredient1, 4, 0),
                                         (ContainerName::Trade2Ingredient2, 5, 1),
@@ -195,11 +236,25 @@ impl BedrockClient {
                                             &stack,
                                         );
                                     }
-                                    record_update(
+                                    // CreatedOutput describes the consumed result. The trade
+                                    // preview aliases still refer to the refreshed physical slot.
+                                    let (source_stack, source_record) =
+                                        if source.container_name.container_name
+                                            == ContainerName::CreatedOutput
+                                        {
+                                            (ItemStack::EMPTY.clone(), SlotRecord::Virtual)
+                                        } else {
+                                            (
+                                                handler.get_behaviour().slots[2].get_cloned_stack(),
+                                                SlotRecord::Write,
+                                            )
+                                        };
+                                    record_slot_update(
                                         &mut updates,
                                         source.container_name.clone(),
                                         source.slot_id,
-                                        ItemStack::EMPTY,
+                                        &source_stack,
+                                        source_record,
                                     );
                                     record_update(
                                         &mut updates,
@@ -212,7 +267,7 @@ impl BedrockClient {
 
                                 if let Some(out_slot) =
                                     get_output_screen_slot(&*screen_handler, &source)
-                                    && !crafting_inputs_consumed
+                                    && !virtual_source
                                 {
                                     let slot =
                                         screen_handler.get_behaviour().slots[out_slot].clone();
@@ -228,40 +283,20 @@ impl BedrockClient {
                                 }
 
                                 source_stack.decrement(count);
-                                if source.container_name.container_name
-                                    == ContainerName::CreatedOutput
-                                    && let Some(ref mut stack) = created_item
-                                {
-                                    stack.decrement(count);
-                                    if stack.is_empty() {
-                                        created_item = None;
-                                    }
-                                }
-                                let source_stack = if source_stack.is_empty() {
-                                    ItemStack::EMPTY.clone()
-                                } else {
-                                    source_stack
-                                };
-
-                                update_slot_stack(
-                                    player,
+                                record_consumed_source(
                                     &mut *screen_handler,
+                                    &mut created_item,
+                                    &mut updates,
                                     &source,
-                                    source_stack.clone(),
+                                    &source_stack,
+                                    virtual_source,
                                 );
                                 update_slot_stack(
-                                    player,
                                     &mut *screen_handler,
                                     &destination,
                                     dest_stack.clone(),
                                 );
 
-                                record_update(
-                                    &mut updates,
-                                    source.container_name.clone(),
-                                    source.slot_id,
-                                    &source_stack,
-                                );
                                 record_update(
                                     &mut updates,
                                     destination.container_name.clone(),
@@ -283,8 +318,8 @@ impl BedrockClient {
                             let stack2 =
                                 get_slot_stack(&*screen_handler, &slot2, created_item.as_ref());
 
-                            update_slot_stack(player, &mut *screen_handler, &slot1, stack2.clone());
-                            update_slot_stack(player, &mut *screen_handler, &slot2, stack1.clone());
+                            update_slot_stack(&mut *screen_handler, &slot1, stack2.clone());
+                            update_slot_stack(&mut *screen_handler, &slot2, stack1.clone());
 
                             record_update(
                                 &mut updates,
@@ -304,15 +339,19 @@ impl BedrockClient {
                             source,
                             randomly: _,
                         } => {
-                            let mut source_stack =
-                                get_slot_stack(&*screen_handler, &source, created_item.as_ref());
+                            let (mut source_stack, virtual_source) = request_source_stack(
+                                &*screen_handler,
+                                &source,
+                                created_item.as_ref(),
+                                is_stonecutter && crafting_inputs_consumed,
+                            );
                             if source_stack.is_empty() {
                                 result = 1;
                                 break;
                             }
                             if let Some(out_slot) =
                                 get_output_screen_slot(&*screen_handler, &source)
-                                && !crafting_inputs_consumed
+                                && !virtual_source
                             {
                                 let slot = screen_handler.get_behaviour().slots[out_slot].clone();
                                 if !slot.can_take_items(player.as_ref()) {
@@ -328,29 +367,36 @@ impl BedrockClient {
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
                                 let dropped_stack = source_stack.copy_with_count(count);
-                                player.drop_item(dropped_stack);
-
                                 source_stack.decrement(count);
-                                let source_stack = if source_stack.is_empty() {
-                                    ItemStack::EMPTY.clone()
-                                } else {
-                                    source_stack
-                                };
-
-                                update_slot_stack(
-                                    player,
+                                record_consumed_source(
                                     &mut *screen_handler,
-                                    &source,
-                                    source_stack.clone(),
-                                );
-
-                                record_update(
+                                    &mut created_item,
                                     &mut updates,
-                                    source.container_name.clone(),
-                                    source.slot_id,
+                                    &source,
                                     &source_stack,
+                                    virtual_source,
+                                );
+                                screen_handler.get_behaviour_mut().drop_item(
+                                    player.as_ref(),
+                                    dropped_stack,
+                                    true,
                                 );
                             }
+                        }
+                        ItemStackRequestAction::Consume { source, .. }
+                            if is_stonecutter
+                                && crafting_inputs_consumed
+                                && source.container_name.container_name
+                                    == ContainerName::StonecutterInput =>
+                        {
+                            // The craft already charged this input. Acknowledge the client's slot.
+                            let stack = get_slot_stack(&*screen_handler, &source, None);
+                            record_physical_read(
+                                &mut updates,
+                                source.container_name,
+                                source.slot_id,
+                                &stack,
+                            );
                         }
                         ItemStackRequestAction::Destroy { count, source }
                         | ItemStackRequestAction::Consume { count, source } => {
@@ -386,8 +432,12 @@ impl BedrockClient {
                                 continue;
                             }
 
-                            let mut source_stack =
-                                get_slot_stack(&*screen_handler, &source, created_item.as_ref());
+                            let (mut source_stack, virtual_source) = request_source_stack(
+                                &*screen_handler,
+                                &source,
+                                created_item.as_ref(),
+                                is_stonecutter && crafting_inputs_consumed,
+                            );
                             if source_stack.is_empty() {
                                 result = 1;
                                 break;
@@ -395,24 +445,13 @@ impl BedrockClient {
                             let count = count.min(source_stack.item_count);
                             if count > 0 {
                                 source_stack.decrement(count);
-                                let source_stack = if source_stack.is_empty() {
-                                    ItemStack::EMPTY.clone()
-                                } else {
-                                    source_stack
-                                };
-
-                                update_slot_stack(
-                                    player,
+                                record_consumed_source(
                                     &mut *screen_handler,
-                                    &source,
-                                    source_stack.clone(),
-                                );
-
-                                record_update(
+                                    &mut created_item,
                                     &mut updates,
-                                    source.container_name.clone(),
-                                    source.slot_id,
+                                    &source,
                                     &source_stack,
+                                    virtual_source,
                                 );
                             }
                         }
@@ -471,7 +510,8 @@ impl BedrockClient {
                                     break;
                                 };
                                 let input_stack = handler.input_inventory.get_stack(0);
-                                if input_stack.is_empty() {
+                                let reps = repetitions.max(1);
+                                if input_stack.is_empty() || reps > input_stack.item_count {
                                     result = 1;
                                     break;
                                 }
@@ -505,7 +545,10 @@ impl BedrockClient {
                                             .then_some(recipe_id.0 as usize)
                                     });
 
-                                let Some(idx) = recipe_idx else {
+                                let Some((idx, output_count)) = recipe_idx.and_then(|idx| {
+                                    let count = available.get(idx)?.assemble().item_count;
+                                    count.checked_mul(reps).map(|total| (idx, total))
+                                }) else {
                                     result = 1;
                                     break;
                                 };
@@ -520,10 +563,8 @@ impl BedrockClient {
                                     break;
                                 }
 
-                                let reps = repetitions.max(1);
                                 let mut total_crafted = output_stack.clone();
-                                total_crafted.item_count =
-                                    total_crafted.item_count.saturating_mul(reps);
+                                total_crafted.item_count = output_count;
                                 created_item = Some(total_crafted);
 
                                 for _ in 0..reps {
@@ -691,7 +732,7 @@ impl BedrockClient {
                                 beacon_entity.remove_stack_specific(0, 1);
                                 beacon_entity.mark_dirty();
                                 let payment_stack = beacon_entity.get_stack(0);
-                                beacon_handler.sync_state();
+                                beacon_payment_changed = true;
                                 record_update(
                                     &mut updates,
                                     FullContainerName {
@@ -721,7 +762,7 @@ impl BedrockClient {
                                 let current_stack = screen_handler.get_behaviour().slots
                                     [screen_slot]
                                     .get_cloned_stack();
-                                record_update(
+                                record_physical_read(
                                     &mut updates,
                                     FullContainerName {
                                         container_name: ContainerName::HotBar,
@@ -821,9 +862,60 @@ impl BedrockClient {
                     );
                 }
 
+                let mut equipment_writes = [None; Player::SCREEN_EQUIPMENT.len()];
+                for update in &updates {
+                    let Some((order, written)) = &update.committed else {
+                        continue;
+                    };
+                    if update.container_name.container_name == ContainerName::Cursor {
+                        continue;
+                    }
+                    let Some(slot) = map_bedrock_container_slot(
+                        &*screen_handler,
+                        update.container_name.container_name,
+                        update.slot_id,
+                    )
+                    .and_then(|index| screen_handler.get_behaviour().slots.get(index)) else {
+                        continue;
+                    };
+                    if Arc::ptr_eq(&slot.get_inventory(), &physical_inventory)
+                        && let Some(index) = equipment_slots
+                            .iter()
+                            .position(|physical| *physical == Some(slot.get_index()))
+                        && equipment_writes[index].is_none_or(|previous| previous < *order)
+                    {
+                        equipment_writes[index] = Some(*order);
+                        equipment_committed[index] = written.clone();
+                    }
+                }
+
                 let mut container_infos = Vec::new();
-                if result == 0 {
-                    for update in updates {
+                let mut physical = Vec::new();
+                for update in updates {
+                    let name = update.container_name.container_name;
+                    let recorded = if result == 0 {
+                        update
+                            .physical
+                            .then_some((update.write_order, update.expected))
+                    } else {
+                        update.committed
+                    };
+                    if let Some((order, expected)) = recorded
+                        && (name == ContainerName::Cursor
+                            || map_bedrock_container_slot(&*screen_handler, name, update.slot_id)
+                                .is_some())
+                    {
+                        physical.push((
+                            order,
+                            ItemStackRequestSlotInfo {
+                                container_name: update.container_name.clone(),
+                                slot_id: update.slot_id,
+                                stack_id: update.stack_id.0,
+                            },
+                            expected,
+                        ));
+                    }
+                    if result == 0 {
                         let container_info = container_infos.iter_mut().find(
                             |info: &&mut ItemStackResponseContainerInfo| {
                                 info.full_container_name == update.container_name
@@ -851,6 +943,18 @@ impl BedrockClient {
                     }
                 }
 
+                // A failed acknowledgement cannot describe writes already made by
+                // its earlier actions. Reconcile the client from the live menu.
+                // Slot and cursor writes must advance the sync epoch for this check.
+                recover_partial_request |=
+                    result != 0 && screen_handler.get_behaviour().sync_epoch() != request_epoch;
+                physical.sort_unstable_by_key(|(order, _, _)| *order);
+                pending_slots.push(
+                    physical
+                        .into_iter()
+                        .map(|(_, slot, expected)| (slot, expected))
+                        .collect(),
+                );
                 responses.push(ItemStackResponseInfo {
                     result,
                     client_request_id: request.request_id,
@@ -858,11 +962,16 @@ impl BedrockClient {
                 });
             }
 
-            // Send updates to Java client
-            screen_handler.send_content_updates();
+            if !recover_partial_request {
+                if beacon_payment_changed {
+                    screen_handler.sync_state();
+                } else {
+                    screen_handler.send_content_updates();
+                }
+            }
 
             // Collect inventory updates if we modified player inventory
-            let mut inventory_updated = false;
+            let mut inventory_updated = recover_partial_request;
             for response in &responses {
                 if response.result == 0 {
                     for info in &response.containers {
@@ -877,33 +986,294 @@ impl BedrockClient {
                 }
             }
 
-            (responses, inventory_updated)
+            let sync = screen_handler
+                .get_behaviour_mut()
+                .finish_deferred_updates(previous_sync);
+            let epoch = screen_handler.get_behaviour().sync_epoch();
+            let effects = screen_handler.get_behaviour_mut().take_deferred_effects();
+            let affected_slots =
+                final_acknowledged_slots(&*screen_handler, pending_slots, &mut responses);
+            if equipment_slots[0] != inventory.equipment_slot_index(&EquipmentSlot::MAIN_HAND) {
+                equipment_committed[0] = equipment_before[0].clone();
+            }
+            drop(screen_handler);
+            (
+                responses,
+                inventory_updated,
+                recover_partial_request,
+                sync,
+                current_screen_handler,
+                epoch,
+                effects,
+                affected_slots,
+                equipment_before,
+                equipment_committed,
+            )
         };
 
-        // Send Bedrock specific responses and updates
-        self.try_enqueue_client_packet(&CItemStackResponse { responses });
-
+        let response = CItemStackResponse { responses };
+        let current = self.enqueue_stack_request_response(
+            player,
+            &screen,
+            &affected_slots,
+            &response,
+            Some(owner),
+        );
+        if !current {
+            resync_stack_request_screens(player);
+        } else if recover_partial_request {
+            // An acknowledgement without slot data can remain valid when its
+            // observers change the inventory. Capture recovery after they run.
+            player.resync_active_inventory_screen();
+        } else {
+            player.flush_screen_updates(&screen, epoch, sync, true);
+        }
+        for effect in effects {
+            effect.publish(player.as_ref());
+        }
+        player.publish_committed_screen_equipment(&equipment_before, &equipment_committed);
         if inventory_updated {
             player.update_bedrock_shield_sneaking();
-            let slots = player
-                .inventory()
-                .main_inventory
-                .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .iter()
-                .map(NetworkItemStackDescriptor::from)
-                .collect();
-            self.try_enqueue_client_packet(&CInventoryContent {
-                container_id: VarUInt(0),
-                slots,
-                full_container_name: FullContainerName {
-                    container_name: ContainerName::Inventory,
-                    dynamic_id: None,
-                },
-                storage_item: NetworkItemStackDescriptor::default(),
-            });
         }
     }
+
+    pub(super) fn enqueue_stack_request_response(
+        &self,
+        player: &Player,
+        screen: &Arc<std::sync::Mutex<dyn ScreenHandler>>,
+        slots: &[AcknowledgedSlots],
+        response: &CItemStackResponse,
+        owner: Option<&ScreenOwner>,
+    ) -> bool {
+        let Ok(data) = self.serialize_packet(response) else {
+            return false;
+        };
+        let inventory = player.inventory();
+        let physical_inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
+            inventory.clone();
+        let protocol = self
+            .protocol_version
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let protocol = if protocol == 0 {
+            pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL
+        } else {
+            protocol
+        };
+        let request_ids: rustc_hash::FxHashSet<_> = response
+            .responses
+            .iter()
+            .map(|response| response.client_request_id.0)
+            .collect();
+        let invalid = std::cell::RefCell::new(None);
+        self.try_enqueue_packet_data_projecting(
+            data,
+            || {
+                let (active, handler) = if let Some(owner) = owner {
+                    let Some((active, handler)) = player.lock_screen_action(owner) else {
+                        invalid.replace(Some(vec![true; slots.len()]));
+                        return None;
+                    };
+                    (Some(active), handler)
+                } else {
+                    (
+                        None,
+                        screen
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    )
+                };
+                let mut superseded = vec![false; slots.len()];
+                let mut physical = Vec::new();
+                for (request_index, request) in slots.iter().enumerate() {
+                    for (slot, expected) in request {
+                        let physical_slot = map_bedrock_container_slot(
+                            &*handler,
+                            slot.container_name.container_name,
+                            slot.slot_id,
+                        )
+                        .and_then(|index| handler.get_behaviour().slots.get(index))
+                        .filter(|slot| Arc::ptr_eq(&slot.get_inventory(), &physical_inventory));
+                        if let Some(slot) = physical_slot {
+                            physical.push((request_index, slot.get_index(), expected));
+                        } else {
+                            let actual = get_slot_stack(&*handler, slot, None);
+                            superseded[request_index] |=
+                                actual.uid != expected.uid || !actual.are_equal(expected);
+                        }
+                    }
+                }
+                let inventory_delivery =
+                    (!physical.is_empty()).then(|| inventory.lock_for_delivery());
+                if let Some(delivery) = inventory_delivery.as_ref() {
+                    for (request_index, slot, expected) in physical {
+                        superseded[request_index] |= delivery.get(slot).is_none_or(|actual| {
+                            actual.uid != expected.uid || !actual.are_equal(expected)
+                        });
+                    }
+                }
+                if superseded.iter().any(|changed| *changed) {
+                    invalid.replace(Some(superseded));
+                    return None;
+                }
+                Some((active, handler, inventory_delivery))
+            },
+            |data, primary, keep| {
+                if keep.is_some() {
+                    Some(data)
+                } else if primary {
+                    None
+                } else {
+                    filter_stale_stack_response_extra(data, protocol, &request_ids)
+                }
+            },
+            |_, _, _| {},
+        );
+        let Some(invalid) = invalid.into_inner() else {
+            return true;
+        };
+        self.enqueue_stack_request_fallback(response, invalid, protocol);
+        false
+    }
+
+    fn enqueue_stack_request_fallback(
+        &self,
+        response: &CItemStackResponse,
+        invalid: Vec<bool>,
+        protocol: u32,
+    ) {
+        // These are status acknowledgements of already committed actions. Send them
+        // through normal protocol translation, and follow with authoritative slots.
+        let fallback = CItemStackResponse {
+            responses: response
+                .responses
+                .iter()
+                .zip(invalid)
+                .map(|(original, changed)| ItemStackResponseInfo {
+                    result: if changed { 1 } else { original.result },
+                    client_request_id: original.client_request_id,
+                    containers: Vec::new(),
+                })
+                .collect(),
+        };
+        match self.serialize_packet(&fallback) {
+            Ok(data) => {
+                let statuses: rustc_hash::FxHashMap<_, _> = fallback
+                    .responses
+                    .iter()
+                    .map(|response| (response.client_request_id.0, response.result))
+                    .collect();
+                let mut acknowledged = rustc_hash::FxHashSet::default();
+                self.try_enqueue_packet_data_projecting(
+                    data,
+                    || statuses,
+                    |data, _, statuses| {
+                        // A legacy translator can supply the fallback through an extra.
+                        // Accept each expected status only once and reject stale slot data.
+                        let mut retained = rustc_hash::FxHashSet::default();
+                        let data = filter_stack_response_packet(
+                            data,
+                            protocol,
+                            |request, status, has_containers| {
+                                statuses.get(&request).is_none_or(|expected| {
+                                    *expected == status
+                                        && !has_containers
+                                        && !acknowledged.contains(&request)
+                                        && retained.insert(request)
+                                })
+                            },
+                        )?;
+                        acknowledged.extend(retained);
+                        Some(data)
+                    },
+                    |_, _, _| {},
+                );
+            }
+            Err(err) => {
+                tracing::error!(%err, "Failed to serialize Bedrock stack response fallback");
+            }
+        }
+    }
+}
+
+fn filter_stale_stack_response_extra(
+    data: bytes::Bytes,
+    protocol: u32,
+    request_ids: &rustc_hash::FxHashSet<i32>,
+) -> Option<bytes::Bytes> {
+    filter_stack_response_packet(data, protocol, |request, _, _| {
+        !request_ids.contains(&request)
+    })
+}
+
+fn filter_stack_response_packet(
+    data: bytes::Bytes,
+    protocol: u32,
+    mut retain: impl FnMut(i32, u8, bool) -> bool,
+) -> Option<bytes::Bytes> {
+    use pumpkin_protocol::Packet;
+
+    let Some((id, payload)) = super::super::split_raw_packet(&data) else {
+        return Some(data);
+    };
+    if i32::from(id) != CItemStackResponse::PACKET_ID {
+        return Some(data);
+    }
+    match CItemStackResponse::retain_responses(
+        &payload,
+        protocol,
+        |request, status, has_containers| retain(request.0, status, has_containers),
+    ) {
+        Ok(Some(std::borrow::Cow::Owned(payload))) => {
+            super::super::frame_raw_packet(i32::from(id), &payload)
+        }
+        Ok(Some(std::borrow::Cow::Borrowed(_))) => Some(data),
+        // A malformed extra could overwrite the replacement acknowledgement.
+        // Only queue entries whose request IDs could be verified.
+        Ok(None) | Err(_) => None,
+    }
+}
+
+fn resync_stack_request_screens(player: &Player) {
+    let personal: pumpkin_inventory::screen_handler::SharedScreenHandler =
+        player.player_screen_handler.clone();
+    if !player.is_active_screen(&personal) {
+        player.resync_player_inventory_screen();
+    }
+    player.resync_active_inventory_screen();
+}
+
+pub(super) type AcknowledgedSlots = Vec<(ItemStackRequestSlotInfo, ItemStack)>;
+
+fn final_acknowledged_slots(
+    screen: &dyn ScreenHandler,
+    mut requests: Vec<AcknowledgedSlots>,
+    responses: &mut [ItemStackResponseInfo],
+) -> Vec<AcknowledgedSlots> {
+    let mut final_stacks = std::collections::HashMap::new();
+    // Several wire slot names can refer to the same physical slot. Validate
+    // every acknowledgement against the final committed or reported stack.
+    for (request, response) in requests.iter_mut().zip(responses).rev() {
+        let failed = response.result != 0;
+        for (slot, expected) in request.iter_mut().rev() {
+            let name = slot.container_name.container_name;
+            let index = map_bedrock_container_slot(screen, name, slot.slot_id);
+            if index.is_some() || name == ContainerName::Cursor {
+                let (final_stack, from_failed_request) = final_stacks
+                    .entry(index)
+                    .or_insert_with(|| (expected.clone(), failed));
+                if *from_failed_request && !failed {
+                    response.containers.clear();
+                }
+                *expected = final_stack.clone();
+            }
+        }
+        if response.containers.is_empty() {
+            // A status-only acknowledgement has no slots to validate. Its writes
+            // still contribute to the final expectations for earlier requests.
+            request.clear();
+        }
+    }
+    requests
 }
 
 /// Whether `action` touches an armor or offhand slot that doesn't resolve on the open screen.
@@ -1221,6 +1591,17 @@ pub(crate) struct SlotUpdate {
     pub(crate) slot_id: u8,
     pub(crate) count: u8,
     pub(crate) stack_id: VarInt,
+    physical: bool,
+    expected: ItemStack,
+    write_order: usize,
+    committed: Option<(usize, ItemStack)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SlotRecord {
+    Write,
+    Read,
+    Virtual,
 }
 
 pub(crate) fn record_update(
@@ -1229,6 +1610,32 @@ pub(crate) fn record_update(
     slot_id: u8,
     stack: &ItemStack,
 ) {
+    record_slot_update(updates, container_name, slot_id, stack, SlotRecord::Write);
+}
+
+fn record_physical_read(
+    updates: &mut Vec<SlotUpdate>,
+    container_name: FullContainerName,
+    slot_id: u8,
+    stack: &ItemStack,
+) {
+    record_slot_update(updates, container_name, slot_id, stack, SlotRecord::Read);
+}
+
+fn record_slot_update(
+    updates: &mut Vec<SlotUpdate>,
+    container_name: FullContainerName,
+    slot_id: u8,
+    stack: &ItemStack,
+    record: SlotRecord,
+) {
+    let physical = record != SlotRecord::Virtual;
+    let write_order = updates
+        .iter()
+        .map(|update| update.write_order)
+        .max()
+        .map_or(0, |order| order + 1);
+    let committed = (record == SlotRecord::Write).then(|| (write_order, stack.clone()));
     let count = stack.item_count;
     let stack_id = if stack.is_empty() {
         VarInt(0)
@@ -1241,14 +1648,78 @@ pub(crate) fn record_update(
     {
         existing.count = count;
         existing.stack_id = stack_id;
+        existing.physical = physical;
+        existing.expected = stack.clone();
+        existing.write_order = write_order;
+        if committed.is_some() {
+            existing.committed = committed;
+        }
     } else {
         updates.push(SlotUpdate {
             container_name,
             slot_id,
             count,
             stack_id,
+            physical,
+            expected: stack.clone(),
+            write_order,
+            committed,
         });
     }
+}
+
+fn record_consumed_source(
+    screen: &mut dyn ScreenHandler,
+    created_item: &mut Option<ItemStack>,
+    updates: &mut Vec<SlotUpdate>,
+    source: &ItemStackRequestSlotInfo,
+    stack: &ItemStack,
+    virtual_source: bool,
+) {
+    let stack = if stack.is_empty() {
+        ItemStack::EMPTY
+    } else {
+        stack
+    };
+    if virtual_source {
+        *created_item = (!stack.is_empty()).then(|| stack.clone());
+    } else {
+        update_slot_stack(screen, source, stack.clone());
+    }
+    record_slot_update(
+        updates,
+        source.container_name.clone(),
+        source.slot_id,
+        stack,
+        if virtual_source {
+            SlotRecord::Virtual
+        } else {
+            SlotRecord::Write
+        },
+    );
+}
+
+fn request_source_stack(
+    screen: &dyn ScreenHandler,
+    slot: &ItemStackRequestSlotInfo,
+    created_item: Option<&ItemStack>,
+    stonecutter_paid: bool,
+) -> (ItemStack, bool) {
+    let name = slot.container_name.container_name;
+    // Both names refer to the paid output for this stonecutter request.
+    // An exhausted output must not fall through to the next physical preview.
+    let virtual_source = (stonecutter_paid
+        && matches!(
+            name,
+            ContainerName::CreatedOutput | ContainerName::StonecutterResultPreview
+        ))
+        || (name == ContainerName::CreatedOutput && created_item.is_some());
+    let stack = if virtual_source {
+        created_item.unwrap_or(ItemStack::EMPTY).clone()
+    } else {
+        get_slot_stack(screen, slot, None)
+    };
+    (stack, virtual_source)
 }
 
 fn get_slot_stack(
@@ -1282,7 +1753,6 @@ fn get_slot_stack(
 
 #[allow(clippy::unreachable)]
 fn update_slot_stack(
-    player: &Player,
     screen_handler: &mut dyn ScreenHandler,
     slot_info: &pumpkin_protocol::bedrock::server::item_stack_request::ItemStackRequestSlotInfo,
     new_stack: ItemStack,
@@ -1294,6 +1764,7 @@ fn update_slot_stack(
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *cursor_lock = new_stack;
+        screen_handler.get_behaviour().invalidate_sync();
         return;
     }
     if let Some(screen_slot) = map_bedrock_container_slot(
@@ -1301,15 +1772,6 @@ fn update_slot_stack(
         slot_info.container_name.container_name,
         slot_info.slot_id,
     ) {
-        let is_player_screen = screen_handler.window_type().is_none();
-        if is_player_screen {
-            let current_stack =
-                screen_handler.get_behaviour().slots[screen_slot].get_cloned_stack();
-            if !current_stack.are_items_and_components_equal(&new_stack) {
-                player.sync_screen_slot_equipment(screen_slot, &new_stack);
-            }
-        }
-
         screen_handler.get_behaviour().slots[screen_slot].set_stack(new_stack.clone());
         screen_handler.set_received_stack(screen_slot, new_stack);
     }
@@ -1679,6 +2141,15 @@ mod tests {
     };
     use std::sync::Mutex;
 
+    #[test]
+    fn malformed_stack_response_extra_is_not_forwarded() {
+        let truncated = bytes::Bytes::from_static(&[0x94, 0x01, 1, 0]);
+        assert!(
+            filter_stale_stack_response_extra(truncated, 2225, &rustc_hash::FxHashSet::default())
+                .is_none()
+        );
+    }
+
     #[tokio::test]
     async fn crafting_table_maps_bedrock_player_inventory_after_its_ten_slots() {
         let inventory = Arc::new(PlayerInventory::new(
@@ -1703,6 +2174,81 @@ mod tests {
             map_bedrock_container_slot(&handler, ContainerName::CraftingInput, 40),
             Some(9)
         );
+    }
+
+    #[test]
+    fn physical_read_does_not_replace_the_committed_write() {
+        let container = FullContainerName {
+            container_name: ContainerName::HotBar,
+            dynamic_id: None,
+        };
+        let first = ItemStack::new(1, &Item::STICK);
+        let later = ItemStack::new(2, &Item::STICK);
+        let mut updates = Vec::new();
+        record_physical_read(&mut updates, container.clone(), 0, &first);
+        assert!(updates[0].committed.is_none());
+
+        record_update(&mut updates, container.clone(), 0, &first);
+        record_physical_read(&mut updates, container, 0, &later);
+        assert_eq!(updates[0].expected.uid, later.uid);
+        assert_eq!(
+            updates[0]
+                .committed
+                .as_ref()
+                .map(|(order, stack)| (*order, stack.uid)),
+            Some((1, first.uid))
+        );
+    }
+
+    #[test]
+    fn acknowledgements_keep_the_last_write_across_slot_aliases() {
+        let inventory = Arc::new(PlayerInventory::new(
+            Arc::new(Mutex::new(EntityEquipment::new())),
+            Arc::new(build_equipment_slots()),
+        ));
+        let handler = CraftingTableScreenHandler::new(1, &inventory, None);
+        let first = ItemStack::new(2, &Item::STICK);
+        let last = ItemStack::new(3, &Item::STICK);
+        let replacement = ItemStack::new(3, &Item::STICK);
+        let ack = |container_name, stack: &ItemStack| {
+            let container = FullContainerName {
+                container_name,
+                dynamic_id: None,
+            };
+            let mut updates = Vec::new();
+            record_update(&mut updates, container.clone(), 0, stack);
+            let update = updates.remove(0);
+            vec![(
+                ItemStackRequestSlotInfo {
+                    container_name: container,
+                    slot_id: update.slot_id,
+                    stack_id: update.stack_id.0,
+                },
+                update.expected,
+            )]
+        };
+        let requests = vec![
+            ack(ContainerName::HotBar, &first),
+            ack(ContainerName::Inventory, &last),
+        ];
+        inventory.set_slot(0, replacement.clone());
+
+        let mut responses = std::array::from_fn::<_, 2, _>(|id| ItemStackResponseInfo {
+            result: 0,
+            client_request_id: (id as i32).into(),
+            containers: vec![ItemStackResponseContainerInfo {
+                full_container_name: requests[id][0].0.container_name.clone(),
+                slots: Vec::new(),
+            }],
+        });
+        let requests = final_acknowledged_slots(&handler, requests, &mut responses);
+        assert_eq!(requests[0][0].0.stack_id, first.uid.get());
+        assert_eq!(requests[1][0].0.stack_id, last.uid.get());
+        for request in requests {
+            let (slot, expected) = &request[0];
+            assert_eq!(expected.uid, last.uid);
+            assert_eq!(get_slot_stack(&handler, slot, None).uid, replacement.uid);
+        }
     }
 
     #[test]

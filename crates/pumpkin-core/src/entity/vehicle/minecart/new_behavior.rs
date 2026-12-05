@@ -1,7 +1,7 @@
 //! Vanilla `NewMinecartBehavior`: the minecart movement of the `minecart_improvements` feature.
 
-use std::sync::Mutex;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 
 use pumpkin_data::Block;
 use pumpkin_data::block_properties::{PoweredRailLikeProperties, RailShape};
@@ -32,7 +32,12 @@ const PUSH_INFLATE: f64 = 1.0e-7;
 /// Vanilla `NewMinecartBehavior` state.
 pub struct NewMinecartBehavior {
     /// Vanilla `lerpSteps`, sent and cleared by the entity tracker.
-    pub lerp_steps: Mutex<Vec<MinecartStep>>,
+    lerp_steps: Mutex<TrackSteps>,
+}
+
+struct TrackSteps {
+    epoch: u64,
+    steps: Vec<MinecartStep>,
 }
 
 /// Vanilla `NewMinecartBehavior.TrackIteration`.
@@ -97,42 +102,82 @@ const fn is_descending(movement: Vector3<f64>, shape: RailShape) -> bool {
 impl NewMinecartBehavior {
     pub(super) const fn new() -> Self {
         Self {
-            lerp_steps: Mutex::new(Vec::new()),
+            lerp_steps: Mutex::new(TrackSteps {
+                epoch: 0,
+                steps: Vec::new(),
+            }),
+        }
+    }
+
+    pub(super) fn take_steps(&self, teleport_epoch: u64) -> Vec<MinecartStep> {
+        let mut track = self
+            .lerp_steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if track.epoch != teleport_epoch {
+            track.steps.clear();
+        }
+        std::mem::take(&mut track.steps)
+    }
+
+    fn discard_steps(&self, epoch: u64) {
+        let mut track = self
+            .lerp_steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if track.epoch == epoch {
+            track.steps.clear();
         }
     }
 
     fn push_step(
         &self,
+        epoch: u64,
         position: Vector3<f64>,
         movement: Vector3<f64>,
         rotation: (f32, f32),
         weight: f32,
     ) {
-        self.lerp_steps
+        let mut track = self
+            .lerp_steps
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .push(MinecartStep {
-                position,
-                movement,
-                yaw: rotation.0,
-                pitch: rotation.1,
-                weight,
-            });
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if track.epoch != epoch {
+            track.steps.clear();
+            track.epoch = epoch;
+        }
+        track.steps.push(MinecartStep {
+            position,
+            movement,
+            yaw: rotation.0,
+            pitch: rotation.1,
+            weight,
+        });
     }
 }
 
 impl AbstractMinecart {
     /// Vanilla `NewMinecartBehavior.tick` (server side).
-    pub(super) fn tick_new(&self, caller: &dyn EntityBase, behavior: &NewMinecartBehavior) {
+    pub(super) fn tick_new(
+        &self,
+        caller: &dyn EntityBase,
+        behavior: &NewMinecartBehavior,
+        epoch: u64,
+        still_current: &dyn Fn(Vector3<f64>) -> bool,
+    ) -> bool {
         let entity = &self.vehicle.entity;
         let world = entity.world.load();
         if entity.first_tick.load(Ordering::Relaxed) {
             let (pos, rail) = self.current_rail(&world);
             self.on_rails.store(rail.is_some(), Ordering::Relaxed);
-            self.adjust_to_rails(behavior, pos, rail, Snap::Instant);
+            self.adjust_to_rails(behavior, pos, rail, Snap::Instant, epoch);
         }
         self.apply_gravity();
-        self.move_along_track_new(caller, &world, behavior);
+        if self.move_along_track_new(caller, &world, behavior, epoch, still_current) {
+            return true;
+        }
+        behavior.discard_steps(epoch);
+        false
     }
 
     /// Vanilla `NewMinecartBehavior.adjustToRails`.
@@ -142,6 +187,7 @@ impl AbstractMinecart {
         pos: BlockPos,
         rail: Option<Rail>,
         snap: Snap,
+        epoch: u64,
     ) {
         let Some(rail) = rail else {
             return;
@@ -212,7 +258,13 @@ impl AbstractMinecart {
                 Snap::Instant => 0.0,
                 Snap::Lerped => adjust_distance as f32,
             };
-            behavior.push_step(position, entity.velocity.load(), self.rotation(), weight);
+            behavior.push_step(
+                epoch,
+                position,
+                entity.velocity.load(),
+                self.rotation(),
+                weight,
+            );
         }
     }
 
@@ -240,7 +292,9 @@ impl AbstractMinecart {
         caller: &dyn EntityBase,
         world: &World,
         behavior: &NewMinecartBehavior,
-    ) {
+        epoch: u64,
+        still_current: &dyn Fn(Vector3<f64>) -> bool,
+    ) -> bool {
         let entity = &self.vehicle.entity;
         let mut iteration = TrackIteration {
             movement_left: 0.0,
@@ -254,14 +308,18 @@ impl AbstractMinecart {
             let (pos, rail) = self.current_rail(world);
             if self.on_rails.load(Ordering::Relaxed) != rail.is_some() {
                 self.on_rails.store(rail.is_some(), Ordering::Relaxed);
-                self.adjust_to_rails(behavior, pos, rail, Snap::Lerped);
+                self.adjust_to_rails(behavior, pos, rail, Snap::Lerped, epoch);
             }
 
+            let step_start = entity.pos.load();
             if let Some(rail) = rail {
                 entity.fall_distance.store(0.0);
-                entity.last_pos.store(entity.pos.load());
+                entity.last_pos.store(step_start);
                 if rail.block == &Block::ACTIVATOR_RAIL {
                     self.activate(PoweredRailLikeProperties::from_state_id(rail.state).powered);
+                    if !still_current(step_start) {
+                        return false;
+                    }
                 }
                 let velocity = self.track_speed(world, horizontal(initial), &mut iteration, rail);
                 if iteration.first_iteration {
@@ -271,17 +329,23 @@ impl AbstractMinecart {
                         velocity.horizontal_length() - initial.horizontal_length();
                 }
                 entity.velocity.store(velocity);
-                iteration.movement_left =
-                    self.step_along_track(caller, world, rail, iteration.movement_left);
+                let Some(movement_left) =
+                    self.step_along_track(caller, world, rail, iteration.movement_left)
+                else {
+                    return false;
+                };
+                iteration.movement_left = movement_left;
             } else {
-                self.come_off_track(caller);
+                if !self.come_off_track(caller) {
+                    return false;
+                }
                 iteration.movement_left = 0.0;
             }
 
             let step_position = entity.pos.load();
             let step_delta = step_position.sub(&entity.last_pos.load());
             let step_length = step_delta.length();
-            if step_length > EPSILON {
+            let weight = if step_length > EPSILON {
                 let on_rails = self.on_rails.load(Ordering::Relaxed);
                 let on_ground = entity.on_ground.load(Ordering::Relaxed);
                 if step_delta.horizontal_length_squared() > EPSILON {
@@ -306,26 +370,35 @@ impl AbstractMinecart {
                         rot_lerp(0.2, pitch, 0.0)
                     });
                 }
-                let weight = step_length.min(self.behavior_max_speed()) as f32;
+                Some(step_length.min(self.behavior_max_speed()) as f32)
+            } else if initial.horizontal_length_squared() > 0.0 {
+                Some(1.0)
+            } else {
+                None
+            };
+            if let Some(weight) = weight {
                 behavior.push_step(
+                    epoch,
                     step_position,
                     entity.velocity.load(),
                     self.rotation(),
                     weight,
                 );
-            } else if initial.horizontal_length_squared() > 0.0 {
-                behavior.push_step(step_position, entity.velocity.load(), self.rotation(), 1.0);
             }
 
             if step_length > EPSILON || iteration.first_iteration {
-                // Vanilla applies the block effects twice per step.
-                // TODO: vanilla `applyEffectsFromBlocks` also runs `stepOn` and the fire checks,
-                // `tick_block_collisions` only the inside-block effects.
-                entity.tick_block_collisions(caller);
-                entity.tick_block_collisions(caller);
+                // Vanilla drains recorded moves on the first pass. The second pass
+                // consequently sweeps the straight path from the previous position.
+                let previous = entity.last_pos.load();
+                if !entity.apply_recorded_vehicle_block_effects(caller, previous)
+                    || !entity.apply_recorded_vehicle_block_effects(caller, previous)
+                {
+                    return false;
+                }
             }
             iteration.first_iteration = false;
         }
+        !entity.is_removed()
     }
 
     /// Vanilla `calculateTrackSpeed`: each speed change happens once per tick.
@@ -435,17 +508,17 @@ impl AbstractMinecart {
         world: &World,
         rail: Rail,
         movement_left: f64,
-    ) -> f64 {
+    ) -> Option<f64> {
         let entity = &self.vehicle.entity;
         if movement_left < EPSILON {
-            return 0.0;
+            return Some(0.0);
         }
         let old_position = entity.pos.load();
         let (exit0, exit1) = exits(rail.shape);
         let mut movement = horizontal(entity.velocity.load());
         if movement.length() < EPSILON {
             entity.velocity.store(Vector3::new(0.0, 0.0, 0.0));
-            return 0.0;
+            return Some(0.0);
         }
 
         let in_hill = exit0.y != exit1.y;
@@ -480,13 +553,15 @@ impl AbstractMinecart {
             0.0
         };
 
-        self.move_entity(caller, new_position.sub(&old_position));
+        if !self.move_new(caller, new_position.sub(&old_position)) {
+            return None;
+        }
         if in_hill {
             let (block, state) = world.get_block_and_state_id(&BlockPos::floored_v(new_position));
             if let Some(new_shape) = crate::block::blocks::redstone::rails::rail_shape(block, state)
                 && self.rest_at_v_shape(rail.shape, new_shape)
             {
-                return 0.0;
+                return Some(0.0);
             }
             let position = entity.pos.load();
             let distance = horizontal(out_position).sub(&horizontal(position)).length();
@@ -505,10 +580,10 @@ impl AbstractMinecart {
             && new_position.sub(&old_position).length() > EPSILON
         {
             entity.velocity.store(Vector3::new(0.0, 0.0, 0.0));
-            return 0.0;
+            return Some(0.0);
         }
         entity.velocity.store(movement);
-        movement_left
+        Some(movement_left)
     }
 
     /// Vanilla `restAtVShape`: a slow cart stops in the dip between two slopes.
@@ -527,31 +602,51 @@ impl AbstractMinecart {
 
     /// Vanilla `AbstractMinecart.move` (experimental): pushes and pickups happen in the move,
     /// a cart that only picked something up keeps going.
-    pub(super) fn move_new(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
+    pub(super) fn move_new(&self, caller: &dyn EntityBase, motion: Vector3<f64>) -> bool {
         let entity = &self.vehicle.entity;
         let target = entity.pos.load().add(&motion);
-        entity.move_entity(caller, motion);
-        if self.push_and_pickup_entities_new(caller) {
-            entity.move_entity(caller, target.sub(&entity.pos.load()));
+        if !entity.move_entity(caller, motion) {
+            return false;
         }
+        let world = entity.world.load_full();
+        let epoch = entity.vehicle_motion_epoch();
+        let moved_to = entity.pos.load();
+        let still_current = || {
+            !entity.is_removed()
+                && entity.pos.load() == moved_to
+                && entity.vehicle_motion_epoch() == epoch
+                && Arc::ptr_eq(&world, &entity.world.load())
+        };
+        let finish = self.push_and_pickup_entities_new(caller, &still_current);
+        if !still_current() {
+            return false;
+        }
+        !finish || entity.move_entity(caller, target.sub(&moved_to))
     }
 
     /// Vanilla `NewMinecartBehavior.pushAndPickupEntities`: `true` to finish the move.
-    fn push_and_pickup_entities_new(&self, caller: &dyn EntityBase) -> bool {
+    fn push_and_pickup_entities_new(
+        &self,
+        caller: &dyn EntityBase,
+        still_current: &dyn Fn() -> bool,
+    ) -> bool {
         let entity = &self.vehicle.entity;
         let bounding_box = entity.bounding_box.load();
         let picked_up = self.pickup_entities(
             caller,
             bounding_box.expand(PICKUP_INFLATE, 0.0, PICKUP_INFLATE),
+            still_current,
         );
-        if !entity.horizontal_collision.load(Ordering::Relaxed)
-            && !entity.vertical_collision.load(Ordering::Relaxed)
+        if !still_current()
+            || (!entity.horizontal_collision.load(Ordering::Relaxed)
+                && !entity.vertical_collision.load(Ordering::Relaxed))
         {
             return false;
         }
         let pushed = self.push_entities(
             caller,
             bounding_box.expand(PUSH_INFLATE, PUSH_INFLATE, PUSH_INFLATE),
+            still_current,
         );
         picked_up && !pushed
     }
@@ -561,18 +656,21 @@ impl AbstractMinecart {
         &self,
         caller: &dyn EntityBase,
         hitbox: pumpkin_util::math::boundingbox::BoundingBox,
+        still_current: &dyn Fn() -> bool,
     ) -> bool {
         let entity = &self.vehicle.entity;
         if self.minecart_type() != MinecartType::Rideable || entity.has_passengers() {
             return false;
         }
         let world = entity.world.load();
-        let own_team = caller.get_team();
         for other in world.get_all_at_box(&hitbox) {
-            if pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref())
+            if !still_current() {
+                return false;
+            }
+            if pushable_by(entity.entity_id, caller.get_team().as_ref(), other.as_ref())
                 && !entity.has_passengers()
                 && can_be_picked_up(other.as_ref())
-                && Self::start_riding(entity, &world, other)
+                && self.start_riding(&world, &other, &hitbox, still_current)
             {
                 return true;
             }
@@ -585,6 +683,7 @@ impl AbstractMinecart {
         &self,
         caller: &dyn EntityBase,
         hitbox: pumpkin_util::math::boundingbox::BoundingBox,
+        still_current: &dyn Fn() -> bool,
     ) -> bool {
         let entity = &self.vehicle.entity;
         let world = entity.world.load();
@@ -592,7 +691,12 @@ impl AbstractMinecart {
         if self.minecart_type() == MinecartType::Rideable {
             let own_team = caller.get_team();
             for other in world.get_all_at_box(&hitbox) {
+                if !still_current() {
+                    break;
+                }
                 if pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref())
+                    && world.has_vehicle_contact(other.get_entity(), &hitbox)
+                    && world.is_pushable_by_vehicle(other.as_ref())
                     && (entity.has_passengers() || !can_be_picked_up(other.as_ref()))
                 {
                     other.push(caller);
@@ -601,7 +705,11 @@ impl AbstractMinecart {
             }
         } else {
             for other in world.get_entities_of_type_at_box(&hitbox, is_minecart) {
+                if !still_current() {
+                    break;
+                }
                 if other.get_entity().entity_id != entity.entity_id
+                    && world.has_vehicle_contact(other.get_entity(), &hitbox)
                     && !entity.has_passenger(other.get_entity().entity_id)
                     && other.is_pushable()
                 {
@@ -627,5 +735,25 @@ impl AbstractMinecart {
             _ => None,
         };
         Some((pos.down(), slope))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn track_steps_from_before_a_teleport_are_discarded() {
+        let track = NewMinecartBehavior::new();
+        let position = Vector3::new(0.5, 64.1, 0.5);
+        track.push_step(0, position, Vector3::default(), (0.0, 0.0), 1.0);
+        assert_eq!(track.take_steps(0).len(), 1);
+
+        track.push_step(0, position, Vector3::default(), (0.0, 0.0), 1.0);
+        assert!(track.take_steps(1).is_empty());
+
+        track.push_step(1, position, Vector3::default(), (0.0, 0.0), 1.0);
+        assert_eq!(track.take_steps(1).len(), 1);
+        assert!(track.take_steps(1).is_empty());
     }
 }

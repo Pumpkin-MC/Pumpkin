@@ -84,29 +84,44 @@ pub(super) fn known_movement(movement: Vector3<f64>) -> Vector3<f64> {
 
 impl AbstractMinecart {
     /// Vanilla `OldMinecartBehavior.tick` (server side).
-    pub(super) fn tick_old(&self, caller: &dyn EntityBase, last_yaw: f32) {
+    pub(super) fn tick_old(
+        &self,
+        caller: &dyn EntityBase,
+        last_yaw: f32,
+        still_current: &dyn Fn(Vector3<f64>) -> bool,
+    ) -> bool {
         let entity = &self.vehicle.entity;
         self.apply_gravity();
         let world = entity.world.load();
         let (_, rail) = self.current_rail(&world);
         self.on_rails.store(rail.is_some(), Ordering::Relaxed);
         if let Some(rail) = rail {
-            self.move_along_track_old(caller, &world, rail);
+            if !self.move_along_track_old(caller, &world, rail) {
+                return false;
+            }
             // The rail from before the move (MC-117477).
             if rail.block == &Block::ACTIVATOR_RAIL {
+                let position = entity.pos.load();
                 self.activate(PoweredRailLikeProperties::from_state_id(rail.state).powered);
+                if !still_current(position) {
+                    return false;
+                }
             }
-        } else {
-            self.come_off_track(caller);
+        } else if !self.come_off_track(caller) {
+            return false;
         }
-        entity.tick_block_collisions(caller);
+        if !entity.apply_vehicle_destination_block_effects(caller) {
+            return false;
+        }
+        let position = entity.pos.load();
         self.update_rotation(last_yaw);
-        self.push_and_pickup_entities_old(caller, &world);
+        self.push_and_pickup_entities_old(caller, &world, &|| still_current(position));
+        still_current(position)
     }
 
     /// Vanilla `OldMinecartBehavior.moveAlongTrack`.
     #[expect(clippy::too_many_lines, reason = "one vanilla method")]
-    fn move_along_track_old(&self, caller: &dyn EntityBase, world: &World, rail: Rail) {
+    fn move_along_track_old(&self, caller: &dyn EntityBase, world: &World, rail: Rail) -> bool {
         let entity = &self.vehicle.entity;
         entity.fall_distance.store(0.0);
         let position = entity.pos.load();
@@ -174,14 +189,16 @@ impl AbstractMinecart {
 
         let scale = if entity.has_passengers() { 0.75 } else { 1.0 };
         let max_speed = self.max_speed();
-        self.move_entity(
+        if !self.move_cart(
             caller,
             Vector3::new(
                 (scale * velocity.x).clamp(-max_speed, max_speed),
                 0.0,
                 (scale * velocity.z).clamp(-max_speed, max_speed),
             ),
-        );
+        ) {
+            return false;
+        }
 
         let moved = entity.pos.load();
         let column = (moved.x.floor() as i32, moved.z.floor() as i32);
@@ -222,6 +239,7 @@ impl AbstractMinecart {
             velocity = Self::powered_rail_push(world, rail, velocity);
         }
         entity.velocity.store(velocity);
+        true
     }
 
     /// `moveAlongTrack` on a powered rail: boost, or a kick away from a solid block.
@@ -269,7 +287,12 @@ impl AbstractMinecart {
 
     /// Vanilla `OldMinecartBehavior.pushAndPickupEntities`. Fast carts often miss pickups
     /// (MC-92165).
-    fn push_and_pickup_entities_old(&self, caller: &dyn EntityBase, world: &World) {
+    fn push_and_pickup_entities_old(
+        &self,
+        caller: &dyn EntityBase,
+        world: &World,
+        still_current: &dyn Fn() -> bool,
+    ) {
         let entity = &self.vehicle.entity;
         let hitbox = entity
             .bounding_box
@@ -279,7 +302,11 @@ impl AbstractMinecart {
             && entity.velocity.load().horizontal_length_squared() >= RIDEABLE_THRESHOLD;
         if !picks_up {
             for other in world.get_entities_of_type_at_box(&hitbox, is_minecart) {
+                if !still_current() {
+                    return;
+                }
                 if other.get_entity().entity_id != entity.entity_id
+                    && world.has_vehicle_contact(other.get_entity(), &hitbox)
                     && !entity.has_passenger(other.get_entity().entity_id)
                     && other.is_pushable()
                 {
@@ -289,13 +316,18 @@ impl AbstractMinecart {
             return;
         }
 
-        let own_team = caller.get_team();
         for other in world.get_all_at_box(&hitbox) {
-            if !pushable_by(entity.entity_id, own_team.as_ref(), other.as_ref()) {
+            if !still_current() {
+                return;
+            }
+            if !pushable_by(entity.entity_id, caller.get_team().as_ref(), other.as_ref())
+                || !world.has_vehicle_contact(other.get_entity(), &hitbox)
+                || !world.is_pushable_by_vehicle(other.as_ref())
+            {
                 continue;
             }
             if !entity.has_passengers() && can_be_picked_up(other.as_ref()) {
-                Self::start_riding(entity, world, other);
+                self.start_riding(world, &other, &hitbox, still_current);
             } else {
                 other.push(caller);
             }
