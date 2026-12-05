@@ -1306,6 +1306,15 @@ impl PluginManager {
             let mut loader_found = false;
             for loader in &loaders {
                 if loader.can_load(&path) {
+                    if Self::is_rejected_before_load(server, loader, &path) {
+                        error!(
+                            "Plugin file {:?} is unsigned or invalid and allow_unsigned is disabled in configuration, skipping.",
+                            path
+                        );
+                        self.mark_inactive(&path, None, PluginStatus::Unsigned);
+                        loader_found = true;
+                        break;
+                    }
                     match loader.load(&path).await {
                         Ok((instance, metadata, loader_data)) => {
                             let library = PendingLibrary::new(loader, loader_data);
@@ -1617,6 +1626,15 @@ impl PluginManager {
             if loader.can_load(path) {
                 // A loader took it, so it is no longer waiting for one
                 self.unloaded_files.write().await.remove(path);
+
+                if Self::is_rejected_before_load(server, loader, path) {
+                    self.mark_inactive(path, None, PluginStatus::Unsigned);
+                    return Err(ManagerError::LoaderError(LoaderError::RuntimeError(
+                        format!(
+                            "Plugin file {path:?} is unsigned or invalid and allow_unsigned is disabled"
+                        ),
+                    )));
+                }
 
                 let (instance, metadata, loader_data) = match loader.load(path).await {
                     Ok(loaded) => loaded,
@@ -2012,6 +2030,21 @@ impl PluginManager {
     }
 
     /// Records why a plugin file is not running, so it can be reported and not only logged.
+    /// No override can allow this file, so it is rejected before the loader runs any of its code.
+    fn is_rejected_before_load(
+        server: &Server,
+        loader: &Arc<dyn PluginLoader>,
+        path: &Path,
+    ) -> bool {
+        let plugins = &server.advanced_config.plugins;
+        !plugins.allow_unsigned
+            && !plugins
+                .overrides
+                .values()
+                .any(|o| o.allow_unsigned == Some(true))
+            && !loader.is_signed(path)
+    }
+
     fn mark_inactive(&self, path: &Path, metadata: Option<&PluginMetadata>, status: PluginStatus) {
         self.inactive
             .write()

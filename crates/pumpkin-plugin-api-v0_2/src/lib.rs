@@ -316,10 +316,7 @@ pub mod runtime {
 
     pub fn init_plugin<P: Plugin>() {
         let _ = tracing::subscriber::set_global_default(crate::logging::WitSubscriber::new());
-        assert!(
-            PLUGIN.set(Arc::new(P::new())).is_ok(),
-            "init-plugin must only run once"
-        );
+        PLUGIN.get_or_init(|| Arc::new(P::new()));
     }
 
     #[must_use]

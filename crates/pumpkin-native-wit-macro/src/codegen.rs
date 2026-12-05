@@ -926,11 +926,16 @@ impl Generator {
             |result_ty| default_native_value(resolve, result_ty),
         );
 
+        let trap_guard = if f.is_drop {
+            String::new()
+        } else {
+            format!("if ::pumpkin_native_wit::has_host_trap() {{ return {fallback_expr}; }}\n")
+        };
         let _ = writeln!(
             out,
             "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, dead_code, unused_variables, unused_mut)]\n\
              fn {helper_name}({native_params}){native_ret} {{\n\
-             if ::pumpkin_native_wit::has_host_trap() {{ return {fallback_expr}; }}\n\
+             {trap_guard}\
              unsafe {{ ::pumpkin_native_wit::with_active_store::<{store_data}, _>(\"{import_label}\", |__store| {{"
         );
         if f.is_drop {
@@ -990,11 +995,16 @@ impl Generator {
             |result_ty| default_native_value(resolve, result_ty),
         );
 
+        let trap_guard = if f.is_drop {
+            String::new()
+        } else {
+            format!("if ::pumpkin_native_wit::has_host_trap() {{ return {fallback_expr}; }}")
+        };
         let _ = writeln!(
             out,
             "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, dead_code, unused_variables, unused_mut)]\n\
              fn {helper_name}({native_params}){native_ret} {{\n\
-             if ::pumpkin_native_wit::has_host_trap() {{ return {fallback_expr}; }}"
+             {trap_guard}"
         );
         let mut arg_names = Vec::with_capacity(wt_args.len());
         for (idx, expr) in wt_args.iter().enumerate() {
@@ -1199,7 +1209,6 @@ impl Generator {
                 out,
                 "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, dead_code, unused_variables)]\n\
                  unsafe extern \"C\" fn {cb_name}(rep: i32) {{\n\
-                 if ::pumpkin_native_wit::has_host_trap() {{ return; }}\n\
                  ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{\n\
                  {borrow_check}{concurrent_guard}{helper_name}(rep as u32);\n\
                  }})).unwrap_or_else(|e| ::pumpkin_native_wit::ffi_panic_guard(e));\n\
@@ -2584,7 +2593,7 @@ fn default_native_value(resolve: &Resolve, ty: &Type) -> String {
         Type::F32 | Type::F64 => "0.0".to_string(),
         Type::Char => "'\\0'".to_string(),
         Type::String => "::std::string::String::new()".to_string(),
-        Type::ErrorContext => "0".to_string(),
+        Type::ErrorContext => "()".to_string(),
         Type::Id(id) => match &resolve.types[id].kind {
             TypeDefKind::Type(inner) => default_native_value(resolve, inner),
             TypeDefKind::Handle(_) => "u32::MAX".to_string(),
