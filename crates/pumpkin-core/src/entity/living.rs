@@ -437,7 +437,7 @@ impl LivingEntity {
         );
     }
 
-    fn make_voice_sound(&self, caller: &dyn EntityBase, sound: Sound) {
+    pub(in crate::entity) fn make_voice_sound(&self, caller: &dyn EntityBase, sound: Sound) {
         let custom_sound = caller.get_mob().and_then(|mob| mob.as_custom_sound());
         self.make_sound(
             sound,

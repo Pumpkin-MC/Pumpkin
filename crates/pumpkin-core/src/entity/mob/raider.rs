@@ -1,3 +1,4 @@
+use rand::RngExt;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crossbeam::atomic::AtomicCell;
@@ -12,7 +13,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use crate::entity::ai::behavior::fleeing::Flee;
 use crate::entity::ai::goal::goal_selector::GoalSelector;
 use crate::entity::ai::goal::revenge::RevengeGoal;
-use crate::entity::ai::goal::{Controls, Goal};
+use crate::entity::ai::goal::{Controls, Goal, to_goal_ticks};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::mob::Mob;
 use crate::entity::mob::patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster};
@@ -289,19 +290,15 @@ pub struct RaiderCelebrationGoal;
 
 impl Goal for RaiderCelebrationGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        let Some(raider) = mob.as_raider() else {
-            return false;
-        };
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_none() && raider.is_celebrating()
+        mob.get_mob_entity().living_entity.is_alive()
+            && mob.get_mob_entity().get_target().is_none()
+            && mob
+                .as_raider()
+                .is_some_and(|raider| raider.current_raid_matches(Raid::is_loss))
     }
 
-    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        let Some(raider) = mob.as_raider() else {
-            return false;
-        };
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_none() && raider.is_celebrating()
+    fn controls(&self) -> Controls {
+        Controls::MOVE
     }
 
     fn start(&mut self, mob: &dyn Mob) {
@@ -320,17 +317,19 @@ impl Goal for RaiderCelebrationGoal {
         let Some(raider) = mob.as_raider() else {
             return;
         };
-        let entity = mob.get_entity();
-        let pos = entity.pos.load();
-        let world = entity.world.load();
-
-        let r: f32 = rand::random();
-        if r < 0.02 && !entity.silent.load(Ordering::Relaxed) {
-            world.play_sound(
-                raider.get_celebrate_sound(),
-                pumpkin_data::sound::SoundCategory::Hostile,
-                &pos,
-            );
+        let mut random = mob.get_random();
+        let mob_entity = mob.get_mob_entity();
+        if !mob.get_entity().is_silent() && random.random_range(0..to_goal_ticks(100)) == 0 {
+            mob_entity
+                .living_entity
+                .make_voice_sound(mob, raider.get_celebrate_sound());
+        }
+        if !mob.is_passenger() && random.random_range(0..to_goal_ticks(50)) == 0 {
+            mob_entity
+                .jump_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .jump();
         }
     }
 }
@@ -347,4 +346,50 @@ pub(super) fn register_goals(goals: &GoalSelector) {
     goals.add_goal(3, Box::new(PathfindToRaidGoal::default()));
     goals.add_goal(4, Box::new(RaiderMoveThroughVillageGoal::new(1.05)));
     goals.add_goal(5, Box::new(RaiderCelebrationGoal));
+}
+
+#[cfg(test)]
+mod celebration_tests {
+    use super::*;
+    use crate::entity::{Entity, EntityBase, ai::test_support, mob::illusioner::IllusionerEntity};
+    use crate::world::raid::RaidStatus;
+    use pumpkin_util::{Difficulty, math::position::BlockPos};
+    use std::sync::Arc;
+
+    #[tokio::test]
+    async fn illusioner_celebrates_a_lost_raid_until_it_acquires_a_target()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let mob = IllusionerEntity::new(Entity::new(world.clone(), pos, &EntityType::ILLUSIONER));
+        let member: Arc<dyn EntityBase> = mob.clone();
+        let mut raid = Raid::new(1, BlockPos::floored_v(pos), Difficulty::Normal);
+        raid.join_raid(1, mob.get_entity().entity_uuid, &member);
+        let mut goal = RaiderCelebrationGoal;
+        world
+            .raids
+            .lock()
+            .map_err(|e| e.to_string())?
+            .raid_map
+            .insert(1, raid);
+        assert!(!goal.can_start(mob.as_ref()));
+        world
+            .raids
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get_mut(1)
+            .ok_or("missing raid")?
+            .status = RaidStatus::Loss;
+        assert!(goal.can_start(mob.as_ref()));
+        goal.start(mob.as_ref());
+        assert!(mob.is_celebrating());
+        mob.mob_entity.set_target(Some(member));
+        assert!(!goal.should_continue(mob.as_ref()));
+        goal.stop(mob.as_ref());
+        assert!(!mob.is_celebrating());
+        mob.mob_entity.set_target(None);
+        world.level.shutdown().await;
+        Ok(())
+    }
 }
