@@ -6689,15 +6689,6 @@ impl Entity {
             );
             return;
         }
-        if let Some(previous_team) = scoreboard
-            .get_entity_team(&scoreboard_name)
-            .map(|team| team.name.clone())
-        {
-            if previous_team == team_name {
-                return;
-            }
-            scoreboard.remove_player_from_team(&*world, &previous_team, &scoreboard_name);
-        }
         scoreboard.add_player_to_team(&*world, team_name, scoreboard_name);
     }
 }

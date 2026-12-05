@@ -46,6 +46,11 @@ impl BreedGoal {
         })
     }
 
+    #[must_use]
+    pub fn partner(&self) -> Option<Arc<dyn EntityBase>> {
+        self.mate.as_ref().and_then(Weak::upgrade)
+    }
+
     fn find_mate(&self, mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
         let mob_entity = mob.get_mob_entity();
         if !mob_entity.is_in_love() {
