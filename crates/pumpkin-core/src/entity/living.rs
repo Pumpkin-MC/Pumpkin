@@ -3037,9 +3037,13 @@ impl LivingEntity {
             let should_drop_loot = perished && dyn_self.should_drop_loot();
             if should_drop_loot {
                 self.drop_loot(&*dyn_self, &params);
+                self.drop_equipment(has_player_kill, looting_level);
+            }
+            if perished && let Some(mob) = dyn_self.get_mob() {
+                mob.drop_inventory();
             }
 
-            // Award experience
+            // Equipment that remains after death drops can increase the XP reward.
             if perished
                 && params.killed_by_player.unwrap_or(false)
                 && world.level_info.load().game_rules.mob_drops
@@ -3051,13 +3055,6 @@ impl LivingEntity {
                 }
             }
             self.entity.pose.store(EntityPose::Dying);
-
-            if should_drop_loot {
-                self.drop_equipment(has_player_kill, looting_level);
-            }
-            if perished && let Some(mob) = dyn_self.get_mob() {
-                mob.drop_inventory();
-            }
 
             // Broadcast death message if it's a player and the gamerule is enabled
             self.broadcast_death_message(&*dyn_self, damage_type, source, cause);

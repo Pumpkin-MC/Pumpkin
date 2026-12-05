@@ -412,6 +412,49 @@ impl EntityBase for ExperienceOrbEntity {
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn death_experience_counts_only_equipment_remaining_after_drops()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::mob::illusioner::IllusionerEntity;
+        use pumpkin_data::{data_component_impl::EquipmentSlot, item::Item, item_stack::ItemStack};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        for (x, chance, expected) in [(0.0, 1.0, 5..=5), (4.0, 0.0, 6..=8)] {
+            let pos = Vector3::new(x, 64.0, 0.0);
+            let mob =
+                IllusionerEntity::new(Entity::new(world.clone(), pos, &EntityType::ILLUSIONER));
+            let living = &mob.mob_entity.living_entity;
+            let bow = EquipmentSlot::MAIN_HAND;
+            mob.mob_entity
+                .set_item_slot(&bow, ItemStack::new(1, &Item::BOW));
+            living
+                .equipment_drop_chances
+                .lock()
+                .unwrap()
+                .insert(bow, chance);
+            living
+                .last_hurt_by_player_memory_time
+                .store(100, Ordering::Relaxed);
+            assert!(world.spawn_entity(mob.clone()));
+            living.on_death(DamageType::GENERIC, None, None);
+            let xp: u32 = world
+                .entities
+                .load()
+                .iter()
+                .filter_map(|entity| entity.cast_any().downcast_ref::<ExperienceOrbEntity>())
+                .filter(|orb| orb.entity.pos.load() == pos)
+                .map(|orb| orb.amount)
+                .sum();
+            assert!(
+                expected.contains(&xp),
+                "equipment drop chance {chance} yielded {xp} XP"
+            );
+        }
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[test]
     fn unstuck_selects_nearest_free_center_and_leaves_enclosed_orbs_in_place() {
         let allowed = BoundingBox {
