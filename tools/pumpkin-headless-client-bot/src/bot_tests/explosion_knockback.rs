@@ -2317,6 +2317,7 @@ async fn prepare_absolute_motion_scenario(
     let player = server
         .get_player_by_name("TestBot2")
         .ok_or("Missing TestBot2")?;
+    player.living_entity.reset_state();
     player.teleport(position, None, None, world.clone());
     confirm_teleport(bot, position).await?;
     server.tick();
@@ -2338,6 +2339,7 @@ async fn prepare_absolute_motion_scenario(
     drain_pending_motion(bot, &player).await?;
 
     let entity = player.get_entity();
+    player.set_health(200.0);
     entity.velocity.store(Vector3::default());
     entity.last_sent_velocity.store(Vector3::default());
     entity
