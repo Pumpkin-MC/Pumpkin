@@ -1485,10 +1485,6 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         nbt.put_int("y", pos.y);
         nbt.put_int("z", pos.z);
 
-        let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt) else {
-            return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
-        };
-
         // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
         if let Some(custom_data) = nbt
             .get_compound("PumpkinCustomData")
@@ -1501,6 +1497,36 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             world_ref.custom_block_entity_data.remove(&internal_pos);
         }
 
+        // A loaded block entity never reads the pending NBT again, so swap in
+        // a new one like `/clone` does, which also sends it to clients.
+        if let Some(current) = world_ref.get_block_entity(&internal_pos) {
+            let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt)
+            else {
+                return Ok(Err("NBT is not a valid block entity".to_string()));
+            };
+            // The block decides the block entity type, as in vanilla.
+            if block_entity.resource_location() != current.resource_location() {
+                return Ok(Err(format!(
+                    "NBT id {} does not match the block entity {} at this position",
+                    block_entity.resource_location(),
+                    current.resource_location()
+                )));
+            }
+            // Open screens hold the old block entity's inventory, and clicks
+            // there would no longer reach the block.
+            world_ref.close_container_screens_at(&internal_pos);
+            world_ref.add_block_entity(block_entity);
+            // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
+            world_ref.update_neighbour_for_output_signal(
+                &internal_pos,
+                world_ref.get_block(&internal_pos),
+            );
+            return Ok(Ok(()));
+        }
+
+        let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt) else {
+            return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
+        };
         world_ref.add_block_entity(block_entity);
         // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
         // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
@@ -3080,13 +3106,15 @@ impl pumpkin_world::generation::generator::CustomChunkGenerator for WasmChunkGen
     }
 }
 
-pub fn from_wit_sound(
+pub(crate) fn from_wit_sound(
     sound: pumpkin::plugin::sounds::Sound,
 ) -> wasmtime::Result<pumpkin_data::sound::Sound> {
+    // The WIT enum is generated from the same sound list as `Sound`, in the same order.
+    let index = sound as usize;
     pumpkin_data::sound::Sound::slice()
-        .get(sound as usize)
+        .get(index)
         .copied()
-        .ok_or_else(|| wasmtime::Error::msg(format!("Unknown sound ID: {}", sound as usize)))
+        .ok_or_else(|| wasmtime::Error::msg(format!("Invalid sound index: {index}")))
 }
 
 #[must_use]
@@ -3175,6 +3203,32 @@ mod tests {
                 pumpkin_data::particle::Particle::from_id(wit as u16),
                 Some(internal)
             );
+        }
+    }
+
+    #[test]
+    fn wit_sounds_match_internal_sounds() {
+        let cases = [
+            (
+                pumpkin::plugin::sounds::Sound::EntityAllayAmbientWithItem,
+                pumpkin_data::sound::Sound::EntityAllayAmbientWithItem,
+            ),
+            (
+                pumpkin::plugin::sounds::Sound::EntityExperienceOrbPickup,
+                pumpkin_data::sound::Sound::EntityExperienceOrbPickup,
+            ),
+            (
+                pumpkin::plugin::sounds::Sound::MusicDisc11,
+                pumpkin_data::sound::Sound::MusicDisc11,
+            ),
+            (
+                pumpkin::plugin::sounds::Sound::BlockRedShrubPlace,
+                pumpkin_data::sound::Sound::BlockRedShrubPlace,
+            ),
+        ];
+
+        for (wit, internal) in cases {
+            assert_eq!(from_wit_sound(wit).ok(), Some(internal));
         }
     }
 }
