@@ -1116,6 +1116,47 @@ impl TrackedEntity {
         .and_then(|data| Self::without_java_removal(data, version, self.entity_id))
     }
 
+    fn java_pairing_effect_id(
+        &self,
+        mut data: &[u8],
+        version: pumpkin_util::version::JavaMinecraftVersion,
+    ) -> Option<i32> {
+        use pumpkin_protocol::java::client::play::{CRemoveMobEffect, CUpdateMobEffect};
+        use pumpkin_util::version::JavaMinecraftVersion;
+
+        let packet = data.get_var_int().ok()?.0;
+        if ![
+            CUpdateMobEffect::to_id(version),
+            CRemoveMobEffect::to_id(version),
+        ]
+        .contains(&packet)
+        {
+            return None;
+        }
+        let actor = if version <= JavaMinecraftVersion::V_1_7_6 {
+            data.get_i32_be().ok()?
+        } else {
+            data.get_var_int().ok()?.0
+        };
+        if actor != self.entity_id {
+            return None;
+        }
+        if version < JavaMinecraftVersion::V_1_18_2 {
+            data.get_u8().ok().map(i32::from)
+        } else {
+            data.get_var_int().ok().map(|value| value.0)
+        }
+    }
+
+    fn is_bedrock_pairing_effect(&self, mut data: &[u8], effect_id: VarInt) -> bool {
+        use pumpkin_protocol::bedrock::client::CMobEffect;
+
+        VarUInt::read(&mut data).is_ok_and(|id| id.0 as i32 == CMobEffect::PACKET_ID)
+            && VarULong::read(&mut data).is_ok_and(|actor| actor.0 == self.entity_id as u64)
+            && u8::read(&mut data).is_ok()
+            && VarInt::read(&mut data).is_ok_and(|id| id == effect_id)
+    }
+
     fn send_pairing_effect(
         &self,
         living: &LivingEntity,
@@ -1136,19 +1177,23 @@ impl TrackedEntity {
             };
             let retry = std::cell::Cell::new(false);
             let validate = || {
-                let pairing = self.lock_pairing_session(session)?;
+                let Some(pairing) = self.lock_pairing_session(session) else {
+                    return (None, None);
+                };
                 let effects = living
                     .active_effects
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let current = effects.get(effect_type)?;
+                let Some(current) = effects.get(effect_type) else {
+                    return (Some(pairing), None);
+                };
                 let matches = current.duration == effect.duration
                     && current.amplifier == effect.amplifier
                     && current.ambient == effect.ambient
                     && current.show_particles == effect.show_particles
                     && current.show_icon == effect.show_icon;
                 retry.set(!matches && current.duration != 0);
-                matches.then_some((pairing, effects))
+                (Some(pairing), matches.then_some(effects))
             };
             let (java_packet, bedrock_packet) = crate::entity::effect::effect_update_packets(
                 self.entity_id,
@@ -1159,16 +1204,50 @@ impl TrackedEntity {
             match player.client.as_ref() {
                 ClientPlatform::Java(client) => {
                     if let Ok(data) = client.serialize_packet(&java_packet) {
-                        client.try_enqueue_packet_data_filtering(data, validate, |data| {
-                            self.filter_java_pairing_extra(client, data)
-                        });
+                        let version = client.version.load();
+                        let mut effect_id =
+                            (version == CURRENT_MC_VERSION).then_some(java_packet.effect_id.0);
+                        client.try_enqueue_packet_data_projecting(
+                            data,
+                            validate,
+                            |data, primary, (pairing, effects)| match (primary, effects.is_some()) {
+                                (_, true) => Some(data),
+                                (true, false) => {
+                                    // The primary is projected before extras and provides the
+                                    // recipient's effect ID when translation changes it.
+                                    effect_id =
+                                        self.java_pairing_effect_id(&data, version).or(effect_id);
+                                    None
+                                }
+                                (false, false) if pairing.is_none() || effect_id.is_none() => {
+                                    self.filter_java_pairing_extra(client, data)
+                                }
+                                (false, false) => {
+                                    let extra_id = self.java_pairing_effect_id(&data, version);
+                                    (extra_id.is_none() || extra_id != effect_id).then_some(data)
+                                }
+                            },
+                            |_, _, _| {},
+                        );
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
                     if let Ok(data) = client.serialize_packet(&bedrock_packet) {
-                        client.try_enqueue_packet_data_filtering(data, validate, |data| {
-                            (!self.is_bedrock_pairing_actor(&data)).then_some(data)
-                        });
+                        client.try_enqueue_packet_data_projecting(
+                            data,
+                            validate,
+                            |data, primary, (pairing, effects)| match (primary, effects.is_some()) {
+                                (_, true) => Some(data),
+                                (true, false) => None,
+                                (false, false) if pairing.is_none() => {
+                                    (!self.is_bedrock_pairing_actor(&data)).then_some(data)
+                                }
+                                (false, false) => (!self
+                                    .is_bedrock_pairing_effect(&data, bedrock_packet.effect_id))
+                                .then_some(data),
+                            },
+                            |_, _, _| {},
+                        );
                     }
                 }
                 ClientPlatform::SimulatedPlayer(_) => {}
@@ -1578,14 +1657,25 @@ impl TrackedEntity {
             .seen_by
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if viewers
+            .get(&player.gameprofile.id)
+            .is_none_or(|viewer| !std::ptr::eq(viewer.player.as_ref(), player))
+        {
+            return false;
+        }
         let Some(viewer) = viewers.remove(&player.gameprofile.id) else {
             return false;
         };
         if viewer.player.client.bedrock().is_some() {
             self.bedrock_watchers.fetch_sub(1, Relaxed);
         }
-        self.lock_equipment_pairings()
-            .remove(&player.gameprofile.id);
+        let mut pairings = self.lock_equipment_pairings();
+        if let std::collections::hash_map::Entry::Occupied(entry) =
+            pairings.entry(player.gameprofile.id)
+            && entry.get().generation == viewer.generation
+        {
+            entry.remove();
+        }
         true
     }
 
@@ -1651,17 +1741,60 @@ impl TrackedEntity {
             }
             return;
         };
-        let slots = Self::occupied_slots(&snapshot);
+        let mut slots = Vec::new();
+        self.add_equipment_snapshot_slots(&snapshot, session, &mut slots);
         self.send_equipment_pairing(living, player, session, snapshot, slots, 2);
     }
 
-    fn occupied_slots(snapshot: &EntityEquipment) -> Vec<EquipmentSlot> {
-        snapshot
-            .equipment
-            .iter()
-            .filter(|(_, stack)| !stack.is_empty())
-            .map(|(slot, _)| slot.clone())
-            .collect()
+    fn add_equipment_snapshot_slots(
+        &self,
+        snapshot: &EntityEquipment,
+        session: EquipmentSession,
+        slots: &mut Vec<EquipmentSlot>,
+    ) {
+        use pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND;
+
+        let mut include = |slot: &EquipmentSlot| {
+            if !slots.contains(slot) {
+                slots.push(slot.clone());
+            }
+        };
+        for (slot, stack) in &snapshot.equipment {
+            if !stack.is_empty() {
+                include(slot);
+            }
+        }
+        // A slot already sent to this pairing may now be empty.
+        let mut pairings = self.lock_equipment_pairings();
+        let Some(state) = Self::current_equipment_pairing(&mut pairings, session) else {
+            return;
+        };
+        for slot in [
+            EquipmentSlot::MAIN_HAND,
+            EquipmentSlot::OFF_HAND,
+            EquipmentSlot::SADDLE,
+        ]
+        .iter()
+        .chain(&Self::ARMOR_SLOTS)
+        {
+            if state.java_items.contains_key(&slot.discriminant()) {
+                include(slot);
+            }
+        }
+        for group in state.bedrock_items.keys() {
+            if group.packet_id == CMobEquipment::PACKET_ID as u32 {
+                match group.container {
+                    Some(0) => include(&EquipmentSlot::MAIN_HAND),
+                    Some(container) if container == WINDOW_ID_OFF_HAND as u8 => {
+                        include(&EquipmentSlot::OFF_HAND);
+                    }
+                    _ => {}
+                }
+            } else if group.packet_id == CMobArmorEquipment::PACKET_ID as u32 {
+                // Any armor slot schedules the entire Bedrock armor group.
+                include(&EquipmentSlot::HEAD);
+            }
+        }
     }
 
     fn send_equipment_pairing(
@@ -1786,16 +1919,12 @@ impl TrackedEntity {
             needs_snapshot,
         } in pending
         {
-            // An earlier viewer's callback can change which slots are occupied.
+            // An earlier viewer's callback can change equipment or deliver a slot.
             let snapshot = self.try_equipment_snapshot(living);
             let snapshot_busy = snapshot.is_none();
             if let Some(snapshot) = snapshot {
                 if needs_snapshot {
-                    for slot in Self::occupied_slots(&snapshot) {
-                        if !slots.contains(&slot) {
-                            slots.push(slot);
-                        }
-                    }
+                    self.add_equipment_snapshot_slots(&snapshot, session, &mut slots);
                 }
                 self.send_equipment_pairing(
                     living,
@@ -2019,7 +2148,13 @@ impl TrackedEntity {
         if !active {
             return (!primary
                 && Self::java_pairing_actor(&data, version)
-                    .is_none_or(|(_, actor)| actor != entity_id))
+                    .is_none_or(|(_, actor)| actor != entity_id)
+                && !Self::java_passenger_update_overlaps(
+                    &data,
+                    version,
+                    entity_id,
+                    &[VarInt(entity_id)],
+                ))
             .then_some(data);
         }
         let Some(mut packet) = Self::java_equipment_from_packet(&data, version, entity_id) else {
@@ -3104,43 +3239,94 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn pairing_sends_the_shortened_effect() -> TestResult {
-        use crate::entity::passive::pig::PigEntity;
-        use pumpkin_data::{effect::StatusEffect, potion::Potion};
-        use pumpkin_protocol::java::client::play::CUpdateMobEffect;
+        use pumpkin_data::effect::StatusEffect;
+        use pumpkin_util::version::JavaMinecraftVersion;
 
-        struct ShortenEffect(Arc<PigEntity>, AtomicBool);
-        impl EventRwHandler<PacketSentEvent> for ShortenEffect {
-            fn handle<'a>(
-                &'a self,
-                _: &'a Arc<Server>,
-                event: &'a mut PacketSentEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    let mut payload = event.payload.as_ref();
-                    if event.packet_id == CUpdateMobEffect::to_id(CURRENT_MC_VERSION)
-                        && payload.get_var_int().ok() == Some(VarInt(self.0.get_entity().entity_id))
-                        && payload.get_var_int().ok()
-                            == Some(VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)))
-                        && !self.1.swap(true, Relaxed)
-                        && let Some(living) = self.0.get_living_entity()
-                        && let Some(effect) = living
-                            .active_effects
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .get_mut(&StatusEffect::FIRE_RESISTANCE)
-                    {
-                        // Only the pairing path should send the updated effect.
-                        effect.duration = 20;
-                    }
-                })
-            }
+        assert_shortened_pairing_effect(
+            CURRENT_MC_VERSION,
+            i32::from(StatusEffect::FIRE_RESISTANCE.id),
+            i32::from(StatusEffect::WATER_BREATHING.id),
+        )
+        .await?;
+        // Simulate a translator mapping both effects to different wire IDs.
+        assert_shortened_pairing_effect(JavaMinecraftVersion::V_1_18_2, 31, 32).await
+    }
+
+    struct ShortenEffect {
+        pig: Arc<crate::entity::passive::pig::PigEntity>,
+        changed: AtomicBool,
+        version: pumpkin_util::version::JavaMinecraftVersion,
+        fire: i32,
+        water: i32,
+    }
+    impl EventRwHandler<PacketSentEvent> for ShortenEffect {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            use pumpkin_data::effect::StatusEffect;
+            use pumpkin_protocol::java::client::play::CUpdateMobEffect;
+
+            Box::pin(async move {
+                let mut payload = event.payload.as_ref();
+                let actor = VarInt(self.pig.get_entity().entity_id);
+                if event.packet_id != CUpdateMobEffect::to_id(CURRENT_MC_VERSION)
+                    || payload.get_var_int().ok() != Some(actor)
+                    || payload.get_var_int().ok()
+                        != Some(VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)))
+                {
+                    return;
+                }
+                let Ok(amplifier) = payload.get_var_int() else {
+                    return;
+                };
+                let Ok(duration) = payload.get_var_int() else {
+                    return;
+                };
+                let packet_id = CUpdateMobEffect::to_id(self.version);
+                let encode = |effect_id, duration| {
+                    let packet =
+                        CUpdateMobEffect::new(actor, VarInt(effect_id), amplifier, duration, 0);
+                    let mut bytes = Vec::new();
+                    assert!(packet.write_packet_data(&mut bytes, &self.version).is_ok());
+                    Bytes::from(bytes)
+                };
+                event.packet_id = packet_id;
+                event.payload = encode(self.fire, duration);
+                if !self.changed.swap(true, Relaxed)
+                    && let Some(living) = self.pig.get_living_entity()
+                    && let Some(effect) = living
+                        .active_effects
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_mut(&StatusEffect::FIRE_RESISTANCE)
+                {
+                    effect.duration = 20;
+                    event.extra_packets.push((packet_id, event.payload.clone()));
+                    event
+                        .extra_packets
+                        .push((packet_id, encode(self.water, VarInt(40))));
+                }
+            })
         }
+    }
+
+    async fn assert_shortened_pairing_effect(
+        version: pumpkin_util::version::JavaMinecraftVersion,
+        fire: i32,
+        water: i32,
+    ) -> TestResult {
+        use crate::entity::passive::pig::PigEntity;
+        use pumpkin_data::potion::Potion;
+        use pumpkin_protocol::java::client::play::CUpdateMobEffect;
 
         let folder = tempfile::tempdir()?;
         let (server, world) = vehicle_world(&folder).await?;
         let (viewer, peer) = java_rider(&server, &world, "Viewer")?;
         let client = viewer.client.java().ok_or("Java viewer")?;
         client.player.store(Arc::new(Some(viewer.clone())));
+        client.version.store(version);
         let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
         let living = pig.get_living_entity().ok_or("Living pig")?;
         let mut effect = Potion::FIRE_RESISTANCE
@@ -3161,16 +3347,22 @@ mod tests {
                 Vector2::new(0, 0),
                 std::num::NonZeroU8::new(4).ok_or("Zero view distance")?,
             ));
-        let observer = Arc::new(ShortenEffect(pig.clone(), AtomicBool::new(false)));
+        let observer = Arc::new(ShortenEffect {
+            pig: pig.clone(),
+            changed: AtomicBool::new(false),
+            version,
+            fire,
+            water,
+        });
         server
             .plugin_manager
             .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
         tracker.add_pairing(&viewer);
-        assert!(observer.1.load(Relaxed));
+        assert!(observer.changed.load(Relaxed));
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let mut updates = Vec::new();
         for packet in queued_packets(client, &mut decoder).await? {
-            if packet.id == CUpdateMobEffect::to_id(CURRENT_MC_VERSION) {
+            if packet.id == CUpdateMobEffect::to_id(version) {
                 let mut payload = packet.payload.as_ref();
                 let entity = payload.get_var_int()?;
                 let effect = payload.get_var_int()?;
@@ -3180,11 +3372,10 @@ mod tests {
         }
         assert_eq!(
             updates,
-            [(
-                VarInt(pig.get_entity().entity_id),
-                VarInt(i32::from(StatusEffect::FIRE_RESISTANCE.id)),
-                20,
-            )]
+            [
+                (VarInt(pig.get_entity().entity_id), VarInt(water), 40,),
+                (VarInt(pig.get_entity().entity_id), VarInt(fire), 20,)
+            ]
         );
         world.level.shutdown().await;
         Ok(())
@@ -4148,6 +4339,31 @@ mod tests {
         Ok(())
     }
 
+    type JavaEquipmentEntry = (i8, &'static pumpkin_data::item::Item, u8);
+
+    fn tracker_java_equipment_entries(
+        packets: Vec<RawPacket>,
+        entity_id: i32,
+    ) -> Result<Vec<JavaEquipmentEntry>, Box<dyn std::error::Error>> {
+        let mut equipment = Vec::new();
+        for packet in packets {
+            if packet.id != CSetEquipment::to_id(CURRENT_MC_VERSION) {
+                continue;
+            }
+            let packet = CSetEquipment::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+            if packet.entity_id.0 == entity_id {
+                equipment.extend(
+                    packet
+                        .equipment
+                        .into_iter()
+                        .map(|(slot, item)| (slot, item.0.item, item.0.item_count)),
+                );
+            }
+        }
+        equipment.sort_unstable_by_key(|(slot, _, _)| *slot);
+        Ok(equipment)
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_full_equipment_retry_observes_an_earlier_viewers_change() -> TestResult {
         use crate::entity::{mob::Mob, passive::pig::PigEntity};
@@ -4172,14 +4388,16 @@ mod tests {
                         })
                         && !self.2.swap(true, Relaxed)
                     {
-                        // Only the retry should publish this newly occupied slot.
-                        self.0
+                        // Only the retry should publish either of these changes.
+                        let mut equipment = self
+                            .0
                             .get_mob_entity()
                             .living_entity
                             .entity_equipment
                             .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .put(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::APPLE));
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        equipment.equipment.remove(&EquipmentSlot::HEAD);
+                        equipment.put(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::APPLE));
                     }
                 })
             }
@@ -4220,6 +4438,20 @@ mod tests {
         let client = second.client.java().ok_or("Second Java viewer")?;
         let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
         let _setup = queued_packets(client, &mut decoder).await?;
+        let helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(&EquipmentSlot::HEAD, helmet.clone());
+        tracked.broadcast_equipment(living, &[(EquipmentSlot::HEAD, helmet)]);
+        assert_eq!(
+            tracker_java_equipment_entries(
+                queued_packets(client, &mut decoder).await?,
+                tracked.entity_id
+            )?,
+            [(EquipmentSlot::HEAD.discriminant(), &Item::IRON_HELMET, 1)],
+        );
         let observer = Arc::new(EquipOnClear(pig, first, AtomicBool::new(false)));
         server
             .plugin_manager
@@ -4227,24 +4459,127 @@ mod tests {
 
         tracked.flush_pairing_equipment();
         assert!(observer.2.load(Relaxed));
-        let mut equipment = Vec::new();
-        for packet in queued_packets(client, &mut decoder).await? {
-            if packet.id == CSetEquipment::to_id(CURRENT_MC_VERSION) {
-                let packet =
-                    CSetEquipment::read(&mut packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
-                if packet.entity_id.0 == tracked.entity_id {
-                    equipment.extend(
-                        packet
-                            .equipment
-                            .into_iter()
-                            .map(|(slot, item)| (slot, item.0.item, item.0.item_count)),
-                    );
-                }
-            }
-        }
         assert_eq!(
-            equipment,
-            [(EquipmentSlot::OFF_HAND.discriminant(), &Item::APPLE, 1)]
+            tracker_java_equipment_entries(
+                queued_packets(client, &mut decoder).await?,
+                tracked.entity_id
+            )?,
+            [
+                (EquipmentSlot::OFF_HAND.discriminant(), &Item::APPLE, 1),
+                (EquipmentSlot::HEAD.discriminant(), &Item::AIR, 0),
+            ]
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[derive(Debug, PartialEq, Eq)]
+    struct BedrockEquipmentEntries {
+        armor: Vec<[i16; 5]>,
+        offhand: Vec<i16>,
+    }
+
+    fn tracker_bedrock_equipment_entries(
+        packets: &mut tokio::sync::mpsc::UnboundedReceiver<crate::net::bedrock::OutgoingPacket>,
+        entity_id: i32,
+    ) -> Result<BedrockEquipmentEntries, Box<dyn std::error::Error>> {
+        use pumpkin_protocol::bedrock::server::inventory_transaction::WINDOW_ID_OFF_HAND;
+
+        let mut armor = Vec::new();
+        let mut offhand = Vec::new();
+        while let Ok(packet) = packets.try_recv() {
+            let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
+                continue;
+            };
+            let id = i32::from(id);
+            if id != CMobEquipment::PACKET_ID && id != CMobArmorEquipment::PACKET_ID {
+                continue;
+            }
+            let mut payload = payload.as_ref();
+            if VarULong::read(&mut payload)?.0 != entity_id as u64 {
+                continue;
+            }
+            if id == CMobEquipment::PACKET_ID {
+                let item = NetworkItemStackDescriptor::read(&mut payload)?;
+                let _slot = u8::read(&mut payload)?;
+                let _selected = u8::read(&mut payload)?;
+                assert_eq!(u8::read(&mut payload)?, WINDOW_ID_OFF_HAND as u8);
+                offhand.push(item.id);
+            } else {
+                let mut slots = [0; 5];
+                for slot in &mut slots {
+                    *slot = NetworkItemStackDescriptor::read(&mut payload)?.id;
+                }
+                armor.push(slots);
+            }
+            assert!(payload.is_empty());
+        }
+        Ok(BedrockEquipmentEntries { armor, offhand })
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn bedrock_full_equipment_retry_clears_previously_delivered_groups() -> TestResult {
+        use crate::entity::{mob::Mob, passive::pig::PigEntity};
+        use crate::world::item_inventory_tests::bedrock_player;
+        use pumpkin_data::item::Item;
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (viewer, mut packets) = bedrock_player(&server, &world, "BedrockViewer").await?;
+        let pig = PigEntity::new(Entity::new(world.clone(), CENTER, &EntityType::PIG));
+        let tracked = TrackedEntity::new(pig.clone(), 8, 3, true);
+        let living = &pig.get_mob_entity().living_entity;
+        let equipment = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let session = tracked.insert_viewer(&viewer).ok_or("New viewer")?;
+        tracked.send_pairing_equipment(living, &viewer, session);
+        drop(equipment);
+        let helmet = ItemStack::new(1, &Item::IRON_HELMET);
+        let apple = ItemStack::new(1, &Item::APPLE);
+        let helmet_id = NetworkItemStackDescriptor::from(&helmet).id;
+        let apple_id = NetworkItemStackDescriptor::from(&apple).id;
+        assert_ne!(helmet_id, 0);
+        assert_ne!(apple_id, 0);
+        {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            equipment.put(&EquipmentSlot::HEAD, helmet.clone());
+            equipment.put(&EquipmentSlot::OFF_HAND, apple.clone())
+        };
+        tracked.broadcast_equipment(
+            living,
+            &[
+                (EquipmentSlot::HEAD, helmet),
+                (EquipmentSlot::OFF_HAND, apple),
+            ],
+        );
+        assert_eq!(
+            tracker_bedrock_equipment_entries(&mut packets, tracked.entity_id)?,
+            BedrockEquipmentEntries {
+                armor: vec![[helmet_id, 0, 0, 0, 0]],
+                offhand: vec![apple_id],
+            }
+        );
+
+        // A silent clear cannot rely on a queued per-slot reconciliation.
+        {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            equipment.equipment.remove(&EquipmentSlot::HEAD);
+            equipment.equipment.remove(&EquipmentSlot::OFF_HAND)
+        };
+        tracked.flush_pairing_equipment();
+        assert_eq!(
+            tracker_bedrock_equipment_entries(&mut packets, tracked.entity_id)?,
+            BedrockEquipmentEntries {
+                armor: vec![[0; 5]],
+                offhand: vec![0],
+            }
         );
         world.level.shutdown().await;
         Ok(())

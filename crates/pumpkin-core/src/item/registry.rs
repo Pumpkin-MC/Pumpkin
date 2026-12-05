@@ -90,13 +90,7 @@ impl ItemRegistry {
             && stack.get_data_component::<BlocksAttacksImpl>().is_some()
             && stack.get_data_component::<ConsumableImpl>().is_none()
         {
-            let held = player.inventory().get_stack_in_hand(hand);
-            if held.uid == stack.uid && held.are_equal(stack) {
-                let duration = held.get_max_use_time();
-                player
-                    .living_entity
-                    .start_blocking_if_idle(hand, held, duration);
-            }
+            player.living_entity.start_blocking(player, hand, stack);
             return;
         }
 

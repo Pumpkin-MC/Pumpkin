@@ -923,7 +923,7 @@ impl JavaClient {
                 None => validate().map(|state| (None, state)),
             },
             |data, primary, current| {
-                use super::InventoryUpdateScope::{Content, PlayerSlot, Slot};
+                use super::InventoryUpdateScope::Content;
                 if current.is_some() {
                     return Some(data);
                 }
@@ -937,16 +937,7 @@ impl JavaClient {
                 if !self.inventory_update_overlaps(origin, extra, context) {
                     return Some(data);
                 }
-                if matches!(extra, Content { window: 0, .. }) {
-                    repair_personal_content |= match origin {
-                        PlayerSlot(_) => true,
-                        Slot { window: 0, slot } => {
-                            pumpkin_inventory::screen_handler::player_screen_inventory_index(slot)
-                                .is_some()
-                        }
-                        _ => false,
-                    };
-                }
+                repair_personal_content |= matches!(extra, Content { window: 0, .. });
                 None
             },
             |_, _, _| {},
@@ -1061,7 +1052,7 @@ impl JavaClient {
         let personal: SharedScreenHandler = player.player_screen_handler.clone();
         let active = player.current_screen_handler.try_lock().map_err(|_| ())?;
         if !Arc::ptr_eq(&active, &personal) {
-            return Ok(None);
+            return Err(());
         }
         let screen = personal.try_lock().map_err(|_| ())?;
         let screen = screen.get_behaviour();
@@ -1111,9 +1102,11 @@ impl JavaClient {
                 |index| index == index_in_origin,
             );
         }
-        let Some(index) = physical(extra) else {
+        let personal_content = matches!(extra, Content { window: 0, .. });
+        let extra_index = physical(extra);
+        if !personal_content && extra_index.is_none() {
             return false;
-        };
+        }
         let Some(context) = context else {
             return false;
         };
@@ -1126,16 +1119,28 @@ impl JavaClient {
         };
         let inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
             player.inventory().clone();
-        let screen = context
-            .screen
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(screen) = context.screen.try_lock() else {
+            // A callback may hold the menu. Discard a potentially stale alias.
+            player
+                .inventory_packet_repair_pending
+                .store(true, Ordering::Relaxed);
+            return true;
+        };
+        let overlaps = |screen_index| {
+            matches!(origin, Content { .. })
+                || matches!(origin, Slot { slot, .. } if slot == screen_index as i32)
+        };
+        if let Some(index) = extra_index {
+            return screen
+                .get_slot_index(&inventory, index)
+                .is_some_and(overlaps);
+        }
         screen
-            .get_slot_index(&inventory, index)
-            .is_some_and(|index| {
-                matches!(origin, Content { .. })
-                    || matches!(origin, Slot { slot, .. } if slot == index as i32)
-            })
+            .get_behaviour()
+            .slots
+            .iter()
+            .enumerate()
+            .any(|(index, slot)| Arc::ptr_eq(&slot.get_inventory(), &inventory) && overlaps(index))
     }
 
     fn menu_overlaps_player_slot(&self, update: super::InventoryUpdateScope, index: usize) -> bool {
@@ -1155,13 +1160,19 @@ impl JavaClient {
         let Some(player) = player.as_ref() else {
             return false;
         };
-        let active = player
-            .current_screen_handler
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let screen = active
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Ok(active) = player.current_screen_handler.try_lock() else {
+            player
+                .inventory_packet_repair_pending
+                .store(true, Ordering::Relaxed);
+            return true;
+        };
+        let Ok(screen) = active.try_lock() else {
+            // The menu might be running an enchant callback that reads the active screen.
+            player
+                .inventory_packet_repair_pending
+                .store(true, Ordering::Relaxed);
+            return true;
+        };
         let inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
             player.inventory().clone();
         i32::from(screen.sync_id()) == window

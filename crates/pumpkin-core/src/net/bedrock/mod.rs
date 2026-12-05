@@ -1062,6 +1062,7 @@ impl BedrockClient {
             return;
         };
         let origin = inventory_update_scope(&data);
+        let dropped_content = std::cell::Cell::new(false);
         self.try_enqueue_packet_data_filtering(
             data,
             || match context {
@@ -1071,12 +1072,24 @@ impl BedrockClient {
                 None => validate().map(|state| (None, state)),
             },
             |data| {
+                let scope = inventory_update_scope(&data);
                 let overlaps = origin
-                    .zip(inventory_update_scope(&data))
+                    .zip(scope)
                     .is_some_and(|(origin, extra)| origin.overlaps(extra));
+                if overlaps && matches!(scope, Some(super::InventoryUpdateScope::Content { .. })) {
+                    dropped_content.set(true);
+                }
                 (!overlaps).then_some(data)
             },
         );
+        if context.is_none()
+            && dropped_content.get()
+            && let Some(player) = self.player.load().as_ref()
+        {
+            player
+                .inventory_packet_repair_pending
+                .store(true, Ordering::Relaxed);
+        }
     }
 
     /// Filter extras belonging to an update invalidated by an observer.
