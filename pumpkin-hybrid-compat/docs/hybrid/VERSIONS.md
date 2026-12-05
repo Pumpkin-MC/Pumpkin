@@ -165,7 +165,9 @@ Después, el registro completo de bloques, ítems y entidades:
 
 Pendiente:
 
-- **Ensanchar `BlockStateId`** (etapa propia, decisión del usuario: «más adelante»).
+- **Punto actual (05-12-2026, commit WIP `c0e70a006`).** `onInitialize` de Cobblemon pasa el registro de contenido, los comercios, los puntos de interés y la configuración, que se lee y se escribe en `config/cobblemon/main.json`. El tope es el `Regex` de Kotlin (`MatchResult`): ya está arreglado y comparado con la JVM, pero falta probarlo en un arranque.
+- **Reflexión de Kotlin.** `KClasses.getMemberProperties` devuelve una lista vacía (shortcut), así que no se validan las restricciones de la configuración de Cobblemon.
+- **Ensanchar `BlockStateId`** (etapa propia, autorizada: configurable con una feature de Cargo, para más adelante).
   - Pumpkin usa ids de estado de 16 bits con la tabla estática de 26.3: 35 723 de 65 536.
   - Cobblemon necesita unos 30 600 y quedan 29 813.
   - Los bloques que no caben (unos 800 estados de los últimos registrados) se quedan solo en el mod, y sus ítems son ítems normales (`shortcut:` en `deferred.rs`).
