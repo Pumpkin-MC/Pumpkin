@@ -330,9 +330,11 @@ impl NumberFormat {
     pub fn write(&self, write: &mut impl ser::NetworkWriteExt) -> Result<(), ser::WritingError> {
         match self {
             Self::Blank => write.write_var_int(&0.into()),
-            Self::Styled(_style) => {
+            Self::Styled(style) => {
                 write.write_var_int(&1.into())?;
-                // TODO: Style write
+                write.write_slice(
+                    &pumpkin_nbt::Nbt::from(style.to_nbt_compound()).write_unnamed(),
+                )?;
                 Ok(())
             }
             Self::Fixed(text) => {
@@ -451,4 +453,18 @@ pub enum LinkType {
     Forums = 7,
     News = 8,
     Announcements = 9,
+}
+
+#[cfg(test)]
+mod number_format_tests {
+    use super::*;
+
+    #[test]
+    fn styled_number_format_writes_the_style_as_network_nbt() {
+        let mut bytes = Vec::new();
+        NumberFormat::Styled(Style::default().bold())
+            .write(&mut bytes)
+            .unwrap();
+        assert_eq!(bytes, [1, 10, 1, 0, 4, b'b', b'o', b'l', b'd', 1, 0]);
+    }
 }

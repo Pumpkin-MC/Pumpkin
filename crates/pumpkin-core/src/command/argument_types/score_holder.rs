@@ -35,6 +35,7 @@ pub enum ScoreHolder {
 pub struct ResolvedScoreHolder {
     pub name: String,
     pub display_name: TextComponent,
+    pub is_entity: bool,
 }
 
 impl ResolvedScoreHolder {
@@ -42,6 +43,7 @@ impl ResolvedScoreHolder {
         Self {
             display_name: TextComponent::text(name.clone()),
             name,
+            is_entity: false,
         }
     }
 
@@ -49,7 +51,24 @@ impl ResolvedScoreHolder {
         Self {
             name: entity.get_scoreboard_name(),
             display_name: entity.get_display_name(),
+            is_entity: true,
         }
+    }
+
+    pub(crate) fn set_score_value(
+        &self,
+        scoreboard: &mut crate::world::scoreboard::Scoreboard,
+        target: &impl crate::world::scoreboard::ScoreboardTarget,
+        objective: &str,
+        value: i32,
+    ) {
+        scoreboard.set_score_value_with_display(
+            target,
+            &self.name,
+            objective,
+            value,
+            self.is_entity.then_some(&self.display_name),
+        );
     }
 
     /// Named online players and UUIDs retain entity feedback; offline names stay literal.
