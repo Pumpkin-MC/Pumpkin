@@ -370,7 +370,10 @@ impl ScreenHandler for EnchantingTableScreenHandler {
         }
 
         let level_req = self.level_requirements[id as usize];
-        if player.experience_level() < level_req && !player.is_creative() {
+        if level_req <= 0 {
+            return false;
+        }
+        if !player.is_creative() && player.experience_level() < level_req.max(id + 1) {
             return false;
         }
 
@@ -751,6 +754,40 @@ mod tests {
         assert!(handler.quick_move(&player, 2).is_empty());
         assert_eq!(handler.inventory.get_stack(0).item_count, 1);
         assert_eq!(player.inventory.get_stack(9).item_count, 63);
+    }
+
+    #[test]
+    fn zero_cost_enchanting_offer_is_rejected() {
+        let player = DummyPlayer::new();
+        let mut handler = create_handler(&player, ItemStack::new(1, &Item::BOOK));
+        handler.level_requirements[0] = 0;
+
+        assert!(!handler.on_button_click(&player, 0));
+
+        let result = handler.inventory.get_stack(0);
+        assert_eq!(result.item, &Item::BOOK);
+        assert_eq!(result.item_count, 1);
+        assert_eq!(handler.inventory.get_stack(1).item_count, 3);
+        assert_eq!(player.experience_level(), 35);
+        assert_eq!(player.enchantment_seed(), 0);
+    }
+
+    #[test]
+    fn enchanting_requires_the_button_cost_in_survival() {
+        let player = DummyPlayer::new();
+        let mut handler = create_handler(&player, ItemStack::new(1, &Item::BOOK));
+
+        player.exp_level.store(2, Ordering::Relaxed);
+        handler.level_requirements[2] = 1;
+
+        assert!(!handler.on_button_click(&player, 2));
+
+        let result = handler.inventory.get_stack(0);
+        assert_eq!(result.item, &Item::BOOK);
+        assert_eq!(result.item_count, 1);
+        assert_eq!(handler.inventory.get_stack(1).item_count, 3);
+        assert_eq!(player.experience_level(), 2);
+        assert_eq!(player.enchantment_seed(), 0);
     }
 
     #[test]
