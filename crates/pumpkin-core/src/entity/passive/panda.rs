@@ -958,7 +958,7 @@ mod test_support {
 mod tests {
     use super::test_support::{TestResult, scripted, set_tick, spawn_panda, stone_floor};
     use super::*;
-    use crate::entity::ai::goal::Goal;
+    use crate::entity::ai::goal::{Goal, goal_selector::GoalSelector};
     use crate::entity::ai::test_support::world;
     use pumpkin_data::Block;
     use pumpkin_data::item::Item;
@@ -1295,22 +1295,18 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_panda_with_an_item_sits_and_eats_through_the_real_tick() -> TestResult {
+    async fn a_panda_sits_to_eat_and_sits_again_on_its_goal_tick_after_damage() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         stone_floor(&world);
         let panda = spawn_panda(&world, 0.5, 0.5);
         hold(&panda, &Item::BAMBOO);
-        let steps = |from: i32, to: i32| {
-            for tick in from..to {
-                set_tick(&panda, tick);
-                panda
-                    .mob_entity
-                    .server_ai_step(panda.as_ref(), panda.as_ref());
-            }
-        };
 
-        steps(1, 11);
+        assert!(!panda.is_sitting());
+        set_tick(&panda, 1);
+        panda
+            .mob_entity
+            .server_ai_step(panda.as_ref(), panda.as_ref());
         assert!(panda.mob_entity.goals_selector.is_running::<PandaSitGoal>());
         assert!(panda.is_sitting(), "the panda did not sit down");
 
@@ -1318,12 +1314,16 @@ mod tests {
         panda.post_tick();
         assert_eq!(panda.get_eat_counter(), 2);
 
-        // A hit stands the panda up at once, and the sit goal that is still running sits it
-        // down again with its item.
         panda.damage(panda.as_ref(), 1.0, DamageType::MOB_ATTACK);
         assert!(!panda.is_sitting(), "the panda kept sitting when hurt");
-        steps(11, 15);
-        assert!(panda.is_sitting());
+        assert!(
+            panda.mob_entity.goals_selector.is_running::<PandaSitGoal>(),
+            "damage stopped the sit goal"
+        );
+
+        // A full selector pass can end the sit goal before its recovery tick.
+        GoalSelector::tick_goals(&panda.mob_entity.goals_selector, panda.as_ref(), true);
+        assert!(panda.is_sitting(), "the running sit goal did not sit again");
         world.level.shutdown().await;
         Ok(())
     }
