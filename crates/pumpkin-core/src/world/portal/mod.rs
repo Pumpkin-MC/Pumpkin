@@ -127,6 +127,7 @@ impl PortalType {
                             position: Vector3::new(100.5f64, y, 0.5f64),
                             yaw: Some(90.0f32),
                             pitch: None,
+                            relative_rotation: false,
                         })
                     } else {
                         // Leaving the End through the exit portal: return to overworld spawn
@@ -168,6 +169,7 @@ impl PortalType {
                             ),
                             yaw: None,
                             pitch: None,
+                            relative_rotation: false,
                         })
                     }
                 } else {
@@ -176,7 +178,6 @@ impl PortalType {
             }
             Self::Nether => {
                 let pos = caller.get_entity().pos.load();
-                let current_yaw = caller.get_entity().yaw.load();
                 let dimensions = caller.get_entity().entity_dimension.load();
                 let scale_factor_new = dest_world.dimension.coordinate_scale;
                 let scale_factor_current = current_level.dimension.coordinate_scale;
@@ -244,8 +245,7 @@ impl PortalType {
                             exit_portal.calculate_exit_position(relative_offset, &dimensions);
                         let collision_free_pos =
                             exit_portal.find_open_position(&dest_world, target_pos, &dimensions);
-                        let yaw = exit_portal
-                            .calculate_teleport_yaw(current_yaw, source_portal.map(|p| p.axis));
+                        let yaw = exit_portal.teleport_yaw_turn(source_portal.map(|p| p.axis));
                         (collision_free_pos, Some(yaw))
                     },
                 );
@@ -255,6 +255,7 @@ impl PortalType {
                     position: final_pos,
                     yaw,
                     pitch: None,
+                    relative_rotation: true,
                 })
             }
         }
@@ -266,6 +267,8 @@ pub struct TeleportTransition {
     pub position: Vector3<f64>,
     pub yaw: Option<f32>,
     pub pitch: Option<f32>,
+    /// Vanilla `Relative.ROTATION`: `yaw` and `pitch` turn the rotation the entity has at teleport.
+    pub relative_rotation: bool,
 }
 
 pub struct PortalProcessor {
