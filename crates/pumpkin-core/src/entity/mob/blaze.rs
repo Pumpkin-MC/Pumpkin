@@ -118,6 +118,10 @@ impl Mob for BlazeEntity {
         true
     }
 
+    fn is_on_fire(&self) -> bool {
+        self.is_charged()
+    }
+
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         if self
             .next_height_offset_change_tick

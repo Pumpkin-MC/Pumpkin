@@ -1715,6 +1715,10 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    fn is_on_fire(&self) -> bool {
+        self.get_entity().is_on_fire()
+    }
+
     fn get_random(&self) -> rand::rngs::ThreadRng {
         rand::rng()
     }
