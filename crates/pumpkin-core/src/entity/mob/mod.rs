@@ -2351,6 +2351,8 @@ pub trait Mob: EntityBase + Send + Sync {
         None
     }
 
+    fn pre_drop_death_loot(&self) {}
+
     fn drop_inventory(&self) {}
 
     fn can_dispenser_equip_into_slot(&self, _slot: &EquipmentSlot) -> bool {

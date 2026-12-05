@@ -1,9 +1,11 @@
-use pumpkin_data::translation;
+use pumpkin_data::block_properties::is_air;
+use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::{Block, BlockState, BlockStateId, translation};
 use pumpkin_util::PermissionLvl;
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
-use pumpkin_world::chunk::ChunkHeightmapType;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command, literal};
 use crate::command::argument_types::coordinates::vec2::Vec2ArgumentType;
@@ -61,65 +63,114 @@ impl Pile {
         dx.hypot(dz)
     }
 
-    fn randomize(&mut self, min_x: f64, min_z: f64, max_x: f64, max_z: f64) {
-        self.x = rand::random_range(min_x..=max_x);
-        self.z = rand::random_range(min_z..=max_z);
+    fn randomize(&mut self, area: &SpreadArea) {
+        self.x = rand::random_range(area.min_x..=area.max_x);
+        self.z = rand::random_range(area.min_z..=area.max_z);
     }
 
     /// Clamps this pile into the spread area. Returns whether it moved.
-    fn clamp(&mut self, min_x: f64, min_z: f64, max_x: f64, max_z: f64) -> bool {
+    fn clamp(&mut self, area: &SpreadArea) -> bool {
         let mut moved = false;
-        if self.x < min_x {
-            self.x = min_x;
+        if self.x < area.min_x {
+            self.x = area.min_x;
             moved = true;
-        } else if self.x > max_x {
-            self.x = max_x;
+        } else if self.x > area.max_x {
+            self.x = area.max_x;
             moved = true;
         }
-        if self.z < min_z {
-            self.z = min_z;
+        if self.z < area.min_z {
+            self.z = area.min_z;
             moved = true;
-        } else if self.z > max_z {
-            self.z = max_z;
+        } else if self.z > area.max_z {
+            self.z = area.max_z;
             moved = true;
         }
         moved
     }
 
-    /// Returns the y coordinate an entity should stand at for this pile, or
-    /// `None` if the location is unsafe (on top of a liquid or out of height bounds).
-    fn surface_y(&self, world: &World, max_height: i32) -> Option<i32> {
-        let block_x = self.x.floor() as i32;
-        let block_z = self.z.floor() as i32;
-        let top = world.get_heightmap_height(ChunkHeightmapType::WorldSurface, block_x, block_z);
+    /// Reads this pile's column, loading or generating its chunk the way vanilla's
+    /// block reads do. Returns the spawn y and the block state below it.
+    async fn read_column(&self, world: &World, max_height: i32) -> (i32, Option<BlockStateId>) {
+        let x = self.x.floor() as i32;
+        let z = self.z.floor() as i32;
+        world
+            .level
+            .get_or_fetch_chunk(Vector2::new(x >> 4, z >> 4), |chunk| {
+                let block_at = |y| {
+                    chunk
+                        .section
+                        .get_block_absolute_y((x & 15) as usize, y, (z & 15) as usize)
+                };
+                let spawn_y = spawn_y(
+                    |y| block_at(y).is_none_or(is_air),
+                    world.min_y,
+                    world.min_y + world.dimension.height,
+                    max_height,
+                );
+                (spawn_y, block_at(spawn_y - 1))
+            })
+            .await
+    }
 
-        if top >= max_height {
-            return None;
-        }
-
-        let ground = pumpkin_util::math::position::BlockPos(Vector3::new(block_x, top, block_z));
-        let state = world.get_block_state(&ground);
-        if state.is_liquid() {
-            return None;
-        }
-
-        Some(top + 1)
+    /// Vanilla `Position.isSafe`.
+    async fn is_safe(&self, world: &World, max_height: i32) -> bool {
+        let (spawn_y, ground) = self.read_column(world, max_height).await;
+        let ground = BlockState::from_id_with_block(ground.unwrap_or(Block::AIR.default_state.id));
+        spawn_y - 1 < max_height
+            && !ground.1.is_liquid()
+            && ground
+                .0
+                .has_tag(&tag::Block::MINECRAFT_ENTITIES_CAN_TELEPORT_TO)
     }
 }
 
-/// Spreads `piles` apart until every pair is at least `spread_distance` apart
-/// and all piles are inside the spread area, mirroring Vanilla's algorithm.
-/// Returns whether the piles converged within [`MAX_ITERATIONS`].
-fn spread_piles(
-    piles: &mut [Pile],
-    spread_distance: f64,
+/// Vanilla `Position.getSpawnY`: the first non-air block, scanning down from
+/// `max_height + 1`, that has two air blocks above it. `world_top` is the first y
+/// above the world, where every block reads as air.
+fn spawn_y(is_air_at: impl Fn(i32) -> bool, min_y: i32, world_top: i32, max_height: i32) -> i32 {
+    let not_found = max_height.saturating_add(1);
+    // Everything above the world is air, so starting there gives the same result
+    // without scanning up to a huge `maxHeight`.
+    let mut y = not_found.min(world_top + 1);
+    let mut air_2_above = is_air_at(y);
+    y -= 1;
+    let mut air_1_above = is_air_at(y);
+    while y > min_y {
+        y -= 1;
+        let current_is_air = is_air_at(y);
+        if !current_is_air && air_1_above && air_2_above {
+            return y + 1;
+        }
+        air_2_above = air_1_above;
+        air_1_above = current_is_air;
+    }
+    not_found
+}
+
+struct SpreadArea {
     min_x: f64,
     min_z: f64,
     max_x: f64,
     max_z: f64,
-) -> bool {
-    for _ in 0..MAX_ITERATIONS {
-        let mut moved = false;
+}
+
+/// Vanilla `spreadPositions`: pushes piles apart until every pair is at least
+/// `spread_distance` apart, all are inside `area` and all stand somewhere safe.
+/// On failure returns the smallest distance between two piles.
+async fn spread_positions(
+    world: &World,
+    piles: &mut [Pile],
+    spread_distance: f64,
+    max_height: i32,
+    area: &SpreadArea,
+) -> Result<(), f64> {
+    let mut has_collisions = true;
+    let mut min_distance = f64::INFINITY;
+    let mut iteration = 0;
+    while iteration < MAX_ITERATIONS && has_collisions {
+        has_collisions = false;
+        min_distance = f64::INFINITY;
+
         for i in 0..piles.len() {
             let mut push = Pile::default();
             let mut collisions = 0;
@@ -129,6 +180,7 @@ fn spread_piles(
                     continue;
                 }
                 let distance = piles[i].distance(&piles[j]);
+                min_distance = min_distance.min(distance);
                 if distance < spread_distance {
                     collisions += 1;
                     push.x += piles[j].x - piles[i].x;
@@ -144,71 +196,34 @@ fn spread_piles(
                     piles[i].x -= push.x / length;
                     piles[i].z -= push.z / length;
                 } else {
-                    piles[i].randomize(min_x, min_z, max_x, max_z);
+                    piles[i].randomize(area);
                 }
-                moved = true;
+                has_collisions = true;
             }
 
-            if piles[i].clamp(min_x, min_z, max_x, max_z) {
-                moved = true;
+            if piles[i].clamp(area) {
+                has_collisions = true;
             }
         }
-        if !moved {
-            return true;
-        }
-    }
-    false
-}
 
-struct SpreadArea {
-    min_x: f64,
-    min_z: f64,
-    max_x: f64,
-    max_z: f64,
-}
-
-/// Randomizes, relaxes, and grounds `pile_count` piles inside `area`.
-/// Returns the piles and their standing y coordinates, or `None` if no safe
-/// arrangement was found.
-fn find_spread_positions(
-    world: &World,
-    pile_count: usize,
-    spread_distance: f64,
-    max_height: i32,
-    area: &SpreadArea,
-) -> Option<(Vec<Pile>, Vec<i32>)> {
-    let mut piles = vec![Pile::default(); pile_count];
-    for pile in &mut piles {
-        pile.randomize(area.min_x, area.min_z, area.max_x, area.max_z);
-    }
-
-    let mut surface_ys = vec![0; pile_count];
-    for _ in 0..16 {
-        if !spread_piles(
-            &mut piles,
-            spread_distance,
-            area.min_x,
-            area.min_z,
-            area.max_x,
-            area.max_z,
-        ) {
-            return None;
-        }
-
-        let mut all_safe = true;
-        for (pile, y) in piles.iter_mut().zip(&mut surface_ys) {
-            if let Some(surface) = pile.surface_y(world, max_height) {
-                *y = surface;
-            } else {
-                pile.randomize(area.min_x, area.min_z, area.max_x, area.max_z);
-                all_safe = false;
+        if !has_collisions {
+            for pile in piles.iter_mut() {
+                if !pile.is_safe(world, max_height).await {
+                    pile.randomize(area);
+                    has_collisions = true;
+                }
             }
         }
-        if all_safe {
-            return Some((piles, surface_ys));
-        }
+        iteration += 1;
     }
-    None
+
+    if min_distance.is_infinite() {
+        min_distance = 0.0;
+    }
+    if iteration >= MAX_ITERATIONS {
+        return Err(min_distance);
+    }
+    Ok(())
 }
 
 /// Returns the average distance from each pile to its closest neighbor.
@@ -264,67 +279,78 @@ impl CommandExecutor for SpreadPlayersExecutor {
             }
             val
         } else {
-            world.dimension.height + min_y + 1
+            // Vanilla `getMaxY() + 1`.
+            min_y + world.dimension.height
         };
 
         let pile_count = if respect_teams { 1 } else { targets.len() };
-
-        let Some((piles, surface_ys)) =
-            find_spread_positions(&world, pile_count, spread_distance, max_height, &area)
-        else {
-            let error_type = if respect_teams {
-                &FAILED_TEAMS_ERROR_TYPE
-            } else {
-                &FAILED_ENTITIES_ERROR_TYPE
-            };
-            #[expect(clippy::cast_precision_loss)]
-            let suggested = max_range / (pile_count as f64).sqrt();
-            return Err(error_type.create_without_context(
+        let error_type = if respect_teams {
+            &FAILED_TEAMS_ERROR_TYPE
+        } else {
+            &FAILED_ENTITIES_ERROR_TYPE
+        };
+        let spread_failure = move |min_distance: f64| {
+            error_type.create_without_context(
                 TextComponent::text(pile_count.to_string()),
                 TextComponent::text(format!("{center_x:.2}")),
                 TextComponent::text(format!("{center_z:.2}")),
-                TextComponent::text(format!("{suggested:.2}")),
-            ));
+                TextComponent::text(format!("{min_distance:.2}")),
+            )
         };
-
-        for (index, target) in targets.iter().enumerate() {
-            let pile = piles[index % pile_count];
-            let y = surface_ys[index % pile_count];
-            target.teleport(
-                Vector3::new(pile.x.floor() + 0.5, f64::from(y), pile.z.floor() + 0.5),
-                None,
-                None,
-                world.clone(),
-            );
+        // A safe ground block must be strictly below max_height.
+        if max_height == min_y {
+            return Err(spread_failure(0.0));
         }
 
-        let average_distance = average_min_distance(&piles);
+        // Vanilla loads and generates every chunk it checks. Pumpkin fetches chunks
+        // asynchronously, so the spread finishes in a task and reports from there.
+        let source = (*context.source).clone();
+        context.server().clone().spawn_task(async move {
+            let mut piles = vec![Pile::default(); pile_count];
+            for pile in &mut piles {
+                pile.randomize(&area);
+            }
 
-        let success_key = if respect_teams {
-            (
-                translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_TEAMS,
-                translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_TEAMS,
-            )
-        } else {
-            (
-                translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_ENTITIES,
-                translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_ENTITIES,
-            )
-        };
+            if let Err(min_distance) =
+                spread_positions(&world, &mut piles, spread_distance, max_height, &area).await
+            {
+                source.send_error(spread_failure(min_distance).message);
+                return;
+            }
 
-        context.source.send_feedback(
-            TextComponent::translate_cross(
-                success_key.0,
-                success_key.1,
-                [
-                    TextComponent::text(pile_count.to_string()),
-                    TextComponent::text(format!("{center_x:.2}")),
-                    TextComponent::text(format!("{center_z:.2}")),
-                    TextComponent::text(format!("{average_distance:.2}")),
-                ],
-            ),
-            true,
-        );
+            for (index, target) in targets.iter().enumerate() {
+                let pile = piles[index % pile_count];
+                let (y, _) = pile.read_column(&world, max_height).await;
+                target.teleport(
+                    Vector3::new(pile.x.floor() + 0.5, f64::from(y), pile.z.floor() + 0.5),
+                    None,
+                    None,
+                    world.clone(),
+                );
+            }
+
+            let average_distance = average_min_distance(&piles);
+
+            let success_key = if respect_teams {
+                translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_TEAMS
+            } else {
+                translation::java::COMMANDS_SPREADPLAYERS_SUCCESS_ENTITIES
+            };
+
+            source.send_feedback(
+                TextComponent::translate_cross(
+                    success_key,
+                    success_key,
+                    [
+                        TextComponent::text(pile_count.to_string()),
+                        TextComponent::text(format!("{center_x:.2}")),
+                        TextComponent::text(format!("{center_z:.2}")),
+                        TextComponent::text(format!("{average_distance:.2}")),
+                    ],
+                ),
+                true,
+            );
+        });
 
         #[expect(clippy::cast_possible_truncation, clippy::cast_possible_wrap)]
         Ok(pile_count as i32)
