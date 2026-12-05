@@ -382,7 +382,10 @@ mod celebration_tests {
     use super::*;
     use crate::entity::{Entity, EntityBase, ai::test_support, mob::illusioner::IllusionerEntity};
     use crate::world::raid::RaidStatus;
-    use pumpkin_util::{Difficulty, math::position::BlockPos};
+    use pumpkin_util::{
+        Difficulty,
+        math::{position::BlockPos, vector3::Vector3},
+    };
     use std::sync::Arc;
 
     #[tokio::test]
