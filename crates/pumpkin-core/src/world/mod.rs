@@ -5912,11 +5912,11 @@ impl World {
     ///
     /// [`EntitySpawnEvent`]: crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent
     pub fn spawn_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
-        self.spawn_entity_with(entity, |entity| entity.init_data_tracker())
+        self.spawn_entity_with(entity, EntityBase::init_data_tracker)
     }
 
     pub(crate) fn spawn_loaded_entity(self: &Arc<Self>, entity: Arc<dyn EntityBase>) -> bool {
-        self.spawn_entity_with(entity, |entity| entity.init_loaded_data_tracker())
+        self.spawn_entity_with(entity, EntityBase::init_loaded_data_tracker)
     }
 
     fn spawn_entity_with(

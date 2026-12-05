@@ -18,6 +18,7 @@ use rand::RngExt;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::living::LivingEntity;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -111,7 +112,7 @@ impl RavagerEntity {
                 || (!griefing && ty == &EntityType::ARMOR_STAND)
                 || !target
                     .get_living_entity()
-                    .is_some_and(|living| living.is_alive())
+                    .is_some_and(LivingEntity::is_alive)
             {
                 continue;
             }

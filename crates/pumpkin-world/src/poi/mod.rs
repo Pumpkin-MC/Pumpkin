@@ -489,7 +489,7 @@ fn sort_records(records: &mut [PoiRecord], center: BlockPos) {
     });
 }
 
-/// One step of vanilla's SectionTracker reaches all 26 neighboring sections.
+/// One step of vanilla's `SectionTracker` reaches all 26 neighboring sections.
 fn sections_at_distance(section: SectionPos, distance: i32) -> impl Iterator<Item = SectionPos> {
     BlockPos::between_closed_coords(
         -distance, -distance, -distance, distance, distance, distance,

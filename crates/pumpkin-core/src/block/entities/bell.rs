@@ -1,5 +1,7 @@
 use crate::block::entities::BlockEntity;
-use crate::entity::{EntityBase, ai::brain::memory::types, mob::raider::is_raider};
+use crate::entity::{
+    EntityBase, ai::brain::memory::types, living::LivingEntity, mob::raider::is_raider,
+};
 use crate::plugin::block::bell_resonate::BellResonateEvent;
 use crate::world::World;
 use arc_swap::ArcSwapOption;
@@ -106,7 +108,7 @@ impl BellBlockEntity {
                 !listener.get_entity().is_removed()
                     && listener
                         .get_living_entity()
-                        .is_some_and(|living| living.is_alive())
+                        .is_some_and(LivingEntity::is_alive)
                     && center.squared_distance_to_vec(&listener.get_entity().pos.load())
                         < radius * radius
             })

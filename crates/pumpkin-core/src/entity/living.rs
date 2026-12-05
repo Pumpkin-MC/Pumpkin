@@ -5785,13 +5785,13 @@ mod tests {
         {
             let mut equipment = living.entity_equipment.lock().unwrap();
             equipment.put(bow, ItemStack::new(1, &Item::BOW));
-            equipment.put(helmet, ItemStack::new(1, &Item::IRON_HELMET));
-        }
+            equipment.put(helmet, ItemStack::new(1, &Item::IRON_HELMET))
+        };
         {
             let mut chances = living.equipment_drop_chances.lock().unwrap();
             chances.insert(bow.clone(), 1.0);
-            chances.insert(helmet.clone(), 2.0);
-        }
+            chances.insert(helmet.clone(), 2.0)
+        };
         living.drop_equipment(false, 0);
         assert!(!living.entity_equipment.lock().unwrap().get(bow).is_empty());
         assert!(

@@ -948,8 +948,8 @@ mod tests {
             assert_eq!(
                 poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1),
                 Some(home)
-            );
-        }
+            )
+        };
         raid.tick(&world);
         assert_eq!(raid.center, relocated);
         assert!(raid.is_active() && !raid.is_loss());
@@ -1055,8 +1055,8 @@ mod tests {
             assert_eq!(
                 poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1),
                 Some(home)
-            );
-        }
+            )
+        };
         raid.update_living_raiders(&world);
         assert_eq!(outside.load(Relaxed), 29);
         assert_eq!(raid.get_total_raiders_alive(), 1);
