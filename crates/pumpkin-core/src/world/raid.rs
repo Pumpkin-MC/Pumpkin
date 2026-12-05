@@ -560,6 +560,28 @@ impl Raid {
         health
     }
 
+    /// Move to the nearest village section in the five-section cube around the old center.
+    fn find_village_center(&self, world: &World) -> Option<BlockPos> {
+        if world.is_village(&self.center) {
+            return Some(self.center);
+        }
+        // A village section is at most one section from an occupied village POI.
+        if !world.is_close_to_village(&self.center, 3) {
+            return None;
+        }
+        let origin = pumpkin_world::poi::SectionPos::of(&self.center);
+        BlockPos::between_closed_coords(-2, -2, -2, 2, 2, 2)
+            .map(|offset| {
+                BlockPos::new(
+                    (origin.x + offset.0.x) * 16 + 8,
+                    (origin.y + offset.0.y) * 16 + 8,
+                    (origin.z + offset.0.z) * 16 + 8,
+                )
+            })
+            .filter(|center| world.is_village(center))
+            .min_by_key(|center| self.center.squared_distance(center))
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn tick(&mut self, world: &Arc<World>) {
         if self.is_stopped() {
@@ -568,6 +590,27 @@ impl Raid {
 
         if self.status == RaidStatus::Ongoing {
             if world.level_info.load().difficulty == Difficulty::Peaceful {
+                self.stop(world);
+                return;
+            }
+
+            let loaded = world.level.is_chunk_loaded(&self.center.chunk_position());
+            if self.active != loaded {
+                self.active = loaded;
+                if loaded {
+                    self.update_players(world);
+                } else {
+                    self.remove_all_players(world);
+                }
+            }
+            if !self.active {
+                return;
+            }
+            if let Some(center) = self.find_village_center(world) {
+                self.center = center;
+            } else if self.groups_spawned > 0 {
+                self.status = RaidStatus::Loss;
+            } else {
                 self.stop(world);
                 return;
             }
@@ -837,6 +880,51 @@ mod tests {
         mob::{patrol::PatrollingMonster, pillager::PillagerEntity},
     };
     use pumpkin_util::math::vector2::Vector2;
+
+    #[tokio::test]
+    async fn raid_relocates_to_occupied_village_sections_then_loses_when_they_are_gone()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_world::{chunk::ChunkData, poi::PoiType};
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let center = BlockPos::new(8, 72, 8);
+        let home = BlockPos::new(56, 72, 8);
+        let relocated = BlockPos::new(40, 72, 8);
+        let mut raid = Raid::new(1, center, Difficulty::Normal);
+        raid.groups_spawned = 1;
+        raid.tick(&world);
+        assert!(!raid.is_active() && !raid.is_loss());
+        for pos in [center, relocated] {
+            let chunk = pos.chunk_position();
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(chunk.x, chunk.y));
+        }
+        {
+            let mut poi = world.portal_poi.lock().map_err(|e| e.to_string())?;
+            poi.add_poi(home, PoiType::Home);
+            assert_eq!(
+                poi.take(&|kind| kind == PoiType::Home, &|_, _| true, home, 1),
+                Some(home)
+            );
+        }
+        raid.tick(&world);
+        assert_eq!(raid.center, relocated);
+        assert!(raid.is_active() && !raid.is_loss());
+        world
+            .portal_poi
+            .lock()
+            .map_err(|e| e.to_string())?
+            .release(&home);
+        raid.tick(&world);
+        assert!(raid.is_loss());
+        let mut unstarted = Raid::new(2, center, Difficulty::Normal);
+        unstarted.tick(&world);
+        assert!(unstarted.is_stopped());
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[tokio::test]
     async fn chunk_reload_restores_raid_members_and_leader_without_adding_health()
