@@ -5987,6 +5987,11 @@ impl World {
         {
             return false;
         }
+        base_entity
+            .leashed_to
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take();
         base_entity.removed.store(true, Ordering::Release);
 
         if let Some(vehicle) = base_entity.get_vehicle() {
@@ -6055,6 +6060,10 @@ impl World {
                 .compare_exchange(None, Some(RemovalReason::UnloadedToChunk))
                 .is_ok()
             {
+                base.leashed_to
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take();
                 base.removed.store(true, Ordering::Release);
             }
             self.entity_tracker.remove_entity(entity.as_ref(), self);

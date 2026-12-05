@@ -864,6 +864,30 @@ impl HostMob for PluginHostState {
         Ok(entity.get_entity().get_frozen_ticks())
     }
 
+    fn set_leash_holder(
+        &mut self,
+        this: Resource<WitMob>,
+        holder: Option<Resource<Entity>>,
+    ) -> wasmtime::Result<()> {
+        let entity = self.get(&this)?.clone();
+        match holder {
+            Some(h) => {
+                let holder = self.take(h)?;
+                if !Arc::ptr_eq(
+                    &entity.get_entity().world.load_full(),
+                    &holder.get_entity().world.load_full(),
+                ) {
+                    return Ok(());
+                }
+                entity.get_entity().leash_to(holder);
+            }
+            None => {
+                entity.get_entity().unleash();
+            }
+        }
+        Ok(())
+    }
+
     fn drop(&mut self, rep: Resource<WitMob>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
