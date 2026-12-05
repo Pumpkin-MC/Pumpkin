@@ -583,6 +583,13 @@ struct LoadedPlugin {
     path: PathBuf,
 }
 
+impl LoadedPlugin {
+    /// Initialized and not torn down yet.
+    const fn is_running(&self) -> bool {
+        self.is_active && self.instance.is_some()
+    }
+}
+
 /// Error types for plugin management
 #[derive(Error, Debug)]
 pub enum ManagerError {
@@ -994,6 +1001,7 @@ impl PluginManager {
                     .iter()
                     .any(|p| p.token == owner && !p.context.is_closed()),
             };
+            // TODO: recheck the dependencies here, one can be unloaded since they were checked
             if owner_gone {
                 Err((library, true))
             } else if plugins.iter().any(|p| p.metadata.name == metadata.name) {
@@ -1613,6 +1621,7 @@ impl PluginManager {
                 // A loader took it, so it is no longer waiting for one
                 self.unloaded_files.write().await.remove(path);
 
+                // TODO: refuse a path that still has a record, like the directory scan does
                 let (instance, metadata, loader_data) = match loader.load(path).await {
                     Ok(loaded) => loaded,
                     Err(err) => {
@@ -1792,6 +1801,7 @@ impl PluginManager {
     /// Records that the calling `on_load` waits on `plugin_name`, unless that closes a cycle.
     ///
     /// `None` outside an `on_load`, nothing waits on such a caller.
+    // TODO: key edges by load token, a finished load of the name can still read as a cycle
     fn enter_init_wait(&self, plugin_name: &str) -> Result<Option<InitWait>, ManagerError> {
         let Ok(caller) = INITIALIZING_PLUGIN.try_with(Clone::clone) else {
             return Ok(None);
@@ -1853,7 +1863,7 @@ impl PluginManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .any(|p| p.metadata.name == name && p.is_active && p.instance.is_some())
+            .any(|p| p.metadata.name == name && p.is_running())
     }
 
     /// Get list of active plugins
@@ -1865,7 +1875,7 @@ impl PluginManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .filter(|p| p.is_active && p.instance.is_some())
+            .filter(|p| p.is_running())
             .map(|p| p.metadata.clone())
             .collect()
     }
@@ -1888,7 +1898,7 @@ impl PluginManager {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .filter(|p| p.is_active && p.instance.is_some())
+            .filter(|p| p.is_running())
             .map(|p| crate::telemetry::PluginInfo {
                 name: p.metadata.name.clone(),
                 version: p.metadata.version.clone(),
@@ -1908,6 +1918,26 @@ impl PluginManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins.iter().any(|p| p.metadata.name == name)
+    }
+
+    /// The running plugin `name` as `unload_loaded` takes it, and whether its loader can unload it.
+    #[must_use]
+    pub fn active_plugin(&self, name: &str) -> Option<(PluginId, bool)> {
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plugins
+            .iter()
+            .find(|p| p.is_running() && p.metadata.name == name)
+            .map(|p| {
+                let id = PluginId {
+                    name: name.to_string(),
+                    token: p.token,
+                    manager: self.id,
+                };
+                (id, p.loader.can_unload())
+            })
     }
 
     /// Get list of loaded plugins
@@ -1934,7 +1964,7 @@ impl PluginManager {
             plugins
                 .iter()
                 .map(|p| PluginEntry {
-                    status: if p.is_active && p.instance.is_some() {
+                    status: if p.is_running() {
                         PluginStatus::Active
                     } else {
                         match states.get(&p.metadata.name) {
