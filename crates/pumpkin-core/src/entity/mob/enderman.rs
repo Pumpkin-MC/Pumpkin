@@ -45,7 +45,10 @@ use crate::entity::{
         neutral::{NeutralData, NeutralMob},
     },
     player::Player,
-    projectile::splash_potion::SplashPotionEntity,
+    projectile::{
+        lingering_potion::LingeringPotionEntity,
+        splash_potion::{SplashPotionEntity, hurts_water_sensitive_entities},
+    },
 };
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
@@ -571,9 +574,7 @@ impl Mob for EndermanEntity {
             self.repeatedly_try_to_teleport();
             return false;
         }
-        if let Some(potion) = source.and_then(as_splash_potion)
-            && !potion.hurts_water_sensitive_entities()
-        {
+        if source.and_then(thrown_potion_hurts_water_sensitive) == Some(false) {
             self.repeatedly_try_to_teleport();
             return false;
         }
@@ -587,7 +588,10 @@ impl Mob for EndermanEntity {
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
     ) {
-        if source.and_then(as_splash_potion).is_some() {
+        if source
+            .and_then(thrown_potion_hurts_water_sensitive)
+            .is_some()
+        {
             self.repeatedly_try_to_teleport();
             return;
         }
@@ -603,6 +607,15 @@ impl Mob for EndermanEntity {
     }
 }
 
-fn as_splash_potion(entity: &dyn EntityBase) -> Option<&SplashPotionEntity> {
-    entity.cast_any().downcast_ref::<SplashPotionEntity>()
+/// `None` unless `entity` is a thrown splash or lingering potion.
+fn thrown_potion_hurts_water_sensitive(entity: &dyn EntityBase) -> Option<bool> {
+    let any = entity.cast_any();
+    let stack = match any.downcast_ref::<SplashPotionEntity>() {
+        Some(potion) => &potion.item_stack,
+        None => &any.downcast_ref::<LingeringPotionEntity>()?.item_stack,
+    };
+    let stack = stack
+        .read()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    Some(hurts_water_sensitive_entities(&stack))
 }
