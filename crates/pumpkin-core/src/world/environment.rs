@@ -191,10 +191,22 @@ impl<'a> EnvironmentAttributes<'a> {
     /// Evaluates the current `MoonPhase` from the moon timeline.
     #[must_use]
     pub fn get_dimension_value_moon_phase(&self) -> MoonPhase {
+        let has_moon = self.world.dimension.timelines.is_some_and(|timelines| {
+            timelines.strip_prefix('#').map_or_else(
+                || matches!(timelines, "minecraft:moon" | "moon"),
+                |tag| {
+                    pumpkin_data::tag::get_tag_values(pumpkin_data::tag::RegistryKey::Timeline, tag)
+                        .is_some_and(|entries| entries.contains(&"moon"))
+                },
+            )
+        });
+        if !has_moon {
+            return MoonPhase::FullMoon;
+        }
         sample_moon_phase_track(
             MoonTimeline::MOON_PHASE_KEYFRAMES,
             MoonTimeline::PERIOD_TICKS,
-            self.world.get_time_of_day(),
+            self.world.get_overworld_clock_time(),
         )
     }
 

@@ -4015,6 +4015,8 @@ impl LivingEntity {
             .hidden_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let sync_particles = !active_effects.is_empty() || !read_effects.is_empty();
+        let had_invisibility = active_effects.contains_key(&StatusEffect::INVISIBILITY);
         active_effects.clear();
         hidden_effects.clear();
         for (effect, hidden) in read_effects {
@@ -4023,9 +4025,17 @@ impl LivingEntity {
             }
             active_effects.insert(effect.effect_type, effect);
         }
+        let invisible = active_effects.contains_key(&StatusEffect::INVISIBILITY);
+        let glowing = active_effects.contains_key(&StatusEffect::GLOWING);
         drop(hidden_effects);
-        self.entity
-            .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
+        drop(active_effects);
+        if had_invisibility || invisible {
+            self.entity.set_invisible(invisible);
+        }
+        self.entity.set_glowing_from_effect(glowing);
+        if sync_particles {
+            self.sync_effect_particles();
+        }
     }
 
     pub fn read_living_nbt_non_mut(&self, nbt: &NbtCompound) {
@@ -6762,6 +6772,56 @@ mod player_wall_tests {
         assert!(!restored.is_ignoring_fall_damage_from_current_impulse());
         assert_eq!(restored.last_damage_taken.load(), 3.0);
 
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn loading_effects_restores_particles_for_tracking_players() -> TestResult {
+        use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
+        use pumpkin_util::version::JavaMinecraftVersion;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let living = LivingEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ILLUSIONER,
+        ));
+        let tracker = &living.entity.synched_data;
+        let version = JavaMinecraftVersion::V_26_3;
+        tracker.clear_dirty();
+        living.read_effects_nbt(&NbtCompound::new());
+        assert!(!tracker.is_dirty());
+
+        let mut saved_effect = NbtCompound::new();
+        saved_effect.put_string("id", "minecraft:invisibility".to_owned());
+        saved_effect.put_bool("ambient", true);
+        saved_effect.put_int("duration", 200);
+        let mut nbt = NbtCompound::new();
+        nbt.put(
+            "active_effects",
+            NbtTag::List(vec![NbtTag::Compound(saved_effect)]),
+        );
+        living.read_effects_nbt(&nbt);
+        let packed = tracker
+            .get_non_default_values_for_version(&version)
+            .unwrap();
+        // Metadata captured from the 26.3 server: one ambient invisibility particle, plus its ambient flag.
+        let particle_list = [0x0a, 0x11, 1, 0x1c, 0x26, 0xf6, 0xf6, 0xf6];
+        assert!(
+            packed
+                .windows(particle_list.len())
+                .any(|part| part == particle_list)
+        );
+        assert!(packed.windows(3).any(|part| part == [0x0b, 0x08, 1]));
+
+        tracker.clear_dirty();
+        living.read_effects_nbt(&nbt);
+        assert!(!tracker.is_dirty());
+        living.read_effects_nbt(&NbtCompound::new());
+        let cleared = tracker.pack_dirty_for_version(&version).unwrap();
+        assert!(cleared.windows(3).any(|part| part == [0x0a, 0x11, 0]));
         world.level.shutdown().await;
         Ok(())
     }

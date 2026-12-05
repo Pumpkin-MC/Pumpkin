@@ -639,8 +639,29 @@ impl DataComponentImpl for CushionColorImpl {
 }
 
 #[derive(Clone, Debug, Hash, PartialEq, Eq)]
+pub enum BannerPatternHolder {
+    Reference(String),
+    Direct {
+        asset_id: String,
+        translation_key: String,
+    },
+}
+
+impl From<String> for BannerPatternHolder {
+    fn from(key: String) -> Self {
+        Self::Reference(key)
+    }
+}
+
+impl From<&str> for BannerPatternHolder {
+    fn from(key: &str) -> Self {
+        Self::Reference(key.to_owned())
+    }
+}
+
+#[derive(Clone, Debug, Hash, PartialEq, Eq)]
 pub struct BannerPatternLayer {
-    pub pattern: String,
+    pub pattern: BannerPatternHolder,
     pub color: crate::dye_color::DyeColor,
 }
 
@@ -658,7 +679,15 @@ impl BannerPatternsImpl {
         if let NbtTag::List(list) = data {
             for tag in list {
                 if let Some(compound) = tag.extract_compound() {
-                    let pattern = compound.get_string("pattern")?.to_string();
+                    let pattern = if let Some(key) = compound.get_string("pattern") {
+                        BannerPatternHolder::from(key)
+                    } else {
+                        let pattern = compound.get_compound("pattern")?;
+                        BannerPatternHolder::Direct {
+                            asset_id: pattern.get_string("asset_id")?.to_owned(),
+                            translation_key: pattern.get_string("translation_key")?.to_owned(),
+                        }
+                    };
                     let color_str = compound.get_string("color")?;
                     let color = crate::dye_color::DyeColor::by_name(color_str).unwrap_or_default();
                     layers.push(BannerPatternLayer { pattern, color });
@@ -674,7 +703,18 @@ impl DataComponentImpl for BannerPatternsImpl {
         let mut list = Vec::new();
         for layer in &self.layers {
             let mut compound = NbtCompound::new();
-            compound.put_string("pattern", layer.pattern.clone());
+            match &layer.pattern {
+                BannerPatternHolder::Reference(key) => compound.put_string("pattern", key.clone()),
+                BannerPatternHolder::Direct {
+                    asset_id,
+                    translation_key,
+                } => {
+                    let mut value = NbtCompound::new();
+                    value.put_string("asset_id", asset_id.clone());
+                    value.put_string("translation_key", translation_key.clone());
+                    compound.put_compound("pattern", value);
+                }
+            }
             compound.put_string("color", layer.color.name().to_string());
             list.push(NbtTag::Compound(compound));
         }

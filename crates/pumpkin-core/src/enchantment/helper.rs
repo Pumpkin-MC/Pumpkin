@@ -403,10 +403,28 @@ impl EnchantmentHelper {
         base_damage: f64,
         victim_type: Option<&'static EntityType>,
     ) -> f64 {
+        Self::modify_damage_with_source(weapon, base_damage, victim_type, None)
+    }
+
+    /// Vanilla damage effects can check both the victim and the direct damage-causing entity.
+    #[must_use]
+    pub fn modify_damage_with_source(
+        weapon: &ItemStack,
+        base_damage: f64,
+        victim_type: Option<&EntityType>,
+        direct_attacker: Option<&EntityType>,
+    ) -> f64 {
         let mut damage = base_damage;
         if let Some(enchantments) = weapon.get_data_component::<EnchantmentsImpl>() {
             for (enchantment, level) in enchantments.enchantment.iter() {
-                enchantment.modify_damage_against(*level, &mut damage, victim_type);
+                if *enchantment == &Enchantment::POWER
+                    && direct_attacker
+                        .is_some_and(|ty| ty.has_tag(&tag::EntityType::MINECRAFT_ARROWS))
+                {
+                    enchantment.modify_damage(*level, &mut damage);
+                } else {
+                    enchantment.modify_damage_against(*level, &mut damage, victim_type);
+                }
             }
         }
         damage

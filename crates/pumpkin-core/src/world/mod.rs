@@ -3353,6 +3353,23 @@ impl World {
             .time_of_day
     }
 
+    /// Vanilla `Level.getOverworldClockTime`, including when queried from another dimension.
+    pub fn get_overworld_clock_time(&self) -> i64 {
+        self.server
+            .upgrade()
+            .and_then(|server| {
+                server
+                    .worlds
+                    .load()
+                    .iter()
+                    .find(|world| {
+                        world.dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
+                    })
+                    .cloned()
+            })
+            .map_or_else(|| self.get_time_of_day(), |world| world.get_time_of_day())
+    }
+
     pub fn set_time_of_day(&self, time: i64) {
         let level_time = {
             let mut guard = self

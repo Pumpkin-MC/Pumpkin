@@ -10,7 +10,6 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::text::TextComponent;
 
 use crate::entity::ai::behavior::fleeing::Flee;
 use crate::entity::ai::goal::revenge::RevengeGoal;
@@ -19,6 +18,7 @@ use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::mob::Mob;
 use crate::entity::mob::patrol::{PatrolData, PatrollingMonster};
+use crate::world::raid::Raid;
 
 #[must_use]
 pub fn is_raider(entity_type: &'static EntityType) -> bool {
@@ -43,26 +43,54 @@ pub const fn flee_creaking(priority: u8, walk_speed: f64, sprint_speed: f64) -> 
     )
 }
 
+static OMINOUS_BANNER: std::sync::LazyLock<ItemStack> = std::sync::LazyLock::new(|| {
+    use pumpkin_data::banner_pattern::BannerPattern;
+    use pumpkin_data::data_component::DataComponent;
+    use pumpkin_data::data_component_impl::{
+        BannerPatternLayer, BannerPatternsImpl, ItemNameImpl, Rarity, RarityImpl,
+        TooltipDisplayImpl,
+    };
+    use pumpkin_data::dye_color::DyeColor;
+
+    let mut stack = ItemStack::new(1, &Item::WHITE_BANNER);
+    let layers = [
+        (BannerPattern::Rhombus, DyeColor::Cyan),
+        (BannerPattern::StripeBottom, DyeColor::LightGray),
+        (BannerPattern::StripeCenter, DyeColor::Gray),
+        (BannerPattern::Border, DyeColor::LightGray),
+        (BannerPattern::StripeMiddle, DyeColor::Black),
+        (BannerPattern::HalfHorizontal, DyeColor::LightGray),
+        (BannerPattern::Circle, DyeColor::LightGray),
+        (BannerPattern::Border, DyeColor::Black),
+    ]
+    .map(|(pattern, color)| BannerPatternLayer {
+        pattern: pattern.asset_id().into(),
+        color,
+    });
+    stack.set_data_component(BannerPatternsImpl {
+        layers: layers.into(),
+    });
+    stack.set_data_component(TooltipDisplayImpl {
+        hidden_components: std::borrow::Cow::Borrowed(&[DataComponent::BannerPatterns]),
+        ..TooltipDisplayImpl::DEFAULT
+    });
+    stack.set_data_component(ItemNameImpl {
+        name: "block.minecraft.ominous_banner".into(),
+    });
+    stack.set_data_component(RarityImpl {
+        rarity: Rarity::Uncommon,
+    });
+    stack
+});
+
 #[must_use]
 pub fn create_ominous_banner() -> ItemStack {
-    use pumpkin_data::data_component::DataComponent;
-    use pumpkin_data::data_component_impl::{CustomNameImpl, DataComponentImpl};
-    let mut stack = ItemStack::new(1, &Item::WHITE_BANNER);
-    stack.patch.push((
-        DataComponent::CustomName,
-        Some(
-            CustomNameImpl {
-                name: TextComponent::translate("block.minecraft.ominous_banner", []),
-            }
-            .to_dyn(),
-        ),
-    ));
-    stack
+    OMINOUS_BANNER.copy_with_count(1)
 }
 
 #[must_use]
-pub const fn is_ominous_banner(stack: &ItemStack) -> bool {
-    stack.item.id == Item::WHITE_BANNER.id
+pub fn is_ominous_banner(stack: &ItemStack) -> bool {
+    stack.are_equal(&OMINOUS_BANNER)
 }
 
 pub struct RaiderData {
@@ -122,12 +150,38 @@ pub trait Raider: PatrollingMonster {
         entity.set_synced_data(tracked_data::pillager::IS_CELEBRATING, celebrating);
     }
 
+    fn current_raid_matches(&self, predicate: fn(&Raid) -> bool) -> bool {
+        let Some(id) = self.get_raider_data().raid_id.load() else {
+            return false;
+        };
+        let world = self.get_entity().world.load();
+        world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(id)
+            .is_some_and(predicate)
+    }
+
     fn has_active_raid(&self) -> bool {
-        self.get_raider_data().raid_id.load().is_some()
+        self.current_raid_matches(Raid::is_active)
+    }
+
+    fn has_ongoing_raid(&self) -> bool {
+        self.current_raid_matches(|raid| raid.is_active() && !raid.is_over())
     }
 
     fn is_captain(&self) -> bool {
         self.is_patrol_leader()
+            && is_ominous_banner(
+                &self
+                    .get_mob_entity()
+                    .living_entity
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&EquipmentSlot::HEAD),
+            )
     }
 
     fn get_celebrate_sound(&self) -> Sound;
@@ -233,74 +287,8 @@ impl Goal for HoldGroundAttackGoal {
     }
 }
 
-/// Goal for raiders to pick up dropped ominous banners and become raid / patrol leaders.
-pub struct ObtainRaidLeaderBannerGoal;
-
-impl Goal for ObtainRaidLeaderBannerGoal {
-    fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        let Some(raider) = mob.as_raider() else {
-            return false;
-        };
-        if !raider.can_be_leader() || raider.is_patrol_leader() {
-            return false;
-        }
-        // Check if dropped banner nearby
-        let entity = mob.get_entity();
-        let world = entity.world.load();
-        let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
-        let nearby = world.get_entities_at_box(&bb);
-
-        nearby
-            .iter()
-            .any(|e| *e.get_entity().entity_type == EntityType::ITEM)
-    }
-
-    fn controls(&self) -> Controls {
-        Controls::MOVE
-    }
-
-    fn tick(&mut self, mob: &dyn Mob) {
-        let Some(raider) = mob.as_raider() else {
-            return;
-        };
-        if !raider.can_be_leader() || raider.is_patrol_leader() {
-            return;
-        }
-
-        let entity = mob.get_entity();
-        let pos = entity.pos.load();
-        let world = entity.world.load();
-        let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
-        let nearby = world.get_entities_at_box(&bb);
-
-        for cand in nearby {
-            if *cand.get_entity().entity_type == EntityType::ITEM {
-                let cand_pos = cand.get_entity().pos.load();
-                let dist = pos.squared_distance_to_vec(&cand_pos);
-                if dist < 2.0 {
-                    raider.set_patrol_leader(true);
-                    let banner = create_ominous_banner();
-                    let living = &mob.get_mob_entity().living_entity;
-                    if let Ok(mut equipment) = living.entity_equipment.try_lock() {
-                        equipment.put(&EquipmentSlot::HEAD, banner.clone());
-                        drop(equipment);
-                        living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
-                    }
-                    cand.get_entity().remove();
-                    break;
-                }
-                let steered = mob.get_mob_entity().steered();
-                let mut nav = steered.navigator();
-                nav.set_progress(NavigatorGoal {
-                    current_progress: pos,
-                    destination: cand_pos,
-                    speed: 1.15,
-                });
-                break;
-            }
-        }
-    }
-}
+mod obtain_raid_leader_banner;
+pub use obtain_raid_leader_banner::ObtainRaidLeaderBannerGoal;
 
 /// Goal for raiders celebrating victory.
 pub struct RaiderCelebrationGoal;
@@ -370,7 +358,7 @@ impl Goal for RaiderMoveThroughVillageGoal {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        if !raider.has_active_raid() {
+        if !raider.has_ongoing_raid() {
             return false;
         }
         let target = mob.get_mob_entity().get_target().clone();

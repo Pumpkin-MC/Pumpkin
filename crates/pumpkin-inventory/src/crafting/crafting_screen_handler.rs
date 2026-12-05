@@ -1674,7 +1674,7 @@ mod tests {
         let mut patterned_banner = ItemStack::new(1, &Item::ORANGE_BANNER);
         patterned_banner.set_data_component(BannerPatternsImpl {
             layers: vec![BannerPatternLayer {
-                pattern: "minecraft:cross".to_string(),
+                pattern: "minecraft:cross".into(),
                 color: DyeColor::Black,
             }],
         });

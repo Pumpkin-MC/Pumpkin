@@ -10,22 +10,21 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::entity::ai::goal::{Controls, Goal};
-use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::Mob;
 use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
 use crate::entity::{Entity, EntityBase};
 use crate::item::items::bow::BowItem;
 
-/// Ranged bow attack used by skeletons and their variants.
+/// Ranged bow attack used by skeletons and illusioners.
 /// Mirrors vanilla `RangedBowAttackGoal`: the mob keeps its distance, draws the bow
 /// and releases an arrow once it has been drawn long enough.
 pub struct BowAttackGoal {
     goal_control: Controls,
     speed: f64,
-    hard_attack_interval: i32,
+    /// Skeletons reassess their interval when equipment changes.
+    hard_attack_interval: Option<i32>,
     attack_interval: i32,
-    /// Set by [`Self::reassess`], like vanilla `setMinAttackInterval`.
-    min_attack_interval: Option<i32>,
+    min_attack_interval: i32,
     /// The equipment the last reassess saw, standing in for vanilla `onEquipItem`.
     equipment: Option<EntityEquipment>,
     squared_range: f64,
@@ -48,11 +47,19 @@ impl BowAttackGoal {
     #[must_use]
     pub fn new(speed: f64, hard_attack_interval: i32, attack_interval: i32, range: f32) -> Self {
         Self {
+            hard_attack_interval: Some(hard_attack_interval),
+            ..Self::fixed_interval(speed, attack_interval, range)
+        }
+    }
+
+    #[must_use]
+    pub fn fixed_interval(speed: f64, attack_interval: i32, range: f32) -> Self {
+        Self {
             goal_control: Controls::MOVE | Controls::LOOK,
             speed,
-            hard_attack_interval,
+            hard_attack_interval: None,
             attack_interval,
-            min_attack_interval: None,
+            min_attack_interval: attack_interval,
             equipment: None,
             squared_range: f64::from(range * range),
             attack_time: -1,
@@ -134,14 +141,14 @@ impl BowAttackGoal {
 
     /// Vanilla `AbstractSkeleton.reassessWeaponGoal`: the interval is fixed by the difficulty at
     /// that moment and kept until the equipment changes.
-    fn reassess(&mut self, mob: &dyn Mob) {
+    fn reassess(&mut self, mob: &dyn Mob, hard_attack_interval: i32) {
         self.equipment = Some(Self::equipment(mob));
         let hard = mob.get_entity().world.load().level_info.load().difficulty == Difficulty::Hard;
-        self.min_attack_interval = Some(if hard {
-            self.hard_attack_interval
+        self.min_attack_interval = if hard {
+            hard_attack_interval
         } else {
             self.attack_interval
-        });
+        };
     }
 
     fn is_using_item(mob: &dyn Mob) -> bool {
@@ -150,6 +157,24 @@ impl BowAttackGoal {
             .item_use_time
             .load(Ordering::Relaxed)
             > 0
+    }
+
+    fn is_drawing_bow(&mut self, mob: &dyn Mob) -> bool {
+        if !Self::is_using_item(mob) {
+            return false;
+        }
+        let living = &mob.get_mob_entity().living_entity;
+        let hand = *living
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if hand.is_some_and(|hand| living.get_stack_in_hand(mob, hand).item == &Item::BOW) {
+            return true;
+        }
+
+        // LivingEntity.updatingUsingItem stops when the item in the used hand changes.
+        self.stop_drawing(mob);
+        false
     }
 
     fn stop_drawing(&mut self, mob: &dyn Mob) {
@@ -185,16 +210,6 @@ impl BowAttackGoal {
         arrow.set_base_damage_from_mob(f64::from(power), difficulty);
         let arrow = mob.get_arrow(arrow);
 
-        arrow.set_base_damage(crate::enchantment::EnchantmentHelper::modify_damage(
-            &bow_item,
-            arrow.get_base_damage(),
-        ));
-        arrow.punch_level.store(
-            crate::enchantment::EnchantmentHelper::modify_knockback(&bow_item, 0.0) as u8,
-            Ordering::Relaxed,
-        );
-        arrow.apply_on_projectile_spawned(&projectile);
-
         let mob_pos = entity.pos.load();
         let target_entity = target.get_entity();
         let target_pos = target_entity.pos.load();
@@ -216,7 +231,6 @@ impl BowAttackGoal {
             divergence,
         );
 
-        let arrow: Arc<dyn EntityBase> = Arc::new(arrow);
         let entity_id = entity.entity_id;
         if let Some(server) = world_full.server.upgrade() {
             let mut event =
@@ -230,7 +244,10 @@ impl BowAttackGoal {
                 return;
             }
         }
-        world_full.spawn_entity(arrow);
+        let arrow = Arc::new(arrow);
+        if world_full.spawn_entity(arrow.clone()) {
+            arrow.apply_on_projectile_spawned(&projectile);
+        }
 
         let pitch = 1.0 / mob.get_random().random::<f32>().mul_add(0.4, 0.8);
         mob.play_entity_sound(Sound::EntitySkeletonShoot, 1.0, pitch);
@@ -251,16 +268,15 @@ impl Goal for BowAttackGoal {
         if self.equipment_changed(mob) {
             return false;
         }
-        let navigating = !mob.is_navigator_idle();
-        (self.can_start(mob) || navigating) && Self::is_holding_bow(mob)
+        (self.can_start(mob) || !mob.get_mob_entity().steered().navigator().is_done())
+            && Self::is_holding_bow(mob)
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        if self.min_attack_interval.is_none()
-            || self.equipment.is_none()
-            || self.equipment_changed(mob)
+        if let Some(hard_attack_interval) = self.hard_attack_interval
+            && (self.equipment.is_none() || self.equipment_changed(mob))
         {
-            self.reassess(mob);
+            self.reassess(mob, hard_attack_interval);
         }
         mob.get_mob_entity().set_attacking(true);
     }
@@ -276,8 +292,10 @@ impl Goal for BowAttackGoal {
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
-        let target = mob.get_mob_entity().get_target().clone();
-        let Some(target) = target else {
+        let Some(target) = mob.get_mob_entity().get_target() else {
+            return;
+        };
+        let Some(target_living) = target.get_living_entity() else {
             return;
         };
 
@@ -302,11 +320,11 @@ impl Goal for BowAttackGoal {
                 navigator.stop();
                 self.strafing_time += 1;
             } else {
-                navigator.set_progress(NavigatorGoal {
-                    current_progress: mob_pos,
-                    destination: target_pos,
-                    speed: self.speed,
-                });
+                navigator.move_to_entity(
+                    target_living,
+                    self.speed,
+                    &steered.mob_entity().living_entity,
+                );
                 self.strafing_time = -1;
             }
         }
@@ -351,7 +369,7 @@ impl Goal for BowAttackGoal {
                 .look_at_entity_with_range(&target, 30.0, 30.0);
         }
 
-        if Self::is_using_item(mob) {
+        if self.is_drawing_bow(mob) {
             // Own counter for vanilla `getTicksUsingItem`: Pumpkin counts item use down after the
             // AI step, so reading `item_use_time` here would fire one tick late. It keeps
             // counting while sight is lost, like vanilla.
@@ -362,7 +380,7 @@ impl Goal for BowAttackGoal {
                 let power = BowItem::get_power_for_time(self.draw_ticks);
                 self.stop_drawing(mob);
                 Self::shoot(mob, &target, power);
-                self.attack_time = self.min_attack_interval.unwrap_or(self.attack_interval);
+                self.attack_time = self.min_attack_interval;
             }
         } else {
             self.attack_time -= 1;
@@ -384,5 +402,142 @@ impl Goal for BowAttackGoal {
 
     fn controls(&self) -> Controls {
         self.goal_control
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use crate::entity::mob::illusioner::IllusionerEntity;
+    use crate::entity::passive::cow::CowEntity;
+    use crate::world::World;
+    use pumpkin_data::Block;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+    use pumpkin_world::world::BlockFlags;
+
+    fn bow_and_target(
+        world: &Arc<World>,
+    ) -> (Arc<IllusionerEntity>, Arc<CowEntity>, BowAttackGoal) {
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        let illusioner = IllusionerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::ILLUSIONER,
+        ));
+        let target = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(15.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        let mob = &illusioner.mob_entity;
+        mob.set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::new(1, &Item::BOW));
+        mob.set_target(Some(target.clone()));
+        let mut goal = BowAttackGoal::fixed_interval(0.5, 20, 15.0);
+        assert!(goal.can_start(illusioner.as_ref()));
+        goal.start(illusioner.as_ref());
+        (illusioner, target, goal)
+    }
+
+    #[tokio::test]
+    async fn illusioner_keeps_drawing_after_equipping_armor()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let (illusioner, _target, mut goal) = bow_and_target(&world);
+        let mob = &illusioner.mob_entity;
+        for tick in 0..=60 {
+            if tick == 10 {
+                mob.set_item_slot(&EquipmentSlot::HEAD, ItemStack::new(1, &Item::IRON_HELMET));
+            }
+            assert!(goal.should_continue(illusioner.as_ref()));
+            goal.tick(illusioner.as_ref());
+            assert_eq!(
+                world
+                    .entities
+                    .load()
+                    .iter()
+                    .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
+                    .count(),
+                usize::from(tick >= 20) + usize::from(tick >= 60),
+                "wrong arrow count at tick {tick}"
+            );
+        }
+        mob.set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
+        assert!(!goal.should_continue(illusioner.as_ref()));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn moving_the_bow_to_the_other_hand_restarts_the_draw()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let (illusioner, _target, mut goal) = bow_and_target(&world);
+        let mob = illusioner.as_ref();
+        for _ in 0..20 {
+            goal.tick(mob);
+        }
+        mob.mob_entity
+            .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::BOW));
+        mob.mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, ItemStack::EMPTY.clone());
+        for _ in 0..20 {
+            assert!(goal.should_continue(mob));
+            goal.tick(mob);
+        }
+        assert!(world.entities.load().is_empty());
+        goal.tick(mob);
+        assert_eq!(world.entities.load().len(), 1);
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn illusioner_strafes_at_fifteen_blocks_and_cancels_draw_when_hidden()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let (illusioner, target, mut goal) = bow_and_target(&world);
+        let mob = illusioner.as_ref();
+        for _ in 0..19 {
+            goal.tick(mob);
+            assert!(!mob.is_navigator_idle());
+        }
+        goal.tick(mob);
+        assert!(mob.is_navigator_idle());
+        target.get_entity().set_pos(Vector3::new(15.51, 64.0, 0.5));
+        goal.tick(mob);
+        assert!(!mob.is_navigator_idle());
+
+        target.get_entity().set_pos(Vector3::new(15.5, 64.0, 0.5));
+        world.set_block_state(
+            &BlockPos::new(3, 65, 0),
+            Block::STONE.default_state.id,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        mob.mob_entity
+            .sensing
+            .lock()
+            .map_err(|e| e.to_string())?
+            .tick();
+        for _ in 0..60 {
+            goal.tick(mob);
+        }
+        assert!(BowAttackGoal::is_using_item(mob));
+        goal.tick(mob);
+        assert!(!BowAttackGoal::is_using_item(mob));
+        assert!(!mob.is_navigator_idle());
+        assert_eq!(world.entities.load().len(), 1, "shot while hidden");
+        world.level.shutdown().await;
+        Ok(())
     }
 }

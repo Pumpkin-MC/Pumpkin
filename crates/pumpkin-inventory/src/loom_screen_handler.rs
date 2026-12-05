@@ -242,7 +242,7 @@ impl LoomScreenHandler {
                 .cloned()
                 .unwrap_or_default();
             existing_layers.layers.push(BannerPatternLayer {
-                pattern: pattern.to_string(),
+                pattern: pattern.into(),
                 color: pattern_color,
             });
             banner_stack.set_data_component(existing_layers);

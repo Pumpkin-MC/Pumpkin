@@ -238,7 +238,7 @@ impl Goal for AvoidEntityGoal {
         if self.keep_when && self.when.is_some_and(|when| !when(mob)) {
             return false;
         }
-        !mob.is_navigator_idle()
+        !mob.get_mob_entity().steered().navigator().is_done()
     }
 
     fn start(&mut self, mob: &dyn Mob) {
@@ -365,6 +365,17 @@ mod tests {
             started_at <= 20,
             "flee started on tick {started_at}, later than vanilla's retry window"
         );
+        let mut navigation = creeper
+            .mob_entity
+            .navigator
+            .lock()
+            .map_err(|e| e.to_string())?;
+        let path = navigation.get_path_mut().ok_or("missing flee path")?;
+        path.set_next_node_index(path.get_node_count());
+        drop(navigation);
+        // A ground navigator can reach its final node one tick before its idle flag changes.
+        let mut flee = AvoidEntityGoal::new(TargetMatch::Type(&EntityType::OCELOT), 6.0, 1.0, 1.2);
+        assert!(!flee.should_continue(creeper.as_ref()));
         Ok(())
     }
 

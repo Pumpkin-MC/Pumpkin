@@ -34,29 +34,8 @@ impl PathfindToRaidGoal {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        if !raider.has_active_raid() {
-            return false;
-        }
-        let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
-            return false;
-        };
-
-        let pos = mob.get_entity().block_pos.load();
-        let world = mob.get_entity().world.load();
-        {
-            let raids = world
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let Some(raid) = raids.get(raid_id) else {
-                return false;
-            };
-            if raid.is_over() {
-                return false;
-            }
-        }
-
-        !world.is_village(&pos)
+        let entity = mob.get_entity();
+        raider.has_ongoing_raid() && !entity.world.load().is_village(&entity.block_pos.load())
     }
 }
 
@@ -120,8 +99,17 @@ impl Goal for PathfindToRaidGoal {
                     && let Some(cand_raider) = cand_mob.as_raider()
                     && !cand_raider.has_active_raid()
                     && cand_raider.can_join_raid()
+                    && let Some(raid) = world
+                        .raids
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .get_mut(raid_id)
                 {
-                    cand_raider.get_raider_data().raid_id.store(Some(raid_id));
+                    raid.join_raid(
+                        raid.get_groups_spawned(),
+                        cand.get_entity().entity_uuid,
+                        &cand,
+                    );
                 }
             }
         }

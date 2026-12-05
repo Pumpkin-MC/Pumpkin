@@ -3060,27 +3060,78 @@ impl DataComponentCodec<Self> for NoteBlockSoundImpl {
     }
 }
 
+// Configuration sends these entries in order. Datapack overrides keep the built-in
+// IDs; new keys are appended and need the connection's dynamic registry to resolve.
+fn banner_pattern_registry() -> &'static [pumpkin_data::registry::StaticRegistryEntry] {
+    pumpkin_data::registry::REGISTRY_V_26_3
+        .iter()
+        .find(|registry| registry.registry_id == "banner_pattern")
+        .map_or(&[], |registry| registry.entries)
+}
+
+// Each layer needs at least one holder byte and one dye byte.
+const MAX_BANNER_LAYERS_PER_PACKET: usize = crate::MAX_PACKET_DATA_SIZE / 2;
+
 impl DataComponentCodec<Self> for BannerPatternsImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        seq.write_var_int(&VarInt::from(self.layers.len() as i32))?;
+        let registry = banner_pattern_registry();
+        if self.layers.len() > MAX_BANNER_LAYERS_PER_PACKET {
+            return Err(WritingError::Message(
+                "Banner layers exceed packet size".into(),
+            ));
+        }
+        seq.write_var_int(&VarInt(self.layers.len() as i32))?;
         for layer in &self.layers {
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt::from(layer.color.id() as i32))?;
+            match &layer.pattern {
+                BannerPatternHolder::Reference(key) => {
+                    let path = key.strip_prefix("minecraft:").unwrap_or(key);
+                    let id = registry
+                        .iter()
+                        .position(|entry| entry.name == path)
+                        .ok_or_else(|| {
+                            WritingError::Message(format!("Unknown banner pattern reference {key}"))
+                        })?;
+                    seq.write_var_int(&VarInt(id as i32 + 1))?;
+                }
+                BannerPatternHolder::Direct {
+                    asset_id,
+                    translation_key,
+                } => {
+                    seq.write_var_int(&VarInt(0))?;
+                    seq.write_string(asset_id)?;
+                    seq.write_string(translation_key)?;
+                }
+            }
+            seq.write_var_int(&VarInt(i32::from(layer.color.id())))?;
         }
         Ok(())
     }
 
     fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
-        let len = read_count(seq, usize::MAX)?;
-        let mut layers = Vec::with_capacity(len.min(MAX_INITIAL_COLLECTION_SIZE));
+        let registry = banner_pattern_registry();
+        let len = read_count(seq, MAX_BANNER_LAYERS_PER_PACKET)?;
+        let mut layers = Vec::new();
         for _ in 0..len {
-            let _pattern = seq.get_var_int()?.0;
-            let color_id = seq.get_var_int()?.0 as u8;
-            let color = pumpkin_data::dye_color::DyeColor::by_id(color_id).unwrap_or_default();
-            layers.push(pumpkin_data::data_component_impl::BannerPatternLayer {
-                pattern: String::new(),
-                color,
-            });
+            let id = seq.get_var_int()?.0;
+            let pattern = if id == 0 {
+                BannerPatternHolder::Direct {
+                    asset_id: seq.get_str()?.into(),
+                    translation_key: seq.get_str()?.into(),
+                }
+            } else {
+                let entry = usize::try_from(id)
+                    .ok()
+                    .and_then(|id| registry.get(id - 1))
+                    .ok_or_else(|| {
+                        ReadingError::Message(format!("Unknown banner pattern reference {id}"))
+                    })?;
+                BannerPatternHolder::Reference(format!("minecraft:{}", entry.name))
+            };
+            let color = u8::try_from(seq.get_var_int()?.0)
+                .ok()
+                .and_then(pumpkin_data::dye_color::DyeColor::by_id)
+                .unwrap_or_default();
+            layers.push(BannerPatternLayer { pattern, color });
         }
         Ok(Self { layers })
     }
@@ -3768,6 +3819,59 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn ominous_banner_layers_match_vanilla_equipment_bytes() {
+        use pumpkin_data::dye_color::DyeColor;
+
+        let patterns = BannerPatternsImpl {
+            layers: [
+                ("rhombus", DyeColor::Cyan),
+                ("stripe_bottom", DyeColor::LightGray),
+                ("stripe_center", DyeColor::Gray),
+                ("border", DyeColor::LightGray),
+                ("stripe_middle", DyeColor::Black),
+                ("half_horizontal", DyeColor::LightGray),
+                ("circle", DyeColor::LightGray),
+                ("border", DyeColor::Black),
+            ]
+            .into_iter()
+            .map(|(key, color)| BannerPatternLayer {
+                pattern: format!("minecraft:{key}").into(),
+                color,
+            })
+            .collect(),
+        };
+        // The banner_patterns payload from Java 26.3 ClientboundSetEquipmentPacket.
+        let vanilla = [8, 24, 9, 32, 8, 33, 7, 2, 8, 37, 15, 18, 8, 4, 8, 2, 15];
+        let mut encoded = Vec::new();
+        patterns.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded, vanilla);
+        assert_eq!(
+            BannerPatternsImpl::deserialize(&mut vanilla.as_slice()).unwrap(),
+            patterns
+        );
+    }
+
+    #[test]
+    fn inline_banner_pattern_survives_wire_and_item_nbt() {
+        let bytes = b"\x01\x00\x06test:x\x0ctest.pattern\x0e";
+        let expected = BannerPatternsImpl {
+            layers: vec![BannerPatternLayer {
+                pattern: BannerPatternHolder::Direct {
+                    asset_id: "test:x".to_owned(),
+                    translation_key: "test.pattern".to_owned(),
+                },
+                color: pumpkin_data::dye_color::DyeColor::Red,
+            }],
+        };
+        let received = BannerPatternsImpl::deserialize(&mut bytes.as_slice()).unwrap();
+        assert_eq!(received, expected);
+        let restored = BannerPatternsImpl::read_data(&received.write_data()).unwrap();
+        let mut encoded = Vec::new();
+        restored.serialize(&mut encoded).unwrap();
+        assert_eq!(encoded, bytes);
     }
 
     #[test]

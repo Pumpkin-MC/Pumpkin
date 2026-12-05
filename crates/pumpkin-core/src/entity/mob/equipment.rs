@@ -34,6 +34,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::SoundCategory;
 use pumpkin_data::tag::{Tag, Taggable};
 use pumpkin_util::difficulty::Difficulty;
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
@@ -370,8 +371,7 @@ pub static EQUIPMENT_REGISTRY: LazyLock<HashMap<&'static str, MobEquipmentDef>> 
 pub struct RegionalDifficulty {
     /// The world's base difficulty level (`Easy`, `Normal`, `Hard`).
     pub base_difficulty: Difficulty,
-    /// Effective difficulty computed from game time, inhabited time, and moon phase.
-    /// Clamped to the range `[2.0, 4.0]` (or `0.0` for Peaceful).
+    /// Effective difficulty computed from the overworld clock, inhabited time, and moon phase.
     pub effective_difficulty: f32,
     /// Linear multiplier in `[0.0, 1.0]` derived from `effective_difficulty`.
     /// When `0.0` (fresh chunk + early game), no equipment, enchantments, or
@@ -385,23 +385,24 @@ impl RegionalDifficulty {
     /// Looks up the chunk's inhabited time and combines it with the world's
     /// difficulty, game time, and moon phase.
     pub fn at(world: &Arc<crate::world::World>, pos: Vector3<f64>) -> Self {
-        let level_info = world.level_info.load();
-        let difficulty = level_info.difficulty;
-        let time_of_day = world.level_time.try_lock().map_or(0, |t| t.time_of_day);
-        let inhabited_time = {
-            let chunk_x = (pos.x / 16.0).floor() as i32;
-            let chunk_z = (pos.z / 16.0).floor() as i32;
-            world
-                .level
-                .loaded_chunks
-                .get(&pumpkin_util::math::vector2::Vector2::new(chunk_x, chunk_z))
-                .map_or(0, |c| {
-                    c.inhabited_time.load(std::sync::atomic::Ordering::Relaxed)
-                })
-        };
-        let moon_brightness = moon_brightness(time_of_day);
-
-        Self::calculate(difficulty, time_of_day, inhabited_time, moon_brightness)
+        let pos = BlockPos::floored_v(pos);
+        let inhabited = world
+            .level
+            .loaded_chunks
+            .get(&pos.chunk_position())
+            .map(|chunk| {
+                chunk
+                    .inhabited_time
+                    .load(std::sync::atomic::Ordering::Relaxed)
+            });
+        let (inhabited_time, moon_brightness) =
+            inhabited.map_or((0, 0.0), |time| (time, world.get_moon_brightness(&pos)));
+        Self::calculate(
+            world.level_info.load().difficulty,
+            world.get_overworld_clock_time(),
+            inhabited_time,
+            moon_brightness,
+        )
     }
 
     /// Direct calculation from raw inputs. Used by `at()` and for testing.
@@ -468,14 +469,6 @@ impl RegionalDifficulty {
     pub fn should_happen(&self, base_chance: f32) -> bool {
         rand::random::<f32>() < base_chance * self.special_multiplier
     }
-}
-
-/// Moon brightness factor for the given time of day (0.0 to 1.0).
-/// Full moon at phase 0, new moon at phase 4.
-#[must_use]
-fn moon_brightness(time_of_day: i64) -> f32 {
-    let phase = (time_of_day / 24000 % 8) as i32;
-    (phase - 4).abs() as f32 / 4.0
 }
 
 // ══════════════════════════════════════════════════════════════════
@@ -1165,30 +1158,69 @@ pub fn roll_halloween_head(mob: &MobEntity, rng: &mut impl rand::Rng) {
 
 #[cfg(test)]
 mod tests {
-    use super::moon_brightness;
+    use super::RegionalDifficulty;
+    use crate::entity::ai::test_support;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_util::Difficulty;
+    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+    use pumpkin_world::chunk::ChunkData;
 
-    #[test]
-    fn moon_brightness_matches_the_vanilla_phase_table() {
+    #[tokio::test]
+    async fn moon_brightness_matches_the_vanilla_phase_table()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let pos = BlockPos::new(0, 64, 0);
         let expected = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
-        for (phase, want) in expected.into_iter().enumerate() {
-            let time_of_day = phase as i64 * 24000;
-            assert!(
-                (moon_brightness(time_of_day) - want).abs() < f32::EPSILON,
-                "phase {phase}: got {}, want {want}",
-                moon_brightness(time_of_day)
-            );
+        for (day, want) in expected.into_iter().cycle().take(16).enumerate() {
+            world.set_time_of_day(day as i64 * 24000);
+            assert!((world.get_moon_brightness(&pos) - want).abs() < f32::EPSILON);
         }
+        world.level.shutdown().await;
+        Ok(())
     }
 
-    #[test]
-    fn moon_brightness_wraps_every_eight_days() {
-        for phase in 0..8i64 {
+    #[tokio::test]
+    async fn regional_difficulty_uses_the_overworld_clock_and_local_moon()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        overworld.set_difficulty(Difficulty::Normal);
+        // On day 36 the overworld has a new moon and the global difficulty contribution is 0.1375.
+        overworld.set_time_of_day(864_000);
+        let pos = Vector3::new(-0.5, 64.0, 4.5);
+        let chunk_pos = BlockPos::floored_v(pos).chunk_position();
+        for (name, dimension) in [
+            ("nether", Dimension::THE_NETHER),
+            ("end", Dimension::THE_END),
+        ] {
+            let world = server.create_world(name.into(), dimension);
+            world.set_time_of_day(96_000);
             assert!(
-                (moon_brightness(phase * 24000) - moon_brightness((phase + 8) * 24000)).abs()
-                    < f32::EPSILON,
-                "phase {phase} does not wrap"
+                (RegionalDifficulty::at(&world, pos).effective_difficulty - 1.775).abs()
+                    < f32::EPSILON
+            );
+            assert!(!world.level.loaded_chunks.contains_key(&chunk_pos));
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
+            assert!(
+                (RegionalDifficulty::at(&world, pos).effective_difficulty - 2.05).abs()
+                    < f32::EPSILON
             );
         }
+        overworld
+            .level
+            .loaded_chunks
+            .insert(chunk_pos, ChunkData::empty_sync(chunk_pos.x, chunk_pos.y));
+        assert!(
+            (RegionalDifficulty::at(&overworld, pos).effective_difficulty - 1.775).abs()
+                < f32::EPSILON
+        );
+        server.shutdown().await;
+        Ok(())
     }
 
     #[test]

@@ -811,11 +811,11 @@ mod tests {
         patterned.set_data_component(BannerPatternsImpl {
             layers: vec![
                 BannerPatternLayer {
-                    pattern: "minecraft:stripe_bottom".to_string(),
+                    pattern: "minecraft:stripe_bottom".into(),
                     color: DyeColor::Red,
                 },
                 BannerPatternLayer {
-                    pattern: "minecraft:cross".to_string(),
+                    pattern: "minecraft:cross".into(),
                     color: DyeColor::Blue,
                 },
             ],
@@ -828,7 +828,7 @@ mod tests {
             .expect("patterns component present")
             .layers;
         assert_eq!(first_layers.len(), 1);
-        assert_eq!(first_layers[0].pattern, "minecraft:stripe_bottom");
+        assert_eq!(first_layers[0].pattern, "minecraft:stripe_bottom".into());
 
         let after_second =
             clean_banner_single_layer(&after_first).expect("one-layer banner cleans");

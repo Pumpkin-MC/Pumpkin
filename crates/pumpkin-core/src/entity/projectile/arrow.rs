@@ -63,7 +63,6 @@ pub struct ArrowEntity {
     pub pickup: ArrowPickup,
     pub is_critical: AtomicBool,
     pub pierce_level: AtomicU8,
-    pub punch_level: AtomicU8,
     pub flight: ArrowFlight,
     pub weapon: RwLock<Option<ItemStack>>,
 }
@@ -95,7 +94,6 @@ impl ArrowEntity {
             pickup,
             is_critical: AtomicBool::new(false),
             pierce_level: AtomicU8::new(0),
-            punch_level: AtomicU8::new(0),
             flight: ArrowFlight::new(),
             weapon: RwLock::new(None),
         }
@@ -127,7 +125,6 @@ impl ArrowEntity {
             pickup,
             is_critical: AtomicBool::new(false),
             pierce_level: AtomicU8::new(0),
-            punch_level: AtomicU8::new(0),
             flight: ArrowFlight::new(),
             weapon: RwLock::new(None),
         }
@@ -413,6 +410,9 @@ impl EntityBase for ArrowEntity {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         Self::write_item_stack_nbt(&item_stack, nbt);
+        if let Some(weapon) = self.get_weapon_item().and_then(|stack| stack.to_nbt()) {
+            nbt.put_compound("weapon", weapon);
+        }
         nbt.put_bool("crit", self.is_critical.load(Ordering::Relaxed));
         nbt.put_double("damage", self.get_base_damage());
         self.flight.write_nbt(nbt);
@@ -424,6 +424,12 @@ impl EntityBase for ArrowEntity {
     }
 
     fn read_custom_nbt(&self, nbt: &pumpkin_nbt::compound::NbtCompound) {
+        *self
+            .weapon
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = nbt
+            .get_compound("weapon")
+            .and_then(ItemStack::read_item_stack);
         if let Some(item_stack) = Self::read_item_stack_nbt(nbt) {
             *self
                 .item_stack
@@ -653,7 +659,21 @@ impl ArrowEntity {
         let entity = self.get_entity();
         let world = entity.world.load();
         let velocity = entity.velocity.load();
-        let mut damage = (velocity.length() * self.get_base_damage())
+        let base_damage = self.get_base_damage();
+        let arrow_damage = self
+            .weapon
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(base_damage, |weapon| {
+                crate::enchantment::EnchantmentHelper::modify_damage_with_source(
+                    weapon,
+                    f64::from(base_damage as f32),
+                    Some(target.get_entity().entity_type),
+                    Some(entity.entity_type),
+                )
+            });
+        let mut damage = (f64::from(velocity.length() as f32) * arrow_damage)
             .clamp(0.0, f64::from(i32::MAX))
             .ceil() as i32;
 
@@ -770,8 +790,15 @@ impl ArrowEntity {
 
     /// Punch pushes the target along the arrow's flight, less for knockback resistant mobs.
     fn do_knockback(&self, living: &LivingEntity) {
-        let punch = self.punch_level.load(Ordering::Relaxed);
-        if punch == 0 {
+        let punch = self
+            .weapon
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .map_or(0.0, |weapon| {
+                crate::enchantment::EnchantmentHelper::modify_knockback(weapon, 0.0)
+            });
+        if punch <= 0.0 {
             return;
         }
         let resistance = (1.0
@@ -827,6 +854,105 @@ mod tests {
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
+
+    #[tokio::test]
+    async fn reloaded_arrow_applies_its_firing_bows_punch() -> Result<(), Box<dyn std::error::Error>>
+    {
+        use std::borrow::Cow;
+
+        use super::ArrowPickup;
+        use crate::entity::{Entity, EntityBase, ai::test_support, living::LivingEntity};
+        use pumpkin_data::{Enchantment, data_component_impl::EnchantmentsImpl};
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let spawn =
+            |entity_type| Entity::new(world.clone(), Vector3::new(0.5, 64.0, 0.5), entity_type);
+        let mut bow = ItemStack::new(1, &Item::BOW);
+        bow.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(&Enchantment::PUNCH, 2)]),
+        });
+        let arrow = ArrowEntity::new_shot_with_weapon(
+            spawn(&EntityType::ARROW),
+            &spawn(&EntityType::ILLUSIONER),
+            &ItemStack::new(1, &Item::ARROW),
+            &bow,
+            ArrowPickup::Disallowed,
+        );
+        arrow.entity.velocity.store(Vector3::new(1.5, -0.1, 0.0));
+        let mut nbt = NbtCompound::new();
+        arrow.write_nbt(&mut nbt);
+        let loaded = ArrowEntity::new(spawn(&EntityType::ARROW), None);
+        loaded.read_nbt_non_mut(&nbt);
+        let victim = LivingEntity::new(spawn(&EntityType::VILLAGER));
+        loaded.do_knockback(&victim);
+        assert!((victim.entity.velocity.load().x - 1.2).abs() < 1e-6);
+        assert!(
+            loaded
+                .get_weapon_item()
+                .is_some_and(|stack| stack.are_equal(&bow))
+        );
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn enchanted_arrow_damage_depends_on_the_entity_it_hits()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use std::{borrow::Cow, sync::Arc};
+
+        use crate::{
+            entity::{Entity, EntityBase, ai::test_support, living::LivingEntity},
+            item::items::projectile_weapon::ProjectileWeaponItem,
+        };
+        use pumpkin_data::{Enchantment, data_component_impl::EnchantmentsImpl};
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_util::math::vector3::Vector3;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        let pos = Vector3::new(0.5, 64.0, 0.5);
+        let shooter = Entity::new(world.clone(), pos, &EntityType::ILLUSIONER);
+        let mut weapon = ItemStack::new(1, &Item::BOW);
+        weapon.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![(&Enchantment::POWER, 3), (&Enchantment::SMITE, 2)]),
+        });
+        let hit = |arrow: &ArrowEntity, victim_type| {
+            let victim = Arc::new(LivingEntity::new(Entity::new(
+                world.clone(),
+                pos,
+                victim_type,
+            )));
+            arrow.entity.velocity.store(Vector3::new(1.0, 0.0, 0.0));
+            let initial = victim.health.load();
+            let target: Arc<dyn EntityBase> = victim.clone();
+            arrow.on_hit_entity(&target, pos);
+            initial - victim.health.load()
+        };
+        for (target_type, damage) in [(&EntityType::VILLAGER, 4.0), (&EntityType::SKELETON, 9.0)] {
+            let arrow = ProjectileWeaponItem::create_projectile(
+                world.clone(),
+                &shooter,
+                &weapon,
+                &ItemStack::new(1, &Item::ARROW),
+                false,
+                false,
+            );
+            assert_eq!(hit(&arrow, target_type), damage);
+        }
+
+        // Older Pumpkin arrows stored the enchanted damage and no firing weapon.
+        let mut saved = NbtCompound::new();
+        saved.put_double("damage", 4.0);
+        let legacy = ArrowEntity::new(Entity::new(world.clone(), pos, &EntityType::ARROW), None);
+        legacy.read_nbt_non_mut(&saved);
+        assert_eq!(hit(&legacy, &EntityType::VILLAGER), 4.0);
+        server.shutdown().await;
+        Ok(())
+    }
 
     fn tipped_payload(count: u8) -> ItemStack {
         let mut tipped = ItemStack::new(32, &Item::TIPPED_ARROW);
