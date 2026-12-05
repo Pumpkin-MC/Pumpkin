@@ -7,6 +7,7 @@ use std::{io::Write, sync::Arc};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_data::translation;
 use pumpkin_protocol::java::server::play::{
@@ -91,6 +92,55 @@ fn frame_packet(packet_id: i32, payload: &[u8]) -> Option<Bytes> {
     framed.write_var_int(&VarInt(packet_id)).ok()?;
     framed.extend_from_slice(payload);
     Some(framed.into())
+}
+
+fn inventory_update_scope(
+    mut data: &[u8],
+    version: JavaMinecraftVersion,
+) -> Option<super::InventoryUpdateScope> {
+    use super::InventoryUpdateScope::{Content, Cursor, PlayerSlot, Property, Slot};
+    use pumpkin_protocol::java::client::play::{
+        CSetContainerContent, CSetContainerProperty, CSetContainerSlot, CSetCursorItem,
+        CSetPlayerInventory,
+    };
+
+    let id = data.get_var_int().ok()?.0;
+    if id == CSetPlayerInventory::to_id(version) {
+        return Some(PlayerSlot(
+            usize::try_from(data.get_var_int().ok()?.0).ok()?,
+        ));
+    }
+    if id == CSetCursorItem::to_id(version) {
+        return Some(Cursor);
+    }
+    if id == CSetContainerContent::to_id(version) {
+        return Some(Content {
+            window: data.get_container_id(&version).ok()?.0,
+            includes_cursor: version >= JavaMinecraftVersion::V_1_17_1,
+        });
+    }
+    if id == CSetContainerSlot::to_id(version) {
+        let window = i32::from(data.get_container_id(&version).ok()?.0 as i8);
+        if version >= JavaMinecraftVersion::V_1_17_1 {
+            data.get_var_int().ok()?;
+        }
+        let slot = data.get_i16_be().ok()?;
+        return Some(match window {
+            -1 => Cursor,
+            -2 => PlayerSlot(usize::try_from(slot).ok()?),
+            _ => Slot {
+                window,
+                slot: i32::from(slot),
+            },
+        });
+    }
+    if id == CSetContainerProperty::to_id(version) {
+        return Some(Property {
+            window: data.get_container_id(&version).ok()?.0,
+            property: i32::from(data.get_i16_be().ok()?),
+        });
+    }
+    None
 }
 
 #[repr(C)]
@@ -511,7 +561,7 @@ impl JavaClient {
     }
 
     /// Queues packets a `PacketSentEvent` handler added, already in the client's format.
-    fn queue_extra_packets(&self, extras: Vec<Bytes>) {
+    fn queue_extra_packets(&self, extras: impl IntoIterator<Item = Bytes>) {
         for extra in extras {
             let Some(packet_len) = self.reserve_bytes(extra.len()) else {
                 return;
@@ -585,6 +635,60 @@ impl JavaClient {
             self.queue_extra_packets(extras);
         }
         queued
+    }
+
+    pub(crate) fn try_enqueue_packet_data_filtering<T>(
+        &self,
+        packet_data: Bytes,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        filter_stale_extra: impl Fn(Bytes) -> Option<Bytes>,
+    ) {
+        self.try_enqueue_packet_data_projecting(
+            packet_data,
+            lock_if_current,
+            |data, primary, guard| {
+                if guard.is_some() {
+                    Some(data)
+                } else if primary {
+                    None
+                } else {
+                    filter_stale_extra(data)
+                }
+            },
+            |_, _, _| {},
+        );
+    }
+
+    /// Project the observed primary and extras while holding the caller's validation guard.
+    /// The delivery callback runs only for bytes accepted by the send queue.
+    pub(crate) fn try_enqueue_packet_data_projecting<T>(
+        &self,
+        packet_data: Bytes,
+        validate: impl FnOnce() -> T,
+        mut project: impl FnMut(Bytes, bool, &T) -> Option<Bytes>,
+        mut delivered: impl FnMut(&Bytes, bool, &mut T),
+    ) {
+        if self.close_token.is_cancelled() {
+            return;
+        }
+        let (primary, extras) = self.translate_outgoing(packet_data, true);
+        let mut guard = validate();
+        let packets = primary
+            .into_iter()
+            .map(|data| (data, true))
+            .chain(extras.into_iter().map(|data| (data, false)));
+        for (data, is_primary) in packets {
+            let Some(data) = project(data, is_primary, &guard) else {
+                continue;
+            };
+            let Some(length) = self.reserve_bytes(data.len()) else {
+                break;
+            };
+            if !self.queue_outgoing(OutgoingPacket::normal(data.clone()), length) {
+                break;
+            }
+            delivered(&data, is_primary, &mut guard);
+        }
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
@@ -784,6 +888,289 @@ impl JavaClient {
 
     pub fn serialize_packet<P: ClientPacket>(&self, packet: &P) -> Result<Bytes, WritingError> {
         Self::serialize_packet_for_version(packet, CURRENT_MC_VERSION)
+    }
+
+    pub(crate) fn try_enqueue_inventory_update<P: ClientPacket>(
+        &self,
+        packet: &P,
+        context: Option<pumpkin_inventory::sync_handler::ScreenUpdateContext<'_>>,
+    ) {
+        self.try_enqueue_inventory_update_validated(packet, context, || Some(()));
+    }
+
+    pub(crate) fn try_enqueue_inventory_update_validated<P: ClientPacket, T>(
+        &self,
+        packet: &P,
+        context: Option<pumpkin_inventory::sync_handler::ScreenUpdateContext<'_>>,
+        validate: impl FnOnce() -> Option<T>,
+    ) {
+        if context.is_some_and(|context| context.lock_if_current().is_none()) {
+            return;
+        }
+        let Ok(data) = self.serialize_packet(packet) else {
+            return;
+        };
+        let origin = inventory_update_scope(&data, CURRENT_MC_VERSION);
+        let version = self.version.load();
+        let player = self.player.load_full();
+        let mut repair_personal_content = false;
+        self.try_enqueue_packet_data_projecting(
+            data,
+            || match context {
+                Some(context) => context
+                    .lock_for_delivery(validate)
+                    .map(|(menu, state)| (Some(menu), state)),
+                None => validate().map(|state| (None, state)),
+            },
+            |data, primary, current| {
+                use super::InventoryUpdateScope::{Content, PlayerSlot, Slot};
+                if current.is_some() {
+                    return Some(data);
+                }
+                if primary {
+                    return None;
+                }
+                let Some((origin, extra)) = origin.zip(inventory_update_scope(&data, version))
+                else {
+                    return Some(data);
+                };
+                if !self.inventory_update_overlaps(origin, extra, context) {
+                    return Some(data);
+                }
+                if matches!(extra, Content { window: 0, .. }) {
+                    repair_personal_content |= match origin {
+                        PlayerSlot(_) => true,
+                        Slot { window: 0, slot } => {
+                            pumpkin_inventory::screen_handler::player_screen_inventory_index(slot)
+                                .is_some()
+                        }
+                        _ => false,
+                    };
+                }
+                None
+            },
+            |_, _, _| {},
+        );
+        if repair_personal_content && let Some(player) = player.as_ref().as_ref() {
+            self.repair_personal_content(player, version);
+        }
+    }
+
+    pub(crate) fn retry_personal_content(&self, player: &Player) {
+        if player
+            .java_personal_content_repair_pending
+            .swap(false, Ordering::Relaxed)
+        {
+            self.repair_personal_content(player, self.version.load());
+        }
+    }
+
+    fn repair_personal_content(&self, player: &Player, version: JavaMinecraftVersion) {
+        use pumpkin_protocol::{
+            codec::item_stack_seralizer::ItemStackSerializer,
+            java::client::play::CSetContainerContent,
+        };
+
+        // The extra can contain stale siblings and a stale cursor. Translate a live snapshot
+        // outside the inventory locks, then validate the entire snapshot through queueing.
+        for _ in 0..2 {
+            if self.close_token.is_cancelled() {
+                return;
+            }
+            let snapshot = Self::with_personal_inventory_snapshot(
+                player,
+                |revision, epoch, slots, carried| (revision, epoch, slots, carried.clone()),
+            );
+            let Some((revision, epoch, slots, carried)) =
+                Self::finish_personal_snapshot(player, snapshot)
+            else {
+                return;
+            };
+            let items = slots
+                .iter()
+                .map(|stack| ItemStackSerializer(std::borrow::Cow::Borrowed(stack)))
+                .collect::<Vec<_>>();
+            let cursor = ItemStackSerializer(std::borrow::Cow::Borrowed(&carried));
+            let packet =
+                CSetContainerContent::new(0.into(), VarInt(revision as i32), &items, &cursor);
+            let Ok(packet) = self.serialize_packet(&packet) else {
+                return;
+            };
+            let (primary, extras) = self.translate_outgoing(packet, false);
+            let Some(packet) = primary.into_iter().chain(extras).find(|packet| {
+                matches!(
+                    inventory_update_scope(packet, version),
+                    Some(super::InventoryUpdateScope::Content { window: 0, .. })
+                )
+            }) else {
+                return;
+            };
+            let delivered = Self::with_personal_inventory_snapshot(
+                player,
+                |current_revision, current_epoch, current_slots, current_cursor| {
+                    if current_revision != revision
+                        || current_epoch != epoch
+                        || current_slots.len() != slots.len()
+                        || !current_cursor.are_equal(&carried)
+                        || !current_slots
+                            .iter()
+                            .zip(&slots)
+                            .all(|(current, old)| current.are_equal(old))
+                    {
+                        return false;
+                    }
+                    let current_player = self.player.load();
+                    if self.version.load() == version
+                        && current_player
+                            .as_ref()
+                            .as_ref()
+                            .is_some_and(|current| std::ptr::eq(current.as_ref(), player))
+                        && let Some(length) = self.reserve_bytes(packet.len())
+                    {
+                        self.queue_outgoing(OutgoingPacket::normal(packet), length);
+                    }
+                    true
+                },
+            );
+            if Self::finish_personal_snapshot(player, delivered) != Some(false) {
+                return;
+            }
+        }
+        player
+            .java_personal_content_repair_pending
+            .store(true, Ordering::Relaxed);
+    }
+
+    fn finish_personal_snapshot<T>(player: &Player, snapshot: Result<Option<T>, ()>) -> Option<T> {
+        snapshot.unwrap_or_else(|()| {
+            player
+                .java_personal_content_repair_pending
+                .store(true, Ordering::Relaxed);
+            None
+        })
+    }
+
+    fn with_personal_inventory_snapshot<T>(
+        player: &Player,
+        visit: impl FnOnce(u32, u64, Vec<ItemStack>, &ItemStack) -> T,
+    ) -> Result<Option<T>, ()> {
+        use pumpkin_inventory::screen_handler::{
+            SharedScreenHandler, player_screen_inventory_index,
+        };
+
+        let personal: SharedScreenHandler = player.player_screen_handler.clone();
+        let active = player.current_screen_handler.try_lock().map_err(|_| ())?;
+        if !Arc::ptr_eq(&active, &personal) {
+            return Ok(None);
+        }
+        let screen = personal.try_lock().map_err(|_| ())?;
+        let screen = screen.get_behaviour();
+        let cursor = screen.cursor_stack.try_lock().map_err(|_| ())?;
+        let inventory = player.inventory().try_lock_for_delivery().ok_or(())?;
+        let slots = screen
+            .slots
+            .iter()
+            .enumerate()
+            .map(|(index, slot)| {
+                player_screen_inventory_index(index as i32).map_or_else(
+                    || Some(slot.get_stack()),
+                    |physical| inventory.get(physical).cloned(),
+                )
+            })
+            .collect::<Option<Vec<_>>>();
+        Ok(slots.map(|slots| {
+            visit(
+                screen.revision.load(Ordering::Relaxed),
+                screen.sync_epoch(),
+                slots,
+                &cursor,
+            )
+        }))
+    }
+
+    fn inventory_update_overlaps(
+        &self,
+        origin: super::InventoryUpdateScope,
+        extra: super::InventoryUpdateScope,
+        context: Option<pumpkin_inventory::sync_handler::ScreenUpdateContext<'_>>,
+    ) -> bool {
+        use super::InventoryUpdateScope::{Content, PlayerSlot, Slot};
+        if origin.overlaps(extra) {
+            return true;
+        }
+        let physical = |scope| match scope {
+            PlayerSlot(index) => Some(index),
+            Slot { window: 0, slot } => {
+                pumpkin_inventory::screen_handler::player_screen_inventory_index(slot)
+            }
+            _ => None,
+        };
+        if let Some(index_in_origin) = physical(origin) {
+            return physical(extra).map_or_else(
+                || self.menu_overlaps_player_slot(extra, index_in_origin),
+                |index| index == index_in_origin,
+            );
+        }
+        let Some(index) = physical(extra) else {
+            return false;
+        };
+        let Some(context) = context else {
+            return false;
+        };
+        if !matches!(origin, Content { .. } | Slot { .. }) {
+            return false;
+        }
+        let player = self.player.load();
+        let Some(player) = player.as_ref() else {
+            return false;
+        };
+        let inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
+            player.inventory().clone();
+        let screen = context
+            .screen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        screen
+            .get_slot_index(&inventory, index)
+            .is_some_and(|index| {
+                matches!(origin, Content { .. })
+                    || matches!(origin, Slot { slot, .. } if slot == index as i32)
+            })
+    }
+
+    fn menu_overlaps_player_slot(&self, update: super::InventoryUpdateScope, index: usize) -> bool {
+        use super::InventoryUpdateScope::{Content, Slot};
+        let (Content { window, .. } | Slot { window, .. }) = update else {
+            return false;
+        };
+        if window == 0 {
+            return matches!(update, Content { .. })
+                && index
+                    <= pumpkin_inventory::player::player_inventory::PlayerInventory::OFF_HAND_SLOT;
+        }
+        if window < 0 {
+            return false;
+        }
+        let player = self.player.load();
+        let Some(player) = player.as_ref() else {
+            return false;
+        };
+        let active = player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let screen = active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let inventory: Arc<dyn pumpkin_inventory::inventory::Inventory> =
+            player.inventory().clone();
+        i32::from(screen.sync_id()) == window
+            && screen
+                .get_slot_index(&inventory, index)
+                .is_some_and(|index| {
+                    matches!(update, Content { .. })
+                        || matches!(update, Slot { slot, .. } if slot == index as i32)
+                })
     }
 
     /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
