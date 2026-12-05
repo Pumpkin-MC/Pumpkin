@@ -3640,6 +3640,12 @@ impl Player {
                         &batch,
                         &world.encoded_chunk_cache,
                     );
+                    #[cfg(feature = "monitoring")]
+                    let transmission = world
+                        .level
+                        .monitoring
+                        .get()
+                        .map(|m| m.start(pumpkin_world::monitoring::Work::Transmission));
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
                     let sent = self.chunk_sender.try_lock().map_or_else(
                         |_| Vec::new(),
@@ -3648,6 +3654,8 @@ impl Player {
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
+                    #[cfg(feature = "monitoring")]
+                    drop(transmission);
                     self.pair_entities_in_chunks(&world, &sent);
                 }
                 ClientPlatform::Bedrock(bedrock) => {
@@ -3665,6 +3673,11 @@ impl Player {
                                 .into_iter()
                                 .map(|c| ((c.position, c.delivery_token), c.chunk))
                                 .unzip();
+                            #[cfg(feature = "monitoring")]
+                            let _transmission =
+                                world.level.monitoring.get().map(|m| {
+                                    m.start(pumpkin_world::monitoring::Work::Transmission)
+                                });
                             let outcome = bedrock.send_chunks(&chunks, Some(current_epoch)).await;
                             let (deliveries, dropped): (Vec<_>, Vec<_>) = deliveries
                                 .into_iter()
