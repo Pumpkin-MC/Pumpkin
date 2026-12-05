@@ -1,4 +1,5 @@
 use pumpkin_data::BlockState;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_util::math::position::BlockPos;
@@ -11,6 +12,7 @@ use crate::entity::{
         skeleton::SkeletonEntityBase,
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
+    projectile::arrow::ArrowEntity,
 };
 use crate::world::World;
 
@@ -62,6 +64,11 @@ impl Mob for StraySkeletonEntity {
 
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityStrayStep, 0.15, 1.0);
+    }
+
+    fn get_arrow(&self, arrow: ArrowEntity) -> ArrowEntity {
+        // Vanilla `Stray.getArrow`.
+        super::arrow_with_effect(arrow, &StatusEffect::SLOWNESS, 600)
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
