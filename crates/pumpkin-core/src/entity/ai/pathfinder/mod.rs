@@ -39,6 +39,8 @@ pub struct PathFinder {
     max_visited_nodes: usize,
     open_set: BinaryHeap,
     neighbors_buf: Vec<Node>,
+    #[cfg(feature = "monitoring")]
+    measured_queue_peak: usize,
 }
 
 impl PathFinder {
@@ -48,7 +50,14 @@ impl PathFinder {
             max_visited_nodes,
             open_set: BinaryHeap::new(),
             neighbors_buf: Vec::with_capacity(32),
+            #[cfg(feature = "monitoring")]
+            measured_queue_peak: 0,
         }
+    }
+
+    #[cfg(feature = "monitoring")]
+    const fn set_measured_queue_peak(&mut self, peak: usize) {
+        self.measured_queue_peak = peak;
     }
 
     pub const fn set_max_visited_nodes(&mut self, max_visited_nodes: usize) {
@@ -87,6 +96,8 @@ impl PathFinder {
         max_visited_nodes_multiplier: f32,
     ) -> Option<Path> {
         self.open_set.clear();
+        #[cfg(feature = "monitoring")]
+        self.set_measured_queue_peak(0);
         self.neighbors_buf.clear();
         if targets.is_empty() {
             return None;
@@ -121,6 +132,8 @@ impl PathFinder {
                 break;
             }
 
+            #[cfg(feature = "monitoring")]
+            self.set_measured_queue_peak(self.measured_queue_peak.max(self.open_set.len()));
             let Some(mut current) = self.open_set.pop() else {
                 break;
             };
@@ -716,6 +729,13 @@ impl PathNavigation {
         targets: &[BlockPos],
         reach_range: i32,
     ) -> Option<Path> {
+        #[cfg(feature = "monitoring")]
+        let monitored_world = entity.entity.world.load();
+        #[cfg(feature = "monitoring")]
+        let _timer = monitored_world
+            .monitoring_activity
+            .get()
+            .map(|m| m.timer(crate::monitoring::activity::Stage::Pathfinding));
         let world_change = self.prepare_evaluator(entity);
 
         let max_path_length = self.mob_max_follow_range(entity);
@@ -740,6 +760,10 @@ impl PathNavigation {
             reach_range,
             self.max_visited_nodes_multiplier,
         );
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = monitored_world.monitoring_activity.get() {
+            metrics.path_queue(finder.measured_queue_peak.max(finder.open_set.len()));
+        }
         self.evaluator.done();
         if let Some(on_done) = self.on_pathfinding_done {
             on_done(entity, self);

@@ -545,6 +545,13 @@ impl MobEntity {
 
     /// Vanilla `Mob.serverAiStep`: sensing, goals, navigation and controls.
     pub fn server_ai_step(&self, mob: &dyn Mob, caller: &dyn EntityBase) {
+        #[cfg(feature = "monitoring")]
+        let monitored_world = self.living_entity.entity.world.load();
+        #[cfg(feature = "monitoring")]
+        let _activity_timer = monitored_world
+            .monitoring_activity
+            .get()
+            .and_then(|m| m.sampled_timer(crate::monitoring::activity::Stage::EntityAi));
         self.living_entity.no_action_time.fetch_add(1, Relaxed);
         let tick_count = self.living_entity.entity.tick_count.load(Relaxed);
         let entity_id = self.living_entity.entity.entity_id;
@@ -876,6 +883,11 @@ impl MobEntity {
 
     pub fn tick_brain(&self, mob: &dyn Mob) {
         let world = self.living_entity.entity.world.load_full();
+        #[cfg(feature = "monitoring")]
+        let _timer = world
+            .monitoring_activity
+            .get()
+            .and_then(|m| m.sampled_timer(crate::monitoring::activity::Stage::EntityAi));
         if self.run_brain_callbacks(mob, &world, Brain::begin_tick) == BrainCallbackResult::Complete
             && self.brain_refresh_requested.swap(false, Ordering::AcqRel)
         {
