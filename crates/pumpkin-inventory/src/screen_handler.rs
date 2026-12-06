@@ -406,6 +406,11 @@ pub trait ScreenHandler: Send + Sync {
         self.default_on_closed(player);
     }
 
+    /// Takes an item to drop after the closed menu has been detached.
+    fn take_close_drop(&mut self) -> ItemStack {
+        ItemStack::EMPTY.clone()
+    }
+
     /// Default close behavior - drops the cursor item.
     fn default_on_closed(&mut self, player: &dyn InventoryPlayer) {
         let behaviour = self.get_behaviour_mut();
