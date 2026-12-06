@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicBool, Ordering},
@@ -136,6 +137,10 @@ impl InteractionEntity {
 }
 
 impl EntityBase for InteractionEntity {
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_float(
             "width",

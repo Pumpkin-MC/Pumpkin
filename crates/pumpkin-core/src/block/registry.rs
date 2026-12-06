@@ -174,11 +174,9 @@ use crate::block::blocks::wither_skull::WitherSkeletonSkullBlock;
 use crate::block::fluid::lava::FlowingLava;
 use crate::block::fluid::water::FlowingWater;
 use crate::block::{
-    BlockBehaviour, BlockHitResult, BlockMetadata, BonemealArgs, FluidMetadata,
+    BlockBehaviour, BlockHitResult, BlockMetadata, BonemealArgs, BounceOnArgs, FluidMetadata,
     GetInsideCollisionShapeArgs, GetScreenHandlerFactoryArgs, OnEntityCollisionArgs,
     OnEntityStepArgs, OnLandedUponArgs, OnProjectileHitArgs, PathComputationType,
-    UpdateEntityMovementAfterFallOnArgs, bounce_entity_after_fall,
-    stop_vertical_movement_after_fall,
 };
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
@@ -993,7 +991,6 @@ impl BlockRegistry {
         entity: &dyn EntityBase,
         position: &BlockPos,
         state: &BlockState,
-        below_supporting_block: bool,
     ) {
         if let Some(pumpkin_block) = self.get_pumpkin_block(block.id) {
             pumpkin_block.on_entity_step(OnEntityStepArgs {
@@ -1002,7 +999,6 @@ impl BlockRegistry {
                 state,
                 position,
                 entity,
-                below_supporting_block,
             });
         }
     }
@@ -1260,7 +1256,9 @@ impl BlockRegistry {
         notify: bool,
     ) {
         let state = world.get_block_state(position);
+        // Vanilla `MovingPistonBlock.newBlockEntity` is null: the piston adds the moving block.
         if state.has_block_entity()
+            && block != &Block::MOVING_PISTON
             && world.get_block_entity(position).is_none()
             && let Some(entity) =
                 crate::block::entities::create_block_entity_for_state(state.id, *position)
@@ -1318,15 +1316,24 @@ impl BlockRegistry {
         }
     }
 
-    pub fn update_entity_movement_after_fall_on(&self, block: &Block, entity: &dyn EntityBase) {
+    pub fn bounce_on(
+        &self,
+        world: &Arc<World>,
+        block: &Block,
+        state: &BlockState,
+        position: &BlockPos,
+        entity: &dyn EntityBase,
+        fall_distance: f64,
+    ) {
         if let Some(pumpkin_block) = self.get_pumpkin_block(block.id) {
-            pumpkin_block.update_entity_movement_after_fall_on(
-                UpdateEntityMovementAfterFallOnArgs { block, entity },
-            );
-        } else if block.bounce_restitution > 0.0 {
-            bounce_entity_after_fall(entity, f64::from(block.bounce_restitution));
-        } else {
-            stop_vertical_movement_after_fall(entity);
+            pumpkin_block.bounce_on(BounceOnArgs {
+                world,
+                block,
+                state,
+                position,
+                entity,
+                fall_distance,
+            });
         }
     }
 
@@ -1495,6 +1502,37 @@ impl BlockRegistry {
                 notify,
             });
         }
+    }
+
+    /// Vanilla `PistonStructureResolver.isSticky`.
+    #[must_use]
+    pub fn is_sticky(&self, block: &Block) -> bool {
+        self.get_pumpkin_block(block.id)
+            .is_some_and(|behaviour| behaviour.is_sticky())
+    }
+
+    /// Vanilla `PistonStructureResolver.canStickToEachOther`.
+    #[must_use]
+    pub fn can_stick_to_each_other(&self, block: &Block, other: &Block) -> bool {
+        let can_stick_to = |from: &Block, to: &Block| {
+            self.get_pumpkin_block(from.id)
+                .is_none_or(|behaviour| behaviour.can_stick_to(to))
+        };
+        can_stick_to(block, other)
+            && can_stick_to(other, block)
+            && (self.is_sticky(block) || self.is_sticky(other))
+    }
+
+    #[must_use]
+    pub fn launches_entities_when_moved(&self, block: &Block) -> bool {
+        self.get_pumpkin_block(block.id)
+            .is_some_and(|behaviour| behaviour.launches_entities_when_moved())
+    }
+
+    #[must_use]
+    pub fn is_sticky_for_entities(&self, block: &Block) -> bool {
+        self.get_pumpkin_block(block.id)
+            .is_some_and(|behaviour| behaviour.is_sticky_for_entities())
     }
 
     #[inline]

@@ -446,7 +446,7 @@ impl EntityBase for ShulkerBulletEntity {
             ClipBlock::Collider,
         );
         entity.set_pos(entity.pos.load() + vel);
-        entity.tick_block_collisions(caller);
+        entity.apply_effects_from_blocks(caller);
 
         if let Some(hit) = hit
             && entity.is_alive()

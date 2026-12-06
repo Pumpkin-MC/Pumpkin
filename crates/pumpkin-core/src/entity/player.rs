@@ -340,7 +340,7 @@ use super::hunger::HungerManager;
 use super::item::ItemEntity;
 use super::living::LivingEntity;
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
-use super::{Entity, EntityBase, GearDamage, NBTStorage, NBTStorageInit};
+use super::{Entity, EntityBase, GearDamage, MoverType, NBTStorage, NBTStorageInit};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
@@ -4046,6 +4046,10 @@ impl Player {
         on_ground: bool,
         horizontal_collision: bool,
     ) {
+        // Vanilla `setOnGroundWithMovement` / `doCheckFallDamage`
+        self.living_entity
+            .entity
+            .check_supporting_block(self, on_ground, movement);
         // Vanilla `handlePlayerKnownMovement`
         let last_move = self.living_entity.entity.movement.swap(movement);
         if self.is_flying()
@@ -4059,7 +4063,7 @@ impl Player {
             && on_ground
             && fall_distance > 0.0
         {
-            let pos = self.living_entity.entity.get_pos_with_y_offset(0.2).0;
+            let pos = self.living_entity.entity.get_on_pos_legacy();
             let on_state = self.world().get_block_state(&pos);
             let centered = Vector3::new(
                 f64::from(pos.0.x) + 0.5,
@@ -7968,80 +7972,6 @@ impl Player {
         }
     }
 
-    /// Returns the main non-air `BlockPos` underneath the player.
-    pub fn get_supporting_block_pos(&self) -> Option<BlockPos> {
-        let entity = self.get_entity();
-        let entity_pos = entity.pos.load();
-        let aabb = entity.bounding_box.load();
-        let world = self.world();
-
-        // Create the thin bounding box directly underneath the entity's feet
-        let footprint = BoundingBox::new(
-            Vector3::new(aabb.min.x, aabb.min.y - 1.0e-6, aabb.min.z),
-            Vector3::new(aabb.max.x, aabb.min.y, aabb.max.z),
-        );
-
-        let min_pos = footprint.min_block_pos();
-        let max_pos = footprint.max_block_pos();
-
-        let mut closest_candidate = None;
-        let mut min_dist_sq = f64::MAX;
-
-        // Iterate through candidates
-        for pos in BlockPos::iterate(min_pos, max_pos) {
-            let (_, state) = world.get_block_and_state(&pos);
-
-            // Only consider physical blocks
-            if state.is_air() {
-                continue;
-            }
-
-            // Calculate distance squared from the block's center to the entity's position
-            let block_center_x = f64::from(pos.0.x) + 0.5;
-            let block_center_y = f64::from(pos.0.y) + 0.5;
-            let block_center_z = f64::from(pos.0.z) + 0.5;
-
-            let dx = block_center_x - entity_pos.x;
-            let dy = block_center_y - entity_pos.y;
-            let dz = block_center_z - entity_pos.z;
-            let dist_sq = dx * dx + dy * dy + dz * dz;
-
-            // Pick the block with the smallest distance
-            if dist_sq < min_dist_sq {
-                min_dist_sq = dist_sq;
-                closest_candidate = Some(pos);
-            } else if (dist_sq - min_dist_sq).abs() < f64::EPSILON {
-                // If the distance is the same, pick the block with the smallest y, then z, then x
-                if let Some(best_pos) = closest_candidate {
-                    let is_smaller = pos.0.y < best_pos.0.y
-                        || (pos.0.y == best_pos.0.y && pos.0.z < best_pos.0.z)
-                        || (pos.0.y == best_pos.0.y
-                            && pos.0.z == best_pos.0.z
-                            && pos.0.x < best_pos.0.x);
-
-                    if is_smaller {
-                        closest_candidate = Some(pos);
-                    }
-                }
-            }
-        }
-
-        // Return the closest block if we found one
-        if closest_candidate.is_some() {
-            return closest_candidate;
-        }
-
-        // Fallback to the block directly underneath the player's position if no candidates were found
-        let fallback_pos = BlockPos::new(
-            entity_pos.x.floor() as i32,
-            (entity_pos.y - 0.2).floor() as i32,
-            entity_pos.z.floor() as i32,
-        );
-
-        let state = world.get_block_state(&fallback_pos);
-        (!state.is_air()).then_some(fallback_pos)
-    }
-
     pub fn get_command_source(self: &Arc<Self>, server: &Arc<Server>) -> CommandSource {
         CommandSender::Player(self.clone()).into_source(server)
     }
@@ -8305,6 +8235,13 @@ impl NBTStorageInit for EnderChestInventory {}
 impl EntityBase for Player {
     fn get_gravity(&self) -> f64 {
         self.living_entity.get_gravity()
+    }
+
+    /// The client moves the player itself; only pistons move it on the server.
+    fn move_by(&self, _caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
+        if mover == MoverType::Piston {
+            self.apply_piston_move(motion);
+        }
     }
 
     fn can_hit(&self) -> bool {
