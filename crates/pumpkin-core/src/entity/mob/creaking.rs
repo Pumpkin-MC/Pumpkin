@@ -32,7 +32,7 @@ use crate::{
             pathfinder::node::PathType,
         },
         custom_sound::CustomSound,
-        mob::{Mob, MobEntity},
+        mob::{Mob, MobEntity, spawn::SpawnRuleLevel},
     },
     plugin::{
         PluginManager,
@@ -250,9 +250,8 @@ impl Mob for CreakingEntity {
         !self.is_heart_bound()
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        let entity = self.get_entity();
-        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
+    fn get_walk_target_value_in(&self, _pos: &BlockPos, _level: &dyn SpawnRuleLevel) -> f32 {
+        0.0
     }
 
     fn conservative_block_read_radius(&self) -> f64 {

@@ -893,8 +893,8 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(())
     }
 
-    fn get_world_age(&mut self, world: Resource<World>) -> wasmtime::Result<u64> {
-        Ok(self.get(&world)?.get_world_age() as u64)
+    fn get_world_age(&mut self, world: Resource<World>) -> wasmtime::Result<i64> {
+        Ok(self.get(&world)?.get_world_age())
     }
 
     fn get_dimension(&mut self, world: Resource<World>) -> wasmtime::Result<String> {
@@ -1009,9 +1009,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
     ) -> wasmtime::Result<()> {
         let world_ref = self.get(&world)?;
         let sound_data = from_wit_sound(sound)?;
-
         let internal_category = from_wit_sound_category(category);
-
         world_ref.play_sound_raw(
             sound_data as u16,
             internal_category,
@@ -1057,9 +1055,9 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             pumpkin_data::particle::Particle::from_id(particle as u16).ok_or_else(|| {
                 wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
             })?;
-
         world_ref.spawn_particle(
             pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
+            // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
             pumpkin_util::math::vector3::Vector3::new(
                 offset.0 as f32,
                 offset.1 as f32,
@@ -1069,6 +1067,66 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             count,
             particle_data,
         );
+        Ok(())
+    }
+
+    fn play_sound_with_seed(
+        &mut self,
+        world: Resource<World>,
+        sound: pumpkin::plugin::sounds::Sound,
+        category: pumpkin::plugin::sounds::SoundCategory,
+        pos: pumpkin::plugin::common::Position,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) -> wasmtime::Result<()> {
+        let world_ref = self.get(&world)?;
+        let sound_data = from_wit_sound(sound)?;
+        let internal_category = from_wit_sound_category(category);
+        let vec = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
+        world_ref.play_sound_raw_with_seed(
+            sound_data as u16,
+            internal_category,
+            &vec,
+            volume,
+            pitch,
+            seed,
+        );
+        Ok(())
+    }
+
+    fn spawn_particle_raw(
+        &mut self,
+        world: Resource<World>,
+        particle: pumpkin::plugin::particles::Particle,
+        force: bool,
+        pos: pumpkin::plugin::common::Position,
+        offset: pumpkin::plugin::common::Position,
+        max_speed: f32,
+        count: i32,
+        data: Vec<u8>,
+    ) -> wasmtime::Result<()> {
+        let world_ref = self.get(&world)?;
+        let particle_data =
+            pumpkin_data::particle::Particle::from_id(particle as u16).ok_or_else(|| {
+                wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
+            })?;
+        let packet = pumpkin_protocol::java::client::play::CParticle::new(
+            force,
+            false,
+            pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
+            // Java `CParticle` encodes `offset` as `f32` while WIT uses `position` (`f64`).
+            pumpkin_util::math::vector3::Vector3::new(
+                offset.0 as f32,
+                offset.1 as f32,
+                offset.2 as f32,
+            ),
+            max_speed,
+            count,
+            pumpkin_protocol::codec::var_int::VarInt(particle_data as i32),
+            &data,
+        );
+        world_ref.broadcast_packet_all(&packet);
         Ok(())
     }
 
@@ -1362,12 +1420,35 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let world_ref = self.get(&world)?.clone();
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
 
-        let Some(entity) = world_ref.get_block_entity(&internal_pos) else {
+        let mut nbt = if let Some(entity) = world_ref.get_block_entity(&internal_pos) {
+            let mut nbt = pumpkin_nbt::NbtCompound::new();
+            entity.write_internal(&mut nbt);
+            nbt
+        } else if let Some(pending) = world_ref
+            .level
+            .read_chunk_sync(&internal_pos.chunk_position(), |chunk| {
+                chunk
+                    .pending_block_entities
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&internal_pos)
+                    .cloned()
+            })
+            .flatten()
+        {
+            pending
+        } else {
             return Ok(None);
         };
 
-        let mut nbt = pumpkin_nbt::NbtCompound::new();
-        entity.write_internal(&mut nbt);
+        if !nbt.child_tags.contains_key("PumpkinCustomData")
+            && let Some(custom_data) = world_ref.custom_block_entity_data.get(&internal_pos)
+        {
+            nbt.put(
+                "PumpkinCustomData",
+                pumpkin_nbt::tag::NbtTag::Compound(custom_data.clone()),
+            );
+        }
 
         let bytes = pumpkin_nbt::Nbt::from(nbt).write_unnamed();
         Ok(Some(bytes.to_vec()))
@@ -1390,46 +1471,48 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             .map_err(|e| wasmtime::Error::msg(format!("Invalid NBT: {e}")))?
             .root_tag;
 
+        if world_ref
+            .level
+            .read_chunk_sync(&internal_pos.chunk_position(), |_| ())
+            .is_none()
+        {
+            return Ok(Err("Chunk is not loaded".to_string()));
+        }
+
         // Override NBT position with the caller-provided position so tile
         // entities land at the correct coordinates during schematic pastes.
         nbt.put_int("x", pos.x);
         nbt.put_int("y", pos.y);
         nbt.put_int("z", pos.z);
 
+        let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt) else {
+            return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
+        };
+
+        let current = world_ref.get_registered_block_entity(&internal_pos);
+        // The block decides the block entity type, as in vanilla.
+        if let Some(current) = &current
+            && block_entity.resource_location() != current.resource_location()
+        {
+            return Ok(Err(format!(
+                "NBT id {} does not match the block entity {} at this position",
+                block_entity.resource_location(),
+                current.resource_location()
+            )));
+        }
+
         // A loaded block entity never reads the pending NBT again, so swap in
         // a new one like `/clone` does, which also sends it to clients.
-        if let Some(current) = world_ref.get_block_entity(&internal_pos) {
-            let Some(block_entity) = pumpkin_core::block::entities::block_entity_from_nbt(&nbt)
-            else {
-                return Ok(Err("NBT is not a valid block entity".to_string()));
-            };
-            // The block decides the block entity type, as in vanilla.
-            if block_entity.resource_location() != current.resource_location() {
-                return Ok(Err(format!(
-                    "NBT id {} does not match the block entity {} at this position",
-                    block_entity.resource_location(),
-                    current.resource_location()
-                )));
-            }
+        if current.is_some() {
             // Open screens hold the old block entity's inventory, and clicks
             // there would no longer reach the block.
             world_ref.close_container_screens_at(&internal_pos);
-            if !world_ref.replace_block_entity(&current, block_entity) {
-                return Ok(Err(
-                    "The block entity changed while closing its screens".to_string()
-                ));
-            }
-            // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
-            world_ref.update_neighbour_for_output_signal(
-                &internal_pos,
-                world_ref.get_block(&internal_pos),
-            );
-            return Ok(Ok(()));
         }
-
-        // Use add_block_entity_nbt for lazy loading — avoids broadcasting
-        // a packet per tile entity during bulk operations.
-        world_ref.add_block_entity_nbt(internal_pos, &nbt);
+        if !world_ref.restore_block_entity(current.as_ref(), &block_entity, &nbt) {
+            return Ok(Err(
+                "Block entity NBT could not be applied at this position".to_string(),
+            ));
+        }
         Ok(Ok(()))
     }
 
@@ -1536,9 +1619,97 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(())
     }
 
+    fn set_world_age(&mut self, world: Resource<World>, age: i64) -> wasmtime::Result<()> {
+        let world_res = self.get(&world)?;
+        let level_time = {
+            let mut lt = world_res.level_time.lock_ignore_poison();
+            lt.world_age = age.max(0);
+            lt.clone()
+        };
+        level_time.send_time(world_res);
+        Ok(())
+    }
+
+    fn get_difficulty(
+        &mut self,
+        world: Resource<World>,
+    ) -> wasmtime::Result<pumpkin::plugin::world::WorldDifficulty> {
+        let world_res = self.get(&world)?;
+        Ok(match world_res.level_info.load().difficulty {
+            pumpkin_util::Difficulty::Peaceful => pumpkin::plugin::world::WorldDifficulty::Peaceful,
+            pumpkin_util::Difficulty::Easy => pumpkin::plugin::world::WorldDifficulty::Easy,
+            pumpkin_util::Difficulty::Normal => pumpkin::plugin::world::WorldDifficulty::Normal,
+            pumpkin_util::Difficulty::Hard => pumpkin::plugin::world::WorldDifficulty::Hard,
+        })
+    }
+
+    fn set_difficulty(
+        &mut self,
+        world: Resource<World>,
+        difficulty: pumpkin::plugin::world::WorldDifficulty,
+    ) -> wasmtime::Result<()> {
+        let world_res = self.get(&world)?;
+        let diff = match difficulty {
+            pumpkin::plugin::world::WorldDifficulty::Peaceful => pumpkin_util::Difficulty::Peaceful,
+            pumpkin::plugin::world::WorldDifficulty::Easy => pumpkin_util::Difficulty::Easy,
+            pumpkin::plugin::world::WorldDifficulty::Normal => pumpkin_util::Difficulty::Normal,
+            pumpkin::plugin::world::WorldDifficulty::Hard => pumpkin_util::Difficulty::Hard,
+        };
+        world_res.set_difficulty(diff);
+        Ok(())
+    }
+
+    fn get_heightmap_height(
+        &mut self,
+        world: Resource<World>,
+        heightmap: pumpkin::plugin::world::HeightmapType,
+        x: i32,
+        z: i32,
+    ) -> wasmtime::Result<i32> {
+        let world_res = self.get(&world)?;
+        let heightmap_type = match heightmap {
+            pumpkin::plugin::world::HeightmapType::WorldSurface => ChunkHeightmapType::WorldSurface,
+            pumpkin::plugin::world::HeightmapType::MotionBlocking => {
+                ChunkHeightmapType::MotionBlocking
+            }
+            pumpkin::plugin::world::HeightmapType::MotionBlockingNoLeaves => {
+                ChunkHeightmapType::MotionBlockingNoLeaves
+            }
+        };
+        Ok(world_res.get_heightmap_height(heightmap_type, x, z))
+    }
+
+    fn remove_block_entity(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<()> {
+        let world_res = self.get(&world)?;
+        let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
+        world_res.remove_block_entity(&internal_pos);
+        world_res.close_container_screens_at(&internal_pos);
+        Ok(())
+    }
+
     fn drop(&mut self, rep: Resource<World>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
+}
+
+async fn spawn_entity_with_rotation(
+    accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
+    world: Arc<pumpkin_core::world::World>,
+    entity: Arc<dyn pumpkin_core::entity::EntityBase>,
+    yaw: f32,
+    pitch: f32,
+) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
+    entity.get_entity().set_rotation(yaw, pitch);
+    let spawned = Arc::clone(&entity);
+    let registered = run_blocking(accessor, move || world.spawn_entity(spawned)).await?;
+    if !registered {
+        return Ok(None);
+    }
+    accessor.add_res(entity).map(Some)
 }
 
 impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<PluginHostState> {
@@ -1931,6 +2102,72 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             );
         })
         .await
+    }
+
+    async fn spawn_entity_with_uuid(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        entity_type: pumpkin::plugin::entity_types::EntityType,
+        pos: pumpkin::plugin::common::Position,
+        id: pumpkin::plugin::uuid::Uuid,
+        yaw: f32,
+        pitch: f32,
+    ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let internal_type = super::entity::from_wit_entity_type(entity_type)?;
+        let pos = pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2);
+        let uuid = <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id);
+        let entity = pumpkin_core::entity::r#type::from_type(internal_type, pos, &world, uuid);
+        spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
+    }
+
+    async fn spawn_item_with_uuid(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        pos: WitPosition,
+        item: Resource<crate::pumpkin::plugin::item_stack::ItemStack>,
+        id: pumpkin::plugin::uuid::Uuid,
+        yaw: f32,
+        pitch: f32,
+    ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
+        let stack = accessor.take_res(item)?.lock().await.clone();
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let pos_vec = super::events::from_wasm_position(pos);
+        let base = pumpkin_core::entity::Entity::from_uuid(
+            <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id),
+            Arc::clone(&world),
+            pos_vec,
+            &pumpkin_data::entity::EntityType::ITEM,
+        );
+        let entity: Arc<dyn pumpkin_core::entity::EntityBase> =
+            Arc::new(pumpkin_core::entity::item::ItemEntity::new(base, stack));
+        spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
+    }
+
+    async fn spawn_experience_orb_with_uuid(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        pos: WitPosition,
+        amount: u32,
+        id: pumpkin::plugin::uuid::Uuid,
+        yaw: f32,
+        pitch: f32,
+    ) -> wasmtime::Result<Option<Resource<pumpkin::plugin::world::Entity>>> {
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+        let pos_vec = super::events::from_wasm_position(pos);
+        let base = pumpkin_core::entity::Entity::from_uuid(
+            <pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit(&id),
+            Arc::clone(&world),
+            pos_vec,
+            &pumpkin_data::entity::EntityType::EXPERIENCE_ORB,
+        );
+        let entity: Arc<dyn pumpkin_core::entity::EntityBase> = Arc::new(
+            pumpkin_core::entity::experience_orb::ExperienceOrbEntity::new(
+                base,
+                amount.min(i32::MAX as u32),
+            ),
+        );
+        spawn_entity_with_rotation(accessor, world, entity, yaw, pitch).await
     }
 }
 
@@ -2482,6 +2719,30 @@ impl pumpkin::plugin::world::HostWorldBorder for PluginHostState {
             .contains(pos.0, pos.2))
     }
 
+    fn get_max_center_coordinate(
+        &mut self,
+        border: Resource<WitWorldBorder>,
+    ) -> wasmtime::Result<i32> {
+        let border_res = self.get(&border)?;
+        Ok(border_res
+            .worldborder
+            .lock_ignore_poison()
+            .portal_teleport_boundary)
+    }
+
+    fn set_max_center_coordinate(
+        &mut self,
+        border: Resource<WitWorldBorder>,
+        max: i32,
+    ) -> wasmtime::Result<()> {
+        let border_res = self.get(&border)?;
+        border_res
+            .worldborder
+            .lock_ignore_poison()
+            .portal_teleport_boundary = max;
+        Ok(())
+    }
+
     fn reset(&mut self, border: Resource<WitWorldBorder>) -> wasmtime::Result<()> {
         let border_res = self.get(&border)?;
         let world = border_res.clone();
@@ -2742,10 +3003,7 @@ impl WasmChunkGenerator {
             proto_chunk: Arc::clone(&shared_proto_chunk),
         };
 
-        let function = {
-            let plugin = self.plugin.instance::<crate::Plugin>();
-            plugin.func_handle_generate_phase()
-        };
+        let plugin = Arc::clone(&self.plugin);
         let generator_id = self.generator_id;
         let run = async {
             let result = self
@@ -2758,8 +3016,14 @@ impl WasmChunkGenerator {
                             let rep = resource.rep();
                             Ok::<_, wasmtime::Error>((resource, rep))
                         })?;
-                        let result = guest
-                            .call(function, (generator_id, phase, buffer_resource))
+                        let result = plugin
+                            .instance::<crate::Plugin>()
+                            .call_handle_generate_phase(
+                                &mut guest,
+                                generator_id,
+                                phase,
+                                buffer_resource,
+                            )
                             .await;
                         guest.with(|mut store| {
                             let _ = store.data_mut().resource_table.delete::<ChunkBuffer>(
@@ -2900,6 +3164,191 @@ pub(crate) fn from_wit_biome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use pumpkin_core::world::World as InternalWorld;
+    use pumpkin_data::Block;
+    use pumpkin_nbt::{Nbt, NbtCompound};
+    use pumpkin_world::chunk::ChunkData;
+    use std::path::{Path, PathBuf};
+
+    fn restore_test_world() -> (Arc<InternalWorld>, Arc<ChunkData>, PathBuf) {
+        use pumpkin_config::world::LevelConfig;
+        use pumpkin_core::block::registry::default_registry;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::{level::Level, world_info::LevelData};
+
+        let folder =
+            std::env::temp_dir().join(format!("pumpkin-wit-restore-{}", uuid::Uuid::new_v4()));
+        let dimension = Dimension::OVERWORLD.clone();
+        let world = Arc::new(InternalWorld::load(
+            Level::from_root_folder(
+                &LevelConfig::default(),
+                folder.clone(),
+                0,
+                dimension.clone(),
+            ),
+            Arc::new(Arc::new(LevelData::default(Seed(0))).into()),
+            dimension,
+            default_registry(),
+            std::sync::Weak::new(),
+        ));
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            chunk.clone(),
+        );
+        (world, chunk, folder)
+    }
+
+    fn test_record(id: &str, position: BlockPos) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", id.to_string());
+        nbt.put_int("x", position.0.x);
+        nbt.put_int("y", position.0.y);
+        nbt.put_int("z", position.0.z);
+        nbt
+    }
+
+    fn restore_through_wit(
+        host: &mut PluginHostState,
+        world: &Resource<World>,
+        position: BlockPos,
+        nbt: NbtCompound,
+    ) -> wasmtime::Result<Result<(), String>> {
+        pumpkin::plugin::world::HostWorld::set_block_entity_nbt(
+            host,
+            Resource::new_borrow(world.rep()),
+            WitBlockPos {
+                x: position.0.x,
+                y: position.0.y,
+                z: position.0.z,
+            },
+            Nbt::from(nbt).write_unnamed().to_vec(),
+        )
+    }
+
+    fn pending_record(chunk: &ChunkData, position: &BlockPos) -> Option<NbtCompound> {
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(position)
+            .cloned()
+    }
+
+    async fn remove_restore_test_world(
+        host: PluginHostState,
+        world: Arc<InternalWorld>,
+        folder: &Path,
+    ) -> std::io::Result<()> {
+        world.level.shutdown().await;
+        drop(host);
+        drop(world);
+        std::fs::remove_dir_all(folder)
+    }
+
+    #[tokio::test]
+    async fn wit_restore_rejects_incompatible_nbt_without_activating_saved_entities()
+    -> wasmtime::Result<()> {
+        let (world, chunk, folder) = restore_test_world();
+        let stone = BlockPos::new(8, 64, 8);
+        let barrel = BlockPos::new(9, 64, 8);
+        chunk.set_block_absolute_y(8, 64, 8, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(9, 64, 8, Block::BARREL.default_state.id);
+        let mut saved_barrel = test_record("minecraft:barrel", barrel);
+        let mut custom_data = NbtCompound::new();
+        custom_data.put_int("marker", 17);
+        saved_barrel.put_compound("BukkitValues", custom_data);
+        world.add_block_entity_nbt(barrel, &saved_barrel);
+        let barrel_was_pending = world.get_registered_block_entity(&barrel).is_none();
+
+        let mut host = PluginHostState::new();
+        let world_resource = host.add::<World>(world.clone())?;
+        let outcomes = [(stone, None), (barrel, Some(saved_barrel))].map(|(position, expected)| {
+            let mut nbt = test_record("minecraft:chest", position);
+            let mut plugin_data = NbtCompound::new();
+            plugin_data.put_int("marker", 99);
+            nbt.put_compound("BukkitValues", plugin_data);
+            let result = restore_through_wit(&mut host, &world_resource, position, nbt);
+            (
+                result,
+                pending_record(&chunk, &position),
+                expected,
+                world.custom_block_entity_data.contains_key(&position),
+                world.get_registered_block_entity(&position).is_some(),
+            )
+        });
+        remove_restore_test_world(host, world, &folder).await?;
+
+        assert!(barrel_was_pending);
+        for (result, pending, expected, has_custom_data, is_registered) in outcomes {
+            assert!(result?.is_err());
+            assert_eq!(pending, expected);
+            assert!(!has_custom_data);
+            assert!(!is_registered);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wit_restore_replaces_raw_bedrock_actor_data_and_clears_legacy_custom_data()
+    -> wasmtime::Result<()> {
+        let (world, chunk, folder) = restore_test_world();
+        let position = BlockPos::new(8, 64, 8);
+        let bed = Block::RED_BED.default_state;
+        chunk.set_block_absolute_y(8, 64, 8, bed.id);
+        let was_vacant = world.get_registered_block_entity(&position).is_none();
+
+        let mut host = PluginHostState::new();
+        let world_resource = host.add::<World>(world.clone())?;
+        let mut nbt = test_record("minecraft:bed", position);
+        nbt.put_int("RawMarker", 17);
+        let mut custom_data = NbtCompound::new();
+        custom_data.put_int("marker", 31);
+        nbt.put_compound("BukkitValues", custom_data.clone());
+        let first_result = restore_through_wit(&mut host, &world_resource, position, nbt);
+        let first = world.get_registered_block_entity(&position);
+        let first_pending = pending_record(&chunk, &position);
+        let first_custom = world
+            .custom_block_entity_data
+            .get(&position)
+            .as_deref()
+            .cloned();
+
+        let mut nbt = test_record("minecraft:bed", position);
+        nbt.put_int("RawMarker", 29);
+        let second_result = restore_through_wit(&mut host, &world_resource, position, nbt);
+        let second = world.get_registered_block_entity(&position);
+        let second_pending = pending_record(&chunk, &position);
+        let has_custom_data = world.custom_block_entity_data.contains_key(&position);
+        remove_restore_test_world(host, world, &folder).await?;
+
+        assert!(!bed.has_block_entity());
+        assert!(was_vacant);
+        assert!(first_result?.is_ok());
+        let first = first.ok_or_else(|| wasmtime::Error::msg("missing restored bed"))?;
+        let pending =
+            first_pending.ok_or_else(|| wasmtime::Error::msg("missing restored bed record"))?;
+        assert_eq!(pending.get_int("RawMarker"), Some(17));
+        assert_eq!(
+            pending.get_compound("PumpkinCustomData"),
+            Some(&custom_data)
+        );
+        assert!(!pending.child_tags.contains_key("BukkitValues"));
+        assert_eq!(first_custom.as_ref(), Some(&custom_data));
+
+        assert!(second_result?.is_ok());
+        let second = second.ok_or_else(|| wasmtime::Error::msg("missing replacement bed"))?;
+        assert!(!Arc::ptr_eq(&first, &second));
+        let pending =
+            second_pending.ok_or_else(|| wasmtime::Error::msg("missing replacement bed record"))?;
+        assert_eq!(pending.get_int("RawMarker"), Some(29));
+        assert!(!pending.child_tags.contains_key("BukkitValues"));
+        assert!(!pending.child_tags.contains_key("PumpkinCustomData"));
+        assert!(!has_custom_data);
+        Ok(())
+    }
 
     #[test]
     fn wit_particle_ids_match_internal_particle_ids() {

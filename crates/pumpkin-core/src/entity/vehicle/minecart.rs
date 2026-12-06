@@ -751,8 +751,7 @@ impl EntityBase for AbstractMinecart {
         // (MC-312790), and the arrow's speed powers the blast (MC-312963).
         if let MinecartKind::Tnt(minecart) = &self.kind
             && let Some(arrow) = source.filter(|source| {
-                is_abstract_arrow(source.get_entity().entity_type)
-                    && source.get_entity().is_on_fire()
+                is_abstract_arrow(source.get_entity().entity_type) && source.is_on_fire()
             })
         {
             let world = entity.world.load();
