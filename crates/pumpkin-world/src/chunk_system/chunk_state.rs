@@ -239,7 +239,7 @@ impl Chunk {
         ChunkSections::from_palettes(block_sections, biome_sections, dimension.min_y)
     }
 
-    fn build_level_heightmaps(proto_chunk: &ProtoChunk, min_y: i32) -> ChunkHeightmaps {
+    fn build_level_heightmaps(proto_chunk: &ProtoChunk, dimension: &Dimension) -> ChunkHeightmaps {
         let mut heightmaps = ChunkHeightmaps::default();
         for x in 0..16 {
             for z in 0..16 {
@@ -258,7 +258,14 @@ impl Chunk {
                         proto_chunk.flat_motion_blocking_no_leaves_height_map[source_index],
                     ),
                 ] {
-                    heightmaps.set(heightmap_type, x as i32, z as i32, i32::from(height), min_y);
+                    heightmaps.set_with_height(
+                        heightmap_type,
+                        x as i32,
+                        z as i32,
+                        i32::from(height),
+                        dimension.min_y,
+                        dimension.height as u32,
+                    );
                 }
             }
         }
@@ -300,7 +307,7 @@ impl Chunk {
         let proto_chunk = *proto_chunk_box;
 
         let sections = Self::build_level_sections(&proto_chunk, dimension);
-        let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension.min_y);
+        let heightmaps = Self::build_level_heightmaps(&proto_chunk, dimension);
 
         // Move the light data instead of cloning it
         // By taking ownership of proto_chunk, we can move the light data directly
@@ -323,7 +330,9 @@ impl Chunk {
             }
         }
 
-        let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
+        let structure_spawn_bounds = if proto_chunk.has_structure_data
+            && proto_chunk.stage >= StagedChunkEnum::StructureReferences
+        {
             let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
                 proto_chunk.x,
                 proto_chunk.z,
@@ -361,14 +370,14 @@ impl Chunk {
             x: proto_chunk.x,
             z: proto_chunk.z,
             dirty: AtomicBool::new(true),
-            block_ticks: ChunkTickScheduler::default(),
+            block_ticks: ChunkTickScheduler::from_iter(proto_chunk.block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
-            inhabited_time: AtomicU64::new(0),
-            custom_data: Mutex::new(NbtCompound::new()),
-            preserved_tags: Mutex::new(NbtCompound::new()),
+            inhabited_time: AtomicU64::new(proto_chunk.inhabited_time),
+            custom_data: Mutex::new(proto_chunk.custom_data),
+            preserved_tags: Mutex::new(proto_chunk.preserved_tags),
             structure_spawn_bounds,
         };
 

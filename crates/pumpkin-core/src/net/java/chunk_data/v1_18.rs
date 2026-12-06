@@ -220,36 +220,37 @@ pub fn write_chunk_data(
             .lock()
             .map_err(|_| WritingError::Message("light_engine lock poisoned".into()))?;
         let num_sections = light_engine.sky_light.len();
+        let word_count = (num_sections + 2).div_ceil(64);
 
-        let mut sky_light_empty_mask = 0u64;
-        let mut block_light_empty_mask = 0u64;
-        let mut sky_light_mask = 0u64;
-        let mut block_light_mask = 0u64;
+        let mut sky_light_empty_mask = BitSet::from_longs(vec![0; word_count]);
+        let mut block_light_empty_mask = BitSet::from_longs(vec![0; word_count]);
+        let mut sky_light_mask = BitSet::from_longs(vec![0; word_count]);
+        let mut block_light_mask = BitSet::from_longs(vec![0; word_count]);
 
         // Bit 0 represents the section below the world (always empty)
-        sky_light_empty_mask |= 1 << 0;
-        block_light_empty_mask |= 1 << 0;
+        sky_light_empty_mask.set_bit(0, true);
+        block_light_empty_mask.set_bit(0, true);
 
         // Bits 1..=num_sections represent the actual world sections
         for section_index in 0..num_sections {
             let bit_index = section_index + 1; // Offset by 1 for the below-world section
 
             if let LightContainer::Full(_) = &light_engine.sky_light[section_index] {
-                sky_light_mask |= 1 << bit_index;
+                sky_light_mask.set_bit(bit_index, true);
             } else {
-                sky_light_empty_mask |= 1 << bit_index;
+                sky_light_empty_mask.set_bit(bit_index, true);
             }
 
             if let LightContainer::Full(_) = &light_engine.block_light[section_index] {
-                block_light_mask |= 1 << bit_index;
+                block_light_mask.set_bit(bit_index, true);
             } else {
-                block_light_empty_mask |= 1 << bit_index;
+                block_light_empty_mask.set_bit(bit_index, true);
             }
         }
 
         // Bit num_sections+1 represents the section above the world (always empty)
-        sky_light_empty_mask |= 1 << (num_sections + 1);
-        block_light_empty_mask |= 1 << (num_sections + 1);
+        sky_light_empty_mask.set_bit(num_sections + 1, true);
+        block_light_empty_mask.set_bit(num_sections + 1, true);
 
         // Trust edges (1.18 - 1.19.4; removed in 1.20)
         if version < &JavaMinecraftVersion::V_1_20 {
@@ -257,14 +258,13 @@ pub fn write_chunk_data(
         }
 
         // Write Sky Light Mask
-        BitSet(Box::new([sky_light_mask as i64])).encode_with_version(&mut write, version)?;
+        sky_light_mask.encode_with_version(&mut write, version)?;
         // Write Block Light Mask
-        BitSet(Box::new([block_light_mask as i64])).encode_with_version(&mut write, version)?;
+        block_light_mask.encode_with_version(&mut write, version)?;
         // Write Empty Sky Light Mask
-        BitSet(Box::new([sky_light_empty_mask as i64])).encode_with_version(&mut write, version)?;
+        sky_light_empty_mask.encode_with_version(&mut write, version)?;
         // Write Empty Block Light Mask
-        BitSet(Box::new([block_light_empty_mask as i64]))
-            .encode_with_version(&mut write, version)?;
+        block_light_empty_mask.encode_with_version(&mut write, version)?;
 
         let light_data_size: VarInt = VarInt(LightContainer::ARRAY_SIZE as i32);
 

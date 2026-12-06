@@ -11,7 +11,7 @@ pub struct IceSpikeFeature;
 impl IceSpikeFeature {
     pub fn generate<T: GenerationCache>(
         chunk: &mut T,
-        _min_y: i8,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -20,7 +20,7 @@ impl IceSpikeFeature {
         let mut origin = pos.0;
 
         // Walk down while block is air, staying above minY + 2
-        while chunk.is_air(&origin) && origin.y > chunk.bottom_y() as i32 + 2 {
+        while chunk.is_air(&origin) && origin.y > chunk.bottom_y() + 2 {
             origin.y -= 1;
         }
 

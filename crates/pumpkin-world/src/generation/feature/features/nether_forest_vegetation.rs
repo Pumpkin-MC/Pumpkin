@@ -19,7 +19,7 @@ impl NetherForestVegetationFeature {
         &self,
         chunk: &mut T,
         block_registry: &dyn WorldPortalExt,
-        _min_y: i8,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -36,7 +36,7 @@ impl NetherForestVegetationFeature {
         }
 
         // Origin must be within (minY + 1, maxY - 1) inclusive.
-        if origin_pos.0.y <= chunk.bottom_y() as i32 || origin_pos.0.y > chunk.top_y() as i32 {
+        if origin_pos.0.y <= chunk.bottom_y() || origin_pos.0.y > chunk.top_y() {
             return false;
         }
 
@@ -57,7 +57,7 @@ impl NetherForestVegetationFeature {
 
             // Only place if the spot is air, above the bottom, and the block can survive here.
             if !chunk.is_air(&pos.0)
-                || pos.0.y <= chunk.bottom_y() as i32
+                || pos.0.y <= chunk.bottom_y()
                 || !block_registry.can_place_at(nether_block, nether_state, chunk, &pos)
             {
                 continue;

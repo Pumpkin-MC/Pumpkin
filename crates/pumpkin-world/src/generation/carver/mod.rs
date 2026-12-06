@@ -56,7 +56,7 @@ impl CarverBlockIds {
 }
 
 pub struct CarvingContext<'a> {
-    pub min_y: i8,
+    pub min_y: i32,
     pub height: u16,
     pub random_config: &'a GlobalRandomConfig,
     pub surface_noise: &'a DoublePerlinNoiseSampler,
@@ -195,7 +195,7 @@ pub trait Carver {
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
         carver_chunk_pos: &Vector2<i32>,
-        min_gen_y: i8,
+        min_gen_y: i32,
         gen_depth: u16,
         legacy_random_source: bool,
     );
@@ -225,11 +225,14 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
         .then(|| MultiNoiseSampler::generate(&generator.base_router.multi_noise));
 
     let generation_shape = &generator.settings.shape;
-    let min_gen_y = generation_shape.min_y;
-    let gen_depth = generation_shape.height;
+    let min_gen_y = i32::from(generation_shape.min_y).max(generator.dimension.min_y);
+    let gen_depth = generator
+        .dimension
+        .height
+        .min(i32::from(generation_shape.height)) as u16;
     let protected_blocks_on_top = 7;
-    let min_y = min_gen_y as i32 + 1;
-    let max_y = (min_gen_y as i32 + gen_depth as i32 - 1) - protected_blocks_on_top;
+    let min_y = min_gen_y + 1;
+    let max_y = (min_gen_y + i32::from(gen_depth) - 1) - protected_blocks_on_top;
     let mut mask = mask::CarvingMask::new(min_y, max_y);
 
     let cave_carver = cave::CaveCarver;
@@ -318,7 +321,7 @@ pub fn carve(chunk: &mut ProtoChunk, generator: &VanillaGenerator) {
         });
 
         let mut context = CarvingContext {
-            min_y: generator.dimension.min_y as i8,
+            min_y: generator.dimension.min_y,
             height: generator.dimension.logical_height as u16,
             random_config: &generator.random_config,
             surface_noise: &generator.terrain_cache.surface_noise,
@@ -529,7 +532,7 @@ fn with_carve_run_options<F>(
         )
     });
     let mut context = CarvingContext {
-        min_y: generator.dimension.min_y as i8,
+        min_y: generator.dimension.min_y,
         height: generator.dimension.logical_height as u16,
         random_config: &generator.random_config,
         surface_noise: &generator.terrain_cache.surface_noise,

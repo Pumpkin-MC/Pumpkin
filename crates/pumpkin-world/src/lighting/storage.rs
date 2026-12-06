@@ -15,7 +15,7 @@ const fn get_chunk_index(cache: &Cache, chunk_x: i32, chunk_z: i32) -> Option<us
 
 #[inline]
 fn get_section_y(cache: &Cache, pos_y: i32) -> Option<usize> {
-    let bottom = cache.bottom_y() as i32;
+    let bottom = cache.bottom_y();
     if pos_y < bottom {
         return None;
     }

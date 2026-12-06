@@ -22,7 +22,7 @@ impl BasaltColumnsFeature {
         &self,
         chunk: &mut T,
         _block_registry: &dyn WorldPortalExt,
-        _min_y: i8,
+        _min_y: i32,
         _height_limit: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -106,7 +106,7 @@ fn place_column<T: GenerationCache>(
 
 fn find_surface<T: GenerationCache>(chunk: &T, pos: BlockPos, mut limit: i32) -> Option<BlockPos> {
     let mut cursor = pos;
-    while cursor.0.y > chunk.bottom_y() as i32 + 1 && limit > 0 {
+    while cursor.0.y > chunk.bottom_y() + 1 && limit > 0 {
         limit -= 1;
         if can_place_at(chunk, cursor) {
             return Some(cursor);
@@ -126,7 +126,7 @@ fn can_place_at<T: GenerationCache>(chunk: &T, pos: BlockPos) -> bool {
 
 fn find_air<T: GenerationCache>(chunk: &T, pos: BlockPos, mut limit: i32) -> Option<BlockPos> {
     let mut cursor = pos;
-    while cursor.0.y < chunk.top_y() as i32 && limit > 0 {
+    while cursor.0.y < chunk.top_y() && limit > 0 {
         limit -= 1;
         let state = GenerationCache::get_block_state(chunk, &cursor.0);
         if is_cannot_place_on(state.to_block_id()) {

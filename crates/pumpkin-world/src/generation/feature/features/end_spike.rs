@@ -131,7 +131,7 @@ impl EndSpikeFeature {
         &self,
         chunk: &mut T,
         _block_registry: &dyn WorldPortalExt,
-        _min_y: i8,
+        _min_y: i32,
         _height: u16,
         _feature: pumpkin_data::placed_feature::PlacedFeature,
         _random: &mut RandomGenerator,
@@ -158,7 +158,7 @@ impl EndSpikeFeature {
         for pos in BlockPos::iterate(
             BlockPos::new(
                 spike.center_x - radius,
-                chunk.bottom_y() as i32,
+                chunk.bottom_y(),
                 spike.center_z - radius,
             ),
             BlockPos::new(

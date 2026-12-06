@@ -85,7 +85,7 @@ impl PlacedFeature {
         &self,
         chunk: &mut T,
         block_registry: &dyn WorldPortalExt,
-        min_y: i8,
+        min_y: i32,
         height: u16,
         feature_name: pumpkin_data::placed_feature::PlacedFeature, // This placed feature
         random: &mut RandomGenerator,
@@ -190,7 +190,7 @@ impl PlacementModifier {
         &self,
         chunk: &T,
         block_registry: &dyn WorldPortalExt,
-        min_y: i8,
+        min_y: i32,
         height: u16,
         feature: pumpkin_data::placed_feature::PlacedFeature,
         random: &mut RandomGenerator,
@@ -386,7 +386,7 @@ impl CountOnEveryLayerPlacementModifier {
         let mut found_count = 0;
         let mut current_block_state = GenerationCache::get_block_state(chunk, &mutable_pos.0);
 
-        for j in (chunk.bottom_y() as i32 + 1..=y).rev() {
+        for j in (chunk.bottom_y() + 1..=y).rev() {
             mutable_pos.0.y = j - 1;
             let next_block_state = GenerationCache::get_block_state(chunk, &mutable_pos.0);
 
@@ -537,7 +537,7 @@ pub struct HeightRangePlacementModifier {
 impl HeightRangePlacementModifier {
     pub fn get_positions(
         &self,
-        min_y: i8,
+        min_y: i32,
         height: u16,
         random: &mut RandomGenerator,
         pos: BlockPos,
@@ -556,7 +556,7 @@ impl HeightmapPlacementModifier {
     pub fn get_positions<T: GenerationCache>(
         &self,
         chunk: &T,
-        min_y: i8,
+        min_y: i32,
         _height: u16,
         _random: &mut RandomGenerator,
         pos: BlockPos,
@@ -564,7 +564,7 @@ impl HeightmapPlacementModifier {
         let x = pos.0.x;
         let z = pos.0.z;
         let top = chunk.get_top_y(&self.heightmap, x, z);
-        if top > min_y as i32 {
+        if top > min_y {
             return Box::new(iter::once(BlockPos(Vector3::new(x, top, z))));
         }
         Box::new(iter::empty())

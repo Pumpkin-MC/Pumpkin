@@ -491,7 +491,7 @@ impl StructurePieceBase for MansionFoundationPiece {
         let max_x = self.piece.bounding_box.max.x.min(chunk_box.max.x);
         let min_z = self.piece.bounding_box.min.z.max(chunk_box.min.z);
         let max_z = self.piece.bounding_box.max.z.min(chunk_box.max.z);
-        let bottom = i32::from(chunk.bottom_y()) + 1;
+        let bottom = chunk.bottom_y() + 1;
         for x in min_x..=max_x {
             for z in min_z..=max_z {
                 let position = Vector3::new(x, self.y, z);

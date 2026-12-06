@@ -170,44 +170,45 @@ pub fn light_data_from_chunk(
         })
     } else {
         let num_sections = light_engine.sky_light.len();
-        let mut sky_light_empty_mask = 0u64;
-        let mut block_light_empty_mask = 0u64;
-        let mut sky_light_mask = 0u64;
-        let mut block_light_mask = 0u64;
+        let word_count = (num_sections + 2).div_ceil(64);
+        let mut sky_light_empty_mask = BitSet::from_longs(vec![0; word_count]);
+        let mut block_light_empty_mask = BitSet::from_longs(vec![0; word_count]);
+        let mut sky_light_mask = BitSet::from_longs(vec![0; word_count]);
+        let mut block_light_mask = BitSet::from_longs(vec![0; word_count]);
 
         let mut sky_light_arrays = Vec::new();
         let mut block_light_arrays = Vec::new();
 
-        sky_light_empty_mask |= 1 << 0;
-        block_light_empty_mask |= 1 << 0;
+        sky_light_empty_mask.set_bit(0, true);
+        block_light_empty_mask.set_bit(0, true);
 
         for section_index in 0..num_sections {
             let bit_index = section_index + 1;
 
             if let LightContainer::Full(data) = &light_engine.sky_light[section_index] {
-                sky_light_mask |= 1 << bit_index;
+                sky_light_mask.set_bit(bit_index, true);
                 sky_light_arrays.push(data.to_vec());
             } else {
-                sky_light_empty_mask |= 1 << bit_index;
+                sky_light_empty_mask.set_bit(bit_index, true);
             }
 
             if let LightContainer::Full(data) = &light_engine.block_light[section_index] {
-                block_light_mask |= 1 << bit_index;
+                block_light_mask.set_bit(bit_index, true);
                 block_light_arrays.push(data.to_vec());
             } else {
-                block_light_empty_mask |= 1 << bit_index;
+                block_light_empty_mask.set_bit(bit_index, true);
             }
         }
 
-        sky_light_empty_mask |= 1 << (num_sections + 1);
-        block_light_empty_mask |= 1 << (num_sections + 1);
+        sky_light_empty_mask.set_bit(num_sections + 1, true);
+        block_light_empty_mask.set_bit(num_sections + 1, true);
 
         Ok(LightData {
             trust_edges: true,
-            sky_light_mask: BitSet::from_u64(sky_light_mask),
-            block_light_mask: BitSet::from_u64(block_light_mask),
-            empty_sky_light_mask: BitSet::from_u64(sky_light_empty_mask),
-            empty_block_light_mask: BitSet::from_u64(block_light_empty_mask),
+            sky_light_mask,
+            block_light_mask,
+            empty_sky_light_mask: sky_light_empty_mask,
+            empty_block_light_mask: block_light_empty_mask,
             sky_light_arrays,
             block_light_arrays,
         })
