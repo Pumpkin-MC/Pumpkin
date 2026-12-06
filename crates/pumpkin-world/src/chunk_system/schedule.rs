@@ -61,6 +61,8 @@ impl Ord for TaskHeapNode {
 }
 
 pub struct GenerationSchedule {
+    #[cfg(feature = "monitoring")]
+    monitoring: Arc<std::sync::OnceLock<Arc<crate::monitoring::WorldMetrics>>>,
     queue: BinaryHeap<TaskHeapNode>,
     graph: DAG,
 
@@ -87,8 +89,8 @@ pub struct GenerationSchedule {
     dependency_gc_pending: bool,
     last_dependency_gc: Instant,
     recv_chunk: crossbeam::channel::Receiver<(ChunkPos, RecvChunk)>,
-    io_read: tokio::sync::mpsc::Sender<Vec<ChunkPos>>,
-    io_write: tokio::sync::mpsc::Sender<Vec<(ChunkPos, Chunk)>>,
+    io_read: tokio::sync::mpsc::Sender<super::worker_logic::IoBatch<ChunkPos>>,
+    io_write: tokio::sync::mpsc::Sender<super::worker_logic::IoBatch<(ChunkPos, Chunk)>>,
     send_chunk: crossbeam::channel::Sender<(ChunkPos, RecvChunk)>,
     listener: Arc<ChunkListener>,
     lighting_config: LightingEngineConfig,
@@ -100,6 +102,10 @@ impl GenerationSchedule {
     fn publish_chunk(&self, pos: ChunkPos, chunk: SyncChunk) -> Option<SyncChunk> {
         let previous = self.public_chunk_map.insert(pos, chunk);
         if previous.is_none() {
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = self.monitoring.get() {
+                metrics.count(crate::monitoring::Event::Loaded, 1);
+            }
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
@@ -109,6 +115,10 @@ impl GenerationSchedule {
     fn unpublish_chunk(&self, pos: ChunkPos) -> Option<SyncChunk> {
         let removed = self.public_chunk_map.remove(&pos).map(|(_, chunk)| chunk);
         if removed.is_some() {
+            #[cfg(feature = "monitoring")]
+            if let Some(metrics) = self.monitoring.get() {
+                metrics.count(crate::monitoring::Event::Unloaded, 1);
+            }
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Unloaded(pos));
         }
@@ -166,6 +176,8 @@ impl GenerationSchedule {
             .name("Schedule".to_string())
             .spawn(move || {
                 let scheduler = Self {
+                    #[cfg(feature = "monitoring")]
+                    monitoring: level_sched.monitoring.clone(),
                     queue: BinaryHeap::new(),
                     graph: DAG::default(),
                     last_level: ChunkLevel::default(),
@@ -997,7 +1009,14 @@ impl GenerationSchedule {
             *data.entry(*pos).or_insert(0) += 1;
         }
         drop(data);
-        if let Err(e) = self.io_write.blocking_send(chunks) {
+        if let Err(e) = self
+            .io_write
+            .blocking_send(super::worker_logic::queue_batch(
+                chunks,
+                #[cfg(feature = "monitoring")]
+                self.monitoring.get().is_some(),
+            ))
+        {
             error!(
                 "Failed to send chunks to io write thread during save (may have shut down): {:?}",
                 e
@@ -1052,7 +1071,14 @@ impl GenerationSchedule {
         }
         drop(data);
 
-        if let Err(e) = self.io_write.blocking_send(chunks) {
+        if let Err(e) = self
+            .io_write
+            .blocking_send(super::worker_logic::queue_batch(
+                chunks,
+                #[cfg(feature = "monitoring")]
+                self.monitoring.get().is_some(),
+            ))
+        {
             error!("Failed to send chunks to io write thread: {:?}", e);
         }
     }
@@ -1162,6 +1188,15 @@ impl GenerationSchedule {
                                 self.chunk_map.remove(&new_pos).expect("holder exists");
                             let stage = StagedChunkEnum::Full;
                             if new_pos == pos {
+                                #[cfg(feature = "monitoring")]
+                                if let (Some(metrics), Some(started)) =
+                                    (self.monitoring.get(), holder.generation_started.take())
+                                {
+                                    use crate::monitoring::{Event, Timing, Work};
+                                    metrics.count(Event::Generated, 1);
+                                    metrics
+                                        .record(Timing::Work(Work::Generation, started.elapsed()));
+                                }
                                 if holder.current_stage != StagedChunkEnum::Spawn {
                                     warn!(
                                         "receive_chunk(Level): holder at {:?} for pos {:?} expected {:?}; aligning",
@@ -1507,7 +1542,11 @@ impl GenerationSchedule {
                         if io_batch.len() >= 4
                             && self
                                 .io_read
-                                .blocking_send(std::mem::take(&mut io_batch))
+                                .blocking_send(super::worker_logic::queue_batch(
+                                    std::mem::take(&mut io_batch),
+                                    #[cfg(feature = "monitoring")]
+                                    self.monitoring.get().is_some(),
+                                ))
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
@@ -1519,7 +1558,11 @@ impl GenerationSchedule {
                         if !io_batch.is_empty()
                             && self
                                 .io_read
-                                .blocking_send(std::mem::take(&mut io_batch))
+                                .blocking_send(super::worker_logic::queue_batch(
+                                    std::mem::take(&mut io_batch),
+                                    #[cfg(feature = "monitoring")]
+                                    self.monitoring.get().is_some(),
+                                ))
                                 .is_err()
                         {
                             info!("IO read thread closed, saving remaining chunks...");
@@ -1633,10 +1676,30 @@ impl GenerationSchedule {
                         self.running_gen_count += 1;
                         let pos = node.pos;
                         let stage = node.stage;
+                        #[cfg(feature = "monitoring")]
+                        if level.monitoring.get().is_some()
+                            && let Some(holder) = self.chunk_map.get_mut(&pos)
+                        {
+                            holder.generation_started.get_or_insert_with(Instant::now);
+                        }
                         let send_chunk = self.send_chunk.clone();
                         let level = level.clone();
 
+                        #[cfg(feature = "monitoring")]
+                        let queued = level.monitoring.get().map(|_| {
+                            level.monitoring_chunk_queues[3].fetch_add(1, Relaxed);
+                            Instant::now()
+                        });
                         self.generation_pool.spawn(move || {
+                            #[cfg(feature = "monitoring")]
+                            if let (Some(metrics), Some(queued)) = (level.monitoring.get(), queued)
+                            {
+                                level.monitoring_chunk_queues[3].fetch_sub(1, Relaxed);
+                                metrics.record(crate::monitoring::Timing::Work(
+                                    crate::monitoring::Work::QueueWait,
+                                    queued.elapsed(),
+                                ));
+                            }
                             let result = crate::chunk_system::worker_logic::run_generation(
                                 pos, cache, stage, &level,
                             );
@@ -1650,11 +1713,27 @@ impl GenerationSchedule {
             if !io_batch.is_empty()
                 && self
                     .io_read
-                    .blocking_send(std::mem::take(&mut io_batch))
+                    .blocking_send(super::worker_logic::queue_batch(
+                        std::mem::take(&mut io_batch),
+                        #[cfg(feature = "monitoring")]
+                        self.monitoring.get().is_some(),
+                    ))
                     .is_err()
             {
                 info!("IO read thread closed, saving remaining chunks...");
                 self.save_all_chunk(true);
+            }
+
+            #[cfg(feature = "monitoring")]
+            if level.monitoring.get().is_some() {
+                let queued = [
+                    self.queue.len() + self.waiting_for_chunks.len(),
+                    self.io_read.max_capacity() - self.io_read.capacity(),
+                    self.io_write.max_capacity() - self.io_write.capacity(),
+                ];
+                for (depth, value) in level.monitoring_chunk_queues.iter().zip(queued) {
+                    depth.store(value, Relaxed);
+                }
             }
 
             // 5. Wait for work or results

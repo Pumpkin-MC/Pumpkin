@@ -181,7 +181,11 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         })
     }
 
-    async fn save_pending(self: &Arc<Self>, config: R::Config) -> Result<(), ChunkWritingError> {
+    async fn save_pending(
+        self: &Arc<Self>,
+        config: R::Config,
+        #[cfg(feature = "monitoring")] monitoring: Option<Arc<crate::monitoring::WorldMetrics>>,
+    ) -> Result<(), ChunkWritingError> {
         let _save = self.save_lock.lock().await;
         if self
             .pending
@@ -209,12 +213,22 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                 .map(|(index, chunk)| {
                     // A mutation during serialization must mark the chunk dirty again.
                     chunk.mark_dirty(false);
+                    #[cfg(feature = "monitoring")]
+                    let serialize = monitoring
+                        .as_ref()
+                        .map(|m| m.start(crate::monitoring::Work::Serialization));
                     let nbt = R::serialize_chunk(&*chunk)
                         .map_err(|err| ChunkWritingError::ChunkSerializingError(err.to_string()))?;
+                    #[cfg(feature = "monitoring")]
+                    drop(serialize);
                     let hash = xxh64(&nbt, 0);
                     if entry.hashes[index].load(Ordering::Relaxed) == hash {
                         return Ok(None);
                     }
+                    #[cfg(feature = "monitoring")]
+                    let _compress = monitoring
+                        .as_ref()
+                        .map(|m| m.start(crate::monitoring::Work::Compression));
                     R::encode_chunk(nbt, &config).map(|chunk| Some((index, hash, chunk)))
                 })
                 .collect();
@@ -282,6 +296,8 @@ pub struct ChunkFileManager<R: RegionFile, D> {
     regions: Mutex<RegionCache<R, D>>,
     config: R::Config,
     created: Instant,
+    #[cfg(feature = "monitoring")]
+    monitoring: std::sync::OnceLock<Arc<crate::monitoring::WorldMetrics>>,
 }
 
 type RegionCache<R, D> = FxHashMap<Vector2<i32>, Arc<RegionEntry<R, D>>>;
@@ -292,7 +308,14 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             regions: Mutex::new(FxHashMap::default()),
             config,
             created: Instant::now(),
+            #[cfg(feature = "monitoring")]
+            monitoring: std::sync::OnceLock::new(),
         }
+    }
+
+    #[cfg(feature = "monitoring")]
+    pub fn attach_monitoring(&self, metrics: &Arc<crate::monitoring::WorldMetrics>) {
+        let _ = self.monitoring.set(metrics.clone());
     }
 
     fn now(&self) -> u64 {
@@ -354,7 +377,14 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     async fn flush_entries(&self, sync: bool, only_due: bool) {
         let entries = self.entries();
         join_all(entries.iter().map(|entry| async {
-            if let Err(err) = entry.save_pending(self.config.clone()).await {
+            if let Err(err) = entry
+                .save_pending(
+                    self.config.clone(),
+                    #[cfg(feature = "monitoring")]
+                    self.monitoring.get().cloned(),
+                )
+                .await
+            {
                 error!("Failed saving pending chunks: {err}");
             }
         }))
@@ -440,6 +470,8 @@ where
                 drop(save);
 
                 let (tx, mut rx) = mpsc::channel(raw_chunks.len().max(1));
+                #[cfg(feature = "monitoring")]
+                let monitoring = self.monitoring.get().cloned();
                 rayon::spawn(move || {
                     raw_chunks.into_par_iter().for_each(|(pos, nbt)| {
                         let loaded = match nbt {
@@ -454,6 +486,10 @@ where
                                         Ordering::Relaxed,
                                         Ordering::Relaxed,
                                     );
+                                    #[cfg(feature = "monitoring")]
+                                    let _deserialize = monitoring
+                                        .as_ref()
+                                        .map(|m| m.start(crate::monitoring::Work::Deserialization));
                                     match D::from_bytes(&nbt, pos) {
                                         Ok(chunk) => LoadedData::Loaded(Arc::new(chunk)),
                                         Err(err) => LoadedData::Error((pos, err)),
@@ -497,11 +533,13 @@ where
             }
         }
 
-        let results = join_all(
-            entries
-                .values()
-                .map(|entry| entry.save_pending(self.config.clone())),
-        )
+        let results = join_all(entries.values().map(|entry| {
+            entry.save_pending(
+                self.config.clone(),
+                #[cfg(feature = "monitoring")]
+                self.monitoring.get().cloned(),
+            )
+        }))
         .await;
         results.into_iter().find(Result::is_err).unwrap_or(Ok(()))
     }

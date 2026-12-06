@@ -15,6 +15,7 @@ pub mod network;
 #[cfg(target_os = "linux")]
 pub mod tcp;
 mod ticks;
+pub mod world;
 pub use ticks::{PreviousTick, TickSample};
 use ticks::{TICK_SAMPLE_CAPACITY, TickCollector, TickMetrics};
 
@@ -31,6 +32,7 @@ const RTT_BUCKETS: &[f64] = &[
 pub struct Monitoring {
     pub(crate) tick: TickMetrics,
     pub(crate) network: network::NetworkMetrics,
+    pub(crate) world: Arc<world::WorldCollector>,
 }
 
 impl Monitoring {
@@ -38,6 +40,7 @@ impl Monitoring {
         Self {
             tick: TickMetrics::register(TICK_SAMPLE_CAPACITY),
             network: network::NetworkMetrics::register(),
+            world: Arc::new(world::WorldCollector::register()),
         }
     }
 }
@@ -135,6 +138,11 @@ pub fn start(server: &Arc<Server>) {
         )
     });
 
+    if let Some(monitoring) = server.monitoring() {
+        for world in server.worlds.load().iter() {
+            world.level.attach_monitoring(&monitoring.world.metrics);
+        }
+    }
     info!("Prometheus metrics endpoint is listening on http://{address}/metrics");
     let stop = server.stop_token.clone();
     server.spawn_task(async move {
@@ -169,6 +177,7 @@ async fn collect_ticks(
                     collector.collect(&monitoring.tick, server.tick_rate_manager.nanoseconds_per_tick());
                 });
                 monitoring.network.collect();
+                monitoring.world.collect();
             }
         }
     }
@@ -195,6 +204,9 @@ async fn collect_background(server: Arc<Server>, metrics: BackgroundMetrics) {
         metrics.collect_players(&server);
         if let Some(monitoring) = server.monitoring() {
             monitoring.network.sample_queues(&server);
+            let world = monitoring.world.clone();
+            let snapshot = server.clone();
+            let _ = tokio::task::spawn_blocking(move || world.sample(&snapshot)).await;
             #[cfg(target_os = "linux")]
             {
                 let tcp = monitoring.network.tcp.clone();
