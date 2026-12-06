@@ -447,6 +447,26 @@ pub trait LoadConfiguration {
 
     /// Validates the configuration after loading or merging.
     fn validate(&self);
+
+    /// Applies `change` to the configuration file in `config_dir` and writes it back, like
+    /// vanilla's `DedicatedServerSettings.update`. A file with invalid values is left as it is.
+    fn update(config_dir: &Path, change: impl FnOnce(&mut Self)) -> std::io::Result<()>
+    where
+        Self: Serialize + for<'de> Deserialize<'de>,
+    {
+        let path = config_dir.join(Self::get_path());
+        let mut config: Self = toml::from_str(&fs::read_to_string(&path)?).map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "the file has invalid values",
+            )
+        })?;
+        change(&mut config);
+        fs::write(
+            &path,
+            toml::to_string(&config).map_err(std::io::Error::other)?,
+        )
+    }
 }
 
 fn parse_configuration<T>(source: &str, path: &Path) -> (T, bool, Vec<String>)
