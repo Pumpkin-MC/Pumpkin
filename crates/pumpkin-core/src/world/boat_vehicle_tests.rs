@@ -989,6 +989,11 @@ async fn normal_spawn_rejects_an_existing_entity_uuid() -> TestResult {
         CENTER,
         &EntityType::OAK_BOAT,
     )));
+    viewer
+        .chunk_sender
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .mark_sent_out_of_band(original.get_entity().chunk_pos.load());
     let uuid = original.get_entity().entity_uuid;
     let original_id = original.get_entity().entity_id;
     let duplicate: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::from_uuid(
