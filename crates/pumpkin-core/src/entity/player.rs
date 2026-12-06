@@ -344,6 +344,8 @@ use super::{Entity, EntityBase, GearDamage, NBTStorage, NBTStorageInit};
 use pumpkin_data::potion::Effect;
 const MAX_CACHED_SIGNATURES: u8 = 128; // Vanilla: 128
 const MAX_PREVIOUS_MESSAGES: u8 = 20; // Vanilla: 20
+/// Upper bound of Bedrock's `minecraft:player.level` attribute.
+const BEDROCK_MAX_LEVEL: i32 = 24_791;
 
 fn write_root_vehicle(nbt: &mut NbtCompound, uuid: Uuid) {
     let value = uuid.as_u128();
@@ -6615,7 +6617,11 @@ impl Player {
                     target_runtime_id: VarULong(self.entity_id() as u64),
                     attribute_list: vec![
                         attribute("minecraft:player.experience", progress.clamp(0.0, 1.0), 1.0),
-                        attribute("minecraft:player.level", level.max(0) as f32, 24_791.0),
+                        attribute(
+                            "minecraft:player.level",
+                            level.clamp(0, BEDROCK_MAX_LEVEL) as f32,
+                            BEDROCK_MAX_LEVEL as f32,
+                        ),
                     ],
                     tick: VarULong(0),
                 },
