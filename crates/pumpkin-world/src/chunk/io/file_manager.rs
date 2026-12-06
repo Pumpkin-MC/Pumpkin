@@ -32,7 +32,7 @@ use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_b
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
 
-pub(crate) trait PathFromLevelFolder {
+pub trait PathFromLevelFolder {
     fn file_path(folder: &LevelFolder, file_name: &str) -> PathBuf;
 }
 
@@ -373,6 +373,42 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
     }
 }
 
+/// Read a region's existing slot inventory using the same locks as normal chunk I/O.
+/// Includes pending saves and staged records; never adds a chunk loading ticket.
+impl<R, D> ChunkFileManager<R, D>
+where
+    R: RegionFile,
+    D: SingleChunkDataSerializer + PathFromLevelFolder,
+{
+    async fn saved_slots(&self, folder: &LevelFolder, region: Vector2<i32>) -> Result<Vec<u16>, ChunkReadingError> {
+        let path = D::file_path(folder, &R::file_name(region));
+        let cached = self.regions.lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&region).cloned();
+        let entry = if let Some(entry) = cached {
+            entry
+        } else {
+            match tokio::fs::metadata(&path).await {
+                Ok(meta) if meta.is_file() => self.entry(region, path),
+                Ok(_) => return Err(ChunkReadingError::RegionIsInvalid),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+                Err(err) => return Err(ChunkReadingError::IoError(err)),
+            }
+        };
+        let _save = entry.save_lock.lock().await;
+        entry.open().await?;
+        let read_entry = entry.clone();
+        run_blocking(move || {
+            let pending = read_entry.pending.lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let state = read_entry.state().ok_or(ChunkReadingError::RegionIsInvalid)?;
+            let state = state.read().unwrap_or_else(std::sync::PoisonError::into_inner);
+            Ok((0..CHUNK_COUNT).filter(|index| pending.contains_key(index) || state.file.has_chunk(*index))
+                .map(|index| u16::try_from(index).expect("region slot fits u16")).collect())
+        }).await.map_err(|err| ChunkReadingError::IoError(std::io::Error::other(err)))?
+    }
+}
+
 impl<R, D> FileIO for ChunkFileManager<R, D>
 where
     R: RegionFile,
@@ -639,6 +675,28 @@ pub enum LevelFileIO<D> {
     Linear(ChunkFileManager<LinearV2File, D>),
     Anvil(ChunkFileManager<AnvilRegion, D>),
     Pump(ChunkFileManager<PumpFile, D>),
+}
+
+impl<D> LevelFileIO<D>
+where
+    D: SingleChunkDataSerializer + PathFromLevelFolder,
+{
+    /// Extension of the currently configured terrain storage format.
+    pub(crate) const fn saved_region_extension(&self) -> &'static str {
+        match self {
+            Self::Linear(_) => "linear",
+            Self::Anvil(_) => "mca",
+            Self::Pump(_) => "pump",
+        }
+    }
+
+    pub(crate) async fn saved_slots(&self, folder: &LevelFolder, region: Vector2<i32>) -> Result<Vec<u16>, ChunkReadingError> {
+        match self {
+            Self::Linear(io) => io.saved_slots(folder, region).await,
+            Self::Anvil(io) => io.saved_slots(folder, region).await,
+            Self::Pump(io) => io.saved_slots(folder, region).await,
+        }
+    }
 }
 
 impl<D> FileIO for LevelFileIO<D>

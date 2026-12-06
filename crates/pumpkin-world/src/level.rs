@@ -46,6 +46,37 @@ use tokio::{
 };
 use tokio_util::task::TaskTracker;
 
+// Bound requests to the vanilla world region range and reject non-canonical filenames.
+fn valid_saved_region(pos: Vector2<i32>) -> bool {
+    pos.x.unsigned_abs() <= 58_594 && pos.y.unsigned_abs() <= 58_594
+}
+
+fn saved_region_position(name: &str, extension: &str) -> Option<Vector2<i32>> {
+    let mut parts = name.split('.');
+    if parts.next()? != "r" { return None; }
+    let x = parts.next()?.parse::<i32>().ok()?;
+    let z = parts.next()?.parse::<i32>().ok()?;
+    if parts.next()? != extension || parts.next().is_some() { return None; }
+    let pos = Vector2::new(x, z);
+    if !valid_saved_region(pos) || name != format!("r.{x}.{z}.{extension}") { return None; }
+    Some(pos)
+}
+
+#[cfg(test)]
+mod saved_region_inventory_tests {
+    use super::*;
+
+    #[test]
+    fn saved_region_names_are_canonical_and_format_specific() {
+        assert_eq!(saved_region_position("r.-13.42.pump", "pump"), Some(Vector2::new(-13, 42)));
+        assert_eq!(saved_region_position("r.0.0.mca", "mca"), Some(Vector2::new(0, 0)));
+        assert_eq!(saved_region_position("r.0.-1.linear", "linear"), Some(Vector2::new(0, -1)));
+        for name in ["r.0.0.mca", "r.0.0.pump.tmp", "r.+1.0.pump", "r.01.0.pump", "r.58595.0.pump", "../r.0.0.pump", "r.0.0.PUMP"] {
+            assert!(saved_region_position(name, "pump").is_none(), "{name}");
+        }
+    }
+}
+
 pub type SyncChunk = Arc<ChunkData>;
 pub type SyncEntityChunk = Arc<ChunkEntityData>;
 
@@ -753,6 +784,57 @@ impl Level {
                 .push(LoadedChunkChange::Loaded(pos));
         }
         f(&chunk)
+    }
+
+    /// Inventory existing terrain region files for the configured storage format.
+    /// This is a point-in-time directory listing, not a transactional world snapshot.
+    pub async fn list_saved_regions(&self) -> Result<Vec<Vector2<i32>>, ChunkReadingError> {
+        let folder = self.level_folder.region_folder.clone();
+        let extension = self.chunk_saver.saved_region_extension();
+        tokio::task::spawn_blocking(move || {
+            let mut regions = Vec::new();
+            let entries = match std::fs::read_dir(folder) {
+                Ok(entries) => entries,
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(regions),
+                Err(err) => return Err(ChunkReadingError::IoError(err)),
+            };
+            for entry in entries {
+                let entry = entry.map_err(ChunkReadingError::IoError)?;
+                if !entry.file_type().map_err(ChunkReadingError::IoError)?.is_file() { continue; }
+                if let Some(region) = entry.file_name().to_str().and_then(|name| saved_region_position(name, extension)) {
+                    if regions.len() >= 65_536 {
+                        return Err(ChunkReadingError::IoError(std::io::Error::other("saved region inventory exceeds limit")));
+                    }
+                    regions.push(region);
+                }
+            }
+            regions.sort_unstable_by_key(|pos| (pos.x, pos.y));
+            regions.dedup();
+            Ok(regions)
+        }).await.map_err(|err| ChunkReadingError::IoError(std::io::Error::other(err)))?
+    }
+
+    /// Existing chunk slots (0..1024), including pending saves in an existing region.
+    pub async fn list_saved_chunk_slots(&self, region: Vector2<i32>) -> Result<Vec<u16>, ChunkReadingError> {
+        if !valid_saved_region(region) { return Err(ChunkReadingError::RegionIsInvalid); }
+        self.chunk_saver.saved_slots(&self.level_folder, region).await
+    }
+
+    /// Read an independent chunk from storage without generating terrain, adding tickets,
+    /// or inserting it into loaded_chunks. Pending saves may be newer than the disk file.
+    pub async fn read_saved_chunk(&self, pos: Vector2<i32>) -> Result<Option<SyncChunk>, ChunkReadingError> {
+        let region = Vector2::new(pos.x.div_euclid(32), pos.y.div_euclid(32));
+        if !valid_saved_region(region) { return Err(ChunkReadingError::RegionIsInvalid); }
+        let slot = (pos.y.rem_euclid(32) * 32 + pos.x.rem_euclid(32)) as u16;
+        if !self.list_saved_chunk_slots(region).await?.contains(&slot) { return Ok(None); }
+        let (tx, mut rx) = mpsc::channel(1);
+        self.chunk_saver.fetch_chunks(&self.level_folder, &[pos], tx).await;
+        match rx.recv().await {
+            Some(LoadedData::Loaded(chunk)) => Ok(Some(chunk)),
+            Some(LoadedData::Missing(_)) => Ok(None),
+            Some(LoadedData::Error((_, err))) => Err(err),
+            None => Err(ChunkReadingError::IoError(std::io::Error::other("saved chunk read returned no result"))),
+        }
     }
 
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
