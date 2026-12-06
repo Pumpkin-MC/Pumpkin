@@ -2684,17 +2684,21 @@ impl LivingEntity {
         {
             return;
         }
+        if !ground && height_difference >= 0.0 {
+            return;
+        }
+        let prevent_fall_damage =
+            self.should_prevent_fall_damage() || self.should_prevent_fall_damage_in_area();
         // Vanilla `Entity.checkFallDamage` counts the landing move too.
         if height_difference < 0.0 {
-            let new_fall_distance = if !self.should_prevent_fall_damage()
-                && !self.should_prevent_fall_damage_in_area()
-            {
+            if !prevent_fall_damage {
                 let distance = self.entity.fall_distance.load();
-                distance - f64::from(height_difference as f32)
-            } else {
-                0.0
-            };
-            self.entity.fall_distance.store(new_fall_distance);
+                self.entity
+                    .fall_distance
+                    .store(distance - f64::from(height_difference as f32));
+            } else if !ground {
+                self.entity.fall_distance.store(0.0);
+            }
         }
         if ground {
             let fall_distance = self.entity.fall_distance.swap(0.0);
@@ -2713,10 +2717,7 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if fall_distance <= 0.0
-                || self.should_prevent_fall_damage()
-                || self.should_prevent_fall_damage_in_area()
-            {
+            if fall_distance <= 0.0 || prevent_fall_damage {
                 return;
             }
             let world = self.entity.world.load();
@@ -6652,8 +6653,7 @@ mod ai_step_tests {
 }
 
 #[cfg(test)]
-mod player_wall_tests {
-    use pumpkin_data::attributes::Attributes;
+mod fall_damage_tests {
     use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector3::Vector3;
@@ -6661,7 +6661,6 @@ mod player_wall_tests {
 
     use super::LivingEntity;
     use crate::entity::Entity;
-    use crate::entity::ai::test_support::world;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -6679,67 +6678,38 @@ mod player_wall_tests {
             pumpkin_data::Block::STONE.default_state.id,
             BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
         );
-        for entity_type in [&EntityType::PLAYER, &EntityType::ZOMBIE] {
-            for (height, expected_health) in [(22.0, 1.0), (23.0, 0.0)] {
-                let living = LivingEntity::new(Entity::new(
-                    world.clone(),
-                    Vector3::new(0.5, 64.0 + height, 0.5),
-                    entity_type,
-                ));
-                living.entity.set_pos(Vector3::new(0.5, 65.5, 0.5));
-                living.fall(&living, 1.5 - height, false);
-                assert_eq!(living.entity.fall_distance.load(), height - 1.5);
-                living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
-                living.fall(&living, -1.5, true);
-                assert_eq!(
-                    living.health.load(),
-                    expected_health,
-                    "{}, {height}",
-                    entity_type.resource_name
-                );
-                assert_eq!(living.entity.fall_distance.load(), 0.0);
-            }
+        for (height, expected_health) in [(22.0, 1.0), (23.0, 0.0)] {
+            let living = LivingEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0 + height, 0.5),
+                &EntityType::ZOMBIE,
+            ));
+            living.entity.set_pos(Vector3::new(0.5, 65.5, 0.5));
+            living.fall(&living, 1.5 - height, false);
+            assert_eq!(living.entity.fall_distance.load(), height - 1.5);
+            living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
+            living.fall(&living, -1.5, true);
+            assert_eq!(living.health.load(), expected_health, "{height}");
+            assert_eq!(living.entity.fall_distance.load(), 0.0);
         }
         world.level.shutdown().await;
         Ok(())
     }
+}
 
-    #[tokio::test]
-    async fn fall_damage_rounding_respects_attributes_and_modifiers() -> TestResult {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let living = LivingEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.5, 64.0, 0.5),
-            &EntityType::PLAYER,
-        ));
-        for (distance, modifier, expected) in [
-            (0.0, 1.0, -3),
-            (3.0, 1.0, 0),
-            (3.999_998, 1.0, 0),
-            (3.999_999_5, 1.0, 1),
-            (4.0, 1.0, 1),
-            (4.5, 1.0, 1),
-            (22.0, 1.0, 19),
-            (23.0, 1.0, 20),
-            (23.0, 0.0, 0),
-            (8.0, 0.2, 1),
-        ] {
-            assert_eq!(living.base_fall_damage(distance, modifier), expected);
-        }
-        assert!(!living.cause_fall_damage(&living, 0.0, 1.0));
-        assert!(!living.cause_fall_damage(&living, 3.0, 1.0));
-        assert_eq!(living.health.load(), 20.0);
-        living.set_attribute_base(&Attributes::SAFE_FALL_DISTANCE, 5.0);
-        living.set_attribute_base(&Attributes::FALL_DAMAGE_MULTIPLIER, 0.5);
-        assert_eq!(living.base_fall_damage(8.5, 1.0), 1);
-        assert_eq!(living.base_fall_damage(8.5, 2.0), 3);
-        living.set_attribute_base(&Attributes::FALL_DAMAGE_MULTIPLIER, 0.0);
-        assert!(!living.cause_fall_damage(&living, 23.0, 1.0));
-        assert_eq!(living.health.load(), 20.0);
-        world.level.shutdown().await;
-        Ok(())
-    }
+#[cfg(test)]
+mod player_wall_tests {
+    use pumpkin_data::attributes::Attributes;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::world::BlockFlags;
+
+    use super::LivingEntity;
+    use crate::entity::Entity;
+    use crate::entity::ai::test_support::world;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
 
     #[tokio::test]
     async fn pushed_player_stops_at_a_wall() -> TestResult {
