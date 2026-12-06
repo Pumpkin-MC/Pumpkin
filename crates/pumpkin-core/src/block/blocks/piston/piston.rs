@@ -135,10 +135,20 @@ impl PistonBlock {
 
         // Extend Piston
         if r#type == 0 {
+            let mut preview = PistonHandler::new(world, *pos, dir, true);
+            if !preview.calculate_push() {
+                return false;
+            }
+            let mut affected =
+                Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+            affected.extend_from_slice(&preview.moved_blocks);
+            affected.extend_from_slice(&preview.broken_blocks);
             let mut event =
                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
+                    world.clone(),
                     *pos,
                     format!("{dir:?}"),
+                    affected,
                 );
             if let Some(server) = world.server.upgrade() {
                 event = server.plugin_manager.fire_blocking(&server, event);
@@ -172,11 +182,50 @@ impl PistonBlock {
             return true;
         }
         // Reduce Piston
+        let pulled_blocks = if sticky && r#type == 1 {
+            let pull_pos = pos.offset_dir(dir.to_offset(), 2);
+            let mut preview = PistonHandler::new(world, *pos, dir, false);
+            let mut affected = if preview.calculate_push() {
+                let mut affected =
+                    Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+                affected.extend_from_slice(&preview.moved_blocks);
+                affected.extend_from_slice(&preview.broken_blocks);
+                affected
+            } else {
+                Vec::new()
+            };
+            // A retracting sticky piston finishes an extending `MOVING_PISTON` at `pull_pos`
+            // (with `last_progress >= 0.5`) before pulling it; include `pull_pos` in the preview.
+            if affected.is_empty()
+                && world.get_block(&pull_pos) == &Block::MOVING_PISTON
+                && let Some(entity) = world.get_block_entity(&pull_pos)
+                && let Some(piston) = entity.as_any().downcast_ref::<PistonBlockEntity>()
+                && piston.facing == dir
+                && piston.extending
+                && piston.last_progress.load() >= 0.5
+            {
+                let pushed_state = piston.pushed_block_state;
+                let pushed_block = Block::from_state_id(pushed_state.id);
+                if !pushed_state.is_air()
+                    && Self::is_movable(pushed_block, pushed_state, dir.opposite(), false, dir)
+                    && (pushed_state.piston_behavior == PistonBehavior::Normal
+                        || pushed_block == &Block::PISTON
+                        || pushed_block == &Block::STICKY_PISTON)
+                {
+                    affected.push(pull_pos);
+                }
+            }
+            affected
+        } else {
+            Vec::new()
+        };
 
         let mut event =
             crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+                world.clone(),
                 *pos,
                 format!("{dir:?}"),
+                pulled_blocks,
             );
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);

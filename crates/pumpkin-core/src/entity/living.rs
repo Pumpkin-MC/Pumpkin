@@ -4245,13 +4245,15 @@ impl LivingEntity {
         // Like vanilla, negative damage is still a hit, just of zero.
         amount = amount.max(0.0);
 
+        let event_world = self.entity.world.load_full();
         let mut damage_event =
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                event_world.clone(),
                 self.entity.entity_id,
                 damage_type,
                 amount,
             );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
+        if let Some(server) = event_world.server.upgrade() {
             damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
         }
         if damage_event.cancelled {
@@ -4260,15 +4262,22 @@ impl LivingEntity {
         amount = damage_event.damage;
 
         if let Some(damager) = source.or(cause) {
+            let shooter_uuid = cause
+                .filter(|c| {
+                    source.is_some_and(|s| s.get_entity().entity_id != c.get_entity().entity_id)
+                })
+                .map(|c| c.get_entity().entity_uuid);
             let mut by_entity_event =
                 crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
+                    world: event_world.clone(),
                     entity_id: self.entity.entity_id,
                     damager_id: damager.get_entity().entity_id,
+                    shooter_uuid,
                     damage: amount,
                     cause: format!("{damage_type:?}"),
                     cancelled: false,
                 };
-            if let Some(server) = self.entity.world.load().server.upgrade() {
+            if let Some(server) = event_world.server.upgrade() {
                 by_entity_event = server
                     .plugin_manager
                     .fire_blocking(&server, by_entity_event);
@@ -4296,13 +4305,14 @@ impl LivingEntity {
             });
             let mut by_block_event =
                 crate::plugin::api::events::entity::entity_damage_by_block::EntityDamageByBlockEvent {
+                    world: event_world.clone(),
                     entity_id: self.entity.entity_id,
                     damager_pos,
                     damage: amount,
                     cause: format!("{damage_type:?}"),
                     cancelled: false,
                 };
-            if let Some(server) = self.entity.world.load().server.upgrade() {
+            if let Some(server) = event_world.server.upgrade() {
                 by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
             }
             if by_block_event.cancelled {

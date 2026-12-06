@@ -39,6 +39,8 @@ impl JavaClient {
                             InteractAction::LeftClickBlock,
                             block,
                             Some(position),
+                            BlockDirection::try_from(i32::from(player_action.face)).ok(),
+                            Hand::Right,
                         );
                         interact_event = server_arc
                             .plugin_manager

@@ -831,6 +831,8 @@ impl ToFromWasmEvent for PlayerInteractEvent {
             player,
             action: to_wasm_interact_action(&self.action),
             clicked_pos: self.clicked_pos.map(to_wasm_block_position),
+            clicked_face: self.clicked_face.map(crate::mob::to_wit_block_direction),
+            hand: to_wasm_hand(self.hand),
             block: self.block.name.to_string(),
             cancelled: self.cancelled,
         }
@@ -841,6 +843,8 @@ impl ToFromWasmEvent for PlayerInteractEvent {
             player: consume_player(state, &data.player),
             action: from_wasm_interact_action(data.action),
             clicked_pos: data.clicked_pos.map(from_wasm_block_position),
+            clicked_face: data.clicked_face.map(crate::mob::from_wit_block_direction),
+            hand: from_wasm_hand(data.hand),
             block: from_wasm_block_name(&data.block),
             cancelled: data.cancelled,
         }
@@ -1115,11 +1119,15 @@ impl ToFromWasmEvent
     type Wit = PlayerBucketEmptyEventData;
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         let player = state
             .add(self.player.clone())
             .expect("failed to add player resource");
 
         Self::Wit {
+            target_world,
             player,
             block_pos: to_wasm_block_position(self.block_pos),
             bucket: self.bucket.clone(),
@@ -1129,6 +1137,7 @@ impl ToFromWasmEvent
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             bucket: data.bucket,
@@ -1143,11 +1152,15 @@ impl ToFromWasmEvent
     type Wit = PlayerBucketFillEventData;
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         let player = state
             .add(self.player.clone())
             .expect("failed to add player resource");
 
         Self::Wit {
+            target_world,
             player,
             block_pos: to_wasm_block_position(self.block_pos),
             bucket: self.bucket.clone(),
@@ -1157,6 +1170,7 @@ impl ToFromWasmEvent
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             bucket: data.bucket,

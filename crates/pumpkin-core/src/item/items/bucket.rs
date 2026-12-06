@@ -587,6 +587,7 @@ impl ItemBehaviour for EmptyBucketItem {
         {
             let mut event =
                 crate::plugin::api::events::player::player_bucket::PlayerBucketFillEvent::new(
+                    world.clone(),
                     player_arc,
                     block_pos,
                     filled_item.registry_key.to_string(),
@@ -663,21 +664,25 @@ impl ItemBehaviour for FilledBucketItem {
         let direction = hit.direction;
         let is_sneaking = player.get_entity().is_sneaking();
 
-        let Some(place_pos) = try_place_liquid(&world, item, pos, direction, is_sneaking) else {
-            return;
-        };
-
         if let Some(server) = world.server.upgrade()
             && let Some(player_arc) = world.get_player_by_uuid(player.gameprofile.id)
         {
-            let event =
+            let mut event =
                 crate::plugin::api::events::player::player_bucket::PlayerBucketEmptyEvent::new(
+                    world.clone(),
                     player_arc,
                     pos,
                     item.registry_key.to_string(),
                 );
-            server.plugin_manager.fire_blocking(&server, event);
+            event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return;
+            }
         }
+
+        let Some(place_pos) = try_place_liquid(&world, item, pos, direction, is_sneaking) else {
+            return;
+        };
 
         let bucket_stack = player.inventory.get_stack_in_hand(hand);
         finish_empty_filled_bucket(&world, &bucket_stack, place_pos, Some(player));
