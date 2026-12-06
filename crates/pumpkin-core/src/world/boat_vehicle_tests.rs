@@ -981,7 +981,9 @@ async fn explicit_bedrock_boat_impulse_retries_only_the_current_position() -> Te
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn normal_spawn_rejects_an_existing_entity_uuid() -> TestResult {
     let folder = tempfile::tempdir()?;
-    let (_, world) = vehicle_world(&folder).await?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (viewer, mut packets) =
+        super::item_inventory_tests::bedrock_player(&server, &world, "Viewer").await?;
     let original: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
         world.clone(),
         CENTER,
@@ -998,6 +1000,7 @@ async fn normal_spawn_rejects_an_existing_entity_uuid() -> TestResult {
     let duplicate_id = duplicate.get_entity().entity_id;
     assert_ne!(original_id, duplicate_id);
     assert!(world.spawn_entity(original.clone()));
+    assert!(read_bedrock_seat_metadata(&mut packets, original_id)?.spawned);
     assert!(
         world
             .entity_tracker
@@ -1008,6 +1011,7 @@ async fn normal_spawn_rejects_an_existing_entity_uuid() -> TestResult {
 
     assert!(!world.spawn_entity(duplicate.clone()));
     assert!(!world.add_entity_silent(duplicate));
+    assert!(!read_bedrock_seat_metadata(&mut packets, duplicate_id)?.spawned);
     assert_eq!(world.entities.load().len(), entity_count);
     assert!(world.get_entity_by_id(duplicate_id).is_none());
     assert!(
@@ -1022,6 +1026,9 @@ async fn normal_spawn_rejects_an_existing_entity_uuid() -> TestResult {
             .is_some_and(|entity| Arc::ptr_eq(&entity, &original))
     );
 
+    let client = viewer.client.bedrock().ok_or("Missing Bedrock viewer")?;
+    client.clear_player();
+    client.close().await;
     world.level.shutdown().await;
     Ok(())
 }
