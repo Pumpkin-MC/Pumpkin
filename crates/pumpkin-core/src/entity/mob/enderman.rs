@@ -7,6 +7,7 @@ use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::attributes::Modifier;
 use crate::entity::attributes::ModifierOperation;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use pumpkin_data::{BlockStateId, attributes::Attributes};
 
 use crossbeam::atomic::AtomicCell;
@@ -419,6 +420,14 @@ impl NeutralMob for EndermanEntity {
 }
 
 impl Mob for EndermanEntity {
+    fn get_walk_target_value_in(
+        &self,
+        _pos: &pumpkin_util::math::position::BlockPos,
+        _level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        0.0
+    }
+
     fn is_sensitive_to_water(&self) -> bool {
         true
     }

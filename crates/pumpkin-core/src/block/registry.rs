@@ -1590,6 +1590,20 @@ impl BlockRegistry {
         false
     }
 
+    #[must_use]
+    pub fn is_signal_source(&self, block: &Block, state: &BlockState) -> bool {
+        self.get_pumpkin_block(block.id)
+            .is_some_and(|pumpkin_block| {
+                BlockDirection::all().into_iter().any(|direction| {
+                    pumpkin_block.emits_redstone_power(EmitsRedstonePowerArgs {
+                        block,
+                        state,
+                        direction,
+                    })
+                })
+            })
+    }
+
     pub fn get_weak_redstone_power(
         &self,
         block: &Block,

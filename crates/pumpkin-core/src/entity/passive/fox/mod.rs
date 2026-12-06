@@ -223,10 +223,7 @@ impl FoxEntity {
             goal_selector.add_goal(0, Box::new(FoxFloatGoal));
             goal_selector.add_goal(0, Box::new(ClimbOnTopOfPowderSnowGoal));
             goal_selector.add_goal(1, Box::new(FaceplantGoal::default()));
-            goal_selector.add_goal(
-                2,
-                Box::new(FoxGoal::new(*EscapeDangerGoal::new(2.2)).start_if(not_defending)),
-            );
+            goal_selector.add_goal(2, EscapeDangerGoal::new(2.2).when(is_not_defending));
             goal_selector.add_goal(3, Box::new(FoxBreedGoal::new(1.0)));
             fleeing::apply(goal_selector, FOX_FLEES);
             goal_selector.add_goal(5, Box::new(StalkPreyGoal));
@@ -1278,6 +1275,70 @@ mod tests {
             )
             .is_some(),
             "every goal in FoxEntity::target_selector must implement tick_reach"
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn breeding_cooldown_persists_in_age_and_panic_is_observable() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        stone_floor(&world, 63);
+        let parent_a = spawn_fox(&world, 0.5, 64.0, 0.5);
+        let parent_b = spawn_fox(&world, 1.5, 64.0, 0.5);
+
+        assert_eq!(
+            parent_a.get_ambient_sound_interval(),
+            crate::entity::passive::animal::DEFAULT_AMBIENT_SOUND_INTERVAL
+        );
+
+        parent_a.mob_entity.set_love_ticks(600, None);
+        parent_b.mob_entity.set_love_ticks(600, None);
+        crate::entity::ai::goal::breed::BreedGoal::breed(
+            parent_a.as_ref(),
+            parent_b.as_ref(),
+            |_| {},
+        );
+        assert_eq!(parent_a.get_age(), 6000);
+        assert_eq!(parent_b.get_age(), 6000);
+        assert!(!parent_a.mob_entity.is_breeding_ready());
+        assert!(!parent_b.mob_entity.is_breeding_ready());
+
+        let mut nbt = NbtCompound::new();
+        parent_a.write_custom_nbt(&mut nbt);
+        let reloaded = spawn_fox(&world, 3.5, 64.0, 0.5);
+        reloaded.read_custom_nbt(&nbt);
+        assert_eq!(reloaded.get_age(), 6000);
+        assert!(!reloaded.mob_entity.is_breeding_ready());
+
+        // Panic runs directly as EscapeDangerGoal so `EntityBase::is_panicking` observes it,
+        // while a defending fox does not panic.
+        let panicker = spawn_fox(&world, -3.5, 64.0, 0.5);
+        let defender = spawn_fox(&world, -6.5, 64.0, 0.5);
+        defender.set_defending(true);
+        panicker.damage(
+            panicker.as_ref(),
+            1.0,
+            pumpkin_data::damage::DamageType::CACTUS,
+        );
+        defender.damage(
+            defender.as_ref(),
+            1.0,
+            pumpkin_data::damage::DamageType::CACTUS,
+        );
+        let panicked = (1..=20).any(|tick| {
+            for fox in [&panicker, &defender] {
+                fox.get_entity().tick_count.store(tick, Ordering::Relaxed);
+                fox.mob_entity.server_ai_step(fox.as_ref(), fox.as_ref());
+            }
+            EntityBase::is_panicking(panicker.as_ref())
+        });
+        assert!(panicked, "fox did not report panic through is_panicking");
+        assert!(
+            !EntityBase::is_panicking(defender.as_ref()),
+            "defending fox must not panic"
         );
 
         world.level.shutdown().await;
