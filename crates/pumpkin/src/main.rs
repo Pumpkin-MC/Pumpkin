@@ -36,6 +36,7 @@ use tracing::warn;
 
 mod dedicated_server;
 mod game_test_server;
+mod memory_trim;
 
 static MAIN_THREAD: OnceLock<ThreadId> = OnceLock::new();
 
