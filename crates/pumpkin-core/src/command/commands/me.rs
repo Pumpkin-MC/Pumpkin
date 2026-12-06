@@ -21,7 +21,7 @@ impl CommandExecutor for MeExecutor {
         let sender = &context.source;
         let server = sender.server();
 
-        server.broadcast_message(
+        let _ = server.broadcast_message(
             &TextComponent::text(msg.to_string()),
             &context.source.display_name,
             EMOTE_COMMAND,
