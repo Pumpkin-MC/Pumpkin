@@ -8890,7 +8890,7 @@ impl EntityBase for Player {
     fn get_experience_reward(&self, _killer: Option<&dyn EntityBase>) -> u32 {
         // vanilla: min(level * 7, 100)
         let level = self.experience_level.load(Ordering::Relaxed);
-        level.saturating_mul(7).min(100) as u32
+        level.saturating_mul(7).clamp(0, 100) as u32
     }
 
     fn tick_in_void(&self, dyn_self: &dyn EntityBase) {
