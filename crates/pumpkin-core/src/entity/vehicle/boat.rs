@@ -97,6 +97,7 @@ impl BoatEntity {
                     source_entity: Some(player.as_ref()),
                 },
             );
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
         }
         opened
     }
@@ -293,6 +294,13 @@ impl EntityBase for BoatEntity {
                         });
                     }
                     world.drop_stack(&position, stack);
+                }
+                if self.inventory.is_some()
+                    && let Some(player) = source.and_then(EntityBase::get_player)
+                {
+                    crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(
+                        &world, player, true,
+                    );
                 }
             }
         }

@@ -18,6 +18,7 @@ pub mod nearest_bed;
 pub mod nearest_items;
 pub mod nearest_living_entities;
 pub mod nearest_players;
+pub mod piglin_specific;
 pub mod secondary_pois;
 pub mod tempting;
 pub mod villager_babies;
@@ -56,6 +57,7 @@ pub enum SensorType {
     GolemDetected,
     AxolotlAttackables,
     ArmadilloScareDetected,
+    PiglinSpecific,
 }
 
 impl SensorType {
@@ -81,6 +83,7 @@ impl SensorType {
             Self::GolemDetected => "minecraft:golem_detected",
             Self::AxolotlAttackables => "minecraft:axolotl_attackables",
             Self::ArmadilloScareDetected => "minecraft:armadillo_scare_detected",
+            Self::PiglinSpecific => "minecraft:piglin_specific_sensor",
         }
     }
 
@@ -102,7 +105,8 @@ impl SensorType {
             | Self::NearestBed
             | Self::VillagerBabies
             | Self::VillagerHostiles
-            | Self::AxolotlAttackables => DEFAULT_SCAN_RATE,
+            | Self::AxolotlAttackables
+            | Self::PiglinSpecific => DEFAULT_SCAN_RATE,
             Self::ArmadilloScareDetected => 5,
             Self::SecondaryPois => 40,
             Self::GolemDetected => 200,
@@ -132,6 +136,7 @@ impl SensorType {
             Self::ArmadilloScareDetected => {
                 Box::new(armadillo_scare_detected::ArmadilloScareDetectedSensor)
             }
+            Self::PiglinSpecific => Box::new(piglin_specific::PiglinSpecificSensor),
         }
     }
 

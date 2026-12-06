@@ -5788,6 +5788,13 @@ impl Entity {
             .and_then(Weak::upgrade)
     }
 
+    /// Dismounts from the current vehicle if riding one, matching vanilla `Entity.stopRiding`.
+    pub fn stop_riding(&self) {
+        if let Some(vehicle) = self.get_vehicle() {
+            vehicle.get_entity().remove_passenger(self.entity_id);
+        }
+    }
+
     /// Whether the entity `entity_id` is this entity's vehicle, or that vehicle's, and so on.
     #[must_use]
     pub fn rides_through(&self, entity_id: i32) -> bool {

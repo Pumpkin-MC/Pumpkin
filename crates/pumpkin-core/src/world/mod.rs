@@ -5345,6 +5345,10 @@ impl World {
         self.entity_index
             .by_uuid(&self.entities.load_full(), id)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
+            .or_else(|| {
+                self.get_player_by_uuid(id)
+                    .map(|player| player as Arc<dyn EntityBase>)
+            })
     }
 
     /// Gets a list of players whose location equals the given position in the world.
@@ -6485,6 +6489,7 @@ impl World {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
         self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
+        crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(self, broken_block, cause);
 
         Some(broken_state_id)
     }
