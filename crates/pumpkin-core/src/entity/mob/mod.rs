@@ -16,6 +16,7 @@ use crate::entity::ai::goal::{
 };
 use crate::entity::ai::sensing::Sensing;
 use crate::entity::living::prevents_armor_change;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::player::Player;
 use crate::entity::predicate::EntityPredicate;
 use crate::entity::projectile::arrow::ArrowEntity;
@@ -106,11 +107,8 @@ pub mod zombified_piglin;
 pub use metadata::MobMetadata;
 
 /// Vanilla `Monster.getWalkTargetValue`: darker spots score higher.
-pub fn monster_walk_target_value<M: Mob + ?Sized>(mob: &M, pos: &BlockPos) -> f32 {
-    -mob.get_entity()
-        .world
-        .load()
-        .get_pathfinding_cost_from_light_levels(pos)
+pub fn monster_walk_target_value(level: &dyn SpawnRuleLevel, pos: &BlockPos) -> f32 {
+    -level.get_pathfinding_cost_from_light_levels(pos)
 }
 
 /// Vanilla `AbstractSkeleton.rideTick` and `Drowned.rideTick`: face the way the steered mob faces.
@@ -1080,7 +1078,7 @@ impl MobEntity {
     }
 
     pub fn is_breeding_ready(&self) -> bool {
-        self.living_entity.entity.age.load(Relaxed) >= 0
+        self.living_entity.entity.age.load(Relaxed) == 0
             && self.breeding_cooldown.load(Relaxed) <= 0
     }
 
@@ -1088,16 +1086,20 @@ impl MobEntity {
         is_within_melee_attack_range(self, target, |range| self.get_attack_box(range))
     }
 
-    pub fn is_dark_enough_to_spawn(world: &World, pos: &BlockPos, is_thundering: bool) -> bool {
+    pub fn is_dark_enough_to_spawn(
+        world: &dyn SpawnRuleLevel,
+        pos: &BlockPos,
+        is_thundering: bool,
+    ) -> bool {
         let sky_light = world.get_sky_light_level(pos);
         if sky_light > rand::random_range(0..32) {
             return false;
         }
 
-        let dimension = &world.dimension;
+        let dimension = &world.world().dimension;
         let block_light_limit = dimension.monster_spawn_block_light_limit;
 
-        let block_light = world.get_block_light_level(pos).unwrap_or(0);
+        let block_light = world.get_block_light_level(pos);
         if block_light_limit < 15 && block_light > block_light_limit {
             return false;
         }
@@ -1115,7 +1117,7 @@ impl MobEntity {
 
     pub fn check_mob_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
@@ -1124,12 +1126,12 @@ impl MobEntity {
 
     pub fn check_monster_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         is_thundering: bool,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
-        if world.level_info.load().difficulty == Difficulty::Peaceful {
+        if world.world().level_info.load().difficulty == Difficulty::Peaceful {
             return false;
         }
 
@@ -1144,11 +1146,11 @@ impl MobEntity {
 
     pub fn check_any_light_monster_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
-        if world.level_info.load().difficulty == Difficulty::Peaceful {
+        if world.world().level_info.load().difficulty == Difficulty::Peaceful {
             return false;
         }
 
@@ -1157,7 +1159,7 @@ impl MobEntity {
 
     pub fn check_surface_monsters_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         is_thundering: bool,
         reason: spawn::EntitySpawnReason,
@@ -1167,7 +1169,7 @@ impl MobEntity {
     }
 
     pub fn check_animal_spawn_rules(
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
@@ -1178,12 +1180,15 @@ impl MobEntity {
             && (reason.ignores_light_requirements() || Self::is_bright_enough_to_spawn(world, pos))
     }
 
-    pub fn is_bright_enough_to_spawn(world: &World, pos: &BlockPos) -> bool {
+    pub fn is_bright_enough_to_spawn(world: &dyn SpawnRuleLevel, pos: &BlockPos) -> bool {
         world.get_raw_brightness(pos, 0) > 8
     }
 
-    pub fn check_surface_water_animal_spawn_rules(world: &World, pos: &BlockPos) -> bool {
-        let sea_level = world.sea_level;
+    pub fn check_surface_water_animal_spawn_rules(
+        world: &dyn SpawnRuleLevel,
+        pos: &BlockPos,
+    ) -> bool {
+        let sea_level = world.world().sea_level;
         let min_spawn_level = sea_level - 13;
         pos.0.y >= min_spawn_level
             && pos.0.y <= sea_level
@@ -1193,7 +1198,10 @@ impl MobEntity {
             && world.get_block(&pos.up()) == &Block::WATER
     }
 
-    pub fn check_surface_ageable_water_creature_spawn_rules(world: &World, pos: &BlockPos) -> bool {
+    pub fn check_surface_ageable_water_creature_spawn_rules(
+        world: &dyn SpawnRuleLevel,
+        pos: &BlockPos,
+    ) -> bool {
         Self::check_surface_water_animal_spawn_rules(world, pos)
     }
 
@@ -2164,9 +2172,14 @@ pub trait Mob: EntityBase + Send + Sync {
         Some(true)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let entity = self.get_entity();
-        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
+        !level.contains_any_liquid(entity.bounding_box.load())
+            && level.world().is_unobstructed(entity)
+    }
+
+    fn check_spawn_rules(&self, level: &dyn SpawnRuleLevel) -> bool {
+        self.get_walk_target_value_in(&self.get_entity().block_pos.load(), level) >= 0.0
     }
 
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
@@ -2556,7 +2569,11 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_ambient_sound_interval(&self) -> i32 {
-        MobEntity::DEFAULT_AMBIENT_SOUND_INTERVAL
+        if self.as_animal().is_some() {
+            crate::entity::passive::animal::DEFAULT_AMBIENT_SOUND_INTERVAL
+        } else {
+            MobEntity::DEFAULT_AMBIENT_SOUND_INTERVAL
+        }
     }
 
     fn play_ambient_sound(&self) {
@@ -2638,8 +2655,18 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        self.as_animal()
-            .map_or(0.0, |animal| animal.animal_walk_target_value(pos))
+        let world = self.get_entity().world.load();
+        self.get_walk_target_value_in(pos, world.as_ref())
+    }
+
+    fn get_walk_target_value_in(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if let Some(animal) = self.as_animal() {
+            return animal.animal_walk_target_value(pos, level);
+        }
+        if self.is_monster_class() {
+            return monster_walk_target_value(level, pos);
+        }
+        0.0
     }
 
     fn as_tamable(&self) -> Option<&dyn crate::entity::passive::tamable::TamableAnimal> {
@@ -3541,9 +3568,13 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn set_breeding_cooldown(&self, ticks: i32) {
-        self.get_mob_entity()
-            .breeding_cooldown
-            .store(ticks, Relaxed);
+        if let Some(ageable) = self.as_ageable() {
+            ageable.set_age(ticks);
+        } else {
+            self.get_mob_entity()
+                .breeding_cooldown
+                .store(ticks, Relaxed);
+        }
     }
 
     fn is_panicking(&self) -> bool {
