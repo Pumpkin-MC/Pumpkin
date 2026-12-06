@@ -391,18 +391,47 @@ impl Scoreboard {
         objective_name: impl Into<String>,
         value: i32,
     ) {
-        let entity_s = entity_name.into();
-        let obj_s = objective_name.into();
-        let existing = self.get_score(&entity_s, &obj_s).cloned();
+        self.set_score_value_with_display(target, entity_name, objective_name, value, None);
+    }
+
+    pub(crate) fn set_score_value_with_display(
+        &mut self,
+        target: &impl ScoreboardTarget,
+        entity_name: impl Into<String>,
+        objective_name: impl Into<String>,
+        value: i32,
+        display_name: Option<&TextComponent>,
+    ) {
+        let entity_name = entity_name.into();
+        let objective_name = objective_name.into();
+        let existing = self.get_score(&entity_name, &objective_name);
+        let display_name = self.score_display_name(&entity_name, &objective_name, display_name);
         let score = ScoreboardScore {
-            entity_name: entity_s,
-            objective_name: obj_s,
+            entity_name,
+            objective_name,
             value: VarInt(value),
-            display_name: existing.as_ref().and_then(|s| s.display_name.clone()),
-            number_format: existing.as_ref().and_then(|s| s.number_format.clone()),
-            locked: existing.as_ref().is_none_or(|s| s.locked),
+            display_name,
+            number_format: existing.and_then(|s| s.number_format.clone()),
+            locked: existing.is_none_or(|s| s.locked),
         };
         self.update_score(target, score);
+    }
+
+    pub(crate) fn score_display_name(
+        &self,
+        entity_name: &str,
+        objective_name: &str,
+        display_name: Option<&TextComponent>,
+    ) -> Option<TextComponent> {
+        let auto_update = self
+            .get_objective(objective_name)
+            .is_some_and(|objective| objective.display_auto_update);
+        if auto_update { display_name } else { None }
+            .or_else(|| {
+                self.get_score(entity_name, objective_name)
+                    .and_then(|score| score.display_name.as_ref())
+            })
+            .cloned()
     }
 
     pub fn add_score(
@@ -705,6 +734,7 @@ pub struct ScoreboardObjective {
     pub render_type: RenderType,
     pub number_format: Option<NumberFormat>,
     pub criterion: String,
+    pub display_auto_update: bool,
 }
 
 impl ScoreboardObjective {
@@ -722,7 +752,19 @@ impl ScoreboardObjective {
             render_type,
             number_format,
             criterion: criterion.into(),
+            display_auto_update: false,
         }
+    }
+
+    pub(crate) fn formatted_display_name(&self) -> TextComponent {
+        TextComponent::translate(
+            pumpkin_data::translation::java::CHAT_SQUARE_BRACKETS,
+            [self.display_name.clone().hover_event(
+                pumpkin_util::text::hover::HoverEvent::show_text(TextComponent::text(
+                    self.name.clone(),
+                )),
+            )],
+        )
     }
 }
 
