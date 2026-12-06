@@ -232,28 +232,26 @@ impl From<(u8, i32, u8, u16)> for BlockEntry {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NeighborBlockEntry {
-    pub dx: i32,
-    pub y: i32,
-    pub dz: i32,
+    pub dx: i8,
+    pub dz: i8,
     pub state_id: u16,
-    _pad: u16,
+    pub y: i32,
 }
 
 impl NeighborBlockEntry {
     #[must_use]
-    pub const fn new(dx: i32, y: i32, dz: i32, state_id: u16) -> Self {
+    pub const fn new(dx: i8, y: i32, dz: i8, state_id: u16) -> Self {
         Self {
             dx,
-            y,
             dz,
             state_id,
-            _pad: 0,
+            y,
         }
     }
 }
 
-impl From<(i32, i32, i32, u16)> for NeighborBlockEntry {
-    fn from((dx, y, dz, state_id): (i32, i32, i32, u16)) -> Self {
+impl From<(i8, i32, i8, u16)> for NeighborBlockEntry {
+    fn from((dx, y, dz, state_id): (i8, i32, i8, u16)) -> Self {
         Self::new(dx, y, dz, state_id)
     }
 }
@@ -878,16 +876,24 @@ pub mod runtime {
         });
     }
 
-    /// # Safety
-    ///
-    /// `out` must point to three writable `i32`s.
-    pub unsafe fn find_spawn_position(out: *mut i32) -> i32 {
+    /// Static return buffer for `wg_find_spawn_position`.
+    /// Each worker instance runs synchronously on a single thread and the host reads the
+    /// three `i32`s immediately on return.
+    static SPAWN_POSITION: [core::sync::atomic::AtomicI32; 3] = [
+        core::sync::atomic::AtomicI32::new(0),
+        core::sync::atomic::AtomicI32::new(0),
+        core::sync::atomic::AtomicI32::new(0),
+    ];
+
+    #[must_use]
+    pub fn find_spawn_position() -> *const i32 {
         let Some((x, y, z)) = with_worker(WorldgenGenerator::find_spawn_position) else {
-            return 0;
+            return core::ptr::null();
         };
-        // SAFETY: the caller passes room for three `i32`s.
-        unsafe { out.cast::<[i32; 3]>().write_unaligned((x, y, z).into()) };
-        1
+        SPAWN_POSITION[0].store(x, core::sync::atomic::Ordering::Relaxed);
+        SPAWN_POSITION[1].store(y, core::sync::atomic::Ordering::Relaxed);
+        SPAWN_POSITION[2].store(z, core::sync::atomic::Ordering::Relaxed);
+        SPAWN_POSITION.as_ptr().cast::<i32>()
     }
 
     #[must_use]
@@ -970,9 +976,8 @@ macro_rules! register_worldgen_worker {
             }
 
             #[unsafe(no_mangle)]
-            unsafe extern "C" fn wg_find_spawn_position(out: *mut i32) -> i32 {
-                // SAFETY: the host passes room for three `i32`s.
-                unsafe { $crate::runtime::find_spawn_position(out) }
+            extern "C" fn wg_find_spawn_position() -> *const i32 {
+                $crate::runtime::find_spawn_position()
             }
 
             #[unsafe(no_mangle)]

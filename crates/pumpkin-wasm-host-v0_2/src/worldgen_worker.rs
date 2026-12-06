@@ -49,7 +49,7 @@ const COLUMN_COUNT: usize = 16 * 16;
 /// `{ u8 x, u8 z, u16 state_id, i32 y }`
 const BLOCK_ENTRY_SIZE: usize = 8;
 /// `{ i32 dx, i32 y, i32 dz, u16 state_id, u16 pad }`
-const NEIGHBOR_ENTRY_SIZE: usize = 16;
+const NEIGHBOR_ENTRY_SIZE: usize = 8;
 
 #[derive(Clone, Copy, Debug)]
 enum WorldgenPhase {
@@ -699,10 +699,10 @@ impl HostWorldgenChunkBuffer {
 
     fn set_neighbor_blocks_batch(&mut self, entries: &[u8]) {
         for entry in entries.as_chunks::<NEIGHBOR_ENTRY_SIZE>().0 {
-            let dx = i32::from_le_bytes([entry[0], entry[1], entry[2], entry[3]]);
+            let dx = i32::from(entry[0].cast_signed());
+            let dz = i32::from(entry[1].cast_signed());
+            let state_id = u16::from_le_bytes([entry[2], entry[3]]);
             let y = i32::from_le_bytes([entry[4], entry[5], entry[6], entry[7]]);
-            let dz = i32::from_le_bytes([entry[8], entry[9], entry[10], entry[11]]);
-            let state_id = u16::from_le_bytes([entry[12], entry[13]]);
             self.set_neighbor_block(dx, y, dz, u32::from(state_id));
         }
     }
@@ -1545,7 +1545,7 @@ struct GuestExports {
     memory: Memory,
     alloc: Option<TypedFunc<(u32, u32), u32>>,
     generate_phase: TypedFunc<i32, ()>,
-    find_spawn_position: Option<TypedFunc<u32, i32>>,
+    find_spawn_position: Option<TypedFunc<(), u32>>,
     structure_surface: Option<TypedFunc<(i32, i32), i64>>,
     structure_biome: Option<TypedFunc<(i32, i32, i32), i32>>,
 }
@@ -1564,11 +1564,6 @@ impl GuestExports {
         }
         let alloc = optional(instance, store, "wg_alloc")?;
         let find_spawn_position = optional(instance, store, "wg_find_spawn_position")?;
-        if find_spawn_position.is_some() && alloc.is_none() {
-            return Err(wasmtime::Error::msg(
-                "wg_find_spawn_position requires wg_alloc",
-            ));
-        }
 
         Ok(Self {
             memory: instance
@@ -1602,8 +1597,6 @@ impl GuestExports {
 struct PooledWorker {
     store: Store<WorkerState>,
     exports: GuestExports,
-    /// Out buffer for `wg_find_spawn_position`, allocated on first use.
-    spawn_out: Option<u32>,
 }
 
 /// Takes the chunk out of the store when the phase ends, even on a trap.
@@ -1764,11 +1757,7 @@ impl SyncWasmWorldgen {
                 "worldgen worker was given config but exports no wg_init",
             ));
         }
-        Ok(PooledWorker {
-            store,
-            exports,
-            spawn_out: None,
-        })
+        Ok(PooledWorker { store, exports })
     }
 
     fn disable(&self, context: &str, err: &wasmtime::Error) {
@@ -1953,20 +1942,15 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
             let Some(find) = worker.exports.find_spawn_position.clone() else {
                 return Ok(None);
             };
-            let out = match worker.spawn_out {
-                Some(out) => out,
-                None => *worker
-                    .spawn_out
-                    .insert(worker.exports.alloc(&mut worker.store, 12, 4)?),
-            };
-            if find.call(&mut worker.store, out)? == 0 {
+            let ptr = find.call(&mut worker.store, ())?;
+            if ptr == 0 {
                 return Ok(None);
             }
             let mut xyz = [0u8; 12];
             worker
                 .exports
                 .memory
-                .read(&worker.store, out as usize, &mut xyz)?;
+                .read(&worker.store, ptr as usize, &mut xyz)?;
             let coord = |i: usize| i32::from_le_bytes([xyz[i], xyz[i + 1], xyz[i + 2], xyz[i + 3]]);
             Ok(Some(BlockPos::new(coord(0), coord(4), coord(8))))
         })
@@ -2116,11 +2100,11 @@ mod tests {
               (then (drop (call $heightmap (i32.const 0) (i32.const 65000)))))
             (if (i32.eq (local.get $phase) (i32.const 3))
               (then (loop $spin (br $spin)))))
-          (func (export "wg_find_spawn_position") (param $out i32) (result i32)
-            (i32.store (local.get $out) (i32.const 1))
-            (i32.store offset=4 (local.get $out) (i32.const 2))
-            (i32.store offset=8 (local.get $out) (i32.const 3))
-            (i32.const 1))
+          (func (export "wg_find_spawn_position") (result i32)
+            (i32.store (i32.const 64) (i32.const 1))
+            (i32.store (i32.const 68) (i32.const 2))
+            (i32.store (i32.const 72) (i32.const 3))
+            (i32.const 64))
           (func (export "wg_structure_surface") (param $x i32) (param $z i32) (result i64)
             (i64.extend_i32_s (i32.add (local.get $x) (local.get $z))))
           (func (export "wg_structure_biome") (param $x i32) (param $y i32) (param $z i32) (result i32)
@@ -2341,26 +2325,29 @@ mod tests {
     }
 
     #[test]
-    fn spawn_export_requires_an_allocator_at_installation() -> wasmtime::Result<()> {
+    fn spawn_export_works_without_allocator() -> wasmtime::Result<()> {
         let engine = Engine::new(&SyncWasmWorldgen::engine_config())?;
         let worker = r#"
             (module
               (memory (export "memory") 1)
               (func (export "wg_generate_phase") (param i32))
-              (func (export "wg_find_spawn_position") (param i32) (result i32)
-                (i32.const 0)))
+              (func (export "wg_find_spawn_position") (result i32)
+                (i32.store (i32.const 16) (i32.const 10))
+                (i32.store (i32.const 20) (i32.const 64))
+                (i32.store (i32.const 24) (i32.const -5))
+                (i32.const 16)))
         "#;
-        let result = SyncWasmWorldgen::with_engine(
+        let worldgen = SyncWasmWorldgen::with_engine(
             engine,
             worker.as_bytes(),
             Dimension::OVERWORLD,
             0,
             Vec::new(),
+        )?;
+        assert_eq!(
+            worldgen.find_spawn_position(),
+            Some(BlockPos::new(10, 64, -5))
         );
-        assert!(matches!(
-            result,
-            Err(err) if err.to_string() == "wg_find_spawn_position requires wg_alloc"
-        ));
         Ok(())
     }
 }

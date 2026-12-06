@@ -68,15 +68,30 @@ typedef struct {
 } pumpkin_block_entry;
 
 typedef struct {
-    int32_t dx;
-    int32_t y;
-    int32_t dz;
+    int8_t dx;
+    int8_t dz;
     uint16_t state_id;
-    uint16_t _pad;
+    int32_t y;
 } pumpkin_neighbor_block_entry;
 
-/* Exports. Only memory and wg_generate_phase are required. wg_alloc is also needed when the
- * worker gets config bytes or exports wg_find_spawn_position.
+typedef struct {
+    int32_t x;
+    int32_t y;
+    int32_t z;
+} pumpkin_spawn_position;
+
+/* 256 values indexed x * 16 + z. */
+typedef struct {
+    int32_t y[256];
+} pumpkin_heightmap;
+
+/* 4096 states ordered local_y * 256 + z * 16 + x. */
+typedef struct {
+    uint16_t states[4096];
+} pumpkin_section_blocks;
+
+/* Exports. Only memory and wg_generate_phase are required. wg_alloc is only needed when the
+ * worker receives non-empty config bytes.
  * A trap disables the worker until restart; running out of fuel only fails that phase of that
  * chunk. Phases with a vanilla generator fall back to it; the others are skipped and the chunks
  * are saved without them. */
@@ -84,9 +99,11 @@ typedef struct {
 PUMPKIN_EXPORT(wg_alloc) void *wg_alloc(size_t size, size_t align);
 /* config comes from wg_alloc(len, 1), or is null when len is 0. The guest owns it. */
 PUMPKIN_EXPORT(wg_init) void wg_init(int64_t seed, uint8_t *config, size_t len);
-PUMPKIN_EXPORT(wg_generate_phase) void wg_generate_phase(int32_t phase);
-/* Return 1 after writing x, y, z to out, or 0 for the default spawn. */
-PUMPKIN_EXPORT(wg_find_spawn_position) int32_t wg_find_spawn_position(int32_t *out);
+PUMPKIN_EXPORT(wg_generate_phase) void wg_generate_phase(pumpkin_phase phase);
+/* Return a pointer to a static pumpkin_spawn_position (read immediately by the host),
+ * or NULL for the default spawn. */
+PUMPKIN_EXPORT(wg_find_spawn_position)
+const pumpkin_spawn_position *wg_find_spawn_position(void);
 /* INT64_MIN keeps vanilla's estimate. */
 PUMPKIN_EXPORT(wg_structure_surface) int64_t wg_structure_surface(int32_t x, int32_t z);
 /* -1 keeps the vanilla biome source. */
@@ -94,7 +111,7 @@ PUMPKIN_EXPORT(wg_structure_biome) int32_t wg_structure_biome(int32_t x, int32_t
 
 /* Imports. Block state lookups return -1 when not found. */
 
-PUMPKIN_IMPORT(log) void pumpkin_log(int32_t level, const char *msg, size_t len);
+PUMPKIN_IMPORT(log) void pumpkin_log(pumpkin_log_level level, const char *msg, size_t len);
 
 PUMPKIN_IMPORT(get_default_block_state)
 int32_t pumpkin_get_default_block_state(const char *name, size_t name_len);
@@ -105,9 +122,9 @@ int32_t pumpkin_resolve_block_state(const char *name, size_t name_len, const cha
 PUMPKIN_IMPORT(is_block_in_tag)
 int32_t pumpkin_is_block_in_tag(uint16_t state_id, const char *tag, size_t tag_len);
 PUMPKIN_IMPORT(rotate_block_state)
-int32_t pumpkin_rotate_block_state(uint16_t state_id, int32_t rotation);
+int32_t pumpkin_rotate_block_state(uint16_t state_id, pumpkin_rotation rotation);
 PUMPKIN_IMPORT(mirror_block_state)
-int32_t pumpkin_mirror_block_state(uint16_t state_id, int32_t mirror);
+int32_t pumpkin_mirror_block_state(uint16_t state_id, pumpkin_mirror mirror);
 
 PUMPKIN_IMPORT(get_x) int32_t pumpkin_get_x(void);
 PUMPKIN_IMPORT(get_z) int32_t pumpkin_get_z(void);
@@ -134,7 +151,8 @@ PUMPKIN_IMPORT(replace_block)
 int32_t pumpkin_replace_block(int32_t x, int32_t y, int32_t z, uint16_t expected,
                               uint16_t new_state);
 PUMPKIN_IMPORT(get_top_y) int32_t pumpkin_get_top_y(int32_t x, int32_t z);
-PUMPKIN_IMPORT(get_top_y_by_kind) int32_t pumpkin_get_top_y_by_kind(int32_t x, int32_t z, int32_t kind);
+PUMPKIN_IMPORT(get_top_y_by_kind)
+int32_t pumpkin_get_top_y_by_kind(int32_t x, int32_t z, pumpkin_heightmap_kind kind);
 PUMPKIN_IMPORT(fill_layer) void pumpkin_fill_layer(int32_t y, uint16_t state_id);
 PUMPKIN_IMPORT(fill_range)
 void pumpkin_fill_range(int32_t x, int32_t min_y, int32_t max_y, int32_t z, uint16_t state_id);
@@ -142,9 +160,8 @@ PUMPKIN_IMPORT(fill_cuboid)
 void pumpkin_fill_cuboid(int32_t min_x, int32_t min_y, int32_t min_z, int32_t max_x,
                          int32_t max_y, int32_t max_z, uint16_t state_id);
 
-/* out holds 256 values indexed x * 16 + z. */
 PUMPKIN_IMPORT(get_heightmap_by_kind)
-int32_t pumpkin_get_heightmap_by_kind(int32_t kind, int32_t *out);
+int32_t pumpkin_get_heightmap_by_kind(pumpkin_heightmap_kind kind, pumpkin_heightmap *out);
 /* Ranges taller than the chunk return 0. */
 PUMPKIN_IMPORT(get_column_blocks)
 int32_t pumpkin_get_column_blocks(int32_t x, int32_t z, int32_t min_y, int32_t max_y,
@@ -154,9 +171,8 @@ void pumpkin_set_column_blocks(int32_t x, int32_t z, int32_t min_y, const uint16
                                size_t count);
 PUMPKIN_IMPORT(set_blocks_batch)
 void pumpkin_set_blocks_batch(const pumpkin_block_entry *entries, size_t count);
-/* 4096 states ordered local_y * 256 + z * 16 + x. */
 PUMPKIN_IMPORT(get_section_blocks)
-int32_t pumpkin_get_section_blocks(int32_t section_y, uint16_t *out);
+int32_t pumpkin_get_section_blocks(int32_t section_y, pumpkin_section_blocks *out);
 PUMPKIN_IMPORT(set_section_blocks)
 void pumpkin_set_section_blocks(int32_t section_y, const uint16_t *states, size_t count);
 
@@ -178,8 +194,8 @@ int32_t pumpkin_spawn_initial_entity(const char *entity_type, size_t entity_type
 /* Returns the number of blocks placed. */
 PUMPKIN_IMPORT(place_structure_nbt)
 int32_t pumpkin_place_structure_nbt(int32_t dx, int32_t y, int32_t dz, const uint8_t *nbt,
-                                    size_t nbt_len, int32_t rotation, int32_t mirror, char *err,
-                                    size_t err_cap);
+                                    size_t nbt_len, pumpkin_rotation rotation,
+                                    pumpkin_mirror mirror, char *err, size_t err_cap);
 
 /* Neighbor access exists only during PUMPKIN_PHASE_FEATURES. */
 PUMPKIN_IMPORT(has_neighbor_access) int32_t pumpkin_has_neighbor_access(void);
