@@ -243,6 +243,7 @@ impl BedrockPlayer<'_> {
 use crate::net::bedrock::play::{
     bedrock_inventory_slot, bedrock_player_inventory_slot, send_bedrock_inventory_slot,
 };
+use crate::net::java::Enqueued;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::block_properties::HorizontalFacing;
 use pumpkin_data::damage::DamageScaling;
@@ -316,7 +317,7 @@ use crate::command::{CommandSender, client_suggestions};
 use crate::data::SaveJSONConfiguration;
 use crate::log_at_level;
 use crate::net::{ClientPlatform, GameProfile};
-use crate::net::{DisconnectReason, PlayerConfig};
+use crate::net::{DeliveryFailure, DisconnectReason, PlayerConfig};
 use crate::plugin::api::events::entity::horse_jump::HorseJumpEvent;
 use crate::plugin::player::exp_change::PlayerExpChangeEvent;
 use crate::plugin::player::inventory_interact::InventoryClickEvent;
@@ -592,6 +593,28 @@ pub enum SpamType {
 
 /// Center chunk and levels of the view and simulation tickets a player holds.
 pub type HeldChunkTickets = (Vector2<i32>, Option<i8>, Option<i8>);
+
+/// The result of queueing a player transfer.
+pub struct PendingTransfer {
+    host: String,
+    port: u16,
+    outcome: Enqueued,
+}
+
+impl PendingTransfer {
+    /// Returns the destination after the queued transfer survives packet cancellation.
+    ///
+    /// For a tracked Java transfer, this waits for the writer to frame the packet.
+    /// Await it outside plugin callbacks that the outgoing writer may be waiting on.
+    pub async fn finish(self) -> Option<(String, u16)> {
+        let sent = match self.outcome {
+            Enqueued::Dropped => false,
+            Enqueued::Queued => true,
+            Enqueued::Tracked(completion) => completion.await.unwrap_or(false),
+        };
+        sent.then_some((self.host, self.port))
+    }
+}
 
 #[repr(C)]
 pub struct Player {
@@ -1369,6 +1392,28 @@ impl Player {
                 .entity_tracker
                 .update_player_chunks(&player, world, chunks);
         }
+    }
+
+    fn settle_chunk_delivery(
+        world: &World,
+        uuid: Uuid,
+        deliveries: &[(Vector2<i32>, u64)],
+        dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
+        unsent_batch_state: Option<&Arc<()>>,
+    ) -> Option<Arc<Self>> {
+        let player = world.get_player_by_uuid(uuid)?;
+        let mut sender = player
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(sender_state) = unsent_batch_state {
+            sender.release_unsent_batch(sender_state);
+        }
+        let mut ready = sender.fail_delivery(dropped);
+        ready.extend(sender.mark_delivered(deliveries));
+        drop(sender);
+        player.pair_entities_in_chunks(world, &ready);
+        Some(player)
     }
 
     /// Bedrock tab-list entry -> carries the skin, so it must precede `AddPlayer`.
@@ -3597,14 +3642,46 @@ impl Player {
                         &world.encoded_chunk_cache,
                     );
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
-                    let sent = self.chunk_sender.try_lock().map_or_else(
-                        |_| Vec::new(),
+                    let commit = self.chunk_sender.try_lock().map_or_else(
+                        |_| crate::net::JavaCommit::default(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
                             sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
                         },
                     );
-                    self.pair_entities_in_chunks(&world, &sent);
+                    self.pair_entities_in_chunks(&world, &commit.sent);
+                    if !commit.awaiting.is_empty() || commit.batch_end.is_some() {
+                        // A `PacketSentEvent` handler can still cancel these on the writer.
+                        let world = world.clone();
+                        let uuid = self.gameprofile.id;
+                        self.spawn_task(async move {
+                            let mut deliveries = Vec::new();
+                            let mut dropped = Vec::new();
+                            for awaiting in commit.awaiting {
+                                let key = (awaiting.position, awaiting.delivery_token);
+                                match awaiting.written.await {
+                                    Ok(true) => deliveries.push(key),
+                                    Ok(false) => {
+                                        dropped.push((key.0, key.1, DeliveryFailure::Cancelled));
+                                    }
+                                    Err(_) => {
+                                        dropped.push((key.0, key.1, DeliveryFailure::Deferred));
+                                    }
+                                }
+                            }
+                            let unsent_batch_state = match commit.batch_end {
+                                Some(end) => end.wait_for_unsent().await,
+                                None => None,
+                            };
+                            let _ = Self::settle_chunk_delivery(
+                                &world,
+                                uuid,
+                                &deliveries,
+                                &dropped,
+                                unsent_batch_state.as_ref(),
+                            );
+                        });
+                    }
                 }
                 ClientPlatform::Bedrock(bedrock) => {
                     let current_epoch = self.chunk_send_epoch.load(Ordering::Relaxed);
@@ -3629,16 +3706,13 @@ impl Player {
                                 .into_iter()
                                 .map(|(pos, token)| (pos, token, outcome.failure(pos)))
                                 .collect();
-                            if let Some(player) = world.get_player_by_uuid(uuid) {
-                                // dispatcher sets a reset or a re-enqueue since then holds a newer token.
-                                let mut sender = player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let mut ready = sender.fail_delivery(&dropped);
-                                ready.extend(sender.mark_delivered(&deliveries));
-                                drop(sender);
-                                player.pair_entities_in_chunks(&world, &ready);
+                            if let Some(player) = Self::settle_chunk_delivery(
+                                &world,
+                                uuid,
+                                &deliveries,
+                                &dropped,
+                                None,
+                            ) {
                                 player.try_bedrock_spawn();
                             }
                         });
@@ -5465,10 +5539,10 @@ impl Player {
         self.abilities.lock().is_ok_and(|a| a.allow_modify_world)
     }
 
-    /// Requests a transfer and returns the destination if the packet was queued.
+    /// Queues a transfer and returns a handle to its packet outcome.
     ///
     /// The result does not indicate whether the client reached its destination.
-    pub fn transfer(self: &Arc<Self>, host: &str, port: u16) -> Option<(String, u16)> {
+    pub fn transfer(self: &Arc<Self>, host: &str, port: u16) -> Option<PendingTransfer> {
         if self.client.closed() {
             return None;
         }
@@ -5481,19 +5555,15 @@ impl Player {
         }
 
         let PlayerTransferEvent { host, port, .. } = event;
-        self.client
-            .try_queue_packet_editioned(
-                &pumpkin_protocol::java::client::play::CTransfer::new(
-                    &host,
-                    VarInt(i32::from(port)),
-                ),
-                &pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
-                    host.clone(),
-                    port,
-                    false,
-                ),
-            )
-            .then_some((host, port))
+        let outcome = self.client.try_enqueue_transfer(&host, port);
+        if matches!(outcome, Enqueued::Dropped) {
+            return None;
+        }
+        Some(PendingTransfer {
+            host,
+            port,
+            outcome,
+        })
     }
 
     pub fn kick(&self, reason: DisconnectReason, message: &TextComponent) {
@@ -9926,19 +9996,46 @@ impl InventoryPlayer for Player {
 #[cfg(test)]
 mod tests {
     use super::{
-        bedrock_container_slot, bedrock_container_type, read_last_death_location,
+        Player, bedrock_container_slot, bedrock_container_type, read_last_death_location,
         read_root_vehicle, write_last_death_location, write_root_vehicle,
     };
     use crate::{
-        plugin::{BoxFuture, EventRwHandler, player::player_transfer::PlayerTransferEvent},
+        data::VanillaData,
+        net::{
+            ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
+            java::{JavaClient, pending::PendingConnection},
+        },
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler, player::player_transfer::PlayerTransferEvent,
+        },
         server::Server,
     };
-    use std::sync::Arc;
+    use std::{
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+        time::Duration,
+    };
 
-    use pumpkin_data::{Block, screen::WindowType};
+    use arc_swap::ArcSwap;
+    use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+    use pumpkin_data::{Block, packet::CURRENT_MC_VERSION, screen::WindowType};
     use pumpkin_nbt::{compound::NbtCompound, tag::NbtTag};
-    use pumpkin_protocol::bedrock::network_item::ContainerName;
-    use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
+    use pumpkin_protocol::{
+        ConnectionState,
+        bedrock::network_item::ContainerName,
+        java::{
+            client::play::{CKeepAlive, CTransfer},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        packet::MultiVersionJavaPacket,
+    };
+    use pumpkin_util::{
+        GameMode,
+        math::{position::BlockPos, vector3::Vector3},
+    };
+    use tokio::sync::Notify;
     use uuid::Uuid;
 
     #[test]
@@ -10024,31 +10121,43 @@ mod tests {
         }
     }
 
+    #[derive(Default)]
+    struct CancelTransferAfterKeepAlive {
+        keep_alive_entered: Notify,
+        resume_keep_alive: Notify,
+        cancel_transfer: AtomicBool,
+    }
+
+    impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent>
+        for CancelTransferAfterKeepAlive
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut crate::plugin::server::packet::PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CKeepAlive::to_id(CURRENT_MC_VERSION) {
+                    self.keep_alive_entered.notify_one();
+                    self.resume_keep_alive.notified().await;
+                    self.cancel_transfer.store(true, Ordering::Relaxed);
+                } else if event.packet_id == CTransfer::to_id(CURRENT_MC_VERSION)
+                    && self.cancel_transfer.swap(false, Ordering::Relaxed)
+                {
+                    event.cancelled = true;
+                    event.extra_packets.push((
+                        pumpkin_data::packet::clientbound::play::KEEP_ALIVE.0,
+                        bytes::Bytes::from_static(&[0; 8]),
+                    ));
+                }
+            })
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread")]
     async fn transfer_event_can_cancel_or_redirect_a_packet()
     -> Result<(), Box<dyn std::error::Error>> {
-        use super::Player;
-        use crate::{
-            data::VanillaData,
-            net::{
-                ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
-                java::{JavaClient, pending::PendingConnection},
-            },
-            plugin::EventPriority,
-        };
-        use arc_swap::ArcSwap;
-        use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-        use pumpkin_data::packet::CURRENT_MC_VERSION;
-        use pumpkin_protocol::{
-            ConnectionState,
-            java::{
-                client::play::{CKeepAlive, CTransfer},
-                packet_decoder::TCPNetworkDecoder,
-            },
-            packet::MultiVersionJavaPacket,
-        };
-        use pumpkin_util::GameMode;
-        use std::time::Duration;
+        const KEEP_ALIVE_ID: i64 = 1;
 
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
@@ -10104,21 +10213,47 @@ mod tests {
             EventPriority::Normal,
             None,
         );
+        let client = player.client.java().ok_or("No Java client")?;
+        client.set_player(player.clone());
+        let packet_handler = Arc::new(CancelTransferAfterKeepAlive::default());
+        server.plugin_manager.register_blocking(
+            packet_handler.clone(),
+            EventPriority::Normal,
+            None,
+        );
 
-        assert_eq!(player.transfer("cancel.example", 25565), None);
+        assert!(player.transfer("cancel.example", 25565).is_none());
+        assert!(client.try_send_packet(&CKeepAlive::new(KEEP_ALIVE_ID)));
+        let timeout = Duration::from_secs(10);
+        tokio::time::timeout(timeout, packet_handler.keep_alive_entered.notified()).await?;
+        let cancelled = player
+            .transfer("redirect.example", 25565)
+            .ok_or("Transfer was not queued")?;
+        packet_handler.resume_keep_alive.notify_one();
         assert_eq!(
-            player.transfer("redirect.example", 25565),
+            tokio::time::timeout(timeout, cancelled.finish()).await?,
+            None
+        );
+
+        let redirected = player
+            .transfer("redirect.example", 25565)
+            .ok_or("Transfer was not queued")?;
+        assert_eq!(
+            tokio::time::timeout(timeout, redirected.finish()).await?,
             Some(("localhost".into(), 25566))
         );
-        let client = player.client.java().ok_or("No Java client")?;
-        client.try_send_packet(&CKeepAlive::new(1));
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
-        let packet =
-            tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+        let marker = tokio::time::timeout(timeout, decoder.get_raw_packet()).await??;
+        assert_eq!(marker.id, CKeepAlive::to_id(CURRENT_MC_VERSION));
+        assert_eq!(marker.payload.as_ref(), &KEEP_ALIVE_ID.to_be_bytes());
+        let extra = tokio::time::timeout(timeout, decoder.get_raw_packet()).await??;
+        assert_eq!(extra.id, CKeepAlive::to_id(CURRENT_MC_VERSION));
+        let packet = tokio::time::timeout(timeout, decoder.get_raw_packet()).await??;
         assert_eq!(packet.id, CTransfer::to_id(CURRENT_MC_VERSION));
         // Java transfer payload: UTF-8 host preceded by its length, followed by VarInt port.
         assert_eq!(packet.payload.as_ref(), b"\x09localhost\xde\xc7\x01");
-        assert_eq!(player.transfer("closed.example", 25565), None);
+        assert!(player.transfer("closed.example", 25565).is_none());
+        client.clear_player();
         client.await_tasks().await;
         Ok(())
     }

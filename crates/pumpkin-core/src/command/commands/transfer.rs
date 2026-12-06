@@ -17,7 +17,7 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
-use crate::entity::player::Player;
+use crate::entity::player::{PendingTransfer, Player};
 
 const DESCRIPTION: &str = "Triggers a transfer of a player to another server.";
 const PERMISSION: &str = "minecraft:command.transfer";
@@ -37,10 +37,29 @@ fn transfer_players(
         return Err(ERROR_NOT_PLAYER.create_without_context());
     }
 
+    let pending: Vec<_> = players
+        .iter()
+        .filter_map(|player| {
+            player
+                .transfer(hostname, port as u16)
+                .map(|transfer| (player.clone(), transfer))
+        })
+        .collect();
+    // The synchronous command result counts admissions; feedback uses the writer's result.
+    let queued = i32::try_from(pending.len()).unwrap_or(i32::MAX);
+    if !pending.is_empty() {
+        source
+            .server()
+            .runtime
+            .spawn(report_transfers(source.clone(), pending));
+    }
+    Ok(queued)
+}
+
+async fn report_transfers(source: CommandSource, pending: Vec<(Arc<Player>, PendingTransfer)>) {
     let mut destinations = IndexMap::new();
-    let mut transferred = 0;
-    for player in players {
-        let Some((hostname, port)) = player.transfer(hostname, port as u16) else {
+    for (player, transfer) in pending {
+        let Some((hostname, port)) = transfer.finish().await else {
             continue;
         };
 
@@ -52,7 +71,6 @@ fn transfer_players(
             .entry((hostname, port))
             .or_insert_with(Vec::new)
             .push(player);
-        transferred += 1;
     }
 
     for ((hostname, port), players) in destinations {
@@ -80,8 +98,6 @@ fn transfer_players(
             true,
         );
     }
-
-    Ok(transferred)
 }
 
 #[derive(Clone, Copy)]
