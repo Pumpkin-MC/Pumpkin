@@ -1,0 +1,220 @@
+name: Saved World Linux releases
+on:
+  push:
+    branches: [feature/saved-world-api]
+  workflow_dispatch:
+    inputs:
+      sync_upstream:
+        description: Merge the official upstream nightly before testing
+        type: boolean
+        default: false
+      publish:
+        description: Publish tested binaries and advance the fork branch
+        type: boolean
+        default: false
+  schedule:
+    - cron: '25 4 * * *'
+permissions:
+  contents: read
+concurrency:
+  group: saved-world-linux-release
+  cancel-in-progress: false
+jobs:
+  prepare:
+    if: github.repository == 'wozt/Pumpkin-chunk-api'
+    runs-on: ubuntu-latest
+    outputs:
+      base: ${{ steps.plan.outputs.base }}
+      candidate: ${{ steps.plan.outputs.candidate }}
+      tag: ${{ steps.plan.outputs.tag }}
+      changed: ${{ steps.plan.outputs.changed }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: feature/saved-world-api
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Prepare candidate without changing remote branches
+        id: plan
+        env:
+          SYNC: ${{ github.event_name == 'schedule' || inputs.sync_upstream == true }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          base=$(git rev-parse HEAD)
+          git switch -c ci-candidate
+          upstream=not-requested
+          if [[ "$SYNC" == true ]]; then
+            git fetch --no-tags https://github.com/Pumpkin-MC/Pumpkin.git refs/tags/nightly
+            upstream=$(git rev-parse 'FETCH_HEAD^{commit}')
+            if ! git merge-base --is-ancestor "$upstream" HEAD; then
+              git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' merge --no-ff --no-edit "$upstream"
+            fi
+          fi
+          candidate=$(git rev-parse HEAD)
+          tag="saved-world-${candidate}"
+          mkdir -p ci-source
+          printf '%s\n' "$base" > ci-source/base
+          printf '%s\n' "$candidate" > ci-source/candidate
+          printf '%s\n' "$upstream" > ci-source/upstream
+          if [[ "$candidate" != "$base" ]]; then
+            git bundle create ci-source/candidate.bundle refs/heads/ci-candidate "^$base"
+          fi
+          changed=true
+          if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+            draft=$(gh release view "$tag" --repo "$GITHUB_REPOSITORY" --json isDraft --jq .isDraft 2>/dev/null || true)
+            if [[ "$draft" == false ]]; then changed=false; fi
+          fi
+          printf 'base=%s\ncandidate=%s\ntag=%s\nchanged=%s\n' "$base" "$candidate" "$tag" "$changed" >> "$GITHUB_OUTPUT"
+      - uses: actions/upload-artifact@v7
+        if: steps.plan.outputs.changed == 'true'
+        with:
+          name: candidate-source
+          path: ci-source/
+          retention-days: 7
+  build:
+    needs: prepare
+    if: needs.prepare.outputs.changed == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            asset: pumpkin-X64-Linux
+            machine: Advanced Micro Devices X86-64
+          - runner: ubuntu-26.04-arm
+            asset: pumpkin-ARM64-Linux
+            machine: AArch64
+    runs-on: ${{ matrix.runner }}
+    container: debian:12
+    timeout-minutes: 240
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_RELEASE_LTO: 'false'
+      CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+    steps:
+      - name: Install Debian 12 build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates curl git build-essential clang cmake pkg-config libssl-dev python3 file binutils
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.base }}
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: candidate-source
+          path: ci-source
+      - name: Materialize exact candidate
+        env:
+          BASE: ${{ needs.prepare.outputs.base }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$BASE"
+          if [[ -f ci-source/candidate.bundle ]]; then
+            git bundle verify ci-source/candidate.bundle
+            git fetch ci-source/candidate.bundle refs/heads/ci-candidate
+            git checkout --detach FETCH_HEAD
+          fi
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git submodule update --init --recursive
+      - name: Install Rust
+        run: |
+          curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Test storage, host and SDK
+        run: |
+          set -o pipefail
+          rustc --version
+          rustup target add wasm32-wasip2
+          cargo test --release --locked -p pumpkin-world saved_region_inventory_tests | tee /tmp/storage-tests.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed' /tmp/storage-tests.log
+          cargo test --release --locked -p pumpkin-wasm-host-v0_1 saved_world | tee /tmp/host-tests.log
+          grep -Eq 'test result: ok\. [1-9][0-9]* passed; 0 failed' /tmp/host-tests.log
+          cargo check --locked -p pumpkin-plugin-api --target wasm32-wasip2
+          cargo check --locked -p pumpkin-plugin-api --target wasm32-wasip2 --features saved-world
+          cargo build --release --locked --manifest-path tools/saved-world-probe/Cargo.toml --target wasm32-wasip2
+      - name: Build server and test actual WASM loading
+        env:
+          ASSET: ${{ matrix.asset }}
+          MACHINE: ${{ matrix.machine }}
+        run: |
+          cargo build --release --locked -p pumpkin
+          python3 tools/saved-world-ci/smoke.py target/release/pumpkin tools/saved-world-probe/target/wasm32-wasip2/release/saved_world_probe.wasm
+          mkdir -p dist
+          install -m 755 target/release/pumpkin "dist/$ASSET"
+          readelf -h "dist/$ASSET" | grep -F "$MACHINE"
+          file "dist/$ASSET"
+          getconf GNU_LIBC_VERSION
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+          if-no-files-found: error
+          retention-days: 14
+  publish:
+    needs: [prepare, build]
+    if: >-
+      needs.prepare.outputs.changed == 'true' &&
+      ((github.event_name == 'workflow_dispatch' && inputs.publish == true) ||
+       (github.event_name == 'schedule' && vars.PUMPKIN_AUTO_PUBLISH == 'true'))
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.prepare.outputs.base }}
+          fetch-depth: 0
+      - uses: actions/download-artifact@v8
+        with:
+          name: candidate-source
+          path: ci-source
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: pumpkin-*-Linux
+          path: dist
+          merge-multiple: true
+      - name: Publish only the tested candidate
+        env:
+          BASE: ${{ needs.prepare.outputs.base }}
+          CANDIDATE: ${{ needs.prepare.outputs.candidate }}
+          TAG: ${{ needs.prepare.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -s dist/pumpkin-X64-Linux
+          test -s dist/pumpkin-ARM64-Linux
+          test "$(cat ci-source/base)" = "$BASE"
+          test "$(cat ci-source/candidate)" = "$CANDIDATE"
+          if [[ -f ci-source/candidate.bundle ]]; then
+            git bundle verify ci-source/candidate.bundle
+            git fetch ci-source/candidate.bundle refs/heads/ci-candidate
+            git checkout --detach FETCH_HEAD
+          fi
+          test "$(git rev-parse HEAD)" = "$CANDIDATE"
+          git merge-base --is-ancestor "$BASE" "$CANDIDATE"
+          remote=$(git ls-remote origin refs/heads/feature/saved-world-api | cut -f1)
+          test "$remote" = "$BASE"
+          # Never force push the maintained branch or replace a published release.
+          git push origin "$CANDIDATE:refs/heads/feature/saved-world-api"
+          (cd dist && sha256sum pumpkin-X64-Linux pumpkin-ARM64-Linux > checksums.sha256)
+          printf 'Source commit: %s\nUpstream nightly: %s\nBuilt on Debian 12 (GLIBC 2.36).\nTests: storage, host, SDK and empty-world WASM permission smoke test on both architectures.\n' "$CANDIDATE" "$(cat ci-source/upstream)" > release-notes.md
+          existing=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || true)
+          if [[ "$existing" == false ]]; then
+            echo 'Release already published; refusing to overwrite assets.'
+            exit 0
+          fi
+          if [[ "$existing" != true ]]; then
+            gh release create "$TAG" --target "$CANDIDATE" --draft --title "Saved World Linux ${CANDIDATE:0:12}" --notes-file release-notes.md
+          fi
+          gh release upload "$TAG" dist/pumpkin-X64-Linux dist/pumpkin-ARM64-Linux dist/checksums.sha256 --clobber
+          gh release edit "$TAG" --draft=false --latest
