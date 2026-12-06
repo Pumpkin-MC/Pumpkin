@@ -4221,7 +4221,6 @@ impl LivingEntity {
         damage
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn damage_with_context(
         &self,
         caller: &dyn EntityBase,
@@ -4230,6 +4229,20 @@ impl LivingEntity {
         position: Option<Vector3<f64>>,
         source: Option<&dyn EntityBase>,
         cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        self.damage_with_velocity_sync(caller, amount, damage_type, position, source, cause, true)
+    }
+
+    #[allow(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(crate) fn damage_with_velocity_sync(
+        &self,
+        caller: &dyn EntityBase,
+        amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+        sync_hurt_velocity: bool,
     ) -> bool {
         let mut amount = amount;
 
@@ -4477,7 +4490,7 @@ impl LivingEntity {
 
         // Full blocks returned early, so `!blocked || damage > 0` always holds here
         if took_full_damage {
-            if !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_IMPACT) {
+            if sync_hurt_velocity && !damage_type.has_tag(&tag::DamageType::MINECRAFT_NO_IMPACT) {
                 self.entity.mark_hurt();
             }
             // Vanilla knocks back lethal hits too -> `pvp.knockback` turns it off for player hits

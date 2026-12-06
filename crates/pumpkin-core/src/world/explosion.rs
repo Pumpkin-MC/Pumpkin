@@ -1,6 +1,9 @@
 use std::sync::{
     Arc,
-    atomic::{AtomicU32, Ordering::Relaxed},
+    atomic::{
+        AtomicU32,
+        Ordering::{Relaxed, SeqCst},
+    },
 };
 
 use pumpkin_data::{
@@ -20,7 +23,7 @@ use pumpkin_util::math::{
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::SliceRandom;
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     block::{ExplodeArgs, collect_loot},
@@ -29,6 +32,11 @@ use crate::{
 };
 
 use super::{BlockFlags, World};
+
+pub(super) struct PlayerExplosionImpulse {
+    pub vector: Vector3<f64>,
+    pub own_velocity_packets: u64,
+}
 
 /// Defines the type of explosion interaction with the world.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -684,7 +692,12 @@ impl<'a> Explosion<'a> {
         }
     }
 
-    fn damage_entities(&self, world: &Arc<World>, blocks: &ExplosionChunks<'_>) {
+    fn damage_entities(
+        &self,
+        world: &Arc<World>,
+        blocks: &ExplosionChunks<'_>,
+        mut hit_players: Option<&mut FxHashMap<i32, PlayerExplosionImpulse>>,
+    ) {
         // Explosion is too small
         if self.power < 1.0e-5 {
             return;
@@ -714,12 +727,7 @@ impl<'a> Explosion<'a> {
         // TODO vanilla also skips the source entity, checks `doTeamsAllowDamage`, gives redirectable projectiles
         // the damage source's owner and calls `onExplosionHit`. `Explosion` has no source yet.
         for entity_base in entities {
-            if entity_base.is_immune_to_explosion() {
-                continue;
-            }
-
-            // Skip spectators (no damage, no knockback)
-            if entity_base.is_spectator() {
+            if entity_base.is_immune_to_explosion() || entity_base.is_spectator() {
                 continue;
             }
 
@@ -747,6 +755,13 @@ impl<'a> Explosion<'a> {
                 Self::calculate_exposure(&self.pos, entity, blocks) as f64
             };
 
+            let player = entity_base.get_player();
+            let java_player = player.filter(|player| {
+                hit_players.is_some()
+                    && player.as_java().is_some()
+                    && self.is_in_packet_range(player.position())
+            });
+
             // No exposure still deals the formula's flat 1 damage, like vanilla.
             if should_damage
                 && self
@@ -755,14 +770,27 @@ impl<'a> Explosion<'a> {
             {
                 let damage =
                     calc.get_entity_damage_amount(self, entity_base.as_ref(), exposure as f32);
-                entity_base.damage_with_context(
-                    entity_base.as_ref(),
-                    damage,
-                    self.damage_type(),
-                    None,
-                    self.source,
-                    self.indirect_source(),
-                );
+                if let Some(player) = java_player {
+                    // The explosion packet carries this hit's impulse, leaving other hurt marks intact.
+                    player.damage_with_velocity_sync(
+                        entity_base.as_ref(),
+                        damage,
+                        self.damage_type(),
+                        None,
+                        self.source,
+                        self.indirect_source(),
+                        false,
+                    );
+                } else {
+                    entity_base.damage_with_context(
+                        entity_base.as_ref(),
+                        damage,
+                        self.damage_type(),
+                        None,
+                        self.source,
+                        self.indirect_source(),
+                    );
+                }
             }
 
             // Calculate and apply knockback
@@ -782,25 +810,64 @@ impl<'a> Explosion<'a> {
             let knockback_power =
                 (1.0 - distance) * exposure * knockback_multiplier * (1.0 - knockback_resistance);
             let knockback = direction * knockback_power;
-            // Vanilla `ServerExplosion.hurtEntities`: creative flyers get no knockback packet.
-            if !entity_base
-                .get_player()
-                .is_some_and(|player| player.is_creative() && player.is_flying())
-            {
-                // A living entity's goes through `EntityKnockbackEvent`
-                let knockback = if entity_base.get_living_entity().is_some() {
-                    entity.fire_knockback_events(knockback_power, knockback, None)
+            Self::push_from_explosion(
+                entity_base.as_ref(),
+                knockback_power,
+                knockback,
+                java_player,
+                hit_players.as_deref_mut(),
+            );
+            self.on_explosion_hit(entity_base.as_ref());
+        }
+    }
+
+    fn push_from_explosion(
+        entity_base: &dyn EntityBase,
+        knockback_power: f64,
+        knockback: Vector3<f64>,
+        java_player: Option<&crate::entity::player::Player>,
+        hit_players: Option<&mut FxHashMap<i32, PlayerExplosionImpulse>>,
+    ) {
+        let entity = entity_base.get_entity();
+        // Vanilla `ServerExplosion.hurtEntities`: creative flyers get no knockback packet.
+        if !entity_base
+            .get_player()
+            .is_some_and(|player| player.is_creative() && player.is_flying())
+        {
+            // A living entity goes through `EntityKnockbackEvent`.
+            let knockback = if entity_base.get_living_entity().is_some() {
+                entity.fire_knockback_events(knockback_power, knockback, None)
+            } else {
+                Some(knockback)
+            };
+            if let Some(knockback) = knockback {
+                if let (Some(player), Some(hit_players)) = (java_player, hit_players) {
+                    let requested = entity.velocity.load() + knockback;
+                    if let Some(velocity) = player.fire_velocity_event(requested) {
+                        if velocity == requested {
+                            entity.push_by(knockback);
+                            hit_players.insert(
+                                entity.entity_id,
+                                PlayerExplosionImpulse {
+                                    vector: knockback,
+                                    own_velocity_packets: player.own_velocity_packets(),
+                                },
+                            );
+                        } else {
+                            // A plugin overrode the velocity with an absolute value; send it directly
+                            // instead of a relative explosion impulse so client and server stay aligned.
+                            entity.velocity.store(velocity);
+                            entity.send_velocity_to_watchers();
+                            player.send_own_velocity(velocity);
+                        }
+                    } else {
+                        entity.velocity.store(entity.known_movement());
+                        entity.velocity_dirty.store(true, SeqCst);
+                    }
                 } else {
-                    Some(knockback)
-                };
-                if let Some(knockback) = knockback {
-                    // TODO vanilla sends a player's knockback in `ClientboundExplodePacket`, added to the client's
-                    // motion. Setting the motion here starts from the server's stale copy of a player's velocity.
                     entity.add_velocity(knockback);
                 }
             }
-
-            self.on_explosion_hit(entity_base.as_ref());
         }
     }
 
@@ -887,8 +954,20 @@ impl<'a> Explosion<'a> {
         visible_points as f32 / total_points as f32
     }
 
+    pub(super) fn is_in_packet_range(&self, position: Vector3<f64>) -> bool {
+        position.squared_distance_to_vec(&self.pos) <= 64.0 * 64.0
+    }
+
     /// Vanilla `ServerExplosion.explode`: returns the count of affected positions, also for `Keep`.
     pub fn explode(&self, world: &Arc<World>) -> u32 {
+        self.explode_with_player_knockback(world, None)
+    }
+
+    pub(super) fn explode_with_player_knockback(
+        &self,
+        world: &Arc<World>,
+        hit_players: Option<&mut FxHashMap<i32, PlayerExplosionImpulse>>,
+    ) -> u32 {
         // TODO vanilla passes the source entity with the event. `Explosion` has no source yet.
         world.emit_game_event(
             pumpkin_data::game_event::GameEvent::Explode.name(),
@@ -899,7 +978,7 @@ impl<'a> Explosion<'a> {
         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
         let blocks = self.get_blocks_to_destroy(world, &chunks);
-        self.damage_entities(world, &chunks);
+        self.damage_entities(world, &chunks, hit_players);
         drop(chunks);
 
         match self.block_interaction {
