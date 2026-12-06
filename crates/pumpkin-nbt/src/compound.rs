@@ -1,7 +1,7 @@
 //! Storage and convenience methods for NBT compound tags.
 
 use std::collections::HashMap;
-use std::fmt::{Display, Formatter};
+use std::fmt::{Display, Formatter, Write};
 use uuid::Uuid;
 
 use crate::deserializer::NbtReadHelper;
@@ -411,6 +411,24 @@ impl Display for NbtCompound {
     }
 }
 
+fn write_snbt_string(f: &mut Formatter<'_>, value: &str) -> std::fmt::Result {
+    f.write_char('"')?;
+    for character in value.chars() {
+        match character {
+            '"' => f.write_str("\\\"")?,
+            '\\' => f.write_str("\\\\")?,
+            '\u{08}' => f.write_str("\\b")?,
+            '\t' => f.write_str("\\t")?,
+            '\n' => f.write_str("\\n")?,
+            '\u{0C}' => f.write_str("\\f")?,
+            '\r' => f.write_str("\\r")?,
+            character if character.is_control() => write!(f, "\\u{:04X}", character as u32)?,
+            character => f.write_char(character)?,
+        }
+    }
+    f.write_char('"')
+}
+
 impl Display for NbtTag {
     fn fmt(&self, f: &mut Formatter<'_>) -> std::fmt::Result {
         match self {
@@ -421,7 +439,7 @@ impl Display for NbtTag {
             Self::Long(v) => write!(f, "{v}L"),
             Self::Float(v) => write!(f, "{v}f"),
             Self::Double(v) => write!(f, "{v}d"),
-            Self::String(v) => write!(f, "\"{v}\""), // TODO: Proper escaping needed for robust SNBT
+            Self::String(v) => write_snbt_string(f, v),
             Self::Compound(v) => write!(f, "{v}"),
             Self::ByteArray(v) => {
                 f.write_str("[B;")?;
@@ -470,6 +488,7 @@ impl Display for NbtTag {
 #[cfg(test)]
 mod tests {
     use super::NbtCompound;
+    use crate::tag::NbtTag;
     use uuid::Uuid;
 
     #[test]
@@ -484,5 +503,19 @@ mod tests {
         let mut short = NbtCompound::new();
         short.put("UUID", crate::tag::NbtTag::IntArray(vec![1, 2, 3]));
         assert_eq!(short.get_uuid("UUID"), None);
+    }
+
+    #[test]
+    fn snbt_string_display_escapes_special_characters() {
+        let value = NbtTag::String("quote \" slash \\ newline\n tab\t".into());
+
+        assert_eq!(value.to_string(), r#""quote \" slash \\ newline\n tab\t""#);
+    }
+
+    #[test]
+    fn snbt_string_display_escapes_other_control_characters() {
+        let value = NbtTag::String("nul\0 backspace\x08 formfeed\x0C".into());
+
+        assert_eq!(value.to_string(), r#""nul\u0000 backspace\b formfeed\f""#);
     }
 }
