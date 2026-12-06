@@ -1,0 +1,9 @@
+apiVersion: 1
+
+providers:
+  - name: Pumpkin
+    folder: Pumpkin
+    folderUid: pumpkin
+    type: file
+    options:
+      path: /etc/pumpkin/dashboards
