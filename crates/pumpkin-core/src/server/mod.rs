@@ -135,6 +135,8 @@ pub struct Server {
     pub advancement_manager: Arc<AdvancementManager>,
     // Whether the server whitelist is on or off
     pub white_list: AtomicBool,
+    /// The `white_list` value in `pumpkin.toml`, as last loaded or saved
+    saved_white_list: std::sync::Mutex<bool>,
     /// Manages the server's tick rate, freezing, and sprinting
     pub tick_rate_manager: Arc<ServerTickRateManager>,
     /// Stores the duration of the last 100 ticks for performance analysis
@@ -279,6 +281,7 @@ impl Server {
             advanced_config.advancement.save_advancements,
         ));
         let white_list = AtomicBool::new(basic_config.white_list);
+        let saved_white_list = std::sync::Mutex::new(basic_config.white_list);
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
 
@@ -359,6 +362,7 @@ impl Server {
             ),
             advancement_manager,
             white_list,
+            saved_white_list,
             tick_rate_manager,
             tick_times_nanos: std::sync::Mutex::new([0; 100]),
             aggregated_tick_times_nanos: AtomicI64::new(0),
@@ -593,6 +597,27 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    /// Saves `white_list` to `pumpkin.toml` if it changed since it was last loaded or saved.
+    /// A failed save is tried again on the next one.
+    fn save_white_list(&self) {
+        let mut saved_white_list = self
+            .saved_white_list
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let white_list = self.white_list.load(Ordering::Relaxed);
+        if *saved_white_list == white_list {
+            return;
+        }
+        let config_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        match PumpkinConfig::update(&config_dir, |config| config.basic.white_list = white_list) {
+            Ok(()) => *saved_white_list = white_list,
+            Err(err) => warn!(
+                "Couldn't save white_list to {}. Reason: {err}",
+                config_dir.join(PumpkinConfig::get_path()).display()
+            ),
+        }
+    }
+
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
@@ -640,6 +665,8 @@ impl Server {
 
     pub async fn save_all(&self) -> Result<(), String> {
         self.management_hub.broadcast_server_saving();
+
+        self.save_white_list();
 
         if let Err(err) = self.save_world_info() {
             error!("Failed to save world info: {err}");
@@ -887,6 +914,8 @@ impl Server {
             error!("Failed to save level.dat: {err}");
         }
         info!("Completed worlds");
+
+        self.save_white_list();
     }
 
     /// Broadcasts a packet to all players in all worlds.
@@ -1027,36 +1056,6 @@ impl Server {
                 },
             );
         }
-    }
-
-    /// Turns the whitelist on or off and returns the previous value. A change is saved to
-    /// `white_list` in `pumpkin.toml`, so it stays after a restart.
-    pub fn set_using_whitelist(&self, enabled: bool) -> bool {
-        // Set after a failed save, so the next call saves again even if the value is the same.
-        // Holding the lock also keeps the file in step with memory when two changes race.
-        static SAVE_PENDING: std::sync::Mutex<bool> = std::sync::Mutex::new(false);
-        let mut save_pending = SAVE_PENDING
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-
-        let previous = self.white_list.swap(enabled, Ordering::Relaxed);
-        if previous != enabled || *save_pending {
-            let path = std::env::current_dir()
-                .unwrap_or_else(|_| std::path::PathBuf::from("."))
-                .join(PumpkinConfig::get_path());
-            *save_pending =
-                match pumpkin_config::edit::set_top_level_bool(&path, "white_list", enabled) {
-                    Ok(()) => false,
-                    Err(err) => {
-                        warn!(
-                            "Couldn't save white_list to {}. Reason: {err}",
-                            path.display()
-                        );
-                        true
-                    }
-                };
-        }
-        previous
     }
 
     /// Searches for a player by their username across all worlds.
