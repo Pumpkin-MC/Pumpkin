@@ -300,23 +300,30 @@ fn build_attribute_packets(
         };
 
         // Bedrock's `minecraft:health` holds the current health and its ceiling, like the
-        // packet `Player::send_health` sends, not the max health attribute.
-        let (current_value, max_value, default_value) = if attribute.id == Attributes::MAX_HEALTH.id
-        {
-            let max_health = living.get_max_health();
-            (living.health.load(), max_health, max_health)
-        } else {
-            (
-                effective_value as f32,
-                attribute.max_value as f32,
-                base_value as f32,
-            )
-        };
+        // packet `Player::send_health` sends, not the max health attribute. Health is only
+        // clamped to a lowered maximum after this packet, so cap it here.
+        let (min_value, current_value, max_value, default_value) =
+            if attribute.id == Attributes::MAX_HEALTH.id {
+                let max_health = living.get_max_health();
+                (
+                    0.0,
+                    living.health.load().min(max_health),
+                    max_health,
+                    max_health,
+                )
+            } else {
+                (
+                    attribute.min_value as f32,
+                    effective_value as f32,
+                    attribute.max_value as f32,
+                    base_value as f32,
+                )
+            };
         let be_attribute = BeAttribute {
-            min_value: attribute.min_value as f32,
+            min_value,
             max_value,
             current_value,
-            default_min_value: attribute.min_value as f32,
+            default_min_value: min_value,
             default_max_value: max_value,
             default_value,
             name,
@@ -488,12 +495,22 @@ mod tests {
         let living = cow.get_living_entity().ok_or("cow is not living")?;
         living.health.store(5.0);
 
-        let (_, be_packet) = build_attribute_packets(living, vec![Attributes::MAX_HEALTH.clone()]);
-        let health = be_packet
-            .and_then(|packet| packet.attribute_list.into_iter().next())
-            .ok_or("no Bedrock health attribute")?;
+        let health_packet = || {
+            build_attribute_packets(living, vec![Attributes::MAX_HEALTH.clone()])
+                .1
+                .and_then(|packet| packet.attribute_list.into_iter().next())
+                .ok_or("no Bedrock health attribute")
+        };
+        let max_health = living.get_max_health();
+
+        let health = health_packet()?;
         assert!((health.current_value - 5.0).abs() < f32::EPSILON);
-        assert!((health.max_value - living.get_max_health()).abs() < f32::EPSILON);
+        assert!((health.max_value - max_health).abs() < f32::EPSILON);
+        assert!(health.min_value.abs() < f32::EPSILON);
+
+        // The maximum is lowered before health is clamped to it.
+        living.health.store(max_health + 10.0);
+        assert!((health_packet()?.current_value - max_health).abs() < f32::EPSILON);
         world.level.shutdown().await;
         Ok(())
     }
