@@ -830,15 +830,21 @@ impl ToFromWasmEvent for PlayerInteractEvent {
         })
     }
 
-    fn from_wasm_event(event: Event, state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_event(&event, state);
+        if let Event::PlayerInteractEvent(data) = event {
+            self.action = from_wasm_interact_action(data.action);
+            self.clicked_pos = data.clicked_pos.map(from_wasm_block_position);
+            self.block = from_wasm_block_name(&data.block);
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::PlayerInteractEvent(data) => Self {
-                player: consume_player(state, &data.player),
-                action: from_wasm_interact_action(data.action),
-                clicked_pos: data.clicked_pos.map(from_wasm_block_position),
-                block: from_wasm_block_name(&data.block),
-                cancelled: data.cancelled,
-            },
+            Event::PlayerInteractEvent(_) => {
+                panic!("Cannot construct PlayerInteractEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -1134,14 +1140,20 @@ impl ToFromWasmEvent
         })
     }
 
-    fn from_wasm_event(event: Event, state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_event(&event, state);
+        if let Event::PlayerBucketEmptyEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.bucket = data.bucket;
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::PlayerBucketEmptyEvent(data) => Self {
-                player: consume_player(state, &data.player),
-                block_pos: from_wasm_block_position(data.block_pos),
-                bucket: data.bucket,
-                cancelled: data.cancelled,
-            },
+            Event::PlayerBucketEmptyEvent(_) => {
+                panic!("Cannot construct PlayerBucketEmptyEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -1163,14 +1175,20 @@ impl ToFromWasmEvent
         })
     }
 
-    fn from_wasm_event(event: Event, state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_event(&event, state);
+        if let Event::PlayerBucketFillEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.bucket = data.bucket;
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::PlayerBucketFillEvent(data) => Self {
-                player: consume_player(state, &data.player),
-                block_pos: from_wasm_block_position(data.block_pos),
-                bucket: data.bucket,
-                cancelled: data.cancelled,
-            },
+            Event::PlayerBucketFillEvent(_) => {
+                panic!("Cannot construct PlayerBucketFillEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }

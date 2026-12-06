@@ -135,10 +135,20 @@ impl PistonBlock {
 
         // Extend Piston
         if r#type == 0 {
+            let mut preview = PistonHandler::new(world, *pos, dir, true);
+            if !preview.calculate_push() {
+                return false;
+            }
+            let mut affected =
+                Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+            affected.extend_from_slice(&preview.moved_blocks);
+            affected.extend_from_slice(&preview.broken_blocks);
             let mut event =
                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
+                    world.clone(),
                     *pos,
                     format!("{dir:?}"),
+                    affected,
                 );
             if let Some(server) = world.server.upgrade() {
                 event = server.plugin_manager.fire_blocking(&server, event);
@@ -172,11 +182,27 @@ impl PistonBlock {
             return true;
         }
         // Reduce Piston
+        let pulled_blocks = if sticky && r#type == 1 {
+            let mut preview = PistonHandler::new(world, *pos, dir, false);
+            if preview.calculate_push() {
+                let mut affected =
+                    Vec::with_capacity(preview.moved_blocks.len() + preview.broken_blocks.len());
+                affected.extend_from_slice(&preview.moved_blocks);
+                affected.extend_from_slice(&preview.broken_blocks);
+                affected
+            } else {
+                Vec::new()
+            }
+        } else {
+            Vec::new()
+        };
 
         let mut event =
             crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+                world.clone(),
                 *pos,
                 format!("{dir:?}"),
+                pulled_blocks,
             );
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);

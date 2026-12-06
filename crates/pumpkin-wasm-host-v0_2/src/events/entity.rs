@@ -143,8 +143,12 @@ use pumpkin_wasm_host_common::state::PluginHostState;
 impl ToFromWasmEvent for EntityDamageEvent {
     type Wit = EntityDamageEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             entity_id: self.entity_id,
             damage: self.damage,
             damage_type: to_wit_damage_type(&self.damage_type),
@@ -152,8 +156,9 @@ impl ToFromWasmEvent for EntityDamageEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             entity_id: data.entity_id,
             damage: data.damage,
             damage_type: from_wit_damage_type(data.damage_type),
@@ -404,17 +409,28 @@ impl ToFromWasmEvent
 {
     type Wit = EntityExplodeEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             entity_id: self.entity_id,
             position: to_wasm_position(self.position),
             yield_rate: self.yield_rate,
+            affected_blocks: self
+                .affected_blocks
+                .iter()
+                .copied()
+                .map(to_wasm_block_position)
+                .collect(),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             entity_id: data.entity_id,
             position: pumpkin_util::math::vector3::Vector3::new(
                 data.position.0,
@@ -422,6 +438,11 @@ impl ToFromWasmEvent
                 data.position.2,
             ),
             yield_rate: data.yield_rate,
+            affected_blocks: data
+                .affected_blocks
+                .into_iter()
+                .map(from_wasm_block_position)
+                .collect(),
             cancelled: data.cancelled,
         }
     }
@@ -821,8 +842,12 @@ impl ToFromWasmEvent for EntityChangeBlockEvent {
 impl ToFromWasmEvent for EntityDamageByBlockEvent {
     type Wit = EntityDamageByBlockEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             entity_id: self.entity_id,
             damager_pos: self.damager_pos.map(to_wasm_block_position),
             damage: self.damage,
@@ -837,8 +862,9 @@ impl ToFromWasmEvent for EntityDamageByBlockEvent {
         self.damage = data.damage;
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             entity_id: data.entity_id,
             damager_pos: data.damager_pos.map(from_wasm_block_position),
             damage: data.damage,
@@ -851,10 +877,17 @@ impl ToFromWasmEvent for EntityDamageByBlockEvent {
 impl ToFromWasmEvent for EntityDamageByEntityEvent {
     type Wit = EntityDamageByEntityEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             entity_id: self.entity_id,
             damager_id: self.damager_id,
+            shooter_uuid: self.shooter_uuid.as_ref().map(
+                <crate::bindings::pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::to_wit,
+            ),
             damage: self.damage,
             cause: self.cause.clone(),
             cancelled: self.cancelled,
@@ -867,10 +900,14 @@ impl ToFromWasmEvent for EntityDamageByEntityEvent {
         self.damage = data.damage;
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             entity_id: data.entity_id,
             damager_id: data.damager_id,
+            shooter_uuid: data.shooter_uuid.as_ref().map(
+                <crate::bindings::pumpkin::plugin::uuid::Uuid as crate::uuid::UuidExt>::from_wit,
+            ),
             damage: data.damage,
             cause: data.cause,
             cancelled: data.cancelled,

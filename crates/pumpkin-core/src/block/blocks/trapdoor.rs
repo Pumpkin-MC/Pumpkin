@@ -164,6 +164,18 @@ impl BlockBehaviour for TrapDoorBlock {
         let powered = block_receives_redstone_power(args.world, args.position);
 
         if powered != trapdoor_props.powered {
+            let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+                args.world,
+                *args.position,
+                block_state.id,
+                trapdoor_props.powered,
+                powered,
+            ) else {
+                return;
+            };
+            if powered == trapdoor_props.powered {
+                return;
+            }
             if powered != trapdoor_props.open {
                 trapdoor_props.open = powered;
 

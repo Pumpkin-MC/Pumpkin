@@ -20,6 +20,11 @@ pub trait LecternController: Send + Sync {
     /// Clamps and persists `page`, emitting a redstone pulse when it changes.
     fn set_page(&self, page: i32);
 
+    /// Called before removing the book from the lectern. Return `false` to cancel.
+    fn on_take_book(&self, _player: &dyn InventoryPlayer, _book: &ItemStack) -> bool {
+        true
+    }
+
     /// Restores the bookless block state after the book was taken.
     fn on_book_taken(&self);
 }
@@ -101,6 +106,10 @@ impl ScreenHandler for LecternScreenHandler {
                 true
             }
             Self::TAKE_BOOK_BUTTON_ID => {
+                let preview = self.inventory.get_stack(0);
+                if preview.is_empty() || !self.controller.on_take_book(player, &preview) {
+                    return false;
+                }
                 let stack = self.inventory.remove_stack(0);
                 if stack.is_empty() {
                     return false;
