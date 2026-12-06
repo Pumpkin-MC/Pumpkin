@@ -1,5 +1,3 @@
-use std::sync::Arc;
-
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::{
     Axis, CreakingHeartLikeProperties, CreakingHeartState, PaleOakWoodLikeProperties,
@@ -10,7 +8,6 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::entities::creaking_heart::CreakingHeartBlockEntity;
 use crate::block::{BlockBehaviour, BrokenArgs, OnNeighborUpdateArgs, OnPlaceArgs, PlacedArgs};
 
 #[pumpkin_block("minecraft:creaking_heart")]
@@ -69,9 +66,6 @@ impl BlockBehaviour for CreakingHeartBlock {
 
     fn placed(&self, args: PlacedArgs<'_>) {
         {
-            let entity = CreakingHeartBlockEntity::new(*args.position);
-            args.world.add_block_entity(Arc::new(entity));
-
             let state_id = args.world.get_block_state_id(args.position);
             let mut props = CreakingHeartLikeProperties::from_state_id(state_id);
 

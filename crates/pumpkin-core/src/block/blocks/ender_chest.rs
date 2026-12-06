@@ -4,8 +4,7 @@ use std::sync::Mutex;
 use crate::block::entities::ender_chest::EnderChestBlockEntity;
 use crate::block::{
     BlockBehaviour, GetScreenHandlerFactoryArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
-    OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, PlacedArgs,
-    registry::BlockActionResult,
+    OnPlaceArgs, OnSyncedBlockEventArgs, PathComputationType, registry::BlockActionResult,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::LadderLikeProperties;
@@ -138,11 +137,6 @@ impl BlockBehaviour for EnderChestBlock {
             inventory: inventory.clone(),
             tracker: Some(tracker),
         }))
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = EnderChestBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
     }
 
     fn is_pathfindable(&self, _state: &BlockState, _computation_type: PathComputationType) -> bool {
