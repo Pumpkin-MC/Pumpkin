@@ -19,7 +19,7 @@ use pumpkin_util::Hand;
 use rustc_hash::FxHashMap;
 use std::any::Any;
 use std::sync::atomic::{AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, RwLock, TryLockError};
+use std::sync::{Arc, Mutex, RwLock};
 
 use tracing::warn;
 
@@ -42,28 +42,6 @@ pub struct PlayerInventory {
     ///
     /// This is separate from the main inventory and is rendered on the player model.
     pub entity_equipment: Arc<Mutex<EntityEquipment>>,
-}
-
-pub struct PlayerInventoryDelivery<'a> {
-    main: Option<std::sync::RwLockReadGuard<'a, [ItemStack; PlayerInventory::MAIN_SIZE]>>,
-    equipment: Option<std::sync::MutexGuard<'a, EntityEquipment>>,
-    equipment_slots: &'a FxHashMap<usize, EquipmentSlot>,
-}
-
-impl PlayerInventoryDelivery<'_> {
-    #[must_use]
-    pub fn get(&self, index: usize) -> Option<&ItemStack> {
-        self.main.as_ref()?.get(index).or_else(|| {
-            let key = self.equipment_slots.get(&index)?;
-            Some(
-                self.equipment
-                    .as_ref()?
-                    .equipment
-                    .get(key)
-                    .unwrap_or(ItemStack::EMPTY),
-            )
-        })
-    }
 }
 
 impl PlayerInventory {
@@ -186,100 +164,19 @@ impl PlayerInventory {
         let Some(slot) = self.equipment_slots.get(&Self::OFF_HAND_SLOT) else {
             return (ItemStack::EMPTY.clone(), ItemStack::EMPTY.clone());
         };
+        let mut equipment = self
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let selected = self.get_selected_slot() as usize;
         let mut main_inv = self
             .main_inventory
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected = self.get_selected_slot() as usize;
         let main_hand_item = main_inv[selected].clone();
         let new_main = equipment.put(slot, main_hand_item.clone());
         main_inv[selected] = new_main.clone();
         (new_main, main_hand_item)
-    }
-
-    /// Swaps an item under the same lock order as hand swapping.
-    pub fn swap_equippable(
-        &self,
-        hand: Hand,
-        destination: &EquipmentSlot,
-        expected: &ItemStack,
-        creative: bool,
-    ) -> Option<Vec<ItemStack>> {
-        use pumpkin_data::data_component_impl::UseRemainderImpl;
-
-        let source = match hand {
-            Hand::Right => EquipmentSlot::MAIN_HAND,
-            Hand::Left => EquipmentSlot::OFF_HAND,
-        };
-        if source == *destination {
-            return None;
-        }
-        let mut main = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected = self.get_selected_slot() as usize;
-        let held = if source == EquipmentSlot::MAIN_HAND {
-            main[selected].clone()
-        } else {
-            equipment.get(&source)
-        };
-        if held.uid != expected.uid || !held.are_equal(expected) {
-            return None;
-        }
-        let current = if *destination == EquipmentSlot::MAIN_HAND {
-            main[selected].clone()
-        } else {
-            equipment.get(destination)
-        };
-        if (!creative && current.has_prevent_armor_change())
-            || current.are_items_and_components_equal(&held)
-        {
-            return None;
-        }
-        let mut extras = Vec::new();
-        let mut next_hand = if held.item_count > 1 {
-            let mut remainder = held.clone();
-            if !creative {
-                remainder.decrement(1);
-            }
-            if !current.is_empty() {
-                extras.push(current);
-            }
-            remainder
-        } else if creative && current.is_empty() {
-            held.clone()
-        } else {
-            current
-        };
-        if held.get_base_use_time() == 0
-            && let Some(component) = held.get_data_component::<UseRemainderImpl>()
-        {
-            next_hand =
-                component.convert_into_remainder(next_hand, held.item_count, creative, |stack| {
-                    extras.push(stack);
-                });
-        }
-        let equipped = held.copy_with_count(1);
-        if *destination == EquipmentSlot::MAIN_HAND {
-            main[selected] = equipped;
-        } else {
-            equipment.put(destination, equipped);
-        }
-        if source == EquipmentSlot::MAIN_HAND {
-            main[selected] = next_hand;
-        } else {
-            equipment.put(&source, next_hand);
-        }
-        Some(extras)
     }
 
     /// Checks if a slot index is a valid hotbar slot.
@@ -288,59 +185,19 @@ impl PlayerInventory {
         slot < Self::HOTBAR_SIZE
     }
 
-    fn insert_into_available_slot(&self, stack: &mut ItemStack) -> Option<usize> {
-        // Select and write under the same guards. Another writer cannot take
-        // the chosen slot between the search and the insertion.
-        let mut main = self
-            .main_inventory
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let selected = usize::from(self.get_selected_slot());
-        let off_hand_slot = self.equipment_slots.get(&Self::OFF_HAND_SLOT);
-        let off_hand = off_hand_slot.map(|slot| equipment.get(slot));
-        let can_merge = |current: &ItemStack| Self::can_stack_add_more(current, stack);
-        let slot = if can_merge(&main[selected]) {
-            selected
-        } else if let Some((slot, mut current)) = off_hand_slot.zip(off_hand)
-            && can_merge(&current)
-        {
-            return Self::insert_into_stack(&mut current, stack).then(|| {
-                equipment.put(slot, current);
-                Self::OFF_HAND_SLOT
-            });
-        } else {
-            main.iter()
-                .position(can_merge)
-                .or_else(|| main.iter().position(ItemStack::is_empty))?
-        };
-        Self::insert_into_stack(&mut main[slot], stack).then_some(slot)
-    }
+    /// Adds a stack to any available slot, prioritizing stacking with existing items.
+    fn add_stack(&self, stack: ItemStack) -> usize {
+        let mut slot_index = self.get_occupied_slot_with_room_for_stack(&stack);
 
-    fn insert_into_stack(current: &mut ItemStack, stack: &mut ItemStack) -> bool {
-        let room = if current.is_empty() {
-            stack.get_max_stack_size()
-        } else if current.are_items_and_components_equal(stack) {
-            current
-                .get_max_stack_size()
-                .saturating_sub(current.item_count)
-        } else {
-            return false;
-        };
-        let count = stack.item_count.min(room);
-        if count == 0 {
-            return false;
+        if slot_index == -1 {
+            slot_index = self.get_empty_slot();
         }
-        if current.is_empty() {
-            *current = stack.copy_with_count(count);
+
+        if slot_index == -1 {
+            stack.item_count as usize
         } else {
-            current.increment(count);
+            self.add_stack_to_slot(slot_index as usize, stack)
         }
-        stack.decrement(count);
-        true
     }
 
     /// Adds a stack to a specific slot.
@@ -385,9 +242,21 @@ impl PlayerInventory {
             .main_inventory
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut stack = stack;
-        Self::insert_into_stack(&mut inv[slot], &mut stack);
-        usize::from(stack.item_count)
+        let mut stack_count = stack.item_count;
+        let self_stack = &mut inv[slot];
+
+        if self_stack.is_empty() {
+            *self_stack = stack.copy_with_count(0);
+        }
+
+        let count_left = self_stack.get_max_stack_size() - self_stack.item_count;
+        let count_min = stack_count.min(count_left);
+
+        if count_min != 0 {
+            stack_count -= count_min;
+            self_stack.increment(count_min);
+        }
+        stack_count as usize
     }
 
     /// Finds an empty slot in the inventory.
@@ -477,9 +346,7 @@ impl PlayerInventory {
         loop {
             i = stack.item_count;
             if slot == -1 {
-                if self.insert_into_available_slot(stack).is_none() {
-                    break;
-                }
+                stack.set_count(self.add_stack(stack.clone()) as u8);
             } else {
                 stack.set_count(self.add_stack_to_slot(slot as usize, stack.clone()) as u8);
             }
@@ -579,86 +446,6 @@ impl PlayerInventory {
         }
     }
 
-    /// Holds the physical inventory stable when the represented wire values still match.
-    #[must_use]
-    pub fn lock_matching_slots<'stack>(
-        &self,
-        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
-    ) -> Option<PlayerInventoryDelivery<'_>> {
-        self.matching_slot_delivery(slots, || Some(self.lock_for_delivery()))
-    }
-
-    /// Validates a packet without waiting for physical storage while holding screen guards.
-    #[must_use]
-    pub fn try_lock_matching_slots<'stack>(
-        &self,
-        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
-    ) -> Option<PlayerInventoryDelivery<'_>> {
-        self.matching_slot_delivery(slots, || self.try_lock_for_delivery())
-    }
-
-    fn matching_slot_delivery<'a, 'stack>(
-        &'a self,
-        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
-        lock: impl FnOnce() -> Option<PlayerInventoryDelivery<'a>>,
-    ) -> Option<PlayerInventoryDelivery<'a>> {
-        let mut slots = slots.into_iter().peekable();
-        if slots.peek().is_none() {
-            return Some(PlayerInventoryDelivery {
-                main: None,
-                equipment: None,
-                equipment_slots: &self.equipment_slots,
-            });
-        }
-        let delivery = lock()?;
-        slots
-            .all(|(index, expected)| {
-                delivery.get(index).is_some_and(|current| {
-                    current.are_equal(expected)
-                        && (expected.is_empty() || current.uid == expected.uid)
-                })
-            })
-            .then_some(delivery)
-    }
-
-    /// Locks both storage areas in inventory order through packet delivery.
-    #[must_use]
-    pub fn lock_for_delivery(&self) -> PlayerInventoryDelivery<'_> {
-        let main = self
-            .main_inventory
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let equipment = self
-            .entity_equipment
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        PlayerInventoryDelivery {
-            main: Some(main),
-            equipment: Some(equipment),
-            equipment_slots: &self.equipment_slots,
-        }
-    }
-
-    /// Acquires a delivery guard without waiting for either storage area.
-    #[must_use]
-    pub fn try_lock_for_delivery(&self) -> Option<PlayerInventoryDelivery<'_>> {
-        let main = match self.main_inventory.try_read() {
-            Ok(main) => main,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return None,
-        };
-        let equipment = match self.entity_equipment.try_lock() {
-            Ok(equipment) => equipment,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return None,
-        };
-        Some(PlayerInventoryDelivery {
-            main: Some(main),
-            equipment: Some(equipment),
-            equipment_slots: &self.equipment_slots,
-        })
-    }
-
     /// Sets the item in the specified slot (synchronously).
     pub fn set_slot(&self, slot: usize, stack: ItemStack) {
         if slot < Self::MAIN_SIZE {
@@ -672,58 +459,6 @@ impl PlayerInventory {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .put(slot_type, stack);
-        }
-    }
-
-    /// Commits a change to a physical slot if it still holds the observed stack.
-    pub fn replace_slot_if_same(
-        &self,
-        slot: usize,
-        expected: &ItemStack,
-        update: ItemStack,
-    ) -> bool {
-        self.update_slot_if_same(slot, expected, |current| {
-            *current = update;
-            true
-        })
-    }
-
-    /// Runs a conditional update while the matching physical slot is locked.
-    /// Return `true` to accept the update. A callback returning `false` must leave
-    /// the slot unchanged. The callback runs under the inventory storage lock and
-    /// must avoid re-entering the inventory or dispatching observers.
-    #[must_use]
-    pub fn update_slot_if_same(
-        &self,
-        slot: usize,
-        expected: &ItemStack,
-        update: impl FnOnce(&mut ItemStack) -> bool,
-    ) -> bool {
-        let update_matching = |current: &mut ItemStack| {
-            current.uid == expected.uid && current.are_equal(expected) && update(current)
-        };
-        if slot < Self::MAIN_SIZE {
-            let mut inv = self
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            update_matching(&mut inv[slot])
-        } else if let Some(slot) = self.equipment_slots.get(&slot) {
-            let mut equipment = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(current) = equipment.equipment.get_mut(slot) {
-                return update_matching(current);
-            }
-            let mut current = ItemStack::EMPTY.clone();
-            if !update_matching(&mut current) {
-                return false;
-            }
-            equipment.put(slot, current);
-            true
-        } else {
-            false
         }
     }
 
@@ -741,14 +476,22 @@ impl PlayerInventory {
     pub fn offer(&self, stack: ItemStack, notify_client: bool, player: &dyn InventoryPlayer) {
         let mut stack = stack;
         while !stack.is_empty() {
-            let Some(slot) = self.insert_into_available_slot(&mut stack) else {
+            let mut room_for_stack = self.get_occupied_slot_with_room_for_stack(&stack);
+            if room_for_stack == -1 {
+                room_for_stack = self.get_empty_slot();
+            }
+
+            if room_for_stack == -1 {
                 player.drop_item(stack, false);
                 break;
-            };
-            if notify_client {
+            }
+
+            let items_fit =
+                stack.get_max_stack_size() - self.get_stack(room_for_stack as usize).item_count;
+            if self.insert_stack(room_for_stack, &mut stack.split(items_fit)) && notify_client {
                 player.enqueue_slot_set_packet(&CSetPlayerInventory::new(
-                    (slot as i32).into(),
-                    &self.get_stack(slot).into(),
+                    i32::from(room_for_stack).into(),
+                    &self.get_stack(room_for_stack as usize).into(),
                 ));
             }
         }
@@ -925,131 +668,6 @@ mod tests {
     }
 
     #[test]
-    fn screen_slot_delivery_defers_when_physical_storage_is_busy() {
-        use crate::player::player_screen_handler::PlayerScreenHandler;
-        use crate::screen_handler::SharedScreenHandler;
-        use crate::sync_handler::ScreenUpdateContext;
-        use std::{sync::mpsc::channel, thread, time::Duration};
-
-        let inventory = Arc::new(create_test_inventory());
-        let expected = ItemStack::new(1, &Item::STONE);
-        inventory.set_slot(0, expected.clone());
-        for hold_equipment in [false, true] {
-            let screen: SharedScreenHandler = Arc::new(Mutex::new(PlayerScreenHandler::new(
-                &inventory, None, 0, None,
-            )));
-            let active = Mutex::new(screen.clone());
-            let context = ScreenUpdateContext {
-                screen: &screen,
-                active: Some(&active),
-                epoch: 0,
-            };
-            let main = (!hold_equipment).then(|| {
-                inventory
-                    .main_inventory
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            let equipment = hold_equipment.then(|| {
-                inventory
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            let (done, result) = channel();
-            let deferred = thread::scope(|scope| {
-                scope.spawn(|| {
-                    let guard = context
-                        .lock_for_delivery(|| inventory.try_lock_matching_slots([(0, &expected)]));
-                    let _ = done.send(guard.is_none());
-                });
-                let deferred = result.recv_timeout(Duration::from_secs(2));
-                // Release the writer before joining even if validation blocked.
-                drop(equipment);
-                drop(main);
-                deferred
-            });
-            assert_eq!(deferred, Ok(true));
-            assert!(
-                screen
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .get_behaviour()
-                    .needs_full_sync
-            );
-            let delivery =
-                context.lock_for_delivery(|| inventory.try_lock_matching_slots([(0, &expected)]));
-            assert_eq!(
-                delivery
-                    .as_ref()
-                    .and_then(|(_, guard)| guard.get(0))
-                    .map(|stack| stack.uid),
-                Some(expected.uid)
-            );
-        }
-    }
-
-    #[test]
-    fn conditional_slot_update_waits_for_a_reader_and_checks_the_live_stack() {
-        use std::{sync::mpsc::channel, thread, time::Duration};
-
-        let inventory = create_test_inventory();
-        for slot in [0, PlayerInventory::OFF_HAND_SLOT] {
-            let expected = ItemStack::new(1, &Item::STONE);
-            let replacement = ItemStack::new(1, &Item::ARROW);
-            inventory.set_slot(slot, expected.clone());
-            let main = (slot == 0).then(|| {
-                inventory
-                    .main_inventory
-                    .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            let equipment = (slot != 0).then(|| {
-                inventory
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-            });
-            let (started, ready) = channel();
-            let (done, result) = channel();
-            let (early, outcome) = thread::scope(|scope| {
-                scope.spawn(|| {
-                    let _ = started.send(());
-                    let updated = inventory.update_slot_if_same(slot, &expected, |current| {
-                        *current = replacement.clone();
-                        true
-                    });
-                    let _ = done.send(updated);
-                });
-                let ready = ready.recv_timeout(Duration::from_secs(2));
-                let early = result.recv_timeout(Duration::from_millis(100));
-                drop(equipment);
-                drop(main);
-                assert!(ready.is_ok());
-                (early, result.recv_timeout(Duration::from_secs(2)))
-            });
-            assert_eq!(early, Err(std::sync::mpsc::RecvTimeoutError::Timeout));
-            assert_eq!(outcome, Ok(true));
-            assert_eq!(inventory.get_slot(slot).uid, replacement.uid);
-            assert!(!inventory.update_slot_if_same(slot, &expected, |_| true));
-            assert!(inventory.update_slot_if_same(slot, &replacement, |_| true));
-        }
-    }
-
-    #[test]
-    fn replace_slot_if_same_accepts_an_unset_equipment_slot() {
-        let inventory = create_test_inventory();
-        let offhand = PlayerInventory::OFF_HAND_SLOT;
-        let empty = inventory.get_slot(offhand);
-        assert!(empty.is_empty());
-        let arrow = ItemStack::new(1, &Item::ARROW);
-
-        assert!(inventory.replace_slot_if_same(offhand, &empty, arrow.clone()));
-        assert!(!inventory.replace_slot_if_same(offhand, &empty, ItemStack::EMPTY.clone()));
-        assert_eq!(inventory.get_slot(offhand).uid, arrow.uid);
-    }
-
-    #[test]
     fn add_stack_to_slot_offhand_when_empty() {
         let inv = create_test_inventory();
         let stack = ItemStack::new(10, &Item::ARROW);
@@ -1205,25 +823,5 @@ mod tests {
             "6 arrows should remain after filling off-hand to 64"
         );
         assert_eq!(inv.off_hand_item().item_count, 64);
-    }
-
-    #[test]
-    fn insert_stack_preserves_remainder_when_destination_changes() {
-        let inv = create_test_inventory();
-        let destination = inv.get_empty_slot();
-        assert_eq!(destination, 0);
-        inv.set_slot(0, ItemStack::new(1, &Item::DIRT));
-        let mut remainder = ItemStack::new(1, &Item::STICK);
-
-        assert!(!inv.insert_stack(destination, &mut remainder));
-        assert_eq!(remainder.item, &Item::STICK);
-        assert_eq!(remainder.item_count, 1);
-        assert_eq!(inv.get_slot(0).item, &Item::DIRT);
-        assert_eq!(inv.get_slot(0).item_count, 1);
-
-        assert!(inv.insert_stack_anywhere(&mut remainder));
-        assert!(remainder.is_empty());
-        assert_eq!(inv.get_slot(1).item, &Item::STICK);
-        assert_eq!(inv.get_slot(1).item_count, 1);
     }
 }

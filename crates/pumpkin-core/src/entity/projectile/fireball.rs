@@ -106,6 +106,10 @@ impl EntityBase for FireballEntity {
         self.thrown.on_deflection(by_attack);
     }
 
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        Some(self.thrown.acceleration_power())
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.thrown.write_nbt(nbt);
         if let Some(item) = self.get_item().to_nbt() {

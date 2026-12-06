@@ -46,23 +46,14 @@ impl PacketWrite for NetworkItemDescriptor {
 
 impl PacketRead for NetworkItemDescriptor {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        Self::read_with_network_id(buf).map(|(descriptor, _)| descriptor)
-    }
-}
-
-impl NetworkItemDescriptor {
-    pub(crate) fn read_with_network_id<R: Read>(
-        buf: &mut R,
-    ) -> Result<(Self, Option<NonZero<i32>>), Error> {
         let id = VarInt(i32::from(i16::read(buf)?));
         let stack_size = u16::read(buf)?;
         let aux_value = VarUInt::read(buf)?;
 
-        let net_id = if bool::read(buf)? {
-            NonZero::new(VarInt::read(buf)?.0)
-        } else {
-            None
-        };
+        let has_net_id = bool::read(buf)?;
+        if has_net_id {
+            let _net_id = VarInt::read(buf)?;
+        }
 
         let block_runtime_id = VarInt(VarUInt::read(buf)?.0 as i32);
 
@@ -79,19 +70,16 @@ impl NetworkItemDescriptor {
         let (nbt_data, place_on_blocks, destroy_blocks, shield_blocking_tick) =
             read_user_data(user_data, id.0 == i32::from(BedrockItem::SHIELD.id))?;
 
-        Ok((
-            Self {
-                id,
-                stack_size,
-                aux_value,
-                block_runtime_id,
-                nbt_data,
-                place_on_blocks,
-                destroy_blocks,
-                shield_blocking_tick,
-            },
-            net_id,
-        ))
+        Ok(Self {
+            id,
+            stack_size,
+            aux_value,
+            block_runtime_id,
+            nbt_data,
+            place_on_blocks,
+            destroy_blocks,
+            shield_blocking_tick,
+        })
     }
 }
 
@@ -217,16 +205,42 @@ impl PacketWrite for ItemStackWrapper {
 
 impl PacketRead for ItemStackWrapper {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let (descriptor, net_id) = NetworkItemDescriptor::read_with_network_id(buf)?;
+        let id = i16::read(buf)?;
+        let stack_size = u16::read(buf)?;
+        let aux_value = VarUInt::read(buf)?;
+
+        let has_net_id = bool::read(buf)?;
+        let net_id = if has_net_id {
+            let stack_id = VarInt::read(buf)?;
+            NonZero::new(stack_id.0)
+        } else {
+            None
+        };
+
+        let block_runtime_id = VarInt(VarUInt::read(buf)?.0 as i32);
+
+        let user_data_len = VarUInt::read(buf)?.0 as usize;
+        if user_data_len > 1_048_576 {
+            return Err(Error::new(
+                ErrorKind::InvalidData,
+                "user_data_len exceeds 1MB limit",
+            ));
+        }
+        let mut user_data = vec![0u8; user_data_len];
+        buf.read_exact(&mut user_data)?;
+
+        let (nbt_data, place_on_blocks, destroy_blocks, shield_blocking_tick) =
+            read_user_data(user_data, id == BedrockItem::SHIELD.id)?;
+
         Ok(Self {
-            id: descriptor.id.0 as i16,
-            stack_size: descriptor.stack_size,
-            aux_value: descriptor.aux_value,
-            block_runtime_id: descriptor.block_runtime_id,
-            nbt_data: descriptor.nbt_data,
-            place_on_blocks: descriptor.place_on_blocks,
-            destroy_blocks: descriptor.destroy_blocks,
-            shield_blocking_tick: descriptor.shield_blocking_tick,
+            id,
+            stack_size,
+            aux_value,
+            block_runtime_id,
+            nbt_data,
+            place_on_blocks,
+            destroy_blocks,
+            shield_blocking_tick,
             net_id,
         })
     }

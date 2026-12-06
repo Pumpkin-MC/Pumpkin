@@ -970,7 +970,6 @@ impl EntityBase for ItemEntity {
     fn send_bedrock_spawn_packets(
         &self,
         client: &crate::net::bedrock::BedrockClient,
-        _tracked: bool,
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
         let entity = &self.entity;
