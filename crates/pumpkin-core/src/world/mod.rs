@@ -190,10 +190,12 @@ mod tnt_bench;
 pub(crate) use player_touch::pickup_area;
 pub mod scoreboard;
 pub mod weather;
+pub mod weather_profile;
 
 pub use environment::EnvironmentAttributes;
 pub use pumpkin_data::environment_attribute::{Activity, MoonPhase};
 
+use crate::plugin::api::events::world::weather_change::WeatherCause;
 use crate::plugin::api::events::{Cancellable, Payload};
 use crate::world::natural_spawner::{SpawnState, spawn_for_chunk};
 use crate::world::player_touch::{pickup_body, touch_entities};
@@ -201,7 +203,8 @@ use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurface};
 use uuid::Uuid;
-use weather::Weather;
+use weather::{Weather, WeatherData};
+use weather_profile::WeatherCycle;
 
 pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
@@ -315,6 +318,10 @@ pub struct World {
     pub min_y: i32,
     /// The world's weather, including rain and thunder levels.
     pub weather: std::sync::Mutex<Weather>,
+    /// The weather cycle, shared with every other world
+    pub weather_data: weather::SharedWeatherData,
+    pub weather_cycle: WeatherCycle,
+    weather_enabled: bool,
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
@@ -452,6 +459,7 @@ impl World {
         level_info: Arc<ArcSwap<LevelData>>,
         dimension: Dimension,
         block_registry: Arc<BlockRegistry>,
+        weather_setup: weather::WeatherSetup,
         server: Weak<Server>,
     ) -> Self {
         // TODO
@@ -482,6 +490,8 @@ impl World {
         if let Some(server_arc) = server.upgrade() {
             let _ = level.rt_handle.set(server_arc.runtime.clone());
         }
+
+        let (weather_enabled, weather) = weather_setup.prepare(&dimension);
 
         let forced_chunks: FxHashSet<_> =
             pumpkin_world::world_info::data_files::read_forced_chunks(
@@ -518,7 +528,10 @@ impl World {
             )),
             level_time: std::sync::Mutex::new(LevelTime::new()),
             dimension,
-            weather: std::sync::Mutex::new(Weather::new()),
+            weather: std::sync::Mutex::new(weather),
+            weather_data: weather_setup.data,
+            weather_cycle: weather_setup.cycle,
+            weather_enabled,
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
@@ -832,6 +845,7 @@ impl World {
             error!("Failed to save POI: {e}");
         }
 
+        self.save_own_weather();
         self.level.shutdown().await;
     }
 
@@ -2411,22 +2425,15 @@ impl World {
                 let autosave = self.level.autosave_ticks as i64;
                 if autosave > 0 && level_time.world_age % autosave == 0 {
                     self.level.should_save.store(true, Relaxed);
+                    self.save_own_weather();
                     self.level.level_channel.notify();
                 }
             }
             (level_time.is_night(), level_time.time_of_day)
         };
 
-        let should_reset_weather = {
-            let mut weather = self
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            weather.tick_weather(self);
-            self.can_have_weather()
-                && weather.should_advance_cycle(self)
-                && (weather.raining || weather.thundering)
-        };
+        self.tick_weather();
+        let should_reset_weather = self.should_advance_cycle() && self.is_raining();
 
         if self.should_skip_night() && is_night {
             let level_time = {
@@ -2445,11 +2452,7 @@ impl World {
             }
 
             if should_reset_weather {
-                let mut weather = self
-                    .weather
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                weather.reset_weather_cycle(self);
+                self.change_weather(WeatherCause::Sleep, WeatherData::reset_weather_cycle);
             }
         }
     }
@@ -3382,11 +3385,10 @@ impl World {
         level_time.send_time(self);
     }
 
+    /// Vanilla `Level.isRaining`.
+    #[must_use]
     pub fn is_raining(&self) -> bool {
-        self.weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .raining
+        self.can_have_weather() && self.lock_weather().is_raining()
     }
 
     pub fn is_raining_at(&self, pos: &BlockPos) -> bool {
@@ -3454,39 +3456,25 @@ impl World {
         true
     }
 
-    pub fn set_raining(&self, raining: bool) {
-        if let Some(server) = self.server.upgrade() {
-            let world_arc = server.get_world_from_dimension(&self.dimension);
-            let mut event =
-                crate::plugin::api::events::world::weather_change::WeatherChangeEvent::new(
-                    world_arc, raining,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
+    /// Starts or stops rain in this world's weather cycle.
+    pub fn set_raining(self: &Arc<Self>, raining: bool) {
+        self.change_weather(WeatherCause::Plugin, |data| {
+            if data.raining != raining {
+                let thundering = data.thundering;
+                data.set_weather_parameters(0, 0, raining, thundering);
             }
-        }
-        let mut weather = self
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if weather.raining != raining {
-            let thunder = weather.thundering;
-            weather.set_weather_parameters(self, 0, 0, raining, thunder);
-        }
+        });
     }
 
+    /// Vanilla `Level.isThundering`.
+    #[must_use]
     pub fn is_thundering(&self) -> bool {
-        self.weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .thundering
+        self.can_have_weather() && self.lock_weather().is_thundering()
     }
 
-    fn can_have_weather(&self) -> bool {
-        self.dimension.has_skylight
-            && !self.dimension.has_ceiling
-            && self.dimension != Dimension::THE_END
+    #[must_use]
+    pub const fn can_have_weather(&self) -> bool {
+        self.weather_enabled
     }
 
     /// Thunder only counts while it rains, in a dimension that has weather.
@@ -3494,26 +3482,14 @@ impl World {
         self.can_have_weather() && self.is_raining() && self.is_thundering()
     }
 
-    pub fn set_thundering(&self, thundering: bool) {
-        if let Some(server) = self.server.upgrade() {
-            let world_arc = server.get_world_from_dimension(&self.dimension);
-            let mut event =
-                crate::plugin::api::events::world::weather_change::ThunderChangeEvent::new(
-                    world_arc, thundering,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
+    /// Starts or stops thunder in this world's weather cycle.
+    pub fn set_thundering(self: &Arc<Self>, thundering: bool) {
+        self.change_weather(WeatherCause::Plugin, |data| {
+            if data.thundering != thundering {
+                let raining = data.raining;
+                data.set_weather_parameters(0, 0, raining, thundering);
             }
-        }
-        let mut weather = self
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if weather.thundering != thundering {
-            let raining = weather.raining;
-            weather.set_weather_parameters(self, 0, 0, raining, thundering);
-        }
+        });
     }
 
     /// Gets the y position of the first non air block from the top down
@@ -3580,13 +3556,7 @@ impl World {
         )> = std::sync::OnceLock::new();
 
         let level_info = server.level_info.load();
-        let (rain_level, lightning_level) = {
-            let weather = self
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (weather.rain_level, weather.thunder_level)
-        };
+        let (rain_level, lightning_level) = self.weather_levels();
         let runtime_id = player.entity_id() as u64;
         let (position, yaw, pitch) = if player.has_played_before.load(Ordering::Relaxed) {
             let position = player.position();
@@ -4511,33 +4481,7 @@ impl World {
             ))
             .await;
 
-        // Send initial weather state
-        let (is_raining, rain_level, thunder_level) = {
-            let weather = self
-                .weather
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            (
-                weather.raining,
-                weather.rain_level.clamp(0.0, 1.0),
-                weather.thunder_level.clamp(0.0, 1.0),
-            )
-        };
-        if is_raining {
-            client
-                .enqueue_client_packet(&CGameEvent::new(GameEvent::BeginRaining, 0.0))
-                .await;
-
-            client
-                .enqueue_client_packet(&CGameEvent::new(GameEvent::RainLevelChange, rain_level))
-                .await;
-            client
-                .enqueue_client_packet(&CGameEvent::new(
-                    GameEvent::ThunderLevelChange,
-                    thunder_level,
-                ))
-                .await;
-        }
+        self.send_weather_info(player);
 
         let player_bossbars = server
             .bossbars
@@ -4631,6 +4575,8 @@ impl World {
         }
 
         // TODO: World spawn (compass stuff)
+
+        self.send_weather_info(player);
 
         if let ClientPlatform::Java(client) = player.client.as_ref()
             && client.version.load() >= JavaMinecraftVersion::V_1_20_2
@@ -8468,6 +8414,7 @@ impl World {
         if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
             let _ = portal_poi.save_all();
         }
+        self.save_own_weather();
 
         {
             let custom_data = self

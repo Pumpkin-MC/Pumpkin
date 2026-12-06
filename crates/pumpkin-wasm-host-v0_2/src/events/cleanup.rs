@@ -623,6 +623,12 @@ impl CleanupEvent for wit_event::ThunderChangeEvent {
     }
 }
 
+impl CleanupEvent for wit_event::WeatherPhaseChangeEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
+}
+
 impl CleanupEvent for wit_event::WorldLoadEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
         cleanup_world(state, &self.target_world);
