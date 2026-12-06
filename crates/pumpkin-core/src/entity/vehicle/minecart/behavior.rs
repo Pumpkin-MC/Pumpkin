@@ -4,11 +4,11 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pumpkin_data::block_properties::{PoweredRailLikeProperties, RailShape};
-use pumpkin_data::entity::{EntityPose, EntityType};
-use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_protocol::java::server::play::SPlayerInput;
+use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{cos, sin};
@@ -16,17 +16,16 @@ use pumpkin_util::math::{cos, sin};
 use super::new_behavior::{self, NewMinecartBehavior};
 use super::{AbstractMinecart, MinecartKind, is_minecart};
 use crate::block::blocks::redstone::rails::rail_shape;
+use crate::entity::EntityBase;
 use crate::entity::living::is_allowed_by_team_rules;
 use crate::entity::player::Player;
-use crate::entity::{Entity, EntityBase};
 use crate::world::World;
-use crate::world::game_event::GameEventContext;
 use crate::world::scoreboard::Team;
 
 /// Vanilla `FeatureFlags.MINECART_IMPROVEMENTS`.
 const MINECART_IMPROVEMENTS: &str = "minecraft:minecart_improvements";
 /// Vanilla `getAirDrag`.
-const AIR_DRAG: f64 = 0.95f32 as f64;
+pub(super) const AIR_DRAG: f64 = 0.95f32 as f64;
 /// Vanilla `MINECART_RIDABLE_THRESHOLD`, squared horizontal speed.
 pub(super) const RIDEABLE_THRESHOLD: f64 = 0.01;
 /// Vanilla `1.0E-5F`, the movement epsilon of both behaviours.
@@ -149,6 +148,7 @@ pub fn normalize(vector: Vector3<f64>) -> Vector3<f64> {
 /// Vanilla `EntitySelector.pushableBy`.
 pub(super) fn pushable_by(own_id: i32, own_team: Option<&Team>, other: &dyn EntityBase) -> bool {
     other.get_entity().entity_id != own_id
+        && !other.get_entity().is_removed()
         && !other.is_spectator()
         && other.is_pushable()
         && is_allowed_by_team_rules(own_team, other.get_team().as_ref())
@@ -191,16 +191,28 @@ impl AbstractMinecart {
     /// Vanilla `Entity.applyGravity`.
     pub(super) fn apply_gravity(&self) {
         let entity = &self.vehicle.entity;
-        if entity.has_no_gravity() {
-            return;
+        let gravity = self.get_gravity();
+        if gravity != 0.0 {
+            entity
+                .velocity
+                .store(entity.velocity.load().add_raw(0.0, -gravity, 0.0));
         }
-        let mut velocity = entity.velocity.load();
-        velocity.y -= self.get_gravity();
-        entity.velocity.store(velocity);
+    }
+
+    pub(super) fn move_cart(&self, caller: &dyn EntityBase, motion: Vector3<f64>) -> bool {
+        let entity = &self.vehicle.entity;
+        match self.behavior {
+            MinecartBehavior::Old => {
+                entity.move_entity(caller, motion)
+                    && entity.apply_vehicle_destination_block_effects(caller)
+            }
+            // TODO: a piston move clears onRails. Piston movement has no separate mover type yet.
+            MinecartBehavior::New(_) => self.move_new(caller, motion),
+        }
     }
 
     /// Vanilla `AbstractMinecart.comeOffTrack`.
-    pub(super) fn come_off_track(&self, caller: &dyn EntityBase) {
+    pub(super) fn come_off_track(&self, caller: &dyn EntityBase) -> bool {
         let entity = &self.vehicle.entity;
         let max_speed = self.max_speed();
         let velocity = entity.velocity.load();
@@ -213,10 +225,13 @@ impl AbstractMinecart {
             velocity = velocity * 0.5;
         }
         entity.velocity.store(velocity);
-        self.move_entity(caller, velocity);
+        if !self.move_cart(caller, velocity) {
+            return false;
+        }
         if !entity.on_ground.load(Ordering::Relaxed) {
             entity.velocity.store(entity.velocity.load() * AIR_DRAG);
         }
+        true
     }
 
     /// Vanilla `AbstractMinecart.getRedstoneDirection`: away from a solid block at the end of
@@ -249,44 +264,37 @@ impl AbstractMinecart {
         (intent.length_squared() > 0.0).then_some(intent)
     }
 
-    /// Vanilla `Entity.startRiding` (and `Mob.startRiding`) onto an empty cart, `true` when it
-    /// boarded.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "callers pass the owned Arc from their entity query"
-    )]
+    /// Mounts an eligible contact through the shared vehicle attachment path.
     pub(super) fn start_riding(
-        entity: &Entity,
+        &self,
         world: &World,
-        passenger: Arc<dyn EntityBase>,
+        passenger: &Arc<dyn EntityBase>,
+        hitbox: &BoundingBox,
+        still_current: &dyn Fn() -> bool,
     ) -> bool {
+        let entity = &self.vehicle.entity;
         let rider = passenger.get_entity();
-        if rider.is_sneaking() || rider.riding_cooldown.load(Ordering::Relaxed) > 0 {
-            return false;
-        }
-        // Vanilla refuses a mount that would make a riding loop.
-        if entity.rides_through(rider.entity_id) {
-            return false;
-        }
         let Some(vehicle) = world.get_entity_by_id(entity.entity_id) else {
             return false;
         };
-        // Plugins may cancel the mount, so the rest only follows a boarding.
-        if !entity.add_passenger(vehicle, passenger.clone()) {
+        let can_board = || {
+            world.has_vehicle_contact(rider, hitbox)
+                && can_be_picked_up(passenger.as_ref())
+                && world.is_pushable_by_vehicle(passenger.as_ref())
+        };
+        // The contact loop has already checked team rules. The shared attach path reads them
+        // again after the callbacks that can change either team's collision eligibility.
+        if !still_current() || !can_board() {
             return false;
         }
-        rider.set_pose(EntityPose::Standing);
-        world.emit_game_event_with_context(
-            GameEvent::EntityMount.name(),
-            entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(passenger.as_ref()),
-            },
-        );
-        if passenger.get_mob().is_some() {
-            rider.drop_leash();
+        if !passenger.can_ride(vehicle.as_ref()) {
+            // Shulker.startRiding resets its face before checking the boarding cooldown.
+            if let Some(mob) = passenger.get_mob() {
+                mob.on_start_riding();
+            }
+            return false;
         }
-        true
+        entity.board_vehicle_contact(&vehicle, passenger, 1, still_current, can_board)
     }
 
     /// Farthest the cart can move along one axis in its next tick, whatever pushes add to its

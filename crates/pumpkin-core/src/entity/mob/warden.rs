@@ -151,6 +151,10 @@ impl WardenEntity {
 }
 
 impl Mob for WardenEntity {
+    fn mob_can_ride(&self, _vehicle: &dyn EntityBase) -> bool {
+        false
+    }
+
     fn get_walk_target_value_in(
         &self,
         _pos: &pumpkin_util::math::position::BlockPos,

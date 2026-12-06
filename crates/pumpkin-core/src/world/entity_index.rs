@@ -10,7 +10,7 @@ use crate::entity::mob::has_game_event_listener;
 use crate::entity::player::Player;
 use crossbeam::atomic::AtomicCell;
 
-type Registry = Vec<Arc<dyn EntityBase>>;
+pub(super) type Registry = Vec<Arc<dyn EntityBase>>;
 type PlayerRegistry = Vec<Arc<Player>>;
 type Cell = [i32; 3];
 
@@ -425,6 +425,22 @@ impl EntityIndex {
                 .collect()
         });
         slots.into_iter().map(move |slot| registry[slot].clone())
+    }
+
+    pub(crate) fn try_for_each_listener_bounds(
+        &self,
+        registry: &Arc<Registry>,
+        mut visit: impl FnMut(i32, BoundingBox) -> Option<()>,
+    ) -> Option<()> {
+        self.with_index(registry, |index| {
+            for &slot in &index.listeners {
+                visit(
+                    registry[slot].get_entity().entity_id,
+                    index.bounds[slot].load(),
+                )?;
+            }
+            Some(())
+        })
     }
 
     pub fn by_id(&self, registry: &Arc<Registry>, id: i32) -> Option<Arc<dyn EntityBase>> {

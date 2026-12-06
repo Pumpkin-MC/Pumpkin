@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use pumpkin_data::block_properties::{CampfireLikeProperties, TrapdoorProperties};
 use pumpkin_data::entity::{EntityPose, EntityType};
 use pumpkin_data::tag::{self, Block as BlockTag, Taggable};
@@ -10,6 +12,105 @@ use pumpkin_util::math::{cos, sin};
 
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
+
+const MAX_FREE_POSITION_DIMENSION: f32 = 4.0;
+const BORDER_EPSILON: f64 = 1.0E-5f32 as f64;
+enum ExitPose {
+    Applied,
+    Obstructed,
+    Vetoed,
+    Superseded,
+}
+
+/// Recheck the candidate after the pose event and again after outgoing metadata observers.
+fn try_exit_pose(
+    rider: &Entity,
+    pose: EntityPose,
+    still_current: &dyn Fn() -> bool,
+    fits: impl Fn() -> bool,
+) -> ExitPose {
+    if !still_current() {
+        return ExitPose::Superseded;
+    }
+    if !fits() {
+        return ExitPose::Obstructed;
+    }
+    let previous_pose = rider.pose.load();
+    if previous_pose == pose {
+        return ExitPose::Applied;
+    }
+
+    let has_previous_pose = || still_current() && rider.pose.load() == previous_pose;
+    let mut candidate_changed = false;
+    if rider.set_pose_if(pose, || {
+        if !has_previous_pose() {
+            return false;
+        }
+        candidate_changed = !fits();
+        !candidate_changed
+    }) {
+        if !still_current() || rider.pose.load() != pose {
+            ExitPose::Superseded
+        } else if !fits() {
+            ExitPose::Obstructed
+        } else {
+            ExitPose::Applied
+        }
+    } else if !has_previous_pose() {
+        ExitPose::Superseded
+    } else if candidate_changed {
+        ExitPose::Obstructed
+    } else {
+        ExitPose::Vetoed
+    }
+}
+
+/// LivingEntity.dismountVehicle handles removed vehicles and portals before the vehicle's search.
+pub(super) fn exceptional_exit(
+    vehicle: &Entity,
+    passenger: &dyn EntityBase,
+) -> Option<Vector3<f64>> {
+    let rider = passenger.get_entity();
+    let position = rider.pos.load();
+    if rider.is_removed() || passenger.get_living_entity().is_none() {
+        return Some(position);
+    }
+
+    let world = rider.world.load();
+    if vehicle.is_removed()
+        || world
+            .get_block(&vehicle.block_pos.load())
+            .has_tag(&BlockTag::MINECRAFT_PORTALS)
+    {
+        let target = Vector3::new(position.x, position.y.max(vehicle.pos.load().y), position.z);
+        return Some(find_free_position(&world, passenger, target));
+    }
+    None
+}
+
+fn find_free_position(
+    world: &World,
+    passenger: &dyn EntityBase,
+    target: Vector3<f64>,
+) -> Vector3<f64> {
+    let dimensions = passenger.get_entity().entity_dimension.load();
+    if dimensions.width > MAX_FREE_POSITION_DIMENSION
+        || dimensions.height > MAX_FREE_POSITION_DIMENSION
+    {
+        return target;
+    }
+    let width = f64::from(dimensions.width);
+    let height = f64::from(dimensions.height);
+    let center = target.add_raw(0.0, height / 2.0, 0.0);
+    world
+        .find_free_position(
+            passenger,
+            &BoundingBox::of_size(center, width, height, width),
+            center,
+            Vector3::new(width, height, width),
+        )
+        .map_or(target, |free| free.add_raw(0.0, -height / 2.0, 0.0))
+}
 
 pub fn find_safe_dismount_location(
     entity_type: &'static EntityType,
@@ -72,12 +173,16 @@ pub fn can_dismount_to(world: &World, bounding_box: &BoundingBox) -> bool {
         return false;
     }
 
+    is_within_border(world, *bounding_box)
+}
+
+fn is_within_border(world: &World, bounds: BoundingBox) -> bool {
     let border = world
         .worldborder
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    border.contains(bounding_box.min.x, bounding_box.min.z)
-        && border.contains(bounding_box.max.x - 1.0E-5, bounding_box.max.z - 1.0E-5)
+    border.contains(bounds.min.x, bounds.min.z)
+        && border.contains(bounds.max.x - BORDER_EPSILON, bounds.max.z - BORDER_EPSILON)
 }
 
 /// Vanilla `getBlockFloorHeight` over `DismountHelper.nonClimbableShape`.
@@ -160,7 +265,7 @@ fn passenger_fits(world: &World, passenger: &dyn EntityBase, bounding_box: Bound
         .get_block_collisions(bounding_box, passenger)
         .0
         .is_empty()
-        && can_dismount_to(world, &bounding_box)
+        && is_within_border(world, bounding_box)
 }
 
 /// Vanilla `passenger.setPose(pose)`: `false` when a plugin keeps the old pose, which the
@@ -283,17 +388,28 @@ fn ceiling_from(world: &World, pos: BlockPos, blocks: i32) -> f64 {
 /// `forward` motion, else on top in the first pose that fits under the ceiling.
 ///
 /// A diagonal spot can be past a wall (MC-265604).
-pub fn minecart_dismount_location(
+pub(super) fn minecart_dismount_location(
     vehicle: &Entity,
     forward: BlockDirection,
     passenger: &dyn EntityBase,
-) -> Vector3<f64> {
-    let world = vehicle.world.load();
+    still_current: &dyn Fn() -> bool,
+) -> Option<Vector3<f64>> {
+    let world = vehicle.world.load_full();
+    let rider = passenger.get_entity();
+    let position = vehicle.pos.load();
     let base = vehicle.block_pos.load();
+    let bounds = vehicle.bounding_box.load();
+    let usable = || {
+        let current_bounds = vehicle.bounding_box.load();
+        still_current()
+            && !vehicle.is_removed()
+            && vehicle.pos.load() == position
+            && current_bounds.min == bounds.min
+            && current_bounds.max == bounds.max
+            && Arc::ptr_eq(&world, &vehicle.world.load())
+    };
     let offsets = offsets_for_direction(forward);
     for &pose in dismount_poses(passenger) {
-        let dimensions = passenger.get_entity().get_dimensions(pose);
-        let reach = f64::from(dimensions.width.min(1.0) / 2.0);
         for &y in pose_dismount_heights(pose) {
             for (x, z) in offsets {
                 let target = BlockPos::new(base.0.x + x, base.0.y + y, base.0.z + z);
@@ -302,64 +418,89 @@ pub fn minecart_dismount_location(
                     continue;
                 }
                 let location = up_from_bottom_center(target, floor);
-                let reach_box = BoundingBox::new(
-                    location.add_raw(-reach, 0.0, -reach),
-                    location.add_raw(reach, f64::from(dimensions.height), reach),
-                );
-                if passenger_fits(&world, passenger, reach_box) && take_pose(passenger, pose) {
-                    return location;
+                match try_exit_pose(rider, pose, &usable, || {
+                    let mut dimensions = rider.get_dimensions(pose);
+                    dimensions.width = dimensions.width.min(1.0);
+                    let reach_box =
+                        BoundingBox::new_from_pos(location.x, location.y, location.z, &dimensions);
+                    block_floor_height(&world, &target).to_bits() == floor.to_bits()
+                        && passenger_fits(&world, passenger, reach_box)
+                }) {
+                    ExitPose::Applied => return Some(location),
+                    ExitPose::Obstructed | ExitPose::Vetoed => {}
+                    ExitPose::Superseded => return None,
                 }
             }
         }
     }
 
-    let vehicle_top_y = vehicle.bounding_box.load().max.y;
+    let vehicle_top_y = bounds.max.y;
     let target = BlockPos::new(base.0.x, vehicle_top_y.floor() as i32, base.0.z);
     for &pose in dismount_poses(passenger) {
-        let height = f64::from(passenger.get_entity().get_dimensions(pose).height);
-        let coverage = (vehicle_top_y - f64::from(target.0.y) + height).ceil() as i32;
-        if vehicle_top_y + height <= ceiling_from(&world, target, coverage)
-            && take_pose(passenger, pose)
-        {
-            break;
+        match try_exit_pose(rider, pose, &usable, || {
+            let height = f64::from(rider.get_dimensions(pose).height);
+            let coverage = (vehicle_top_y - f64::from(target.0.y) + height).ceil() as i32;
+            vehicle_top_y + height <= ceiling_from(&world, target, coverage)
+        }) {
+            ExitPose::Applied => break,
+            ExitPose::Obstructed | ExitPose::Vetoed => {}
+            ExitPose::Superseded => return None,
         }
     }
-    vehicle_top(vehicle)
+    usable().then(|| Vector3::new(position.x, vehicle_top_y, position.z))
 }
 
 /// Vanilla `AbstractBoat.getDismountLocationForPassenger`: beside the boat towards where the
 /// passenger looks, unless that is over water.
-pub fn boat_dismount_location(vehicle: &Entity, passenger: &dyn EntityBase) -> Vector3<f64> {
-    let world = vehicle.world.load();
+pub(super) fn boat_dismount_location(
+    vehicle: &Entity,
+    passenger: &dyn EntityBase,
+    still_current: &dyn Fn() -> bool,
+) -> Option<Vector3<f64>> {
+    let world = vehicle.world.load_full();
+    let rider = passenger.get_entity();
     let direction = escape_vector(
         f64::from(vehicle.width() * std::f32::consts::SQRT_2),
-        f64::from(passenger.get_entity().width()),
-        passenger.get_entity().yaw.load(),
+        f64::from(rider.width()),
+        rider.yaw.load(),
     );
-    let pos = vehicle.pos.load();
-    let (x, z) = (pos.x + direction.x, pos.z + direction.z);
-    let target = BlockPos::floored(x, vehicle.bounding_box.load().max.y, z);
+    let position = vehicle.pos.load();
+    let bounds = vehicle.bounding_box.load();
+    let usable = || {
+        let current_bounds = vehicle.bounding_box.load();
+        still_current()
+            && !vehicle.is_removed()
+            && vehicle.pos.load() == position
+            && current_bounds.min == bounds.min
+            && current_bounds.max == bounds.max
+            && Arc::ptr_eq(&world, &vehicle.world.load())
+    };
+    let (x, z) = (position.x + direction.x, position.z + direction.z);
+    let target = BlockPos::floored(x, bounds.max.y, z);
     let below = target.down();
-    if !world.fluid_state_has_tag(&below, &tag::Fluid::MINECRAFT_WATER) {
-        let targets: Vec<Vector3<f64>> = [target, below]
-            .into_iter()
-            .filter_map(|block| {
-                let floor = world.get_dismount_height(&block);
-                is_block_floor_valid(floor)
-                    .then(|| Vector3::new(x, f64::from(block.0.y) + floor, z))
-            })
-            .collect();
+    let dry = || !world.fluid_state_has_tag(&below, &tag::Fluid::MINECRAFT_WATER);
+    if dry() {
         for &pose in dismount_poses(passenger) {
-            for &location in &targets {
-                if passenger_fits(&world, passenger, pose_box(passenger, pose, location))
-                    && take_pose(passenger, pose)
-                {
-                    return location;
+            for block in [target, below] {
+                let floor = world.get_dismount_height(&block);
+                if !is_block_floor_valid(floor) {
+                    continue;
+                }
+                let location = Vector3::new(x, f64::from(block.0.y) + floor, z);
+                match try_exit_pose(rider, pose, &usable, || {
+                    dry()
+                        && world.get_dismount_height(&block).to_bits() == floor.to_bits()
+                        && passenger_fits(&world, passenger, pose_box(passenger, pose, location))
+                }) {
+                    ExitPose::Applied => return Some(location),
+                    ExitPose::Obstructed => {}
+                    ExitPose::Vetoed => break,
+                    ExitPose::Superseded => return None,
                 }
             }
         }
     }
-    vehicle_top(vehicle)
+    usable().then(|| Vector3::new(position.x, bounds.max.y, position.z))
 }
 
 /// Vanilla `LivingEntity.getMainArm`.

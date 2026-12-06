@@ -1370,7 +1370,7 @@ impl MobEntity {
                 if !entity.fire_leash_event(&new_holder) {
                     return Some(false);
                 }
-                if entity.has_leash_data() && !entity.drop_leash() {
+                if entity.has_leash_holder_link() && !entity.drop_leash() {
                     return Some(false);
                 }
                 if !entity.attach_leash_if_free(&new_holder) {
@@ -1640,7 +1640,7 @@ impl MobEntity {
                 .is_empty()
             || entity.has_vehicle()
             || entity.has_passengers()
-            || entity.is_leashed()
+            || entity.has_leash_data()
         {
             return None;
         }
@@ -1719,6 +1719,17 @@ impl MobEntity {
 }
 
 pub trait Mob: EntityBase + Send + Sync {
+    /// Species-specific restrictions in addition to the common riding checks.
+    /// Vehicle contact can recheck this under the scoreboard and riding locks.
+    /// Implementations must not acquire either lock or dispatch callbacks.
+    fn mob_can_ride(&self, _vehicle: &dyn EntityBase) -> bool {
+        true
+    }
+
+    /// Applies rider state at the start of a mounting attempt, before the riding links
+    /// change. A cooldown or a mount listener can still prevent the attachment.
+    fn on_start_riding(&self) {}
+
     fn is_sensitive_to_water(&self) -> bool {
         false
     }
