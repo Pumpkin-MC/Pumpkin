@@ -1,12 +1,14 @@
 use crate::block::blocks::bubble_column;
 use crate::entity::mob::spawn::{EntitySpawnReason, finalize_spawn};
 use crate::entity::projectile::owner::ProjectileOwner;
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use pumpkin_util::math::position::BlockPos;
 
 use crate::entity::projectile::ProjectileHit;
+use crate::world::World;
 use crate::{
     entity::{
-        Entity, EntityBase, EntityType, mob::endermite::EndermiteEntity,
+        Entity, EntityBase, EntityType, mob::endermite::EndermiteEntity, player_changing_world,
         projectile::ThrownItemEntity,
     },
     server::Server,
@@ -17,6 +19,7 @@ use pumpkin_data::particle::Particle;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_util::math::vector3::Vector3;
+use std::sync::Arc;
 
 const GRAVITY: f64 = 0.03;
 const PARTICLE_COUNT: i32 = 32;
@@ -155,34 +158,59 @@ impl EntityBase for EnderPearlEntity {
                 }
             }
 
-            // In vanilla, teleport handles everything including sound
-            owner.teleport(
-                teleport_pos,
-                Some(owner.get_entity().yaw.load()),
-                Some(owner.get_entity().pitch.load()),
-                world.clone(),
-            );
+            teleport_owner(&owner, &world, teleport_pos);
 
-            // Play teleport sound at new position
             world.play_sound(
                 Sound::EntityPlayerTeleport,
                 SoundCategory::Players,
                 &teleport_pos,
             );
-
-            owner.get_entity().fall_distance.store(0.0);
-            if let Some(living) = owner.get_living_entity() {
-                living.reset_current_impulse_context();
-            }
-            if is_player {
-                owner.damage(
-                    owner.as_ref(),
-                    5.0,
-                    pumpkin_data::damage::DamageType::ENDER_PEARL,
-                );
-            }
         }
 
         world.send_entity_status(entity, EntityStatus::Death, ActorEventID::Death);
+    }
+}
+
+/// Teleports the pearl's owner and applies vanilla's effects if that succeeded.
+fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos: Vector3<f64>) {
+    // A player moves to another world in a task, so the effects wait for it.
+    if let Some(player) = player_changing_world(owner.as_ref(), world) {
+        let destination = world.clone();
+        player.clone().spawn_task(async move {
+            if player
+                .teleport_world_with_cause(
+                    destination,
+                    teleport_pos,
+                    None,
+                    None,
+                    TeleportCause::EnderPearl,
+                )
+                .await
+            {
+                after_owner_teleport(player.as_ref());
+            }
+        });
+    } else if owner
+        .teleport_with_cause(
+            teleport_pos,
+            None,
+            None,
+            world.clone(),
+            TeleportCause::EnderPearl,
+        )
+        .is_some()
+    {
+        after_owner_teleport(owner.as_ref());
+    }
+}
+
+/// Vanilla `ThrownEnderpearl.onHit`, applied only when `teleport` returned the owner.
+fn after_owner_teleport(owner: &dyn EntityBase) {
+    owner.get_entity().fall_distance.store(0.0);
+    if let Some(living) = owner.get_living_entity() {
+        living.reset_current_impulse_context();
+    }
+    if owner.get_player().is_some() {
+        owner.damage(owner, 5.0, DamageType::ENDER_PEARL);
     }
 }
