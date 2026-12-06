@@ -117,6 +117,7 @@ jobs:
           BASE: ${{ needs.prepare.outputs.base }}
           CANDIDATE: ${{ needs.prepare.outputs.candidate }}
         run: |
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
           test "$(git rev-parse HEAD)" = "$BASE"
           if [[ -f ci-source/candidate.bundle ]]; then
             git bundle verify ci-source/candidate.bundle
