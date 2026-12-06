@@ -1,6 +1,6 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_util::{math::wrap_degrees, version::JavaMinecraftVersion};
 
 impl JavaClient {
     pub fn handle_use_item(&self, player: &Arc<Player>, use_item: &SUseItem, server: &Arc<Server>) {
@@ -23,6 +23,12 @@ impl JavaClient {
         self.update_sequence(use_item.sequence.0);
 
         let mut item_in_hand = inventory.get_stack_in_hand(hand);
+        let boat = server.item_registry.boat_item(item_in_hand.item.id);
+        let boat_source = boat.and_then(|boat| {
+            let slot_type = crate::entity::hand_equipment_slot(hand);
+            let slot = inventory.equipment_slot_index(&slot_type)?;
+            Some((boat, player.world(), slot))
+        });
 
         let mut consume_event =
             crate::plugin::api::events::player::player_item_consume::PlayerItemConsumeEvent::new(
@@ -31,6 +37,20 @@ impl JavaClient {
             );
         consume_event = server.plugin_manager.fire_blocking(server, consume_event);
         if consume_event.cancelled {
+            return;
+        }
+
+        if let Some((boat, world, slot)) = boat_source {
+            self.use_boat_from_hand(
+                server,
+                player,
+                use_item,
+                hand,
+                boat,
+                &world,
+                slot,
+                &item_in_hand,
+            );
             return;
         }
 
@@ -79,6 +99,71 @@ impl JavaClient {
                     .on_use_with_rotation(&stack_for_use, player, use_yaw, use_pitch, hand);
             }
         }}
+    }
+
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "The packet and its original placement source are both required."
+    )]
+    fn use_boat_from_hand(
+        &self,
+        server: &Arc<Server>,
+        player: &Arc<Player>,
+        packet: &SUseItem,
+        hand: Hand,
+        boat: &crate::item::items::boat::BoatItem,
+        world: &Arc<World>,
+        slot: usize,
+        expected: &ItemStack,
+    ) {
+        let source_is_current = || {
+            let inventory = player.inventory();
+            let held = inventory.get_slot(slot);
+            Arc::ptr_eq(world, &player.world())
+                && player.gamemode.load() != GameMode::Spectator
+                && inventory.equipment_slot_index(&crate::entity::hand_equipment_slot(hand))
+                    == Some(slot)
+                && held.uid == expected.uid
+                && held.are_equal(expected)
+        };
+        if !source_is_current() {
+            return;
+        }
+
+        let version = self.version.load();
+        let (yaw, pitch) = if version >= JavaMinecraftVersion::V_1_21 {
+            let yaw = wrap_degrees(packet.yaw);
+            let pitch = wrap_degrees(packet.pitch).clamp(-90.0, 90.0);
+            player.get_entity().set_rotation(yaw, pitch);
+            (yaw, pitch)
+        } else {
+            player.rotation()
+        };
+        let eye = player.eye_position();
+        let hit = world.clip(&pumpkin_world::clip::ClipContext::new(
+            eye,
+            eye + Vector3::rotation_vector(f64::from(pitch), f64::from(yaw)) * 4.5,
+            pumpkin_world::clip::ClipBlock::Outline,
+            pumpkin_world::clip::ClipFluid::None,
+        ));
+        let event = if hit.is_miss {
+            PlayerInteractEvent::new(player, InteractAction::RightClickAir, &Block::AIR, None)
+        } else {
+            PlayerInteractEvent::new(
+                player,
+                InteractAction::RightClickBlock,
+                world.get_block(&hit.block_pos),
+                Some(hit.block_pos),
+            )
+        };
+        let event = server.plugin_manager.fire_blocking(server, event);
+        if !event.cancelled
+            && source_is_current()
+            && boat.place_from_hand_in_world(expected, player, yaw, pitch, hand, world)
+            && version >= JavaMinecraftVersion::V_26_3
+        {
+            player.swing_after_vehicle_interaction(hand, expected, false, world);
+        }
     }
 
     fn prepare_hand_item_for_use(player: &Arc<Player>, hand: Hand, held: &mut ItemStack) {

@@ -32,6 +32,50 @@ pub struct CPlayerPosition {
 }
 
 impl CPlayerPosition {
+    /// Identifies position packets after an outgoing protocol translator has run.
+    #[must_use]
+    pub const fn wire_id(version: JavaMinecraftVersion) -> Option<i32> {
+        use JavaMinecraftVersion as V;
+
+        Some(match version {
+            V::V_1_7_2 | V::V_1_7_6 | V::V_1_8 => 0x08,
+            V::V_1_9
+            | V::V_1_9_1
+            | V::V_1_9_2
+            | V::V_1_9_3
+            | V::V_1_10
+            | V::V_1_11
+            | V::V_1_11_1
+            | V::V_1_12 => 0x2e,
+            V::V_1_12_1 | V::V_1_12_2 => 0x2f,
+            V::V_1_13 | V::V_1_13_1 | V::V_1_13_2 => 0x32,
+            V::V_1_16_2 | V::V_1_16_3 | V::V_1_16_4 => 0x34,
+            V::V_1_14
+            | V::V_1_14_1
+            | V::V_1_14_2
+            | V::V_1_14_3
+            | V::V_1_14_4
+            | V::V_1_16
+            | V::V_1_16_1 => 0x35,
+            V::V_1_15 | V::V_1_15_1 | V::V_1_15_2 | V::V_1_19 => 0x36,
+            V::V_1_17 | V::V_1_17_1 | V::V_1_18 | V::V_1_18_2 | V::V_1_19_3 => 0x38,
+            V::V_1_19_1 => 0x39,
+            V::V_1_19_4 | V::V_1_20 => 0x3c,
+            V::V_1_20_2 | V::V_1_20_3 => 0x3e,
+            V::V_1_20_5 | V::V_1_21 => 0x40,
+            V::V_1_21_5 | V::V_1_21_6 | V::V_1_21_7 => 0x41,
+            V::V_1_21_2 | V::V_1_21_4 => 0x42,
+            V::V_1_21_9 | V::V_1_21_11 => 0x46,
+            V::V_26_1 | V::V_26_2 => 0x48,
+            V::V_26_3 => PLAYER_POSITION.0,
+            V::Unknown => return None,
+        })
+    }
+
+    fn has_dismount_flag(version: JavaMinecraftVersion) -> bool {
+        (JavaMinecraftVersion::V_1_17..=JavaMinecraftVersion::V_1_19_3).contains(&version)
+    }
+
     #[must_use]
     pub const fn new(
         teleport_id: VarInt,
@@ -88,9 +132,7 @@ impl ClientPacket for CPlayerPosition {
                 // Teleport confirmation ID added in 1.9
                 write.write_var_int(&self.teleport_id)?;
             }
-            if *version >= JavaMinecraftVersion::V_1_17
-                && *version <= JavaMinecraftVersion::V_1_19_3
-            {
+            if Self::has_dismount_flag(*version) {
                 write.write_bool(false)?;
             }
         }
@@ -140,8 +182,8 @@ impl<'a> ServerPacket<'a> for CPlayerPosition {
             } else {
                 VarInt(0)
             };
-            if version >= &JavaMinecraftVersion::V_1_20_2 {
-                let _ = read.get_bool()?;
+            if Self::has_dismount_flag(*version) {
+                let _dismount = read.get_bool()?;
             }
             Ok(Self {
                 teleport_id,
@@ -152,5 +194,47 @@ impl<'a> ServerPacket<'a> for CPlayerPosition {
                 relatives,
             })
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn legacy_position_consumes_the_dismount_flag_only_on_versions_that_send_it()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use JavaMinecraftVersion as Version;
+
+        let position = Vector3::new(1.25, 64.0, -3.5);
+        let id = VarInt(42);
+        let packet = CPlayerPosition::new(
+            id,
+            position,
+            Vector3::default(),
+            90.0,
+            0.0,
+            vec![PositionFlag::YRot],
+        );
+        for (version, length) in [
+            (Version::V_1_19_3, 35),
+            (Version::V_1_19_4, 34),
+            (Version::V_1_20_2, 34),
+            (Version::V_1_20_3, 34),
+            (Version::V_1_20_5, 34),
+            (Version::V_1_21, 34),
+            (Version::V_1_21_2, 61),
+        ] {
+            let mut data = Vec::new();
+            packet.write_packet_data(&mut data, &version)?;
+            assert_eq!(data.len(), length, "{version}");
+            let mut input = data.as_slice();
+            let decoded = CPlayerPosition::read(&mut input, &version)?;
+            assert!(input.is_empty(), "{version}");
+            assert_eq!(decoded.teleport_id, id);
+            assert_eq!(decoded.position, position);
+            assert!(matches!(decoded.relatives.as_slice(), [PositionFlag::YRot]));
+        }
+        Ok(())
     }
 }

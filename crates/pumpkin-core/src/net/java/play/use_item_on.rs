@@ -2,6 +2,9 @@
 use super::*;
 use crate::item::registry::should_try_block_placement;
 use pumpkin_data::block_properties::BlockProperties;
+use pumpkin_util::{text::color::NamedColor, version::JavaMinecraftVersion};
+
+const BLOCK_HIT_DISTANCE_FROM_CENTER: f64 = 1.000_000_1;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -77,6 +80,10 @@ impl JavaClient {
 
         let mut item = inventory.get_stack_in_hand(hand);
         let before = item.clone();
+        if server.item_registry.uses_boat_placement(before.item.id) {
+            self.use_block_with_boat(player, use_item_on, server, hand, face, &before);
+            return Ok(());
+        }
         let item_id = item.item.id;
         player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
 
@@ -180,6 +187,144 @@ impl JavaClient {
         sync_used_hand_item(player, hand, slot_index, &before, item);
 
         Ok(())
+    }
+
+    fn use_block_with_boat(
+        &self,
+        player: &Arc<Player>,
+        packet: &SUseItemOn,
+        server: &Arc<Server>,
+        hand: Hand,
+        face: BlockDirection,
+        source: &ItemStack,
+    ) {
+        let position = packet.position;
+        let cursor = packet.cursor_pos;
+        if ![cursor.x, cursor.y, cursor.z]
+            .into_iter()
+            .all(|offset| (f64::from(offset) - 0.5).abs() < BLOCK_HIT_DISTANCE_FROM_CENTER)
+        {
+            return;
+        }
+
+        let inventory = player.inventory();
+        let equipment_slot = crate::entity::hand_equipment_slot(hand);
+        let Some(slot) = inventory.equipment_slot_index(&equipment_slot) else {
+            return;
+        };
+        let world = player.world();
+        if !world.is_in_height_limit(position.0.y) {
+            let (key, limit) = if position.0.y > world.get_top_y() {
+                (translation::java::BUILD_TOOHIGH, world.get_top_y())
+            } else {
+                (translation::java::BUILD_TOOLOW, world.get_bottom_y())
+            };
+            player.send_system_message_raw(
+                &TextComponent::translate(key, [TextComponent::text(limit.to_string())])
+                    .color_named(NamedColor::Red),
+                true,
+            );
+            return;
+        }
+
+        let block = world.get_block(&position);
+        let is_current = || {
+            let item = inventory.get_slot(slot);
+            crate::net::vehicle_block_use_is_eligible(player, &world, &position)
+                && player.gamemode.load() != GameMode::Spectator
+                && world.get_block(&position) == block
+                && inventory.equipment_slot_index(&equipment_slot) == Some(slot)
+                && item.uid == source.uid
+                && item.are_equal(source)
+        };
+        if crate::net::vehicle_spawn_is_protected(player, &world, &position) {
+            player.send_system_message_raw(
+                &TextComponent::translate(
+                    translation::java::BUILD_SPAWN_PROTECTION,
+                    [TextComponent::text(position.to_string())],
+                )
+                .color_named(NamedColor::Red),
+                true,
+            );
+        } else if is_current() {
+            let event = PlayerInteractEvent::new(
+                player,
+                InteractAction::RightClickBlock,
+                block,
+                Some(position),
+            );
+            let event = server.plugin_manager.fire_blocking(server, event);
+            if !event.cancelled && is_current() && !player.get_entity().is_sneaking() {
+                let mut held = source.clone();
+                let result = Self::call_use_item_on(
+                    player,
+                    &position,
+                    &cursor,
+                    face,
+                    &mut held,
+                    &equipment_slot,
+                    &world,
+                    block,
+                    server,
+                );
+                if result.consumes_action() {
+                    if !held.are_equal(source)
+                        && inventory.replace_slot_if_same(slot, source, held.clone())
+                    {
+                        player.sync_hand_slot(slot, held);
+                        trigger_item_used_on_block_advancement(
+                            player, &world, &position, block, source,
+                        );
+                    }
+                    Self::swing_after_boat_block_use(
+                        self.version.load(),
+                        player,
+                        &world,
+                        hand,
+                        source,
+                        &result,
+                    );
+                }
+            }
+        }
+
+        // Boats are placed by the separate air-use packet. Correct both blocks from this interaction.
+        for target in [position, position.offset(face.to_offset())] {
+            if !Arc::ptr_eq(&world, &player.world()) {
+                break;
+            }
+            player.try_send_client_packet(&CBlockUpdate::new(
+                target,
+                i32::from(world.get_block_state_id(&target).as_u16()).into(),
+            ));
+        }
+    }
+
+    fn swing_after_boat_block_use(
+        version: JavaMinecraftVersion,
+        player: &Player,
+        world: &Arc<World>,
+        hand: Hand,
+        source: &ItemStack,
+        result: &BlockActionResult,
+    ) {
+        if !Arc::ptr_eq(world, &player.world()) {
+            return;
+        }
+        let include_placer = matches!(result, BlockActionResult::SuccessServer);
+        if version < JavaMinecraftVersion::V_26_3 {
+            if include_placer {
+                player.swing_hand(hand, true);
+            }
+        } else if include_placer || matches!(result, BlockActionResult::Success) {
+            // Java 26.3 processes the accepted result in both block-feedback branches.
+            for _ in 0..2 {
+                if !Arc::ptr_eq(world, &player.world()) {
+                    break;
+                }
+                player.swing_after_vehicle_interaction(hand, source, include_placer, world);
+            }
+        }
     }
 
     #[expect(clippy::too_many_arguments)]

@@ -1,12 +1,16 @@
 // Last verified for v2169
 
-use std::{collections::HashMap, io::Write};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Write},
+};
 
 use crate::{
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
-    serial::PacketWrite,
+    serial::{PacketRead, PacketWrite},
 };
 use pumpkin_macros::packet;
+use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use std::io::Error;
 
@@ -22,6 +26,102 @@ pub struct CSetActorData {
     pub synced_properties: PropertySyncData,
     /// The server tick at which this update occurred
     pub tick: VarULong,
+}
+
+impl CSetActorData {
+    /// Checks whether the metadata payload updates the given key for this actor.
+    ///
+    /// # Errors
+    /// Returns an error if a metadata entry needed for the check cannot be decoded.
+    pub fn updates_key(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<bool, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |_, _| Ok(()))
+            .map(|field| field.is_some())
+    }
+
+    /// Reads a signed 64-bit metadata field for the given actor.
+    ///
+    /// # Errors
+    /// Returns an error if a field needed for the search cannot be decoded or the
+    /// requested field has a different type.
+    pub fn long_field(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<Option<i64>, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |kind, input| {
+            if kind != 7 {
+                return Err(Error::other("Expected a signed long actor metadata field"));
+            }
+            VarLong::read(input).map(|value| value.0)
+        })
+    }
+
+    fn find_field<T>(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+        read_field: impl FnOnce(u32, &mut Cursor<&[u8]>) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        const METADATA_DISCRIMINANT_PROTOCOL: u32 = 2168;
+
+        let mut input = Cursor::new(payload);
+        if VarULong::read(&mut input)?.0 != actor.0 {
+            return Ok(None);
+        }
+
+        let count = VarUInt::read(&mut input)?.0;
+        for _ in 0..count {
+            let key = VarUInt::read(&mut input)?.0;
+            let kind = VarUInt::read(&mut input)?.0;
+            // Bedrock 1.26.40 added a variant discriminant before the payload's type byte.
+            if protocol >= METADATA_DISCRIMINANT_PROTOCOL
+                && u32::from(u8::read(&mut input)?) != kind
+            {
+                return Err(Error::other("Inconsistent actor metadata type"));
+            }
+            if key == target_key {
+                return read_field(kind, &mut input).map(Some);
+            }
+            match kind {
+                0 => {
+                    u8::read(&mut input)?;
+                }
+                1 => {
+                    i16::read(&mut input)?;
+                }
+                2 => {
+                    VarInt::read(&mut input)?;
+                }
+                3 => {
+                    f32::read(&mut input)?;
+                }
+                4 => {
+                    String::read(&mut input)?;
+                }
+                5 => {
+                    Nbt::read(&mut NbtReadHelperBedrock::new(&mut input)).map_err(Error::other)?;
+                }
+                6 => {
+                    BlockPos::read(&mut input)?;
+                }
+                7 => {
+                    VarLong::read(&mut input)?;
+                }
+                8 => {
+                    Vector3::<f32>::read(&mut input)?;
+                }
+                _ => return Err(Error::other("Unknown actor metadata type")),
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// A map of metadata property keys to their typed values.

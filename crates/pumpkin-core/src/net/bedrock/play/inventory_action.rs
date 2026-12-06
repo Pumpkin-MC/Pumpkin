@@ -1,9 +1,290 @@
+use super::item_stack_request::SlotUpdate;
 #[allow(clippy::wildcard_imports)]
 use super::*;
+use crate::block::registry::BlockPlacementCommit;
 use crate::item::registry::should_try_block_placement;
-use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
+use crate::world::World;
+use pumpkin_data::Block;
+use pumpkin_protocol::bedrock::server::inventory_transaction::{HandSlot, UseItemTransactionData};
+
+struct BoatBlockClick<'a> {
+    player: &'a Arc<Player>,
+    server: &'a Arc<Server>,
+    world: &'a Arc<World>,
+    data: &'a UseItemTransactionData,
+    slot_type: EquipmentSlot,
+    slot: usize,
+    source: ItemStack,
+}
+
+impl BoatBlockClick<'_> {
+    fn source_slot_is_current(&self) -> bool {
+        let inventory = self.player.inventory();
+        let current = inventory.get_slot(self.slot);
+        inventory.equipment_slot_index(&self.slot_type) == Some(self.slot)
+            && current.uid == self.source.uid
+            && current.are_equal(&self.source)
+    }
+
+    fn handle(&self, held_boat: bool) -> bool {
+        let Self {
+            player,
+            server,
+            world,
+            data,
+            slot_type,
+            source,
+            ..
+        } = self;
+        let position = &data.block_position;
+        if !crate::net::vehicle_block_interaction_is_current(player, world, position) {
+            return false;
+        }
+        let block = world.get_block(position);
+        let source_is_current = || {
+            crate::net::vehicle_block_interaction_is_current(player, world, position)
+                && self.source_slot_is_current()
+                && world.get_block(position) == block
+        };
+        let event = PlayerInteractEvent::new(
+            player,
+            InteractAction::RightClickBlock,
+            block,
+            Some(*position),
+        );
+        let event = server.plugin_manager.fire_blocking(server, event);
+        if event.cancelled || !source_is_current() {
+            return false;
+        }
+        if player.gamemode.load() == GameMode::Spectator {
+            return server
+                .block_registry
+                .get_screen_handler_factory(block, player, position, server, world)
+                .is_some_and(|factory| {
+                    player
+                        .open_handled_screen(factory.as_ref(), Some(*position))
+                        .is_some()
+                });
+        }
+
+        let face = BedrockClient::interaction_face(data.block_face);
+        let hit = BlockHitResult {
+            face: &face,
+            cursor_pos: &data.click_position,
+        };
+        let mut held = source.clone();
+        let result = server.block_registry.use_with_item(
+            block, player, position, &hit, &mut held, slot_type, server, world,
+        );
+        if result.consumes_action() {
+            self.publish_source_update(held);
+            return true;
+        }
+        if matches!(result, BlockActionResult::PassToDefaultBlockAction)
+            && server
+                .block_registry
+                .on_use(block, player, position, &hit, server, world)
+                .consumes_action()
+        {
+            return true;
+        }
+
+        // A boat places via the air-use transaction. The offhand may still have an
+        // ordinary item to use on this block when the boat is in the main hand.
+        if held_boat || held.is_empty() || !source_is_current() {
+            return false;
+        }
+        self.use_offhand_item(held, block, face, source_is_current)
+    }
+
+    fn use_offhand_item(
+        &self,
+        mut held: ItemStack,
+        block: &Block,
+        face: BlockDirection,
+        source_is_current: impl Fn() -> bool,
+    ) -> bool {
+        let Self {
+            player,
+            server,
+            world,
+            data,
+            slot,
+            source,
+            ..
+        } = self;
+        let position = &data.block_position;
+        let mode = player.gamemode.load();
+        let placement_is_current = || {
+            player.gamemode.load() == mode
+                && mode != GameMode::Spectator
+                && source_is_current()
+                && crate::net::vehicle_block_use_is_eligible(player, world, position)
+        };
+        if !placement_is_current() {
+            return false;
+        }
+
+        let result = server.item_registry.use_on_block(
+            &mut held,
+            player,
+            *position,
+            face,
+            data.click_position,
+            block,
+            server,
+        );
+        let consumed = if should_try_block_placement(&result)
+            && let Some(placed_block) = Block::from_item_id(held.item.id)
+        {
+            let request = pumpkin_protocol::java::server::play::SUseItemOn {
+                hand: VarInt(1),
+                position: *position,
+                face: VarInt(i32::from(data.block_face)),
+                cursor_pos: data.click_position,
+                inside_block: false,
+                is_against_world_border: false,
+                sequence: VarInt(0),
+            };
+            held.decrement_unless_creative(mode, 1);
+            let inventory = player.inventory();
+            let changed = !held.are_equal(source);
+            let commit = || {
+                self.source_slot_is_current()
+                    && (!changed || inventory.replace_slot_if_same(*slot, source, held.clone()))
+            };
+            let placed = matches!(
+                server.block_registry.place_block_with_commit(
+                    player,
+                    placed_block,
+                    server,
+                    &request,
+                    *position,
+                    face,
+                    Some(BlockPlacementCommit {
+                        validate: &placement_is_current,
+                        commit_item: &commit,
+                    }),
+                ),
+                Ok(Some(_)),
+            );
+            if placed && changed {
+                player.sync_hand_slot(*slot, inventory.get_slot(*slot));
+            }
+            placed
+        } else if result.consumes_action() {
+            self.publish_source_update(held);
+            true
+        } else {
+            false
+        };
+
+        if consumed {
+            player.increment_stat(
+                pumpkin_data::statistic::StatisticCategory::Used,
+                i32::from(source.item.id),
+                1,
+            );
+        }
+        consumed
+    }
+
+    fn publish_source_update(&self, held: ItemStack) {
+        if !held.are_equal(&self.source)
+            && self
+                .player
+                .inventory()
+                .replace_slot_if_same(self.slot, &self.source, held.clone())
+        {
+            self.player.sync_hand_slot(self.slot, held);
+        }
+    }
+}
 
 impl BedrockClient {
+    fn handle_boat_transaction(
+        player: &Arc<Player>,
+        data: &UseItemTransactionData,
+    ) -> Option<bool> {
+        if !matches!(data.action_type.0, 0 | 1) {
+            return None;
+        }
+        let world = player.world();
+        let server = world.server.upgrade()?;
+        let hand = match data.hand {
+            HandSlot::Mainhand => Hand::Right,
+            HandSlot::Offhand => Hand::Left,
+        };
+        let inventory = player.inventory();
+        let slot_type = crate::entity::hand_equipment_slot(hand);
+        let slot = inventory.equipment_slot_index(&slot_type)?;
+        let held = inventory.get_slot(slot);
+        let descriptor = descriptor_to_stack(&data.item_in_hand);
+        let boat = server.item_registry.boat_item(held.item.id);
+        let protect_main_hand = data.action_type.0 == 0
+            && matches!(hand, Hand::Left)
+            && server
+                .item_registry
+                .uses_boat_placement(inventory.held_item().item.id);
+        if boat.is_none()
+            && !protect_main_hand
+            && !server.item_registry.uses_boat_placement(descriptor.item.id)
+        {
+            return None;
+        }
+        if descriptor.item.id != held.item.id || !data.matches_source_slot(slot, held.uid) {
+            return Some(false);
+        }
+
+        if data.action_type.0 == 0 {
+            return Some(
+                BoatBlockClick {
+                    player,
+                    server: &server,
+                    world: &world,
+                    data,
+                    slot_type,
+                    slot,
+                    source: held,
+                }
+                .handle(boat.is_some()),
+            );
+        }
+
+        let Some(boat) = boat else {
+            return Some(false);
+        };
+        if player.gamemode.load() == GameMode::Spectator {
+            return Some(false);
+        }
+        let event =
+            PlayerInteractEvent::new(player, InteractAction::RightClickAir, &Block::AIR, None);
+        let event = server.plugin_manager.fire_blocking(&server, event);
+        let current = inventory.get_slot(slot);
+        if event.cancelled
+            || !Arc::ptr_eq(&world, &player.world())
+            || player.gamemode.load() == GameMode::Spectator
+            || inventory.equipment_slot_index(&slot_type) != Some(slot)
+            || current.uid != held.uid
+            || !current.are_equal(&held)
+        {
+            return Some(false);
+        }
+        let (yaw, pitch) = player.rotation();
+        Some(boat.place_from_hand_in_world(&held, player, yaw, pitch, hand, &world))
+    }
+
+    const fn interaction_face(face: u8) -> BlockDirection {
+        match face {
+            0 => BlockDirection::Down,
+            2 => BlockDirection::North,
+            3 => BlockDirection::South,
+            4 => BlockDirection::West,
+            5 => BlockDirection::East,
+            _ => BlockDirection::Up,
+        }
+    }
+
     fn correct_rejected_food_use(&self, player: &Player) {
         // Holding use can repeat rejected transactions. Limit prediction corrections
         // to every 20 ticks, without indefinitely trusting a previously sent snapshot.
@@ -31,6 +312,20 @@ impl BedrockClient {
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
+        if let TransactionData::UseItem(data) = &packet.transaction_data
+            && let Some(accepted) = Self::handle_boat_transaction(player, data)
+        {
+            // The server owns boat placement and its slot debit. Discard client predictions.
+            if !packet.actions.is_empty() || !packet.legacy_set_item_slots.is_empty() {
+                player.sync_inventory_to_client();
+            }
+            self.send_inventory_action_response(
+                packet.legacy_request_id,
+                u8::from(!accepted),
+                Vec::new(),
+            );
+            return;
+        }
         let mut inventory_updated = false;
         let mut updates = Vec::new();
         let result = 0u8;
@@ -154,14 +449,7 @@ impl BedrockClient {
                 // Actions are already applied to the inventory screen handler above.
             }
             TransactionData::UseItem(data) => {
-                let face = match data.block_face {
-                    0 => BlockDirection::Down,
-                    2 => BlockDirection::North,
-                    3 => BlockDirection::South,
-                    4 => BlockDirection::West,
-                    5 => BlockDirection::East,
-                    _ => BlockDirection::Up,
-                };
+                let face = Self::interaction_face(data.block_face);
                 let world = player.world();
                 let block = world.get_block(&data.block_position);
                 let Some(server) = world.server.upgrade() else {
@@ -532,7 +820,16 @@ impl BedrockClient {
             }
         }
 
-        if packet.legacy_request_id.0 != 0 {
+        self.send_inventory_action_response(packet.legacy_request_id, result, updates);
+    }
+
+    fn send_inventory_action_response(
+        &self,
+        request_id: VarInt,
+        result: u8,
+        updates: Vec<SlotUpdate>,
+    ) {
+        if request_id.0 != 0 {
             use pumpkin_protocol::bedrock::client::item_stack_response::{
                 CItemStackResponse, ItemStackResponseContainerInfo, ItemStackResponseInfo,
                 ItemStackResponseSlotInfo,
@@ -571,7 +868,7 @@ impl BedrockClient {
             self.try_enqueue_client_packet(&CItemStackResponse {
                 responses: vec![ItemStackResponseInfo {
                     result,
-                    client_request_id: packet.legacy_request_id,
+                    client_request_id: request_id,
                     containers: container_infos,
                 }],
             });

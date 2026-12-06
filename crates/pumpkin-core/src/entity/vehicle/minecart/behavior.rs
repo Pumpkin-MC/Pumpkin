@@ -4,8 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pumpkin_data::block_properties::{PoweredRailLikeProperties, RailShape};
-use pumpkin_data::entity::{EntityPose, EntityType};
-use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::{Block, BlockStateId};
 use pumpkin_protocol::java::server::play::SPlayerInput;
@@ -20,7 +19,6 @@ use crate::entity::living::is_allowed_by_team_rules;
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
-use crate::world::game_event::GameEventContext;
 use crate::world::scoreboard::Team;
 
 /// Vanilla `FeatureFlags.MINECART_IMPROVEMENTS`.
@@ -251,10 +249,6 @@ impl AbstractMinecart {
 
     /// Vanilla `Entity.startRiding` (and `Mob.startRiding`) onto an empty cart, `true` when it
     /// boarded.
-    #[expect(
-        clippy::needless_pass_by_value,
-        reason = "callers pass the owned Arc from their entity query"
-    )]
     pub(super) fn start_riding(
         entity: &Entity,
         world: &World,
@@ -271,22 +265,7 @@ impl AbstractMinecart {
         let Some(vehicle) = world.get_entity_by_id(entity.entity_id) else {
             return false;
         };
-        // Plugins may cancel the mount, so the rest only follows a boarding.
-        if !entity.add_passenger(vehicle, passenger.clone()) {
-            return false;
-        }
-        rider.set_pose(EntityPose::Standing);
-        world.emit_game_event_with_context(
-            GameEvent::EntityMount.name(),
-            entity.pos.load(),
-            &GameEventContext {
-                source_entity: Some(passenger.as_ref()),
-            },
-        );
-        if passenger.get_mob().is_some() {
-            rider.drop_leash();
-        }
-        true
+        entity.add_passenger(vehicle, passenger)
     }
 
     /// Farthest the cart can move along one axis in its next tick, whatever pushes add to its

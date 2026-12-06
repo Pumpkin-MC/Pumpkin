@@ -1,9 +1,14 @@
-use pumpkin_protocol::java::client::play::{CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect};
+use pumpkin_protocol::java::client::play::{
+    CChunkBatchEnd, CChunkBatchStart, CPlayDisconnect, CPlayerPosition,
+};
 use pumpkin_world::level::SyncChunk;
 use std::net::SocketAddr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicUsize, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
-use std::{io::Write, sync::Arc};
+use std::{
+    io::Write,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 use bytes::Bytes;
 use crossbeam::atomic::AtomicCell;
@@ -27,7 +32,7 @@ use pumpkin_protocol::java::server::play::{
 };
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::{
-    ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
+    ClientPacket, ConnectionState, PacketDecodeError, PositionFlag, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
         client::{config::CConfigDisconnect, login::CLoginDisconnect},
@@ -36,7 +41,7 @@ use pumpkin_protocol::{
     },
     ser::{NetworkReadExt, NetworkWriteExt, WritingError},
 };
-use pumpkin_util::math::vector2::Vector2;
+use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_util::text::TextComponent;
 use pumpkin_util::version::JavaMinecraftVersion;
 use tokio::{
@@ -58,6 +63,7 @@ pub type JavaReadHalf = Box<dyn AsyncRead + Send + Sync + Unpin>;
 pub type JavaWriteHalf = Box<dyn AsyncWrite + Send + Sync + Unpin>;
 
 pub mod chunk_data;
+mod entity_motion;
 pub mod handshake;
 pub mod login;
 mod outgoing;
@@ -137,6 +143,9 @@ pub struct JavaClient {
     /// On `SClientTickEnd` (≥1.21.4), if still `false`, the player's known
     /// movement is zeroed (they stood still). Matches vanilla's `receivedMovementThisTick`.
     pub received_movement_this_tick: AtomicBool,
+    vehicle_ride_endpoints: Mutex<rustc_hash::FxHashMap<u64, Weak<OnceLock<Vector3<f64>>>>>,
+    vehicle_movement: AtomicCell<Option<play::move_vehicle::VehicleMovement>>,
+    vehicle_correction_tick: AtomicI32,
     /// The keep alive packet payload we send. The client should respond with the same id.
     pub keep_alive_id: AtomicCell<i64>,
     /// The last time we sent a keep alive packet.
@@ -152,16 +161,10 @@ pub struct JavaClient {
     pub pending_block_entity_resync: std::sync::Mutex<Vec<pumpkin_util::math::position::BlockPos>>,
     /// Packet rate limiter for incoming client packets.
     pub packet_limiter: PacketRateLimiter,
-    /// ID of the last vehicle ridden by this player.
-    pub last_vehicle_id: AtomicCell<Option<i32>>,
     /// Whether the player was floating on their last move packet.
     pub client_is_floating: AtomicBool,
     /// Consecutive ticks the player has been floating on foot.
     pub above_ground_tick_count: AtomicI32,
-    /// Whether the player's controlled vehicle was floating on its last move packet.
-    pub client_vehicle_is_floating: AtomicBool,
-    /// Consecutive ticks the player has been floating a non-flying vehicle.
-    pub above_ground_vehicle_tick_count: AtomicI32,
     /// Vanilla `suspendFlushingOnServerThread`.
     suspend_flushing: Arc<AtomicBool>,
 }
@@ -195,6 +198,9 @@ impl JavaClient {
             player: ArcSwap::from_pointee(None),
             wait_for_keep_alive: AtomicBool::new(false),
             received_movement_this_tick: AtomicBool::new(false),
+            vehicle_ride_endpoints: Mutex::default(),
+            vehicle_movement: AtomicCell::new(None),
+            vehicle_correction_tick: AtomicI32::new(0),
             keep_alive_id: AtomicCell::new(0),
             last_keep_alive_time: AtomicCell::new(Instant::now()),
             last_packet_time: AtomicCell::new(Instant::now()),
@@ -202,11 +208,8 @@ impl JavaClient {
             packet_sequence: AtomicI32::new(-1),
             pending_block_entity_resync: std::sync::Mutex::new(Vec::new()),
             packet_limiter: pending.packet_limiter,
-            last_vehicle_id: AtomicCell::new(None),
             client_is_floating: AtomicBool::new(false),
             above_ground_tick_count: AtomicI32::new(0),
-            client_vehicle_is_floating: AtomicBool::new(false),
-            above_ground_vehicle_tick_count: AtomicI32::new(0),
             suspend_flushing: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -219,10 +222,7 @@ impl JavaClient {
     pub fn reset_flying_ticks(&self) {
         self.client_is_floating.store(false, Ordering::Relaxed);
         self.above_ground_tick_count.store(0, Ordering::Relaxed);
-        self.client_vehicle_is_floating
-            .store(false, Ordering::Relaxed);
-        self.above_ground_vehicle_tick_count
-            .store(0, Ordering::Relaxed);
+        // Vehicle floating state expires with the teleport ID or riding revision.
     }
 
     /// Vanilla `resumeFlushing`: queue `flushChannel` then lift the hold.
@@ -587,6 +587,120 @@ impl JavaClient {
         queued
     }
 
+    /// Validate a packet and its replacements after their observer callbacks.
+    pub(crate) fn try_enqueue_packet_data_if<T>(
+        &self,
+        packet_data: Bytes,
+        replacement_id: i32,
+        matches_replacement: impl Fn(&[u8]) -> bool,
+        lock_if_current: impl FnOnce() -> Option<T>,
+    ) {
+        self.try_enqueue_packet_data_filtering(packet_data, lock_if_current, |data| {
+            let mut payload = data.as_ref();
+            (!payload
+                .get_var_int()
+                .is_ok_and(|id| id.0 == replacement_id && matches_replacement(payload)))
+            .then_some(data)
+        });
+    }
+
+    pub(crate) fn try_enqueue_entity_motion<P: ClientPacket, T>(
+        &self,
+        packet: &P,
+        data: Bytes,
+        entity_id: i32,
+        lock_if_current: impl FnOnce() -> Option<T>,
+    ) -> bool {
+        let version = self.version.load();
+        let expected = data.clone();
+        let mut legacy_body = None;
+        let mut delivered = false;
+        self.try_enqueue_packet_data_projecting(
+            data,
+            lock_if_current,
+            |data, primary, guard| {
+                (guard.is_some()
+                    || (!primary
+                        && !entity_motion::matches_entity_motion(&data, version, entity_id)))
+                .then_some(data)
+            },
+            |data, _, guard| {
+                delivered |= guard.is_some()
+                    && if version == CURRENT_MC_VERSION {
+                        *data == expected
+                    } else {
+                        let body = legacy_body.get_or_insert_with(|| {
+                            let mut body = Vec::new();
+                            packet
+                                .write_packet_data(&mut body, &version)
+                                .ok()
+                                .map(|()| body)
+                        });
+                        body.as_ref().is_some_and(|body| {
+                            entity_motion::verifies_translated_motion(
+                                data, version, entity_id, &expected, body,
+                            )
+                        })
+                    };
+            },
+        );
+        delivered
+    }
+
+    pub(crate) fn try_enqueue_packet_data_filtering<T>(
+        &self,
+        packet_data: Bytes,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        filter_stale_extra: impl Fn(Bytes) -> Option<Bytes>,
+    ) {
+        self.try_enqueue_packet_data_projecting(
+            packet_data,
+            lock_if_current,
+            |data, primary, guard| {
+                if guard.is_some() {
+                    Some(data)
+                } else if primary {
+                    None
+                } else {
+                    filter_stale_extra(data)
+                }
+            },
+            |_, _, _| {},
+        );
+    }
+
+    /// Project the observed primary and extras while holding the caller's validation guard.
+    /// The delivery callback runs only for bytes accepted by the send queue.
+    pub(crate) fn try_enqueue_packet_data_projecting<T>(
+        &self,
+        packet_data: Bytes,
+        validate: impl FnOnce() -> T,
+        mut project: impl FnMut(Bytes, bool, &T) -> Option<Bytes>,
+        mut delivered: impl FnMut(&Bytes, bool, &mut T),
+    ) {
+        if self.close_token.is_cancelled() {
+            return;
+        }
+        let (primary, extras) = self.translate_outgoing(packet_data, true);
+        let mut guard = validate();
+        let packets = primary
+            .into_iter()
+            .map(|data| (data, true))
+            .chain(extras.into_iter().map(|data| (data, false)));
+        for (data, is_primary) in packets {
+            let Some(data) = project(data, is_primary, &guard) else {
+                continue;
+            };
+            let Some(length) = self.reserve_bytes(data.len()) else {
+                break;
+            };
+            if !self.queue_outgoing(OutgoingPacket::normal(data.clone()), length) {
+                break;
+            }
+            delivered(&data, is_primary, &mut guard);
+        }
+    }
+
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
     /// current-version clients. For packets that a plugin already observed itself.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
@@ -790,6 +904,87 @@ impl JavaClient {
     pub fn try_send_packet<P: ClientPacket>(&self, packet: &P) -> bool {
         self.serialize_packet(packet)
             .is_ok_and(|data| self.try_enqueue_packet_data(data))
+    }
+
+    /// Queue a mount or dismount teleport only if it still owns the pending confirmation after
+    /// outgoing packet listeners have finished. Those listeners can request a new teleport.
+    pub(crate) fn try_send_riding_position(
+        &self,
+        packet: &CPlayerPosition,
+        player: &Player,
+        before_teleport: Vector3<f64>,
+        still_current: impl FnOnce() -> bool,
+    ) -> bool {
+        if self.close_token.is_cancelled() {
+            return false;
+        }
+        let Ok(data) = self.serialize_packet(packet) else {
+            return false;
+        };
+        let (primary, extras) = self.translate_outgoing(data, true);
+        let mut awaiting = player
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let owns_teleport = awaiting
+            .as_ref()
+            .is_some_and(|(id, _)| *id == packet.teleport_id)
+            && still_current();
+        let version = self.version.load();
+        let has_confirmation = version >= JavaMinecraftVersion::V_1_9;
+        let mut sent = false;
+        let packets = primary
+            .into_iter()
+            .map(|data| (data, true))
+            .chain(extras.into_iter().map(|data| (data, false)));
+        for (data, is_primary) in packets {
+            // A listener can cancel the original and emit a replacement with the same ID.
+            let mut payload = data.as_ref();
+            let is_position = CPlayerPosition::wire_id(version)
+                .is_some_and(|id| payload.get_var_int().is_ok_and(|actual| actual.0 == id));
+            let position = is_position
+                .then(|| CPlayerPosition::read(&mut payload, &version))
+                .transpose();
+            let Ok(position) = position else {
+                continue;
+            };
+            if position.as_ref().is_some_and(|position| {
+                !payload.is_empty()
+                    || (has_confirmation && position.teleport_id != packet.teleport_id)
+            }) {
+                continue;
+            }
+            if (is_primary || position.is_some()) && (!owns_teleport || sent) {
+                continue;
+            }
+            let Some(length) = self.reserve_bytes(data.len()) else {
+                break;
+            };
+            if !self.queue_outgoing(OutgoingPacket::normal(data), length) {
+                break;
+            }
+            if let Some(position) = position {
+                let mut destination = position.position;
+                for relative in position.relatives {
+                    match relative {
+                        PositionFlag::X => destination.x += before_teleport.x,
+                        PositionFlag::Y => destination.y += before_teleport.y,
+                        PositionFlag::Z => destination.z += before_teleport.z,
+                        _ => {}
+                    }
+                }
+                if has_confirmation {
+                    *awaiting = Some((position.teleport_id, destination));
+                    if version >= JavaMinecraftVersion::V_26_3 {
+                        player
+                            .riding_look_confirmation
+                            .store(Some(position.teleport_id));
+                    }
+                }
+                sent = true;
+            }
+        }
+        sent && has_confirmation
     }
 
     pub async fn send_packet<P: ClientPacket>(&self, packet: &P) {
@@ -1001,8 +1196,8 @@ impl JavaClient {
             id if id == SMoveVehicle::to_id(version) => {
                 self.handle_move_vehicle(
                     player,
-                    &SMoveVehicle::read(&mut payload, &version)?,
                     server,
+                    &SMoveVehicle::read(&mut payload, &version)?,
                 );
             }
             id if id == SPaddleBoat::to_id(version) => {

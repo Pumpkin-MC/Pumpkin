@@ -521,11 +521,44 @@ impl EntityBase for AbstractMinecart {
     }
 
     fn dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
-        crate::entity::dismount_helper::minecart_dismount_location(
-            &self.vehicle.entity,
-            self.motion_direction(),
-            passenger,
-        )
+        self.vehicle_dismount_position(passenger, &|| true)
+            .unwrap_or_else(|| crate::entity::dismount_helper::vehicle_top(self.get_entity()))
+    }
+
+    fn vehicle_dismount_position(
+        &self,
+        passenger: &dyn EntityBase,
+        still_current: &dyn Fn() -> bool,
+    ) -> Option<Vector3<f64>> {
+        let entity = self.get_entity();
+        for _ in 0..2 {
+            if !still_current()
+                || !Arc::ptr_eq(&entity.world.load(), &passenger.get_entity().world.load())
+            {
+                return None;
+            }
+            if let Some(position) =
+                crate::entity::dismount_helper::exceptional_exit(entity, passenger)
+            {
+                return Some(position);
+            }
+            let direction = self.motion_direction();
+            let epoch = entity.vehicle_motion_epoch();
+            let position = crate::entity::dismount_helper::minecart_dismount_location(
+                entity,
+                direction,
+                passenger,
+                &|| {
+                    still_current()
+                        && self.motion_direction() == direction
+                        && entity.vehicle_motion_epoch() == epoch
+                },
+            );
+            if position.is_some() {
+                return position;
+            }
+        }
+        None
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
@@ -836,10 +869,13 @@ impl EntityBase for AbstractMinecart {
         self.ignored_collisions()
     }
 
-    fn minecart_lerp_steps(&self) -> Option<&std::sync::Mutex<Vec<MinecartStep>>> {
-        self.behavior
-            .new_behavior()
-            .map(|behavior| &behavior.lerp_steps)
+    fn take_minecart_lerp_steps(&self, _teleport_epoch: u64) -> Option<Vec<MinecartStep>> {
+        let behavior = self.behavior.new_behavior()?;
+        let mut steps = behavior
+            .lerp_steps
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Some(std::mem::take(&mut *steps))
     }
 
     fn cast_any(&self) -> &dyn std::any::Any {

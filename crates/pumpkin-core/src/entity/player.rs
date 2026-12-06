@@ -672,6 +672,8 @@ pub struct Player {
     pub teleport_id_count: AtomicI32,
     /// The pending teleport information, including the teleport ID and target location.
     pub awaiting_teleport: Mutex<Option<(VarInt, Vector3<f64>)>>,
+    /// Java 26.3 riding teleport whose acknowledgement also carries the rider's look.
+    pub(crate) riding_look_confirmation: AtomicCell<Option<VarInt>>,
     /// The coordinates of the chunk section the player is currently watching.
     pub watched_section: AtomicCell<Cylindrical>,
     /// The last time the player performed an action (for idle timeout).
@@ -978,6 +980,7 @@ impl Player {
             gameprofile,
             client,
             awaiting_teleport: Mutex::new(None),
+            riding_look_confirmation: AtomicCell::new(None),
             breath_manager: BreathManager::default(),
             // TODO: Load this from previous instance
             hunger_manager: HungerManager::default(),
@@ -1565,7 +1568,7 @@ impl Player {
 
         vehicle
             .get_entity()
-            .add_passenger(vehicle.clone(), self.clone());
+            .restore_player_passenger(vehicle.clone(), self.clone());
     }
 
     pub fn clean_up_chunk_tickets(&self, level: &Arc<pumpkin_world::level::Level>) {
@@ -3361,7 +3364,7 @@ impl Player {
         }
     }
 
-    fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
+    pub(crate) fn get_maximum_flying_ticks(entity: &dyn EntityBase) -> i32 {
         if entity.get_entity().has_no_gravity() {
             return i32::MAX;
         }
@@ -3381,7 +3384,7 @@ impl Player {
         }
         self.tick_shoulders();
 
-        // Vanilla ServerGamePacketListenerImpl#tick: floating player and vehicle kicks.
+        // Vanilla ServerGamePacketListenerImpl#tick: floating checks.
         if let ClientPlatform::Java(client) = self.client.as_ref() {
             let allow_flight = server
                 .management_hub
@@ -3427,54 +3430,9 @@ impl Player {
                 client.above_ground_tick_count.store(0, Ordering::Relaxed);
             }
 
-            let root_vehicle = self.living_entity.entity.get_root_vehicle();
-            let root_id = root_vehicle.as_ref().map(|v| v.get_entity().entity_id);
-            let previous_vehicle_id = client.last_vehicle_id.swap(root_id);
-            if previous_vehicle_id != root_id {
-                client
-                    .client_vehicle_is_floating
-                    .store(false, Ordering::Relaxed);
-                client
-                    .above_ground_vehicle_tick_count
-                    .store(0, Ordering::Relaxed);
-            }
-
-            if let Some(vehicle) = root_vehicle
-                && !allow_flight
-                && client.client_vehicle_is_floating.load(Ordering::Relaxed)
-                && vehicle
-                    .get_controlling_passenger()
-                    .map(|p| p.get_entity().entity_id)
-                    == Some(self.entity_id())
-            {
-                let ticks = client
-                    .above_ground_vehicle_tick_count
-                    .fetch_add(1, Ordering::Relaxed)
-                    + 1;
-                if ticks > Self::get_maximum_flying_ticks(vehicle.as_ref()) {
-                    self.kick(
-                        DisconnectReason::Kicked,
-                        &TextComponent::translate(
-                            pumpkin_data::translation::java::MULTIPLAYER_DISCONNECT_FLYING,
-                            [],
-                        ),
-                    );
-                    client.reset_flying_ticks();
-                    if client.is_closed() {
-                        warn!(
-                            "{} was kicked for floating a vehicle too long!",
-                            self.gameprofile.name
-                        );
-                        return;
-                    }
-                }
-            } else {
-                client
-                    .client_vehicle_is_floating
-                    .store(false, Ordering::Relaxed);
-                client
-                    .above_ground_vehicle_tick_count
-                    .store(0, Ordering::Relaxed);
+            client.tick_vehicle_floating(self, allow_flight);
+            if client.is_closed() {
+                return;
             }
         }
 
@@ -5268,12 +5226,19 @@ impl Player {
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        let _ = self.commit_requested_teleport(position, yaw, pitch);
+    }
+
+    fn commit_requested_teleport(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) -> Option<i32> {
         // This is the ultra special magic code used to create the teleport id
         // This returns the old value
         // This operation wraps around on overflow.
-        let Some(server) = self.world().server.upgrade() else {
-            return;
-        };
+        let server = self.world().server.upgrade()?;
         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             let mut event = PlayerTeleportEvent {
                 player: player_arc,
@@ -5283,13 +5248,32 @@ impl Player {
             };
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
-                return;
+                return None;
+            }
+        }
+
+        let entity = self.get_entity();
+        if self.client.bedrock().is_some()
+            && let Some(vehicle) = entity.get_vehicle()
+            && vehicle.get_entity().entity_type.boat.is_some()
+        {
+            let generation = self.teleport_id_count.load(Ordering::Acquire);
+            vehicle
+                .get_entity()
+                .remove_passenger_before_teleport(entity.entity_id);
+            if entity.has_vehicle() || self.teleport_id_count.load(Ordering::Acquire) != generation
+            {
+                tracing::debug!(
+                    entity_id = entity.entity_id,
+                    "Boat exit vetoed or superseded the player teleport"
+                );
+                return None;
             }
         }
 
         let i = self.teleport_id_count.fetch_add(1, Ordering::Relaxed);
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-        let teleport_id = i + 1;
+        let teleport_id = i.wrapping_add(1);
         self.living_entity.entity.set_pos(position);
         let entity = &self.living_entity.entity;
         entity.set_rotation(yaw, pitch);
@@ -5330,6 +5314,7 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
+        Some(teleport_id)
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
@@ -7849,9 +7834,52 @@ impl Player {
             && self.world().level_info.load().difficulty != Difficulty::Peaceful
     }
 
+    pub(crate) fn swing_after_vehicle_interaction(
+        &self,
+        hand: Hand,
+        stack: &ItemStack,
+        include_placer: bool,
+        world: &Arc<World>,
+    ) {
+        use pumpkin_data::data_component_impl::InteractAnimationImpl;
+
+        if !Arc::ptr_eq(world, &self.world()) {
+            return;
+        }
+        let (java, bedrock) = self.swing_packets(hand);
+        let java = java.with_animation(
+            stack
+                .get_data_component::<InteractAnimationImpl>()
+                .copied()
+                .unwrap_or_default(),
+        );
+        if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id()) {
+            tracked.send_to_tracking_players_editioned(&java, &bedrock, world);
+        }
+        if include_placer && Arc::ptr_eq(world, &self.world()) {
+            self.try_send_client_packet(&java);
+        }
+        self.last_attacked_ticks.store(0, Ordering::Relaxed);
+    }
+
     /// Swing the hand of the player
     pub fn swing_hand(&self, hand: Hand, all: bool) {
         let world = self.world();
+        let (je_packet, be_packet) = self.swing_packets(hand);
+        if all {
+            world.broadcast_editioned(&je_packet, &be_packet);
+        } else {
+            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
+        }
+    }
+
+    fn swing_packets(
+        &self,
+        hand: Hand,
+    ) -> (
+        pumpkin_protocol::java::client::play::CSwingArm,
+        pumpkin_protocol::bedrock::server::animate::SAnimate,
+    ) {
         let entity_id = self.entity_id();
 
         let je_packet = pumpkin_protocol::java::client::play::CSwingArm::new(
@@ -7867,11 +7895,7 @@ impl Player {
             hand: u8::from(hand == Hand::Left),
         };
 
-        if all {
-            world.broadcast_editioned(&je_packet, &be_packet);
-        } else {
-            world.broadcast_packet_except_editioned(&[self.gameprofile.id], &je_packet, &be_packet);
-        }
+        (je_packet, be_packet)
     }
 
     /// Start using an item (e.g. drawing a bow)
@@ -8425,8 +8449,16 @@ impl EntityBase for Player {
             // Same world
             let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
-            self.request_teleport(position, yaw, pitch);
+            let Some(teleport_id) = self.commit_requested_teleport(position, yaw, pitch) else {
+                return;
+            };
             let entity = self.get_entity();
+            if self.teleport_id_count.load(Ordering::Acquire) != teleport_id
+                || entity.pos.load() != position
+                || !Arc::ptr_eq(&world, &entity.world.load())
+            {
+                return;
+            }
             let chunk_pos = entity.chunk_pos.load();
             entity.world.load().broadcast_to_chunk_except(
                 chunk_pos,
