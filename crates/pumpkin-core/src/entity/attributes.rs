@@ -299,13 +299,26 @@ fn build_attribute_packets(
             _ => continue,
         };
 
+        // Bedrock's `minecraft:health` holds the current health and its ceiling, like the
+        // packet `Player::send_health` sends, not the max health attribute.
+        let (current_value, max_value, default_value) = if attribute.id == Attributes::MAX_HEALTH.id
+        {
+            let max_health = living.get_max_health();
+            (living.health.load(), max_health, max_health)
+        } else {
+            (
+                effective_value as f32,
+                attribute.max_value as f32,
+                base_value as f32,
+            )
+        };
         let be_attribute = BeAttribute {
             min_value: attribute.min_value as f32,
-            max_value: attribute.max_value as f32,
-            current_value: effective_value as f32,
+            max_value,
+            current_value,
             default_min_value: attribute.min_value as f32,
-            default_max_value: attribute.max_value as f32,
-            default_value: base_value as f32,
+            default_max_value: max_value,
+            default_value,
             name,
             // Bedrock receives the already-computed effective value above. Do not advertise
             // modifier entries until their payload is encoded as well.
@@ -317,7 +330,7 @@ fn build_attribute_packets(
 
     let je_packet = (!je_properties.is_empty())
         .then(|| JePacket::new(living.entity.entity_id.into(), je_properties));
-    let be_packet = (!be_attributes.is_empty()).then(|| BePacket {
+    let be_packet = (!be_attributes.is_empty()).then_some(BePacket {
         target_runtime_id: VarULong(living.entity.entity_id as u64),
         attribute_list: be_attributes,
         tick: VarULong(0),
@@ -366,6 +379,7 @@ pub fn send_attributes_to_pairing_player(living: &LivingEntity, player: &Player)
                 client.try_enqueue_packet(data);
             }
         }
+        ClientPlatform::SimulatedPlayer(_) => {}
     }
 }
 
@@ -459,6 +473,30 @@ mod tests {
     use super::*;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::entity::EntityType;
+
+    #[tokio::test]
+    async fn bedrock_health_carries_current_and_max_health()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let cow = crate::entity::r#type::from_type(
+            &EntityType::COW,
+            pumpkin_util::math::vector3::Vector3::new(0.5, 64.0, 0.5),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        let living = cow.get_living_entity().ok_or("cow is not living")?;
+        living.health.store(5.0);
+
+        let (_, be_packet) = build_attribute_packets(living, vec![Attributes::MAX_HEALTH.clone()]);
+        let health = be_packet
+            .and_then(|packet| packet.attribute_list.into_iter().next())
+            .ok_or("no Bedrock health attribute")?;
+        assert!((health.current_value - 5.0).abs() < f32::EPSILON);
+        assert!((health.max_value - living.get_max_health()).abs() < f32::EPSILON);
+        world.level.shutdown().await;
+        Ok(())
+    }
 
     #[test]
     fn player_base_attributes() {
