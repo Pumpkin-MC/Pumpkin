@@ -9,8 +9,7 @@ use pumpkin_data::BlockDirection;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_protocol::VarInt;
-use pumpkin_protocol::java::client::play::{CEntityVelocity, CProjectilePower};
+use pumpkin_protocol::java::client::play::CEntityVelocity;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
@@ -376,16 +375,6 @@ impl HurtingProjectile {
         } else {
             self.set_acceleration_power(self.acceleration_power() * 0.5);
         }
-        let entity = self.get_entity();
-        entity.world.load().send_to_tracking_players(
-            entity,
-            &CProjectilePower::new(
-                VarInt(entity.entity_id),
-                self.acceleration_power(),
-                0.0,
-                0.0,
-            ),
-        );
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {

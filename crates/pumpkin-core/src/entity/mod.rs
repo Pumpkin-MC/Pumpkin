@@ -367,6 +367,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .get(&self.get_entity().world.load())
     }
 
+    /// Returns the entity-specific data sent when a Java client starts tracking it.
     fn java_spawn_data(&self) -> VarInt {
         self.get_entity().data.load(Ordering::Relaxed).into()
     }
@@ -723,6 +724,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Runs after this projectile was deflected, `by_attack` when a player hit it.
     fn on_deflection(&self, _by_attack: bool) {}
 
+    /// Returns the acceleration sent with Java motion updates for hurting projectiles.
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        None
+    }
+
     /// The horizontal direction a living entity hit by this projectile is pushed away from.
     /// `None` for anything that isn't a projectile.
     fn hurt_knockback_direction(&self, _hurt: &Entity) -> Option<(f64, f64)> {
@@ -929,14 +935,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         )
     }
 
-    fn send_bedrock_spawn_packet(&self, client: &BedrockClient) {
-        self.send_bedrock_spawn_packets(client, false, &mut |data| client.try_enqueue_packet(data));
-    }
-
+    /// Emits the entity's Bedrock spawn packets through the caller's sender.
     fn send_bedrock_spawn_packets(
         &self,
         client: &BedrockClient,
-        tracked: bool,
         send: &mut dyn FnMut(bytes::Bytes),
     ) {
         let entity = self.get_entity();
@@ -971,11 +973,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 int_entries_list: std::collections::HashMap::new(),
                 float_entries_list: std::collections::HashMap::new(),
             },
-            actor_links: if tracked {
-                Vec::new()
-            } else {
-                entity.bedrock_actor_links()
-            },
+            actor_links: entity.bedrock_actor_links(),
             passenger_of_block: None,
         };
         if let Ok(data) = client.serialize_packet(&packet) {
@@ -983,10 +981,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         }
     }
 
-    fn send_java_spawn_packet(&self, client: &JavaClient) {
-        self.send_java_spawn_packets(client, &mut |data| client.try_enqueue_packet(data));
-    }
-
+    /// Emits the entity's Java spawn packets through the caller's sender.
     fn send_java_spawn_packets(&self, client: &JavaClient, send: &mut dyn FnMut(bytes::Bytes)) {
         let entity = self.get_entity();
         let metadata = self.java_spawn_metadata(CURRENT_MC_VERSION);

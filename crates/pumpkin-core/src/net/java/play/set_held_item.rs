@@ -21,8 +21,9 @@ impl JavaClient {
             return;
         }
 
-        player.living_entity.select_hotbar_slot(player, slot);
-        let stack = player.inventory().held_item();
+        let inv = player.inventory();
+        inv.set_selected_slot(slot);
+        let stack = inv.held_item();
         let equipment = &[(EquipmentSlot::MAIN_HAND, stack)];
         player.living_entity.send_equipment_changes(equipment);
     }

@@ -74,11 +74,6 @@ pub trait ItemBehaviour: Send + Sync {
 
     fn on_stopped_using(&self, _stack: &ItemStack, _player: &Player) {}
 
-    /// Releases the use identified before dispatch to this item.
-    fn on_stopped_using_at_revision(&self, stack: &ItemStack, player: &Player, _revision: u64) {
-        self.on_stopped_using(stack, player);
-    }
-
     fn on_spear_jab(&self, _stack: &ItemStack, _player: &Player) {}
 
     fn on_use_tick(

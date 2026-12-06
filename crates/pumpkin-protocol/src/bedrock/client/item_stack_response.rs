@@ -1,12 +1,9 @@
-use std::{
-    borrow::Cow,
-    io::{Error, Write},
-};
+use std::io::{Error, Write};
 
 use crate::{
     bedrock::network_item::FullContainerName,
     codec::{var_int::VarInt, var_uint::VarUInt},
-    serial::{PacketRead, PacketWrite, read_str_slice},
+    serial::PacketWrite,
 };
 use pumpkin_macros::packet;
 
@@ -45,12 +42,7 @@ impl PacketWrite for ItemStackResponseSlotInfo {
             self.item_stack_net_id.write(writer)?;
         }
         self.custom_name.write(writer)?;
-        // The Rust response uses an empty string to represent an omitted redaction.
-        let has_filtered_name = !self.filtered_custom_name.is_empty();
-        has_filtered_name.write(writer)?;
-        if has_filtered_name {
-            self.filtered_custom_name.write(writer)?;
-        }
+        self.filtered_custom_name.write(writer)?;
         self.durability_correction.write(writer)
     }
 }
@@ -96,115 +88,9 @@ pub struct CItemStackResponse {
     pub responses: Vec<ItemStackResponseInfo>,
 }
 
-const MAX_RESPONSES: u32 = 4096;
-
-impl CItemStackResponse {
-    /// Removes responses that will be superseded by the server's acknowledgement.
-    ///
-    /// # Errors
-    /// Returns an error if the translated payload cannot be decoded for the recipient.
-    pub fn without_requests(
-        input: &[u8],
-        protocol: u32,
-        is_superseded: impl Fn(VarInt) -> bool,
-    ) -> Result<Option<Cow<'_, [u8]>>, Error> {
-        Self::retain_responses(input, protocol, |request, _, _| !is_superseded(request))
-    }
-
-    /// Keeps selected translated responses and preserves their original wire bytes.
-    /// The predicate receives the request ID, status, and whether it carries container data.
-    ///
-    /// # Errors
-    /// Returns an error if the translated payload cannot be decoded for the recipient.
-    pub fn retain_responses(
-        mut input: &[u8],
-        protocol: u32,
-        mut keep: impl FnMut(VarInt, u8, bool) -> bool,
-    ) -> Result<Option<Cow<'_, [u8]>>, Error> {
-        let payload = input;
-        let count = VarUInt::read(&mut input)?.0;
-        if count > MAX_RESPONSES {
-            return Err(Error::other("Too many item stack responses"));
-        }
-        let mut spans = Vec::new();
-        let mut kept_span = input;
-        let mut kept = 0;
-        for _ in 0..count {
-            let start = input;
-            let status = u8::read(&mut input)?;
-            let request = VarInt::read(&mut input)?;
-            let has_containers = if protocol < 2168 {
-                status == 0
-            } else {
-                read_response_presence(&mut input, protocol)?
-            };
-            let carries_containers =
-                has_containers && skip_response_containers(&mut input, protocol)?;
-            if keep(request, status, carries_containers) {
-                kept += 1;
-            } else {
-                let preceding = &kept_span[..kept_span.len() - start.len()];
-                if !preceding.is_empty() {
-                    spans.push(preceding);
-                }
-                kept_span = input;
-            }
-        }
-        if !input.is_empty() {
-            return Err(Error::other("Unexpected data after item stack responses"));
-        }
-        if kept == count {
-            return Ok(Some(Cow::Borrowed(payload)));
-        }
-        if kept == 0 {
-            return Ok(None);
-        }
-        let mut projected = Vec::with_capacity(payload.len());
-        VarUInt(kept).write(&mut projected)?;
-        for span in spans {
-            projected.extend_from_slice(span);
-        }
-        projected.extend_from_slice(kept_span);
-        Ok(Some(Cow::Owned(projected)))
-    }
-}
-
-fn read_response_presence(input: &mut &[u8], protocol: u32) -> Result<bool, Error> {
-    // The 1.26.40 and 1.26.45 formats wrap the optional list and stack ID twice.
-    let present = bool::read(input)?;
-    if present && (2168..2193).contains(&protocol) {
-        return bool::read(input);
-    }
-    Ok(present)
-}
-
-fn skip_response_containers(input: &mut &[u8], protocol: u32) -> Result<bool, Error> {
-    let containers = VarUInt::read(input)?.0;
-    for _ in 0..containers {
-        u8::read(input)?;
-        // 1.21.20 sent the dynamic ID unconditionally for this container name.
-        if (712..729).contains(&protocol) || (protocol >= 729 && bool::read(input)?) {
-            u32::read(input)?;
-        }
-        let slots = VarUInt::read(input)?.0;
-        for _ in 0..slots {
-            <[u8; 3]>::read(input)?;
-            if protocol < 2168 || read_response_presence(input, protocol)? {
-                VarInt::read(input)?;
-            }
-            read_str_slice(input)?;
-            if (766..2168).contains(&protocol) || (protocol >= 2168 && bool::read(input)?) {
-                read_str_slice(input)?;
-            }
-            VarInt::read(input)?;
-        }
-    }
-    Ok(containers != 0)
-}
-
 impl PacketWrite for CItemStackResponse {
     fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        if self.responses.len() > MAX_RESPONSES as usize {
+        if self.responses.len() > 4096 {
             return Err(Error::new(
                 std::io::ErrorKind::InvalidInput,
                 "item stack response count exceeds 4096",
@@ -221,101 +107,6 @@ impl PacketWrite for CItemStackResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::bedrock::network_item::ContainerName;
-
-    #[test]
-    fn response_writer_encodes_absent_and_populated_filtered_names() -> Result<(), Error> {
-        let success = |filtered: &str| ItemStackResponseInfo {
-            result: 0,
-            client_request_id: VarInt(-2),
-            containers: vec![ItemStackResponseContainerInfo {
-                full_container_name: FullContainerName {
-                    container_name: ContainerName::Inventory,
-                    dynamic_id: None,
-                },
-                slots: vec![ItemStackResponseSlotInfo {
-                    requested_slot: 5,
-                    slot: 5,
-                    amount: 2,
-                    item_stack_net_id: VarInt(19),
-                    custom_name: "A".into(),
-                    filtered_custom_name: filtered.into(),
-                    durability_correction: VarInt(0),
-                }],
-            }],
-        };
-        let prefix = [1, 0, 3, 1, 1, 29, 0, 1, 5, 5, 2, 1, 38, 1, b'A'];
-        for (filtered, tail) in [("", [0, 0].as_slice()), ("B", [1, 1, b'B', 0].as_slice())] {
-            let response = CItemStackResponse {
-                responses: vec![success(filtered)],
-            };
-            let mut payload = Vec::new();
-            response.write(&mut payload)?;
-            assert_eq!(payload, [prefix.as_slice(), tail].concat());
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn response_projection_keeps_an_unrelated_success_with_slot_data() -> Result<(), Error> {
-        // Request -2, one container and one slot with network ID 19.
-        // Current payload also carries a redactable custom name.
-        let legacy = [0, 3, 1, 29, 1, 5, 5, 2, 38, 1, b'A', 0];
-        let fixed_container_id = [0, 3, 1, 29, 1, 0, 0, 0, 1, 5, 5, 2, 38, 1, b'A', 0];
-        let current = [0, 3, 1, 1, 29, 0, 1, 5, 5, 2, 1, 38, 1, b'A', 1, 1, b'B', 0];
-        let current_unfiltered = [0, 3, 1, 1, 29, 0, 1, 5, 5, 2, 1, 38, 1, b'A', 0, 0];
-        let double_optionals = [
-            0, 3, 1, 1, 1, 29, 0, 1, 5, 5, 2, 1, 1, 38, 1, b'A', 1, 1, b'B', 0,
-        ];
-        let legacy_error = [1, 1].as_slice();
-        let current_error = [1, 1, 0].as_slice();
-        let double_optional_error = [1, 1, 1, 0].as_slice();
-        for (protocol, error, success) in [
-            (671, legacy_error, legacy.as_slice()),
-            (712, legacy_error, fixed_container_id.as_slice()),
-            (2169, double_optional_error, double_optionals.as_slice()),
-            (2225, current_error, current.as_slice()),
-            (2225, current_error, current_unfiltered.as_slice()),
-        ] {
-            let payload = [&[2], error, success].concat();
-            let expected = [&[1], success].concat();
-            let projected =
-                CItemStackResponse::without_requests(&payload, protocol, |id| id.0 == -1)?;
-            assert_eq!(projected.as_deref(), Some(expected.as_slice()));
-            let all_superseded =
-                CItemStackResponse::without_requests(&payload, protocol, |_| true)?;
-            assert!(all_superseded.is_none());
-            assert!(
-                CItemStackResponse::without_requests(
-                    &payload[..payload.len() - 1],
-                    protocol,
-                    |_| true
-                )
-                .is_err()
-            );
-        }
-        Ok(())
-    }
-
-    #[test]
-    fn response_projection_recognizes_status_only_success_with_an_empty_list() -> Result<(), Error>
-    {
-        // Request -1 succeeded without slot updates. Legacy success always carries
-        // the list count, while newer layouts can send an absent or empty list.
-        for (protocol, payload) in [
-            (671, [1, 0, 1, 0].as_slice()),
-            (2169, [1, 0, 1, 1, 1, 0].as_slice()),
-            (2225, [1, 0, 1, 1, 0].as_slice()),
-        ] {
-            let projected = CItemStackResponse::retain_responses(
-                payload,
-                protocol,
-                |id, status, has_containers| id.0 == -1 && status == 0 && !has_containers,
-            )?;
-            assert!(matches!(projected, Some(Cow::Borrowed(bytes)) if bytes == payload));
-        }
-        Ok(())
-    }
 
     #[test]
     fn rejects_out_of_range_durability_correction() {

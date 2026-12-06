@@ -40,38 +40,6 @@ pub mod management;
 mod proxy;
 pub mod query;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum InventoryUpdateScope {
-    PlayerSlot(usize),
-    Content { window: i32, includes_cursor: bool },
-    Slot { window: i32, slot: i32 },
-    Cursor,
-    Property { window: i32, property: i32 },
-}
-
-impl InventoryUpdateScope {
-    fn overlaps(self, other: Self) -> bool {
-        use InventoryUpdateScope::{Content, Cursor, Slot};
-        match (self, other) {
-            (Content { window: a, .. }, Content { window: b, .. } | Slot { window: b, .. })
-            | (Slot { window: a, .. }, Content { window: b, .. }) => a == b,
-            (
-                Cursor,
-                Content {
-                    includes_cursor, ..
-                },
-            )
-            | (
-                Content {
-                    includes_cursor, ..
-                },
-                Cursor,
-            ) => includes_cursor,
-            _ => self == other,
-        }
-    }
-}
-
 #[derive(Deserialize, Debug)]
 pub struct GameProfile {
     pub id: Uuid,
@@ -405,8 +373,10 @@ impl ClientPlatform {
 
     pub fn enqueue_spawn_packet(&self, entity: &Arc<dyn crate::entity::EntityBase>) {
         match self {
-            Self::Java(java) => entity.send_java_spawn_packet(java),
-            Self::Bedrock(bedrock) => entity.send_bedrock_spawn_packet(bedrock),
+            Self::Java(java) => {
+                entity.send_java_spawn_packets(java, &mut |data| java.try_enqueue_packet(data));
+            }
+            Self::Bedrock(bedrock) => bedrock.enqueue_spawn_packet(entity.as_ref()),
             Self::SimulatedPlayer(_) => {}
         }
     }
