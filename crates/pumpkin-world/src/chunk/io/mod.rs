@@ -79,7 +79,7 @@ where
     /// from the cache.
     fn flush_due(&self) -> impl Future<Output = ()> + Send + '_;
 
-    /// Writes every staged chunk and syncs the region files.
+    /// Writes every staged chunk, syncs the files and closes successfully flushed regions with no pending I/O.
     fn flush_all(&self) -> impl Future<Output = ()> + Send + '_;
 
     /// Checks whether a chunk exists on disk or in pending saves without loading or decoding it.
