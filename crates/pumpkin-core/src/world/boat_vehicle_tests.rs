@@ -979,6 +979,54 @@ async fn explicit_bedrock_boat_impulse_retries_only_the_current_position() -> Te
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn normal_spawn_rejects_an_existing_entity_uuid() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (_, world) = vehicle_world(&folder).await?;
+    let original: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let uuid = original.get_entity().entity_uuid;
+    let original_id = original.get_entity().entity_id;
+    let duplicate: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::from_uuid(
+        uuid,
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let duplicate_id = duplicate.get_entity().entity_id;
+    assert_ne!(original_id, duplicate_id);
+    assert!(world.spawn_entity(original.clone()));
+    assert!(
+        world
+            .entity_tracker
+            .get_tracked_entity(original_id)
+            .is_some()
+    );
+    let entity_count = world.entities.load().len();
+
+    assert!(!world.spawn_entity(duplicate.clone()));
+    assert!(!world.add_entity_silent(duplicate));
+    assert_eq!(world.entities.load().len(), entity_count);
+    assert!(world.get_entity_by_id(duplicate_id).is_none());
+    assert!(
+        world
+            .entity_tracker
+            .get_tracked_entity(duplicate_id)
+            .is_none()
+    );
+    assert!(
+        world
+            .get_entity_by_id(original_id)
+            .is_some_and(|entity| Arc::ptr_eq(&entity, &original))
+    );
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_vehicle_uuid_does_not_commit_placement() -> TestResult {
     let folder = tempfile::tempdir()?;
     let (_, world) = vehicle_world(&folder).await?;

@@ -6344,6 +6344,7 @@ impl World {
     #[expect(clippy::needless_pass_by_value)]
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base = entity.get_entity();
+        // Keep the claim through tracker callbacks and pending rider registration.
         let Some(_pending_uuid) = self.try_claim_entity_uuid(base.entity_uuid) else {
             return false;
         };

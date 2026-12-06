@@ -3003,12 +3003,7 @@ impl TrackedEntity {
             return (!primary
                 && Self::java_pairing_actor(&data, version)
                     .is_none_or(|(_, actor)| actor != entity_id)
-                && !Self::java_passenger_update_overlaps(
-                    &data,
-                    version,
-                    entity_id,
-                    &[VarInt(entity_id)],
-                ))
+                && !Self::java_pairing_link(&data, version, entity_id))
             .then_some(data);
         }
         let Some(mut packet) = Self::java_equipment_from_packet(&data, version, entity_id) else {
