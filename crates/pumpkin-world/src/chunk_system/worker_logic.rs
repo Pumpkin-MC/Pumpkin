@@ -4,7 +4,7 @@ use super::{ChunkPos, IOLock};
 use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
-use crate::chunk::io::{FileIO, LoadedData, run_blocking};
+use crate::chunk::io::{FileIO, LoadedData, run_cpu};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -143,7 +143,7 @@ pub async fn io_read_work(
                 Loaded(chunk) => {
                     let pos = ChunkPos::new(chunk.x, chunk.z);
                     let level = level.clone();
-                    let result = run_blocking(move || process_loaded_chunk(chunk, &level)).await;
+                    let result = run_cpu(move || process_loaded_chunk(chunk, &level)).await;
                     let received = match result {
                         Ok(processed) => RecvChunk::IO(processed),
                         Err(err) => RecvChunk::GenerationFailure {
@@ -202,7 +202,7 @@ pub async fn io_write_work(
         // debug!("io write thread receive chunks size {}", data.len());
         let positions = data.iter().map(|(pos, _)| *pos).collect::<Vec<_>>();
         let level_for_upgrade = level.clone();
-        let upgrade_result = run_blocking(move || {
+        let upgrade_result = run_cpu(move || {
             let mut vec = Vec::with_capacity(data.len());
             for (pos, chunk) in data {
                 match chunk {
