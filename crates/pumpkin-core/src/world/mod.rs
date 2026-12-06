@@ -203,9 +203,13 @@ use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurfac
 use uuid::Uuid;
 use weather::Weather;
 
-const MAX_LIGHT_LEVEL: u8 = 15;
+pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
+/// How far a world event reaches, in blocks.
+const WORLD_EVENT_RANGE: f64 = 64.0;
+/// How far from a player a global world event is placed at most, in blocks.
+const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Option<NbtCompound> {
@@ -1104,10 +1108,11 @@ impl World {
     }
 
     pub fn set_difficulty(&self, difficulty: Difficulty) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty = difficulty;
-        self.level_info.store(Arc::new(new_info));
+        self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = difficulty;
+            new_info
+        });
     }
 
     pub fn get_game_rule(&self, rule: &GameRule) -> GameRuleValue<i64, bool> {
@@ -1744,6 +1749,18 @@ impl World {
         pitch: f32,
     ) {
         let seed = rand::rng().random::<i64>();
+        self.play_sound_raw_with_seed(sound_id, category, position, volume, pitch, seed);
+    }
+
+    pub fn play_sound_raw_with_seed(
+        &self,
+        sound_id: u16,
+        category: SoundCategory,
+        position: &Vector3<f64>,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) {
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
 
         // Calculate the number of chunks the sound can be heard from based on its volume.
@@ -5193,8 +5210,9 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
-                self.add_entity_silent(entity.clone());
-                entities.push(entity);
+                if self.add_entity_silent(entity.clone()) {
+                    entities.push(entity);
+                }
             }
         }
         chunk.live.store(true, Ordering::Release);
@@ -5883,8 +5901,7 @@ impl World {
         }
 
         entity.init_data_tracker();
-        self.add_entity_silent(entity);
-        true
+        self.add_entity_silent(entity)
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -5915,34 +5932,46 @@ impl World {
     }
 
     #[expect(clippy::needless_pass_by_value)]
-    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) {
+    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base_entity = entity.get_entity();
-
-        // Guard against duplicate entities with the same UUID.
-        // This can happen when chunk entity data is loaded while the entity
-        // already exists in the world (e.g. another player is still tracking it).
-        let already_exists = self
-            .entities
-            .load()
-            .iter()
-            .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid);
-        if already_exists {
-            return;
+        if base_entity.removed.load(Ordering::Acquire) {
+            return false;
         }
+
+        // Atomically reserve the UUID against concurrent spawns, existing entities, and online
+        // players before touching `spawn_state` or `entity_tracker`. Keeping insertion into
+        // `self.entities` last guarantees `remove_entity` cannot outrun tracker registration.
+        let Some(pending_guard) =
+            self.entity_index
+                .try_claim_entity_uuid(base_entity.entity_uuid, || {
+                    self.entities
+                        .load()
+                        .iter()
+                        .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid)
+                        || self
+                            .players
+                            .load()
+                            .iter()
+                            .any(|p| p.get_entity().entity_uuid == base_entity.entity_uuid)
+                })
+        else {
+            return false;
+        };
 
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
-
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.push(entity.clone());
             new_entities
         });
-        self.record_tick_spawn(entity.get_entity().entity_id);
+        drop(pending_guard);
+        self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
+        true
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
@@ -5982,7 +6011,7 @@ impl World {
         self.entity_tracker.remove_entity(entity, self);
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_uuid != base_entity.entity_uuid);
+            new_entities.retain(|e| e.get_entity().entity_id != base_entity.entity_id);
             new_entities
         });
         if let Some(mob) = entity.get_mob() {
@@ -6473,32 +6502,19 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
-            let je_packet = CWorldEvent::new(
-                WorldEvent::ParticlesDestroyBlock as i32,
+            // Java predicts its own break effect; Bedrock needs the server event.
+            self.sync_world_event_from(
+                cause.map(AsRef::as_ref),
+                WorldEvent::ParticlesDestroyBlock,
                 *position,
                 broken_state_id.as_u16().into(),
-                false,
             );
             let be_packet = CLevelEvent {
                 event_id: VarInt(LevelEvent::ParticlesDestroyBlock as i32),
                 position: position.to_centered_f64().to_f32_lossy(),
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
-            let chunk_pos = position.chunk_position();
-            if let Some(player) = cause {
-                // Java predicts its own break effect; Bedrock needs the server event.
-                if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-                    client.try_enqueue_client_packet(&be_packet);
-                }
-                self.broadcast_to_chunk_except_editioned(
-                    chunk_pos,
-                    &[player.get_entity().entity_uuid],
-                    &je_packet,
-                    &be_packet,
-                );
-            } else {
-                self.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
-            }
+            self.broadcast_to_chunk_bedrock(position.chunk_position(), &be_packet);
         }
     }
 
@@ -7051,15 +7067,57 @@ impl World {
     /* End ItemScatterer.java */
 
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        let chunk_pos = position.chunk_position();
-        self.broadcast_to_chunk(
-            chunk_pos,
-            &CWorldEvent::new(world_event as i32, position, data, false),
-        );
+        self.sync_world_event_from(None, world_event, position, data);
     }
 
+    /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
+    pub fn sync_world_event_from(
+        &self,
+        source: Option<&Player>,
+        world_event: WorldEvent,
+        position: BlockPos,
+        data: i32,
+    ) {
+        let packet = CWorldEvent::new(world_event as i32, position, data, false);
+        let origin = position.0.to_f64();
+        let players = self.players.load();
+        let recipients = players.iter().filter(|p| {
+            source.is_none_or(|source| source.entity_id() != p.entity_id())
+                && p.get_entity().pos.load().squared_distance_to_vec(&origin)
+                    < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
+        });
+        Self::broadcast_java_players(&packet, recipients);
+    }
+
+    /// Sends a world event every player hears when `global_sound_events` is on, and a
+    /// normal world event otherwise.
     pub fn sync_global_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        self.broadcast_packet_all(&CWorldEvent::new(world_event as i32, position, data, true));
+        if !self.level_info.load().game_rules.global_sound_events {
+            self.sync_world_event(world_event, position, data);
+            return;
+        }
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let center = position.to_centered_f64();
+        for player in server.get_all_players() {
+            let player_pos = player.get_entity().pos.load();
+            // Far players get it 32 blocks away in its direction, other dimensions on themselves.
+            let sound_pos = if !std::ptr::eq(player.world().as_ref(), self) {
+                player_pos
+            } else if player_pos.squared_distance_to_vec(&center) < GLOBAL_EVENT_DISTANCE.powi(2) {
+                center
+            } else {
+                player_pos + (center - player_pos).normalize() * GLOBAL_EVENT_DISTANCE
+            };
+            let packet = CWorldEvent::new(
+                world_event as i32,
+                BlockPos::floored_v(sound_pos),
+                data,
+                true,
+            );
+            Self::broadcast_java_players(&packet, std::iter::once(&player));
+        }
     }
 
     pub fn set_block_destroy_stage(&self, entity_id: i32, location: BlockPos, stage: i8) {
