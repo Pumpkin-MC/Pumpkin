@@ -262,6 +262,10 @@ impl CustomSound for SlimeEntity {
 }
 
 impl Mob for SlimeEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
     fn xp_reward(&self) -> u32 {
         u32::try_from(self.get_size()).unwrap_or(0)
     }
