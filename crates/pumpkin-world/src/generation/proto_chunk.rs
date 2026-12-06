@@ -1,4 +1,4 @@
-use crate::generation::structure::placement::GlobalStructureCache;
+use crate::generation::structure::placement::StructureStartCache;
 use std::sync::{Arc, LazyLock, Mutex};
 
 use pumpkin_data::block_properties::is_air;
@@ -17,7 +17,7 @@ use pumpkin_util::{
     math::{block_box::BlockBox, position::BlockPos, vector3::Vector3},
     random::{RandomGenerator, get_decorator_seed, worldgen_random::WorldgenRandom},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use super::{
     GlobalRandomConfig, biome_coords,
@@ -39,6 +39,7 @@ use crate::chunk::format::LightContainer;
 use crate::chunk::palette::BlockPalette;
 use crate::chunk::{ChunkData, ChunkHeightmapType, ChunkLight};
 use crate::chunk_system::{StagedChunkEnum, generation_cache::SurfaceBiomeNeighborhood};
+use crate::generation::generator::StructureContext;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::noise::aquifer_sampler::{FluidLevel, FluidLevelSamplerImpl};
 use crate::generation::noise::perlin::DoublePerlinNoiseSampler;
@@ -49,10 +50,12 @@ use crate::generation::noise::router::{
 };
 use crate::generation::noise::{CHUNK_DIM, ChunkNoiseGenerator, LAVA_BLOCK, WATER_BLOCK};
 use crate::generation::section_coords::section_to_block;
+use crate::generation::structure::height_sampler::NoiseHeightSampler;
 use crate::generation::structure::lazily_generate_structure;
 use crate::generation::structure::placement::should_generate_structure;
 use crate::generation::structure::structures::{
-    StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
+    HeightSampler, StructureGeneratorContext, StructureInstance, StructurePiecesCollector,
+    create_chunk_random,
 };
 use crate::generation::surface::rule::try_apply_material_rule;
 use crate::{
@@ -106,6 +109,7 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
 
 const AIR_BLOCK: Block = Block::AIR;
 
+#[derive(Clone)]
 pub struct StandardChunkFluidLevelSampler {
     top_fluid: FluidLevel,
     bottom_fluid: FluidLevel,
@@ -142,6 +146,7 @@ pub struct ProtoChunk {
     pub default_block: &'static BlockState,
     biome_mixer_seed: i64,
     pub(crate) flat_block_map: Vec<BlockStateId>,
+    feature_writes: Option<VanillaFeatureWrites>,
     pub flat_biome_map: Box<[u8]>,
     pub flat_surface_height_map: [i16; CHUNK_AREA],
     pub flat_ocean_floor_height_map: [i16; CHUNK_AREA],
@@ -166,6 +171,145 @@ pub struct ProtoChunk {
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
         Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
+}
+
+/// The chunk state a Wasm phase can change, including any vanilla work it delegates to.
+pub struct WorldgenPhaseSnapshot {
+    blocks: Vec<BlockStateId>,
+    biomes: Box<[u8]>,
+    heightmaps: [[i16; CHUNK_AREA]; 6],
+    stage: StagedChunkEnum,
+    block_entity_count: usize,
+    entity_count: usize,
+    fluid_tick_count: usize,
+    surface_height_cache: FxHashMap<u64, i32>,
+    aquifer_sampler: Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
+}
+
+/// The effects of completed vanilla decoration on a chunk the guest had already edited.
+pub struct VanillaFeatureEdits {
+    blocks: Vec<((i32, i32, i32), BlockStateId)>,
+    block_entities: Vec<NbtCompound>,
+    entities: Vec<NbtCompound>,
+    fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
+    stage: StagedChunkEnum,
+}
+
+impl WorldgenPhaseSnapshot {
+    /// Makes a checkpoint before a guest first writes to a chunk.
+    #[must_use]
+    pub fn new(chunk: &ProtoChunk) -> Self {
+        Self {
+            blocks: chunk.flat_block_map.clone(),
+            biomes: chunk.flat_biome_map.clone(),
+            heightmaps: [
+                chunk.flat_surface_height_map,
+                chunk.flat_ocean_floor_height_map,
+                chunk.flat_surface_wg_height_map,
+                chunk.flat_ocean_floor_wg_height_map,
+                chunk.flat_motion_blocking_height_map,
+                chunk.flat_motion_blocking_no_leaves_height_map,
+            ],
+            stage: chunk.stage,
+            block_entity_count: chunk.pending_block_entities.len(),
+            entity_count: chunk.pending_structure_entities.len(),
+            fluid_tick_count: chunk.fluid_ticks.len(),
+            surface_height_cache: chunk.surface_height_cache.clone(),
+            aquifer_sampler: chunk.aquifer_sampler.clone(),
+        }
+    }
+
+    /// Records vanilla writes so a trap can discard guest edits without repeating decoration.
+    #[must_use]
+    pub fn begin_vanilla_features(&self, chunk: &mut ProtoChunk) -> VanillaFeatureCheckpoint {
+        let block_entity_count = chunk.pending_block_entities.len();
+        chunk.feature_writes = Some(VanillaFeatureWrites {
+            guest_block_entities: self.block_entity_count..block_entity_count,
+            ..VanillaFeatureWrites::default()
+        });
+        VanillaFeatureCheckpoint {
+            block_entities: block_entity_count,
+            entities: chunk.pending_structure_entities.len(),
+            fluid_ticks: chunk.fluid_ticks.len(),
+        }
+    }
+
+    /// Restores the checkpoint and retains any already completed vanilla decoration.
+    pub fn restore(self, chunk: &mut ProtoChunk, vanilla: Option<VanillaFeatureEdits>) {
+        chunk.flat_block_map = self.blocks;
+        chunk.flat_biome_map = self.biomes;
+        [
+            chunk.flat_surface_height_map,
+            chunk.flat_ocean_floor_height_map,
+            chunk.flat_surface_wg_height_map,
+            chunk.flat_ocean_floor_wg_height_map,
+            chunk.flat_motion_blocking_height_map,
+            chunk.flat_motion_blocking_no_leaves_height_map,
+        ] = self.heightmaps;
+        chunk.stage = self.stage;
+        chunk
+            .pending_block_entities
+            .truncate(self.block_entity_count);
+        chunk.pending_structure_entities.truncate(self.entity_count);
+        chunk.fluid_ticks.truncate(self.fluid_tick_count);
+        chunk.surface_height_cache = self.surface_height_cache;
+        chunk.aquifer_sampler = self.aquifer_sampler;
+
+        if let Some(vanilla) = vanilla {
+            if chunk.flat_surface_wg_height_map[0] == i16::MIN {
+                chunk.prime_heightmaps();
+                chunk.snapshot_wg_heightmaps();
+            }
+            for ((x, y, z), state) in vanilla.blocks {
+                chunk.set_block_state(x, y, z, state.to_state());
+            }
+            chunk.pending_block_entities.extend(vanilla.block_entities);
+            chunk.pending_structure_entities.extend(vanilla.entities);
+            chunk.fluid_ticks.extend(vanilla.fluid_ticks);
+            chunk.stage = vanilla.stage;
+        }
+    }
+}
+
+#[derive(Default)]
+struct VanillaFeatureWrites {
+    blocks: FxHashSet<(i32, i32, i32)>,
+    guest_block_entities: std::ops::Range<usize>,
+    // A loot marker can update a block entity the guest had queued before vanilla ran.
+    loot_nbt: Vec<(usize, NbtCompound)>,
+}
+
+/// Marks the start of vanilla decoration on a chunk that already has uncommitted guest edits.
+pub struct VanillaFeatureCheckpoint {
+    block_entities: usize,
+    entities: usize,
+    fluid_ticks: usize,
+}
+
+impl VanillaFeatureCheckpoint {
+    /// Retains writes made by vanilla, including writes equal to a preceding guest write.
+    #[must_use]
+    pub fn finish(self, chunk: &mut ProtoChunk) -> VanillaFeatureEdits {
+        let writes = chunk.feature_writes.take().unwrap_or_default();
+        let mut block_entities = chunk.pending_block_entities[self.block_entities..].to_vec();
+        for (offset, (index, nbt)) in writes.loot_nbt.into_iter().enumerate() {
+            block_entities.insert(index - self.block_entities + offset, nbt);
+        }
+        VanillaFeatureEdits {
+            blocks: writes
+                .blocks
+                .into_iter()
+                .map(|(x, y, z)| {
+                    let state = chunk.get_block_state_raw(x, y - chunk.bottom_y() as i32, z);
+                    ((x, y, z), state)
+                })
+                .collect(),
+            block_entities,
+            entities: chunk.pending_structure_entities[self.entities..].to_vec(),
+            fluid_ticks: chunk.fluid_ticks[self.fluid_ticks..].to_vec(),
+            stage: chunk.stage,
+        }
+    }
 }
 
 pub struct TerrainCache {
@@ -226,6 +370,23 @@ impl ProtoChunk {
                     .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
                 (shape.height, shape.min_y, noise_gen.settings.sea_level)
             }
+            super::generator::WorldGenerator::Hybrid(hybrid) => {
+                hybrid.vanilla.as_deref().map_or_else(
+                    || {
+                        let sea_level =
+                            pumpkin_data::noise_settings::NoiseSettings::from_dimension(dimension)
+                                .sea_level;
+                        (height, bottom_y, sea_level)
+                    },
+                    |noise_gen| {
+                        let shape = noise_gen
+                            .settings
+                            .shape
+                            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
+                        (shape.height, shape.min_y, noise_gen.settings.sea_level)
+                    },
+                )
+            }
             super::generator::WorldGenerator::Flat(_)
             | super::generator::WorldGenerator::Custom(_) => (height, bottom_y, 63),
         };
@@ -234,6 +395,7 @@ impl ProtoChunk {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.default_block,
             super::generator::WorldGenerator::Flat(_) => Block::AIR.default_state,
             super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.default_block(),
+            super::generator::WorldGenerator::Hybrid(hybrid) => hybrid.default_block(),
         };
         let biome_mixer_seed = match generator {
             super::generator::WorldGenerator::Noise(noise_gen) => noise_gen.biome_mixer_seed,
@@ -241,6 +403,7 @@ impl ProtoChunk {
                 crate::biome::hash_seed(flat_gen.seed)
             }
             super::generator::WorldGenerator::Custom(custom_gen) => custom_gen.biome_mixer_seed(),
+            super::generator::WorldGenerator::Hybrid(hybrid) => hybrid.biome_mixer_seed(),
         };
 
         let default_heightmap = [(bottom_y as i16) - 1; CHUNK_AREA];
@@ -251,6 +414,7 @@ impl ProtoChunk {
             default_block,
             biome_mixer_seed,
             flat_block_map: Vec::new(),
+            feature_writes: None,
             flat_biome_map: vec![
                 Biome::PLAINS.id;
                 biome_coords::from_block(CHUNK_DIM as i32) as usize
@@ -433,16 +597,15 @@ impl ProtoChunk {
 
         let saved_stage = StagedChunkEnum::from(chunk_data.status);
         proto_chunk.stage = saved_stage;
-        if let super::generator::WorldGenerator::Noise(generator) = generator
-            && (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage)
-        {
+        if (StagedChunkEnum::StructureStart..StagedChunkEnum::Features).contains(&saved_stage) {
             // Structure starts and references are currently transient proto-chunk data.
             // Rebuild them when resuming a partially generated chunk so structures that
             // cross chunk boundaries are not truncated at the unload boundary.
             proto_chunk.stage = StagedChunkEnum::Biomes;
-            proto_chunk.set_structure_starts(generator);
+            generator.with_structure_context(|ctx| proto_chunk.set_structure_starts_in(ctx));
             if saved_stage >= StagedChunkEnum::StructureReferences {
-                proto_chunk.set_structure_references(generator);
+                generator
+                    .with_structure_context(|ctx| proto_chunk.set_structure_references_in(ctx));
             }
             proto_chunk.stage = saved_stage;
         }
@@ -477,6 +640,42 @@ impl ProtoChunk {
 
     pub fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.pending_block_entities.push(nbt);
+    }
+
+    /// Sets a generated chest's loot, retaining a vanilla-owned entry if a guest's NBT is undone.
+    pub fn set_structure_chest_loot(&mut self, pos: Vector3<i32>, loot: &str, seed: i64) {
+        let block_entity_count = self.pending_block_entities.len();
+        let chest_nbt = || {
+            let mut nbt = NbtCompound::new();
+            nbt.put_string("id", "minecraft:chest".to_string());
+            nbt.put_int("x", pos.x);
+            nbt.put_int("y", pos.y);
+            nbt.put_int("z", pos.z);
+            nbt.put_string("LootTable", loot.to_string());
+            nbt.put_long("LootTableSeed", seed);
+            nbt
+        };
+
+        if let Some((index, existing)) =
+            self.pending_block_entities
+                .iter_mut()
+                .enumerate()
+                .find(|(_, nbt)| {
+                    nbt.get_int("x") == Some(pos.x)
+                        && nbt.get_int("y") == Some(pos.y)
+                        && nbt.get_int("z") == Some(pos.z)
+                })
+        {
+            existing.put_string("LootTable", loot.to_string());
+            existing.put_long("LootTableSeed", seed);
+            if let Some(writes) = self.feature_writes.as_mut()
+                && writes.guest_block_entities.contains(&index)
+            {
+                writes.loot_nbt.push((block_entity_count, chest_nbt()));
+            }
+        } else {
+            self.add_block_entity(chest_nbt());
+        }
     }
 
     pub fn take_pending_block_entities(&mut self) -> Vec<NbtCompound> {
@@ -618,10 +817,10 @@ impl ProtoChunk {
     }
 
     pub fn prime_heightmaps(&mut self) {
-        let bottom_y = self.generation_bottom_y() as i32;
+        let bottom_y = self.bottom_y() as i32;
         let max_populated_y = bottom_y + (self.flat_block_map.len() / CHUNK_AREA) as i32 - 1;
-        let top_y = (bottom_y + self.generation_height() as i32 - 1).min(max_populated_y);
-        let default_y = (self.bottom_y() as i32 - 1) as i16;
+        let top_y = (bottom_y + self.height() as i32 - 1).min(max_populated_y);
+        let default_y = (bottom_y - 1) as i16;
 
         for lx in 0..16 {
             for lz in 0..16 {
@@ -651,29 +850,24 @@ impl ProtoChunk {
                         continue;
                     }
                     let state = state_id.to_state();
-                    if !state.is_air() {
-                        if !surface_found {
-                            self.flat_surface_height_map[index] = y as i16;
-                            surface_found = true;
-                        }
-                        let block = BlockId::from_state_id(state_id);
-                        let blocks_movement = blocks_movement(state, block);
-                        if blocks_movement && !ocean_floor_found {
-                            self.flat_ocean_floor_height_map[index] = y as i16;
-                            ocean_floor_found = true;
-                        }
-                        let is_liquid = state.is_liquid();
-                        if (blocks_movement || is_liquid) && !motion_blocking_found {
-                            self.flat_motion_blocking_height_map[index] = y as i16;
-                            motion_blocking_found = true;
-                        }
-                        if (blocks_movement || is_liquid)
-                            && !block.has_tag(tag::Block::MINECRAFT_LEAVES)
-                            && !motion_blocking_no_leaves_found
-                        {
-                            self.flat_motion_blocking_no_leaves_height_map[index] = y as i16;
-                            motion_blocking_no_leaves_found = true;
-                        }
+                    let block = BlockId::from_state_id(state_id);
+                    let counts = |kind| Self::counts_for_heightmap(kind, state, block);
+                    if !surface_found && counts(HeightMap::WorldSurface) {
+                        self.flat_surface_height_map[index] = y as i16;
+                        surface_found = true;
+                    }
+                    if !ocean_floor_found && counts(HeightMap::OceanFloor) {
+                        self.flat_ocean_floor_height_map[index] = y as i16;
+                        ocean_floor_found = true;
+                    }
+                    if !motion_blocking_found && counts(HeightMap::MotionBlocking) {
+                        self.flat_motion_blocking_height_map[index] = y as i16;
+                        motion_blocking_found = true;
+                    }
+                    if !motion_blocking_no_leaves_found && counts(HeightMap::MotionBlockingNoLeaves)
+                    {
+                        self.flat_motion_blocking_no_leaves_height_map[index] = y as i16;
+                        motion_blocking_no_leaves_found = true;
                     }
                     if surface_found
                         && ocean_floor_found
@@ -683,6 +877,23 @@ impl ProtoChunk {
                         break;
                     }
                 }
+            }
+        }
+    }
+
+    /// Whether `state` of `block` raises heightmap `kind` to its height.
+    #[must_use]
+    pub fn counts_for_heightmap(kind: HeightMap, state: &BlockState, block: BlockId) -> bool {
+        if state.is_air() {
+            return false;
+        }
+        match kind {
+            HeightMap::WorldSurfaceWg | HeightMap::WorldSurface => true,
+            HeightMap::OceanFloorWg | HeightMap::OceanFloor => blocks_movement(state, block),
+            HeightMap::MotionBlocking => blocks_movement(state, block) || state.is_liquid(),
+            HeightMap::MotionBlockingNoLeaves => {
+                (blocks_movement(state, block) || state.is_liquid())
+                    && !block.has_tag(tag::Block::MINECRAFT_LEAVES)
             }
         }
     }
@@ -804,6 +1015,9 @@ impl ProtoChunk {
         }
 
         let index = Self::local_pos_to_block_index(local_x, local_y, local_z);
+        if let Some(writes) = self.feature_writes.as_mut() {
+            writes.blocks.insert((local_x, y, local_z));
+        }
         if index >= self.flat_block_map.len() {
             if block_state.id == BlockStateId::AIR {
                 return;
@@ -1399,6 +1613,31 @@ impl ProtoChunk {
         }
     }
 
+    /// Places the structure pieces that reach into the center chunk, without decorating it.
+    pub fn generate_structures<T: GenerationCache>(
+        cache: &mut T,
+        block_registry: &dyn WorldPortalExt,
+        random_config: &GlobalRandomConfig,
+    ) {
+        let (center_x, center_z) = {
+            let chunk = cache.get_center_chunk();
+            (chunk.x, chunk.z)
+        };
+        let start_block_x = chunk_pos::start_block_x(center_x);
+        let start_block_z = chunk_pos::start_block_z(center_z);
+        let population_seed =
+            WorldgenRandom::get_population_seed(random_config.seed, start_block_x, start_block_z);
+        for step in 0..11 {
+            Self::generate_structure_step(
+                cache,
+                block_registry,
+                step,
+                population_seed,
+                random_config.seed as i64,
+            );
+        }
+    }
+
     pub fn generate_features_and_structure<T: GenerationCache>(
         cache: &mut T,
         block_registry: &dyn WorldPortalExt,
@@ -1642,17 +1881,29 @@ impl ProtoChunk {
 
     /// Creates the structure starts owned by this chunk.
     pub fn set_structure_starts(&mut self, generator: &super::generator::VanillaGenerator) {
+        self.set_structure_starts_in(StructureContext {
+            generator,
+            starts: generator.global_structure_cache.structure_starts(),
+            height_sampler: &mut NoiseHeightSampler::new(generator),
+            biome_supplier: &generator.biome_supplier,
+        });
+    }
+
+    /// Creates the structure starts owned by this chunk in `ctx`'s terrain and biomes.
+    pub fn set_structure_starts_in(&mut self, ctx: StructureContext<'_>) {
         debug_assert_eq!(self.stage, StagedChunkEnum::Biomes);
+        let StructureContext {
+            generator,
+            starts,
+            height_sampler,
+            biome_supplier,
+        } = ctx;
         let random_config = &generator.random_config;
-        let settings = generator.settings;
         let global_cache = &generator.global_structure_cache;
         let calculator = &generator.structure_calculator;
 
         let seed = random_config.seed;
 
-        let mut height_sampler: Option<
-            crate::generation::structure::height_sampler::NoiseHeightSampler,
-        > = None;
         let mut multi_noise_sampler: Option<MultiNoiseSampler<'_>> = None;
 
         for (i, set) in StructureSet::ALL.iter().enumerate() {
@@ -1668,11 +1919,11 @@ impl ProtoChunk {
             if set.structures.len() == 1 {
                 if let Some(entry) = set.structures.first() {
                     self.try_set_structure_start(
-                        global_cache,
-                        settings.sea_level,
+                        starts,
                         entry,
                         generator,
-                        &mut height_sampler,
+                        height_sampler,
+                        biome_supplier,
                         &mut multi_noise_sampler,
                     );
                 }
@@ -1681,11 +1932,11 @@ impl ProtoChunk {
 
             for entry in Self::weighted_structure_order(set.structures, seed, self.x, self.z) {
                 if self.try_set_structure_start(
-                    global_cache,
-                    settings.sea_level,
+                    starts,
                     &entry,
                     generator,
-                    &mut height_sampler,
+                    height_sampler,
+                    biome_supplier,
                     &mut multi_noise_sampler,
                 ) {
                     break;
@@ -1698,51 +1949,35 @@ impl ProtoChunk {
     /// Attempts to create and store the selected structure start in this chunk.
     fn try_set_structure_start<'a>(
         &mut self,
-        global_cache: &GlobalStructureCache,
-        sea_level: i32,
+        starts: &StructureStartCache,
         entry: &WeightedEntry,
         generator: &'a super::generator::VanillaGenerator,
-        height_sampler: &mut Option<
-            crate::generation::structure::height_sampler::NoiseHeightSampler<'a>,
-        >,
+        height_sampler: &mut dyn HeightSampler,
+        biome_supplier: &dyn BiomeSupplier,
         multi_noise_sampler: &mut Option<MultiNoiseSampler<'a>>,
     ) -> bool {
         let chunk_x = self.x;
         let chunk_z = self.z;
         let min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
         let height = self.generation_height().min(self.height());
-        let position =
-            global_cache.get_or_compute_structure_start(entry.structure, chunk_x, chunk_z, || {
-                let hs = height_sampler.get_or_insert_with(|| {
-                    crate::generation::structure::height_sampler::NoiseHeightSampler::new(generator)
-                });
-                let mns = multi_noise_sampler.get_or_insert_with(|| {
-                    MultiNoiseSampler::generate(&generator.base_router.multi_noise)
-                });
-                let structure = Structure::get(&entry.structure);
-                let context = StructureGeneratorContext {
-                    seed: generator.random_config.seed as i64,
-                    chunk_x,
-                    chunk_z,
-                    random: create_chunk_random(
-                        generator.random_config.seed as i64,
-                        chunk_x,
-                        chunk_z,
-                    ),
-                    sea_level,
-                    min_y,
-                    height,
-                    height_sampler: Some(hs),
-                    structure_key: Some(entry.structure),
-                };
-                lazily_generate_structure(
-                    &entry.structure,
-                    structure,
-                    context,
-                    &generator.biome_supplier,
-                    mns,
-                )
+        let position = starts.get_or_compute(entry.structure, chunk_x, chunk_z, || {
+            let mns = multi_noise_sampler.get_or_insert_with(|| {
+                MultiNoiseSampler::generate(&generator.base_router.multi_noise)
             });
+            let structure = Structure::get(&entry.structure);
+            let context = StructureGeneratorContext {
+                seed: generator.random_config.seed as i64,
+                chunk_x,
+                chunk_z,
+                random: create_chunk_random(generator.random_config.seed as i64, chunk_x, chunk_z),
+                sea_level: generator.settings.sea_level,
+                min_y,
+                height,
+                height_sampler: Some(height_sampler),
+                structure_key: Some(entry.structure),
+            };
+            lazily_generate_structure(&entry.structure, structure, context, biome_supplier, mns)
+        });
 
         if let Some(pos) = position {
             self.structure_starts
@@ -1756,13 +1991,19 @@ impl ProtoChunk {
     /// into the chunk at `chunk_x`, `chunk_z`.
     #[expect(clippy::too_many_lines)]
     pub(crate) fn structure_references_in_chunk(
-        generator: &super::generator::VanillaGenerator,
+        ctx: StructureContext<'_>,
         chunk_x: i32,
         chunk_z: i32,
         chunk_min_y: i32,
         chunk_height: u16,
         wanted: impl Fn(StructureKeys) -> bool,
     ) -> Vec<(StructureKeys, Arc<Mutex<StructurePiecesCollector>>)> {
+        let StructureContext {
+            generator,
+            starts,
+            height_sampler,
+            biome_supplier,
+        } = ctx;
         let random_config = &generator.random_config;
         let settings = generator.settings;
         let noise_router = &generator.base_router;
@@ -1776,11 +2017,9 @@ impl ProtoChunk {
 
         let seed = random_config.seed as i64;
 
-        let base_supplier: &dyn BiomeSupplier = &generator.biome_supplier;
         let blender = Blender::empty();
-        let biome_supplier = blender.get_biome_supplier(base_supplier);
+        let biome_supplier = blender.get_biome_supplier(biome_supplier);
         let mut multi_noise_sampler = None;
-        let mut height_sampler = None;
 
         let mut references = Vec::new();
         let mut candidate_chunks = Vec::with_capacity(4);
@@ -1858,16 +2097,11 @@ impl ProtoChunk {
                     // world seed, so cache it: otherwise every surrounding chunk whose
                     // references overlap it would re-run the (expensive) jigsaw
                     // expansion. `context` is only built on a cache miss.
-                    let start_data = global_cache.get_or_compute_structure_start(
+                    let start_data = starts.get_or_compute(
                         entry.structure,
                         candidate_chunk_x,
                         candidate_chunk_z,
                         || {
-                            let hs = height_sampler.get_or_insert_with(|| {
-                                crate::generation::structure::height_sampler::NoiseHeightSampler::new(
-                                    generator,
-                                )
-                            });
                             let mns = multi_noise_sampler.get_or_insert_with(|| {
                                 MultiNoiseSampler::generate(&noise_router.multi_noise)
                             });
@@ -1883,7 +2117,7 @@ impl ProtoChunk {
                                 sea_level: settings.sea_level,
                                 min_y: chunk_min_y,
                                 height: chunk_height,
-                                height_sampler: Some(hs),
+                                height_sampler: Some(&mut *height_sampler),
                                 structure_key: Some(entry.structure),
                             };
                             lazily_generate_structure(
@@ -1915,6 +2149,16 @@ impl ProtoChunk {
 
     /// Adds references to nearby structure starts that intersect this chunk.
     pub fn set_structure_references(&mut self, generator: &super::generator::VanillaGenerator) {
+        self.set_structure_references_in(StructureContext {
+            generator,
+            starts: generator.global_structure_cache.structure_starts(),
+            height_sampler: &mut NoiseHeightSampler::new(generator),
+            biome_supplier: &generator.biome_supplier,
+        });
+    }
+
+    /// Adds references to nearby structure starts in `ctx` that intersect this chunk.
+    pub fn set_structure_references_in(&mut self, ctx: StructureContext<'_>) {
         debug_assert_eq!(self.stage, StagedChunkEnum::StructureStart);
         // Matches vanilla WorldGenerationContext:
         // minY = Math.max(heightAccessor.getMinY(), generator.getMinY())
@@ -1922,7 +2166,7 @@ impl ProtoChunk {
         let chunk_min_y = (self.generation_bottom_y() as i32).max(self.bottom_y() as i32);
         let chunk_height = self.generation_height().min(self.height());
         let references = Self::structure_references_in_chunk(
-            generator,
+            ctx,
             self.x,
             self.z,
             chunk_min_y,
