@@ -15,7 +15,7 @@ use pumpkin_data::{
     tracked_data,
 };
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::{Difficulty, math::position::BlockPos};
+use pumpkin_util::Difficulty;
 
 use crate::entity::ai::behavior::fleeing::{self, Flee};
 use crate::entity::ai::behavior::hunting::{self, Hunt};
@@ -179,10 +179,6 @@ impl Mob for IllusionerEntity {
 
     fn get_ambient_sound(&self) -> Option<Sound> {
         Some(Sound::EntityIllusionerAmbient)
-    }
-
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        super::monster_walk_target_value(self, pos)
     }
 
     fn can_attack(&self, target: &dyn EntityBase) -> bool {
