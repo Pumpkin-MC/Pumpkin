@@ -6345,6 +6345,7 @@ impl World {
     pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base = entity.get_entity();
         // Prevent reentrant or concurrent same-UUID spawns through tracking and rider registration.
+        // The live registration map below rejects sequential duplicates.
         let Some(_pending_uuid) = self.try_claim_entity_uuid(base.entity_uuid) else {
             return false;
         };
