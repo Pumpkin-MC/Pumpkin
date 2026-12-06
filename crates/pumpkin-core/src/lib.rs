@@ -231,6 +231,14 @@ pub fn stop_or_exit_server() {
 /// Runs one Java connection from handshake to disconnect: login, configuration, play, and the
 /// player save when they leave.
 pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConnection) {
+    #[cfg(all(feature = "monitoring", target_os = "linux"))]
+    let _tcp_probe = pending.tcp_probe.take();
+    #[cfg(feature = "monitoring")]
+    let network = pending.network_metrics.clone();
+    #[cfg(feature = "monitoring")]
+    let _connection = network.as_ref().map(|metrics| metrics.accept());
+    #[cfg(feature = "monitoring")]
+    let login_started = network.as_ref().map(|_| std::time::Instant::now());
     // Stop waiting on a pending login once this server stops
     let login_result = select! {
         result = pending.handle_login_sequence(&server) => result,
@@ -242,6 +250,11 @@ pub async fn serve_java_connection(server: Arc<Server>, mut pending: PendingConn
             pending.close();
         }
         PacketHandlerResult::ReadyToPlay(profile, config) => {
+            #[cfg(feature = "monitoring")]
+            if let (Some(metrics), Some(start)) = (&network, login_started) {
+                use pumpkin_protocol::monitoring::{CodecObserver, Stage};
+                metrics.duration(Stage::Login, start.elapsed());
+            }
             let mut java_client =
                 JavaClient::from_pending(pending, profile.clone(), config.clone());
             java_client.start_outgoing_packet_task();
@@ -748,6 +761,16 @@ impl PumpkinServer {
     fn spawn_bedrock_client_task(&self, client: Arc<BedrockClient>, tasks: &Arc<TaskTracker>) {
         let server = self.server.clone();
         tasks.spawn(async move {
+            #[cfg(feature = "monitoring")]
+            let _connection = client
+                .network_metrics
+                .as_ref()
+                .map(|metrics| metrics.accept());
+            #[cfg(feature = "monitoring")]
+            let login_started = client
+                .network_metrics
+                .as_ref()
+                .map(|_| std::time::Instant::now());
             let login_result = client.handle_login_sequence(&server).await;
             match login_result {
                 PacketHandlerResult::Stop => {
@@ -755,6 +778,11 @@ impl PumpkinServer {
                     client.await_tasks().await;
                 }
                 PacketHandlerResult::ReadyToPlay(profile, config) => {
+                    #[cfg(feature = "monitoring")]
+                    if let (Some(metrics), Some(start)) = (&client.network_metrics, login_started) {
+                        use pumpkin_protocol::monitoring::{CodecObserver, Stage};
+                        metrics.duration(Stage::Login, start.elapsed());
+                    }
                     if let Some((player, _world)) = server.add_player(
                         Arc::new(ClientPlatform::Bedrock(client.clone())),
                         profile,

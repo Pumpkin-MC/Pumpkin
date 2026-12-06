@@ -4,6 +4,9 @@ use aes::cipher::KeyIvInit;
 use bytes::BytesMut;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
+#[cfg(feature = "monitoring")]
+use crate::monitoring::{CodecObserver, Stage, Timer};
+
 use crate::{
     Aes128Cfb8Dec, CompressionThreshold, MAX_PACKET_DATA_SIZE, MAX_PACKET_SIZE, PacketDecodeError,
     RawPacket, ReadingError, StreamDecryptor, VarInt,
@@ -51,6 +54,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for DecryptionReader<R> {
 /// Supports Aes128 Encryption
 pub struct TCPNetworkDecoder<R: AsyncRead + Unpin> {
     reader: Option<DecryptionReader<R>>,
+    #[cfg(feature = "monitoring")]
+    observer: Option<std::sync::Arc<dyn CodecObserver>>,
     compression: Option<CompressionThreshold>,
     payload_scratch: BytesMut,
     compressed_scratch: Vec<u8>,
@@ -60,10 +65,18 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
     pub fn new(reader: R) -> Self {
         Self {
             reader: Some(DecryptionReader::None(reader)),
+            #[cfg(feature = "monitoring")]
+            observer: None,
             compression: None,
             payload_scratch: BytesMut::new(),
             compressed_scratch: Vec::new(),
         }
+    }
+
+    /// Installs an observer for this connection.
+    #[cfg(feature = "monitoring")]
+    pub fn set_observer(&mut self, observer: std::sync::Arc<dyn CodecObserver>) {
+        self.observer = Some(observer);
     }
 
     pub const fn set_compression(&mut self, threshold: CompressionThreshold) {
@@ -85,7 +98,14 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
             .map_err(|_| PacketDecodeError::Message("Invalid key".into()))?;
 
         if let Some(reader) = self.reader.take() {
-            self.reader = Some(reader.upgrade(cipher));
+            let reader = reader.upgrade(cipher);
+            #[cfg(feature = "monitoring")]
+            let mut reader = reader;
+            #[cfg(feature = "monitoring")]
+            if let DecryptionReader::Decrypt(decryptor) = &mut reader {
+                decryptor.observer.clone_from(&self.observer);
+            }
+            self.reader = Some(reader);
         }
         Ok(())
     }
@@ -104,6 +124,10 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
                 err => PacketDecodeError::MalformedLength(err.to_string()),
             })?;
 
+        #[cfg(feature = "monitoring")]
+        let wire_bytes = (packet_len.0 as u64).saturating_add(packet_len.written_size() as u64);
+        #[cfg(feature = "monitoring")]
+        let _timer = Timer::start(self.observer.as_deref(), Stage::Decoding);
         let packet_len = packet_len.0 as u64;
 
         if !(0..=MAX_PACKET_SIZE).contains(&packet_len) {
@@ -129,6 +153,8 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
                     .await
                     .map_err(|err| PacketDecodeError::FailedDecompression(err.to_string()))?;
 
+                #[cfg(feature = "monitoring")]
+                let decompress = Timer::start(self.observer.as_deref(), Stage::Decompression);
                 self.payload_scratch.clear();
                 self.payload_scratch.reserve(decompressed_length);
                 let mut decoder = flate2::read::ZlibDecoder::new(&self.compressed_scratch[..])
@@ -152,6 +178,8 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
                     )));
                 }
 
+                #[cfg(feature = "monitoring")]
+                drop(decompress);
                 let mut cursor = std::io::Cursor::new(&self.payload_scratch[..]);
                 let packet_id = VarInt::decode(&mut cursor)
                     .map_err(|_| PacketDecodeError::DecodeID)?
@@ -164,6 +192,10 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
                     .split_to(self.payload_scratch.len())
                     .freeze();
 
+                #[cfg(feature = "monitoring")]
+                if let Some(observer) = &self.observer {
+                    observer.received(1, wire_bytes);
+                }
                 return Ok(RawPacket {
                     id: packet_id,
                     payload,
@@ -202,6 +234,10 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
                 .split_to(self.payload_scratch.len())
                 .freeze();
 
+            #[cfg(feature = "monitoring")]
+            if let Some(observer) = &self.observer {
+                observer.received(1, wire_bytes);
+            }
             return Ok(RawPacket {
                 id: packet_id,
                 payload,
@@ -235,6 +271,10 @@ impl<R: AsyncRead + Unpin> TCPNetworkDecoder<R> {
             .split_to(self.payload_scratch.len())
             .freeze();
 
+        #[cfg(feature = "monitoring")]
+        if let Some(observer) = &self.observer {
+            observer.received(1, wire_bytes);
+        }
         Ok(RawPacket {
             id: packet_id,
             payload,
