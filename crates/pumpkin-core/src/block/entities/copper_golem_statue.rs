@@ -1,7 +1,6 @@
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::text::TextComponent;
-use pumpkin_util::version::JavaMinecraftVersion;
 use std::sync::Mutex;
 
 use super::BlockEntity;
@@ -84,10 +83,7 @@ impl CopperGolemStatueBlockEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone()?;
         let mut components = NbtCompound::new();
-        components.put(
-            CUSTOM_NAME_COMPONENT,
-            name.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
-        );
+        components.put(CUSTOM_NAME_COMPONENT, name.to_nbt_tag());
         Some(components)
     }
 }

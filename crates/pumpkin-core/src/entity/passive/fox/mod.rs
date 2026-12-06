@@ -969,7 +969,6 @@ mod tests {
     use pumpkin_util::math::boundingbox::BoundingBox;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
-    use pumpkin_util::version::JavaMinecraftVersion;
     use pumpkin_world::chunk::ChunkData;
     use pumpkin_world::world::BlockFlags;
 
@@ -1014,10 +1013,7 @@ mod tests {
         let world = world(&folder);
         let fox = spawn_fox(&world, 0.5, 64.0, 0.5);
 
-        let baseline = fox
-            .get_entity()
-            .synched_data
-            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3);
+        let baseline = fox.get_entity().synched_data.get_non_default_values();
         assert_eq!(
             baseline.as_deref(),
             Some(&[15u8, 0, 8, 255][..]),
@@ -1040,10 +1036,7 @@ mod tests {
             "trusted UUIDs must dirty tracked data"
         );
 
-        let packed = fox
-            .get_entity()
-            .synched_data
-            .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3);
+        let packed = fox.get_entity().synched_data.get_non_default_values();
         assert_ne!(packed, baseline, "trusted UUIDs must sync to tracked data");
 
         fox.set_variant(FoxVariant::Snow);
@@ -1065,7 +1058,7 @@ mod tests {
             restored
                 .get_entity()
                 .synched_data
-                .get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3)
+                .get_non_default_values()
                 .is_some()
         );
 

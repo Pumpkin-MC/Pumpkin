@@ -2,10 +2,7 @@ use pumpkin_data::packet::clientbound::play::MOVE_MINECART_ALONG_TRACK;
 use pumpkin_macros::java_packet;
 
 use crate::{ClientPacket, codec::var_int::VarInt, ser::NetworkWriteExt};
-use pumpkin_util::{
-    math::{pack_degrees, vector3::Vector3},
-    version::JavaMinecraftVersion,
-};
+use pumpkin_util::math::{pack_degrees, vector3::Vector3};
 
 /// Vanilla `NewMinecartBehavior.MinecartStep`.
 #[derive(Clone, Copy)]
@@ -34,7 +31,6 @@ impl ClientPacket for CMoveMinecartAlongTrack<'_> {
     fn write_packet_data(
         &self,
         mut write: impl std::io::Write,
-        _version: &JavaMinecraftVersion,
     ) -> Result<(), crate::ser::WritingError> {
         write.write_var_int(&self.entity_id)?;
         write.write_var_int(&VarInt(self.steps.len() as i32))?;
@@ -69,7 +65,7 @@ mod tests {
         };
         let mut buf = Vec::new();
         CMoveMinecartAlongTrack::new(VarInt(5), &[step])
-            .write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_3)
+            .write_packet_data(&mut buf)
             .unwrap();
         // id, step count, six doubles, `ROTATION_BYTE` yaw and pitch, float weight.
         assert_eq!(buf.len(), 1 + 1 + 6 * 8 + 2 + 4);

@@ -4,7 +4,7 @@ use crate::{
 };
 use pumpkin_data::packet::clientbound::play::GAME_TEST_HIGHLIGHT_POS;
 use pumpkin_macros::java_packet;
-use pumpkin_util::{math::position::BlockPos, version::JavaMinecraftVersion};
+use pumpkin_util::math::position::BlockPos;
 
 #[java_packet(GAME_TEST_HIGHLIGHT_POS)]
 pub struct CGameTestHighlightPos<'a> {
@@ -27,12 +27,8 @@ impl<'a> CGameTestHighlightPos<'a> {
 }
 
 impl ClientPacket for CGameTestHighlightPos<'_> {
-    fn write_packet_data(
-        &self,
-        mut write: impl std::io::Write,
-        version: &JavaMinecraftVersion,
-    ) -> Result<(), WritingError> {
-        write.write_block_pos(&self.pos, version)?;
+    fn write_packet_data(&self, mut write: impl std::io::Write) -> Result<(), WritingError> {
+        write.write_block_pos(&self.pos)?;
         write.write_i32_be(self.color)?;
         write.write_string(self.label)?;
         write.write_i32_be(self.duration_ms)?;
@@ -41,9 +37,9 @@ impl ClientPacket for CGameTestHighlightPos<'_> {
 }
 
 impl<'a> ServerPacket<'a> for CGameTestHighlightPos<'a> {
-    fn read(bytebuf: &mut &'a [u8], version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
+    fn read(bytebuf: &mut &'a [u8]) -> Result<Self, ReadingError> {
         Ok(Self {
-            pos: bytebuf.get_block_pos(version)?,
+            pos: bytebuf.get_block_pos()?,
             color: bytebuf.get_i32_be()?,
             label: bytebuf.get_str_borrowed()?,
             duration_ms: bytebuf.get_i32_be()?,
@@ -69,22 +65,18 @@ impl CGameTestRelativePos {
 }
 
 impl ClientPacket for CGameTestRelativePos {
-    fn write_packet_data(
-        &self,
-        mut write: impl std::io::Write,
-        version: &JavaMinecraftVersion,
-    ) -> Result<(), WritingError> {
-        write.write_block_pos(&self.absolute_pos, version)?;
-        write.write_block_pos(&self.relative_pos, version)?;
+    fn write_packet_data(&self, mut write: impl std::io::Write) -> Result<(), WritingError> {
+        write.write_block_pos(&self.absolute_pos)?;
+        write.write_block_pos(&self.relative_pos)?;
         Ok(())
     }
 }
 
 impl<'a> ServerPacket<'a> for CGameTestRelativePos {
-    fn read(bytebuf: &mut &'a [u8], version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
+    fn read(bytebuf: &mut &'a [u8]) -> Result<Self, ReadingError> {
         Ok(Self {
-            absolute_pos: bytebuf.get_block_pos(version)?,
-            relative_pos: bytebuf.get_block_pos(version)?,
+            absolute_pos: bytebuf.get_block_pos()?,
+            relative_pos: bytebuf.get_block_pos()?,
         })
     }
 }
@@ -95,12 +87,11 @@ mod tests {
 
     #[test]
     fn relative_pos_uses_two_block_positions() -> Result<(), Box<dyn std::error::Error>> {
-        let version = JavaMinecraftVersion::V_26_3;
         let packet = CGameTestRelativePos::new(BlockPos::new(1, 2, 3), BlockPos::new(4, 5, 6));
         let mut bytes = Vec::new();
-        packet.write_packet_data(&mut bytes, &version)?;
+        packet.write_packet_data(&mut bytes)?;
         assert_eq!(bytes, [0, 0, 0, 64, 0, 0, 48, 2, 0, 0, 1, 0, 0, 0, 96, 5]);
-        let decoded = CGameTestRelativePos::read(&mut bytes.as_slice(), &version)?;
+        let decoded = CGameTestRelativePos::read(&mut bytes.as_slice())?;
         assert_eq!(decoded.absolute_pos, packet.absolute_pos);
         assert_eq!(decoded.relative_pos, packet.relative_pos);
         Ok(())

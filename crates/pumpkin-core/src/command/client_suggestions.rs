@@ -478,13 +478,12 @@ mod tests {
 
     use arc_swap::ArcSwap;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-    use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::{
         ConnectionState,
         java::{
             client::play::CCommands, packet_decoder::TCPNetworkDecoder, server::play::SChatCommand,
         },
-        packet::MultiVersionJavaPacket,
+        packet::JavaPacket,
         ser::NetworkReadExt,
     };
     use pumpkin_util::GameMode;
@@ -663,7 +662,7 @@ mod tests {
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let packet =
             tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
-        assert_eq!(packet.id, CCommands::to_id(CURRENT_MC_VERSION));
+        assert_eq!(packet.id, CCommands::PACKET_ID);
 
         let mut cursor = &packet.payload[..];
         let node_count = cursor.get_var_int()?.0;
