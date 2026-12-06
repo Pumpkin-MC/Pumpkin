@@ -368,9 +368,9 @@ impl Raider for PillagerEntity {
         let world = self.get_entity().world.load_full();
         let difficulty = world.level_info.load().difficulty;
         let enchant_odds = match difficulty {
-            Difficulty::Normal => 0.25_f32,
-            Difficulty::Hard => 0.5_f32,
-            Difficulty::Peaceful | Difficulty::Easy => 0.0_f32,
+            Difficulty::Normal => 0.25f32,
+            Difficulty::Hard => 0.5f32,
+            Difficulty::Peaceful | Difficulty::Easy => 0.0f32,
         };
         if self.get_random().random::<f32>() > enchant_odds {
             return;
