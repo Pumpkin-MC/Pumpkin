@@ -16,6 +16,7 @@ mod doors_and_gates;
 mod doors_trapdoors_gates_variants;
 mod entities_and_ai;
 mod fluids_and_sponge;
+mod fox;
 mod furnace_smelting;
 mod goat;
 mod golems;
@@ -84,6 +85,9 @@ static REGISTER_BUILTIN_TEST_FUNCTIONS: Once = Once::new();
 pub fn ensure_builtin_test_functions_registered() {
     REGISTER_BUILTIN_TEST_FUNCTIONS.call_once(|| {
         register_test_function("pumpkin:allay_interaction", allay_interaction::test_allay_interaction);
+        register_test_function("pumpkin:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
+        register_test_function("pumpkin:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);
+        register_test_function("pumpkin:fox_trust_and_breeding_inheritance", fox::test_fox_trust_and_breeding_inheritance);
         register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);
         register_test_function("pumpkin:goat_rams_target_with_damage_and_knockback", goat::test_goat_rams_target_with_damage_and_knockback);
         register_test_function("pumpkin:goat_snaps_horn_on_block", goat::test_goat_snaps_horn_on_block);

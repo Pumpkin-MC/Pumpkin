@@ -445,13 +445,7 @@ impl CommandExecutor for LootExecutor {
                                 .as_ref()
                                 .map(|player| player.as_ref() as &dyn crate::entity::EntityBase),
                             position: Some(entity.get_entity().pos.load()),
-                            is_on_fire: Some(
-                                entity
-                                    .get_entity()
-                                    .fire_ticks
-                                    .load(std::sync::atomic::Ordering::Relaxed)
-                                    > 0,
-                            ),
+                            is_on_fire: Some(entity.is_on_fire()),
                             ..params.clone()
                         };
                         let seed: i64 = rand::random();
