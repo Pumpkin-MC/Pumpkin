@@ -33,6 +33,7 @@ use crate::entity::ai::pathfinder::{Navigator, NavigatorGoal};
 use crate::entity::ai::util::default_random_pos;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::lightning::LightningBoltEntity;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -331,15 +332,14 @@ impl Mob for TurtleEntity {
         Some(self)
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        let world = self.get_entity().world.load();
-        if !self.is_going_home() && world.get_fluid(pos).has_tag(&tag::Fluid::MINECRAFT_WATER) {
+    fn get_walk_target_value_in(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if !self.is_going_home() && level.get_fluid(pos).has_tag(&tag::Fluid::MINECRAFT_WATER) {
             return 10.0;
         }
-        if TurtleEggBlock::on_sand(world.as_ref(), pos) {
+        if TurtleEggBlock::on_sand(level, pos) {
             10.0
         } else {
-            world.get_pathfinding_cost_from_light_levels(pos)
+            level.get_pathfinding_cost_from_light_levels(pos)
         }
     }
 

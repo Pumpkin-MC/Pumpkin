@@ -206,7 +206,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
             spawn_pos.z,
         )) || !crate::entity::r#type::check_spawn_rules(
             entity_type,
-            world,
+            world.as_ref(),
             &BlockPos::floored_v(spawn_pos),
             world.is_thundering(),
             crate::entity::mob::spawn::EntitySpawnReason::Spawner,
