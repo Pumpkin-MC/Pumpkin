@@ -77,9 +77,7 @@ async fn spawn_vindicator(
 ) -> GameTestResult<Arc<dyn EntityBase>> {
     let vindicator = spawn(test, "minecraft:vindicator", VINDICATOR_POS).await?;
     if johnny {
-        vindicator
-            .get_entity()
-            .set_custom_name(TextComponent::text("Johnny"));
+        vindicator.set_custom_name(TextComponent::text("Johnny"));
     }
     Ok(vindicator)
 }

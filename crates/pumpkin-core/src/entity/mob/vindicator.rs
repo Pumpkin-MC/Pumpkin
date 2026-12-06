@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 
 use pumpkin_data::entity::EntityType;
@@ -6,6 +6,7 @@ use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
+use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 
 use crate::entity::ageable::AgeableMob;
@@ -43,7 +44,7 @@ const VINDICATOR_HUNTS: &[Hunt] = &[
 ];
 
 const TAG_JOHNNY: &str = "Johnny";
-pub(crate) const JOHNNY_NAME: &str = "Johnny";
+const JOHNNY_NAME: &str = "Johnny";
 /// The door break time passed to `BreakDoorGoal`; the goal still takes at least 240 ticks.
 const DOOR_BREAK_TIME: i32 = 6;
 /// `nextInt(reducedTickDelay(10))` in `VindicatorBreakDoorGoal.canUse`.
@@ -57,6 +58,7 @@ const LOOK_AT_MOB_CHANCE: f32 = 0.02;
 pub struct VindicatorEntity {
     pub mob_entity: MobEntity,
     pub raider_data: RaiderData,
+    is_johnny: AtomicBool,
 }
 
 impl VindicatorEntity {
@@ -66,6 +68,7 @@ impl VindicatorEntity {
         let vindicator = Self {
             mob_entity,
             raider_data: RaiderData::default(),
+            is_johnny: AtomicBool::new(false),
         };
         let mob_arc = Arc::new(vindicator);
         let mob_weak: Weak<dyn Mob> = {
@@ -121,7 +124,7 @@ impl VindicatorEntity {
     }
 
     fn is_johnny(&self) -> bool {
-        self.get_entity().is_johnny.load(Ordering::Relaxed)
+        self.is_johnny.load(Ordering::Relaxed)
     }
 }
 
@@ -235,8 +238,7 @@ impl JohnnyAttackGoal {
             true,
             true,
             Some(|target: &LivingEntity, _world: &World| {
-                // The only vanilla `attackable()` override.
-                target.entity.entity_type != &EntityType::ARMOR_STAND
+                target.entity.entity_type.attackable.unwrap_or(true)
             }),
         ))
     }
@@ -343,9 +345,14 @@ impl Mob for VindicatorEntity {
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.read_raider_nbt(nbt);
         // The name is already loaded here, and as in vanilla the saved flag overrides it.
-        self.get_entity()
-            .is_johnny
+        self.is_johnny
             .store(nbt.get_bool(TAG_JOHNNY).unwrap_or(false), Ordering::Relaxed);
+    }
+
+    fn on_custom_name_changed(&self, name: &TextComponent) {
+        if name.clone().get_text() == JOHNNY_NAME {
+            self.is_johnny.store(true, Ordering::Relaxed);
+        }
     }
 }
 
@@ -370,7 +377,6 @@ mod tests {
     use super::*;
     use crate::entity::ai::test_support::world;
     use pumpkin_util::math::vector3::Vector3;
-    use pumpkin_util::text::TextComponent;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -389,9 +395,7 @@ mod tests {
         let named = vindicator(&world);
 
         let rename = |vindicator: &VindicatorEntity, name: &str| {
-            vindicator
-                .get_entity()
-                .set_custom_name(TextComponent::text(name.to_owned()));
+            EntityBase::set_custom_name(vindicator, TextComponent::text(name.to_owned()));
         };
 
         rename(&named, "Bob");

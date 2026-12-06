@@ -1157,6 +1157,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().move_entity(caller, motion);
     }
 
+    /// Sets the custom name and notifies mobs that react to renames (e.g. `Vindicator.setCustomName`).
+    fn set_custom_name(&self, name: TextComponent) {
+        self.get_entity().set_custom_name(name.clone());
+        if let Some(mob) = self.get_mob() {
+            mob.on_custom_name_changed(&name);
+        }
+    }
+
     fn is_pushable(&self) -> bool {
         false
     }
@@ -1699,8 +1707,6 @@ pub struct Entity {
     pub custom_name: ArcSwap<Option<TextComponent>>,
     /// Indicates whether the entity's custom name is visible
     pub custom_name_visible: AtomicBool,
-    /// Vanilla `Vindicator.isJohnny`. It lives here so `set_custom_name` can set it.
-    pub is_johnny: AtomicBool,
     pub blocks_building: bool,
     pub silent: AtomicBool,
     pub air_supply: AtomicI32,
@@ -1991,7 +1997,6 @@ impl Entity {
             portal_manager: std::sync::Mutex::new(None),
             custom_name: ArcSwap::new(Arc::new(None)),
             custom_name_visible: AtomicBool::new(false),
-            is_johnny: AtomicBool::new(false),
             blocks_building: false,
             silent: AtomicBool::new(false),
             air_supply: AtomicI32::new(breath::MAX_AIR),
@@ -2221,12 +2226,6 @@ impl Entity {
     /// Sets a custom name for the entity, typically used with nametags
     pub fn set_custom_name(&self, name: TextComponent) {
         self.custom_name.store(Arc::new(Some(name.clone())));
-        // Vanilla `Vindicator.setCustomName`: any later rename keeps the flag.
-        if self.entity_type == &EntityType::VINDICATOR
-            && name.clone().get_text() == mob::vindicator::JOHNNY_NAME
-        {
-            self.is_johnny.store(true, Ordering::Relaxed);
-        }
         let mut bedrock_meta = SyncedActorDataList::new();
         bedrock_meta.set(
             entity_data_key::NAME,

@@ -2914,6 +2914,9 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_read_nbt(&self, _nbt: &NbtCompound) {}
 
+    /// Hook called when a custom name is applied to this mob (vanilla `Entity.setCustomName`).
+    fn on_custom_name_changed(&self, _name: &pumpkin_util::text::TextComponent) {}
+
     fn mob_remove_nbt(&self, _removed: &[Box<str>]) {}
 
     /// Drops a target the mob is not allowed to attack, such as a creative player.
