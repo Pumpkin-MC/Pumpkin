@@ -1,4 +1,5 @@
 use pumpkin_data::BlockState;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_util::math::position::BlockPos;
@@ -11,6 +12,7 @@ use crate::entity::{
         skeleton::SkeletonEntityBase,
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
+    projectile::arrow::ArrowEntity,
 };
 use crate::world::World;
 
@@ -26,7 +28,6 @@ impl ParchedSkeletonEntity {
     }
 }
 
-// TODO: arrows inflict Weakness for 600 ticks, immune to Weakness.
 impl Mob for ParchedSkeletonEntity {
     fn get_ambient_sound(&self) -> Option<Sound> {
         self.get_entity().entity_type.ambient_sound
@@ -45,10 +46,6 @@ impl Mob for ParchedSkeletonEntity {
         super::finalize_skeleton_spawn(self, world, group_data)
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        crate::entity::mob::monster_walk_target_value(self, pos)
-    }
-
     fn can_use_non_melee_weapon(&self, stack: &ItemStack) -> bool {
         super::can_use_non_melee_weapon(stack)
     }
@@ -63,6 +60,11 @@ impl Mob for ParchedSkeletonEntity {
 
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntityParchedStep, 0.15, 1.0);
+    }
+
+    fn get_arrow(&self, arrow: ArrowEntity) -> ArrowEntity {
+        // Vanilla `Parched.getArrow`; parched itself is immune, see `can_be_affected`.
+        super::arrow_with_effect(arrow, &StatusEffect::WEAKNESS, 600)
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
