@@ -101,6 +101,9 @@ pub mod mobs;
 ///
 /// Use these in your `PluginMetadata` to request access to specific host features.
 pub mod permissions;
+/// Optional host extension for reading saved terrain.
+#[cfg(feature = "saved-world")]
+pub mod saved_world;
 /// Custom recipe registration and builder utilities.
 pub mod recipe;
 /// Scheduler utilities.

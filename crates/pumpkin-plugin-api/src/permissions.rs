@@ -60,3 +60,6 @@ pub const SYS_INFO_RAM: &str = "sys.info.ram";
 
 /// Allows the plugin to read OS information.
 pub const SYS_INFO_OS: &str = "sys.info.os";
+
+/// Allows reading saved terrain via the optional saved-world host extension.
+pub const WORLD_SAVED_READ: &str = "world.saved.read";
