@@ -203,9 +203,13 @@ use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurfac
 use uuid::Uuid;
 use weather::Weather;
 
-const MAX_LIGHT_LEVEL: u8 = 15;
+pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
+/// How far a world event reaches, in blocks.
+const WORLD_EVENT_RANGE: f64 = 64.0;
+/// How far from a player a global world event is placed at most, in blocks.
+const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Option<NbtCompound> {
@@ -6498,32 +6502,19 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
-            let je_packet = CWorldEvent::new(
-                WorldEvent::ParticlesDestroyBlock as i32,
+            // Java predicts its own break effect; Bedrock needs the server event.
+            self.sync_world_event_from(
+                cause.map(AsRef::as_ref),
+                WorldEvent::ParticlesDestroyBlock,
                 *position,
                 broken_state_id.as_u16().into(),
-                false,
             );
             let be_packet = CLevelEvent {
                 event_id: VarInt(LevelEvent::ParticlesDestroyBlock as i32),
                 position: position.to_centered_f64().to_f32_lossy(),
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
-            let chunk_pos = position.chunk_position();
-            if let Some(player) = cause {
-                // Java predicts its own break effect; Bedrock needs the server event.
-                if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-                    client.try_enqueue_client_packet(&be_packet);
-                }
-                self.broadcast_to_chunk_except_editioned(
-                    chunk_pos,
-                    &[player.get_entity().entity_uuid],
-                    &je_packet,
-                    &be_packet,
-                );
-            } else {
-                self.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
-            }
+            self.broadcast_to_chunk_bedrock(position.chunk_position(), &be_packet);
         }
     }
 
@@ -7076,15 +7067,57 @@ impl World {
     /* End ItemScatterer.java */
 
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        let chunk_pos = position.chunk_position();
-        self.broadcast_to_chunk(
-            chunk_pos,
-            &CWorldEvent::new(world_event as i32, position, data, false),
-        );
+        self.sync_world_event_from(None, world_event, position, data);
     }
 
+    /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
+    pub fn sync_world_event_from(
+        &self,
+        source: Option<&Player>,
+        world_event: WorldEvent,
+        position: BlockPos,
+        data: i32,
+    ) {
+        let packet = CWorldEvent::new(world_event as i32, position, data, false);
+        let origin = position.0.to_f64();
+        let players = self.players.load();
+        let recipients = players.iter().filter(|p| {
+            source.is_none_or(|source| source.entity_id() != p.entity_id())
+                && p.get_entity().pos.load().squared_distance_to_vec(&origin)
+                    < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
+        });
+        Self::broadcast_java_players(&packet, recipients);
+    }
+
+    /// Sends a world event every player hears when `global_sound_events` is on, and a
+    /// normal world event otherwise.
     pub fn sync_global_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        self.broadcast_packet_all(&CWorldEvent::new(world_event as i32, position, data, true));
+        if !self.level_info.load().game_rules.global_sound_events {
+            self.sync_world_event(world_event, position, data);
+            return;
+        }
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let center = position.to_centered_f64();
+        for player in server.get_all_players() {
+            let player_pos = player.get_entity().pos.load();
+            // Far players get it 32 blocks away in its direction, other dimensions on themselves.
+            let sound_pos = if !std::ptr::eq(player.world().as_ref(), self) {
+                player_pos
+            } else if player_pos.squared_distance_to_vec(&center) < GLOBAL_EVENT_DISTANCE.powi(2) {
+                center
+            } else {
+                player_pos + (center - player_pos).normalize() * GLOBAL_EVENT_DISTANCE
+            };
+            let packet = CWorldEvent::new(
+                world_event as i32,
+                BlockPos::floored_v(sound_pos),
+                data,
+                true,
+            );
+            Self::broadcast_java_players(&packet, std::iter::once(&player));
+        }
     }
 
     pub fn set_block_destroy_stage(&self, entity_id: i32, location: BlockPos, stage: i8) {
