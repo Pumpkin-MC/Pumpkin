@@ -105,8 +105,9 @@ impl ItemBehaviour for CushionItem {
             entity,
             CushionEntity::color_from_stack(item),
         ));
-        world.spawn_entity(cushion.clone());
-        cushion.destroy_if_in_fire();
+        if !world.spawn_entity(cushion.clone()) {
+            return BlockActionResult::Fail;
+        }
         world.play_sound_fine(
             Sound::EntityCushionPlace,
             SoundCategory::Blocks,
@@ -117,6 +118,7 @@ impl ItemBehaviour for CushionItem {
 
         world.emit_game_event(GameEvent::EntityPlace.name(), pos);
         item.decrement_unless_creative(player.gamemode.load(), 1);
+        cushion.destroy_if_in_fire();
         BlockActionResult::Success
     }
 
