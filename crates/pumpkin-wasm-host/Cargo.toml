@@ -17,6 +17,7 @@ monitoring = ["pumpkin-wasm-host-v0_1/monitoring", "pumpkin-wasm-host-v0_2?/moni
 
 [dependencies]
 pumpkin-core.workspace = true
+pumpkin-native-wit.workspace = true
 pumpkin-wasm-host-common.workspace = true
 pumpkin-wasm-host-v0_1.workspace = true
 pumpkin-wasm-host-v0_2 = { workspace = true, optional = true }
