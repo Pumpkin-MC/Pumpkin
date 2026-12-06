@@ -100,9 +100,7 @@ fn entity_matches(
                         return false;
                     };
                     let actual = match flag.strip_prefix("minecraft:").unwrap_or(flag) {
-                        "is_on_fire" => params
-                            .is_on_fire
-                            .unwrap_or_else(|| entity.get_entity().is_on_fire()),
+                        "is_on_fire" => params.is_on_fire.unwrap_or_else(|| entity.is_on_fire()),
                         "is_sneaking" => entity.get_entity().sneaking.load(Ordering::Relaxed),
                         "is_sprinting" => entity.get_entity().sprinting.load(Ordering::Relaxed),
                         "is_swimming" => entity.get_entity().swimming.load(Ordering::Relaxed),

@@ -14,6 +14,7 @@ use pumpkin_nbt::tag::NbtTag;
 use crate::entity::ai::behavior::fleeing::{self, Flee};
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -139,6 +140,14 @@ impl PillagerEntity {
 }
 
 impl Mob for PillagerEntity {
+    fn get_walk_target_value_in(
+        &self,
+        _pos: &pumpkin_util::math::position::BlockPos,
+        _level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        0.0
+    }
+
     // Raid banners going into the inventory are not handled yet.
     fn pick_up_item(&self, item: &crate::entity::item::ItemEntity) {
         let is_banner = item

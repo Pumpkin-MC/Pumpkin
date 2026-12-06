@@ -13,6 +13,7 @@ use pumpkin_util::math::vector3::Vector3;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::custom_sound::CustomSound;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::Goal,
@@ -25,7 +26,6 @@ use crate::entity::{
         spawn::EntitySpawnReason,
     },
 };
-use crate::world::World;
 use pumpkin_util::random::RandomImpl;
 use rand::RngExt;
 
@@ -161,11 +161,11 @@ impl SlimeEntity {
 
     pub fn check_slime_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: EntitySpawnReason,
     ) -> bool {
-        if world.level_info.load().difficulty == Difficulty::Peaceful {
+        if world.world().level_info.load().difficulty == Difficulty::Peaceful {
             return false;
         }
         if reason.is_spawner() {
@@ -192,7 +192,7 @@ impl SlimeEntity {
 
         // Slime Chunk Spawning
         let chunk_pos = pos.chunk_position();
-        let world_seed = world.level.seed.0;
+        let world_seed = world.world().level.seed.0;
         let slime_seed = pumpkin_util::random::seed_slime_chunk(
             chunk_pos.x,
             chunk_pos.y,
@@ -262,6 +262,10 @@ impl CustomSound for SlimeEntity {
 }
 
 impl Mob for SlimeEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
     fn xp_reward(&self) -> u32 {
         u32::try_from(self.get_size()).unwrap_or(0)
     }
