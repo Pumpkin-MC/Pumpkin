@@ -217,42 +217,16 @@ impl PacketWrite for ItemStackWrapper {
 
 impl PacketRead for ItemStackWrapper {
     fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
-        let id = i16::read(buf)?;
-        let stack_size = u16::read(buf)?;
-        let aux_value = VarUInt::read(buf)?;
-
-        let has_net_id = bool::read(buf)?;
-        let net_id = if has_net_id {
-            let stack_id = VarInt::read(buf)?;
-            NonZero::new(stack_id.0)
-        } else {
-            None
-        };
-
-        let block_runtime_id = VarInt(VarUInt::read(buf)?.0 as i32);
-
-        let user_data_len = VarUInt::read(buf)?.0 as usize;
-        if user_data_len > 1_048_576 {
-            return Err(Error::new(
-                ErrorKind::InvalidData,
-                "user_data_len exceeds 1MB limit",
-            ));
-        }
-        let mut user_data = vec![0u8; user_data_len];
-        buf.read_exact(&mut user_data)?;
-
-        let (nbt_data, place_on_blocks, destroy_blocks, shield_blocking_tick) =
-            read_user_data(user_data, id == BedrockItem::SHIELD.id)?;
-
+        let (descriptor, net_id) = NetworkItemDescriptor::read_with_network_id(buf)?;
         Ok(Self {
-            id,
-            stack_size,
-            aux_value,
-            block_runtime_id,
-            nbt_data,
-            place_on_blocks,
-            destroy_blocks,
-            shield_blocking_tick,
+            id: descriptor.id.0 as i16,
+            stack_size: descriptor.stack_size,
+            aux_value: descriptor.aux_value,
+            block_runtime_id: descriptor.block_runtime_id,
+            nbt_data: descriptor.nbt_data,
+            place_on_blocks: descriptor.place_on_blocks,
+            destroy_blocks: descriptor.destroy_blocks,
+            shield_blocking_tick: descriptor.shield_blocking_tick,
             net_id,
         })
     }

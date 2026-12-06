@@ -78,7 +78,10 @@ impl CSetActorData {
                     f32::read(&mut input)?;
                 }
                 4 => {
-                    String::read(&mut input)?;
+                    let length = VarUInt::read(&mut input)?.0 as usize;
+                    input = input
+                        .get(length..)
+                        .ok_or_else(|| Error::other("Truncated actor metadata string"))?;
                 }
                 5 => {
                     let mut tag = Cursor::new(input);
@@ -616,7 +619,10 @@ mod tests {
         let mut actor_data = SyncedActorDataList::new();
         // Keep one entry of each map after projection so iteration order cannot
         // change its byte-for-byte comparison with the expected packet.
-        actor_data.set(entity_data_key::NAME, MetadataValue::String("Actor".into()));
+        actor_data.set(
+            entity_data_key::NAME,
+            MetadataValue::String("A".repeat(32_768)),
+        );
         actor_data.set(entity_data_key::FLAGS, MetadataValue::Int64(8));
         actor_data.set(entity_data_key::FLAGS_TWO, MetadataValue::Int64(4));
         let mut packet = CSetActorData {

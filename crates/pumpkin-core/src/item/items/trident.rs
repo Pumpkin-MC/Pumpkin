@@ -81,12 +81,11 @@ impl TridentItem {
         world.play_sound_raw(sound as u16, SoundCategory::Players, &trident_pos, 1.0, 1.0);
     }
 
-    fn activate_riptide(
+    fn prepare_riptide(
         player: &Player,
         stack: ItemStack,
         slot: EquipmentSlot,
         riptide_strength: f32,
-        sound: Sound,
     ) {
         let (yaw, pitch) = player.rotation();
         let y_rot = yaw.to_radians();
@@ -106,12 +105,62 @@ impl TridentItem {
                 .get_entity()
                 .push_by(Vector3::new(f64::from(xd), f64::from(yd), f64::from(zd)));
         }
-        player.start_auto_spin_attack(
+        player.living_entity.prepare_auto_spin_attack(
             Self::SPIN_ATTACK_TICKS,
             Self::BASE_DAMAGE,
             stack,
             Some(slot),
         );
+    }
+
+    fn release_riptide(
+        player: &Player,
+        slot: EquipmentSlot,
+        slot_index: usize,
+        expected: &ItemStack,
+        revision: u64,
+        strength: f32,
+    ) {
+        let living = &player.living_entity;
+        let inventory = player.inventory();
+        let same_use = |slot: &EquipmentSlot| {
+            living.item_use_revision() == revision
+                && inventory.equipment_slot_index(slot) == Some(slot_index)
+        };
+        let same_stack = || {
+            let current = inventory.get_slot(slot_index);
+            current.uid == expected.uid && current.are_equal(expected)
+        };
+
+        // Java records use before applying durability or starting the spin.
+        player.increment_stat(StatisticCategory::Used, i32::from(Item::TRIDENT.id), 1);
+        if !same_use(&slot) || !same_stack() {
+            return;
+        }
+        let sound = Self::trident_sound(expected);
+        let mut stack = expected.clone();
+        // The damage callback can invalidate the release before the slot commit.
+        let damage = player.apply_item_damage(&mut stack, 1, false);
+        if !inventory.update_slot_if_same(slot_index, expected, |current| {
+            // Accept the release against the matched slot and use revision.
+            // A successor that starts after this check owns its own use state.
+            if !same_use(&slot) {
+                return false;
+            }
+            if damage != DamageResult::Untouched {
+                *current = stack.clone();
+            }
+            Self::prepare_riptide(player, stack, slot, strength);
+            true
+        }) {
+            return;
+        }
+
+        if damage != DamageResult::Untouched {
+            player.notify_committed_item_damage(expected.item, damage);
+            player.sync_hand_slot(slot_index, inventory.get_slot(slot_index));
+        }
+        player.publish_auto_spin_attack();
         player.world().play_sound_raw(
             sound as u16,
             SoundCategory::Players,
@@ -156,8 +205,7 @@ impl ItemBehaviour for TridentItem {
 
     fn on_stopped_using_at_revision(&self, expected: &ItemStack, player: &Player, revision: u64) {
         let remaining_time = player.living_entity.item_use_time.load(Ordering::Relaxed);
-        let time_held = Self::USE_DURATION - remaining_time;
-        if time_held < Self::THROW_THRESHOLD_TIME {
+        if Self::USE_DURATION - remaining_time < Self::THROW_THRESHOLD_TIME {
             return;
         }
 
@@ -219,6 +267,18 @@ impl ItemBehaviour for TridentItem {
             }
         }
 
+        if riptide_strength > 0.0 {
+            Self::release_riptide(
+                player,
+                slot,
+                slot_index,
+                expected,
+                revision,
+                riptide_strength,
+            );
+            return;
+        }
+
         let sound = Self::trident_sound(&stack);
         let is_creative = player.gamemode.load() == GameMode::Creative;
         let damage_result = player.apply_item_damage(&mut stack, 1, false);
@@ -226,7 +286,7 @@ impl ItemBehaviour for TridentItem {
             return;
         }
 
-        let update = if riptide_strength == 0.0 && !is_creative {
+        let update = if !is_creative {
             let mut remaining = stack.clone();
             remaining.decrement(1);
             if remaining.is_empty() {
@@ -252,14 +312,7 @@ impl ItemBehaviour for TridentItem {
         }
         player.increment_stat(StatisticCategory::Used, i32::from(Item::TRIDENT.id), 1);
 
-        if riptide_strength == 0.0 {
-            Self::throw_trident(player, &stack.copy_with_count(1), is_creative, sound);
-        } else {
-            let current = inventory.get_slot(slot_index);
-            if is_current_use() && current.uid == stack.uid && current.are_equal(&stack) {
-                Self::activate_riptide(player, stack, slot, riptide_strength, sound);
-            }
-        }
+        Self::throw_trident(player, &stack.copy_with_count(1), is_creative, sound);
     }
 
     fn can_mine(&self, player: &Player) -> bool {

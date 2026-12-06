@@ -253,50 +253,84 @@ mod tests {
     use super::*;
     use crate::entity::{ai::test_support, r#type::load_entity};
 
+    use crate::entity::player::Player;
+    use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
+    };
+    use crate::server::Server;
+    use crate::world::{World, entity_tracker::TrackedEntity};
+    use pumpkin_data::{
+        dimension::Dimension,
+        packet::{CURRENT_MC_VERSION, clientbound::play::PROJECTILE_POWER},
+    };
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket,
+        java::{
+            client::play::{CKeepAlive, CSpawnEntity},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        ser::NetworkReadExt,
+    };
+    use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+    use std::num::NonZeroU8;
+    use std::sync::atomic::AtomicBool;
+    use test_support::read_java_packets_through_marker;
+    use tokio::io::BufReader;
+    use uuid::Uuid;
+
+    struct RepairViewer {
+        tracked: Arc<TrackedEntity>,
+        viewer: Uuid,
+        repaired: AtomicBool,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for RepairViewer {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                if event.packet_id == PROJECTILE_POWER.0
+                    && event.player.gameprofile.id == self.viewer
+                    && !self.repaired.swap(true, Ordering::Relaxed)
+                {
+                    self.tracked.forget_player(&event.player);
+                    self.tracked.add_pairing(&event.player);
+                }
+            })
+        }
+    }
+
+    fn charge_viewer(
+        server: &Arc<Server>,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        name: &str,
+    ) -> Result<(Arc<Player>, tokio::io::DuplexStream), Box<dyn std::error::Error>> {
+        let (viewer, peer) = test_support::java_sound_recipient(server, world, name)?;
+        viewer.get_entity().set_pos(position);
+        let chunk = viewer.get_entity().chunk_pos.load();
+        viewer.watched_section.store(Cylindrical::new(
+            chunk,
+            NonZeroU8::new(8).ok_or("Missing view distance")?,
+        ));
+        viewer
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_sent_out_of_band(chunk);
+        Ok((viewer, peer))
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn deflected_breeze_charge_sends_power_to_tracked_java_viewer()
+    async fn deflected_breeze_charge_preserves_java_tracking_session_and_owner_data()
     -> Result<(), Box<dyn std::error::Error>> {
-        use crate::plugin::{
-            BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
-        };
-        use crate::server::Server;
-        use pumpkin_data::{dimension::Dimension, packet::clientbound::play::PROJECTILE_POWER};
-        use pumpkin_protocol::ser::NetworkReadExt;
-        use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
-        use std::sync::{Mutex, PoisonError};
-
-        struct PowerUpdates {
-            entity_id: i32,
-            powers: Mutex<Vec<Option<f64>>>,
-        }
-
-        impl EventRwHandler<PacketSentEvent> for PowerUpdates {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut PacketSentEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async {
-                    if event.packet_id != PROJECTILE_POWER.0 {
-                        return;
-                    }
-                    let mut payload = event.payload.as_ref();
-                    if payload.get_var_int().is_ok_and(|id| id.0 == self.entity_id) {
-                        self.powers
-                            .lock()
-                            .unwrap_or_else(PoisonError::into_inner)
-                            .push(payload.get_f64().ok());
-                    }
-                })
-            }
-        }
-
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "ChargeTest")?;
         let position = Vector3::new(8.5, 64.0, 8.5);
-        player.get_entity().set_pos(position);
         let charge = load_entity(
             &EntityType::BREEZE_WIND_CHARGE,
             position,
@@ -304,39 +338,89 @@ mod tests {
             &world,
         );
         let entity = charge.get_entity();
-        let chunk = entity.chunk_pos.load();
-        player.watched_section.store(Cylindrical::new(
-            chunk,
-            std::num::NonZeroU8::new(8).ok_or("Missing view distance")?,
-        ));
-        player
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .mark_sent_out_of_band(chunk);
+        let (viewer, viewer_peer) = charge_viewer(&server, &world, position, "ChargeViewer")?;
+        let (repaired, repaired_peer) = charge_viewer(&server, &world, position, "RepairViewer")?;
         world.entity_tracker.add_entity(&charge, &world);
-        assert!(
-            world
-                .entity_tracker
-                .is_tracked_by_any_player(entity.entity_id)
-        );
-        let updates = Arc::new(PowerUpdates {
-            entity_id: entity.entity_id,
-            powers: Mutex::new(Vec::new()),
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+            .ok_or("Untracked charge")?;
+        assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+        assert!(tracked.is_seen_by(&repaired.gameprofile.id));
+        let repair = Arc::new(RepairViewer {
+            tracked: tracked.clone(),
+            viewer: repaired.gameprofile.id,
+            repaired: AtomicBool::new(false),
         });
         server
             .plugin_manager
-            .register_blocking(updates.clone(), EventPriority::Normal, None);
+            .register_blocking(repair.clone(), EventPriority::Normal, None);
 
-        charge.on_deflection(true);
+        assert!(deflect(
+            charge.as_ref(),
+            ProjectileDeflection::AimDeflect,
+            Some(viewer.as_ref()),
+            Some(viewer.gameprofile.id),
+            true,
+            Vector3::new(1.0, 1.0, 1.0)
+        ));
+        assert!(repair.repaired.load(Ordering::Relaxed));
 
-        assert_eq!(
-            *updates
-                .powers
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner),
-            [Some(0.1)],
-        );
+        let viewer_client = viewer.client.java().ok_or("Missing Java viewer")?;
+        assert!(viewer_client.try_send_packet(&CKeepAlive::new(1)));
+        let packets = read_java_packets_through_marker(
+            &mut TCPNetworkDecoder::new(BufReader::new(viewer_peer)),
+            CURRENT_MC_VERSION,
+            1,
+        )
+        .await?;
+        let powers = packets
+            .iter()
+            .filter(|packet| packet.id == PROJECTILE_POWER.0)
+            .map(|packet| {
+                let mut payload = packet.payload.as_ref();
+                Ok::<_, pumpkin_protocol::ser::ReadingError>((
+                    payload.get_var_int()?.0,
+                    payload.get_f64()?,
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(powers, [(entity.entity_id, 0.1)]);
+
+        let (late, late_peer) = charge_viewer(&server, &world, position, "LateViewer")?;
+        world
+            .entity_tracker
+            .pair_new_player_with_tracked_entities(&late, &world);
+        for (player, peer, expected_owners) in [
+            (
+                repaired,
+                repaired_peer,
+                vec![0, viewer.get_entity().entity_id],
+            ),
+            (late, late_peer, vec![viewer.get_entity().entity_id]),
+        ] {
+            let client = player.client.java().ok_or("Missing Java viewer")?;
+            assert!(client.try_send_packet(&CKeepAlive::new(1)));
+            let packets = read_java_packets_through_marker(
+                &mut TCPNetworkDecoder::new(BufReader::new(peer)),
+                CURRENT_MC_VERSION,
+                1,
+            )
+            .await?;
+            assert!(packets.iter().all(|packet| packet.id != PROJECTILE_POWER.0));
+            let mut owners = Vec::new();
+            for packet in packets
+                .iter()
+                .filter(|packet| packet.id == CSpawnEntity::to_id(CURRENT_MC_VERSION))
+            {
+                let spawn =
+                    CSpawnEntity::read_packet_data(packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+                if spawn.entity_id.0 == entity.entity_id {
+                    owners.push(spawn.data.0);
+                }
+            }
+            assert_eq!(owners, expected_owners);
+        }
         server.shutdown().await;
         Ok(())
     }

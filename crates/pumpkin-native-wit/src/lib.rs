@@ -157,6 +157,7 @@ pub fn has_host_trap() -> bool {
 
 /// Takes any recorded host import error from the active native export.
 #[doc(hidden)]
+#[must_use]
 pub fn take_host_trap() -> Option<wasmtime::Error> {
     HOST_TRAP.with(|cell| cell.borrow_mut().take())
 }
@@ -188,6 +189,7 @@ pub fn take_task_return_value<T: 'static>(export_name: &str) -> wasmtime::Result
 
 /// `wit-bindgen` canonical ABI `[context-get-0]` intrinsic for native async exports.
 #[doc(hidden)]
+#[must_use]
 pub unsafe extern "C" fn intrinsic_context_get_0() -> *mut u8 {
     ASYNC_CONTEXT_0.get()
 }
@@ -200,25 +202,27 @@ pub unsafe extern "C" fn intrinsic_context_set_0(ptr: *mut u8) {
 
 /// `wit-bindgen` canonical ABI `[task-cancel]` intrinsic for native async exports.
 #[doc(hidden)]
-pub extern "C" fn intrinsic_task_cancel() {}
+pub const extern "C" fn intrinsic_task_cancel() {}
 
 /// `wit-bindgen` canonical ABI `[thread-yield]` intrinsic for native async exports.
 #[doc(hidden)]
-pub extern "C" fn intrinsic_thread_yield() -> bool {
+#[must_use]
+pub const extern "C" fn intrinsic_thread_yield() -> bool {
     false
 }
 
 /// `wit-bindgen` canonical ABI `[backpressure-inc]` / `[backpressure-dec]` stub.
 #[doc(hidden)]
-pub extern "C" fn intrinsic_backpressure() {}
+pub const extern "C" fn intrinsic_backpressure() {}
 
 /// `wit-bindgen` canonical ABI `[subtask-drop]` intrinsic stub.
 #[doc(hidden)]
-pub extern "C" fn intrinsic_subtask_drop(_handle: u32) {}
+pub const extern "C" fn intrinsic_subtask_drop(_handle: u32) {}
 
 /// `wit-bindgen` canonical ABI `[subtask-cancel]` intrinsic returning `STATUS_RETURNED`.
 #[doc(hidden)]
-pub extern "C" fn intrinsic_subtask_cancel(_handle: u32) -> u32 {
+#[must_use]
+pub const extern "C" fn intrinsic_subtask_cancel(_handle: u32) -> u32 {
     2
 }
 

@@ -159,7 +159,7 @@ impl BedrockClient {
                                 &*screen_handler,
                                 &source,
                                 created_item.as_ref(),
-                                is_stonecutter && crafting_inputs_consumed,
+                                crafting_inputs_consumed,
                             );
                             if source_stack.is_empty() && created_item.is_none() {
                                 tracing::debug!("Source stack is empty in Take/Place");
@@ -349,7 +349,7 @@ impl BedrockClient {
                                 &*screen_handler,
                                 &source,
                                 created_item.as_ref(),
-                                is_stonecutter && crafting_inputs_consumed,
+                                crafting_inputs_consumed,
                             );
                             if source_stack.is_empty() {
                                 result = 1;
@@ -442,7 +442,7 @@ impl BedrockClient {
                                 &*screen_handler,
                                 &source,
                                 created_item.as_ref(),
-                                is_stonecutter && crafting_inputs_consumed,
+                                crafting_inputs_consumed,
                             );
                             if source_stack.is_empty() {
                                 result = 1;
@@ -1094,26 +1094,11 @@ impl BedrockClient {
                             .unwrap_or_else(std::sync::PoisonError::into_inner),
                     )
                 };
-                let mut superseded = vec![false; slots.len()];
-                let mut physical = Vec::new();
-                for (request_index, request) in slots.iter().enumerate() {
-                    for (slot, expected) in request {
-                        let physical_slot = map_bedrock_container_slot(
-                            &*handler,
-                            slot.container_name.container_name,
-                            slot.slot_id,
-                        )
-                        .and_then(|index| handler.get_behaviour().slots.get(index))
-                        .filter(|slot| Arc::ptr_eq(&slot.get_inventory(), &physical_inventory));
-                        if let Some(slot) = physical_slot {
-                            physical.push((request_index, slot.get_index(), expected));
-                        } else {
-                            let actual = get_slot_stack(&*handler, slot, None);
-                            superseded[request_index] |=
-                                actual.uid != expected.uid || !actual.are_equal(expected);
-                        }
-                    }
-                }
+                let AckSlotValidation {
+                    physical,
+                    mut superseded,
+                    needs_shared_sync,
+                } = inspect_acknowledged_slots(&*handler, slots, &physical_inventory);
                 let inventory_delivery = if physical.is_empty() {
                     None
                 } else if owner.is_none() {
@@ -1133,7 +1118,7 @@ impl BedrockClient {
                         });
                     }
                 }
-                if superseded.iter().any(|changed| *changed) {
+                if needs_shared_sync || superseded.iter().any(|changed| *changed) {
                     invalid.replace(Some((superseded, StackResponseDelivery::ResyncNow)));
                     return None;
                 }
@@ -1253,6 +1238,74 @@ fn filter_stack_response_packet(
         // Only queue entries whose request IDs could be verified.
         Ok(None) | Err(_) => None,
     }
+}
+
+struct AckSlotValidation<'a> {
+    physical: Vec<(usize, usize, &'a ItemStack)>,
+    superseded: Vec<bool>,
+    needs_shared_sync: bool,
+}
+
+fn inspect_acknowledged_slots<'a>(
+    handler: &dyn ScreenHandler,
+    slots: &'a [AcknowledgedSlots],
+    physical_inventory: &Arc<dyn pumpkin_inventory::inventory::Inventory>,
+) -> AckSlotValidation<'a> {
+    let shared_menu = can_have_shared_storage(handler);
+    let mut needs_shared_sync = false;
+    let mut superseded = vec![false; slots.len()];
+    let mut physical = Vec::new();
+    for (request_index, request) in slots.iter().enumerate() {
+        for (slot, expected) in request {
+            let mapped_slot = map_bedrock_container_slot(
+                handler,
+                slot.container_name.container_name,
+                slot.slot_id,
+            )
+            .and_then(|index| handler.get_behaviour().slots.get(index));
+            if let Some(slot) =
+                mapped_slot.filter(|slot| Arc::ptr_eq(&slot.get_inventory(), physical_inventory))
+            {
+                physical.push((request_index, slot.get_index(), expected));
+            } else if shared_menu && mapped_slot.is_some() {
+                // Other viewers can write the same storage through another menu.
+                needs_shared_sync = true;
+            } else {
+                let actual = get_slot_stack(handler, slot, None);
+                superseded[request_index] |=
+                    actual.uid != expected.uid || !actual.are_equal(expected);
+            }
+        }
+    }
+    AckSlotValidation {
+        physical,
+        superseded,
+        needs_shared_sync,
+    }
+}
+
+fn can_have_shared_storage(screen: &dyn ScreenHandler) -> bool {
+    use pumpkin_data::screen::WindowType;
+    matches!(
+        screen.window_type(),
+        Some(
+            WindowType::Generic9x1
+                | WindowType::Generic9x2
+                | WindowType::Generic9x3
+                | WindowType::Generic9x4
+                | WindowType::Generic9x5
+                | WindowType::Generic9x6
+                | WindowType::Generic3x3
+                | WindowType::Crafter3x3
+                | WindowType::BlastFurnace
+                | WindowType::BrewingStand
+                | WindowType::Furnace
+                | WindowType::Hopper
+                | WindowType::Lectern
+                | WindowType::ShulkerBox
+                | WindowType::Smoker
+        )
+    ) || screen.as_any().is::<MountScreenHandler>()
 }
 
 fn resync_stack_request_screens(player: &Player) {
@@ -1698,6 +1751,17 @@ fn record_consumed_source(
     stack: &ItemStack,
     virtual_source: bool,
 ) {
+    if !virtual_source
+        && is_crafting_grid(screen)
+        && matches!(
+            source.container_name.container_name,
+            ContainerName::CraftingOutputPreview | ContainerName::CreatedOutput
+        )
+    {
+        // The result slot recomputes on input change and publishes the new preview
+        // during screen sync. It cannot acknowledge the old output's remainder.
+        return;
+    }
     let stack = if stack.is_empty() {
         ItemStack::EMPTY
     } else {
@@ -1721,21 +1785,29 @@ fn record_consumed_source(
     );
 }
 
+fn is_crafting_grid(screen: &dyn ScreenHandler) -> bool {
+    use pumpkin_inventory::{
+        crafting::crafting_screen_handler::CraftingTableScreenHandler,
+        player::player_screen_handler::PlayerScreenHandler,
+    };
+    screen.as_any().is::<CraftingTableScreenHandler>()
+        || screen.as_any().is::<PlayerScreenHandler>()
+}
+
 fn request_source_stack(
     screen: &dyn ScreenHandler,
     slot: &ItemStackRequestSlotInfo,
     created_item: Option<&ItemStack>,
-    stonecutter_paid: bool,
+    inputs_paid: bool,
 ) -> (ItemStack, bool) {
     let name = slot.container_name.container_name;
-    // Both names refer to the paid output for this stonecutter request.
-    // An exhausted output must not fall through to the next physical preview.
-    let virtual_source = (stonecutter_paid
-        && matches!(
-            name,
-            ContainerName::CreatedOutput | ContainerName::StonecutterResultPreview
-        ))
-        || (name == ContainerName::CreatedOutput && created_item.is_some());
+    // The preview alias and CreatedOutput share this request's paid output.
+    // Once exhausted, it must stay empty even if the physical preview was refreshed.
+    let paid_preview = (name == ContainerName::StonecutterResultPreview
+        && screen.window_type() == Some(pumpkin_data::screen::WindowType::Stonecutter))
+        || (name == ContainerName::CraftingOutputPreview && is_crafting_grid(screen));
+    let virtual_source = (inputs_paid && paid_preview)
+        || (name == ContainerName::CreatedOutput && (inputs_paid || created_item.is_some()));
     let stack = if virtual_source {
         created_item.unwrap_or(ItemStack::EMPTY).clone()
     } else {

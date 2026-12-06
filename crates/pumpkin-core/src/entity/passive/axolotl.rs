@@ -19,6 +19,7 @@ use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use rand::{Rng, RngExt, seq::IndexedRandom};
 
 use crate::entity::living::ends_within;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob, BABY_START_AGE},
@@ -438,8 +439,8 @@ impl Mob for AxolotlEntity {
         entity.has_vehicle() || entity.is_leashed() || self.is_from_bucket()
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        super::water_animal::check_spawn_obstruction(self, world)
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        super::water_animal::check_spawn_obstruction(self, level)
     }
 
     fn finalize_spawn(
@@ -484,7 +485,7 @@ impl Mob for AxolotlEntity {
         }
     }
 
-    fn get_walk_target_value(&self, _pos: &BlockPos) -> f32 {
+    fn get_walk_target_value_in(&self, _pos: &BlockPos, _level: &dyn SpawnRuleLevel) -> f32 {
         0.0
     }
 

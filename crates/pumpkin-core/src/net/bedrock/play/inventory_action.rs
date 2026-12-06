@@ -28,9 +28,39 @@ impl BedrockClient {
         player.send_health();
     }
 
+    fn predicted_physical_source(player: &Player, packet: &SInventoryTransaction) -> Option<usize> {
+        let TransactionData::UseItem(data) = &packet.transaction_data else {
+            return None;
+        };
+        if data.action_type.0 != 0 || data.client_prediction != 1 {
+            return None;
+        }
+        let world = player.world();
+        let server = world.server.upgrade()?;
+        let block = world.get_block(&data.block_position);
+        if !server
+            .block_registry
+            .get_pumpkin_block(block.id)
+            .is_some_and(|behaviour| behaviour.requires_physical_item_source())
+        {
+            return None;
+        }
+        let (window, slot) = match data.hand {
+            HandSlot::Mainhand => (
+                WINDOW_ID_INVENTORY,
+                u32::try_from(data.hot_bar_slot.0)
+                    .ok()
+                    .filter(|slot| *slot < 9)?,
+            ),
+            HandSlot::Offhand => (WINDOW_ID_OFF_HAND, OFF_HAND_BEDROCK_SLOT),
+        };
+        map_bedrock_slot_to_screen_handler(window, slot)
+    }
+
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
+        let predicted_source = Self::predicted_physical_source(player, &packet);
         let equipment_before = player.screen_equipment();
         let mut inventory_updated = false;
         let mut updates = Vec::new();
@@ -53,6 +83,7 @@ impl BedrockClient {
                 for &slot_id in &legacy_slot.slots {
                     if let Some(screen_slot) =
                         map_bedrock_slot_to_screen_handler(mapped_window_id, slot_id as u32)
+                        && predicted_source != Some(screen_slot)
                     {
                         let current_stack = player_screen_handler
                             .get_slot(screen_slot)
@@ -103,6 +134,7 @@ impl BedrockClient {
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
                     map_bedrock_slot_to_screen_handler(window_id, action.inventory_slot)
+                    && predicted_source != Some(screen_slot)
                 {
                     let item_stack = descriptor_to_stack(&action.new_item);
 

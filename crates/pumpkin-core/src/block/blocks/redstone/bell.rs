@@ -10,6 +10,7 @@ use crate::block::{
 };
 use crate::entity::EntityBase;
 use crate::world::World;
+use crate::world::game_event::GameEventContext;
 use pumpkin_data::HorizontalFacingExt;
 use pumpkin_data::block_properties::{Axis, BellAttachment, BellLikeProperties, HorizontalFacing};
 use pumpkin_data::game_event::GameEvent;
@@ -19,8 +20,6 @@ use pumpkin_data::{Block, BlockDirection, BlockState, BlockStateId};
 use pumpkin_macros::pumpkin_block;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
-
-const RING_BELL_EVENT: u8 = 1;
 
 pub(crate) fn ring_bell(
     position: BlockPos,
@@ -55,12 +54,7 @@ pub(crate) fn ring_bell(
 
     let props = BellLikeProperties::from_state_id(state_id);
     let direction = hit_direction.unwrap_or(props.facing);
-    bell.activate(direction);
-    world.add_synced_block_event(
-        position,
-        RING_BELL_EVENT,
-        direction.to_block_direction().to_index(),
-    );
+    bell.activate(world, direction);
 
     world.play_sound_fine(
         Sound::BlockBellUse,
@@ -69,7 +63,13 @@ pub(crate) fn ring_bell(
         2.0,
         1.0,
     );
-    world.emit_game_event(GameEvent::BlockChange.name(), position.to_centered_f64());
+    world.emit_game_event_with_context(
+        GameEvent::BlockChange.name(),
+        position.to_centered_f64(),
+        &GameEventContext {
+            source_entity: event.entity.as_deref(),
+        },
+    );
 
     true
 }
@@ -135,19 +135,30 @@ impl BlockBehaviour for BellBlock {
         }
     }
 
-    fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
-        args.r#type == RING_BELL_EVENT
-            && args
-                .world
-                .get_block_entity(args.position)
-                .is_some_and(|entity| entity.as_any().is::<BellBlockEntity>())
-    }
-
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
         let direction = args
             .direction
             .unwrap_or_else(|| self.get_direction(args.state.id, args.block).opposite());
-        self.can_survive_dir(args.block_accessor, args.position, direction)
+        if self.can_survive_dir(args.block_accessor, args.position, direction) {
+            return true;
+        }
+        // Horizontal placement falls back to floor or ceiling in `on_place`.
+        args.player.is_some()
+            && direction.to_axis() != Axis::Y
+            && (self.can_survive_dir(args.block_accessor, args.position, BlockDirection::Down)
+                || self.can_survive_dir(args.block_accessor, args.position, BlockDirection::Up))
+    }
+
+    fn on_synced_block_event(&self, args: OnSyncedBlockEventArgs<'_>) -> bool {
+        args.world
+            .get_block_entity(args.position)
+            .and_then(|block_entity| {
+                block_entity
+                    .as_any()
+                    .downcast_ref::<BellBlockEntity>()
+                    .map(|bell| bell.trigger_event(args.world, args.r#type, args.data))
+            })
+            .unwrap_or(false)
     }
 
     fn broken(&self, args: BrokenArgs<'_>) {
