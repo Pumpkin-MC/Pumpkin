@@ -5,7 +5,6 @@ use std::sync::{
 
 use pumpkin_data::{
     data_component_impl::EquipmentSlot,
-    dimension::Dimension,
     effect::StatusEffect,
     entity::EntityType,
     item::Item,
@@ -212,8 +211,15 @@ impl Mob for IllusionerEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
-        if self.spell_ticks.load(Relaxed) > 0 {
-            self.spell_ticks.fetch_sub(1, Relaxed);
+        let prev = self.spell_ticks.load(Relaxed);
+        if prev > 0 {
+            self.spell_ticks.store(prev - 1, Relaxed);
+            if prev == 1 {
+                self.get_entity().set_synced_data(
+                    tracked_data::illusioner::DATA_SPELL_CASTING_ID,
+                    IllagerSpell::None as i8,
+                );
+            }
         }
     }
 
@@ -224,11 +230,6 @@ impl Mob for IllusionerEntity {
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.read_raider_nbt(nbt);
-        let living = &self.mob_entity.living_entity;
-        living
-            .entity
-            .set_invisible(living.has_effect(&StatusEffect::INVISIBILITY));
-        living.sync_effect_particles();
         self.spell_ticks
             .store(nbt.get_numeric_int("SpellTicks").unwrap_or(0), Relaxed);
     }
@@ -262,11 +263,7 @@ impl Goal for CastingSpellGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        mob.get_mob_entity()
-            .navigator
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .stop();
+        mob.get_mob_entity().steered().navigator().stop();
     }
 
     fn tick(&mut self, mob: &dyn Mob) {
@@ -313,45 +310,6 @@ impl UseSpellGoal {
         }
     }
 
-    fn local_difficulty(world: &Arc<World>, pos: BlockPos) -> RegionalDifficulty {
-        let overworld = world
-            .server
-            .upgrade()
-            .map(|server| server.get_world_from_dimension(&Dimension::OVERWORLD));
-        let clock = overworld.as_deref().unwrap_or(world);
-        let (inhabited_time, moon_brightness) = world
-            .level
-            .loaded_chunks
-            .get(&pos.chunk_position())
-            .map_or((0, 0.0), |chunk| {
-                let has_moon = world.dimension.timelines.is_some_and(|timelines| {
-                    timelines.strip_prefix('#').map_or_else(
-                        || matches!(timelines, "minecraft:moon" | "moon"),
-                        |tag| {
-                            pumpkin_data::tag::get_tag_values(
-                                pumpkin_data::tag::RegistryKey::Timeline,
-                                tag,
-                            )
-                            .is_some_and(|entries| entries.contains(&"moon"))
-                        },
-                    )
-                });
-                // Dimensions without a moon timeline use the default full moon.
-                let brightness = if has_moon {
-                    clock.get_moon_brightness(&pos)
-                } else {
-                    1.0
-                };
-                (chunk.inhabited_time.load(Relaxed), brightness)
-            });
-        RegionalDifficulty::calculate(
-            world.level_info.load().difficulty,
-            clock.get_time_of_day(),
-            inhabited_time,
-            moon_brightness,
-        )
-    }
-
     fn living_target(mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
         mob.get_mob_entity().get_target().filter(|target| {
             target
@@ -379,7 +337,7 @@ impl Goal for UseSpellGoal {
                 .has_effect(&StatusEffect::INVISIBILITY),
             Spell::Blindness { last_target_id } => {
                 target.get_entity().entity_id != last_target_id
-                    && Self::local_difficulty(&entity.world.load_full(), entity.block_pos.load())
+                    && RegionalDifficulty::at(&entity.world.load_full(), entity.pos.load())
                         .effective_difficulty
                         > f32::from(Difficulty::Normal as u8)
             }

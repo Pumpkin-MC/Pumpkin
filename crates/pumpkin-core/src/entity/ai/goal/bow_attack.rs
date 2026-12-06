@@ -165,10 +165,6 @@ impl BowAttackGoal {
         if !Self::is_using_item(mob) {
             return false;
         }
-        if self.skeleton_hard_interval.is_some() {
-            // Skeletons stop this goal on an equipment change.
-            return true;
-        }
         let living = &mob.get_mob_entity().living_entity;
         let hand = *living
             .active_hand
@@ -280,11 +276,7 @@ impl Goal for BowAttackGoal {
         if self.equipment_changed(mob) {
             return false;
         }
-        let navigating = if self.skeleton_hard_interval.is_some() {
-            !mob.is_navigator_idle()
-        } else {
-            !mob.get_mob_entity().steered().navigator().is_done()
-        };
+        let navigating = !mob.get_mob_entity().steered().navigator().is_done();
         (self.can_start(mob) || navigating) && Self::is_holding_bow(mob)
     }
 
@@ -329,9 +321,7 @@ impl Goal for BowAttackGoal {
                 navigator.stop();
                 self.strafing_time += 1;
             } else {
-                if self.skeleton_hard_interval.is_none()
-                    && let Some(living) = target.get_living_entity()
-                {
+                if let Some(living) = target.get_living_entity() {
                     navigator.move_to_entity(
                         living,
                         self.speed,

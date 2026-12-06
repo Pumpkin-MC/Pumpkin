@@ -1785,7 +1785,7 @@ impl LivingEntity {
         }
     }
 
-    pub(super) fn sync_effect_particles(&self) {
+    fn sync_effect_particles(&self) {
         let effects = self
             .active_effects
             .lock()
@@ -4025,6 +4025,10 @@ impl LivingEntity {
         drop(hidden_effects);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
+        self.entity
+            .set_invisible(active_effects.contains_key(&StatusEffect::INVISIBILITY));
+        drop(active_effects);
+        self.sync_effect_particles();
     }
 
     pub fn read_living_nbt_non_mut(&self, nbt: &NbtCompound) {
