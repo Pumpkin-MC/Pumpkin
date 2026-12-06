@@ -31,6 +31,7 @@ pub mod recipe;
 pub mod resource_pack;
 
 pub use chat::{AntiSpamConfig, ChatConfig};
+pub use collisions::CollisionsConfig;
 pub use commands::{CommandOverride, CommandsConfig};
 pub use networking::auth::AuthenticationConfig;
 pub use networking::bedrock::BedrockConfig;
@@ -62,6 +63,7 @@ pub mod lighting;
 pub mod op;
 
 mod advancement;
+mod collisions;
 mod player_data;
 mod pvp;
 mod server_links;
@@ -195,6 +197,8 @@ pub struct AdvancedConfiguration {
     /// Player-vs-player rules and mechanics.
     #[toml(default = Self::default().pvp)]
     pub pvp: PVPConfig,
+    /// Collisions between entities.
+    pub collisions: CollisionsConfig,
     /// Server links configuration exposed to clients.
     #[toml(default = Self::default().server_links)]
     pub server_links: ServerLinksConfig,

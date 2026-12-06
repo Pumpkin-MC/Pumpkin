@@ -31,6 +31,12 @@ pub struct TeamParameters<'a> {
     pub player_suffix: &'a TextComponent,
 }
 
+impl TeamParameters<'_> {
+    /// A team without a color. From 26.2 the packet sends it as no color, from 1.13 to 26.1
+    /// as the ordinal of vanilla `ChatFormatting.RESET`.
+    pub const RESET_COLOR: i32 = 21;
+}
+
 #[java_packet(SET_PLAYER_TEAM)]
 pub struct CSetPlayerTeam<'a> {
     pub team_name: String,
@@ -85,7 +91,7 @@ impl ClientPacket for CSetPlayerTeam<'_> {
                 write
                     .write_var_int(&VarInt(nametag_visibility_to_id(params.nametag_visibility)))?;
                 write.write_var_int(&VarInt(collision_rule_to_id(params.collision_rule)))?;
-                if params.color >= 0 && params.color != 21 {
+                if params.color >= 0 && params.color != TeamParameters::RESET_COLOR {
                     write.write_bool(true)?;
                     write.write_var_int(&VarInt(params.color))?;
                 } else {
@@ -105,7 +111,11 @@ impl ClientPacket for CSetPlayerTeam<'_> {
                     write.write_string_bounded(params.collision_rule, 40)?;
                 }
                 if *version >= JavaMinecraftVersion::V_1_17 {
-                    let color_id = if params.color < 0 { 21 } else { params.color };
+                    let color_id = if params.color < 0 {
+                        TeamParameters::RESET_COLOR
+                    } else {
+                        params.color
+                    };
                     write.write_var_int(&VarInt(color_id))?;
                 } else {
                     write.write_i8(params.color as i8)?;
