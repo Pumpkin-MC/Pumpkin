@@ -89,7 +89,7 @@ impl BellBlockEntity {
                 .nearby_entities
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if game_time >= self.last_ring_timestamp.load() + Self::ENTITY_CACHE_TICKS
+            if game_time > self.last_ring_timestamp.load() + Self::ENTITY_CACHE_TICKS
                 || cache.is_none()
             {
                 self.last_ring_timestamp.store(game_time);
@@ -99,7 +99,7 @@ impl BellBlockEntity {
                     Self::SEARCH_RADIUS,
                 );
                 let found: Vec<Arc<dyn EntityBase>> = world
-                    .get_entities_at_box(&area)
+                    .get_all_at_box(&area)
                     .into_iter()
                     .filter(|entity| entity.get_living_entity().is_some())
                     .collect();
@@ -121,7 +121,7 @@ impl BellBlockEntity {
                 .get_living_entity()
                 .is_some_and(LivingEntity::is_alive)
                 || base.is_removed()
-                || center.squared_distance_to_vec(&base.pos.load()) > hear_sq
+                || center.squared_distance_to_vec(&base.pos.load()) >= hear_sq
             {
                 continue;
             }
@@ -145,7 +145,7 @@ impl BellBlockEntity {
                 .position
                 .to_centered_f64()
                 .squared_distance_to_vec(&base.pos.load())
-                <= radius * radius
+                < radius * radius
             && base
                 .entity_type
                 .has_tag(&tag::EntityType::MINECRAFT_RAIDERS)
@@ -229,7 +229,16 @@ impl BlockEntity for BellBlockEntity {
             if self.resonate_time.load() < Self::TICKS_UNTIL_RESONATION_FINISH {
                 self.resonate_time.fetch_add(1);
             } else {
-                self.make_raiders_glow();
+                let mut event = crate::plugin::block::bell_resonate::BellResonateEvent::new(
+                    self.position,
+                    world.clone(),
+                );
+                if let Some(server) = world.server.upgrade() {
+                    event = server.plugin_manager.fire_blocking(&server, event);
+                }
+                if !event.cancelled {
+                    self.make_raiders_glow();
+                }
                 self.resonating.store(false);
             }
         }
@@ -315,6 +324,12 @@ mod tests {
             &world,
             Uuid::new_v4(),
         );
+        let boundary_raider = crate::entity::r#type::from_type(
+            &EntityType::PILLAGER,
+            Vector3::new(48.5, 64.5, 0.5),
+            &world,
+            Uuid::new_v4(),
+        );
         let villager = crate::entity::r#type::from_type(
             &EntityType::VILLAGER,
             Vector3::new(5.5, 64.0, 0.5),
@@ -323,6 +338,7 @@ mod tests {
         );
         world.add_entity_silent(near_raider.clone());
         world.add_entity_silent(far_raider.clone());
+        world.add_entity_silent(boundary_raider.clone());
         world.add_entity_silent(villager.clone());
 
         assert!(ring_bell(pos, &world, Some(HorizontalFacing::East), None));
@@ -360,6 +376,14 @@ mod tests {
                 .ok_or("raider did not receive Glowing")?;
             assert_eq!(effect.duration, BellBlockEntity::HIGHLIGHT_RAIDERS_TICKS);
         }
+        assert!(
+            boundary_raider
+                .get_living_entity()
+                .ok_or("boundary raider not living")?
+                .get_effect(&StatusEffect::GLOWING)
+                .is_none(),
+            "raider at exact 48.0 distance must be excluded"
+        );
 
         world.level.shutdown().await;
         Ok(())
