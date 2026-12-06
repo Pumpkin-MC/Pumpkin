@@ -1015,8 +1015,15 @@ async fn normal_spawn_rejects_an_existing_entity_uuid() -> TestResult {
     let entity_count = world.entities.load().len();
 
     assert!(!world.spawn_entity(duplicate.clone()));
+    assert!(
+        !read_bedrock_seat_metadata(&mut packets, duplicate_id)?.spawned,
+        "public spawn published the rejected actor",
+    );
     assert!(!world.add_entity_silent(duplicate));
-    assert!(!read_bedrock_seat_metadata(&mut packets, duplicate_id)?.spawned);
+    assert!(
+        !read_bedrock_seat_metadata(&mut packets, duplicate_id)?.spawned,
+        "silent spawn published the rejected actor",
+    );
     assert_eq!(world.entities.load().len(), entity_count);
     assert!(world.get_entity_by_id(duplicate_id).is_none());
     assert!(
