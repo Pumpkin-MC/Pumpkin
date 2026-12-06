@@ -31,7 +31,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
         with:
-          ref: feature/saved-world-api
+          ref: ${{ github.event_name == 'push' && github.sha || 'feature/saved-world-api' }}
           fetch-depth: 0
           persist-credentials: false
       - name: Prepare candidate without changing remote branches
@@ -94,7 +94,7 @@ jobs:
         shell: bash
     env:
       CARGO_TERM_COLOR: always
-      CARGO_BUILD_JOBS: '2'
+      CARGO_BUILD_JOBS: '4'
       CARGO_PROFILE_RELEASE_LTO: 'false'
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
     steps:
@@ -130,6 +130,28 @@ jobs:
         run: |
           curl --proto '=https' --tlsv1.2 -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain stable
           echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Compute Cargo cache identity
+        id: cargo-cache-key
+        run: |
+          set -euo pipefail
+          rustup target add wasm32-wasip2
+          echo "cargo_home=${CARGO_HOME:-$HOME/.cargo}" >> "$GITHUB_OUTPUT"
+          echo "toolchain=$(rustc -vV | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "flags=$(printf '%s\n' "$CARGO_PROFILE_RELEASE_LTO" "$CARGO_PROFILE_RELEASE_CODEGEN_UNITS" "${RUSTFLAGS:-}" | sha256sum | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "cpus=$(nproc)"; free -h; df -h .
+          if [[ $(nproc) -lt 4 || $(awk '/MemAvailable:/ {print $2}' /proc/meminfo) -lt 12000000 ]]; then
+            echo 'CARGO_BUILD_JOBS=2' >> "$GITHUB_ENV"
+          fi
+      - uses: actions/cache@v5
+        with:
+          path: |
+            ${{ steps.cargo-cache-key.outputs.cargo_home }}/registry
+            ${{ steps.cargo-cache-key.outputs.cargo_home }}/git
+            target
+            tools/saved-world-probe/target
+          key: pumpkin-debian12-v1-${{ matrix.asset }}-${{ steps.cargo-cache-key.outputs.toolchain }}-${{ steps.cargo-cache-key.outputs.flags }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '**/.cargo/config*') }}-${{ needs.prepare.outputs.candidate }}
+          restore-keys: |
+            pumpkin-debian12-v1-${{ matrix.asset }}-${{ steps.cargo-cache-key.outputs.toolchain }}-${{ steps.cargo-cache-key.outputs.flags }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml', '**/.cargo/config*') }}-
       - name: Test storage, host and SDK
         run: |
           set -o pipefail
@@ -164,7 +186,8 @@ jobs:
     needs: [prepare, build]
     if: >-
       needs.prepare.outputs.changed == 'true' &&
-      ((github.event_name == 'workflow_dispatch' && inputs.publish == true) ||
+      (github.event_name == 'push' ||
+       (github.event_name == 'workflow_dispatch' && inputs.publish == true) ||
        (github.event_name == 'schedule' && vars.PUMPKIN_AUTO_PUBLISH == 'true'))
     runs-on: ubuntu-latest
     permissions:
@@ -204,7 +227,10 @@ jobs:
           test "$(git rev-parse HEAD)" = "$CANDIDATE"
           git merge-base --is-ancestor "$BASE" "$CANDIDATE"
           remote=$(git ls-remote origin refs/heads/feature/saved-world-api | cut -f1)
-          test "$remote" = "$BASE"
+          if [[ "$remote" != "$BASE" ]]; then
+            echo 'Branch advanced; refusing to publish stale candidate.'
+            exit 0
+          fi
           # Never force push the maintained branch or replace a published release.
           git push origin "$CANDIDATE:refs/heads/feature/saved-world-api"
           (cd dist && sha256sum pumpkin-X64-Linux pumpkin-ARM64-Linux > checksums.sha256)
