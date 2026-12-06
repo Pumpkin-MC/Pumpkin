@@ -9,6 +9,7 @@ use pumpkin_util::math::position::BlockPos;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -24,7 +25,6 @@ use crate::entity::{
         },
     },
 };
-use crate::world::World;
 
 const RAVAGER_HUNTS: &[Hunt] = &[
     Hunt::new(3, TargetMatch::Type(&EntityType::PLAYER), true),
@@ -82,8 +82,8 @@ impl RavagerEntity {
 }
 
 impl Mob for RavagerEntity {
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        !world.contains_any_liquid(self.get_entity().bounding_box.load())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        !level.contains_any_liquid(self.get_entity().bounding_box.load())
     }
 
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {

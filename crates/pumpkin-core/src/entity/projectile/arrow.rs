@@ -13,7 +13,10 @@ use crate::{
 };
 use bytes::BufMut;
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::data_component_impl::PotionDurationScaleImpl;
+use pumpkin_data::data_component_impl::{
+    PotionContentsImpl, PotionDurationScaleImpl, StatusEffectInstance,
+};
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -22,6 +25,7 @@ use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent, Metadata};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::version::JavaMinecraftVersion;
+use std::borrow::Cow;
 
 /// Represents the pickup rules for arrows
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -338,6 +342,32 @@ impl ArrowEntity {
 
     pub fn set_base_damage(&self, damage: f64) {
         self.base_damage.store(damage.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Vanilla `Arrow.addEffect`: adds a custom effect to the arrow's potion contents.
+    pub fn add_effect(&self, effect: &'static StatusEffect, duration: i32) {
+        let mut item_stack = self
+            .item_stack
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut contents = item_stack
+            .get_data_component::<PotionContentsImpl>()
+            .cloned()
+            .unwrap_or(PotionContentsImpl {
+                potion_id: None,
+                custom_color: None,
+                custom_effects: Vec::new(),
+                custom_name: None,
+            });
+        contents.custom_effects.push(StatusEffectInstance {
+            effect_id: Cow::Borrowed(effect.minecraft_name),
+            amplifier: 0,
+            duration,
+            ambient: false,
+            show_particles: true,
+            show_icon: true,
+        });
+        item_stack.set_data_component(contents);
     }
 
     pub fn set_flame(&self, flame: bool) {
