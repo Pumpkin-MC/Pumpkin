@@ -367,6 +367,12 @@ impl crate::generation::proto_chunk::GenerationCache for TestGridCache {
     fn get_center_chunk_mut(&mut self) -> &mut ProtoChunk {
         self.chunks.get_mut(&self.center_pos).unwrap()
     }
+    fn get_sky_light_level(&self, _pos: &pumpkin_util::math::position::BlockPos) -> u8 {
+        0
+    }
+    fn get_block_light_level(&self, _pos: &pumpkin_util::math::position::BlockPos) -> u8 {
+        0
+    }
     fn get_center_chunk(&self) -> &ProtoChunk {
         self.chunks.get(&self.center_pos).unwrap()
     }

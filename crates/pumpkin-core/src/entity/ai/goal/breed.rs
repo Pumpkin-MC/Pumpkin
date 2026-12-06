@@ -46,6 +46,11 @@ impl BreedGoal {
         })
     }
 
+    #[must_use]
+    pub fn partner(&self) -> Option<Arc<dyn EntityBase>> {
+        self.mate.as_ref().and_then(Weak::upgrade)
+    }
+
     fn find_mate(&self, mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
         let mob_entity = mob.get_mob_entity();
         if !mob_entity.is_in_love() {
@@ -112,9 +117,7 @@ impl BreedGoal {
         ) else {
             // Cancelled: end love mode with the usual cooldown, a plugin resets it if wanted.
             mob_entity.reset_love_ticks();
-            mob_entity
-                .breeding_cooldown
-                .store(6000, std::sync::atomic::Ordering::Relaxed);
+            mob.set_breeding_cooldown(6000);
             mate.reset_love();
             mate.set_breeding_cooldown(6000);
             return;
@@ -147,9 +150,7 @@ impl BreedGoal {
         }
 
         mob_entity.reset_love_ticks();
-        mob_entity
-            .breeding_cooldown
-            .store(6000, std::sync::atomic::Ordering::Relaxed);
+        mob.set_breeding_cooldown(6000);
 
         mate.reset_love();
         mate.set_breeding_cooldown(6000);
