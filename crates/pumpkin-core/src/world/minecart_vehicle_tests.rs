@@ -2493,7 +2493,7 @@ async fn rideable_minecart_interaction_rechecks_the_last_seat_after_callbacks() 
     verify_mount_capacity_after_callbacks(|cart, rider| {
         rider.get_entity().set_pos(cart.get_entity().pos.load());
         let mut hand = ItemStack::EMPTY.clone();
-        cart.interact(rider, &mut hand)
+        assert!(cart.interact(rider, &mut hand));
     })
     .await
 }
@@ -2544,11 +2544,12 @@ async fn rideable_minecart_interaction_rechecks_sneaking_after_mount_listener() 
     assert!(!player_entity.is_sneaking());
     let mut hand = ItemStack::EMPTY.clone();
 
-    assert!(!cart.interact(&rider, &mut hand));
+    assert!(cart.interact(&rider, &mut hand));
     assert!(observer.fired.load(Ordering::Relaxed));
     assert!(player_entity.is_sneaking());
     assert!(!player_entity.has_vehicle());
     assert!(!cart.get_entity().has_passengers());
+    assert!(!cart.interact(&rider, &mut hand));
 
     player_entity.set_sneaking(false);
     assert!(cart.interact(&rider, &mut hand));

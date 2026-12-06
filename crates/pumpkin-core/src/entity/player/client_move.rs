@@ -232,6 +232,15 @@ impl Player {
         // Java sends the rider's look before its vehicle proposal. Only the driver
         // correction is needed while this mount is frozen.
         if self.is_movement_locked() && !(riding && self.client.java().is_some()) {
+            if self.client.bedrock().is_some()
+                && entity
+                    .get_vehicle()
+                    .is_some_and(|vehicle| vehicle.get_entity().entity_type.boat.is_some())
+            {
+                // A lock applied after the input handler's check still blocks motion.
+                // A player-teleport correction here would detach the Bedrock rider.
+                return ClientMoveOutcome::Ignored;
+            }
             self.apply_and_broadcast_look(requested);
             self.reject_client_move();
             return ClientMoveOutcome::Rejected;

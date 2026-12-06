@@ -92,38 +92,36 @@ impl MinecartItem {
         slot: usize,
         world: &Arc<World>,
         location: BlockPos,
-    ) -> BlockActionResult {
+    ) -> Option<BlockStateId> {
         let (group, duration) = block_use_cooldown(stack);
         let rail_state = world.get_block_state_id(&location);
         if player.is_on_cooldown(group)
             || Self::placement_mode(player, stack, world, location, rail_state).is_none()
         {
-            return BlockActionResult::Fail;
+            return None;
         }
-        let Some(cart) = Self::new_at_rail(stack, player, world, location, rail_state) else {
-            return BlockActionResult::Fail;
-        };
+        let cart = Self::new_at_rail(stack, player, world, location, rail_state)?;
         if !Self::placement_clear(world, &cart) {
-            return BlockActionResult::Fail;
+            return None;
         }
         let spawned: Arc<dyn EntityBase> = cart.clone();
-        let Ok((consumed, mode, cooldown)) = world.spawn_placed_vehicle(&spawned, || {
-            if player
-                .inventory()
-                .equipment_slot_index(&crate::entity::hand_equipment_slot(hand))
-                != Some(slot)
-                || !crate::net::vehicle_block_use_is_eligible(player, world, &location)
-                || !Self::placement_clear(world, &cart)
-            {
-                return None;
-            }
-            let mode = Self::placement_mode(player, stack, world, location, rail_state)?;
-            let (consumed, cooldown) =
-                commit_placement_item(player, slot, stack, mode, group, duration)?;
-            Some((consumed, mode, cooldown))
-        }) else {
-            return BlockActionResult::Fail;
-        };
+        let (consumed, mode, cooldown) = world
+            .spawn_placed_vehicle(&spawned, || {
+                if player
+                    .inventory()
+                    .equipment_slot_index(&crate::entity::hand_equipment_slot(hand))
+                    != Some(slot)
+                    || !crate::net::vehicle_block_use_is_eligible(player, world, &location)
+                    || !Self::placement_clear(world, &cart)
+                {
+                    return None;
+                }
+                let mode = Self::placement_mode(player, stack, world, location, rail_state)?;
+                let (consumed, cooldown) =
+                    commit_placement_item(player, slot, stack, mode, group, duration)?;
+                Some((consumed, mode, cooldown))
+            })
+            .ok()?;
 
         Self::emit_placement(player, world, location);
         player.increment_stat(StatisticCategory::Used, i32::from(stack.get_item().id), 1);
@@ -131,7 +129,7 @@ impl MinecartItem {
         if let Some(cooldown) = cooldown {
             publish_placement_cooldown(player, group, cooldown);
         }
-        BlockActionResult::Success
+        Some(rail_state)
     }
 
     fn emit_placement(player: &Player, world: &World, location: BlockPos) {

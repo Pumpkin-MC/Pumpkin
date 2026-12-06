@@ -409,7 +409,7 @@ pub(super) fn minecart_dismount_location(
             && Arc::ptr_eq(&world, &vehicle.world.load())
     };
     let offsets = offsets_for_direction(forward);
-    'poses: for &pose in dismount_poses(passenger) {
+    for &pose in dismount_poses(passenger) {
         for &y in pose_dismount_heights(pose) {
             for (x, z) in offsets {
                 let target = BlockPos::new(base.0.x + x, base.0.y + y, base.0.z + z);
@@ -427,8 +427,7 @@ pub(super) fn minecart_dismount_location(
                         && passenger_fits(&world, passenger, reach_box)
                 }) {
                     ExitPose::Applied => return Some(location),
-                    ExitPose::Obstructed => {}
-                    ExitPose::Vetoed => continue 'poses,
+                    ExitPose::Obstructed | ExitPose::Vetoed => {}
                     ExitPose::Superseded => return None,
                 }
             }

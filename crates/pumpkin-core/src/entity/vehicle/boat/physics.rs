@@ -3,7 +3,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
 use super::super::DEFAULT_GRAVITY;
-use super::BoatEntity;
+use super::{BedrockBoatInput, BoatEntity};
 use crate::entity::EntityBase;
 
 const WATER_OFFSET: f64 = 0.001;
@@ -21,6 +21,12 @@ impl BoatStatus {
     pub(super) const fn is_underwater(self) -> bool {
         matches!(self, Self::UnderWater | Self::UnderFlowingWater)
     }
+}
+
+pub(super) struct BoatPhysicsStep {
+    pub(super) water_entry_offset: Option<Vector3<f64>>,
+    pub(super) paddles: Option<[f32; 2]>,
+    pub(super) prediction: Option<BedrockBoatInput>,
 }
 
 impl BoatEntity {
@@ -188,7 +194,7 @@ impl BoatEntity {
         &self,
         status: BoatStatus,
         old_status: Option<BoatStatus>,
-    ) -> Option<Vector3<f64>> {
+    ) -> BoatPhysicsStep {
         const DEFAULT_FRICTION: f32 = 0.9;
         let entity = self.get_entity();
         if old_status == Some(BoatStatus::InAir)
@@ -196,7 +202,12 @@ impl BoatEntity {
         {
             self.water_level.store(entity.bounding_box.load().max.y);
             self.status.store(Some(BoatStatus::InWater));
-            return self.water_entry_offset();
+            self.bedrock_motion_frame.store(None);
+            return BoatPhysicsStep {
+                water_entry_offset: self.water_entry_offset(),
+                paddles: None,
+                prediction: None,
+            };
         }
 
         let mut vertical_speed = -self.get_gravity();
@@ -214,16 +225,26 @@ impl BoatEntity {
             BoatStatus::OnLand => (self.land_friction.load(), 0.0),
         };
         let velocity = entity.velocity.load();
-        let mut velocity = Vector3::new(
-            velocity.x * f64::from(friction),
-            velocity.y + vertical_speed,
-            velocity.z * f64::from(friction),
-        );
+        let control = self.step_bedrock_control();
+        let (x, z, prediction) = self
+            .bedrock_horizontal_motion(velocity, friction, control)
+            .unwrap_or_else(|| {
+                (
+                    velocity.x * f64::from(friction),
+                    velocity.z * f64::from(friction),
+                    None,
+                )
+            });
+        let mut velocity = Vector3::new(x, velocity.y + vertical_speed, z);
         if buoyancy > 0.0 {
             velocity.y = (velocity.y + buoyancy * (DEFAULT_GRAVITY / 0.65)) * 0.75;
         }
         entity.velocity.store(velocity);
-        None
+        BoatPhysicsStep {
+            water_entry_offset: None,
+            paddles: control.map(|control| control.paddles),
+            prediction,
+        }
     }
 
     fn water_entry_offset(&self) -> Option<Vector3<f64>> {

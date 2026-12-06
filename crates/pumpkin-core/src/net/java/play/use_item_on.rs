@@ -83,17 +83,9 @@ impl JavaClient {
             );
             return Ok(());
         }
-        if is_vehicle && !crate::net::vehicle_block_use_is_eligible(player, &world, &position) {
-            if crate::net::vehicle_spawn_is_protected(player, &world, &position) {
-                player.send_system_message_raw(
-                    &TextComponent::translate(
-                        translation::java::BUILD_SPAWN_PROTECTION,
-                        [TextComponent::text(position.to_string())],
-                    )
-                    .color_named(NamedColor::Red),
-                    true,
-                );
-            }
+        if is_vehicle
+            && !crate::net::vehicle_block_interaction_is_current(player, &world, &position)
+        {
             self.correct_block_use(player, &world, &position, face);
             return Ok(());
         }
@@ -157,7 +149,9 @@ impl JavaClient {
             return Ok(());
         }
 
-        if is_vehicle && !crate::net::vehicle_block_use_is_eligible(player, &world, &position) {
+        if is_vehicle
+            && !crate::net::vehicle_block_interaction_is_current(player, &world, &position)
+        {
             self.correct_block_use(player, &world, &position, face);
             return Ok(());
         }
@@ -181,7 +175,12 @@ impl JavaClient {
             if result.consumes_action() {
                 if used_item || !is_vehicle {
                     trigger_item_used_on_block_advancement(
-                        player, &world, &position, block, &before, is_vehicle,
+                        player,
+                        &world,
+                        &position,
+                        block,
+                        &before,
+                        is_vehicle.then(|| world.get_block_state_id(&position)),
                     );
                 }
                 sync_used_hand_item(player, hand, slot_index, &before, &item);
@@ -207,16 +206,41 @@ impl JavaClient {
             return Ok(());
         }
 
+        if is_vehicle && !crate::net::vehicle_block_use_is_eligible(player, &world, &position) {
+            if crate::net::vehicle_spawn_is_protected(player, &world, &position) {
+                player.send_system_message_raw(
+                    &TextComponent::translate(
+                        translation::java::BUILD_SPAWN_PROTECTION,
+                        [TextComponent::text(position.to_string())],
+                    )
+                    .color_named(NamedColor::Red),
+                    true,
+                );
+            }
+            self.correct_block_use(player, &world, &position, face);
+            return Ok(());
+        }
+
         if minecart.is_some() {
-            let result = crate::item::items::minecart::MinecartItem::place_from_slot(
+            let placed_rail = crate::item::items::minecart::MinecartItem::place_from_slot(
                 &before, player, hand, slot_index, &world, position,
             );
-            if result.consumes_action() {
+            if let Some(rail_state) = placed_rail {
                 trigger_item_used_on_block_advancement(
-                    player, &world, &position, block, &before, true,
+                    player,
+                    &world,
+                    &position,
+                    block,
+                    &before,
+                    Some(rail_state),
                 );
                 Self::send_vehicle_block_use_feedback(
-                    version, player, &world, hand, &before, &result,
+                    version,
+                    player,
+                    &world,
+                    hand,
+                    &before,
+                    &BlockActionResult::Success,
                 );
             }
             self.correct_block_use(player, &world, &position, face);
@@ -239,7 +263,7 @@ impl JavaClient {
             );
             if result.consumes_action() {
                 trigger_item_used_on_block_advancement(
-                    player, &world, &position, block, &before, false,
+                    player, &world, &position, block, &before, None,
                 );
             }
             return Ok(());
@@ -277,7 +301,12 @@ impl JavaClient {
             )? {
                 if changed {
                     trigger_item_used_on_block_advancement(
-                        player, &world, &position, block, &before, is_vehicle,
+                        player,
+                        &world,
+                        &position,
+                        block,
+                        &before,
+                        is_vehicle.then(|| world.get_block_state_id(&position)),
                     );
                     publish_used_hand_item(player, hand, slot_index, &before, &remainder);
                 }
@@ -287,7 +316,12 @@ impl JavaClient {
 
         if item_result.consumes_action() || !item.are_equal(&before) {
             trigger_item_used_on_block_advancement(
-                player, &world, &position, block, &before, is_vehicle,
+                player,
+                &world,
+                &position,
+                block,
+                &before,
+                is_vehicle.then(|| world.get_block_state_id(&position)),
             );
         }
 
@@ -529,12 +563,12 @@ fn trigger_item_used_on_block_advancement(
     position: &BlockPos,
     block: &Block,
     used_item: &ItemStack,
-    is_vehicle: bool,
+    vehicle_state: Option<pumpkin_data::BlockStateId>,
 ) {
     let is_smokey = crate::block::blocks::campfire::CampfireBlock::is_smokey_pos(world, position);
     let biome = world.get_biome(position).registry_id;
-    if is_vehicle {
-        let (clicked_block, state_id) = world.get_block_and_state_id(position);
+    if let Some(state_id) = vehicle_state {
+        let clicked_block = Block::from_state_id(state_id);
         let block_id = format!("minecraft:{}", clicked_block.name);
         player.trigger_criterion_event(
             "minecraft:item_used_on_block",

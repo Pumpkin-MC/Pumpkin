@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use crate::block::blocks::dripstone::{CauldronDripFluid, cauldron_drip_fluid};
 use crate::block::registry::BlockActionResult;
@@ -111,7 +110,7 @@ pub(crate) fn consume_extinguishing_layer(
     still_current: impl FnOnce() -> bool,
 ) {
     let base = entity.get_entity();
-    if base.fire_ticks.load(Ordering::Relaxed) <= 0 {
+    if !entity.is_on_fire() {
         return;
     }
     let level = WaterCauldronLikeProperties::from_state_id(state).level;

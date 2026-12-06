@@ -124,13 +124,7 @@ impl ItemRegistry {
             && stack.get_data_component::<BlocksAttacksImpl>().is_some()
             && stack.get_data_component::<ConsumableImpl>().is_none()
         {
-            let held = player.inventory().get_stack_in_hand(hand);
-            if held.uid == stack.uid && held.are_equal(stack) {
-                let duration = held.get_max_use_time();
-                player
-                    .living_entity
-                    .start_blocking_if_idle(hand, held, duration);
-            }
+            player.living_entity.start_blocking(player, hand, stack);
             return;
         }
 
@@ -173,7 +167,11 @@ impl ItemRegistry {
     pub(crate) fn release_item(&self, player: &Player) {
         player.living_entity.release_active_hand(
             |hand| player.inventory().get_stack_in_hand(hand),
-            |held| self.on_stopped_using(held, player),
+            |held, revision| {
+                if let Some(behaviour) = self.get_pumpkin_item(held.item.id) {
+                    behaviour.on_stopped_using_at_revision(held, player, revision);
+                }
+            },
         );
     }
 

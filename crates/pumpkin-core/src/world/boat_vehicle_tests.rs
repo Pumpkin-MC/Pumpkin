@@ -35,6 +35,949 @@ use super::{
     },
 };
 
+#[tokio::test]
+async fn bedrock_boats_spawn_with_shared_actor_ids_and_hull_variants() -> TestResult {
+    use pumpkin_protocol::{
+        bedrock::client::{
+            CAddActor,
+            set_actor_data::{MetadataValue, entity_data_key},
+        },
+        codec::{var_long::VarLong, var_ulong::VarULong},
+        packet::Packet,
+        serial::PacketRead,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let (viewer, _packets) = bedrock_rider(&server, &world, "Notch").await?;
+    let client = viewer.client.bedrock().ok_or("Missing Bedrock client")?;
+    for (entity_type, expected_id, expected_variant) in [
+        (&EntityType::OAK_BOAT, "minecraft:boat", 0),
+        (&EntityType::SPRUCE_BOAT, "minecraft:boat", 1),
+        (&EntityType::CHERRY_CHEST_BOAT, "minecraft:chest_boat", 8),
+        (&EntityType::BAMBOO_CHEST_RAFT, "minecraft:chest_boat", 7),
+        (&EntityType::POPLAR_BOAT, "minecraft:boat", 10),
+    ] {
+        let boat = BoatEntity::new(Entity::new(world.clone(), CENTER, entity_type));
+        let mut packets = Vec::new();
+        boat.send_bedrock_spawn_packets(client, true, &mut |packet| packets.push(packet));
+        let packet = packets.first().ok_or("No spawn packet")?;
+        let (id, fields) =
+            crate::net::bedrock::split_raw_packet(packet).ok_or("Invalid spawn header")?;
+        assert_eq!(i32::from(id), CAddActor::PACKET_ID);
+        let mut fields = fields.as_ref();
+        VarLong::read(&mut fields)?;
+        VarULong::read(&mut fields)?;
+        assert_eq!(String::read(&mut fields)?, expected_id);
+        assert_eq!(Vector3::<f32>::read(&mut fields)?.y, 64.375);
+        Vector3::<f32>::read(&mut fields)?;
+        assert_eq!(Vector2::<f32>::read(&mut fields)?.y, 90.0);
+        let metadata = boat
+            .entity_bedrock_spawn_metadata()
+            .ok_or("Missing hull metadata")?;
+        assert!(matches!(
+            metadata.0.get(&entity_data_key::VARIANT),
+            Some(MetadataValue::Int(variant)) if *variant == expected_variant
+        ));
+        assert!(matches!(
+            metadata.0.get(&entity_data_key::IS_BUOYANT),
+            Some(MetadataValue::Byte(1))
+        ));
+        let Some(MetadataValue::String(buoyancy)) = metadata.0.get(&entity_data_key::BUOYANCY_DATA)
+        else {
+            return Err("Missing boat buoyancy metadata".into());
+        };
+        assert_eq!(
+            serde_json::from_str::<serde_json::Value>(buoyancy)?["movement_type"],
+            "waves"
+        );
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn empty_bedrock_boat_bobs_in_water_and_clears_the_wave_on_teleport() -> TestResult {
+    use pumpkin_protocol::{
+        bedrock::client::CMoveActorDelta, codec::var_ulong::VarULong, packet::Packet,
+        serial::PacketRead,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let chunk = ChunkData::empty_sync(0, 0);
+    for x in 5..=11 {
+        for z in 5..=11 {
+            chunk.set_block_absolute_y(x, 63, z, Block::STONE.default_state.id);
+            chunk.set_block_absolute_y(x, 64, z, Block::WATER.default_state.id);
+        }
+    }
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let boat = Arc::new(BoatEntity::new(Entity::from_uuid(
+        uuid::Uuid::from_u128(17),
+        world.clone(),
+        CENTER.add_raw(0.0, 0.5, 0.0),
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let hull = boat.get_entity();
+    assert!(!hull.has_passengers());
+    let (observer, mut packets) = bedrock_rider(&server, &world, "Notch").await?;
+    observer
+        .get_entity()
+        .set_pos(CENTER.add_raw(-4.0, 3.0, 0.0));
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(hull.entity_id)
+        .ok_or("Missing boat tracker")?;
+    tracked.add_pairing(&observer);
+
+    let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+    let (mut hull_low, mut hull_high) = (f64::INFINITY, f64::NEG_INFINITY);
+    for tick in 0..260 {
+        boat.tick(boat.as_ref(), &server);
+        if tick >= 120 {
+            tracked.send_changes(&world);
+            while let Ok(packet) = packets.try_recv() {
+                if let Some((id, data)) = crate::net::bedrock::split_raw_packet(&packet.data)
+                    && i32::from(id) == CMoveActorDelta::PACKET_ID
+                {
+                    let mut data = data.as_ref();
+                    if VarULong::read(&mut data)?.0 != hull.entity_id as u64 {
+                        continue;
+                    }
+                    if bool::read(&mut data)? {
+                        f32::read(&mut data)?;
+                    }
+                    if bool::read(&mut data)? {
+                        let y = f64::from(f32::read(&mut data)?);
+                        low = low.min(y);
+                        high = high.max(y);
+                    }
+                }
+            }
+            hull_low = hull_low.min(hull.pos.load().y);
+            hull_high = hull_high.max(hull.pos.load().y);
+        }
+    }
+    assert!(
+        (0.045..0.11).contains(&(high - low)),
+        "Bedrock Y: {low}..{high}"
+    );
+    assert!(
+        hull_high - hull_low < 0.0001,
+        "Physical Y: {hull_low}..{hull_high}"
+    );
+
+    let dry = CENTER.add_raw(0.0, 4.0, 0.0);
+    hull.teleport(dry, None, None, &world);
+    assert_eq!(boat.bedrock_pos().y, dry.y + boat.bedrock_y_offset());
+    boat.tick(boat.as_ref(), &server);
+    assert_eq!(
+        boat.bedrock_pos().y,
+        hull.pos.load().y + boat.bedrock_y_offset()
+    );
+    let client = observer.client.bedrock().ok_or("Missing Bedrock client")?;
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test]
+async fn bedrock_boat_water_entry_plays_one_spatial_splash_unless_silent() -> TestResult {
+    use pumpkin_protocol::{
+        bedrock::client::CLevelSoundEvent, codec::var_int::VarInt, packet::Packet,
+        serial::PacketRead,
+    };
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let chunk = ChunkData::empty_sync(0, 0);
+    for x in 5..=11 {
+        for z in 5..=11 {
+            chunk.set_block_absolute_y(x, 63, z, Block::STONE.default_state.id);
+            chunk.set_block_absolute_y(x, 64, z, Block::WATER.default_state.id);
+        }
+    }
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (observer, mut packets) = bedrock_rider(&server, &world, "Notch").await?;
+    observer
+        .get_entity()
+        .set_pos(CENTER.add_raw(-4.0, 3.0, 0.0));
+
+    for (x_offset, silent) in [(-2.0, false), (2.0, true)] {
+        let start = CENTER.add_raw(x_offset, 1.5, 0.0);
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            start,
+            &EntityType::OAK_BOAT,
+        )));
+        world.spawn_entity(boat.clone());
+        let hull = boat.get_entity();
+        hull.set_silent(silent);
+        hull.velocity.store(Vector3::new(0.0, -0.15, 0.0));
+        boat.tick(boat.as_ref(), &server);
+        assert!(!hull.touching_water.load(Ordering::Relaxed));
+        while packets.try_recv().is_ok() {}
+
+        for _ in 0..15 {
+            boat.tick(boat.as_ref(), &server);
+        }
+        assert!(hull.touching_water.load(Ordering::Relaxed));
+        let mut splashes = 0;
+        while let Ok(packet) = packets.try_recv() {
+            if let Some((id, data)) = crate::net::bedrock::split_raw_packet(&packet.data)
+                && i32::from(id) == CLevelSoundEvent::PACKET_ID
+            {
+                let mut data = data.as_ref();
+                if String::read(&mut data)? != "splash" {
+                    continue;
+                }
+                let position = Vector3::<f32>::read(&mut data)?;
+                assert!((position.x - start.x as f32).abs() < 0.001);
+                assert!(VarInt::read(&mut data)?.0 > 0);
+                assert_eq!(String::read(&mut data)?, "minecraft:boat");
+                assert!(!bool::read(&mut data)?);
+                assert!(!bool::read(&mut data)?);
+                assert_eq!(i64::read(&mut data)?, i64::from(hull.entity_id));
+                splashes += 1;
+            }
+        }
+        assert_eq!(splashes, usize::from(!silent));
+    }
+    let client = observer.client.bedrock().ok_or("Missing Bedrock client")?;
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise consecutive input and callback transitions on one mounted driver."
+)]
+async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
+    use pumpkin_protocol::{
+        bedrock::client::{
+            CCorrectPlayerMovePrediction, CItemStackResponse, CSetActorMotion,
+            set_actor_data::{CSetActorData, MetadataValue, entity_data_key},
+        },
+        bedrock::server::{
+            item_stack_request::ItemStackRequest,
+            player_auth_input::{InputData, SPlayerAuthInput},
+        },
+        codec::{
+            bitset::Bitset, var_int::VarInt, var_long::VarLong, var_uint::VarUInt,
+            var_ulong::VarULong,
+        },
+        packet::Packet,
+        serial::PacketRead,
+    };
+
+    struct InputDuringMove {
+        hull_id: i32,
+        driver: Arc<crate::entity::player::Player>,
+        packet: Mutex<Option<SPlayerAuthInput>>,
+    }
+
+    impl EventRwHandler<VehicleMoveEvent> for InputDuringMove {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut VehicleMoveEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                if event.vehicle_id != self.hull_id {
+                    return;
+                }
+                let packet = self
+                    .packet
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .take();
+                if let Some(packet) = packet
+                    && let Some(client) = self.driver.client.bedrock()
+                {
+                    client.handle_player_auth_input(&self.driver, packet, server);
+                }
+            })
+        }
+    }
+
+    struct TeleportOnRowReset {
+        boat: Arc<BoatEntity>,
+        viewer: Arc<crate::entity::player::Player>,
+        fired: AtomicBool,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for TeleportOnRowReset {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let hull = self.boat.get_entity();
+                if event.packet_id == CSetActorData::PACKET_ID
+                    && event.player.gameprofile.id == self.viewer.gameprofile.id
+                    && CSetActorData::updates_key(
+                        &event.payload,
+                        VarULong(hull.entity_id as u64),
+                        pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL,
+                        entity_data_key::ROW_TIME_RIGHT,
+                    )
+                    .unwrap_or(false)
+                    && !self.fired.swap(true, Ordering::Relaxed)
+                {
+                    hull.teleport(hull.pos.load(), None, None, &hull.world.load_full());
+                }
+            })
+        }
+    }
+
+    let directory = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&directory).await?;
+    let chunk = ChunkData::empty_sync(0, 0);
+    for x in 5..=11 {
+        for z in 5..=11 {
+            chunk.set_block_absolute_y(x, 63, z, Block::STONE.default_state.id);
+            chunk.set_block_absolute_y(x, 64, z, Block::WATER.default_state.id);
+        }
+    }
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let (driver, mut packets) = bedrock_rider(&server, &world, "Notch").await?;
+    let client = driver.client.bedrock().ok_or("Missing Bedrock client")?;
+    let start = CENTER.add_raw(0.0, 0.5, 0.0);
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        start,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let hull = boat.get_entity();
+    hull.set_rotation(90.0, 0.0);
+    hull.add_passenger(boat.clone(), driver.clone());
+    assert_mounted(hull, driver.get_entity());
+    let (observer, mut observer_packets) = bedrock_rider(&server, &world, "Steve").await?;
+    let tracked = world
+        .entity_tracker
+        .get_tracked_entity(hull.entity_id)
+        .ok_or("Missing boat tracker")?;
+    tracked.add_pairing(&driver);
+    tracked.add_pairing(&observer);
+    while packets.try_recv().is_ok() {}
+    while observer_packets.try_recv().is_ok() {}
+    hull.velocity_dirty.store(false, Ordering::Relaxed);
+    let motion_ticks = |queue: &mut super::vehicle_tests::BedrockQueue|
+     -> Result<Vec<u64>, Box<dyn std::error::Error>> {
+        let mut ticks = Vec::new();
+        while let Ok(packet) = queue.try_recv() {
+            if let Some((id, data)) = crate::net::bedrock::split_raw_packet(&packet.data)
+                && i32::from(id) == CSetActorMotion::PACKET_ID
+            {
+                let mut data = data.as_ref();
+                if VarULong::read(&mut data)?.0 == hull.entity_id as u64 {
+                    Vector3::<f32>::read(&mut data)?;
+                    ticks.push(VarULong::read(&mut data)?.0);
+                }
+            }
+        }
+        Ok(ticks)
+    };
+    let row_times = || -> Result<[f32; 2], Box<dyn std::error::Error>> {
+        let metadata = boat
+            .entity_bedrock_spawn_metadata()
+            .ok_or("Missing boat metadata")?;
+        let time = |key| match metadata.0.get(&key) {
+            Some(MetadataValue::Float(time)) => Ok(*time),
+            _ => Err("Missing Bedrock row time"),
+        };
+        Ok([
+            time(entity_data_key::ROW_TIME_LEFT)?,
+            time(entity_data_key::ROW_TIME_RIGHT)?,
+        ])
+    };
+
+    let input = |tick, direction: Option<InputData>| {
+        let mut input_data = Bitset::default();
+        input_data.set(InputData::ClientPredictedVehicle as usize, true);
+        if let Some(flag) = direction {
+            input_data.set(flag as usize, true);
+        }
+        SPlayerAuthInput {
+            pitch: 0.0,
+            yaw: -35.0,
+            position: boat.bedrock_pos().to_f32_lossy(),
+            move_vec: Vector2::default(),
+            head_yaw: -35.0,
+            input_data,
+            input_mode: 1.into(),
+            play_mode: 0.into(),
+            interaction_model: 0.into(),
+            interact_pitch: 0.0,
+            interact_yaw: 0.0,
+            tick: VarULong(tick),
+            delta: Vector3::default(),
+            block_actions: None,
+            item_interaction: None,
+            item_stack_request: None,
+            vehicle_rotation: Some(Vector2::new(0.0, 180.0)),
+            vehicle_unique_id: Some(VarLong(i64::from(hull.entity_id))),
+            analog_move: Vector2::default(),
+            camera_orientation: Vector3::default(),
+            raw_move: Vector2::default(),
+        }
+    };
+    client.handle_player_auth_input(&driver, input(1, Some(InputData::Up)), &server);
+    assert_eq!(hull.pos.load(), start);
+    boat.tick(boat.as_ref(), &server);
+    assert!((hull.pos.load().x - 8.433175).abs() < 0.0001);
+    assert!((hull.pos.load().z - start.z).abs() < 0.0001);
+    assert_eq!(hull.yaw.load().to_bits(), 90.0f32.to_bits());
+    let [left, right] = row_times()?;
+    assert!((left - 0.04125).abs() < 0.0001);
+    assert!((right - left).abs() < 0.0001);
+    let mut row_updates = [false; 2];
+    while let Ok(packet) = observer_packets.try_recv() {
+        if let Some((id, data)) = crate::net::bedrock::split_raw_packet(&packet.data)
+            && i32::from(id) == CSetActorData::PACKET_ID
+        {
+            for (updated, key) in row_updates.iter_mut().zip([
+                entity_data_key::ROW_TIME_LEFT,
+                entity_data_key::ROW_TIME_RIGHT,
+            ]) {
+                *updated |= CSetActorData::updates_key(
+                    &data,
+                    VarULong(hull.entity_id as u64),
+                    pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL,
+                    key,
+                )?;
+            }
+        }
+    }
+    assert_eq!(row_updates, [true; 2]);
+    tracked.send_changes(&world);
+    assert!(motion_ticks(&mut packets)?.is_empty());
+    assert_eq!(motion_ticks(&mut observer_packets)?, [0]);
+
+    client.handle_player_auth_input(&driver, input(2, Some(InputData::Right)), &server);
+    client.handle_player_auth_input(&driver, input(1, Some(InputData::Left)), &server);
+    boat.tick(boat.as_ref(), &server);
+    let yaw_after_turn = hull.yaw.load();
+    assert!((yaw_after_turn - 91.7226).abs() < 0.001);
+    let [left, right] = row_times()?;
+    assert!((left - 0.081125).abs() < 0.0001);
+    assert_eq!(right, 0.0);
+
+    client.handle_player_auth_input(&driver, input(3, None), &server);
+    boat.tick(boat.as_ref(), &server);
+    let release_turn = hull.yaw.load() - yaw_after_turn;
+    assert!((release_turn - (yaw_after_turn - 90.0) * 0.81).abs() < 0.001);
+    assert_eq!(row_times()?, [0.0; 2]);
+    assert_mounted(hull, driver.get_entity());
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [3]);
+    assert_eq!(motion_ticks(&mut observer_packets)?, [0]);
+
+    driver.tick_counter.fetch_add(6, Ordering::Relaxed);
+    assert_mounted(hull, driver.get_entity());
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [0]);
+    assert_eq!(motion_ticks(&mut observer_packets)?, [0]);
+
+    client.handle_player_auth_input(&driver, input(4, None), &server);
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [0]);
+    assert_eq!(motion_ticks(&mut observer_packets)?, [0]);
+
+    driver.tick_counter.fetch_add(6, Ordering::Relaxed);
+    boat.tick(boat.as_ref(), &server);
+    for _ in 0..=tracked.update_interval {
+        tracked.send_changes(&world);
+    }
+    assert_eq!(motion_ticks(&mut packets)?, [0]);
+    assert_eq!(motion_ticks(&mut observer_packets)?, [0]);
+
+    while packets.try_recv().is_ok() {}
+    let mut mismatched_prediction = input(9, None);
+    mismatched_prediction.position.x += 0.75;
+    client.handle_player_auth_input(&driver, mismatched_prediction, &server);
+    boat.tick(boat.as_ref(), &server);
+    let correction = std::iter::from_fn(|| packets.try_recv().ok())
+        .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+        .find_map(|(id, data)| {
+            (i32::from(id) == CCorrectPlayerMovePrediction::PACKET_ID).then_some(data)
+        })
+        .ok_or("Missing vehicle prediction correction")?;
+    let mut correction = correction.as_ref();
+    assert_eq!(u8::read(&mut correction)?, 1);
+    assert_eq!(
+        Vector3::<f32>::read(&mut correction)?,
+        boat.bedrock_pos().to_f32_lossy()
+    );
+
+    client.handle_player_auth_input(&driver, input(10, Some(InputData::Up)), &server);
+    hull.teleport(start, Some(90.0), Some(0.0), &world);
+    hull.velocity.store(Vector3::default());
+    assert_mounted(hull, driver.get_entity());
+    while packets.try_recv().is_ok() {}
+    boat.tick(boat.as_ref(), &server);
+    assert!((hull.pos.load().x - start.x).abs() < 0.0001);
+    assert_eq!(hull.yaw.load().to_bits(), 90.0f32.to_bits());
+    assert!(
+        !std::iter::from_fn(|| packets.try_recv().ok())
+            .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+            .any(|(id, _)| i32::from(id) == CCorrectPlayerMovePrediction::PACKET_ID)
+    );
+
+    let mut processed = input(11, Some(InputData::Up));
+    processed.position.x += 1.0;
+    let mut pending = input(12, Some(InputData::Right));
+    pending.position.x += 1.0;
+    let during_move = Arc::new(InputDuringMove {
+        hull_id: hull.entity_id,
+        driver: driver.clone(),
+        packet: Mutex::new(Some(pending)),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<VehicleMoveEvent, _>(during_move.clone(), EventPriority::Normal, None);
+    client.handle_player_auth_input(&driver, processed, &server);
+    boat.tick(boat.as_ref(), &server);
+    assert!(
+        during_move
+            .packet
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
+    let correction = std::iter::from_fn(|| packets.try_recv().ok())
+        .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+        .find_map(|(id, data)| {
+            (i32::from(id) == CCorrectPlayerMovePrediction::PACKET_ID).then_some(data)
+        })
+        .ok_or("Missing correction for the processed frame")?;
+    let mut correction = correction.as_ref();
+    assert_eq!(u8::read(&mut correction)?, 1);
+    Vector3::<f32>::read(&mut correction)?;
+    Vector3::<f32>::read(&mut correction)?;
+    Vector2::<f32>::read(&mut correction)?;
+    if bool::read(&mut correction)? {
+        f32::read(&mut correction)?;
+    }
+    bool::read(&mut correction)?;
+    assert_eq!(VarULong::read(&mut correction)?.0, 11);
+
+    boat.tick(boat.as_ref(), &server);
+    client.handle_player_auth_input(&driver, input(13, Some(InputData::Left)), &server);
+    client.handle_player_auth_input(&driver, input(14, Some(InputData::Right)), &server);
+
+    boat.tick(boat.as_ref(), &server);
+    let [left, right] = row_times()?;
+    assert_eq!(left, 0.0);
+    assert!(right > 0.0);
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [13]);
+
+    boat.tick(boat.as_ref(), &server);
+    let [left, right] = row_times()?;
+    assert!(left > 0.0);
+    assert_eq!(right, 0.0);
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [14]);
+
+    client.handle_player_auth_input(&driver, input(15, None), &server);
+    driver.set_movement_locked(true);
+    boat.tick(boat.as_ref(), &server);
+    assert_eq!(row_times()?, [0.0; 2]);
+    driver.set_movement_locked(false);
+    boat.tick(boat.as_ref(), &server);
+    assert_eq!(row_times()?, [0.0; 2]);
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [15]);
+
+    let above_water = CENTER.add_raw(0.0, 1.2, 0.0);
+    hull.teleport(above_water, Some(90.0), Some(0.0), &world);
+    hull.velocity.store(Vector3::new(0.0, -0.5, 0.0));
+    boat.tick(boat.as_ref(), &server);
+    assert!(hull.pos.load().y < 65.0);
+    assert!(hull.pos.load().y > 64.5);
+    assert_mounted(hull, driver.get_entity());
+
+    client.handle_player_auth_input(&driver, input(16, Some(InputData::Left)), &server);
+    client.handle_player_auth_input(&driver, input(17, None), &server);
+    boat.tick(boat.as_ref(), &server);
+    assert_eq!(hull.yaw.load().to_bits(), 90.0f32.to_bits());
+    assert_eq!(row_times()?, [0.0; 2]);
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [0]);
+
+    boat.tick(boat.as_ref(), &server);
+    let [left, right] = row_times()?;
+    assert_eq!(left, 0.0);
+    assert!(right > 0.0);
+    assert!(hull.yaw.load() < 90.0);
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [16]);
+
+    boat.tick(boat.as_ref(), &server);
+    assert_eq!(row_times()?, [0.0; 2]);
+    hull.set_velocity(hull.velocity.load());
+    assert_eq!(motion_ticks(&mut packets)?, [17]);
+
+    client.handle_player_auth_input(&driver, input(18, Some(InputData::Left)), &server);
+    boat.tick(boat.as_ref(), &server);
+    assert!(row_times()?[1] > 0.0);
+    driver.set_movement_locked(true);
+    let locked_yaw = driver.get_entity().yaw.load();
+    let mut locked = input(19, None);
+    locked.yaw = locked_yaw + 45.0;
+    let request_id = VarInt(190);
+    locked.item_stack_request = Some(ItemStackRequest {
+        request_id,
+        actions: Vec::new(),
+        filter_strings: Vec::new(),
+        filter_cause: 0,
+    });
+    client.handle_player_auth_input(&driver, locked, &server);
+    assert_eq!(
+        driver.get_entity().yaw.load().to_bits(),
+        locked_yaw.to_bits()
+    );
+    let response = std::iter::from_fn(|| packets.try_recv().ok())
+        .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+        .find_map(|(id, data)| (i32::from(id) == CItemStackResponse::PACKET_ID).then_some(data))
+        .ok_or("Missing inventory acknowledgement during movement lock")?;
+    let mut response = response.as_ref();
+    assert_eq!(VarUInt::read(&mut response)?.0, 1);
+    let status = u8::read(&mut response)?;
+    assert_eq!(VarInt::read(&mut response)?, request_id);
+    assert_eq!(status, 0);
+    assert!(
+        driver
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
+    driver.set_movement_locked(false);
+    boat.tick(boat.as_ref(), &server);
+    assert_eq!(row_times()?, [0.0; 2]);
+
+    client.handle_player_auth_input(&driver, input(20, Some(InputData::Left)), &server);
+    boat.tick(boat.as_ref(), &server);
+    assert!(row_times()?[1] > 0.0);
+    while observer_packets.try_recv().is_ok() {}
+    let reset = Arc::new(TeleportOnRowReset {
+        boat: boat.clone(),
+        viewer: observer.clone(),
+        fired: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(reset.clone(), EventPriority::Normal, None);
+    let mut peek_row_packets = || {
+        std::iter::from_fn(|| observer_packets.try_recv().ok())
+            .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+            .filter_map(|(id, data)| {
+                (i32::from(id) == CSetActorData::PACKET_ID
+                    && CSetActorData::updates_key(
+                        &data,
+                        VarULong(hull.entity_id as u64),
+                        pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL,
+                        entity_data_key::ROW_TIME_RIGHT,
+                    )
+                    .unwrap_or(false))
+                .then_some(data)
+            })
+            .collect::<Vec<_>>()
+    };
+    client.handle_player_auth_input(&driver, input(21, None), &server);
+    boat.tick(boat.as_ref(), &server);
+    assert!(reset.fired.load(Ordering::Relaxed));
+    assert!(peek_row_packets().is_empty());
+    assert_eq!(row_times()?, [0.0; 2]);
+    boat.tick(boat.as_ref(), &server);
+    let repair = peek_row_packets();
+    let [repair] = repair.as_slice() else {
+        return Err("Expected one row metadata repair".into());
+    };
+    let mut repair = repair.as_ref();
+    assert_eq!(VarULong::read(&mut repair)?.0, hull.entity_id as u64);
+    assert_eq!(VarUInt::read(&mut repair)?.0, 2);
+    let mut repaired_rows = [false; 2];
+    for _ in 0..2 {
+        let key = VarUInt::read(&mut repair)?.0;
+        assert_eq!(VarUInt::read(&mut repair)?.0, 3);
+        assert_eq!(u8::read(&mut repair)?, 3);
+        assert_eq!(f32::read(&mut repair)?.to_bits(), 0.0f32.to_bits());
+        match key {
+            entity_data_key::ROW_TIME_LEFT => repaired_rows[0] = true,
+            entity_data_key::ROW_TIME_RIGHT => repaired_rows[1] = true,
+            _ => return Err("Unexpected field in row metadata repair".into()),
+        }
+    }
+    assert_eq!(repaired_rows, [true; 2]);
+    boat.tick(boat.as_ref(), &server);
+    assert!(peek_row_packets().is_empty());
+
+    let mut stale = input(22, None);
+    stale.vehicle_unique_id = Some(VarLong(i64::from(hull.entity_id) + 1));
+    stale
+        .input_data
+        .set(InputData::StartSneaking as usize, true);
+    client.handle_player_auth_input(&driver, stale, &server);
+    assert_mounted(hull, driver.get_entity());
+    assert!(!driver.get_entity().is_sneaking());
+
+    let teleport = CENTER.add_raw(4.0, 3.0, 0.0);
+    driver.request_teleport(teleport, 0.0, 0.0);
+    assert!(!driver.get_entity().has_vehicle());
+    assert!(!hull.has_passengers());
+    assert_eq!(driver.get_entity().pos.load(), teleport);
+    assert!(
+        driver
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_some()
+    );
+
+    let mut arrival = input(23, None);
+    arrival.position = driver.bedrock_pos().to_f32_lossy();
+    client.handle_player_auth_input(&driver, arrival, &server);
+    assert!(
+        driver
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+    );
+    assert!(!driver.get_entity().has_vehicle());
+
+    let mut after_exit = input(24, None);
+    after_exit.position = teleport.to_f32_lossy() + Vector3::new(4.0, 0.0, 0.0);
+    after_exit
+        .input_data
+        .set(InputData::StartSneaking as usize, true);
+    client.handle_player_auth_input(&driver, after_exit, &server);
+    assert!(driver.get_entity().is_sneaking());
+    assert_eq!(driver.get_entity().pos.load(), teleport);
+
+    driver.get_entity().set_sneaking(false);
+    hull.add_passenger_silently(boat.clone(), driver.clone());
+    assert_mounted(hull, driver.get_entity());
+    driver.set_movement_locked(true);
+    let mut locked_exit = input(25, None);
+    locked_exit
+        .input_data
+        .set(InputData::StartSneaking as usize, true);
+    client.handle_player_auth_input(&driver, locked_exit, &server);
+    assert!(!driver.get_entity().has_vehicle());
+    assert!(!driver.get_entity().is_sneaking());
+    driver.set_movement_locked(false);
+
+    client.clear_player();
+    client.close().await;
+    let observer_client = observer.client.bedrock().ok_or("Missing observer client")?;
+    observer_client.clear_player();
+    observer_client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn vetoed_bedrock_boat_rider_teleport_is_not_published_to_java() -> TestResult {
+    use pumpkin_protocol::java::client::play::CEntityPositionSync;
+    use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+    use std::{num::NonZeroU8, sync::atomic::AtomicUsize};
+
+    struct TeleportObserver {
+        veto: AtomicBool,
+        entity_id: i32,
+        publications: AtomicUsize,
+    }
+
+    impl EventRwHandler<VehicleExitEvent> for TeleportObserver {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut VehicleExitEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                event.cancelled = self.veto.load(Ordering::Relaxed);
+            })
+        }
+    }
+
+    impl EventRwHandler<PacketSentEvent> for TeleportObserver {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.player.client.java().is_some()
+                    && event.packet_id == CEntityPositionSync::to_id(CURRENT_MC_VERSION)
+                    && event
+                        .payload
+                        .as_ref()
+                        .get_var_int()
+                        .is_ok_and(|id| id.0 == self.entity_id)
+                {
+                    self.publications.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (rider, _) = bedrock_rider(&server, &world, "Notch").await?;
+    let (watcher, _peer) = java_rider(&server, &world, "Steve")?;
+    let java = watcher.client.java().ok_or("Missing Java watcher")?;
+    java.player.store(Arc::new(Some(watcher.clone())));
+    watcher.watched_section.store(Cylindrical::new(
+        watcher.get_entity().chunk_pos.load(),
+        NonZeroU8::new(4).ok_or("Zero view distance")?,
+    ));
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let entity = rider.get_entity();
+    boat.get_entity().add_passenger(boat.clone(), rider.clone());
+    assert_mounted(boat.get_entity(), entity);
+
+    let observer = Arc::new(TeleportObserver {
+        veto: AtomicBool::new(true),
+        entity_id: entity.entity_id,
+        publications: AtomicUsize::new(0),
+    });
+    let plugins = &server.plugin_manager;
+    plugins.register_blocking::<VehicleExitEvent, _>(observer.clone(), EventPriority::Normal, None);
+    plugins.register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+    let origin = entity.pos.load();
+    let destination = CENTER.add_raw(4.0, 3.0, 0.0);
+    EntityBase::teleport(rider.as_ref(), destination, None, None, world.clone());
+    assert_mounted(boat.get_entity(), entity);
+    assert_eq!(entity.pos.load(), origin);
+    assert_eq!(observer.publications.load(Ordering::Relaxed), 0);
+
+    observer.veto.store(false, Ordering::Relaxed);
+    EntityBase::teleport(rider.as_ref(), destination, None, None, world.clone());
+    assert!(!entity.has_vehicle());
+    assert_eq!(entity.pos.load(), destination);
+    assert_eq!(observer.publications.load(Ordering::Relaxed), 1);
+
+    let client = rider.client.bedrock().ok_or("Missing Bedrock rider")?;
+    client.clear_player();
+    client.close().await;
+    java.player.store(Arc::new(None));
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn explicit_bedrock_boat_impulse_retries_only_the_current_position() -> TestResult {
+    use pumpkin_protocol::{
+        bedrock::client::CSetActorMotion, codec::var_ulong::VarULong, packet::Packet,
+        serial::PacketRead,
+    };
+    use std::sync::atomic::AtomicUsize;
+
+    struct InterruptImpulse {
+        boat: Arc<BoatEntity>,
+        move_hull: bool,
+        attempts: AtomicUsize,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for InterruptImpulse {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let entity = self.boat.get_entity();
+                if event.packet_id != CSetActorMotion::PACKET_ID
+                    || !VarULong::read(&mut event.payload.as_ref())
+                        .is_ok_and(|id| id.0 == entity.entity_id as u64)
+                {
+                    return;
+                }
+                if self.attempts.fetch_add(1, Ordering::Relaxed) == 0 {
+                    if self.move_hull {
+                        entity.set_pos(CENTER.add_raw(1.0, 0.0, 0.0));
+                    } else {
+                        event.cancelled = true;
+                    }
+                }
+            })
+        }
+    }
+
+    for move_hull in [true, false] {
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let (watcher, mut packets) = bedrock_rider(&server, &world, "Notch").await?;
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        world.add_entity_silent(boat.clone());
+        let entity = boat.get_entity();
+        let tracker = world
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+            .ok_or("Missing tracker")?;
+        tracker.add_pairing(&watcher);
+        while packets.try_recv().is_ok() {}
+        let observer = Arc::new(InterruptImpulse {
+            boat: boat.clone(),
+            move_hull,
+            attempts: AtomicUsize::new(0),
+        });
+        server
+            .plugin_manager
+            .register_blocking::<PacketSentEvent, _>(observer.clone(), EventPriority::Normal, None);
+        let mut count_motion = || {
+            std::iter::from_fn(|| packets.try_recv().ok())
+                .filter(|packet| {
+                    crate::net::bedrock::split_raw_packet(&packet.data).is_some_and(
+                        |(id, payload)| {
+                            i32::from(id) == CSetActorMotion::PACKET_ID
+                                && VarULong::read(&mut payload.as_ref())
+                                    .is_ok_and(|id| id.0 == entity.entity_id as u64)
+                        },
+                    )
+                })
+                .count()
+        };
+        entity.set_velocity(Vector3::new(1.0, 0.0, 0.0));
+        assert_eq!(observer.attempts.load(Ordering::Relaxed), 1);
+        assert_eq!(count_motion(), 0);
+        tracker.send_changes(&world);
+        assert_eq!(count_motion(), usize::from(!move_hull));
+        tracker.send_changes(&world);
+        assert_eq!(count_motion(), 0);
+        assert_eq!(
+            observer.attempts.load(Ordering::Relaxed),
+            1 + usize::from(!move_hull)
+        );
+        let client = watcher.client.bedrock().ok_or("Missing Bedrock watcher")?;
+        client.clear_player();
+        client.close().await;
+        world.level.shutdown().await;
+    }
+    Ok(())
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn duplicate_vehicle_uuid_does_not_commit_placement() -> TestResult {
     let folder = tempfile::tempdir()?;
@@ -565,7 +1508,7 @@ async fn assert_surface_column_packets(
 
     #[derive(Debug, PartialEq, Eq)]
     enum Observation {
-        Detached,
+        Passengers(i32),
         Status(i8),
     }
 
@@ -582,9 +1525,8 @@ async fn assert_surface_column_packets(
                 }
                 if packet.id == CSetPassengers::to_id(CURRENT_MC_VERSION)
                     && payload.get_var_int()?.0 == entity_id
-                    && payload.get_var_int()?.0 == 0
                 {
-                    observed.push(Observation::Detached);
+                    observed.push(Observation::Passengers(payload.get_var_int()?.0));
                 }
                 if packet.id == CEntityStatus::to_id(CURRENT_MC_VERSION)
                     && payload.get_i32_be()? == entity_id
@@ -600,7 +1542,7 @@ async fn assert_surface_column_packets(
             assert_eq!(
                 observed,
                 [
-                    Observation::Detached,
+                    Observation::Passengers(0),
                     Observation::Status(EntityStatus::BoatSink as i8),
                 ]
             );
@@ -973,8 +1915,14 @@ async fn boat_retries_entry_after_a_listener_lowers_the_water_surface() -> TestR
     assert_surface_snap_rechecks_listener_changes(SurfaceChange::Lower).await
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_retries_entry_after_a_move_listener_vetoes_the_snap() -> TestResult {
+    assert_surface_snap_rechecks_listener_changes(SurfaceChange::VetoOnce).await
+}
+
 #[derive(Clone, Copy)]
 enum SurfaceChange {
+    VetoOnce,
     Obstruct,
     Drain,
     Lower,
@@ -998,6 +1946,9 @@ impl EventRwHandler<VehicleMoveEvent> for ChangeSurface {
         Box::pin(async {
             if event.to.y - event.from.y > 1.0 {
                 match self.change {
+                    SurfaceChange::VetoOnce => {
+                        event.cancelled = !self.fired.load(Ordering::Relaxed);
+                    }
                     SurfaceChange::Obstruct => {
                         self.world.set_block_state(
                             &BlockPos::new(8, 65, 8),
@@ -1070,6 +2021,11 @@ async fn assert_surface_snap_rechecks_listener_changes(change: SurfaceChange) ->
     assert_eq!(entity.pos.load(), CENTER);
     assert!(world.no_vehicle_collision(&boat, entity.bounding_box.load()));
     match change {
+        SurfaceChange::VetoOnce => {
+            assert_eq!(entity.velocity.load(), Vector3::default());
+            boat.tick(&boat, &server);
+            assert!(entity.pos.load().y > CENTER.y + 1.0);
+        }
         SurfaceChange::Obstruct => {}
         SurfaceChange::Drain => {
             assert_eq!(entity.velocity.load(), falling);
@@ -2364,6 +3320,9 @@ fn read_bedrock_seat_metadata(
                 (entity_data_key::FLAGS, 7) => metadata.flags = Some(VarLong::read(&mut data)?.0),
                 (entity_data_key::FLAGS_TWO, 7) => {
                     metadata.flags_two = Some(VarLong::read(&mut data)?.0);
+                }
+                (entity_data_key::SEAT_OFFSET, 8) => {
+                    Vector3::<f32>::read(&mut data)?;
                 }
                 (_, 0) => {
                     u8::read(&mut data)?;

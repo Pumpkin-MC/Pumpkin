@@ -32,6 +32,46 @@ pub struct CPlayerPosition {
 }
 
 impl CPlayerPosition {
+    /// Identifies position packets after an outgoing protocol translator has run.
+    #[must_use]
+    pub const fn wire_id(version: JavaMinecraftVersion) -> Option<i32> {
+        use JavaMinecraftVersion as V;
+
+        Some(match version {
+            V::V_1_7_2 | V::V_1_7_6 | V::V_1_8 => 0x08,
+            V::V_1_9
+            | V::V_1_9_1
+            | V::V_1_9_2
+            | V::V_1_9_3
+            | V::V_1_10
+            | V::V_1_11
+            | V::V_1_11_1
+            | V::V_1_12 => 0x2e,
+            V::V_1_12_1 | V::V_1_12_2 => 0x2f,
+            V::V_1_13 | V::V_1_13_1 | V::V_1_13_2 => 0x32,
+            V::V_1_16_2 | V::V_1_16_3 | V::V_1_16_4 => 0x34,
+            V::V_1_14
+            | V::V_1_14_1
+            | V::V_1_14_2
+            | V::V_1_14_3
+            | V::V_1_14_4
+            | V::V_1_16
+            | V::V_1_16_1 => 0x35,
+            V::V_1_15 | V::V_1_15_1 | V::V_1_15_2 | V::V_1_19 => 0x36,
+            V::V_1_17 | V::V_1_17_1 | V::V_1_18 | V::V_1_18_2 | V::V_1_19_3 => 0x38,
+            V::V_1_19_1 => 0x39,
+            V::V_1_19_4 | V::V_1_20 => 0x3c,
+            V::V_1_20_2 | V::V_1_20_3 => 0x3e,
+            V::V_1_20_5 | V::V_1_21 => 0x40,
+            V::V_1_21_5 | V::V_1_21_6 | V::V_1_21_7 => 0x41,
+            V::V_1_21_2 | V::V_1_21_4 => 0x42,
+            V::V_1_21_9 | V::V_1_21_11 => 0x46,
+            V::V_26_1 | V::V_26_2 => 0x48,
+            V::V_26_3 => PLAYER_POSITION.0,
+            V::Unknown => return None,
+        })
+    }
+
     fn has_dismount_flag(version: JavaMinecraftVersion) -> bool {
         (JavaMinecraftVersion::V_1_17..=JavaMinecraftVersion::V_1_19_3).contains(&version)
     }

@@ -130,7 +130,11 @@ pub trait AgeableMob: Mob {
             && let Some(boat) = vehicle.cast_any().downcast_ref::<BoatEntity>()
             && !boat.has_enough_space_for(entity)
         {
-            vehicle.get_entity().remove_passenger(entity.entity_id);
+            vehicle
+                .get_entity()
+                .remove_passenger_after_growth(entity.entity_id, || {
+                    !self.is_baby() && !boat.has_enough_space_for(entity)
+                });
         }
     }
 

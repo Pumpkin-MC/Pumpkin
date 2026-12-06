@@ -148,6 +148,38 @@ impl JavaClient {
         }
     }
 
+    /// Keep a sample for this attachment until the world recording it finishes its tick.
+    pub(crate) fn watch_vehicle_ride_end(
+        &self,
+        attachment: u64,
+    ) -> Arc<std::sync::OnceLock<Vector3<f64>>> {
+        let mut endpoints = self
+            .vehicle_ride_endpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        endpoints.retain(|_, endpoint| endpoint.strong_count() > 0);
+        if let Some(endpoint) = endpoints
+            .get(&attachment)
+            .and_then(std::sync::Weak::upgrade)
+        {
+            return endpoint;
+        }
+        let endpoint = Arc::default();
+        endpoints.insert(attachment, Arc::downgrade(&endpoint));
+        endpoint
+    }
+
+    pub(crate) fn record_vehicle_ride_end(&self, attachment: u64, position: Vector3<f64>) {
+        let endpoint = self
+            .vehicle_ride_endpoints
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&attachment);
+        if let Some(endpoint) = endpoint.and_then(|endpoint| endpoint.upgrade()) {
+            let _ = endpoint.set(position);
+        }
+    }
+
     pub(crate) fn last_vehicle_rider_position(&self, attachment: u64) -> Option<Vector3<f64>> {
         let (revision, position) = self.vehicle_movement.load()?.last_rider_position?;
         (revision == attachment).then_some(position)

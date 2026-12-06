@@ -262,7 +262,8 @@ use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Block, BlockState, Enchantment, screen::WindowType, tag, translation};
 use pumpkin_inventory::mount_screen_handler::MountScreenHandler;
 use pumpkin_inventory::player::{
-    player_inventory::PlayerInventory, player_screen_handler::PlayerScreenHandler,
+    player_inventory::{PlayerInventory, PlayerInventoryDelivery},
+    player_screen_handler::PlayerScreenHandler,
 };
 use pumpkin_inventory::screen_handler::{
     ClickType, InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenHandlerFactory,
@@ -733,6 +734,7 @@ pub struct Player {
     pub screen_handler_listener: Arc<dyn ScreenHandlerListener>,
     pub inventory_changed: Arc<AtomicBool>,
     pub(crate) java_personal_content_repair_pending: AtomicBool,
+    pub(crate) inventory_packet_repair_pending: AtomicBool,
     pub screen_handler_sync_handler: Arc<SyncHandler>,
     pub tab_list_header: Mutex<TextComponent>,
     pub tab_list_footer: Mutex<TextComponent>,
@@ -1085,6 +1087,7 @@ impl Player {
             screen_handler_listener: Arc::new(ScreenListener(inventory_changed.clone())),
             inventory_changed,
             java_personal_content_repair_pending: AtomicBool::new(false),
+            inventory_packet_repair_pending: AtomicBool::new(false),
             screen_handler_sync_handler: Arc::new(SyncHandler::new()),
             tab_list_header: Mutex::new(TextComponent::text("")),
             tab_list_footer: Mutex::new(TextComponent::text("")),
@@ -2500,7 +2503,7 @@ impl Player {
                 pumpkin_data::data_component_impl::IdOr::Value(_) => None,
             });
         let result = self.apply_item_damage(&mut stack, amount, true);
-        let committed_break = (result == DamageResult::Broken).then(|| stack.clone());
+        let broken_slot = (result == DamageResult::Broken).then(|| stack.clone());
         if result == DamageResult::Untouched
             || !self
                 .inventory
@@ -2509,7 +2512,7 @@ impl Player {
             return false;
         }
         self.notify_committed_item_damage(original_item, result);
-        if let Some(committed_break) = committed_break {
+        if let Some(broken_slot) = broken_slot {
             self.increment_stat(
                 statistics::StatisticCategory::Broken,
                 original_item.id as i32,
@@ -2524,8 +2527,8 @@ impl Player {
             }
             let current = self.inventory.get_slot(slot_index);
             if self.inventory.equipment_slot_index(slot) == Some(slot_index)
-                && current.uid == committed_break.uid
-                && current.are_equal(&committed_break)
+                && current.are_equal(&broken_slot)
+                && (broken_slot.is_empty() || current.uid == broken_slot.uid)
             {
                 self.world().send_entity_status(
                     &self.living_entity.entity,
@@ -2660,6 +2663,7 @@ impl Player {
             dimension,
             position: final_block_pos,
             yaw,
+            pitch,
             force: forced,
         });
         true
@@ -2739,7 +2743,7 @@ impl Player {
                 return Some(CalculatedRespawnPoint {
                     position,
                     yaw: respawn_point.yaw,
-                    pitch: 0.0,
+                    pitch: respawn_point.pitch,
                     dimension: respawn_point.dimension.clone(),
                 });
             }
@@ -3055,6 +3059,12 @@ impl Player {
         self.release_shoulders();
         self.living_entity
             .start_auto_spin_attack(activation_ticks, dmg, item_stack, slot);
+        self.update_player_pose();
+    }
+
+    pub(crate) fn publish_auto_spin_attack(&self) {
+        self.release_shoulders();
+        self.living_entity.send_living_bedrock_flags();
         self.update_player_pose();
     }
 
@@ -3799,6 +3809,16 @@ impl Player {
 
         if let Some(java) = self.client.java() {
             java.retry_personal_content(self);
+        }
+        if self
+            .inventory_packet_repair_pending
+            .swap(false, Ordering::Relaxed)
+        {
+            if self.client.bedrock().is_some() {
+                self.resync_player_inventory_screen();
+            } else {
+                self.resync_active_inventory_screen();
+            }
         }
         if let Ok(active) = self.current_screen_handler.try_lock() {
             let owner = ScreenOwner {
@@ -5559,12 +5579,19 @@ impl Player {
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
+        let _ = self.commit_requested_teleport(position, yaw, pitch);
+    }
+
+    fn commit_requested_teleport(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+    ) -> Option<i32> {
         // This is the ultra special magic code used to create the teleport id
         // This returns the old value
         // This operation wraps around on overflow.
-        let Some(server) = self.world().server.upgrade() else {
-            return;
-        };
+        let server = self.world().server.upgrade()?;
         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
             let mut event = PlayerTeleportEvent {
                 player: player_arc,
@@ -5574,13 +5601,32 @@ impl Player {
             };
             event = server.plugin_manager.fire_blocking(&server, event);
             if event.cancelled {
-                return;
+                return None;
+            }
+        }
+
+        let entity = self.get_entity();
+        if self.client.bedrock().is_some()
+            && let Some(vehicle) = entity.get_vehicle()
+            && vehicle.get_entity().entity_type.boat.is_some()
+        {
+            let generation = self.teleport_id_count.load(Ordering::Acquire);
+            vehicle
+                .get_entity()
+                .remove_passenger_before_teleport(entity.entity_id);
+            if entity.has_vehicle() || self.teleport_id_count.load(Ordering::Acquire) != generation
+            {
+                tracing::debug!(
+                    entity_id = entity.entity_id,
+                    "Boat exit vetoed or superseded the player teleport"
+                );
+                return None;
             }
         }
 
         let i = self.teleport_id_count.fetch_add(1, Ordering::Relaxed);
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-        let teleport_id = i + 1;
+        let teleport_id = i.wrapping_add(1);
         self.living_entity.entity.set_pos(position);
         let entity = &self.living_entity.entity;
         entity.set_rotation(yaw, pitch);
@@ -5621,6 +5667,7 @@ impl Player {
                     .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
             }
         }
+        Some(teleport_id)
     }
 
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
@@ -7607,6 +7654,11 @@ impl Player {
         {
             drop(active);
             personal.copy_shared_slots(owner.handler.clone());
+            // The previous menu does not expose the personal crafting slots.
+            // A personal update may have been suppressed while that menu was active.
+            personal.get_behaviour_mut().request_full_sync();
+            self.java_personal_content_repair_pending
+                .store(false, Ordering::Relaxed);
         }
 
         let world = self.living_entity.entity.world.load();
@@ -9012,8 +9064,16 @@ impl EntityBase for Player {
             // Same world
             let yaw = yaw.unwrap_or_else(|| self.living_entity.entity.yaw.load());
             let pitch = pitch.unwrap_or_else(|| self.living_entity.entity.pitch.load());
-            self.request_teleport(position, yaw, pitch);
+            let Some(teleport_id) = self.commit_requested_teleport(position, yaw, pitch) else {
+                return;
+            };
             let entity = self.get_entity();
+            if self.teleport_id_count.load(Ordering::Acquire) != teleport_id
+                || entity.pos.load() != position
+                || !Arc::ptr_eq(&world, &entity.world.load())
+            {
+                return;
+            }
             let chunk_pos = entity.chunk_pos.load();
             entity.world.load().broadcast_to_chunk_except(
                 chunk_pos,
@@ -9267,6 +9327,7 @@ impl EntityBase for Player {
                 ]),
             );
             respawn_compound.put_float("angle", respawn.yaw);
+            respawn_compound.put_float("pitch", respawn.pitch);
             respawn_compound.put_bool("forced", respawn.force);
             nbt.put_compound("respawn", respawn_compound);
         }
@@ -9436,6 +9497,7 @@ impl EntityBase for Player {
                 BlockPos(Vector3::new(0, 0, 0))
             };
             let yaw = respawn_compound.get_float("angle").unwrap_or(0.0);
+            let pitch = respawn_compound.get_float("pitch").unwrap_or(0.0);
             let force = respawn_compound.get_bool("forced").unwrap_or(false);
             *self
                 .respawn_point
@@ -9444,6 +9506,7 @@ impl EntityBase for Player {
                 dimension: dim,
                 position: pos,
                 yaw,
+                pitch,
                 force,
             });
         } else if let (Some(x), Some(y), Some(z)) = (
@@ -9463,6 +9526,7 @@ impl EntityBase for Player {
                 dimension: dim,
                 position: BlockPos(Vector3::new(x, y, z)),
                 yaw: 0.0,
+                pitch: 0.0,
                 force,
             });
         }
@@ -9604,6 +9668,7 @@ pub struct RespawnPoint {
     pub dimension: Dimension,
     pub position: BlockPos,
     pub yaw: f32,
+    pub pitch: f32,
     pub force: bool,
 }
 
@@ -9895,7 +9960,7 @@ impl Player {
                 let physical =
                     self.screen_player_slots(is_current, packet.slot_data.iter().enumerate());
                 java.try_enqueue_inventory_update_validated(packet, is_current, || {
-                    self.inventory.lock_matching_slots(physical)
+                    self.lock_screen_packet_slots(is_current, physical)
                 });
             }
             ClientPlatform::Bedrock(bedrock) => {
@@ -9987,7 +10052,8 @@ impl Player {
                 armor.iter(),
                 is_current,
                 || {
-                    self.inventory.lock_matching_slots(
+                    self.lock_screen_packet_slots(
+                        is_current,
                         armor
                             .iter()
                             .enumerate()
@@ -10004,8 +10070,10 @@ impl Player {
                 std::iter::once(offhand),
                 is_current,
                 || {
-                    self.inventory
-                        .lock_matching_slots([(PlayerInventory::OFF_HAND_SLOT, &*offhand.0)])
+                    self.lock_screen_packet_slots(
+                        is_current,
+                        [(PlayerInventory::OFF_HAND_SLOT, &*offhand.0)],
+                    )
                 },
             );
         }
@@ -10043,8 +10111,10 @@ impl Player {
             slots.clone(),
             is_current,
             || {
-                self.inventory
-                    .lock_matching_slots(slots.enumerate().map(|(index, stack)| (index, &*stack.0)))
+                self.lock_screen_packet_slots(
+                    is_current,
+                    slots.enumerate().map(|(index, stack)| (index, &*stack.0)),
+                )
             },
         );
     }
@@ -10104,6 +10174,18 @@ impl Player {
             .collect()
     }
 
+    fn lock_screen_packet_slots<'stack>(
+        &self,
+        context: Option<ScreenUpdateContext<'_>>,
+        slots: impl IntoIterator<Item = (usize, &'stack ItemStack)>,
+    ) -> Option<PlayerInventoryDelivery<'_>> {
+        if context.is_some() {
+            self.inventory.try_lock_matching_slots(slots)
+        } else {
+            self.inventory.lock_matching_slots(slots)
+        }
+    }
+
     fn send_screen_slot(
         &self,
         packet: &CSetContainerSlot,
@@ -10121,7 +10203,7 @@ impl Player {
                         .map(|slot| (slot, packet.slot_data)),
                 );
                 java.try_enqueue_inventory_update_validated(packet, is_current, || {
-                    self.inventory.lock_matching_slots(physical)
+                    self.lock_screen_packet_slots(is_current, physical)
                 });
             }
             ClientPlatform::Bedrock(bedrock) => {
@@ -10183,7 +10265,8 @@ impl Player {
                             &bedrock_packet,
                             is_current,
                             || {
-                                self.inventory.lock_matching_slots(
+                                self.lock_screen_packet_slots(
+                                    is_current,
                                     (container_id == 0)
                                         .then_some((slot_id as usize, &*packet.slot_data.0)),
                                 )
@@ -10218,7 +10301,8 @@ impl Player {
                 &packet.slot_data.0,
                 context,
                 || {
-                    self.inventory.lock_matching_slots(
+                    self.lock_screen_packet_slots(
+                        context,
                         pumpkin_inventory::screen_handler::player_screen_inventory_index(
                             i32::from(packet.slot),
                         )

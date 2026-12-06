@@ -237,9 +237,8 @@ impl Entity {
 
     /// Applies contact at the current position and clears any recorded path.
     pub fn apply_vehicle_destination_block_effects(&self, carrier: &dyn EntityBase) -> bool {
-        let current = self.apply_vehicle_block_effects_from(carrier, self.pos.load());
         self.clear_vehicle_movement();
-        current
+        self.apply_vehicle_block_effects_from(carrier, self.pos.load())
     }
 
     fn apply_vehicle_block_effects(

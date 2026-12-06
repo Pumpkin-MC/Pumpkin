@@ -45,13 +45,24 @@ pub(super) async fn test_boats_reject_submerged_mob_pickup(
 ) -> GameTestResult<()> {
     helper.set_dimensions(5, 4, 8).await?;
     helper.build_floor(5, 8, &Block::STONE).await?;
-    let origin = BlockPos::new(0, 1, 0);
-    for command in [
-        "fill ~ ~ ~ ~4 ~ ~7 minecraft:stone",
-        "fill ~1 ~ ~1 ~3 ~ ~6 minecraft:water",
-        "fill ~1 ~1 ~1 ~3 ~1 ~3 minecraft:stone",
-    ] {
-        helper.execute_command(&origin, command).await?;
+    for x in 0..5 {
+        for z in 0..8 {
+            let block = if (1..=3).contains(&x) && (1..=6).contains(&z) {
+                &Block::WATER
+            } else {
+                &Block::STONE
+            };
+            helper
+                .set_block_default(&BlockPos::new(x, 1, z), block)
+                .await?;
+        }
+    }
+    for x in 1..=3 {
+        for z in 1..=3 {
+            helper
+                .set_block_default(&BlockPos::new(x, 2, z), &Block::STONE)
+                .await?;
+        }
     }
     for z in [2, 5] {
         let seat = BlockPos::new(2, 1, z);
@@ -62,10 +73,14 @@ pub(super) async fn test_boats_reject_submerged_mob_pickup(
                 "summon minecraft:oak_boat ~ ~0.4375 ~ {NoGravity:1b}",
             )
             .await?;
+        let pig = helper.absolute_vec(Vector3::new(3.55, 1.4375, f64::from(z) + 0.5));
         helper
             .execute_command(
                 &seat,
-                "summon minecraft:pig ~1.05 ~0.4375 ~ {Age:-24000,NoAI:1b,NoGravity:1b}",
+                &format!(
+                    "summon minecraft:pig {} {} {} {{Age:-24000,NoAI:1b,NoGravity:1b}}",
+                    pig.x, pig.y, pig.z
+                ),
             )
             .await?;
     }
@@ -94,12 +109,11 @@ pub(super) async fn test_boats_reject_submerged_mob_pickup(
                     format!("Expected {expected} pigs riding boat at z={z}, found {passengers}"),
                 )?;
             }
-            helper
-                .execute_command(
-                    &BlockPos::new(0, 1, 0),
-                    "fill ~1 ~1 ~1 ~3 ~1 ~3 minecraft:air",
-                )
-                .await?;
+            for x in 1..=3 {
+                for z in 1..=3 {
+                    helper.set_air(&BlockPos::new(x, 2, z)).await?;
+                }
+            }
             Ok(())
         })
         .then_idle(1)
@@ -121,22 +135,30 @@ pub(super) async fn test_riding_shulker_keeps_attach_face(
 ) -> GameTestResult<()> {
     helper.set_dimensions(5, 5, 5).await?;
     let seat = BlockPos::new(1, 2, 2);
-    helper
-        .set_block_default(&BlockPos::new(2, 2, 2), &Block::STONE)
-        .await?;
+    let wall = BlockPos::new(2, 2, 2);
+    let offset = helper.absolute_pos(&wall).0 - helper.absolute_pos(&seat).0;
+    let face = match (offset.x, offset.z) {
+        (0, -1) => 2,
+        (0, 1) => 3,
+        (-1, 0) => 4,
+        (1, 0) => 5,
+        _ => return helper.assert_true(false, "Expected a horizontal support wall"),
+    };
+    helper.set_block_default(&wall, &Block::STONE).await?;
     helper
         .execute_command(
             &seat,
-            "summon minecraft:oak_boat ~ ~ ~ {Passengers:[{id:\"minecraft:shulker\",AttachFace:5b}]}",
+            &format!(
+                "summon minecraft:oak_boat ~ ~ ~ {{Passengers:[{{id:\"minecraft:shulker\",AttachFace:{face}b}}]}}",
+            ),
         )
         .await?;
-    let loaded = helper
-        .execute_command(
-            &seat,
-            "execute as @e[type=minecraft:oak_boat,distance=..3] on passengers if entity @s[type=minecraft:shulker,nbt={AttachFace:0b}]",
-        )
-        .await?;
-    helper.assert_true(loaded == 1, "Loaded shulker passenger must attach down")?;
+    assert_riding_shulker_attaches_down(
+        &helper,
+        &seat,
+        "Loaded shulker passenger must attach down",
+    )
+    .await?;
     helper
         .execute_command(
             &seat,
@@ -149,19 +171,16 @@ pub(super) async fn test_riding_shulker_keeps_attach_face(
     helper
         .execute_command(
             &seat,
-            "data merge entity @e[type=minecraft:shulker,distance=..3,limit=1] {AttachFace:5b}",
+            &format!("data merge entity @e[type=minecraft:shulker,distance=..3,limit=1] {{AttachFace:{face}b}}"),
         )
         .await?;
-    let attached = helper
-        .execute_command(
-            &seat,
-            "execute if entity @e[type=minecraft:shulker,distance=..3,nbt={AttachFace:5b}]",
-        )
-        .await?;
-    helper.assert_true(
-        attached == 1,
-        "Shulker must initially attach to the east wall",
-    )?;
+    assert_shulker_support_face(
+        &helper,
+        &seat,
+        face,
+        "Shulker must initially attach to the support wall",
+    )
+    .await?;
     helper
         .execute_command(
             &seat,
@@ -169,25 +188,23 @@ pub(super) async fn test_riding_shulker_keeps_attach_face(
         )
         .await?;
 
-    let mounted = helper
-        .execute_command(
-            &seat,
-            "execute as @e[type=minecraft:oak_boat,distance=..3] on passengers if entity @s[type=minecraft:shulker,nbt={AttachFace:0b}]",
-        )
-        .await?;
-    helper.assert_true(mounted == 1, "Shulker must attach down during /ride mount")?;
+    assert_riding_shulker_attaches_down(
+        &helper,
+        &seat,
+        "Shulker must attach down during /ride mount",
+    )
+    .await?;
 
     helper
         .start_sequence()
         .then_idle(5)
         .then_execute(move |helper| async move {
-            let passengers = helper
-                .execute_command(
-                    &seat,
-                    "execute as @e[type=minecraft:oak_boat,distance=..3] on passengers if entity @s[type=minecraft:shulker,nbt={AttachFace:0b}]",
-                )
-                .await?;
-            helper.assert_true(passengers == 1, "Riding shulker must remain attached down")?;
+            assert_riding_shulker_attaches_down(
+                &helper,
+                &seat,
+                "Riding shulker must remain attached down",
+            )
+            .await?;
             helper
                 .execute_command(
                     &seat,
@@ -198,25 +215,51 @@ pub(super) async fn test_riding_shulker_keeps_attach_face(
                 .execute_command(&seat, "kill @e[type=minecraft:oak_boat,distance=..3]")
                 .await?;
             helper
-                .execute_command(
-                    &seat,
-                    "tp @e[type=minecraft:shulker,distance=..3] ~ ~ ~",
-                )
+                .execute_command(&seat, "tp @e[type=minecraft:shulker,distance=..3] ~ ~ ~")
                 .await?;
             Ok(())
         })
         .then_idle(1)
         .then_execute(move |helper| async move {
-            let attached = helper
-                .execute_command(
-                    &seat,
-                    "execute if entity @e[type=minecraft:shulker,distance=..3,nbt={AttachFace:5b}]",
-                )
-                .await?;
-            helper.assert_true(attached == 1, "Dismounted shulker must attach to the east wall")
+            assert_shulker_support_face(
+                &helper,
+                &seat,
+                face,
+                "Dismounted shulker must attach to the support wall",
+            )
+            .await
         })
         .then_succeed();
     Ok(())
+}
+
+async fn assert_shulker_support_face(
+    helper: &GameTestContext,
+    seat: &BlockPos,
+    face: u8,
+    message: &str,
+) -> GameTestResult<()> {
+    let attached = helper
+        .execute_command(
+            seat,
+            &format!("execute if entity @e[type=minecraft:shulker,distance=..3,nbt={{AttachFace:{face}b}}]"),
+        )
+        .await?;
+    helper.assert_true(attached == 1, message)
+}
+
+async fn assert_riding_shulker_attaches_down(
+    helper: &GameTestContext,
+    seat: &BlockPos,
+    message: &str,
+) -> GameTestResult<()> {
+    let passengers = helper
+        .execute_command(
+            seat,
+            "execute as @e[type=minecraft:oak_boat,distance=..3] on passengers if entity @s[type=minecraft:shulker,nbt={AttachFace:0b}]",
+        )
+        .await?;
+    helper.assert_true(passengers == 1, message)
 }
 
 pub(super) async fn test_item_entities_merge(test: GameTestContext) -> GameTestResult<()> {

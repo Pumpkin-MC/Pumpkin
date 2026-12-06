@@ -323,6 +323,10 @@ impl Mob for ShulkerEntity {
         self.set_attach_face(BlockDirection::Down);
     }
 
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
     fn mob_is_collidable(&self, _entity: Option<&dyn EntityBase>) -> bool {
         self.mob_entity.living_entity.entity.is_alive()
     }

@@ -26,17 +26,30 @@ struct VehicleBlockClick<'a> {
 }
 
 impl VehicleBlockClick<'_> {
-    fn source_is_current(&self) -> bool {
+    fn source_slot_is_current(&self) -> bool {
         let inventory = self.player.inventory();
         let current = inventory.get_slot(self.slot);
-        crate::net::vehicle_block_use_is_eligible(
+        inventory.equipment_slot_index(&self.slot_type) == Some(self.slot)
+            && current.uid == self.source.uid
+            && current.are_equal(&self.source)
+    }
+
+    fn source_is_current(&self) -> bool {
+        crate::net::vehicle_block_interaction_is_current(
             self.player,
             self.world,
             &self.data.block_position,
-        ) && inventory.equipment_slot_index(&self.slot_type) == Some(self.slot)
-            && current.uid == self.source.uid
-            && current.are_equal(&self.source)
+        ) && self.source_slot_is_current()
             && self.world.get_block(&self.data.block_position).id == self.block.id
+    }
+
+    fn placement_is_current(&self) -> bool {
+        self.source_is_current()
+            && crate::net::vehicle_block_use_is_eligible(
+                self.player,
+                self.world,
+                &self.data.block_position,
+            )
     }
 
     fn publish_changed_source(&self, update: ItemStack) {
@@ -125,7 +138,7 @@ impl VehicleBlockClick<'_> {
         {
             return true;
         }
-        if !self.source_is_current()
+        if !self.placement_is_current()
             || player.gamemode.load() == GameMode::Spectator
             || held.is_empty()
         {
@@ -140,7 +153,7 @@ impl VehicleBlockClick<'_> {
                 world,
                 data.block_position,
             )
-            .consumes_action();
+            .is_some();
         }
         if vehicle_click {
             return false;
@@ -170,7 +183,7 @@ impl VehicleBlockClick<'_> {
                 world,
                 data.block_position,
                 hit,
-                || self.source_is_current(),
+                || self.placement_is_current(),
             )
             .consumes_action();
         }
@@ -197,12 +210,13 @@ impl VehicleBlockClick<'_> {
                 is_against_world_border: false,
                 sequence: VarInt(0),
             };
+            let mode = player.gamemode.load();
             let mut remainder = held;
-            remainder.decrement_unless_creative(player.gamemode.load(), 1);
+            remainder.decrement_unless_creative(mode, 1);
             let changed = !remainder.are_equal(&self.source);
             let inventory = player.inventory();
             let consumed = matches!(
-                server.block_registry.place_block_with_commit(
+                server.block_registry.place_block_with_validated_commit(
                     player,
                     placed_block,
                     server,
@@ -210,7 +224,9 @@ impl VehicleBlockClick<'_> {
                     data.block_position,
                     face,
                     Some(&self.source),
-                    || self.source_is_current()
+                    || self.placement_is_current(),
+                    || player.gamemode.load() == mode
+                        && self.source_slot_is_current()
                         && (!changed
                             || inventory.replace_slot_if_same(
                                 self.slot,
@@ -323,7 +339,7 @@ impl BedrockClient {
                 &server, &world, player, hand, slot, &held,
             ));
         }
-        if !crate::net::vehicle_block_use_is_eligible(player, &world, &data.block_position) {
+        if !crate::net::vehicle_block_interaction_is_current(player, &world, &data.block_position) {
             return Some(false);
         }
         let block = world.get_block(&data.block_position);
@@ -379,6 +395,35 @@ impl BedrockClient {
         player.send_health();
     }
 
+    fn predicted_physical_source(player: &Player, packet: &SInventoryTransaction) -> Option<usize> {
+        let TransactionData::UseItem(data) = &packet.transaction_data else {
+            return None;
+        };
+        if data.action_type.0 != 0 || data.client_prediction != 1 {
+            return None;
+        }
+        let world = player.world();
+        let server = world.server.upgrade()?;
+        let block = world.get_block(&data.block_position);
+        if !server
+            .block_registry
+            .get_pumpkin_block(block.id)
+            .is_some_and(|behaviour| behaviour.requires_physical_item_source())
+        {
+            return None;
+        }
+        let (window, slot) = match data.hand {
+            HandSlot::Mainhand => (
+                WINDOW_ID_INVENTORY,
+                u32::try_from(data.hot_bar_slot.0)
+                    .ok()
+                    .filter(|slot| *slot < 9)?,
+            ),
+            HandSlot::Offhand => (WINDOW_ID_OFF_HAND, OFF_HAND_BEDROCK_SLOT),
+        };
+        map_bedrock_slot_to_screen_handler(window, slot)
+    }
+
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
@@ -397,6 +442,7 @@ impl BedrockClient {
             );
             return;
         }
+        let predicted_source = Self::predicted_physical_source(player, &packet);
         let equipment_before = player.screen_equipment();
         let mut inventory_updated = false;
         let mut updates = Vec::new();
@@ -419,6 +465,7 @@ impl BedrockClient {
                 for &slot_id in &legacy_slot.slots {
                     if let Some(screen_slot) =
                         map_bedrock_slot_to_screen_handler(mapped_window_id, slot_id as u32)
+                        && predicted_source != Some(screen_slot)
                     {
                         let current_stack = player_screen_handler
                             .get_slot(screen_slot)
@@ -469,6 +516,7 @@ impl BedrockClient {
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
                     map_bedrock_slot_to_screen_handler(window_id, action.inventory_slot)
+                    && predicted_source != Some(screen_slot)
                 {
                     let item_stack = descriptor_to_stack(&action.new_item);
 
@@ -1070,8 +1118,16 @@ impl BedrockClient {
             };
             let personal: pumpkin_inventory::screen_handler::SharedScreenHandler =
                 player.player_screen_handler.clone();
-            if !self.enqueue_stack_request_response(player, &personal, &[affected], &response, None)
-            {
+            if matches!(
+                self.enqueue_stack_request_response(
+                    player,
+                    &personal,
+                    &[affected],
+                    &response,
+                    None
+                ),
+                super::item_stack_request::StackResponseDelivery::ResyncNow
+            ) {
                 player.resync_player_inventory_screen();
             }
         }

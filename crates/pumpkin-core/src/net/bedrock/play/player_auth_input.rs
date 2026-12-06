@@ -7,6 +7,7 @@ use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::player::ClientMove;
+use crate::entity::vehicle::boat::{BedrockPaddleInput, BoatEntity};
 
 impl BedrockClient {
     pub fn handle_player_auth_input(
@@ -20,17 +21,51 @@ impl BedrockClient {
         {
             return;
         }
-        if self.await_teleport(player, &packet) {
+        let entity = player.get_entity();
+        if self.await_teleport(player, packet.position) {
             // Stale poses before a respawn teleport must not count as client motion.
-            player.get_entity().movement.store(Vector3::default());
+            entity.movement.store(Vector3::default());
             return;
         }
         if !player.has_client_loaded() {
             return;
         }
 
+        self.apply_auth_input_movement(player, &packet, server);
+        self.handle_auth_input_actions(player, packet, server);
+    }
+
+    fn apply_auth_input_movement(
+        &self,
+        player: &Arc<Player>,
+        packet: &SPlayerAuthInput,
+        server: &Arc<Server>,
+    ) {
         let entity = player.get_entity();
         let flags = &packet.input_data;
+        let vehicle_prediction = flags.get(InputData::ClientPredictedVehicle as usize);
+        let player_position = (!vehicle_prediction).then_some(packet.position);
+        let vehicle = entity.get_vehicle();
+        // A stale prediction for a previous mount must not control the current one.
+        if vehicle_prediction
+            && vehicle.as_ref().is_some_and(|vehicle| {
+                packet
+                    .vehicle_unique_id
+                    .is_none_or(|id| id.0 != i64::from(vehicle.get_entity().entity_id))
+            })
+        {
+            return;
+        }
+        let boat = vehicle
+            .as_ref()
+            .and_then(|vehicle| vehicle.cast_any().downcast_ref::<BoatEntity>());
+        let attachment = boat.map(|boat| boat.bedrock_attachment(player));
+        let still_attached = || {
+            attachment.is_none_or(|attachment| {
+                boat.is_some_and(|boat| boat.bedrock_attachment_is_current(player, attachment))
+            })
+        };
+
         // Like Geyser: the motion this tick started with was downward. Landing can already
         // have cleared the end delta (gliding into the ground).
         let on_ground = flags.get(InputData::VerticalCollision as usize)
@@ -38,15 +73,95 @@ impl BedrockClient {
             && !entity.has_vehicle();
         let horizontal_collision = flags.get(InputData::HorizontalCollision as usize);
 
-        self.store_input_state(&packet);
+        self.store_input_state(packet);
 
         let sneaking = sneaking_from_auth(player, flags);
         let was_sneaking = entity.is_sneaking();
-        player.apply_client_input(server, java_input_from_auth(&packet, sneaking));
+        player.apply_client_input(server, java_input_from_auth(packet, sneaking));
         if entity.is_sneaking() != was_sneaking {
             player.update_bedrock_shield_sneaking();
         }
+        if vehicle_prediction && !still_attached() {
+            return;
+        }
 
+        Self::apply_auth_pose_actions(player, packet, server, on_ground);
+
+        if !still_attached() {
+            return;
+        }
+        if player.is_movement_locked() && (vehicle_prediction || boat.is_some()) {
+            if let Some(boat) = boat {
+                boat.discard_bedrock_input(player);
+            }
+            return;
+        }
+        player.apply_client_move(
+            server,
+            ClientMove {
+                position: player_position.map(|pos| player.feet_from_bedrock_pos(pos.to_f64())),
+                yaw: Some(packet.yaw),
+                pitch: Some(packet.pitch),
+                head_yaw: Some(packet.head_yaw),
+                on_ground,
+                horizontal_collision,
+            },
+        );
+
+        if let (Some(boat), Some(attachment)) = (boat, attachment)
+            && !player.is_movement_locked()
+        {
+            let predicted_pose = packet
+                .vehicle_rotation
+                .filter(|rotation| {
+                    vehicle_prediction
+                        && rotation.x.is_finite()
+                        && rotation.y.is_finite()
+                        && packet.position.x.is_finite()
+                        && packet.position.y.is_finite()
+                        && packet.position.z.is_finite()
+                })
+                .map(|rotation| (packet.position, rotation));
+            boat.set_bedrock_paddle_input(
+                player,
+                attachment,
+                packet.tick.0,
+                boat_paddle_input(packet),
+                predicted_pose,
+            );
+        }
+    }
+
+    fn handle_auth_input_actions(
+        &self,
+        player: &Arc<Player>,
+        packet: SPlayerAuthInput,
+        server: &Arc<Server>,
+    ) {
+        // Inventory moves can ride inside the input packet, like the standalone request
+        if let Some(request) = packet.item_stack_request {
+            self.handle_item_stack_request(
+                player,
+                pumpkin_protocol::bedrock::server::item_stack_request::SItemStackRequest {
+                    requests: vec![request],
+                },
+            );
+        }
+
+        if let Some(block_actions) = packet.block_actions {
+            for action in &block_actions {
+                self.handle_player_block_action(player, server, action);
+            }
+        }
+    }
+    fn apply_auth_pose_actions(
+        player: &Arc<Player>,
+        packet: &SPlayerAuthInput,
+        server: &Arc<Server>,
+        on_ground: bool,
+    ) {
+        let entity = player.get_entity();
+        let flags = &packet.input_data;
         let started_sprint = flags.get(InputData::StartSprinting as usize);
         let stopped_sprint = flags.get(InputData::StopSprinting as usize);
         if started_sprint && !stopped_sprint {
@@ -88,42 +203,6 @@ impl BedrockClient {
             Self::start_gliding(player, server);
         } else if flags.get(InputData::StopGliding as usize) {
             Self::stop_gliding(player, on_ground);
-        }
-
-        let new_pos = player.feet_from_bedrock_pos(packet.position.to_f64());
-        player.apply_client_move(
-            server,
-            ClientMove {
-                position: Some(new_pos),
-                yaw: Some(packet.yaw),
-                pitch: Some(packet.pitch),
-                head_yaw: Some(packet.head_yaw),
-                on_ground,
-                horizontal_collision,
-            },
-        );
-
-        if let Some(vehicle) = entity.get_vehicle() {
-            vehicle.set_paddle_state(
-                flags.get(InputData::PaddlingLeft as usize),
-                flags.get(InputData::PaddlingRight as usize),
-            );
-        }
-
-        // Inventory moves can ride inside the input packet, like the standalone request
-        if let Some(request) = packet.item_stack_request {
-            self.handle_item_stack_request(
-                player,
-                pumpkin_protocol::bedrock::server::item_stack_request::SItemStackRequest {
-                    requests: vec![request],
-                },
-            );
-        }
-
-        if let Some(block_actions) = packet.block_actions {
-            for action in &block_actions {
-                self.handle_player_block_action(player, server, action);
-            }
         }
     }
 }
@@ -173,13 +252,22 @@ impl BedrockClient {
         self.input_tick.store(packet.tick.0, Ordering::Relaxed);
         // Client predicted end-of-tick velocity. Knockback is an absolute `SetActorMotion`.
         // later entity pushes layer on this delta once that motion is no longer in flight.
-        self.client_delta.store(packet.delta.to_f64());
+        self.client_delta.store(
+            if packet
+                .input_data
+                .get(InputData::ClientPredictedVehicle as usize)
+            {
+                Vector3::default()
+            } else {
+                packet.delta.to_f64()
+            },
+        );
     }
 
     /// Inputs are ignored until the client reaches a pending teleport, so stale
     /// positions (e.g. the death spot before a respawn) never count as movement or a fall.
     /// Returns true while still waiting.
-    fn await_teleport(&self, player: &Arc<Player>, packet: &SPlayerAuthInput) -> bool {
+    fn await_teleport(&self, player: &Arc<Player>, position: Vector3<f32>) -> bool {
         const TELEPORT_ERROR: f32 = 0.1;
         const RESEND_INPUTS: u32 = 20;
 
@@ -192,7 +280,6 @@ impl BedrockClient {
         }
         // The f32 position actually sent, a f64 target can sit between two f32 values.
         let target = self.teleport_sent_pos.load();
-        let position = packet.position;
         if (position.x - target.x).abs() < TELEPORT_ERROR
             && (position.y - target.y).abs() < TELEPORT_ERROR
             && (position.z - target.z).abs() < TELEPORT_ERROR
@@ -299,6 +386,44 @@ fn digital_move(
         }
     }
     (up, down, left, right)
+}
+
+fn boat_paddle_input(packet: &SPlayerAuthInput) -> BedrockPaddleInput {
+    const FULL_PADDLE_STRENGTH: f32 = 3.0;
+    const REVERSE_STRENGTH: f32 = -0.15;
+
+    let flags = &packet.input_data;
+    let button = |flag: InputData| f32::from(u8::from(flags.get(flag as usize)));
+    let classic_touch = packet.input_mode.0 == InputMode::Touch as u32
+        && packet.interaction_model.0 == InteractionModel::Classic as i32;
+    if classic_touch {
+        return BedrockPaddleInput::ClassicTouch([
+            flags.get(InputData::PaddlingLeft as usize),
+            flags.get(InputData::PaddlingRight as usize),
+        ]);
+    }
+    let (side, forward) = if packet.input_mode.0 == InputMode::Mouse as u32 {
+        (
+            button(InputData::Left) - button(InputData::Right),
+            button(InputData::Up) - button(InputData::Down),
+        )
+    } else {
+        (packet.move_vec.x, packet.move_vec.y)
+    };
+    if !side.is_finite() || !forward.is_finite() {
+        return BedrockPaddleInput::Analog([0.0; 2]);
+    }
+    let side = side.clamp(-1.0, 1.0);
+    let forward = forward.clamp(-1.0, 1.0);
+    let input_length = side.hypot(forward);
+    let side = side / input_length.max(1.0);
+    let side = if forward < 0.0 { -side } else { side };
+    let magnitude = input_length.min(1.0) * FULL_PADDLE_STRENGTH;
+    let scale = if forward < 0.0 { REVERSE_STRENGTH } else { 1.0 };
+    BedrockPaddleInput::Analog([
+        magnitude * (1.0 - side.max(0.0)) * scale,
+        magnitude * (1.0 + side.min(0.0)) * scale,
+    ])
 }
 
 fn analog_move(analog: Vector2<f32>) -> (bool, bool, bool, bool) {

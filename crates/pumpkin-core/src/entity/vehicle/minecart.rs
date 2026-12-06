@@ -564,13 +564,35 @@ impl EntityBase for AbstractMinecart {
         passenger: &dyn EntityBase,
         still_current: &dyn Fn() -> bool,
     ) -> Option<Vector3<f64>> {
-        let direction = self.motion_direction();
-        crate::entity::dismount_helper::minecart_dismount_location(
-            &self.vehicle.entity,
-            direction,
-            passenger,
-            &|| still_current() && self.motion_direction() == direction,
-        )
+        let entity = self.get_entity();
+        for _ in 0..2 {
+            if !still_current()
+                || !Arc::ptr_eq(&entity.world.load(), &passenger.get_entity().world.load())
+            {
+                return None;
+            }
+            if let Some(position) =
+                crate::entity::dismount_helper::exceptional_exit(entity, passenger)
+            {
+                return Some(position);
+            }
+            let direction = self.motion_direction();
+            let epoch = entity.vehicle_motion_epoch();
+            let position = crate::entity::dismount_helper::minecart_dismount_location(
+                entity,
+                direction,
+                passenger,
+                &|| {
+                    still_current()
+                        && self.motion_direction() == direction
+                        && entity.vehicle_motion_epoch() == epoch
+                },
+            );
+            if position.is_some() {
+                return position;
+            }
+        }
+        None
     }
 
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
@@ -835,8 +857,7 @@ impl EntityBase for AbstractMinecart {
         // (MC-312790), and the arrow's speed powers the blast (MC-312963).
         if let MinecartKind::Tnt(minecart) = &self.kind
             && let Some(arrow) = source.filter(|source| {
-                is_abstract_arrow(source.get_entity().entity_type)
-                    && source.get_entity().is_on_fire()
+                is_abstract_arrow(source.get_entity().entity_type) && source.is_on_fire()
             })
         {
             let world = entity.world.load();

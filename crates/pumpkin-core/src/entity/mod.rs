@@ -10,6 +10,7 @@ use crate::{
     server::Server,
     world::{
         World,
+        entity_tracker::{EquipmentSession, TrackedEntity},
         portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
     },
 };
@@ -236,6 +237,12 @@ impl dyn EntityBase + '_ {
 pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'static str {
     if entity_type.id == EntityType::EXPERIENCE_ORB.id {
         "minecraft:xp_orb"
+    } else if entity_type.boat.is_some() {
+        if vehicle::boat::is_chest_boat(entity_type) {
+            "minecraft:chest_boat"
+        } else {
+            "minecraft:boat"
+        }
     } else if entity_type.id == EntityType::FISHING_BOBBER.id {
         "minecraft:fishing_hook"
     } else if entity_type.id == EntityType::EVOKER_FANGS.id {
@@ -959,9 +966,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             actor_type: identifier.to_string(),
             position: self.bedrock_pos().to_f32_lossy(),
             velocity: entity.velocity.load().to_f32_lossy(),
-            rotation: Vector2::new(entity.pitch.load(), entity.yaw.load()),
-            y_head_rotation: entity.head_yaw.load(),
-            y_body_rotation: entity.body_yaw.load(),
+            rotation: Vector2::new(
+                entity.pitch.load(),
+                entity.yaw.load() + entity.bedrock_yaw_offset(),
+            ),
+            y_head_rotation: entity.head_yaw.load() + entity.bedrock_yaw_offset(),
+            y_body_rotation: entity.body_yaw.load() + entity.bedrock_yaw_offset(),
             attributes_list: Vec::new(),
             actor_data: metadata,
             // TODO: Bedrock `climate_variant` property for pig/cow/chicken (`TemperatureVariantAnimal`)
@@ -1301,6 +1311,29 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Whether this entity takes damage from water.
     fn is_sensitive_to_water(&self) -> bool {
         self.get_mob().is_some_and(mob::Mob::is_sensitive_to_water)
+    }
+
+    /// Whether gameplay treats this entity as burning. Mobs like the blaze override it.
+    fn is_on_fire(&self) -> bool {
+        self.get_mob()
+            .map_or_else(|| self.get_entity().is_on_fire(), mob::Mob::is_on_fire)
+    }
+
+    /// Puts out the fire, with the hiss if it was burning.
+    fn extinguish_fire(&self) {
+        let entity = self.get_entity();
+        if self.is_on_fire() {
+            // Played through the world, so silent entities still hiss.
+            let pitch = (rand::random::<f32>() - rand::random::<f32>()).mul_add(0.4, 1.6);
+            entity.world.load().play_sound_fine(
+                Sound::EntityGenericExtinguishFire,
+                self.sound_source(),
+                &entity.pos.load(),
+                0.7,
+                pitch,
+            );
+        }
+        entity.extinguish();
     }
 
     fn cast_any(&self) -> &dyn std::any::Any;
@@ -1899,6 +1932,11 @@ impl Collision {
     }
 }
 
+struct BedrockMetadataRecipient {
+    player: Arc<Player>,
+    pairing: Option<(Arc<TrackedEntity>, EquipmentSession)>,
+}
+
 impl Entity {
     #[must_use]
     pub fn get_server(&self) -> Option<std::sync::Arc<Server>> {
@@ -2145,6 +2183,14 @@ impl Entity {
                 | (1i64 << entity_data_flag::ALWAYS_SHOW_NAME);
         }
         flags
+    }
+
+    pub(crate) const fn bedrock_yaw_offset(&self) -> f32 {
+        if self.entity_type.boat.is_some() {
+            vehicle::boat::BEDROCK_BOAT_YAW_OFFSET
+        } else {
+            0.0
+        }
     }
 
     pub fn bedrock_metadata(&self) -> SyncedActorDataList {
@@ -2405,9 +2451,19 @@ impl Entity {
     pub fn send_velocity_to_watchers(&self) {
         let velocity = self.velocity.load();
         self.last_sent_velocity.store(velocity);
-        self.world.load().send_to_tracking_players_editioned(
+        let world = self.world.load();
+        let java = CEntityVelocity::new(self.entity_id.into(), velocity);
+        if self.entity_type.boat.is_some() {
+            let motion_epoch = self.vehicle_motion_epoch();
+            world.send_to_tracking_players(self, &java);
+            if let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id) {
+                tracked.send_explicit_bedrock_motion(&world, velocity, motion_epoch);
+            }
+            return;
+        }
+        world.send_to_tracking_players_editioned(
             self,
-            &CEntityVelocity::new(self.entity_id.into(), velocity),
+            &java,
             &CSetActorMotion {
                 target_runtime_id: VarULong(self.entity_id as u64),
                 motion: velocity.to_f32_lossy(),
@@ -4674,9 +4730,8 @@ impl Entity {
 
     #[must_use]
     pub fn is_on_fire(&self) -> bool {
-        !self.is_fire_immune()
-            && (self.fire_ticks.load(Ordering::Relaxed) > 0
-                || self.has_visual_fire.load(Ordering::Relaxed))
+        // The synced flag only counts on the client.
+        !self.is_fire_immune() && self.fire_ticks.load(Ordering::Relaxed) > 0
     }
 
     pub fn get_horizontal_facing(&self) -> HorizontalFacing {
@@ -5083,7 +5138,7 @@ impl Entity {
         self.send_guarded_bedrock_actor_data_to(world, &recipients, actor_data, lock_if_current);
     }
 
-    fn bedrock_metadata_recipients(&self, world: &Arc<World>) -> Vec<Arc<Player>> {
+    fn bedrock_metadata_recipients(&self, world: &Arc<World>) -> Vec<BedrockMetadataRecipient> {
         world
             .entity_tracker
             .get_tracked_entity(self.entity_id)
@@ -5101,16 +5156,28 @@ impl Entity {
                                     .load()
                                     .is_within_distance(chunk.x, chunk.y)
                         })
-                        .cloned()
+                        .map(|player| BedrockMetadataRecipient {
+                            player: player.clone(),
+                            pairing: None,
+                        })
                         .collect()
                 },
                 |tracked| {
-                    let mut recipients = tracked.bedrock_watchers_snapshot();
+                    let mut recipients = tracked
+                        .bedrock_viewer_sessions()
+                        .map(|(player, session)| BedrockMetadataRecipient {
+                            player,
+                            pairing: Some((tracked.clone(), session)),
+                        })
+                        .collect::<Vec<_>>();
                     if self.entity_type == &EntityType::PLAYER
                         && let Some(player) = world.get_player_by_id(self.entity_id)
                         && player.client.bedrock().is_some()
                     {
-                        recipients.push(player);
+                        recipients.push(BedrockMetadataRecipient {
+                            player,
+                            pairing: None,
+                        });
                     }
                     recipients
                 },
@@ -5120,7 +5187,7 @@ impl Entity {
     fn send_guarded_bedrock_actor_data_to<T>(
         &self,
         world: &Arc<World>,
-        recipients: &[Arc<Player>],
+        recipients: &[BedrockMetadataRecipient],
         actor_data: SyncedActorDataList,
         lock_if_current: impl Fn() -> Option<T>,
     ) {
@@ -5137,43 +5204,55 @@ impl Entity {
             tick: VarULong(0),
         };
         for recipient in recipients {
-            if let Some(client) = recipient.client.bedrock()
-                && let Ok(data) = client.serialize_packet(&packet)
-            {
-                let protocol = client.protocol_version.load(Relaxed);
-                let protocol = if protocol == 0 {
-                    pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL
-                } else {
-                    protocol
+            self.send_guarded_bedrock_actor_data_packet(world, &recipient.player, &packet, || {
+                let actor = lock_if_current()?;
+                let pairing = match &recipient.pairing {
+                    Some((tracked, session)) => Some(tracked.lock_pairing_session(*session)?),
+                    None => None,
                 };
-                client.try_enqueue_packet_data_if(
-                    data,
-                    CSetActorData::PACKET_ID,
-                    |payload| {
-                        packet.actor_data.0.keys().any(|&key| {
-                            CSetActorData::updates_key(
-                                payload,
-                                packet.target_runtime_id,
-                                protocol,
-                                key,
-                            )
+                Some((actor, pairing))
+            });
+        }
+    }
+
+    fn send_guarded_bedrock_actor_data_packet<T>(
+        &self,
+        world: &World,
+        recipient: &Player,
+        packet: &CSetActorData,
+        lock_if_current: impl Fn() -> Option<T>,
+    ) {
+        if let Some(client) = recipient.client.bedrock()
+            && let Ok(data) = client.serialize_packet(packet)
+        {
+            let protocol = client.protocol_version.load(Relaxed);
+            let protocol = if protocol == 0 {
+                pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL
+            } else {
+                protocol
+            };
+            client.try_enqueue_packet_data_if(
+                data,
+                CSetActorData::PACKET_ID,
+                |payload| {
+                    packet.actor_data.0.keys().any(|&key| {
+                        CSetActorData::updates_key(payload, packet.target_runtime_id, protocol, key)
                             .unwrap_or(false)
-                        })
-                    },
-                    || {
-                        // Observers have returned. Keep the check and queue insertion
-                        // ordered with other metadata publishers for this entity.
-                        let enqueue = self
-                            .bedrock_metadata_enqueue
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner);
-                        let guard = lock_if_current()?;
-                        (Arc::ptr_eq(&self.world.load(), world)
-                            && Arc::ptr_eq(&recipient.world(), world))
-                        .then_some((enqueue, guard))
-                    },
-                );
-            }
+                    })
+                },
+                || {
+                    // Observers have returned. Keep the check and queue insertion
+                    // ordered with other metadata publishers for this entity.
+                    let enqueue = self
+                        .bedrock_metadata_enqueue
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let guard = lock_if_current()?;
+                    (std::ptr::eq(self.world.load().as_ref(), world)
+                        && std::ptr::eq(recipient.world().as_ref(), world))
+                    .then_some((enqueue, guard))
+                },
+            );
         }
     }
 
@@ -5590,23 +5669,29 @@ impl Entity {
         let Ok(data) = JavaClient::serialize_packet_for_version(packet, CURRENT_MC_VERSION) else {
             return;
         };
+        let mut invalidated = false;
         for recipient in world.players.load().iter().filter(|p| is_watching(p)) {
             if lock_if_current().is_none() {
+                invalidated = true;
                 break;
             }
             let Some(client) = recipient.client.java() else {
                 continue;
             };
             // A packet observer can teleport the entity again before this enqueue.
-            client.try_enqueue_packet_data_if(
-                data.clone(),
-                CEntityPositionSync::to_id(client.version.load()),
-                |mut payload| payload.get_var_int().is_ok_and(|id| id.0 == self.entity_id),
-                || {
-                    let history = lock_if_current()?;
-                    is_watching(recipient).then_some(history)
-                },
-            );
+            client.try_enqueue_entity_motion(packet, data.clone(), self.entity_id, || {
+                let history = lock_if_current().or_else(|| {
+                    invalidated = true;
+                    None
+                })?;
+                is_watching(recipient).then_some(history)
+            });
+        }
+        if (invalidated || lock_if_current().is_none())
+            && let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id)
+            && std::ptr::eq(tracked.entity.get_entity(), self)
+        {
+            tracked.request_absolute_position();
         }
     }
 
@@ -6618,12 +6703,10 @@ impl Entity {
                 && Arc::ptr_eq(&world, &rider.world.load())
                 && player.can_interact_with_entity(vehicle.as_ref(), 1.0)
                 && !rider.is_sneaking()
+                && (!is_java || player.can_ride(vehicle.as_ref()))
                 && vehicle_available()
         };
-        if !Arc::ptr_eq(&passenger, player)
-            || !eligible()
-            || (is_java && !player.can_ride(vehicle.as_ref()))
-        {
+        if !Arc::ptr_eq(&passenger, player) || !eligible() {
             return false;
         }
 
@@ -6792,6 +6875,13 @@ impl Entity {
             let previous_first = source_passengers
                 .first()
                 .map(|first| first.get_entity().entity_id);
+            if let Some((source, _)) = switch {
+                source.record_outgoing_ride(
+                    passenger.as_ref(),
+                    riding_revision,
+                    passenger_entity.pos.load(),
+                );
+            }
             source_passengers.remove(index);
             passenger_entity.riding_cooldown.store(60, Relaxed);
             let ids = source_passengers
@@ -6839,7 +6929,13 @@ impl Entity {
             {
                 source_vehicle.on_passenger_removed(passenger.as_ref(), ids.is_empty());
             }
-            source.finish_passenger_switch_exit(&world, passenger.as_ref(), &ids, previous_first);
+            source.finish_passenger_switch_exit(
+                &world,
+                passenger.as_ref(),
+                &ids,
+                previous_first,
+                riding_revision,
+            );
         }
 
         self.finish_passenger_mount(
@@ -7245,6 +7341,21 @@ impl Entity {
         }
     }
 
+    fn record_outgoing_ride(
+        &self,
+        passenger: &dyn EntityBase,
+        revision: u64,
+        position: Vector3<f64>,
+    ) {
+        if self.uses_vehicle_collisions()
+            && let Some(client) = passenger
+                .get_player()
+                .and_then(|player| player.client.java())
+        {
+            client.record_vehicle_ride_end(revision, position);
+        }
+    }
+
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
         let mut passengers = self
             .passengers
@@ -7265,13 +7376,21 @@ impl Entity {
                     .as_ref()
                     .and_then(Weak::upgrade)
                     .filter(|current| std::ptr::eq(current.get_entity(), self))?;
+                self.record_outgoing_ride(
+                    passenger.as_ref(),
+                    rider.riding_revision(),
+                    rider.pos.load(),
+                );
                 *vehicle = None;
                 rider
                     .bedrock_flags
                     .fetch_and(!(1i64 << entity_data_flag::RIDING), Relaxed);
-                rider.riding_revision.fetch_add(1, Ordering::Release);
+                let revision = rider
+                    .riding_revision
+                    .fetch_add(1, Ordering::Release)
+                    .wrapping_add(1);
                 drop(vehicle);
-                Some((passenger, carrier))
+                Some((passenger, carrier, revision))
             });
 
         let passenger_ids: Vec<VarInt> = passengers
@@ -7280,8 +7399,9 @@ impl Entity {
             .collect();
         drop(passengers);
 
-        if let Some((passenger, carrier)) = detached {
+        if let Some((passenger, carrier, revision)) = detached {
             carrier.on_passenger_removed(passenger.as_ref(), passenger_ids.is_empty());
+            self.clear_bedrock_boat_seat(passenger.as_ref(), revision);
         }
         let links = self.bedrock_links_after_removal(passenger_id, previous_first, &passenger_ids);
         self.send_passenger_update(&self.world.load(), None, &passenger_ids, &links);
@@ -7319,6 +7439,137 @@ impl Entity {
         [Some(unlink), promotion]
     }
 
+    fn bedrock_boat_player_seat(
+        &self,
+        passengers: &[Arc<dyn EntityBase>],
+        rider_id: i32,
+    ) -> Option<(Arc<dyn EntityBase>, Vector3<f32>, u64)> {
+        let (index, rider) = passengers
+            .iter()
+            .enumerate()
+            .find(|(_, rider)| rider.get_entity().entity_id == rider_id)?;
+        let player = rider.get_player()?;
+        let rider_entity = player.get_entity();
+        let carrier = rider_entity.get_vehicle()?;
+        if self.is_removed()
+            || rider_entity.is_removed()
+            || !std::ptr::eq(carrier.get_entity(), self)
+        {
+            return None;
+        }
+        let [_, seat_y, seat_x] =
+            vehicle::boat::local_passenger_seat(self.entity_type, player, index, passengers.len())?;
+        let (attachments, scale) = attachments_of(player);
+        // Bedrock references both actors at their network origins. Boat yaw is
+        // projected 90 degrees from Java, so the fore-aft offset uses Bedrock X.
+        let y = seat_y - attachments.vehicle[1] * scale + player.bedrock_y_offset()
+            - carrier.bedrock_y_offset();
+        Some((
+            rider.clone(),
+            Vector3::new(seat_x as f32, y as f32, 0.0),
+            rider_entity.riding_revision(),
+        ))
+    }
+
+    fn bedrock_boat_seat_data(offset: Option<Vector3<f32>>) -> SyncedActorDataList {
+        let mut data = SyncedActorDataList::new();
+        let mounted = offset.is_some();
+        data.set(
+            entity_data_key::SEAT_OFFSET,
+            MetadataValue::Vec3(offset.unwrap_or_default()),
+        );
+        data.set(
+            entity_data_key::SEAT_LOCK_PASSENGER_ROTATION,
+            MetadataValue::Byte(i8::from(mounted)),
+        );
+        data.set(
+            entity_data_key::SEAT_LOCK_PASSENGER_ROTATION_DEGREES,
+            MetadataValue::Float(if mounted { 90.0 } else { 0.0 }),
+        );
+        data.set(
+            entity_data_key::SEAT_ROTATION_OFFSET,
+            MetadataValue::Byte(i8::from(mounted)),
+        );
+        data.set(
+            entity_data_key::SEAT_ROTATION_OFFSET_DEGREES,
+            MetadataValue::Float(if mounted { -90.0 } else { 0.0 }),
+        );
+        data
+    }
+
+    fn clear_bedrock_boat_seat(&self, rider: &dyn EntityBase, revision: u64) {
+        if self.entity_type.boat.is_none() || rider.get_player().is_none() {
+            return;
+        }
+        let rider = rider.get_entity();
+        let world = rider.world.load_full();
+        let lock_if_cleared = || {
+            let current = rider
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (!rider.is_removed()
+                && rider.riding_revision() == revision
+                && current
+                    .as_ref()
+                    .and_then(Weak::upgrade)
+                    .is_none_or(|vehicle| vehicle.get_entity().entity_type.boat.is_none()))
+            .then_some(current)
+        };
+        if lock_if_cleared().is_some() {
+            rider.send_guarded_bedrock_actor_data(
+                &world,
+                Self::bedrock_boat_seat_data(None),
+                lock_if_cleared,
+            );
+        }
+    }
+
+    fn send_bedrock_boat_seats<'a, T>(
+        &'a self,
+        world: &World,
+        recipient: &Player,
+        visible_ids: &[VarInt],
+        lock_current: &impl Fn(
+            Option<i32>,
+            bool,
+        )
+            -> Option<(T, std::sync::MutexGuard<'a, Vec<Arc<dyn EntityBase>>>)>,
+    ) {
+        if self.entity_type.boat.is_none() {
+            return;
+        }
+        for &VarInt(rider_id) in visible_ids {
+            // The passenger list pins the seat while its helper reads the rider's
+            // vehicle. The snapshot must not already hold that vehicle mutex.
+            let seat = lock_current(Some(rider_id), false)
+                .and_then(|(_, current)| self.bedrock_boat_player_seat(&current, rider_id));
+            let Some((rider, offset, revision)) = seat else {
+                continue;
+            };
+            let data = CSetActorData {
+                target_runtime_id: VarULong(rider_id as u64),
+                actor_data: Self::bedrock_boat_seat_data(Some(offset)),
+                synced_properties: PropertySyncData::default(),
+                tick: VarULong(0),
+            };
+            rider.get_entity().send_guarded_bedrock_actor_data_packet(
+                world,
+                recipient,
+                &data,
+                || {
+                    let (session, current) = lock_current(Some(rider_id), false)?;
+                    let (active, new_offset, new_revision) =
+                        self.bedrock_boat_player_seat(&current, rider_id)?;
+                    (Arc::ptr_eq(&active, &rider)
+                        && new_offset == offset
+                        && new_revision == revision)
+                        .then_some((session, current))
+                },
+            );
+        }
+    }
+
     pub(crate) fn send_passenger_update_to(
         &self,
         world: &World,
@@ -7332,7 +7583,7 @@ impl Entity {
             ids,
             ids,
             links,
-            |_| {
+            |_, _| {
                 Some((
                     (),
                     self.passengers
@@ -7340,7 +7591,7 @@ impl Entity {
                         .unwrap_or_else(std::sync::PoisonError::into_inner),
                 ))
             },
-            |_| true,
+            Some,
         );
     }
 
@@ -7357,9 +7608,10 @@ impl Entity {
         links: &[Option<CSetActorLink>],
         lock_current: impl Fn(
             Option<i32>,
+            bool,
         )
             -> Option<(T, std::sync::MutexGuard<'a, Vec<Arc<dyn EntityBase>>>)>,
-        keep_stale_extra: impl Fn(&[u8]) -> bool,
+        project_stale_extra: impl Fn(bytes::Bytes) -> Option<bytes::Bytes>,
     ) {
         let in_world = || {
             std::ptr::eq(recipient.world().as_ref(), world)
@@ -7373,7 +7625,7 @@ impl Entity {
             client.try_enqueue_packet_data_filtering(
                 data,
                 || {
-                    let (session, current) = lock_current(None)?;
+                    let (session, current) = lock_current(None, true)?;
                     (in_world()
                         && current
                             .iter()
@@ -7389,17 +7641,18 @@ impl Entity {
                             .flatten()
                             .map(VarInt)
                     }));
-                    (keep_stale_extra(&data)
-                        && !Self::java_passenger_update_overlaps(
-                            &data,
-                            protocol,
-                            self.entity_id,
-                            &affected,
-                        ))
+                    (!Self::java_passenger_update_overlaps(
+                        &data,
+                        protocol,
+                        self.entity_id,
+                        &affected,
+                    ))
                     .then_some(data)
+                    .and_then(&project_stale_extra)
                 },
             );
         } else if let Some(client) = recipient.client.bedrock() {
+            self.send_bedrock_boat_seats(world, recipient, visible_ids, &lock_current);
             for link in links.iter().flatten() {
                 let Ok(data) = client.serialize_packet(link) else {
                     continue;
@@ -7408,7 +7661,7 @@ impl Entity {
                 client.try_enqueue_packet_data_filtering(
                     data,
                     || {
-                        let (session, current) = lock_current(i32::try_from(rider).ok())?;
+                        let (session, current) = lock_current(i32::try_from(rider).ok(), true)?;
                         let role = current
                             .iter()
                             .position(|passenger| {
@@ -7426,7 +7679,7 @@ impl Entity {
                                     || VarLong::read(&mut payload)
                                         .is_ok_and(|other| other.0 == rider)
                             });
-                        (!overlaps && keep_stale_extra(&data)).then_some(data)
+                        (!overlaps).then_some(data).and_then(&project_stale_extra)
                     },
                 );
             }
@@ -7498,6 +7751,19 @@ impl Entity {
         self.remove_passenger_internal(passenger_id, PassengerRemoval::Dismount, None);
     }
 
+    pub(crate) fn remove_passenger_after_growth(
+        &self,
+        passenger_id: i32,
+        still_outgrew_boat: impl FnOnce() -> bool,
+    ) {
+        self.remove_passenger_validated(
+            passenger_id,
+            PassengerRemoval::Dismount,
+            None,
+            still_outgrew_boat,
+        );
+    }
+
     pub fn remove_passenger_before_teleport(&self, passenger_id: i32) {
         self.remove_passenger_internal(passenger_id, PassengerRemoval::Teleport, None);
     }
@@ -7562,6 +7828,7 @@ impl Entity {
         rider: &dyn EntityBase,
         ids: &[VarInt],
         previous_first: Option<i32>,
+        revision: u64,
     ) {
         let rider_entity = rider.get_entity();
         if self.uses_vehicle_collisions()
@@ -7579,18 +7846,29 @@ impl Entity {
                 },
             );
         }
-        // The rider remains mounted throughout the switch; destination mount publishes the riding flags.
+        // The destination mount publishes the riding flags and, for another boat, the new seat.
+        self.clear_bedrock_boat_seat(rider, revision);
         let links =
             self.bedrock_links_after_removal(rider.get_entity().entity_id, previous_first, ids);
         self.send_passenger_update(world, rider.get_player(), ids, &links);
     }
 
-    #[expect(clippy::too_many_lines)]
     fn remove_passenger_internal(
         &self,
         passenger_id: i32,
         reason: PassengerRemoval,
         expected_revision: Option<u64>,
+    ) -> bool {
+        self.remove_passenger_validated(passenger_id, reason, expected_revision, || true)
+    }
+
+    #[expect(clippy::too_many_lines)]
+    fn remove_passenger_validated(
+        &self,
+        passenger_id: i32,
+        reason: PassengerRemoval,
+        expected_revision: Option<u64>,
+        validate_rider: impl FnOnce() -> bool,
     ) -> bool {
         let previous_attachment = self
             .passengers
@@ -7651,6 +7929,14 @@ impl Entity {
                     {
                         return None;
                     }
+                    if !validate_rider() {
+                        return None;
+                    }
+                    self.record_outgoing_ride(
+                        passenger.as_ref(),
+                        rider.riding_revision(),
+                        rider.pos.load(),
+                    );
                     passengers.remove(idx);
                     *vehicle = None;
                     // Vanilla prevents immediate re-mounting and clears the rider flag.
@@ -7732,6 +8018,7 @@ impl Entity {
             }
 
             passenger_entity.send_bedrock_riding_flags(passenger.as_ref(), riding_revision);
+            self.clear_bedrock_boat_seat(passenger.as_ref(), riding_revision);
 
             // Send CSetPassengers directly to the dismounting player before broadcasting it.
             let links =

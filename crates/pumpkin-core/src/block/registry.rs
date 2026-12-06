@@ -722,7 +722,7 @@ impl BlockRegistry {
     }
 
     /// A slot-aware caller supplies the same stack snapshot used by its commit check.
-    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    #[expect(clippy::too_many_arguments)]
     pub(crate) fn place_block_with_commit(
         &self,
         player: &Arc<Player>,
@@ -732,6 +732,34 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
         source_stack: Option<&ItemStack>,
+        commit_item: impl Fn() -> bool,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_with_validated_commit(
+            player,
+            placed_block,
+            server,
+            use_item_on,
+            location,
+            face,
+            source_stack,
+            || true,
+            commit_item,
+        )
+    }
+
+    /// Validate world-dependent state after plugin callbacks, before the conditional chunk write.
+    /// The commit callback may access the source slot while the chunk sections are locked.
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(crate) fn place_block_with_validated_commit(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+        source_stack: Option<&ItemStack>,
+        validate_placement: impl FnOnce() -> bool,
         commit_item: impl Fn() -> bool,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
@@ -892,6 +920,7 @@ impl BlockRegistry {
         // A missing chunk or a changed target leaves the source slot untouched.
         if event.cancelled
             || !Arc::ptr_eq(&world, &player.world())
+            || !validate_placement()
             || world
                 .set_block_state_if(
                     &final_block_pos,

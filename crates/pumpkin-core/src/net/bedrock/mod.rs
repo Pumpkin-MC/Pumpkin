@@ -25,7 +25,10 @@ use pumpkin_protocol::{
         client::{
             client_cache_miss_response::{CClientCacheMissResponse, MissingBlobData},
             disconnect::CDisconnect,
+            move_actor_absolute::CMoveActorAbsolute,
+            move_actor_delta::CMoveActorDelta,
             move_player::CMovePlayer,
+            set_actor_motion::CSetActorMotion,
         },
         network_stack_latency::NetworkStackLatency,
         packet_decoder::BedrockBatchDecoder,
@@ -1056,6 +1059,38 @@ impl BedrockClient {
         });
     }
 
+    /// Queue the current actor movement and report whether its sampled frame was delivered.
+    pub(crate) fn try_enqueue_actor_movement<T>(
+        &self,
+        packet_data: Bytes,
+        entity_id: u64,
+        lock_if_current: impl FnOnce() -> Option<T>,
+    ) -> bool {
+        let matches_packet = |mut payload: &[u8]| {
+            VarUInt::read(&mut payload).is_ok_and(|id| {
+                matches!(
+                    i32::try_from(id.0),
+                    Ok(CMoveActorAbsolute::PACKET_ID
+                        | CMoveActorDelta::PACKET_ID
+                        | CSetActorMotion::PACKET_ID)
+                ) && VarULong::read(&mut payload).is_ok_and(|actor| actor.0 == entity_id)
+            })
+        };
+        let expected = packet_data.clone();
+        let mut delivered = false;
+        self.try_enqueue_packet_data_projecting(
+            packet_data,
+            lock_if_current,
+            |data, primary, guard| {
+                (guard.is_some() || (!primary && !matches_packet(&data))).then_some(data)
+            },
+            |data, _, guard| {
+                delivered |= guard.is_some() && *data == expected;
+            },
+        );
+        delivered
+    }
+
     pub(crate) fn try_enqueue_inventory_update<P: BClientPacket>(
         &self,
         packet: &P,
@@ -1081,6 +1116,7 @@ impl BedrockClient {
             return;
         };
         let origin = inventory_update_scope(&data);
+        let dropped_content = std::cell::Cell::new(false);
         self.try_enqueue_packet_data_filtering(
             data,
             || match context {
@@ -1090,12 +1126,24 @@ impl BedrockClient {
                 None => validate().map(|state| (None, state)),
             },
             |data| {
+                let scope = inventory_update_scope(&data);
                 let overlaps = origin
-                    .zip(inventory_update_scope(&data))
+                    .zip(scope)
                     .is_some_and(|(origin, extra)| origin.overlaps(extra));
+                if overlaps && matches!(scope, Some(super::InventoryUpdateScope::Content { .. })) {
+                    dropped_content.set(true);
+                }
                 (!overlaps).then_some(data)
             },
         );
+        if context.is_none()
+            && dropped_content.get()
+            && let Some(player) = self.player.load().as_ref()
+        {
+            player
+                .inventory_packet_repair_pending
+                .store(true, Ordering::Relaxed);
+        }
     }
 
     /// Filter extras belonging to an update invalidated by an observer.

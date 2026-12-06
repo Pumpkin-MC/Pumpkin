@@ -14,7 +14,7 @@ use pumpkin_protocol::{
     bedrock::client::set_actor_data::entity_data_flag, java::client::play::CSoundEffect,
     packet::MultiVersionJavaPacket, ser::NetworkReadExt,
 };
-use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
+use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
 use pumpkin_world::chunk::ChunkData;
 
 use crate::{
@@ -36,6 +36,7 @@ use crate::{
             entity::{
                 entity_dismount::EntityDismountEvent, entity_pose_change::EntityPoseChangeEvent,
             },
+            player::player_statistic_increment::PlayerStatisticIncrementEvent,
             vehicle::vehicle_exit::VehicleExitEvent,
             world::generic_game::GenericGameEvent,
         },
@@ -656,7 +657,7 @@ async fn ordinary_vehicle_interaction_switches_mounts_after_an_allowed_exit() ->
         let mut hand = ItemStack::EMPTY.clone();
         let old_id = rider.teleport_id_count.load(Ordering::Relaxed);
 
-        assert!(!target.interact(&rider, &mut hand));
+        assert_eq!(target.interact(&rider, &mut hand), cart_target);
         assert_mounted(old, player);
         assert!(!target.get_entity().has_passengers());
         assert_eq!(rider.teleport_id_count.load(Ordering::Relaxed), old_id);
@@ -672,7 +673,7 @@ async fn ordinary_vehicle_interaction_switches_mounts_after_an_allowed_exit() ->
             );
         let old_revision = player.riding_revision();
         let old_cooldown = player.riding_cooldown.load(Ordering::Relaxed);
-        assert!(!target.interact(&rider, &mut hand));
+        assert_eq!(target.interact(&rider, &mut hand), cart_target);
         assert_mounted(old, player);
         assert!(!target.get_entity().has_passengers());
         assert_eq!(player.riding_revision(), old_revision);
@@ -728,7 +729,7 @@ async fn vehicle_switch_keeps_source_when_destination_fills_during_mount_event()
             None,
         );
 
-    assert!(!target.interact(
+    assert!(target.interact(
         &rider,
         &mut pumpkin_data::item_stack::ItemStack::EMPTY.clone()
     ));
@@ -1356,14 +1357,17 @@ impl EventRwHandler<crate::plugin::api::events::entity::entity_mount::EntityMoun
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn vehicle_mount_capacity_is_rechecked_after_callbacks() -> TestResult {
     verify_mount_capacity_after_callbacks(|cart, rider| {
-        cart.get_entity()
-            .add_passenger_with_capacity(cart.clone(), rider.clone(), 1)
+        assert!(
+            !cart
+                .get_entity()
+                .add_passenger_with_capacity(cart.clone(), rider.clone(), 1)
+        );
     })
     .await
 }
 
 pub(super) async fn verify_mount_capacity_after_callbacks(
-    board: impl FnOnce(Arc<dyn EntityBase>, &Arc<crate::entity::player::Player>) -> bool,
+    board: impl FnOnce(Arc<dyn EntityBase>, &Arc<crate::entity::player::Player>),
 ) -> TestResult {
     use crate::plugin::api::events::entity::entity_mount::EntityMountEvent;
 
@@ -1391,7 +1395,7 @@ pub(super) async fn verify_mount_capacity_after_callbacks(
         );
     assert!(!cart.get_entity().has_passengers());
 
-    assert!(!board(cart.clone(), &rider));
+    board(cart.clone(), &rider);
     assert_mounted(cart.get_entity(), competitor.get_entity());
     assert!(
         !cart
@@ -1399,6 +1403,10 @@ pub(super) async fn verify_mount_capacity_after_callbacks(
             .has_passenger(rider.get_entity().entity_id)
     );
     assert!(!rider.get_entity().has_vehicle());
+    assert!(!cart.interact(
+        &rider,
+        &mut pumpkin_data::item_stack::ItemStack::EMPTY.clone()
+    ));
     world.level.shutdown().await;
     Ok(())
 }
@@ -1412,7 +1420,9 @@ enum ExitPacketAction {
     ReplaceJavaRelativeX,
 }
 
-struct TranslateLegacyVehicleExit;
+struct TranslateLegacyVehicleExit {
+    rewrite_teleport_id: bool,
+}
 
 impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for TranslateLegacyVehicleExit {
     fn handle<'a>(
@@ -1432,13 +1442,21 @@ impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for Translat
                 event.cancelled = true;
                 return;
             }
-            if let Ok(packet) =
+            if let Ok(mut packet) =
                 CPlayerPosition::read(&mut event.payload.as_ref(), &CURRENT_MC_VERSION)
             {
                 let mut wire = Vec::new();
                 let version = JavaMinecraftVersion::V_1_20_2;
+                // The actual 1.20.2 clientbound position ID.
+                event.packet_id = 0x3e;
+                if self.rewrite_teleport_id && packet.write_packet_data(&mut wire, &version).is_ok()
+                {
+                    event
+                        .extra_packets
+                        .push((event.packet_id, std::mem::take(&mut wire).into()));
+                    packet.teleport_id.0 += 1;
+                }
                 if packet.write_packet_data(&mut wire, &version).is_ok() {
-                    event.packet_id = CPlayerPosition::to_id(version);
                     event.payload = wire.into();
                 }
             }
@@ -1448,13 +1466,18 @@ impl EventRwHandler<crate::plugin::server::packet::PacketSentEvent> for Translat
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn translated_java_vehicle_exit_retains_its_pending_confirmation() -> TestResult {
+    translated_java_vehicle_exit(false).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn translated_java_vehicle_exit_drops_an_unowned_id_before_its_replacement() -> TestResult {
+    translated_java_vehicle_exit(true).await
+}
+
+async fn translated_java_vehicle_exit(rewrite_teleport_id: bool) -> TestResult {
     use pumpkin_protocol::{
         ClientPacket, ServerPacket,
-        java::{
-            client::play::CPlayerPosition, packet_decoder::TCPNetworkDecoder,
-            server::play::SConfirmTeleport,
-        },
-        packet::MultiVersionJavaPacket,
+        java::{packet_decoder::TCPNetworkDecoder, server::play::SConfirmTeleport},
         ser::NetworkReadExt,
     };
     use pumpkin_util::version::JavaMinecraftVersion;
@@ -1470,7 +1493,9 @@ async fn translated_java_vehicle_exit_retains_its_pending_confirmation() -> Test
     server
         .plugin_manager
         .register_blocking::<crate::plugin::server::packet::PacketSentEvent, _>(
-            Arc::new(TranslateLegacyVehicleExit),
+            Arc::new(TranslateLegacyVehicleExit {
+                rewrite_teleport_id,
+            }),
             EventPriority::Normal,
             None,
         );
@@ -1479,7 +1504,7 @@ async fn translated_java_vehicle_exit_retains_its_pending_confirmation() -> Test
     let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
     let outbound =
         tokio::time::timeout(std::time::Duration::from_secs(5), decoder.get_raw_packet()).await??;
-    assert_eq!(outbound.id, CPlayerPosition::to_id(version));
+    assert_eq!(outbound.id, 0x3e);
     assert_eq!(outbound.payload.len(), 34);
     // The legacy client reads the ID after XYZ, rotation and one byte of flags.
     let teleport_id = (&outbound.payload[33..]).get_var_int()?;
@@ -2693,6 +2718,24 @@ async fn java_vehicle_riding_distance_follows_each_rider_once_per_tick() -> Test
     queue_vehicle_position(&driver, CENTER.add_raw(2.0, 0.0, 0.0), 0.0)?;
     World::process_player_packets(&players);
     assert_eq!(boat.get_entity().pos.load(), CENTER.add_raw(2.0, 0.0, 0.0));
+    cart.get_entity()
+        .move_entity(cart.as_ref(), Vector3::new(0.25, 0.0, 0.0));
+    crate::entity::ride_tick_riders(cart.as_ref());
+    server
+        .plugin_manager
+        .register_blocking::<VehicleExitEvent, _>(
+            Arc::new(MoveCartDuringExit(cart.clone())),
+            EventPriority::Normal,
+            None,
+        );
+    cart.get_entity().remove_passenger(cart_rider.entity_id());
+    assert!(!cart_rider.get_entity().has_vehicle());
+    let client = cart_rider
+        .client
+        .java()
+        .ok_or("Missing cart rider client")?;
+    // The destination world can prepare the new roster before the source accounts for the ride.
+    assert!(!client.prepare_vehicle_movement(&cart_rider));
     boat.get_entity().remove_passenger(driver.entity_id());
     assert!(!driver.get_entity().has_vehicle());
     world.record_vehicle_rides(starts);
@@ -2700,8 +2743,34 @@ async fn java_vehicle_riding_distance_follows_each_rider_once_per_tick() -> Test
         driver.get_stat(StatisticCategory::Custom, CustomStatistic::BoatOneCm as i32),
         200,
     );
+    assert_eq!(
+        cart_rider.get_stat(
+            StatisticCategory::Custom,
+            CustomStatistic::MinecartOneCm as i32
+        ),
+        175,
+    );
     world.level.shutdown().await;
     Ok(())
+}
+
+struct MoveCartDuringExit(Arc<AbstractMinecart>);
+
+impl EventRwHandler<VehicleExitEvent> for MoveCartDuringExit {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut VehicleExitEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async {
+            let cart = self.0.as_ref();
+            let entity = cart.get_entity();
+            if event.vehicle_id == entity.entity_id {
+                entity.set_pos(entity.pos.load().add_raw(0.5, 0.0, 0.0));
+                crate::entity::ride_tick_riders(cart);
+            }
+        })
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -3385,32 +3454,170 @@ async fn bedrock_vehicle_updates_the_remaining_riders_role_for_existing_watchers
     Ok(())
 }
 
-fn bedrock_riding_flag(packet_id: i32, payload: &[u8], rider_id: u64) -> Option<bool> {
+fn bedrock_boat_seat_offsets(
+    packets: &mut BedrockQueue,
+    rider_id: i32,
+) -> Result<Vec<Vector3<f32>>, Box<dyn std::error::Error>> {
     use pumpkin_protocol::{
         bedrock::client::set_actor_data::{CSetActorData, entity_data_key},
-        codec::{var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
+        codec::{var_uint::VarUInt, var_ulong::VarULong},
         packet::Packet,
         serial::PacketRead,
     };
 
-    let mut data = payload;
-    if packet_id != CSetActorData::PACKET_ID || VarULong::read(&mut data).ok()?.0 != rider_id {
+    let mut offsets = Vec::new();
+    while let Ok(packet) = packets.try_recv() {
+        let Some((id, payload)) = crate::net::bedrock::split_raw_packet(&packet.data) else {
+            continue;
+        };
+        if i32::from(id) != CSetActorData::PACKET_ID
+            || !CSetActorData::updates_key(
+                &payload,
+                VarULong(rider_id as u64),
+                pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL,
+                entity_data_key::SEAT_OFFSET,
+            )?
+        {
+            continue;
+        }
+
+        let mut data = payload.as_ref();
+        VarULong::read(&mut data)?;
+        assert_eq!(VarUInt::read(&mut data)?.0, 5);
+        let mut offset = None;
+        let mut lock = None;
+        let mut limit = None;
+        let mut rotation = None;
+        let mut degrees = None;
+        for _ in 0..5 {
+            let key = VarUInt::read(&mut data)?.0;
+            let kind = VarUInt::read(&mut data)?.0;
+            assert_eq!(u32::from(u8::read(&mut data)?), kind);
+            match (key, kind) {
+                (entity_data_key::SEAT_OFFSET, 8) => {
+                    offset = Some(Vector3::<f32>::read(&mut data)?);
+                }
+                (entity_data_key::SEAT_LOCK_PASSENGER_ROTATION, 0) => {
+                    lock = Some(u8::read(&mut data)?);
+                }
+                (entity_data_key::SEAT_LOCK_PASSENGER_ROTATION_DEGREES, 3) => {
+                    limit = Some(f32::read(&mut data)?);
+                }
+                (entity_data_key::SEAT_ROTATION_OFFSET, 0) => {
+                    rotation = Some(u8::read(&mut data)?);
+                }
+                (entity_data_key::SEAT_ROTATION_OFFSET_DEGREES, 3) => {
+                    degrees = Some(f32::read(&mut data)?);
+                }
+                _ => return Err(format!("Unexpected seat metadata key {key}, kind {kind}").into()),
+            }
+        }
+        let offset = offset.ok_or("Missing seat offset")?;
+        let riding = offset != Vector3::default();
+        assert_eq!(lock, Some(u8::from(riding)));
+        assert_eq!(limit, Some(if riding { 90.0 } else { 0.0 }));
+        assert_eq!(rotation, Some(u8::from(riding)));
+        assert_eq!(degrees, Some(if riding { -90.0 } else { 0.0 }));
+        offsets.push(offset);
+    }
+    Ok(offsets)
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_boat_player_seat_tracks_changes_and_late_pairing() -> TestResult {
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (front, mut front_packets) = bedrock_rider(&server, &world, "Notch").await?;
+    let (back, mut back_packets) = bedrock_rider(&server, &world, "jeb_").await?;
+    let tracked_rider: Arc<dyn EntityBase> = back.clone();
+    world.entity_tracker.add_entity(&tracked_rider, &world);
+    let boat: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    world.spawn_entity(boat.clone());
+    let carrier = boat.get_entity();
+    let front_id = front.entity_id();
+    let back_id = back.entity_id();
+
+    assert!(carrier.add_passenger(boat.clone(), front.clone()));
+    let y = (front.bedrock_y_offset() - boat.bedrock_y_offset() - 0.4125) as f32;
+    let centered = Vector3::new(0.0, y, 0.0);
+    let forward = Vector3::new(0.2, y, 0.0);
+    let rear = Vector3::new(-0.6, y, 0.0);
+    assert_eq!(
+        bedrock_boat_seat_offsets(&mut front_packets, front_id)?,
+        [centered]
+    );
+
+    assert!(carrier.add_passenger(boat.clone(), back.clone()));
+    assert_eq!(
+        bedrock_boat_seat_offsets(&mut front_packets, front_id)?,
+        [forward]
+    );
+    assert_eq!(
+        bedrock_boat_seat_offsets(&mut back_packets, back_id)?,
+        [rear]
+    );
+
+    let (observer, mut observer_packets) = bedrock_rider(&server, &world, "Steve").await?;
+    for id in [carrier.entity_id, back_id] {
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(id)
+            .ok_or("Missing tracked seat endpoint")?;
+        tracked.add_pairing(&observer);
+    }
+    assert_eq!(
+        bedrock_boat_seat_offsets(&mut observer_packets, back_id)?,
+        [rear]
+    );
+
+    carrier.remove_passenger(front_id);
+    assert_eq!(
+        bedrock_boat_seat_offsets(&mut front_packets, front_id)?,
+        [Vector3::default()]
+    );
+    assert_eq!(
+        bedrock_boat_seat_offsets(&mut back_packets, back_id)?,
+        [centered]
+    );
+
+    carrier.remove_passenger_sync(back_id);
+    assert!(!back.get_entity().has_vehicle());
+    assert_eq!(
+        bedrock_boat_seat_offsets(&mut back_packets, back_id)?,
+        [Vector3::default()]
+    );
+
+    for player in [&front, &back, &observer] {
+        let client = player.client.bedrock().ok_or("Missing Bedrock client")?;
+        client.clear_player();
+        client.close().await;
+    }
+    world.level.shutdown().await;
+    Ok(())
+}
+
+fn bedrock_riding_flag(packet_id: i32, payload: &[u8], rider_id: u64) -> Option<bool> {
+    use pumpkin_protocol::{
+        bedrock::client::set_actor_data::{CSetActorData, entity_data_key},
+        codec::var_ulong::VarULong,
+        packet::Packet,
+    };
+
+    if packet_id != CSetActorData::PACKET_ID {
         return None;
     }
-    let mut riding = None;
-    for _ in 0..VarUInt::read(&mut data).ok()?.0 {
-        let key = VarUInt::read(&mut data).ok()?.0;
-        if VarUInt::read(&mut data).ok()?.0 != 7 || u8::read(&mut data).ok()? != 7 {
-            return None;
-        }
-        let word = VarLong::read(&mut data).ok()?.0;
-        match key {
-            entity_data_key::FLAGS => riding = Some(word & (1i64 << entity_data_flag::RIDING) != 0),
-            entity_data_key::FLAGS_TWO => {}
-            _ => return None,
-        }
-    }
-    riding
+    let flags = CSetActorData::long_field(
+        payload,
+        VarULong(rider_id),
+        pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL,
+        entity_data_key::FLAGS,
+    )
+    .ok()??;
+    Some(flags & (1i64 << entity_data_flag::RIDING) != 0)
 }
 
 #[derive(Clone, Copy)]
@@ -4403,6 +4610,83 @@ async fn classic_minecart_air_pass_does_not_spend_the_following_rail_use() -> Te
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_offhand_block_placement_with_a_cart_revalidates_before_writing() -> TestResult {
+    use crate::plugin::block::block_place::BlockPlaceEvent;
+    use pumpkin_data::{item::Item, item_stack::ItemStack};
+    use pumpkin_protocol::bedrock::server::inventory_transaction::{HandSlot, TransactionData};
+    use pumpkin_util::{GameMode, math::position::BlockPos};
+
+    struct ChangeMode(AtomicBool);
+    impl EventRwHandler<BlockPlaceEvent> for ChangeMode {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut BlockPlaceEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.0.swap(false, Ordering::Relaxed) {
+                    event.player.gamemode.store(GameMode::Spectator);
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _packets) = bedrock_rider(&server, &world, "Notch").await?;
+    player.get_entity().set_pos(Vector3::new(8.5, 64.0, 6.5));
+    let chunk = ChunkData::empty_sync(0, 0);
+    chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+    let listener = Arc::new(ChangeMode(AtomicBool::new(true)));
+    server
+        .plugin_manager
+        .register_blocking::<BlockPlaceEvent, _>(listener.clone(), EventPriority::Normal, None);
+    let offhand = ItemStack::new(2, &Item::DIRT);
+    player
+        .inventory()
+        .set_held_item(ItemStack::new(1, &Item::MINECART));
+    player
+        .inventory()
+        .set_stack_in_hand(pumpkin_util::Hand::Left, offhand.clone());
+
+    for (expected_block, expected_count) in [(&Block::AIR, 2), (&Block::DIRT, 1)] {
+        let mut packet = super::boat_vehicle_tests::bedrock_use_item_transaction(40, &offhand, 0);
+        let TransactionData::UseItem(data) = &mut packet.transaction_data else {
+            return Err("Missing block transaction".into());
+        };
+        data.hand = HandSlot::Offhand;
+        let (finished, done) = tokio::sync::oneshot::channel();
+        let actor = player.clone();
+        let thread = std::thread::spawn(move || {
+            if let Some(client) = actor.client.bedrock() {
+                client.handle_inventory_action(&actor, packet);
+            }
+            let _ = finished.send(());
+        });
+        tokio::time::timeout(std::time::Duration::from_secs(5), done).await??;
+        thread
+            .join()
+            .map_err(|_| "Bedrock placement worker panicked")?;
+        assert_eq!(world.get_block(&BlockPos::new(8, 64, 8)), expected_block);
+        assert_eq!(
+            player.inventory().off_hand_item().item_count,
+            expected_count
+        );
+        if expected_count == 2 {
+            assert!(!listener.0.load(Ordering::Relaxed));
+            assert_eq!(player.gamemode.load(), GameMode::Spectator);
+            player.gamemode.store(GameMode::Survival);
+        }
+    }
+    let client = player.client.bedrock().ok_or("Missing Bedrock client")?;
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[allow(
     clippy::too_many_lines,
     reason = "One tracked player exercises invalid hits, punch timing, pot feedback and legacy prediction."
@@ -4909,6 +5193,24 @@ async fn java_vehicle_block_corrections_keep_their_origin_after_callbacks() -> T
     Ok(())
 }
 
+struct RemoveRailAfterPlacement(BlockPos);
+
+impl EventRwHandler<PlayerStatisticIncrementEvent> for RemoveRailAfterPlacement {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut PlayerStatisticIncrementEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            event.player.world().set_block_state(
+                &self.0,
+                Block::AIR.default_state.id,
+                pumpkin_world::world::BlockFlags::NOTIFY_LISTENERS,
+            );
+        })
+    }
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn java_minecart_advancement_matches_the_clicked_rail_state() -> TestResult {
     use crate::entity::player::advancement::{
@@ -4917,7 +5219,6 @@ async fn java_minecart_advancement_matches_the_clicked_rail_state() -> TestResul
     };
     use pumpkin_data::{Advancement, Property, item::Item, item_stack::ItemStack};
     use pumpkin_protocol::java::server::play::SUseItemOn;
-    use pumpkin_util::math::position::BlockPos;
 
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
@@ -4966,6 +5267,15 @@ async fn java_minecart_advancement_matches_the_clicked_rail_state() -> TestResul
             )
             .ok_or("Powered rail property")?;
         chunk.set_block_absolute_y(8, 65, 8, state);
+        if powered {
+            server
+                .plugin_manager
+                .register_blocking::<PlayerStatisticIncrementEvent, _>(
+                    Arc::new(RemoveRailAfterPlacement(rail)),
+                    EventPriority::Normal,
+                    None,
+                );
+        }
         player
             .inventory()
             .set_held_item(ItemStack::new(1, &Item::MINECART));
@@ -4983,6 +5293,9 @@ async fn java_minecart_advancement_matches_the_clicked_rail_state() -> TestResul
             &server,
         )?;
         assert!(player.inventory().held_item().is_empty());
+        if powered {
+            assert_eq!(world.get_block(&rail), &Block::AIR);
+        }
         let advancements = player
             .advancements
             .lock()

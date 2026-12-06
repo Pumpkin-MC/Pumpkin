@@ -87,7 +87,8 @@ impl<'a> ScreenUpdateContext<'a> {
             .map(|(screen, ())| screen)
     }
 
-    /// Also verifies physical slots shared with other menus while the screen stays locked.
+    /// Verifies shared physical slots while the screen stays locked.
+    /// Validation must avoid waiting on inventory locks while holding these guards.
     pub fn lock_for_delivery<T>(
         &self,
         validate: impl FnOnce() -> Option<T>,
@@ -122,11 +123,11 @@ impl<'a> ScreenUpdateContext<'a> {
         if screen.get_behaviour().sync_epoch() != self.epoch {
             // Capturing packets also updates the expected client state. Reconcile
             // the whole menu next time it is synchronized if any packet is superseded.
-            screen.get_behaviour_mut().needs_full_sync = true;
+            screen.get_behaviour_mut().request_full_sync();
             return None;
         }
         let Some(physical) = validate() else {
-            screen.get_behaviour_mut().needs_full_sync = true;
+            screen.get_behaviour_mut().request_full_sync();
             return None;
         };
         Some((

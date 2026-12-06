@@ -30,6 +30,100 @@ pub struct CSetActorData {
 }
 
 impl CSetActorData {
+    /// Checks whether the metadata payload updates the given key for this actor.
+    ///
+    /// # Errors
+    /// Returns an error if a metadata entry needed for the check cannot be decoded.
+    pub fn updates_key(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<bool, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |_, _| Ok(()))
+            .map(|field| field.is_some())
+    }
+
+    /// Reads a signed 64-bit metadata field for the given actor.
+    ///
+    /// # Errors
+    /// Returns an error if a field needed for the search cannot be decoded or the
+    /// requested field has a different type.
+    pub fn long_field(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<Option<i64>, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |kind, input| {
+            if kind != 7 {
+                return Err(Error::other("Expected a signed long actor metadata field"));
+            }
+            VarLong::read(input).map(|value| value.0)
+        })
+    }
+
+    fn find_field<T>(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+        read_field: impl FnOnce(u32, &mut Cursor<&[u8]>) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        const METADATA_DISCRIMINANT_PROTOCOL: u32 = 2168;
+
+        let mut input = Cursor::new(payload);
+        if VarULong::read(&mut input)?.0 != actor.0 {
+            return Ok(None);
+        }
+
+        let count = VarUInt::read(&mut input)?.0;
+        for _ in 0..count {
+            let key = VarUInt::read(&mut input)?.0;
+            let kind = VarUInt::read(&mut input)?.0;
+            // Bedrock 1.26.40 added a variant discriminant before the payload's type byte.
+            if protocol >= METADATA_DISCRIMINANT_PROTOCOL
+                && u32::from(u8::read(&mut input)?) != kind
+            {
+                return Err(Error::other("Inconsistent actor metadata type"));
+            }
+            if key == target_key {
+                return read_field(kind, &mut input).map(Some);
+            }
+            match kind {
+                0 => {
+                    u8::read(&mut input)?;
+                }
+                1 => {
+                    i16::read(&mut input)?;
+                }
+                2 => {
+                    VarInt::read(&mut input)?;
+                }
+                3 => {
+                    f32::read(&mut input)?;
+                }
+                4 => {
+                    String::read(&mut input)?;
+                }
+                5 => {
+                    Nbt::read(&mut NbtReadHelperBedrock::new(&mut input)).map_err(Error::other)?;
+                }
+                6 => {
+                    BlockPos::read(&mut input)?;
+                }
+                7 => {
+                    VarLong::read(&mut input)?;
+                }
+                8 => {
+                    Vector3::<f32>::read(&mut input)?;
+                }
+                _ => return Err(Error::other("Unknown actor metadata type")),
+            }
+        }
+        Ok(None)
+    }
+
     /// Removes the specified metadata keys for one actor while preserving the wire layout.
     /// A packet that only contained removed keys is omitted unless it carries properties.
     ///
@@ -78,7 +172,10 @@ impl CSetActorData {
                     f32::read(&mut input)?;
                 }
                 4 => {
-                    String::read(&mut input)?;
+                    let length = VarUInt::read(&mut input)?.0 as usize;
+                    input = input
+                        .get(length..)
+                        .ok_or_else(|| Error::other("Truncated actor metadata string"))?;
                 }
                 5 => {
                     let mut tag = Cursor::new(input);
@@ -608,6 +705,42 @@ mod tests {
         let flags_only = [5, 1, 0, 7, 7, 0, 0, 0, 3];
         assert!(CSetActorData::without_keys(&flags_only, actor, 2225, &flags)?.is_none());
         assert!(CSetActorData::without_keys(&current[..6], actor, 2225, &flags).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn actor_metadata_projection_accepts_the_packet_writers_output() -> Result<(), Error> {
+        let mut actor_data = SyncedActorDataList::new();
+        // Keep one entry of each map after projection so iteration order cannot
+        // change its byte-for-byte comparison with the expected packet.
+        actor_data.set(
+            entity_data_key::NAME,
+            MetadataValue::String("A".repeat(32_768)),
+        );
+        actor_data.set(entity_data_key::FLAGS, MetadataValue::Int64(8));
+        actor_data.set(entity_data_key::FLAGS_TWO, MetadataValue::Int64(4));
+        let mut packet = CSetActorData {
+            target_runtime_id: VarULong(5),
+            actor_data,
+            synced_properties: PropertySyncData {
+                int_entries_list: HashMap::from([(2, 3)]),
+                float_entries_list: HashMap::from([(4, 0.75)]),
+            },
+            tick: VarULong(3),
+        };
+        let mut payload = Vec::new();
+        packet.write(&mut payload)?;
+        let flags = [entity_data_key::FLAGS, entity_data_key::FLAGS_TWO];
+        for key in flags {
+            packet.actor_data.0.remove(&key);
+        }
+        let mut expected = Vec::new();
+        packet.write(&mut expected)?;
+        assert_eq!(
+            CSetActorData::without_keys(&payload, packet.target_runtime_id, 2225, &flags)?
+                .as_deref(),
+            Some(expected.as_slice())
+        );
         Ok(())
     }
 

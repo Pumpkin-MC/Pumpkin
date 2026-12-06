@@ -1362,7 +1362,7 @@ impl MobEntity {
                 if !entity.fire_leash_event(&new_holder) {
                     return Some(false);
                 }
-                if entity.has_leash_data() && !entity.drop_leash() {
+                if entity.has_leash_holder_link() && !entity.drop_leash() {
                     return Some(false);
                 }
                 if !entity.attach_leash_if_free(&new_holder) {
@@ -1724,6 +1724,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn is_sensitive_to_water(&self) -> bool {
         false
+    }
+
+    fn is_on_fire(&self) -> bool {
+        self.get_entity().is_on_fire()
+    }
+
+    /// Brightness at the eyes, from 0 to 1.
+    fn get_light_level_dependent_magic_value(&self) -> f32 {
+        let entity = self.get_entity();
+        entity
+            .world
+            .load()
+            .get_light_level_dependent_magic_value(&entity.get_eye_pos().to_block_pos())
     }
 
     fn get_random(&self) -> rand::rngs::ThreadRng {
@@ -3121,7 +3134,9 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Vanilla `instanceof Monster`. No ageable mob is one, which keeps zombie horses
-    /// and camel husks out despite their category.
+    /// and camel husks out despite their category. Monster category mobs that extend
+    /// `Mob` or `AbstractGolem` instead (ghast, phantom, shulker, ender dragon, slimes)
+    /// override this.
     fn is_monster_class(&self) -> bool {
         self.as_ageable().is_none()
             && self.get_entity().entity_type.category == &pumpkin_data::entity::MobCategory::MONSTER

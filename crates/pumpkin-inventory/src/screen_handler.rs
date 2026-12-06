@@ -1672,6 +1672,11 @@ impl ScreenHandlerBehaviour {
         self.sync_epoch.fetch_add(1, Ordering::Relaxed);
     }
 
+    /// Sends the full menu state the next time content is synchronized.
+    pub const fn request_full_sync(&mut self) {
+        self.needs_full_sync = true;
+    }
+
     pub fn next_revision(&self) -> u32 {
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.revision.fetch_and(32767, Ordering::Relaxed) & 32767

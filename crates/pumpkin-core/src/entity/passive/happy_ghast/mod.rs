@@ -339,6 +339,7 @@ impl AgeableMob for HappyGhastEntity {
             self.adult_ghast_setup();
         }
         self.update_dimensions();
+        self.age_boundary_reached_super();
     }
 }
 

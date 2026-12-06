@@ -17,7 +17,7 @@ use pumpkin_world::generation::proto_chunk::GenerationCache;
 use pumpkin_world::poi::{PoiStorage, SectionPos};
 use rayon::prelude::*;
 use std::sync::atomic::Ordering::Relaxed;
-use std::sync::{Arc, RwLock, Weak};
+use std::sync::{Arc, OnceLock, RwLock, Weak};
 use std::{collections::HashMap, sync::atomic::Ordering};
 use tracing::{debug, error, info, trace, warn};
 
@@ -214,6 +214,10 @@ use weather::Weather;
 const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
+/// How far a world event reaches, in blocks.
+const WORLD_EVENT_RANGE: f64 = 64.0;
+/// How far from a player a global world event is placed at most, in blocks.
+const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Option<NbtCompound> {
@@ -296,6 +300,7 @@ impl PumpkinError for GetBlockError {
 pub(crate) struct VehicleRideStart<'a> {
     player: &'a Player,
     position: Vector3<f64>,
+    endpoint: Arc<OnceLock<Vector3<f64>>>,
     attachment: u64,
     statistic: pumpkin_data::statistic::CustomStatistic,
 }
@@ -1133,10 +1138,11 @@ impl World {
     }
 
     pub fn set_difficulty(&self, difficulty: Difficulty) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty = difficulty;
-        self.level_info.store(Arc::new(new_info));
+        self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = difficulty;
+            new_info
+        });
     }
 
     pub fn get_game_rule(&self, rule: &GameRule) -> GameRuleValue<i64, bool> {
@@ -1808,14 +1814,54 @@ impl World {
             actor_unique_id: 0,
             fire_at_position: None,
         };
-        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
+        self.broadcast_bedrock_level_sound(position, &packet, || true);
+    }
 
-        for player in self.players.load().iter() {
-            if is_within_chebyshev_distance(chunk_pos, player.get_entity().chunk_pos.load(), 1)
+    pub(crate) fn broadcast_bedrock_level_sound(
+        &self,
+        position: &Vector3<f64>,
+        packet: &CLevelSoundEvent,
+        sound_is_current: impl Fn() -> bool,
+    ) {
+        use pumpkin_protocol::Packet;
+        use pumpkin_protocol::serial::PacketRead;
+
+        let chunk_pos = BlockPos::floored_v(*position).chunk_position();
+        let same_sound = |data: &bytes::Bytes| {
+            let Some((id, fields)) = crate::net::bedrock::split_raw_packet(data) else {
+                return false;
+            };
+            let mut fields = fields.as_ref();
+            i32::from(id) == CLevelSoundEvent::PACKET_ID
+                && String::read(&mut fields).is_ok_and(|sound| sound == packet.sound_event)
+                && Vector3::<f32>::read(&mut fields).is_ok()
+                && VarInt::read(&mut fields).is_ok()
+                && String::read(&mut fields).is_ok()
+                && bool::read(&mut fields).is_ok()
+                && bool::read(&mut fields).is_ok()
+                && i64::read(&mut fields).is_ok_and(|actor| actor == packet.actor_unique_id)
+        };
+        for player in self.players.load_full().iter() {
+            let recipient_is_current = || {
+                std::ptr::eq(player.world().as_ref(), self)
+                    && is_within_chebyshev_distance(
+                        chunk_pos,
+                        player.get_entity().chunk_pos.load(),
+                        1,
+                    )
+            };
+            if !sound_is_current() {
+                break;
+            }
+            if recipient_is_current()
                 && let ClientPlatform::Bedrock(client) = player.client.as_ref()
-                && let Ok(data) = client.serialize_packet(&packet)
+                && let Ok(data) = client.serialize_packet(packet)
             {
-                client.try_enqueue_packet(data);
+                client.try_enqueue_packet_data_filtering(
+                    data,
+                    || (sound_is_current() && recipient_is_current()).then_some(()),
+                    |extra| (!same_sound(&extra)).then_some(extra),
+                );
             }
         }
     }
@@ -1839,6 +1885,18 @@ impl World {
         pitch: f32,
     ) {
         let seed = rand::rng().random::<i64>();
+        self.play_sound_raw_with_seed(sound_id, category, position, volume, pitch, seed);
+    }
+
+    pub fn play_sound_raw_with_seed(
+        &self,
+        sound_id: u16,
+        category: SoundCategory,
+        position: &Vector3<f64>,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) {
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
 
         // Calculate the number of chunks the sound can be heard from based on its volume.
@@ -1919,20 +1977,36 @@ impl World {
     }
 
     fn capture_vehicle_ride<'a>(&self, player: &'a Player) -> Option<VehicleRideStart<'a>> {
-        if player.client.java().is_none() || !std::ptr::eq(player.world().as_ref(), self) {
+        let client = player.client.java()?;
+        let rider = player.get_entity();
+        let vehicle = rider
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let carrier = vehicle.as_ref()?.upgrade()?;
+        let carrier = carrier.get_entity();
+        if !carrier.uses_vehicle_collisions()
+            || !std::ptr::eq(player.world().as_ref(), self)
+            || !std::ptr::eq(carrier.world.load().as_ref(), self)
+        {
             return None;
         }
-        let rider = player.get_entity();
-        rider
-            .get_vehicle()?
-            .get_entity()
-            .uses_vehicle_collisions()
-            .then(|| VehicleRideStart {
-                player,
-                position: rider.pos.load(),
-                attachment: rider.riding_revision(),
-                statistic: player.get_movement_statistic(),
-            })
+        let attachment = rider.riding_revision();
+        let endpoint = client.watch_vehicle_ride_end(attachment);
+        let position = rider.pos.load();
+        let statistic = if carrier.entity_type.boat.is_some() {
+            pumpkin_data::statistic::CustomStatistic::BoatOneCm
+        } else {
+            pumpkin_data::statistic::CustomStatistic::MinecartOneCm
+        };
+        drop(vehicle);
+        Some(VehicleRideStart {
+            player,
+            position,
+            endpoint,
+            attachment,
+            statistic,
+        })
     }
 
     pub(crate) fn record_vehicle_rides(&self, rides: Vec<Option<VehicleRideStart<'_>>>) {
@@ -1943,20 +2017,25 @@ impl World {
 
     fn record_vehicle_ride(&self, ride: &VehicleRideStart<'_>) {
         let rider = ride.player.get_entity();
-        let end = if std::ptr::eq(ride.player.world().as_ref(), self)
-            && rider.riding_revision() == ride.attachment
-        {
-            rider.pos.load()
-        } else {
-            let Some(position) = ride
-                .player
-                .client
-                .java()
-                .and_then(|client| client.last_vehicle_rider_position(ride.attachment))
-            else {
-                return;
-            };
-            position
+        let live_end = {
+            let _vehicle = rider
+                .vehicle
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            (std::ptr::eq(ride.player.world().as_ref(), self)
+                && rider.riding_revision() == ride.attachment)
+                .then(|| rider.pos.load())
+        };
+        let Some(end) = live_end
+            .or_else(|| ride.endpoint.get().copied())
+            .or_else(|| {
+                ride.player
+                    .client
+                    .java()
+                    .and_then(|client| client.last_vehicle_rider_position(ride.attachment))
+            })
+        else {
+            return;
         };
         let distance = ((end - ride.position).length() as f32 * 100.0).round() as i32;
         if distance > 0 {
@@ -2135,9 +2214,11 @@ impl World {
                     .map(|(report, (entity, _))| report.block_write_check(entity.as_ref()))
                     .collect();
                 let mut reaches = entity_islands::resolve(reports, islands_config)?;
-                entity_islands::include_moving_vehicle_event_listeners(
+                entity_islands::include_vehicle_event_listeners(
                     &mut reaches,
                     tickable.iter().map(|(entity, _)| entity.as_ref()),
+                    self,
+                    &entities_to_tick,
                 )?;
                 entity_islands::prune_block_writes(self, &mut reaches, &block_write_checks)?;
                 let nodes: Vec<_> = tickable
@@ -5511,8 +5592,9 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
-                self.add_entity_silent(entity.clone());
-                entities.push(entity);
+                if self.add_entity_silent(entity.clone()) {
+                    entities.push(entity);
+                }
             }
         }
         chunk.live.store(true, Ordering::Release);
@@ -6180,8 +6262,7 @@ impl World {
             return false;
         }
         entity.init_data_tracker();
-        self.add_entity_silent(entity);
-        true
+        self.add_entity_silent(entity)
     }
 
     /// Publishes a placed vehicle after its spawn veto and source commit.
@@ -6196,12 +6277,15 @@ impl World {
             return Err(VehiclePlacementError::SpawnVetoed);
         }
 
+        let base = entity.get_entity();
+        let _pending_uuid = self
+            .try_claim_entity_uuid(base.entity_uuid)
+            .ok_or(VehiclePlacementError::UuidUnavailable)?;
         let committed = {
             let mut registrations = self
                 .entity_registrations
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let base = entity.get_entity();
             if base.is_removed() || registrations.contains_key(&base.entity_uuid) {
                 return Err(VehiclePlacementError::UuidUnavailable);
             }
@@ -6258,8 +6342,11 @@ impl World {
     }
 
     #[expect(clippy::needless_pass_by_value)]
-    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) {
+    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base = entity.get_entity();
+        let Some(_pending_uuid) = self.try_claim_entity_uuid(base.entity_uuid) else {
+            return false;
+        };
         loop {
             let current = self.entities.load_full();
             let mut next = (*current).clone();
@@ -6269,7 +6356,7 @@ impl World {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if base.is_removed() || registrations.contains_key(&base.entity_uuid) {
-                return;
+                return false;
             }
             let previous = self.entities.compare_and_swap(&current, Arc::new(next));
             if Arc::ptr_eq(&previous, &current) {
@@ -6283,6 +6370,17 @@ impl World {
         if !base.is_removed() {
             self.add_pending_riders(&entity);
         }
+        true
+    }
+
+    fn try_claim_entity_uuid(&self, uuid: Uuid) -> Option<entity_index::PendingUuidGuard<'_>> {
+        // The registration map covers live non-player entities through their removal.
+        self.entity_index.try_claim_entity_uuid(uuid, || {
+            self.players
+                .load()
+                .iter()
+                .any(|player| player.get_entity().entity_uuid == uuid)
+        })
     }
 
     fn publish_live_entity(&self, entity: &Arc<dyn EntityBase>) {
@@ -6857,32 +6955,19 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
-            let je_packet = CWorldEvent::new(
-                WorldEvent::ParticlesDestroyBlock as i32,
+            // Java predicts its own break effect; Bedrock needs the server event.
+            self.sync_world_event_from(
+                cause.map(AsRef::as_ref),
+                WorldEvent::ParticlesDestroyBlock,
                 *position,
                 broken_state_id.as_u16().into(),
-                false,
             );
             let be_packet = CLevelEvent {
                 event_id: VarInt(LevelEvent::ParticlesDestroyBlock as i32),
                 position: position.to_centered_f64().to_f32_lossy(),
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
-            let chunk_pos = position.chunk_position();
-            if let Some(player) = cause {
-                // Java predicts its own break effect; Bedrock needs the server event.
-                if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-                    client.try_enqueue_client_packet(&be_packet);
-                }
-                self.broadcast_to_chunk_except_editioned(
-                    chunk_pos,
-                    &[player.get_entity().entity_uuid],
-                    &je_packet,
-                    &be_packet,
-                );
-            } else {
-                self.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
-            }
+            self.broadcast_to_chunk_bedrock(position.chunk_position(), &be_packet);
         }
     }
 
@@ -7435,15 +7520,57 @@ impl World {
     /* End ItemScatterer.java */
 
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        let chunk_pos = position.chunk_position();
-        self.broadcast_to_chunk(
-            chunk_pos,
-            &CWorldEvent::new(world_event as i32, position, data, false),
-        );
+        self.sync_world_event_from(None, world_event, position, data);
     }
 
+    /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
+    pub fn sync_world_event_from(
+        &self,
+        source: Option<&Player>,
+        world_event: WorldEvent,
+        position: BlockPos,
+        data: i32,
+    ) {
+        let packet = CWorldEvent::new(world_event as i32, position, data, false);
+        let origin = position.0.to_f64();
+        let players = self.players.load();
+        let recipients = players.iter().filter(|p| {
+            source.is_none_or(|source| source.entity_id() != p.entity_id())
+                && p.get_entity().pos.load().squared_distance_to_vec(&origin)
+                    < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
+        });
+        Self::broadcast_java_players(&packet, recipients);
+    }
+
+    /// Sends a world event every player hears when `global_sound_events` is on, and a
+    /// normal world event otherwise.
     pub fn sync_global_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        self.broadcast_packet_all(&CWorldEvent::new(world_event as i32, position, data, true));
+        if !self.level_info.load().game_rules.global_sound_events {
+            self.sync_world_event(world_event, position, data);
+            return;
+        }
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let center = position.to_centered_f64();
+        for player in server.get_all_players() {
+            let player_pos = player.get_entity().pos.load();
+            // Far players get it 32 blocks away in its direction, other dimensions on themselves.
+            let sound_pos = if !std::ptr::eq(player.world().as_ref(), self) {
+                player_pos
+            } else if player_pos.squared_distance_to_vec(&center) < GLOBAL_EVENT_DISTANCE.powi(2) {
+                center
+            } else {
+                player_pos + (center - player_pos).normalize() * GLOBAL_EVENT_DISTANCE
+            };
+            let packet = CWorldEvent::new(
+                world_event as i32,
+                BlockPos::floored_v(sound_pos),
+                data,
+                true,
+            );
+            Self::broadcast_java_players(&packet, std::iter::once(&player));
+        }
     }
 
     pub fn set_block_destroy_stage(&self, entity_id: i32, location: BlockPos, stage: i8) {

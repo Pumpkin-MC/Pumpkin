@@ -31,6 +31,7 @@ impl JavaClient {
             return;
         }
 
+        let revision = player.living_entity.item_use_revision();
         let item_in_hand = inventory.get_stack_in_hand(hand);
         let item_id = item_in_hand.get_item().id;
         let boat = server.item_registry.boat_item(item_id);
@@ -109,6 +110,7 @@ impl JavaClient {
                     };
                     if !world_is_current()
                         || player.gamemode.load() == GameMode::Spectator
+                        || player.living_entity.item_use_revision() != revision
                         || inventory.equipment_slot_index(&vehicle_slot_type) != Some(slot)
                     {
                         return;
@@ -122,7 +124,7 @@ impl JavaClient {
                     }
                     return;
                 }
-                Self::use_held_item(server, player, hand, &held, use_yaw, use_pitch);
+                Self::use_held_item(server, player, hand, &held, use_yaw, use_pitch, revision);
             }
         }}
     }
@@ -134,8 +136,11 @@ impl JavaClient {
         held: &ItemStack,
         yaw: f32,
         pitch: f32,
+        revision: u64,
     ) {
-        if player.gamemode.load() == GameMode::Spectator {
+        if player.gamemode.load() == GameMode::Spectator
+            || player.living_entity.item_use_revision() != revision
+        {
             return;
         }
         let cooldown = held.get_use_cooldown();
@@ -181,11 +186,11 @@ impl JavaClient {
             return;
         }
 
-        let revision = player.living_entity.item_use_revision();
         player.increment_stat(StatisticCategory::Used, i32::from(held.item.id), 1);
         let current = player.inventory().get_stack_in_hand(hand);
         if current.uid != held.uid
             || !current.are_equal(held)
+            || player.gamemode.load() == GameMode::Spectator
             || player.is_on_cooldown(&group)
             || player.living_entity.item_use_revision() != revision
         {

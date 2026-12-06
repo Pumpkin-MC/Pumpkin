@@ -147,7 +147,9 @@ impl JukeboxBlock {
             let state = JukeboxLikeProperties { has_record: true }.to_state_id(block);
             world
                 .set_block_state_if(args.position, state, BlockFlags::NOTIFY_ALL, |current| {
-                    current == state_id && still_current()
+                    // A concurrent state update may already have set has_record after the
+                    // inventory commit. Only publish while this entity still holds our record.
+                    (current == state_id || current == state) && still_current()
                 })
                 .is_some()
         } else {

@@ -422,44 +422,57 @@ fn vehicle_event_area(body: &BoundingBox) -> BoundingBox {
     )
 }
 
-fn include_vehicle_event_links(reach: &mut TickReach, world: &World) {
-    let area = vehicle_event_area(&reach.body);
-    reach.links.extend(
-        world
-            .entity_index
-            .listeners(world.entities.load_full(), area)
-            .map(|listener| listener.get_entity().entity_id),
-    );
-}
-
-/// Link tickable listeners whose next-tick body can enter a vehicle's notification area.
-pub(crate) fn include_moving_vehicle_event_listeners<'a>(
+/// Link nearby loaded listeners and tickable listeners that can move into range.
+pub(crate) fn include_vehicle_event_listeners<'a>(
     reaches: &mut [TickReach],
-    entities: impl Iterator<Item = &'a dyn EntityBase>,
+    ticking: impl Iterator<Item = &'a dyn EntityBase>,
+    world: &World,
+    loaded: &Arc<super::entity_index::Registry>,
 ) -> Option<()> {
-    let mut listener_bounds = Vec::new();
-    let mut vehicles = Vec::new();
-    for (index, (reach, entity)) in reaches.iter().zip(entities).enumerate() {
-        if entity
+    let is_listener = |entity: &dyn EntityBase| {
+        entity
             .get_mob()
             .is_some_and(crate::entity::mob::has_game_event_listener)
-        {
-            listener_bounds.push((entity.get_entity().entity_id, reach.body));
+    };
+    let mut listeners = FxHashMap::default();
+    let mut vehicles = Vec::new();
+    for (index, (reach, entity)) in reaches.iter().zip(ticking).enumerate() {
+        if is_listener(entity) {
+            let base = entity.get_entity();
+            listeners.insert(
+                base.entity_id,
+                union(&base.bounding_box.load(), &reach.body),
+            );
         }
         if entity.vehicle_contact_tick_reach().is_some() {
             vehicles.push(index);
         }
     }
+    if vehicles.is_empty() {
+        return Some(());
+    }
+
     let mut budget = PlanningBudget::default();
-    budget.spend(vehicles.len().saturating_mul(listener_bounds.len()))?;
+    world
+        .entity_index
+        .try_for_each_listener_bounds(loaded, |id, bounds| {
+            budget.spend(1)?;
+            listeners.entry(id).or_insert(bounds);
+            Some(())
+        })?;
+    let mut ids = Vec::with_capacity(listeners.len());
+    let mut grid = Grid::default();
+    for (id, bounds) in listeners {
+        grid.insert(ids.len(), bounds, &mut budget)?;
+        ids.push(id);
+    }
+    let mut query = Query::new(ids.len());
     for vehicle in vehicles {
         let reach = &mut reaches[vehicle];
         let area = vehicle_event_area(&reach.body);
-        for &(id, bounds) in &listener_bounds {
-            if overlaps(&area, &bounds) && !reach.links.contains(&id) {
-                reach.links.push(id);
-            }
-        }
+        grid.for_each_overlapping(&mut query, &area, &mut budget, |index| {
+            reach.links.push(ids[index]);
+        })?;
     }
     Some(())
 }
@@ -602,9 +615,6 @@ impl EntityReach {
                 world: base.world.load_full(),
             }
         } else {
-            if vehicle_contact_reach.is_some() && !reach.global {
-                include_vehicle_event_links(&mut reach, &base.world.load());
-            }
             Self::Conservative(reach)
         }
     }
@@ -717,7 +727,6 @@ pub fn resolve(
                     return None;
                 }
                 earlier_hulls.insert(earlier_hulls.boxes.len(), reach.entities, &mut budget)?;
-                include_vehicle_event_links(reach, world);
                 reach
             }
         };
@@ -1736,8 +1745,15 @@ mod tests {
         boat.get_entity()
             .velocity
             .store(Vector3::new(5.0, 0.0, 0.0));
-        let reaches = resolve(vec![EntityReach::of(&boat, &config)], &config)
+        let mut reaches = resolve(vec![EntityReach::of(&boat, &config)], &config)
             .ok_or("unexpected serial fallback")?;
+        include_vehicle_event_listeners(
+            &mut reaches,
+            [&boat as &dyn EntityBase].into_iter(),
+            &world,
+            &world.entities.load_full(),
+        )
+        .ok_or("unexpected link budget fallback")?;
         assert!(reaches[0].links.contains(&listener_id));
         world.level.shutdown().await;
         Ok(())
@@ -1767,8 +1783,15 @@ mod tests {
             unaudited_reach: 0.0,
             knockback_reach: 0.0,
         };
-        let reaches =
+        let mut reaches =
             resolve(vec![EntityReach::of(&cart, &config)], &config).ok_or("unexpected fallback")?;
+        include_vehicle_event_listeners(
+            &mut reaches,
+            [&cart as &dyn EntityBase].into_iter(),
+            &world,
+            &world.entities.load_full(),
+        )
+        .ok_or("unexpected link budget fallback")?;
         let cart_reach = &reaches[0];
         let listener_id = listener.get_entity().entity_id;
         assert!(cart_reach.entities.max.x < listener.get_entity().pos.load().x);
@@ -1807,9 +1830,11 @@ mod tests {
         assert!(!overlaps(&area, &bounds));
         assert!(!reaches[0].links.contains(&listener_id));
         reaches.push(TickReach::conservative(&bounds, 2.0, Vec::new()));
-        include_moving_vehicle_event_listeners(
+        include_vehicle_event_listeners(
             &mut reaches,
             [&cart as &dyn EntityBase, listener.as_ref()].into_iter(),
+            &world,
+            &world.entities.load_full(),
         )
         .ok_or("unexpected link budget fallback")?;
         assert!(reaches[0].links.contains(&listener_id));
@@ -1864,19 +1889,15 @@ mod tests {
 
         let directory = tempfile::tempdir()?;
         let (server, world) = crate::world::vehicle_tests::vehicle_world(&directory).await?;
-        for (chunk_x, local_x) in [(0, 14), (2, 12)] {
+        for (chunk_x, water_x) in [(0, Some(14)), (1, None), (2, Some(12)), (3, None)] {
             let chunk = ChunkData::empty_sync(chunk_x, 0);
-            chunk.set_block_absolute_y(local_x, 64, 8, Block::WATER.default_state.id);
+            if let Some(local_x) = water_x {
+                chunk.set_block_absolute_y(local_x, 64, 8, Block::WATER.default_state.id);
+            }
             world
                 .level
                 .loaded_chunks
                 .insert(Vector2::new(chunk_x, 0), chunk);
-        }
-        for x in [1, 3] {
-            world
-                .level
-                .loaded_chunks
-                .insert(Vector2::new(x, 0), ChunkData::empty_sync(x, 0));
         }
 
         let listener = AllayEntity::new(Entity::new(
@@ -1922,6 +1943,15 @@ mod tests {
                     .map(|(report, (cart, _))| report.block_write_check(cart.as_ref()))
                     .collect();
                 let mut reaches = resolve(reports, &config).ok_or("unexpected serial reach")?;
+                include_vehicle_event_listeners(
+                    &mut reaches,
+                    carts
+                        .iter()
+                        .map(|(cart, _)| cart.as_ref() as &dyn EntityBase),
+                    &world,
+                    &world.entities.load_full(),
+                )
+                .ok_or("unexpected link budget fallback")?;
                 prune_block_writes(&world, &mut reaches, &block_checks)
                     .ok_or("unexpected block write fallback")?;
                 for reach in &reaches {

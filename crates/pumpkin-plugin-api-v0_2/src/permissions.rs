@@ -61,3 +61,6 @@ pub const SYS_INFO_RAM: &str = "sys.info.ram";
 
 /// Read OS information
 pub const SYS_INFO_OS: &str = "sys.info.os";
+
+/// Initiate a server shutdown
+pub const SERVER_SHUTDOWN: &str = "server.shutdown";

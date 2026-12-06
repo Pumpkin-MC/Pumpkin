@@ -276,11 +276,12 @@ mod tests {
     };
     use pumpkin_protocol::java::server::play::SlotActionType;
     use std::borrow::Cow;
-    use std::sync::Mutex;
+    use std::sync::{Mutex, atomic::AtomicU32};
 
     struct TestPlayer {
         inventory: Arc<PlayerInventory>,
         creative: bool,
+        full_updates: AtomicU32,
     }
 
     impl InventoryPlayer for TestPlayer {
@@ -305,7 +306,10 @@ mod tests {
             0
         }
         fn set_enchantment_seed(&self, _seed: i32) {}
-        fn enqueue_inventory_packet(&self, _: &CSetContainerContent, _: Option<WindowType>) {}
+        fn enqueue_inventory_packet(&self, _: &CSetContainerContent, _: Option<WindowType>) {
+            self.full_updates
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
         fn enqueue_slot_packet(&self, _: &CSetContainerSlot, _: Option<WindowType>, _: usize) {}
         fn enqueue_cursor_packet(&self, _: &CSetCursorItem) {}
         fn enqueue_property_packet(&self, _: &CSetContainerProperty, _: Option<WindowType>) {}
@@ -326,6 +330,7 @@ mod tests {
         let player = TestPlayer {
             inventory: inv,
             creative,
+            full_updates: AtomicU32::new(0),
         };
         (handler, player)
     }
@@ -363,9 +368,31 @@ mod tests {
         let creative_player = TestPlayer {
             inventory: survival_player.inventory,
             creative: true,
+            full_updates: AtomicU32::new(0),
         };
         handler.on_slot_click(5, 0, SlotActionType::QuickMove, &creative_player);
         assert!(handler.get_slot(5).get_stack().is_empty());
+    }
+
+    #[test]
+    fn deferred_full_sync_waits_until_synchronization_is_enabled() {
+        use crate::sync_handler::SyncHandler;
+        use std::sync::atomic::Ordering;
+
+        let (mut handler, player) = make_handler(false);
+        let player = Arc::new(player);
+        let sync = Arc::new(SyncHandler::new());
+        sync.store_player(player.clone());
+        handler.get_behaviour_mut().sync_handler = Some(sync);
+        handler.disable_sync();
+        handler.get_behaviour_mut().request_full_sync();
+        handler.send_content_updates();
+        assert!(handler.get_behaviour().needs_full_sync);
+        assert_eq!(player.full_updates.load(Ordering::Relaxed), 0);
+        handler.enable_sync();
+        handler.send_content_updates();
+        assert!(!handler.get_behaviour().needs_full_sync);
+        assert_eq!(player.full_updates.load(Ordering::Relaxed), 1);
     }
 
     #[test]

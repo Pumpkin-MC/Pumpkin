@@ -298,13 +298,25 @@ impl LivingEntity {
         item_stack: ItemStack,
         slot: Option<EquipmentSlot>,
     ) {
+        self.prepare_auto_spin_attack(activation_ticks, dmg, item_stack, slot);
+        self.send_living_bedrock_flags();
+    }
+
+    /// Records spin state before any observers can run.
+    pub(crate) fn prepare_auto_spin_attack(
+        &self,
+        activation_ticks: i32,
+        dmg: f32,
+        item_stack: ItemStack,
+        slot: Option<EquipmentSlot>,
+    ) {
         self.auto_spin_attack_ticks.store(activation_ticks, Relaxed);
         self.auto_spin_attack_dmg.store(dmg);
         *self
             .auto_spin_attack_item_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((item_stack, slot));
-        self.publish_riptide_flag(true);
+        self.set_riptide_flag(true);
     }
 
     pub fn stop_auto_spin_attack(&self) {
@@ -314,10 +326,11 @@ impl LivingEntity {
             .auto_spin_attack_item_stack
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        self.publish_riptide_flag(false);
+        self.set_riptide_flag(false);
+        self.send_living_bedrock_flags();
     }
 
-    fn publish_riptide_flag(&self, spinning: bool) {
+    fn set_riptide_flag(&self, spinning: bool) {
         use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_flag::DAMAGE_NEARBY_MOBS;
         self.set_living_flag(Self::USING_RIPTIDE_FLAG, spinning);
         Self::set_bedrock_use_bit(
@@ -325,7 +338,6 @@ impl LivingEntity {
             1i64 << DAMAGE_NEARBY_MOBS,
             spinning,
         );
-        self.send_living_bedrock_flags();
     }
 
     /// Vanilla `LivingEntity.checkAutoSpinAttack`.
@@ -1098,8 +1110,45 @@ impl LivingEntity {
         self.start_active_hand(hand, stack, duration, true, None, None);
     }
 
-    pub(crate) fn start_blocking_if_idle(&self, hand: Hand, stack: ItemStack, duration: i32) {
-        self.start_active_hand(hand, stack, duration, false, None, None);
+    pub(crate) fn start_blocking(&self, player: &Player, hand: Hand, stack: &ItemStack) {
+        let inventory = player.inventory();
+        let held = inventory.get_stack_in_hand(hand);
+        if held.uid != stack.uid || !held.are_equal(stack) {
+            return;
+        }
+        let active = {
+            let item = self
+                .item_in_use
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let flags = self.livings_flags.load(Relaxed);
+            item.as_ref()
+                .filter(|item| {
+                    flags & Self::USING_ITEM_FLAG != 0
+                        && item.get_data_component::<BlocksAttacksImpl>().is_some()
+                })
+                .map(|item| {
+                    let hand = if flags & Self::OFF_HAND_ACTIVE_FLAG == 0 {
+                        Hand::Right
+                    } else {
+                        Hand::Left
+                    };
+                    (hand, item.uid, item.item.id, self.item_use_revision())
+                })
+        };
+        if let Some((active_hand, uid, item_id, revision)) = active {
+            let current = inventory.get_stack_in_hand(active_hand);
+            if current.uid != uid || current.item.id != item_id || current.is_empty() {
+                self.clear_active_hand_if(revision);
+            }
+        }
+        let current = inventory.get_stack_in_hand(hand);
+        if player.gamemode.load() != GameMode::Spectator
+            && current.uid == stack.uid
+            && current.are_equal(stack)
+        {
+            self.start_active_hand(hand, current, stack.get_max_use_time(), false, None, None);
+        }
     }
 
     pub(crate) fn start_cart_use(
@@ -1258,7 +1307,7 @@ impl LivingEntity {
         );
     }
 
-    fn send_living_bedrock_flags(&self) {
+    pub(crate) fn send_living_bedrock_flags(&self) {
         let world = self.entity.world.load_full();
         let actor = world.get_entity_by_id(self.entity_id());
         self.entity
@@ -1299,7 +1348,7 @@ impl LivingEntity {
     pub(crate) fn release_active_hand(
         &self,
         held_stack: impl FnOnce(Hand) -> ItemStack,
-        on_release: impl FnOnce(&ItemStack),
+        on_release: impl FnOnce(&ItemStack, u64),
     ) {
         let (item_id, hand, revision, cart_source, uid) = {
             let active = self
@@ -1348,7 +1397,7 @@ impl LivingEntity {
                 }
                 *active = Some(held.clone());
                 drop(active);
-                on_release(&held);
+                on_release(&held, revision);
             }
         }
         self.clear_active_hand_if(revision);
@@ -1796,6 +1845,9 @@ impl LivingEntity {
         if (entity_type == &EntityType::WITHER_SKELETON || entity_type == &EntityType::WITHER)
             && effect.effect_type == &StatusEffect::WITHER
         {
+            return false;
+        }
+        if entity_type == &EntityType::PARCHED && effect.effect_type == &StatusEffect::WEAKNESS {
             return false;
         }
         if (entity_type == &EntityType::NAUTILUS
@@ -2299,6 +2351,10 @@ impl LivingEntity {
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
+            // Bright light speeds up a monster's random despawn.
+            if mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5 {
+                self.no_action_time.fetch_add(2, Relaxed);
+            }
         }
         let client_controlled = caller.get_mob().is_some()
             && caller
@@ -3242,12 +3298,7 @@ impl LivingEntity {
                 tool,
                 is_raining: Some(is_raining),
                 is_thundering: Some(is_thundering),
-                is_on_fire: Some(
-                    self.entity
-                        .fire_ticks
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        > 0,
-                ),
+                is_on_fire: Some(dyn_self.is_on_fire()),
                 direct_attacker_weapon: source.and_then(|direct| {
                     direct
                         .get_living_entity()

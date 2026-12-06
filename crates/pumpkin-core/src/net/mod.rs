@@ -40,33 +40,36 @@ pub mod management;
 mod proxy;
 pub mod query;
 
-/// Eligibility shared by a vehicle block-use packet and its eventual source commit.
+/// The addressed block can still be interacted with after a packet callback.
+pub(crate) fn vehicle_block_interaction_is_current(
+    player: &Player,
+    world: &Arc<crate::world::World>,
+    position: &pumpkin_util::math::position::BlockPos,
+) -> bool {
+    Arc::ptr_eq(world, &player.world())
+        && world.is_in_build_limit(*position)
+        && player.can_interact_with_block_at(position, 1.0)
+        && (player.client.java().is_none()
+            || player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .is_none())
+}
+
+/// Eligibility shared by a vehicle placement attempt and its eventual source commit.
 pub(crate) fn vehicle_block_use_is_eligible(
     player: &Player,
     world: &Arc<crate::world::World>,
     position: &pumpkin_util::math::position::BlockPos,
 ) -> bool {
-    if !Arc::ptr_eq(world, &player.world())
-        || !world.is_in_build_limit(*position)
-        || !player.can_interact_with_block_at(position, 1.0)
-        || vehicle_spawn_is_protected(player, world, position)
-    {
-        return false;
-    }
-    if player.client.java().is_some()
-        && player
-            .awaiting_teleport
+    vehicle_block_interaction_is_current(player, world, position)
+        && !vehicle_spawn_is_protected(player, world, position)
+        && world
+            .worldborder
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_some()
-    {
-        return false;
-    }
-    world
-        .worldborder
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .contains(f64::from(position.0.x), f64::from(position.0.z))
+            .contains(f64::from(position.0.x), f64::from(position.0.z))
 }
 
 fn vehicle_spawn_is_protected(

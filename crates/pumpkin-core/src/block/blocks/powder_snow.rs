@@ -82,11 +82,7 @@ pub(crate) fn inside_collision_shape_for_entity(
 }
 
 pub(crate) fn melt_if_burning(world: &Arc<World>, carrier: &dyn EntityBase, position: &BlockPos) {
-    if carrier
-        .get_entity()
-        .fire_ticks
-        .load(std::sync::atomic::Ordering::Relaxed)
-        > 0
+    if carrier.is_on_fire()
         && (carrier.get_player().is_some() || world.level_info.load().game_rules.mob_griefing)
         && world.get_block(position) == &Block::POWDER_SNOW
     {
