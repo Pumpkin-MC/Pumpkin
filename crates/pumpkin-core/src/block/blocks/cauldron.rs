@@ -55,12 +55,10 @@ fn fire_cauldron_change(
     reason: CauldronChangeReason,
     entity: Option<Arc<dyn EntityBase>>,
 ) -> bool {
-    let mut event =
+    let block = world.get_block(&pos);
+    let event =
         CauldronLevelChangeEvent::new(pos, world.clone(), old_level, new_level, reason, entity);
-    if let Some(server) = world.server.upgrade() {
-        event = server.plugin_manager.fire_blocking(&server, event);
-    }
-    !event.cancelled
+    world.fire_block_event(&pos, block, event).is_some()
 }
 
 fn cauldron_level(block_id: BlockId, state_id: BlockStateId) -> i32 {

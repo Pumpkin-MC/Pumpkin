@@ -102,16 +102,16 @@ impl BlockBehaviour for LeavesBlock {
         let state_id = args.world.get_block_state_id(args.position);
         let props = OakLeavesLikeProperties::from_state_id(state_id);
         if !props.persistent && props.distance == DECAY_DISTANCE {
-            if let Some(server) = args.world.server.upgrade() {
-                let mut event =
-                    crate::plugin::api::events::block::leaves_decay::LeavesDecayEvent::new(
-                        *args.position,
-                        args.world.clone(),
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    return;
-                }
+            let event = crate::plugin::api::events::block::leaves_decay::LeavesDecayEvent::new(
+                *args.position,
+                args.world.clone(),
+            );
+            if args
+                .world
+                .fire_block_event(args.position, args.block, event)
+                .is_none()
+            {
+                return;
             }
             let params = LootContextParameters {
                 block_state: Some(BlockState::from_id(state_id)),
@@ -120,6 +120,10 @@ impl BlockBehaviour for LeavesBlock {
             };
             // loot is dropped
             drop_loot(args.world, args.block, args.position, true, &params);
+            // loot event handlers may replace the block
+            if args.world.get_block_state_id(args.position) != state_id {
+                return;
+            }
             let new_state_id = if args.block.is_waterlogged(state_id) {
                 Block::WATER.default_state.id
             } else {

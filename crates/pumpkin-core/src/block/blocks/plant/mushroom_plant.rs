@@ -61,11 +61,8 @@ impl MushroomPlantBlock {
             TreeType::Custom
         };
 
-        let mut event = StructureGrowEvent::new(*pos, species, true);
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        let event = StructureGrowEvent::new(*pos, species, true);
+        if world.fire_block_event(pos, block, event).is_none() {
             return false;
         }
 

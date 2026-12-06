@@ -135,15 +135,12 @@ impl PistonBlock {
 
         // Extend Piston
         if r#type == 0 {
-            let mut event =
+            let event =
                 crate::plugin::api::events::block::block_piston::BlockPistonExtendEvent::new(
                     *pos,
                     format!("{dir:?}"),
                 );
-            if let Some(server) = world.server.upgrade() {
-                event = server.plugin_manager.fire_blocking(&server, event);
-            }
-            if event.cancelled {
+            if world.fire_block_event(pos, block, event).is_none() {
                 return false;
             }
 
@@ -173,15 +170,11 @@ impl PistonBlock {
         }
         // Reduce Piston
 
-        let mut event =
-            crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
-                *pos,
-                format!("{dir:?}"),
-            );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        let event = crate::plugin::api::events::block::block_piston::BlockPistonRetractEvent::new(
+            *pos,
+            format!("{dir:?}"),
+        );
+        if world.fire_block_event(pos, block, event).is_none() {
             return false;
         }
 
@@ -378,6 +371,9 @@ fn move_piston(
         Vec::with_capacity(moved_blocks.len() + broken_blocks.len());
     let move_direction = if extend { dir } else { dir.opposite() };
 
+    // TODO: vanilla destroys unconditionally, don't fire a cancellable BlockBreakEvent here,
+    // a rejected break leaves the move partially applied and the moving piston overwrites it
+    // (cancel only through the piston extend/retract event)
     for &broken_block_pos in broken_blocks.iter().rev() {
         let block_state = world.get_block_state(&broken_block_pos);
         world.break_block(
