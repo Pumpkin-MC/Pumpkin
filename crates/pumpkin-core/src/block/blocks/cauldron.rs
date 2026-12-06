@@ -1,5 +1,4 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
 
 use crate::block::blocks::dripstone::{CauldronDripFluid, cauldron_drip_fluid};
 use crate::block::registry::BlockActionResult;
@@ -623,7 +622,7 @@ impl BlockBehaviour for CauldronBlock {
 
         match args.block.id {
             BlockId::WATER_CAULDRON | BlockId::POWDER_SNOW_CAULDRON => {
-                if base_entity.fire_ticks.load(Ordering::Relaxed) > 0 {
+                if args.entity.is_on_fire() {
                     let may_interact = args.entity.get_player().is_some()
                         || args.world.level_info.load().game_rules.mob_griefing;
                     if may_interact {
