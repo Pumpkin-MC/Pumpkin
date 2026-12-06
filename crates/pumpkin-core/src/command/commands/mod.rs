@@ -97,6 +97,7 @@ mod weather;
 mod whitelist;
 pub(crate) use whitelist::kick_non_whitelisted_players;
 mod worldborder;
+pub(super) mod wsserver;
 
 #[allow(clippy::too_many_lines)]
 #[must_use]
@@ -164,6 +165,7 @@ pub fn default_dispatcher(
     msg::register(&mut dispatcher, registry);
     tps::register(&mut dispatcher, registry);
     transfer::register(&mut dispatcher, registry);
+    wsserver::register(&mut dispatcher, registry);
     gamemode::register(&mut dispatcher, registry);
     defaultgamemode::register(&mut dispatcher, registry);
     weather::register(&mut dispatcher, registry);
