@@ -32,6 +32,7 @@ use crate::entity::ai::util::default_random_pos;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::equipment::{self, RegionalDifficulty};
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::mob::zombie::ZombieEntityBase;
 use crate::entity::mob::{Mob, RangedAttackMob};
@@ -365,8 +366,8 @@ impl Mob for DrownedEntity {
         Some(&tag::Item::MINECRAFT_DROWNED_PREFERRED_WEAPONS)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn mob_is_pushed_by_fluids(&self) -> bool {

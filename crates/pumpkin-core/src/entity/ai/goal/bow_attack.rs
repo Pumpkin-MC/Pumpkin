@@ -3,6 +3,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_inventory::entity_equipment::EntityEquipment;
 use pumpkin_util::{Difficulty, Hand};
 use rand::RngExt;
 use std::sync::Arc;
@@ -25,8 +26,8 @@ pub struct BowAttackGoal {
     attack_interval: i32,
     /// Set by [`Self::reassess`], like vanilla `setMinAttackInterval`.
     min_attack_interval: Option<i32>,
-    /// The bow the last reassess saw, standing in for vanilla `onEquipItem`.
-    weapon: Option<ItemStack>,
+    /// The equipment the last reassess saw, standing in for vanilla `onEquipItem`.
+    equipment: Option<EntityEquipment>,
     squared_range: f64,
     attack_time: i32,
     see_time: i32,
@@ -52,7 +53,7 @@ impl BowAttackGoal {
             hard_attack_interval,
             attack_interval,
             min_attack_interval: None,
-            weapon: None,
+            equipment: None,
             squared_range: f64::from(range * range),
             attack_time: -1,
             see_time: 0,
@@ -103,17 +104,38 @@ impl BowAttackGoal {
             )
     }
 
-    /// Whether the held bow changed since the last reassess.
-    fn weapon_changed(&self, mob: &dyn Mob) -> bool {
-        self.weapon
-            .as_ref()
-            .is_some_and(|weapon| !weapon.are_items_and_components_equal(&Self::bow_hand(mob).1))
+    fn equipment(mob: &dyn Mob) -> EntityEquipment {
+        mob.get_mob_entity()
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+    }
+
+    fn equipment_changed(&self, mob: &dyn Mob) -> bool {
+        let Some(seen) = &self.equipment else {
+            return false;
+        };
+        let current = Self::equipment(mob);
+        seen.equipment
+            .keys()
+            .chain(current.equipment.keys())
+            .any(|slot| {
+                let mut now = current.get(slot);
+                let mut before = seen.get(slot);
+                if before.is_damageable() && before.item == now.item {
+                    before.set_damage(0);
+                    now.set_damage(0);
+                }
+                !before.are_equal(&now)
+            })
     }
 
     /// Vanilla `AbstractSkeleton.reassessWeaponGoal`: the interval is fixed by the difficulty at
-    /// that moment and kept until the weapon changes.
+    /// that moment and kept until the equipment changes.
     fn reassess(&mut self, mob: &dyn Mob) {
-        self.weapon = Some(Self::bow_hand(mob).1);
+        self.equipment = Some(Self::equipment(mob));
         let hard = mob.get_entity().world.load().level_info.load().difficulty == Difficulty::Hard;
         self.min_attack_interval = Some(if hard {
             self.hard_attack_interval
@@ -218,15 +240,15 @@ impl BowAttackGoal {
 impl Goal for BowAttackGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if !Self::is_holding_bow(mob) {
-            self.weapon = None;
+            self.equipment = None;
             return false;
         }
         mob.get_mob_entity().get_target().is_some()
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        // A new bow makes vanilla remove and re-add the goal, which stops it.
-        if self.weapon_changed(mob) {
+        // Equipping any slot makes vanilla remove and re-add the goal, which stops it.
+        if self.equipment_changed(mob) {
             return false;
         }
         let navigating = !mob.is_navigator_idle();
@@ -234,7 +256,10 @@ impl Goal for BowAttackGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        if self.min_attack_interval.is_none() || self.weapon.is_none() || self.weapon_changed(mob) {
+        if self.min_attack_interval.is_none()
+            || self.equipment.is_none()
+            || self.equipment_changed(mob)
+        {
             self.reassess(mob);
         }
         mob.get_mob_entity().set_attacking(true);
@@ -242,7 +267,7 @@ impl Goal for BowAttackGoal {
 
     fn stop(&mut self, mob: &dyn Mob) {
         if !Self::is_holding_bow(mob) {
-            self.weapon = None;
+            self.equipment = None;
         }
         mob.get_mob_entity().set_attacking(false);
         self.see_time = 0;
