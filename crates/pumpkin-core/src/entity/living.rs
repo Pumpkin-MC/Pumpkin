@@ -1544,6 +1544,9 @@ impl LivingEntity {
         {
             return false;
         }
+        if entity_type == &EntityType::PARCHED && effect.effect_type == &StatusEffect::WEAKNESS {
+            return false;
+        }
         if (entity_type == &EntityType::NAUTILUS
             || entity_type == &EntityType::ZOMBIE_NAUTILUS
             || entity_type == &EntityType::SPIDER
@@ -2045,6 +2048,10 @@ impl LivingEntity {
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
+            // Bright light speeds up a monster's random despawn.
+            if mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5 {
+                self.no_action_time.fetch_add(2, Relaxed);
+            }
         }
         let client_controlled = caller.get_mob().is_some()
             && caller
@@ -2988,12 +2995,7 @@ impl LivingEntity {
                 tool,
                 is_raining: Some(is_raining),
                 is_thundering: Some(is_thundering),
-                is_on_fire: Some(
-                    self.entity
-                        .fire_ticks
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        > 0,
-                ),
+                is_on_fire: Some(dyn_self.is_on_fire()),
                 direct_attacker_weapon: source.and_then(|direct| {
                     direct
                         .get_living_entity()

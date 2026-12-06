@@ -139,6 +139,10 @@ impl PhantomEntity {
 }
 
 impl Mob for PhantomEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
     fn mob_is_flapping(&self) -> bool {
         let entity = self.get_entity();
         // Vanilla `getUniqueFlapTickOffset` spreads the flaps by entity id.

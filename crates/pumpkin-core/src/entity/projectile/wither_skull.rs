@@ -71,6 +71,10 @@ impl WitherSkullEntity {
 }
 
 impl EntityBase for WitherSkullEntity {
+    fn is_on_fire(&self) -> bool {
+        false
+    }
+
     fn get_block_explosion_resistance(&self, block: &Block, resistance: f32) -> f32 {
         if self.is_dangerous() && WitherEntity::can_destroy(block) {
             resistance.min(0.8)
