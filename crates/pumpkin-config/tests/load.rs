@@ -63,6 +63,10 @@ level = "six"
 [telemetry]
 enabled = "yes"
 interval_secs = 600
+
+[monitoring]
+address = "127.0.0.1:9190"
+tick_tail_window = 0
 "#;
     let dir = std::env::temp_dir().join(format!("pumpkin-config-{}", uuid::Uuid::new_v4()));
     fs::create_dir(&dir)?;
@@ -97,6 +101,8 @@ interval_secs = 600
     ));
     assert!(config.telemetry.enabled);
     assert_eq!(config.telemetry.interval_secs, 600);
+    assert_eq!(config.advanced.monitoring.address, "127.0.0.1:9190");
+    assert_eq!(config.advanced.monitoring.tick_tail_window.get(), 6000);
     assert_eq!(unchanged, source);
     Ok(())
 }
