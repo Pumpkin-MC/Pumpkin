@@ -145,7 +145,6 @@ pub fn find_nearest_structure_start_in_sets(
     search_structure_starts(origin, searches, max_search_radius, generator, true)
 }
 
-#[expect(clippy::too_many_lines)]
 fn search_structure_starts(
     origin: BlockPos,
     searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
@@ -153,24 +152,45 @@ fn search_structure_starts(
     generator: &WorldGenerator,
     first_in_each_placement: bool,
 ) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
-    use crate::{
-        biome::BiomeSupplier,
-        generation::{
-            noise::router::multi_noise_sampler::MultiNoiseSampler,
-            proto_chunk::ProtoChunk,
-            structure::{
-                height_sampler::NoiseHeightSampler,
-                lazily_generate_structure,
-                placement::should_generate_structure,
-                structures::{StructureGeneratorContext, create_chunk_random},
-            },
+    generator
+        .with_structure_context(|ctx| {
+            search_structure_starts_in(
+                ctx,
+                origin,
+                searches,
+                max_search_radius,
+                first_in_each_placement,
+            )
+        })
+        .flatten()
+}
+
+#[expect(clippy::too_many_lines)]
+fn search_structure_starts_in(
+    ctx: super::StructureContext<'_>,
+    origin: BlockPos,
+    searches: &[(&StructureSet, &[pumpkin_data::structures::StructureKeys])],
+    max_search_radius: i32,
+    first_in_each_placement: bool,
+) -> Option<(BlockPos, pumpkin_data::structures::StructureKeys)> {
+    use crate::generation::{
+        noise::router::multi_noise_sampler::MultiNoiseSampler,
+        proto_chunk::ProtoChunk,
+        structure::{
+            lazily_generate_structure,
+            placement::should_generate_structure,
+            structures::{StructureGeneratorContext, create_chunk_random},
         },
     };
     use pumpkin_data::structures::Structure;
 
-    let WorldGenerator::Noise(noise_generator) = generator else {
-        return None;
-    };
+    let super::StructureContext {
+        generator: noise_generator,
+        starts,
+        height_sampler,
+        biome_supplier,
+    } = ctx;
+    let mut biome_sampler: Option<MultiNoiseSampler<'_>> = None;
     let chunk_origin_x = origin.0.x >> 4;
     let chunk_origin_z = origin.0.z >> 4;
     let world_seed = noise_generator.random_config.seed as i64;
@@ -208,15 +228,14 @@ fn search_structure_starts(
                         continue;
                     }
 
-                    let start_at = |key| {
-                        global_cache.get_or_compute_structure_start(key, chunk_x, chunk_z, || {
+                    let mut start_at = |key| {
+                        starts.get_or_compute(key, chunk_x, chunk_z, || {
                             let settings = noise_generator.settings;
-                            let mut height_sampler = NoiseHeightSampler::new(noise_generator);
-                            let mut biome_sampler = MultiNoiseSampler::generate(
-                                &noise_generator.base_router.multi_noise,
-                            );
-                            let biome_supplier: &dyn BiomeSupplier =
-                                &noise_generator.biome_supplier;
+                            let biome_sampler = biome_sampler.get_or_insert_with(|| {
+                                MultiNoiseSampler::generate(
+                                    &noise_generator.base_router.multi_noise,
+                                )
+                            });
                             let context = StructureGeneratorContext {
                                 seed: world_seed,
                                 chunk_x,
@@ -229,7 +248,7 @@ fn search_structure_starts(
                                     .shape
                                     .height
                                     .min(noise_generator.dimension.height as u16),
-                                height_sampler: Some(&mut height_sampler),
+                                height_sampler: Some(&mut *height_sampler),
                                 structure_key: Some(key),
                             };
                             lazily_generate_structure(
@@ -237,7 +256,7 @@ fn search_structure_starts(
                                 Structure::get(&key),
                                 context,
                                 biome_supplier,
-                                &mut biome_sampler,
+                                biome_sampler,
                             )
                         })
                     };
@@ -394,7 +413,7 @@ mod test {
     #[test]
     fn nether_fortress_is_where_chunk_generation_starts_one() {
         let nether = || {
-            WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+            WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
                 Seed(0),
                 Dimension::THE_NETHER,
             )))
@@ -422,5 +441,51 @@ mod test {
             chunk.has_structure(StructureKeys::Fortress),
             "no fortress starts in the chunk at {pos:?}"
         );
+    }
+
+    /// An overlay turns a vanilla world into a hybrid one, which must still find what the
+    /// vanilla world finds.
+    #[test]
+    fn overlays_keep_structures_locatable() {
+        struct Overlay;
+
+        impl super::super::CustomChunkGenerator for Overlay {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::THE_NETHER
+            }
+
+            fn seed(&self) -> u64 {
+                0
+            }
+        }
+
+        let vanilla = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
+            Seed(0),
+            Dimension::THE_NETHER,
+        )));
+        let Some(hybrid) = super::super::HybridChunkGenerator::from_world_generator(&vanilla)
+        else {
+            unreachable!()
+        };
+        let (hybrid, _) = hybrid.with_overlay(
+            0,
+            None,
+            std::sync::Arc::new(Overlay),
+            super::super::OverlayPhases::default(),
+        );
+        let hybrid = WorldGenerator::Hybrid(Box::new(hybrid));
+
+        let locate = |generator| {
+            find_nearest_structure_start(
+                BlockPos::new(11 * 16, 64, -14 * 16),
+                &StructureSet::NETHER_COMPLEXES,
+                &[StructureKeys::Fortress],
+                100,
+                generator,
+            )
+        };
+        let found = locate(&hybrid);
+        assert!(found.is_some());
+        assert_eq!(found, locate(&vanilla));
     }
 }

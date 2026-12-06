@@ -5,6 +5,7 @@ use crate::ProtoChunk;
 use crate::chunk::format::LightContainer;
 use crate::chunk::io::LoadedData::Loaded;
 use crate::chunk::io::{FileIO, LoadedData, run_blocking};
+use crate::chunk::{ChunkParsingError, ChunkReadingError};
 use crate::level::Level;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::chunk::ChunkStatus;
@@ -16,6 +17,7 @@ use tracing::{debug, error, warn};
 
 pub enum RecvChunk {
     IO(Chunk),
+    MissingCustomBiome(Box<str>),
     Generation(Cache),
     GenerationFailure {
         pos: ChunkPos,
@@ -153,6 +155,17 @@ pub async fn io_read_work(
                         },
                     };
                     if send.send((pos, received)).is_err() {
+                        break;
+                    }
+                }
+                LoadedData::Error((
+                    pos,
+                    ChunkReadingError::ParsingError(ChunkParsingError::MissingCustomBiome(name)),
+                )) => {
+                    if send
+                        .send((pos, RecvChunk::MissingCustomBiome(name)))
+                        .is_err()
+                    {
                         break;
                     }
                 }
