@@ -3832,12 +3832,52 @@ mod tests {
         Ok(())
     }
 
+    fn bedrock_pig_spawn_width_after_unique_id(
+        mut payload: &[u8],
+    ) -> Result<Option<u32>, Box<dyn std::error::Error>> {
+        use pumpkin_protocol::bedrock::client::set_actor_data::entity_data_key;
+
+        VarULong::read(&mut payload)?;
+        String::read(&mut payload)?;
+        Vector3::<f32>::read(&mut payload)?;
+        Vector3::<f32>::read(&mut payload)?;
+        Vector2::<f32>::read(&mut payload)?;
+        f32::read(&mut payload)?;
+        f32::read(&mut payload)?;
+        assert_eq!(VarUInt::read(&mut payload)?.0, 0, "spawn attributes");
+        let mut width = None;
+        for _ in 0..VarUInt::read(&mut payload)?.0 {
+            let key = VarUInt::read(&mut payload)?.0;
+            let kind = VarUInt::read(&mut payload)?.0;
+            assert_eq!(u32::from(u8::read(&mut payload)?), kind);
+            match kind {
+                0 => {
+                    u8::read(&mut payload)?;
+                }
+                2 => {
+                    VarInt::read(&mut payload)?;
+                }
+                3 => {
+                    let value = f32::read(&mut payload)?;
+                    if key == entity_data_key::WIDTH {
+                        width = Some(value.to_bits());
+                    }
+                }
+                7 => {
+                    VarLong::read(&mut payload)?;
+                }
+                _ => {
+                    return Err(format!("Unexpected pig metadata kind {kind} for key {key}").into());
+                }
+            }
+        }
+        Ok(width)
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn bedrock_dimensions_do_not_cross_a_replacement_spawn() -> TestResult {
         use crate::world::item_inventory_tests::bedrock_player;
-        use pumpkin_protocol::bedrock::client::{
-            CAddActor, CRemoveActor, CSetActorData, set_actor_data::entity_data_key,
-        };
+        use pumpkin_protocol::bedrock::client::{CAddActor, CRemoveActor, CSetActorData};
 
         struct ReplaceViewer(Arc<TrackedEntity>, AtomicBool);
         impl EventRwHandler<PacketSentEvent> for ReplaceViewer {
@@ -3917,42 +3957,7 @@ mod tests {
             }
             actor_updates.push(id);
             if id == CAddActor::PACKET_ID {
-                VarULong::read(&mut payload)?;
-                String::read(&mut payload)?;
-                Vector3::<f32>::read(&mut payload)?;
-                Vector3::<f32>::read(&mut payload)?;
-                Vector2::<f32>::read(&mut payload)?;
-                f32::read(&mut payload)?;
-                f32::read(&mut payload)?;
-                assert_eq!(VarUInt::read(&mut payload)?.0, 0, "spawn attributes");
-                for _ in 0..VarUInt::read(&mut payload)?.0 {
-                    let key = VarUInt::read(&mut payload)?.0;
-                    let kind = VarUInt::read(&mut payload)?.0;
-                    assert_eq!(u32::from(u8::read(&mut payload)?), kind);
-                    match kind {
-                        0 => {
-                            u8::read(&mut payload)?;
-                        }
-                        2 => {
-                            VarInt::read(&mut payload)?;
-                        }
-                        3 => {
-                            let value = f32::read(&mut payload)?;
-                            if key == entity_data_key::WIDTH {
-                                replacement_width = Some(value.to_bits());
-                            }
-                        }
-                        7 => {
-                            VarLong::read(&mut payload)?;
-                        }
-                        _ => {
-                            return Err(format!(
-                                "Unexpected pig metadata kind {kind} for key {key}"
-                            )
-                            .into());
-                        }
-                    }
-                }
+                replacement_width = bedrock_pig_spawn_width_after_unique_id(payload)?;
             }
         }
         assert_eq!(
