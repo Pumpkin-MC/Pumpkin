@@ -5554,7 +5554,7 @@ impl Player {
         }
 
         let PlayerTransferEvent { host, port, .. } = event;
-        let outcome = self.client.try_queue_transfer(&host, port);
+        let outcome = self.client.try_enqueue_transfer(&host, port);
         if matches!(outcome, Enqueued::Dropped) {
             return None;
         }

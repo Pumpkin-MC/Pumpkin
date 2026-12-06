@@ -5658,7 +5658,8 @@ impl World {
             .level
             .get_or_fetch_chunk(center_chunk, std::clone::Clone::clone)
             .await;
-        // A cancelled or deferred send leaves the center chunk pending for the batch path.
+        // A cancelled or deferred center send keeps the chunk pending. The batch path
+        // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
         if java_client
             .send_chunks(&[chunk])
             .await

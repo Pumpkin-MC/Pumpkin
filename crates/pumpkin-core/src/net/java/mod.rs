@@ -648,7 +648,7 @@ impl JavaClient {
         }))
     }
 
-    pub(super) fn try_queue_transfer(&self, host: &str, port: u16) -> Enqueued {
+    pub(super) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
         let Ok(data) = self.serialize_packet(&CTransfer::new(host, VarInt(i32::from(port)))) else {
             return Enqueued::Dropped;
         };

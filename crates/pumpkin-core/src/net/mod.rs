@@ -348,9 +348,9 @@ impl ClientPlatform {
         }
     }
 
-    pub(crate) fn try_queue_transfer(&self, host: &str, port: u16) -> Enqueued {
+    pub(crate) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
         match self {
-            Self::Java(java) => java.try_queue_transfer(host, port),
+            Self::Java(java) => java.try_enqueue_transfer(host, port),
             Self::Bedrock(bedrock) => {
                 let packet = pumpkin_protocol::bedrock::client::transfer::CTransfer::new(
                     host.to_owned(),
