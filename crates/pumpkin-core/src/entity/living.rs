@@ -5186,7 +5186,9 @@ impl EntityBase for LivingEntity {
 
         self.tick_effects();
 
-        let ticking_use = {
+        let ticking_use = if self.item_use_time.load(Relaxed) <= 0 {
+            None
+        } else {
             let active = self
                 .item_in_use
                 .lock()

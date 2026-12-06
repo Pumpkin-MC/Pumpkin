@@ -216,6 +216,46 @@ impl SyncHandler {
         }
     }
 
+    /// Rebinds a cached capture to the source handler for the next screen update.
+    pub(crate) fn reuse_for(&mut self, source: &Self) {
+        *self
+            .player
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = source.player();
+        *self.stack_network_ids.get_mut() = source.uses_stack_network_ids();
+    }
+
+    /// Clears the recipient of an empty capture while the source still owns it.
+    pub(crate) fn recycle_if_empty(&mut self, source: &Self) -> bool {
+        let Some(packets) = self.deferred.as_mut() else {
+            return false;
+        };
+        if !packets
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .is_empty()
+        {
+            return false;
+        }
+
+        let captured = self
+            .player
+            .get_mut()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(player) = captured {
+            // Keep the recipient in the source while releasing the captured reference.
+            let live = source
+                .player
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !live.as_ref().is_some_and(|live| Arc::ptr_eq(live, player)) {
+                return false;
+            }
+            *captured = None;
+        }
+        true
+    }
+
     fn player(&self) -> Option<Arc<dyn InventoryPlayer>> {
         self.player
             .lock()
@@ -249,7 +289,9 @@ impl SyncHandler {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        if let Some(player) = self.player() {
+        if !packets.is_empty()
+            && let Some(player) = self.player()
+        {
             for packet in packets {
                 if context.lock_if_current().is_none() {
                     break;

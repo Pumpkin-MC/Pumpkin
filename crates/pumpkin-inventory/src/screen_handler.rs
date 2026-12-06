@@ -1544,6 +1544,7 @@ impl ScreenEffect {
 pub(crate) struct DeferredScreenEffects {
     recording: bool,
     effects: Vec<ScreenEffect>,
+    reusable_sync: Option<Arc<SyncHandler>>,
 }
 
 impl DeferredScreenEffects {
@@ -1610,27 +1611,62 @@ impl ScreenHandlerBehaviour {
     /// Starts capturing packets for an action whose caller owns the handler lock.
     pub fn defer_updates(&mut self) -> Option<Arc<SyncHandler>> {
         self.defers_equipment = true;
-        self.deferred_effects
+        let mut deferred = self
+            .deferred_effects
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recording = true;
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        deferred.recording = true;
         let previous = self.sync_handler.take();
-        self.sync_handler = previous
-            .as_ref()
-            .map(|handler| Arc::new(handler.deferred()));
+        self.sync_handler = previous.as_deref().map(|source| {
+            if let Some(mut cached) = deferred.reusable_sync.take()
+                && let Some(handler) = Arc::get_mut(&mut cached)
+            {
+                handler.reuse_for(source);
+                cached
+            } else {
+                Arc::new(source.deferred())
+            }
+        });
         previous
     }
 
+    /// Restores the previous sync handler and returns the capture handler.
     pub fn finish_deferred_updates(
         &mut self,
         previous: Option<Arc<SyncHandler>>,
     ) -> Option<Arc<SyncHandler>> {
+        self.finish_capture(previous, false)
+    }
+
+    /// Finishes a capture for immediate delivery, reusing an empty capture when possible.
+    /// Returns `None` if an empty capture was cached for reuse.
+    pub fn finish_deferred_updates_for_delivery(
+        &mut self,
+        previous: Option<Arc<SyncHandler>>,
+    ) -> Option<Arc<SyncHandler>> {
+        self.finish_capture(previous, true)
+    }
+
+    fn finish_capture(
+        &mut self,
+        previous: Option<Arc<SyncHandler>>,
+        recycle_empty: bool,
+    ) -> Option<Arc<SyncHandler>> {
         self.defers_equipment = false;
-        self.deferred_effects
+        let mut deferred = self
+            .deferred_effects
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .recording = false;
-        std::mem::replace(&mut self.sync_handler, previous)
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        deferred.recording = false;
+        let mut captured = std::mem::replace(&mut self.sync_handler, previous);
+        if recycle_empty
+            && let Some(source) = self.sync_handler.as_deref()
+            && let Some(handler) = captured.as_mut().and_then(Arc::get_mut)
+            && handler.recycle_if_empty(source)
+        {
+            deferred.reusable_sync = captured.take();
+        }
+        captured
     }
 
     /// Records a committed drop for publication after the caller releases the
@@ -1680,5 +1716,62 @@ impl ScreenHandlerBehaviour {
     pub fn next_revision(&self) -> u32 {
         self.revision.fetch_add(1, Ordering::Relaxed);
         self.revision.fetch_and(32767, Ordering::Relaxed) & 32767
+    }
+}
+
+#[cfg(test)]
+mod deferred_update_tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+
+    #[test]
+    fn finishing_a_quiet_capture_returns_its_sync_handler() -> Result<(), &'static str> {
+        let mut screen = ScreenHandlerBehaviour::new(0, None);
+        screen.sync_handler = Some(Arc::new(SyncHandler::new()));
+        let previous = screen.defer_updates();
+        let original = Arc::as_ptr(screen.sync_handler.as_ref().ok_or("Capture setup")?);
+
+        let captured = screen
+            .finish_deferred_updates(previous)
+            .ok_or("Quiet capture")?;
+        assert!(std::ptr::addr_eq(original, Arc::as_ptr(&captured)));
+        Ok(())
+    }
+
+    #[test]
+    fn quiet_screen_capture_reuses_its_sync_handler() -> Result<(), &'static str> {
+        let mut screen = ScreenHandlerBehaviour::new(0, None);
+        let source = Arc::new(SyncHandler::new());
+        screen.sync_handler = Some(source.clone());
+        let previous = screen.defer_updates();
+        let handler = screen.sync_handler.as_ref().ok_or("Capture setup")?;
+        assert!(!Arc::ptr_eq(&source, handler));
+        let original_capture = Arc::as_ptr(handler);
+        assert!(
+            screen
+                .finish_deferred_updates_for_delivery(previous)
+                .is_none()
+        );
+
+        let cache = screen
+            .deferred_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let cached = cache.reusable_sync.as_ref().ok_or("Cached capture")?;
+        assert!(std::ptr::addr_eq(original_capture, Arc::as_ptr(cached)));
+        drop(cache);
+
+        let previous = screen.defer_updates();
+        let handler = screen.sync_handler.as_ref().ok_or("Capture reuse")?;
+        assert!(std::ptr::addr_eq(original_capture, Arc::as_ptr(handler)));
+        handler.update_cursor_stack(&screen, &ItemStack::new(1, &Item::STONE));
+        assert!(
+            screen
+                .finish_deferred_updates_for_delivery(previous)
+                .is_some()
+        );
+        let restored = screen.sync_handler.as_ref().ok_or("Restore sync handler")?;
+        assert!(Arc::ptr_eq(&source, restored));
+        Ok(())
     }
 }

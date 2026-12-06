@@ -641,7 +641,7 @@ impl JavaClient {
         &self,
         packet_data: Bytes,
         lock_if_current: impl FnOnce() -> Option<T>,
-        filter_stale_extra: impl Fn(Bytes) -> Option<Bytes>,
+        mut filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
     ) {
         self.try_enqueue_packet_data_projecting(
             packet_data,
@@ -914,7 +914,7 @@ impl JavaClient {
         let version = self.version.load();
         let player = self.player.load_full();
         let mut repair_personal_content = false;
-        self.try_enqueue_packet_data_projecting(
+        self.try_enqueue_packet_data_filtering(
             data,
             || match context {
                 Some(context) => context
@@ -922,14 +922,8 @@ impl JavaClient {
                     .map(|(menu, state)| (Some(menu), state)),
                 None => validate().map(|state| (None, state)),
             },
-            |data, primary, current| {
+            |data| {
                 use super::InventoryUpdateScope::Content;
-                if current.is_some() {
-                    return Some(data);
-                }
-                if primary {
-                    return None;
-                }
                 let Some((origin, extra)) = origin.zip(inventory_update_scope(&data, version))
                 else {
                     return Some(data);
@@ -940,7 +934,6 @@ impl JavaClient {
                 repair_personal_content |= matches!(extra, Content { window: 0, .. });
                 None
             },
-            |_, _, _| {},
         );
         if repair_personal_content && let Some(player) = player.as_ref().as_ref() {
             self.repair_personal_content(player, version);

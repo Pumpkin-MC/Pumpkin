@@ -1074,7 +1074,7 @@ impl BedrockClient {
             .map(|response| response.client_request_id.0)
             .collect();
         let invalid = std::cell::RefCell::new(None);
-        self.try_enqueue_packet_data_projecting(
+        self.try_enqueue_packet_data_filtering(
             data,
             || {
                 let (active, mut handler) = if let Some(owner) = owner {
@@ -1124,16 +1124,7 @@ impl BedrockClient {
                 }
                 Some((active, handler, inventory_delivery))
             },
-            |data, primary, keep| {
-                if keep.is_some() {
-                    Some(data)
-                } else if primary {
-                    None
-                } else {
-                    filter_stale_stack_response_extra(data, protocol, &request_ids)
-                }
-            },
-            |_, _, _| {},
+            |data| filter_stale_stack_response_extra(data, protocol, &request_ids),
         );
         let Some((invalid, delivery)) = invalid.into_inner() else {
             return StackResponseDelivery::Current;

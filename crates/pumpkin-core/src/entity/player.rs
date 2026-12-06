@@ -2102,7 +2102,7 @@ impl Player {
         let epoch = handler.get_behaviour().sync_epoch();
         let sync = handler
             .get_behaviour_mut()
-            .finish_deferred_updates(previous_sync);
+            .finish_deferred_updates_for_delivery(previous_sync);
         (sync, epoch)
     }
 
