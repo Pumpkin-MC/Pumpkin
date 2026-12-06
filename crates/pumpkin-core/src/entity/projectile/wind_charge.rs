@@ -2,6 +2,8 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag;
+use pumpkin_nbt::compound::NbtCompound;
+use pumpkin_protocol::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::LazyLock;
 use std::{
@@ -23,6 +25,7 @@ use crate::{
 };
 
 const DEFAULT_DEFLECT_COOLDOWN: u8 = 5;
+const INITIAL_ACCELERATION_POWER: f64 = 0.0;
 pub const WIND_CHARGE_GRAVITY: f64 = 0.0;
 
 enum WindChargeKind {
@@ -68,7 +71,10 @@ impl WindChargeEntity {
             kind: WindChargeKind::Normal {
                 deflect_cooldown: AtomicU8::new(DEFAULT_DEFLECT_COOLDOWN),
             },
-            thrown_item_entity: HurtingProjectile::new(thrown_item_entity, 0.0),
+            thrown_item_entity: HurtingProjectile::new(
+                thrown_item_entity,
+                INITIAL_ACCELERATION_POWER,
+            ),
         }
     }
 
@@ -76,7 +82,10 @@ impl WindChargeEntity {
     pub const fn new_breeze(thrown_item_entity: ThrownItemEntity) -> Self {
         Self {
             kind: WindChargeKind::Breeze,
-            thrown_item_entity: HurtingProjectile::new(thrown_item_entity, 0.0),
+            thrown_item_entity: HurtingProjectile::new(
+                thrown_item_entity,
+                INITIAL_ACCELERATION_POWER,
+            ),
         }
     }
 
@@ -127,6 +136,14 @@ impl WindChargeEntity {
 }
 
 impl EntityBase for WindChargeEntity {
+    fn push_from_explosion(&self, _knockback: Vector3<f64>) {
+        // AbstractWindCharge ignores the push but still takes part in owner redirection.
+    }
+
+    fn clear_motion_on_chunk_load(&self) {
+        // Charges resume flight with their saved motion.
+    }
+
     fn can_hit(&self) -> bool {
         super::is_redirectable(self.get_entity())
     }
@@ -138,6 +155,23 @@ impl EntityBase for WindChargeEntity {
 
     fn get_projectile_owner(&self) -> Option<&ProjectileOwner> {
         Some(&self.thrown_item_entity.owner)
+    }
+
+    fn java_spawn_data(&self) -> VarInt {
+        VarInt(
+            self.get_owner_entity()
+                .map_or(0, |owner| owner.get_entity().entity_id),
+        )
+    }
+
+    fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
+        self.thrown_item_entity.write_nbt(nbt);
+    }
+
+    fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        // Older Pumpkin saves omitted the field and loaded charges with zero acceleration.
+        self.thrown_item_entity
+            .read_nbt_with_default(nbt, INITIAL_ACCELERATION_POWER);
     }
 
     fn on_deflection(&self, by_attack: bool) {
@@ -192,6 +226,9 @@ impl EntityBase for WindChargeEntity {
                     .owner
                     .get(&world)
                     .filter(|owner| owner.get_living_entity().is_some());
+                if let Some(owner) = owner.as_deref().and_then(EntityBase::get_living_entity) {
+                    owner.set_last_hurt_mob(entity.as_ref());
+                }
                 entity.damage_with_context(
                     entity.as_ref(),
                     1.0,
@@ -208,5 +245,216 @@ impl EntityBase for WindChargeEntity {
                 self.create_explosion(hit_pos + normal);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::{ai::test_support, r#type::load_entity};
+
+    use crate::entity::player::Player;
+    use crate::entity::projectile_deflection::{ProjectileDeflection, deflect};
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
+    };
+    use crate::server::Server;
+    use crate::world::{World, entity_tracker::TrackedEntity};
+    use pumpkin_data::{
+        dimension::Dimension,
+        packet::{CURRENT_MC_VERSION, clientbound::play::PROJECTILE_POWER},
+    };
+    use pumpkin_protocol::{
+        MultiVersionJavaPacket,
+        java::{
+            client::play::{CKeepAlive, CSpawnEntity},
+            packet_decoder::TCPNetworkDecoder,
+        },
+        ser::NetworkReadExt,
+    };
+    use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
+    use std::num::NonZeroU8;
+    use std::sync::atomic::AtomicBool;
+    use test_support::read_java_packets_through_marker;
+    use tokio::io::BufReader;
+    use uuid::Uuid;
+
+    struct RepairViewer {
+        tracked: Arc<TrackedEntity>,
+        viewer: Uuid,
+        repaired: AtomicBool,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for RepairViewer {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async {
+                if event.packet_id == PROJECTILE_POWER.0
+                    && event.player.gameprofile.id == self.viewer
+                    && !self.repaired.swap(true, Ordering::Relaxed)
+                {
+                    self.tracked.forget_player(&event.player);
+                    self.tracked.add_pairing(&event.player);
+                }
+            })
+        }
+    }
+
+    fn charge_viewer(
+        server: &Arc<Server>,
+        world: &Arc<World>,
+        position: Vector3<f64>,
+        name: &str,
+    ) -> Result<(Arc<Player>, tokio::io::DuplexStream), Box<dyn std::error::Error>> {
+        let (viewer, peer) = test_support::java_sound_recipient(server, world, name)?;
+        viewer.get_entity().set_pos(position);
+        let chunk = viewer.get_entity().chunk_pos.load();
+        viewer.watched_section.store(Cylindrical::new(
+            chunk,
+            NonZeroU8::new(8).ok_or("Missing view distance")?,
+        ));
+        viewer
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .mark_sent_out_of_band(chunk);
+        Ok((viewer, peer))
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deflected_breeze_charge_preserves_java_tracking_session_and_owner_data()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let charge = load_entity(
+            &EntityType::BREEZE_WIND_CHARGE,
+            position,
+            &NbtCompound::new(),
+            &world,
+        );
+        let entity = charge.get_entity();
+        let (viewer, viewer_peer) = charge_viewer(&server, &world, position, "ChargeViewer")?;
+        let (repaired, repaired_peer) = charge_viewer(&server, &world, position, "RepairViewer")?;
+        world.entity_tracker.add_entity(&charge, &world);
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+            .ok_or("Untracked charge")?;
+        assert!(tracked.is_seen_by(&viewer.gameprofile.id));
+        assert!(tracked.is_seen_by(&repaired.gameprofile.id));
+        let repair = Arc::new(RepairViewer {
+            tracked: tracked.clone(),
+            viewer: repaired.gameprofile.id,
+            repaired: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(repair.clone(), EventPriority::Normal, None);
+
+        assert!(deflect(
+            charge.as_ref(),
+            ProjectileDeflection::AimDeflect,
+            Some(viewer.as_ref()),
+            Some(viewer.gameprofile.id),
+            true,
+            Vector3::new(1.0, 1.0, 1.0)
+        ));
+        assert!(repair.repaired.load(Ordering::Relaxed));
+
+        let viewer_client = viewer.client.java().ok_or("Missing Java viewer")?;
+        assert!(viewer_client.try_send_packet(&CKeepAlive::new(1)));
+        let packets = read_java_packets_through_marker(
+            &mut TCPNetworkDecoder::new(BufReader::new(viewer_peer)),
+            CURRENT_MC_VERSION,
+            1,
+        )
+        .await?;
+        let powers = packets
+            .iter()
+            .filter(|packet| packet.id == PROJECTILE_POWER.0)
+            .map(|packet| {
+                let mut payload = packet.payload.as_ref();
+                Ok::<_, pumpkin_protocol::ser::ReadingError>((
+                    payload.get_var_int()?.0,
+                    payload.get_f64()?,
+                ))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        assert_eq!(powers, [(entity.entity_id, 0.1)]);
+
+        let (late, late_peer) = charge_viewer(&server, &world, position, "LateViewer")?;
+        world
+            .entity_tracker
+            .pair_new_player_with_tracked_entities(&late, &world);
+        for (player, peer, expected_owners) in [
+            (
+                repaired,
+                repaired_peer,
+                vec![0, viewer.get_entity().entity_id],
+            ),
+            (late, late_peer, vec![viewer.get_entity().entity_id]),
+        ] {
+            let client = player.client.java().ok_or("Missing Java viewer")?;
+            assert!(client.try_send_packet(&CKeepAlive::new(1)));
+            let packets = read_java_packets_through_marker(
+                &mut TCPNetworkDecoder::new(BufReader::new(peer)),
+                CURRENT_MC_VERSION,
+                1,
+            )
+            .await?;
+            assert!(packets.iter().all(|packet| packet.id != PROJECTILE_POWER.0));
+            let mut owners = Vec::new();
+            for packet in packets
+                .iter()
+                .filter(|packet| packet.id == CSpawnEntity::to_id(CURRENT_MC_VERSION))
+            {
+                let spawn =
+                    CSpawnEntity::read_packet_data(packet.payload.as_ref(), &CURRENT_MC_VERSION)?;
+                if spawn.entity_id.0 == entity.entity_id {
+                    owners.push(spawn.data.0);
+                }
+            }
+            assert_eq!(owners, expected_owners);
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn old_wind_charges_load_without_acceleration_and_keep_explicit_values()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = test_support::world(&folder);
+        let position = Vector3::new(0.0, 64.0, 0.0);
+
+        for (entity_type, default_power) in [
+            (&EntityType::WIND_CHARGE, 0.0),
+            (&EntityType::BREEZE_WIND_CHARGE, 0.0),
+            (&EntityType::FIREBALL, 0.1),
+        ] {
+            for saved_power in [None, Some(0.0), Some(0.05), Some(0.1)] {
+                let mut nbt = NbtCompound::new();
+                if let Some(power) = saved_power {
+                    nbt.put_double("acceleration_power", power);
+                }
+                let entity = load_entity(entity_type, position, &nbt, &world);
+                let mut output = NbtCompound::new();
+                entity.write_custom_nbt(&mut output);
+                assert_eq!(
+                    output.get_double("acceleration_power").map(f64::to_bits),
+                    Some(saved_power.unwrap_or(default_power).to_bits()),
+                    "{} with saved acceleration {saved_power:?}",
+                    entity_type.resource_name,
+                );
+            }
+        }
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }

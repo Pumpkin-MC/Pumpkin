@@ -75,7 +75,7 @@ pub struct FrogEntity {
 impl FrogEntity {
     pub fn new(entity: Entity) -> Arc<Self> {
         let mut mob_entity = MobEntity::new(entity);
-        mob_entity.use_brain_attack_target = true;
+        mob_entity.brain_attack_target_filter = Some(|_| true);
         let mut navigator = Navigator::frog();
         navigator.set_pathfinding_malus(PathType::Water, 4.0);
         navigator.set_pathfinding_malus(PathType::Trapdoor, -1.0);

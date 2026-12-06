@@ -700,7 +700,6 @@ impl BlockRegistry {
         replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -710,10 +709,41 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        self.place_block_with_commit(
+            player,
+            placed_block,
+            server,
+            use_item_on,
+            location,
+            face,
+            None,
+            || true,
+        )
+    }
+
+    /// A slot-aware caller supplies the same stack snapshot used by its commit check.
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(crate) fn place_block_with_commit(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+        source_stack: Option<&ItemStack>,
+        commit_item: impl Fn() -> bool,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
-        let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
-            .ok()
-            .map(|hand| player.inventory().get_stack_in_hand(hand));
+        let live_hand = source_stack
+            .is_none()
+            .then(|| {
+                pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
+                    .ok()
+                    .map(|hand| player.inventory().get_stack_in_hand(hand))
+            })
+            .flatten();
+        let held_stack = source_stack.or(live_hand.as_ref());
         let clicked_block_pos = BlockPos(location.0);
         let world = entity.world.load_full();
         let clicked_block = world.get_block(&clicked_block_pos);
@@ -724,7 +754,6 @@ impl BlockRegistry {
             }
             pumpkin_util::GameMode::Adventure => {
                 let can_place = held_stack
-                    .as_ref()
                     .and_then(|s| {
                         s.get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
                     })
@@ -761,6 +790,7 @@ impl BlockRegistry {
             return Ok(None);
         };
 
+        let target_state = world.get_block_state_id(&final_block_pos);
         if world.is_in_spawn_protection(player, &final_block_pos) {
             player.send_system_message(&pumpkin_util::text::TextComponent::translate_cross(
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
@@ -797,7 +827,7 @@ impl BlockRegistry {
             use_item_on,
         );
 
-        if let Some(ref stack) = held_stack
+        if let Some(stack) = held_stack
             && let Some(block_state_comp) =
                 stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
             && let Some(props) = placed_block.properties(new_state)
@@ -858,12 +888,21 @@ impl BlockRegistry {
             true,
         );
         event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled {
+        // The commit runs during the conditional chunk write, without plugin callbacks.
+        // A missing chunk or a changed target leaves the source slot untouched.
+        if event.cancelled
+            || !Arc::ptr_eq(&world, &player.world())
+            || world
+                .set_block_state_if(
+                    &final_block_pos,
+                    new_state,
+                    BlockFlags::NOTIFY_ALL,
+                    |current| current == target_state && commit_item(),
+                )
+                .is_none()
+        {
             return Ok(None);
         }
-
-        let _replaced_id =
-            world.set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL);
 
         world.play_bedrock_level_sound(
             "place",
@@ -871,7 +910,7 @@ impl BlockRegistry {
             BlockState::to_be_network_id(new_state) as i32,
         );
 
-        if let Some(ref stack) = held_stack
+        if let Some(stack) = held_stack
             && placed_block.default_state.has_block_entity()
         {
             if let Some(block_entity_data) =
@@ -1112,9 +1151,8 @@ impl BlockRegistry {
         server: &Server,
         world: &Arc<World>,
     ) -> BlockActionResult {
-        let pumpkin_block = self.get_pumpkin_block(block.id);
-        if let Some(pumpkin_block) = pumpkin_block {
-            return pumpkin_block.use_with_item(UseWithItemArgs {
+        self.use_with_item_from_slot(
+            UseWithItemArgs {
                 server,
                 world,
                 block,
@@ -1123,9 +1161,24 @@ impl BlockRegistry {
                 hit,
                 item_stack,
                 equipment_slot,
-            });
+            },
+            None,
+        )
+    }
+
+    #[must_use]
+    pub(crate) fn use_with_item_from_slot(
+        &self,
+        args: UseWithItemArgs<'_>,
+        source_slot: Option<usize>,
+    ) -> BlockActionResult {
+        let Some(block) = self.get_pumpkin_block(args.block.id) else {
+            return BlockActionResult::Pass;
+        };
+        match source_slot {
+            Some(slot) => block.use_with_item_from_slot(args, slot),
+            None => block.use_with_item(args),
         }
-        BlockActionResult::Pass
     }
 
     pub fn use_with_item_fluid(

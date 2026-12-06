@@ -232,7 +232,7 @@ impl VehicleEntity {
     /// `true` when the hit destroys the vehicle. A creative attacker that doesn't destroy it
     /// discards it instead.
     // TODO: vanilla `ignoreExplosion` spares vehicles from mob explosions without
-    // `mobGriefing`; `is_immune_to_explosion` doesn't get the explosion yet.
+    // `mobGriefing`; vehicles don't override `ignore_explosion` yet.
     pub fn hurt(
         &self,
         amount: f32,
