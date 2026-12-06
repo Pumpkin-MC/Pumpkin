@@ -68,9 +68,13 @@ pub const SYS_INFO_OS: &str = "sys.info.os";
 /// Allows the plugin to initiate a server shutdown.
 pub const SERVER_SHUTDOWN: &str = "server.shutdown";
 
+/// Read saved chunk NBT; requires explicit per-plugin approval.
+pub const WORLD_SAVED_READ: &str = "world.saved.read";
+
 #[must_use]
 pub fn get_permission_description(permission: &str) -> Option<&'static str> {
     match permission {
+        WORLD_SAVED_READ => Some("Read saved terrain chunk NBT, including block entity data (POWERFUL)."),
         NETWORK_DNS => Some(
             "Allows the plugin to perform DNS resolution (resolving hostnames to IP addresses).",
         ),

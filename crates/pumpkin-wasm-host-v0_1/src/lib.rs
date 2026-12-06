@@ -12,6 +12,7 @@ use wasmtime::component::{HasSelf, InstancePre, Linker};
 use wasmtime::{Engine, Store};
 
 mod bindings;
+mod saved_world;
 
 pub mod advancement;
 pub mod block_entity;
@@ -365,6 +366,7 @@ impl pumpkin::plugin::entity_statuses::Host for PluginHostState {}
 
 pub fn add_to_linker(linker: &mut Linker<PluginHostState>) -> wasmtime::Result<()> {
     Plugin::add_to_linker::<_, HasSelf<_>>(linker, |state: &mut PluginHostState| state)?;
+    saved_world::add_to_linker(linker)?;
     Ok(())
 }
 

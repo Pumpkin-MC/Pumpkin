@@ -1,0 +1,13 @@
+package pumpkin:saved-world@0.1.0;
+
+interface storage {
+    record region-position { x: s32, z: s32 }
+    enum read-error { denied, world-not-found, invalid-coordinate, storage-error, too-large, timeout }
+    list-regions: func(world-id: string, dimension: string) -> result<list<region-position>, read-error>;
+    list-chunk-slots: func(world-id: string, dimension: string, region-x: s32, region-z: s32) -> result<list<u16>, read-error>;
+    read-chunk-nbt: func(world-id: string, dimension: string, chunk-x: s32, chunk-z: s32) -> result<option<list<u8>>, read-error>;
+}
+
+world saved-world-extension {
+    import storage;
+}
