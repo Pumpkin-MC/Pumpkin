@@ -78,6 +78,10 @@ pub trait CommandSource: Clone + Send + Sync + 'static {
     /// Invokes callbacks for the command's return value.
     fn call_result(&self, _result: ReturnValue) {}
 
+    /// Reports the outcome of dispatching one command input.
+    #[cfg(feature = "monitoring")]
+    fn record_command(&self, _elapsed: std::time::Duration, _failed: bool) {}
+
     /// Checks if this command source has the specified permission.
     fn has_permission(&self, _permission: &str) -> bool {
         true

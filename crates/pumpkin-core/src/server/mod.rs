@@ -1082,6 +1082,29 @@ impl Server {
         admitted
     }
 
+    /// Records the outcome of a plugin callback that returns a result.
+    #[cfg(feature = "monitoring")]
+    pub fn observe_plugin_result(&self, failed: bool) {
+        if let Some(metrics) = self.monitoring() {
+            metrics.activity.plugin_result(failed);
+        }
+    }
+
+    /// Observes a WebAssembly guest transition reported by the plugin host.
+    #[cfg(feature = "monitoring")]
+    pub fn observe_wasm_transition(&self, elapsed: Option<std::time::Duration>, host_call: bool) {
+        if let Some(metrics) = self.monitoring() {
+            if let Some(elapsed) = elapsed {
+                metrics
+                    .activity
+                    .record(crate::monitoring::activity::Stage::WasmExecution, elapsed);
+            }
+            if host_call {
+                metrics.activity.wasm_api_calls.increment(1);
+            }
+        }
+    }
+
     /// Refuses all later joins. Returns once every join in progress is in a world
     pub fn close_admission(&self) {
         *self
