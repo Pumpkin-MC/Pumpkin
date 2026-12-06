@@ -1,26 +1,42 @@
 //! Vanilla `Fox` inner goals.
 
+use std::f64::consts::TAU;
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Arc, Weak};
 
-use pumpkin_data::Block;
-use pumpkin_data::entity::EntityType;
+use pumpkin_data::block_properties::NetherWartLikeProperties;
+use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::entity::{EntityPose, EntityType};
+use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::{Block, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::math::{rot_lerp, signum};
+use pumpkin_world::world::BlockFlags;
 use rand::RngExt;
 
-use super::{FoxEntity, as_fox};
+use super::{FoxEntity, as_fox, is_thundering};
+use crate::block::blocks::plant::cave_vines::CaveVinesBlock;
 use crate::entity::EntityBase;
+use crate::entity::ai::goal::breed::BreedGoal;
 use crate::entity::ai::goal::melee_attack::MeleeAttackGoal;
+use crate::entity::ai::goal::move_to_target_pos::{MoveToTargetPos, MoveToTargetPosGoal};
+use crate::entity::ai::goal::stroll_through_village::StrollThroughVillageGoal;
 use crate::entity::ai::goal::track_target::TrackTargetGoal;
-use crate::entity::ai::goal::{Controls, Goal, GoalReach, to_goal_ticks};
+use crate::entity::ai::goal::{Controls, Goal, GoalReach, ParentHandle, to_goal_ticks};
 use crate::entity::ai::pathfinder::NavigatorGoal;
+use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::ai::target_predicate::TargetPredicate;
+use crate::entity::living::LivingEntity;
 use crate::entity::mob::Mob;
 use crate::entity::mob::neutral::find_by_uuid;
+use crate::entity::player::Player;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
+use crate::world::World;
+use crate::world::game_event::GameEventContext;
 
 type FoxCheck = fn(&FoxEntity) -> bool;
 
@@ -109,6 +125,108 @@ impl<G: Goal> Goal for FoxGoal<G> {
     }
 }
 
+/// Vanilla `FoxFloatGoal`: keeps the fox floating above 0.25 blocks of water or in lava.
+#[derive(Default)]
+pub struct FoxFloatGoal;
+
+impl FoxFloatGoal {
+    fn is_in_floatable_fluid(mob: &dyn Mob) -> bool {
+        let entity = mob.get_entity();
+        let in_water = entity.touching_water.load(Relaxed) && entity.water_height.load() > 0.25;
+        in_water || entity.touching_lava.load(Relaxed)
+    }
+}
+
+impl Goal for FoxFloatGoal {
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach::default())
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        Self::is_in_floatable_fluid(mob)
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        Self::is_in_floatable_fluid(mob)
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        if let Some(fox) = as_fox(mob) {
+            fox.clear_states();
+        }
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        if mob.get_random().random::<f32>() < 0.8 {
+            mob.get_mob_entity()
+                .jump_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .jump();
+        }
+    }
+
+    fn should_run_every_tick(&self) -> bool {
+        true
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::JUMP
+    }
+}
+
+/// Vanilla `FoxBreedGoal`: clears temporary states on both the fox and its breeding partner.
+pub struct FoxBreedGoal {
+    inner: Box<BreedGoal>,
+}
+
+impl FoxBreedGoal {
+    #[must_use]
+    pub fn new(speed: f64) -> Self {
+        Self {
+            inner: BreedGoal::new(speed),
+        }
+    }
+}
+
+impl Goal for FoxBreedGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        self.inner.tick_reach(mob, running)
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        self.inner.can_start(mob)
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        self.inner.should_continue(mob)
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        if let Some(fox) = as_fox(mob) {
+            fox.clear_states();
+        }
+        if let Some(partner) = self.inner.partner()
+            && let Some(partner_fox) = partner.cast_any().downcast_ref::<FoxEntity>()
+        {
+            partner_fox.clear_states();
+        }
+        self.inner.start(mob);
+    }
+
+    fn stop(&mut self, mob: &dyn Mob) {
+        self.inner.stop(mob);
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        self.inner.tick(mob);
+    }
+
+    fn controls(&self) -> Controls {
+        self.inner.controls()
+    }
+}
+
 /// Vanilla `FoxMeleeAttackGoal`: bites without a swing, never from a sitting or crouched pose.
 pub fn melee_attack(speed: f64) -> FoxGoal<MeleeAttackGoal> {
     FoxGoal::new(MeleeAttackGoal::new(speed, true).performing(bite))
@@ -122,7 +240,7 @@ fn bite(mob: &dyn Mob, target: &dyn EntityBase) {
     if mob.get_mob_entity().try_attack(mob.get_entity(), target) {
         mob.on_attack(target);
     }
-    mob.get_entity().play_sound(Sound::EntityFoxBite);
+    mob.play_entity_sound(Sound::EntityFoxBite, 1.0, 1.0);
 }
 
 fn look_at(mob: &dyn Mob, target: &Arc<dyn EntityBase>, max_yaw: f32, max_pitch: f32) {
@@ -138,32 +256,95 @@ fn stop_navigation(mob: &dyn Mob) {
 }
 
 fn living_target(mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
-    mob.get_mob_entity()
-        .get_target()
-        .filter(|target| target.get_entity().is_alive())
+    mob.get_mob_entity().get_target().filter(|target| {
+        target
+            .get_living_entity()
+            .is_some_and(LivingEntity::is_alive)
+    })
 }
 
 /// Vanilla `Fox.isPathClear`: room to leap at six points along the way.
-fn is_path_clear(mob: &dyn Mob, target: &dyn EntityBase) -> bool {
+pub fn is_path_clear(mob: &dyn Mob, target: &dyn EntityBase) -> bool {
     let entity = mob.get_entity();
     let fox = entity.pos.load();
     let target = target.get_entity().pos.load();
     let zdiff = target.z - fox.z;
     let xdiff = target.x - fox.x;
-    let slope = zdiff / xdiff;
     let world = entity.world.load();
     (0..6u8).all(|i| {
         let step = f64::from(f32::from(i) / 6.0);
-        let z = if slope == 0.0 { 0.0 } else { zdiff * step };
-        let x = if slope == 0.0 {
-            xdiff * step
+        let (x, z) = if xdiff == 0.0 {
+            (0.0, zdiff * step)
+        } else if zdiff == 0.0 {
+            (xdiff * step, 0.0)
         } else {
-            z / slope
+            let slope = zdiff / xdiff;
+            let z = zdiff * step;
+            (z / slope, z)
         };
         (1..4u8).all(|j| {
             let pos = BlockPos::floored(fox.x + x, fox.y + f64::from(j), fox.z + z);
             world.get_block_state(&pos).replaceable()
         })
+    })
+}
+
+/// Shared helper mirroring `FoxBehaviorGoal.hasShelter()`.
+pub(super) fn has_shelter(mob: &dyn Mob) -> bool {
+    let entity = mob.get_entity();
+    let pos = entity.pos.load();
+    let check_pos = BlockPos::floored(pos.x, entity.bounding_box.load().max.y, pos.z);
+    !entity.world.load().can_see_sky(&check_pos) && mob.get_walk_target_value(&check_pos) >= 0.0
+}
+
+fn is_sleeping_entity(candidate: &dyn EntityBase) -> bool {
+    candidate.get_entity().pose.load() == EntityPose::Sleeping
+        || candidate.get_player().is_some_and(Player::is_sleeping)
+        || candidate
+            .get_mob()
+            .and_then(as_fox)
+            .is_some_and(FoxEntity::is_sleeping)
+}
+
+/// Vanilla `FoxAlertableEntitiesSelector`.
+fn is_alertable_entity(fox: &FoxEntity, candidate: &dyn EntityBase) -> bool {
+    let candidate_entity = candidate.get_entity();
+    let entity_type = candidate_entity.entity_type;
+    if entity_type == &EntityType::FOX {
+        return false;
+    }
+    if entity_type == &EntityType::CHICKEN
+        || entity_type == &EntityType::RABBIT
+        || TargetMatch::Monster.matches(entity_type)
+    {
+        return true;
+    }
+    if let Some(tamable) = candidate.get_mob().and_then(Mob::as_tamable) {
+        return !tamable.is_tame();
+    }
+    if let Some(player) = candidate.get_player()
+        && (player.is_spectator() || player.is_creative())
+    {
+        return false;
+    }
+    if fox.trusts(candidate_entity.entity_uuid) {
+        return false;
+    }
+    !is_sleeping_entity(candidate) && !candidate_entity.is_sneaking()
+}
+
+/// Shared helper mirroring `FoxBehaviorGoal.alertable()`.
+pub(super) fn alertable(mob: &dyn Mob, fox: &FoxEntity) -> bool {
+    let entity = mob.get_entity();
+    let world = entity.world.load();
+    let area = entity.bounding_box.load().expand(12.0, 6.0, 12.0);
+    let predicate = TargetPredicate::create_attackable()
+        .ignore_visibility()
+        .set_base_max_distance(12.0);
+    world.get_all_at_box(&area).into_iter().any(|candidate| {
+        candidate.get_living_entity().is_some()
+            && is_alertable_entity(fox, candidate.as_ref())
+            && predicate.test(&world, Some(mob), candidate.as_ref())
     })
 }
 
@@ -199,6 +380,36 @@ impl DefendTrustedTargetGoal {
 }
 
 impl Goal for DefendTrustedTargetGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        let mut links = Vec::new();
+        if let Some(trusted) = self.trusted.as_ref().and_then(Weak::upgrade) {
+            links.push(trusted.get_entity().entity_id);
+        }
+        if let Some(attacker) = self.attacker.as_ref().and_then(Weak::upgrade) {
+            links.push(attacker.get_entity().entity_id);
+        }
+        if let Some(target) = mob.get_mob_entity().get_target() {
+            links.push(target.get_entity().entity_id);
+        }
+        if !running && let Some(fox) = as_fox(mob) {
+            let world = mob.get_entity().world.load();
+            for uuid in fox.trusted.load().into_iter().flatten() {
+                if let Some(trusted) = find_by_uuid(&world, uuid) {
+                    links.push(trusted.get_entity().entity_id);
+                    if let Some(living) = trusted.get_living_entity()
+                        && let Some(hurt_by) = living.get_last_hurt_by_mob_id()
+                    {
+                        links.push(hurt_by);
+                    }
+                }
+            }
+        }
+        Some(GoalReach {
+            links,
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if mob.get_random().random_range(0..to_goal_ticks(10)) != 0 {
             return false;
@@ -251,7 +462,7 @@ impl Goal for DefendTrustedTargetGoal {
             self.timestamp = living.get_last_hurt_by_mob_timestamp();
         }
         if let Some(fox) = as_fox(mob) {
-            fox.get_entity().play_sound(Sound::EntityFoxAggro);
+            fox.play_entity_sound(Sound::EntityFoxAggro, 1.0, 1.0);
             fox.set_defending(true);
             fox.set_sleeping(false);
         }
@@ -276,6 +487,10 @@ pub struct FaceplantGoal {
 }
 
 impl Goal for FaceplantGoal {
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach::default())
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         as_fox(mob).is_some_and(FoxEntity::is_faceplanted)
     }
@@ -319,6 +534,18 @@ impl StalkPreyGoal {
 }
 
 impl Goal for StalkPreyGoal {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        let target = living_target(mob);
+        Some(GoalReach {
+            speed: 1.5,
+            links: target
+                .map(|t| t.get_entity().entity_id)
+                .into_iter()
+                .collect(),
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let Some(fox) = as_fox(mob) else {
             return false;
@@ -430,6 +657,16 @@ impl PounceGoal {
 }
 
 impl Goal for PounceGoal {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            links: living_target(mob)
+                .map(|t| t.get_entity().entity_id)
+                .into_iter()
+                .collect(),
+            ..GoalReach::default()
+        })
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let Some(fox) = as_fox(mob) else {
             return false;
@@ -469,7 +706,10 @@ impl Goal for PounceGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        // Vanilla's `setJumping(true)` is reset by the jump control before it acts.
+        mob.get_mob_entity()
+            .living_entity
+            .jumping
+            .store(true, Relaxed);
         if let Some(fox) = as_fox(mob) {
             fox.set_pouncing(true);
             fox.set_interested(false);
@@ -537,5 +777,557 @@ impl Goal for PounceGoal {
 
     fn controls(&self) -> Controls {
         Controls::MOVE | Controls::JUMP
+    }
+}
+
+/// Vanilla `SeekShelterGoal` (`Fox` inner class extending `FleeSunGoal`).
+pub struct SeekShelterGoal {
+    speed_modifier: f64,
+    interval: i32,
+    wanted: Option<Vector3<f64>>,
+}
+
+impl SeekShelterGoal {
+    #[must_use]
+    pub const fn new(speed_modifier: f64) -> Self {
+        Self {
+            speed_modifier,
+            interval: to_goal_ticks(100),
+            wanted: None,
+        }
+    }
+
+    fn find_hide_pos(mob: &dyn Mob) -> Option<Vector3<f64>> {
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        let pos = entity.block_pos.load();
+        let mut rng = mob.get_random();
+        for _ in 0..10 {
+            let check_pos = BlockPos::new(
+                pos.0.x + rng.random_range(0..20) - 10,
+                pos.0.y + rng.random_range(0..6) - 3,
+                pos.0.z + rng.random_range(0..20) - 10,
+            );
+            if !world.can_see_sky(&check_pos) && mob.get_walk_target_value(&check_pos) < 0.0 {
+                return Some(Vector3::new(
+                    f64::from(check_pos.0.x) + 0.5,
+                    f64::from(check_pos.0.y),
+                    f64::from(check_pos.0.z) + 0.5,
+                ));
+            }
+        }
+        None
+    }
+
+    fn set_wanted_pos(&mut self, mob: &dyn Mob) -> bool {
+        self.wanted = Self::find_hide_pos(mob);
+        self.wanted.is_some()
+    }
+}
+
+impl Goal for SeekShelterGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        let can_search = !running
+            && as_fox(mob).is_some_and(|fox| !fox.is_sleeping())
+            && mob.get_mob_entity().get_target().is_none();
+        Some(GoalReach {
+            speed: if running || can_search {
+                self.speed_modifier
+            } else {
+                0.0
+            },
+            ..GoalReach::default()
+        })
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        let Some(fox) = as_fox(mob) else {
+            return false;
+        };
+        if fox.is_sleeping() || mob.get_mob_entity().get_target().is_some() {
+            return false;
+        }
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        let pos = entity.block_pos.load();
+        if is_thundering(&world) && world.can_see_sky(&pos) {
+            return self.set_wanted_pos(mob);
+        }
+        if self.interval > 0 {
+            self.interval -= 1;
+            return false;
+        }
+        self.interval = 100;
+        world.is_bright_outside()
+            && world.can_see_sky(&pos)
+            && !world.is_village(&pos)
+            && self.set_wanted_pos(mob)
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        !mob.is_navigator_idle()
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        if let Some(fox) = as_fox(mob) {
+            fox.clear_states();
+        }
+        if let Some(wanted) = self.wanted.take() {
+            let pos = mob.get_entity().pos.load();
+            mob.get_mob_entity()
+                .steered()
+                .navigator()
+                .set_progress(NavigatorGoal::new(pos, wanted, self.speed_modifier));
+        }
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::MOVE
+    }
+}
+
+/// Vanilla `SleepGoal`: naps during the day in shelter when nothing alertable is nearby.
+pub struct SleepGoal {
+    countdown: i32,
+}
+
+impl SleepGoal {
+    const WAIT_TIME_BEFORE_SLEEP: i32 = to_goal_ticks(140);
+
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            countdown: rand::rng().random_range(0..Self::WAIT_TIME_BEFORE_SLEEP),
+        }
+    }
+
+    fn can_sleep(&mut self, mob: &dyn Mob, fox: &FoxEntity) -> bool {
+        if self.countdown > 0 {
+            self.countdown -= 1;
+            return false;
+        }
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        let in_powder_snow =
+            entity.was_in_powder_snow.load(Relaxed) || entity.is_in_powder_snow.load(Relaxed);
+        world.is_bright_outside() && has_shelter(mob) && !alertable(mob, fox) && !in_powder_snow
+    }
+}
+
+impl Default for SleepGoal {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Goal for SleepGoal {
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            entities: 12.0,
+            players: 12.0,
+            ..GoalReach::default()
+        })
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        let Some(fox) = as_fox(mob) else {
+            return false;
+        };
+        let input = mob.get_mob_entity().living_entity.movement_input.load();
+        if input.x != 0.0 || input.y != 0.0 || input.z != 0.0 {
+            return false;
+        }
+        self.can_sleep(mob, fox) || fox.is_sleeping()
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        as_fox(mob).is_some_and(|fox| self.can_sleep(mob, fox))
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        if let Some(fox) = as_fox(mob) {
+            fox.set_sitting(false);
+            fox.set_crouching(false);
+            fox.set_interested(false);
+            fox.set_sleeping(true);
+        }
+        let mob_entity = mob.get_mob_entity();
+        mob_entity.living_entity.jumping.store(false, Relaxed);
+        stop_navigation(mob);
+        let pos = mob.get_entity().pos.load();
+        mob_entity
+            .steered()
+            .move_control()
+            .set_wanted_position(pos.x, pos.y, pos.z, 0.0);
+    }
+
+    fn stop(&mut self, mob: &dyn Mob) {
+        self.countdown = mob
+            .get_random()
+            .random_range(0..Self::WAIT_TIME_BEFORE_SLEEP);
+        if let Some(fox) = as_fox(mob) {
+            fox.clear_states();
+        }
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::MOVE | Controls::LOOK | Controls::JUMP
+    }
+}
+
+/// Vanilla `PerchAndSearchGoal`: sits and peers around in random directions.
+#[derive(Default)]
+pub struct PerchAndSearchGoal {
+    rel_x: f64,
+    rel_z: f64,
+    look_time: i32,
+    looks_remaining: i32,
+}
+
+impl PerchAndSearchGoal {
+    fn reset_look(&mut self, mob: &dyn Mob) {
+        let mut rng = mob.get_random();
+        let angle = TAU * rng.random::<f64>();
+        self.rel_x = angle.cos();
+        self.rel_z = angle.sin();
+        self.look_time = self.get_tick_count(80 + rng.random_range(0..20));
+    }
+}
+
+impl Goal for PerchAndSearchGoal {
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            entities: 12.0,
+            players: 12.0,
+            ..GoalReach::default()
+        })
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        let Some(fox) = as_fox(mob) else {
+            return false;
+        };
+        let mob_entity = mob.get_mob_entity();
+        mob_entity.living_entity.get_last_hurt_by_mob().is_none()
+            && mob.get_random().random::<f32>() < 0.02
+            && !fox.is_sleeping()
+            && mob_entity.get_target().is_none()
+            && mob.is_navigator_idle()
+            && !alertable(mob, fox)
+            && !fox.is_pouncing()
+            && !fox.is_crouching()
+    }
+
+    fn should_continue(&mut self, _mob: &dyn Mob) -> bool {
+        self.looks_remaining > 0
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        self.reset_look(mob);
+        self.looks_remaining = 2 + mob.get_random().random_range(0..3);
+        if let Some(fox) = as_fox(mob) {
+            fox.set_sitting(true);
+        }
+        stop_navigation(mob);
+    }
+
+    fn stop(&mut self, mob: &dyn Mob) {
+        if let Some(fox) = as_fox(mob) {
+            fox.set_sitting(false);
+        }
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        self.look_time -= 1;
+        if self.look_time <= 0 {
+            self.looks_remaining -= 1;
+            self.reset_look(mob);
+        }
+        let entity = mob.get_entity();
+        let pos = entity.pos.load();
+        mob.get_mob_entity()
+            .look_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .look_at_with_range(
+                pos.x + self.rel_x,
+                entity.get_eye_y(),
+                pos.z + self.rel_z,
+                mob.get_max_head_rotation(),
+                mob.get_max_look_pitch_change(),
+            );
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::MOVE | Controls::LOOK
+    }
+}
+
+/// Vanilla `FoxStrollThroughVillageGoal`: strolls toward nearby villages at night when idle.
+pub struct FoxStrollThroughVillageGoal {
+    inner: StrollThroughVillageGoal,
+}
+
+impl FoxStrollThroughVillageGoal {
+    #[must_use]
+    pub const fn new(_search_radius: i32, interval: i32) -> Self {
+        Self {
+            inner: StrollThroughVillageGoal::new(interval),
+        }
+    }
+
+    fn can_fox_move(mob: &dyn Mob) -> bool {
+        as_fox(mob).is_some_and(|fox| {
+            !fox.is_sleeping()
+                && !fox.is_sitting()
+                && !fox.is_defending()
+                && mob.get_mob_entity().get_target().is_none()
+        })
+    }
+}
+
+impl Goal for FoxStrollThroughVillageGoal {
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<GoalReach> {
+        self.inner.tick_reach(mob, running)
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        self.inner.can_start(mob) && Self::can_fox_move(mob)
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        self.inner.should_continue(mob) && Self::can_fox_move(mob)
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        if let Some(fox) = as_fox(mob) {
+            fox.clear_states();
+        }
+        self.inner.start(mob);
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        self.inner.tick(mob);
+    }
+
+    fn controls(&self) -> Controls {
+        self.inner.controls()
+    }
+}
+
+struct FoxEatBerriesTarget;
+
+static EAT_BERRIES_TARGET: FoxEatBerriesTarget = FoxEatBerriesTarget;
+
+impl MoveToTargetPos for FoxEatBerriesTarget {
+    fn is_target_pos(&self, world: &World, block_pos: BlockPos) -> bool {
+        let (block, state_id) = world.get_block_and_state_id(&block_pos);
+        (block == &Block::SWEET_BERRY_BUSH
+            && NetherWartLikeProperties::from_state_id(state_id).age >= 2)
+            || CaveVinesBlock::has_glow_berries(block, state_id)
+    }
+
+    fn get_desired_distance_to_target(&self) -> f64 {
+        2.0
+    }
+
+    fn should_recalculate_path(&self, trying_time: i32) -> bool {
+        trying_time % 100 == 0
+    }
+}
+
+/// Vanilla `FoxEatBerriesGoal`: seeks sweet berry bushes and cave vines and harvests berries.
+pub struct FoxEatBerriesGoal {
+    inner: MoveToTargetPosGoal<FoxEatBerriesTarget>,
+    ticks_waited: i32,
+}
+
+impl FoxEatBerriesGoal {
+    const WAIT_TICKS: i32 = 40;
+
+    #[must_use]
+    pub fn new(speed: f64, search_range: i32, vertical_search_range: i32) -> Self {
+        Self {
+            inner: MoveToTargetPosGoal::new(
+                ParentHandle::from_static(&EAT_BERRIES_TARGET),
+                speed,
+                search_range,
+                vertical_search_range,
+            ),
+            ticks_waited: 0,
+        }
+    }
+
+    fn pick_sweet_berries(
+        mob: &dyn Mob,
+        world: &Arc<World>,
+        pos: BlockPos,
+        state_id: BlockStateId,
+    ) {
+        let mut props = NetherWartLikeProperties::from_state_id(state_id);
+        let age = props.age;
+        props.age = 1;
+        let mut count = 1 + mob.get_random().random_range(0..2) + i32::from(age == 3);
+        let mob_entity = mob.get_mob_entity();
+        if mob_entity.is_slot_empty(&EquipmentSlot::MAIN_HAND) {
+            mob_entity.set_item_slot(
+                &EquipmentSlot::MAIN_HAND,
+                ItemStack::new(1, &Item::SWEET_BERRIES),
+            );
+            count -= 1;
+        }
+        if count > 0 {
+            world.drop_stack(&pos, ItemStack::new(count as u8, &Item::SWEET_BERRIES));
+        }
+        mob.play_entity_sound(Sound::BlockSweetBerryBushPickBerries, 1.0, 1.0);
+        world.set_block_state(
+            &pos,
+            props.to_state_id(&Block::SWEET_BERRY_BUSH),
+            BlockFlags::NOTIFY_LISTENERS,
+        );
+        world.emit_game_event_with_context(
+            GameEvent::BlockChange.name(),
+            pos.to_centered_f64(),
+            &GameEventContext {
+                source_entity: Some(mob.get_entity()),
+            },
+        );
+    }
+
+    fn on_reached_target(&self, mob: &dyn Mob) {
+        let world = mob.get_entity().world.load_full();
+        if !world.level_info.load().game_rules.mob_griefing {
+            return;
+        }
+        let target_pos = self.inner.target_pos;
+        let (block, state_id) = world.get_block_and_state_id(&target_pos);
+        if block == &Block::SWEET_BERRY_BUSH {
+            Self::pick_sweet_berries(mob, &world, target_pos, state_id);
+        } else if CaveVinesBlock::has_glow_berries(block, state_id) {
+            CaveVinesBlock::pick_berries(&world, &target_pos, Some(mob.get_entity()));
+        }
+    }
+}
+
+impl Goal for FoxEatBerriesGoal {
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            speed: self.inner.speed,
+            changes_blocks: true,
+            ..GoalReach::default()
+        })
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        as_fox(mob).is_some_and(|fox| !fox.is_sleeping()) && self.inner.can_start(mob)
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        self.inner.should_continue(mob)
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        self.ticks_waited = 0;
+        if let Some(fox) = as_fox(mob) {
+            fox.set_sitting(false);
+        }
+        self.inner.start(mob);
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        if self.inner.is_reached_target() {
+            if self.ticks_waited >= Self::WAIT_TICKS {
+                self.on_reached_target(mob);
+            } else {
+                self.ticks_waited += 1;
+            }
+        } else if mob.get_random().random::<f32>() < 0.05 {
+            mob.play_entity_sound(Sound::EntityFoxSniff, 1.0, 1.0);
+        }
+        self.inner.tick(mob);
+    }
+
+    fn should_run_every_tick(&self) -> bool {
+        self.inner.should_run_every_tick()
+    }
+
+    fn controls(&self) -> Controls {
+        self.inner.controls()
+    }
+}
+
+/// Vanilla `FoxSearchForItemsGoal`: walks toward reachable ground items when the mouth is empty.
+#[derive(Default)]
+pub struct FoxSearchForItemsGoal;
+
+impl FoxSearchForItemsGoal {
+    const SPEED: f64 = 1.2;
+
+    fn find_first_item(mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
+        let entity = mob.get_entity();
+        let world = entity.world.load();
+        let area = entity.bounding_box.load().expand(8.0, 8.0, 8.0);
+        world
+            .get_entities_of_type_at_box(&area, |entity_type| entity_type == &EntityType::ITEM)
+            .into_iter()
+            .find(|candidate| {
+                candidate.get_item_entity().is_some_and(|item| {
+                    item.get_pickup_delay() == 0 && item.get_entity().is_alive()
+                })
+            })
+    }
+
+    fn move_to_item(mob: &dyn Mob) {
+        let mob_entity = mob.get_mob_entity();
+        if mob_entity.is_slot_empty(&EquipmentSlot::MAIN_HAND)
+            && let Some(item) = Self::find_first_item(mob)
+        {
+            mob_entity
+                .steered()
+                .navigator()
+                .set_progress(NavigatorGoal::new(
+                    mob.get_entity().pos.load(),
+                    item.get_entity().pos.load(),
+                    Self::SPEED,
+                ));
+        }
+    }
+}
+
+impl Goal for FoxSearchForItemsGoal {
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        Some(GoalReach {
+            entities: 8.0,
+            speed: Self::SPEED,
+            ..GoalReach::default()
+        })
+    }
+
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        let Some(fox) = as_fox(mob) else {
+            return false;
+        };
+        let mob_entity = mob.get_mob_entity();
+        if !mob_entity.is_slot_empty(&EquipmentSlot::MAIN_HAND)
+            || mob_entity.get_target().is_some()
+            || mob_entity.living_entity.get_last_hurt_by_mob().is_some()
+            || !fox.can_move()
+            || mob.get_random().random_range(0..to_goal_ticks(10)) != 0
+        {
+            return false;
+        }
+        Self::find_first_item(mob).is_some() && mob_entity.is_slot_empty(&EquipmentSlot::MAIN_HAND)
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        Self::move_to_item(mob);
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        Self::move_to_item(mob);
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::MOVE
     }
 }

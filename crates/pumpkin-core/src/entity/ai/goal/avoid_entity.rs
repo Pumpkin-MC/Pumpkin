@@ -177,7 +177,7 @@ impl Goal for AvoidEntityGoal {
             } else {
                 0.0
             },
-            speed: self.fast_speed,
+            speed: self.slow_speed.max(self.fast_speed),
             links: self
                 .target
                 .as_ref()
