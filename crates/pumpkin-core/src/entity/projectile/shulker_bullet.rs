@@ -287,6 +287,10 @@ impl ShulkerBulletEntity {
 }
 
 impl EntityBase for ShulkerBulletEntity {
+    fn is_on_fire(&self) -> bool {
+        false
+    }
+
     fn can_hit(&self) -> bool {
         true
     }
