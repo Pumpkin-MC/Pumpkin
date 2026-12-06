@@ -29,16 +29,9 @@ fn map_number_format(
     }
 }
 
-/// Returns the player's Java scoreboard, creating an empty one if needed
-/// Replaces an existing Bedrock scoreboard and discards its contents
 fn java_scoreboard(
     custom_scoreboard: &mut Option<CustomScoreboard>,
 ) -> wasmtime::Result<&mut pumpkin_core::world::scoreboard::Scoreboard> {
-    if !matches!(custom_scoreboard, Some(CustomScoreboard::Java(_))) {
-        *custom_scoreboard = Some(CustomScoreboard::Java(
-            pumpkin_core::world::scoreboard::Scoreboard::default(),
-        ));
-    }
     match custom_scoreboard {
         Some(CustomScoreboard::Java(sb)) => Ok(sb),
         _ => Err(wasmtime::Error::msg("Invalid scoreboard state")),
@@ -91,7 +84,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .add_objective(world.as_ref(), objective);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 let sb = java_scoreboard(&mut custom_guard)?;
                 sb.add_objective(player.as_ref(), objective);
             }
@@ -126,7 +119,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .update_objective(world.as_ref(), objective);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 let sb = java_scoreboard(&mut custom_guard)?;
                 sb.update_objective(player.as_ref(), objective);
             }
@@ -177,7 +170,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                 );
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 let sb = java_scoreboard(&mut custom_guard)?;
                 sb.set_display_objective(player.as_ref(), slot, Some(&objective_name));
             }
@@ -231,7 +224,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .update_score(world.as_ref(), score);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 let sb = java_scoreboard(&mut custom_guard)?;
                 sb.update_score(player.as_ref(), score);
             }
@@ -254,7 +247,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .lock_ignore_poison()
                     .add_score(world.as_ref(), entity_name, objective_name, delta),
                 ScoreboardProvider::Player(player) => {
-                    let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                    let mut custom_guard = player.lock_or_create_java_scoreboard();
                     let sb = java_scoreboard(&mut custom_guard)?;
                     sb.add_score(player.as_ref(), entity_name, objective_name, delta)
                 }
@@ -504,7 +497,7 @@ impl scoreboard::HostScoreboard for PluginHostState {
                     .add_team(world.as_ref(), team);
             }
             ScoreboardProvider::Player(player) => {
-                let mut custom_guard = player.custom_scoreboard.lock_ignore_poison();
+                let mut custom_guard = player.lock_or_create_java_scoreboard();
                 let sb = java_scoreboard(&mut custom_guard)?;
                 sb.add_team(player.as_ref(), team);
             }
