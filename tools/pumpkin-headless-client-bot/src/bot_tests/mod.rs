@@ -1,3 +1,4 @@
+mod disabled_dimensions;
 mod embedded_stop;
 mod login_and_movement;
 mod peaceful_despawn;
@@ -16,6 +17,7 @@ pub async fn run_bot_tests(
 
     let (bot1, bot2) =
         login_and_movement::run_login_and_movement_tests(server, addr, summary_lines).await?;
+    disabled_dimensions::run_disabled_dimensions_tests(server, summary_lines).await?;
 
     // Use this isolated server to control the clock and difficulty without affecting
     // other GameTests sharing a world.
