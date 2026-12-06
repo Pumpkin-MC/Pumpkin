@@ -36,8 +36,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::command_syntax_error::CommandSyntaxError;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
-use crate::command::node::{CommandExecutor, CommandExecutorResult, DetachedNode};
-use crate::command::source::CommandSource;
+use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
 use crate::server::Server;
 use crate::world::World;
@@ -950,17 +949,12 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
 /// and the `from`/`string` sources, each ending in a `ModifyExecutor`. The
 /// node is the mode's literal, or — for `insert` — the index argument that
 /// follows it.
-fn add_modify_sources<S, B, N>(
+fn add_modify_sources<B: ArgumentBuilder>(
     mut node: B,
     target_kind: TargetKind,
     mod_mode: ModifyMode,
     all_target_kinds: &[(TargetKind, &'static str)],
-) -> B
-where
-    S: CommandSource,
-    N: Into<DetachedNode<S>>,
-    B: ArgumentBuilder<S, N>,
-{
+) -> B {
     // value <value>
     node = node.then(
         literal("value").then(
@@ -974,7 +968,7 @@ where
     );
 
     // from & string sources
-    for &(source_kind, source_name) in &all_target_kinds {
+    for &(source_kind, source_name) in all_target_kinds {
         // from <source> [<sourcePath>]
         node = node.then(
             literal("from").then(
