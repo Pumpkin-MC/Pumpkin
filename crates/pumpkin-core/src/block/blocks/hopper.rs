@@ -147,7 +147,12 @@ fn check_powered_state(world: &Arc<World>, pos: &BlockPos, state_id: BlockStateI
         let signal = !powered;
         if signal != state.enabled {
             state.enabled = signal;
-            world.set_block_state(pos, state.to_state_id(block), BlockFlags::NOTIFY_LISTENERS);
+            world.set_block_state_if(
+                pos,
+                state.to_state_id(block),
+                BlockFlags::NOTIFY_LISTENERS,
+                |current| current == state_id,
+            );
         }
     }
 }

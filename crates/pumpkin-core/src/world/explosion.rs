@@ -897,17 +897,24 @@ impl<'a> Explosion<'a> {
         world: &Arc<World>,
         blocks: Vec<BlockPos>,
     ) -> Option<Vec<BlockPos>> {
+        let Some(source) = self.source else {
+            return Some(blocks);
+        };
         let Some(server) = world.server.upgrade() else {
             return Some(blocks);
+        };
+        let yield_rate = if self.power > 0.0 {
+            1.0 / self.power
+        } else {
+            1.0
         };
         let event = server.plugin_manager.fire_blocking(
             &server,
             crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
                 world.clone(),
-                self.source
-                    .map_or(0, |source| source.get_entity().entity_id),
+                source.get_entity().entity_id,
                 self.pos,
-                self.power,
+                yield_rate,
                 blocks,
             ),
         );

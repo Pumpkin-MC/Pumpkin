@@ -325,6 +325,11 @@ impl BlockBehaviour for DoorBlock {
             if door_props.powered == powered {
                 return;
             }
+            if args.world.get_block_state_id(args.position) != block_state.id
+                || args.world.get_block_state_id(&other_pos) != other_state_id
+            {
+                return;
+            }
             let sound_half = if door_props.open {
                 DoubleBlockHalf::Lower
             } else {

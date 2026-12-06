@@ -394,29 +394,36 @@ impl BlockBehaviour for CrafterBlock {
 
         if powered && !props.triggered {
             props.triggered = true;
-            args.world.schedule_block_tick(
-                args.block,
-                *args.position,
-                Self::CRAFTING_TICK_DELAY,
-                TickPriority::Normal,
-            );
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
-            if let Some(be) = args.world.get_block_entity(args.position)
-                && let Some(crafter) = be.as_any().downcast_ref::<CrafterBlockEntity>()
+            if args
+                .world
+                .set_block_state_if(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                    |current| current == state_id,
+                )
+                .is_some()
             {
-                crafter.set_triggered(true);
+                args.world.schedule_block_tick(
+                    args.block,
+                    *args.position,
+                    Self::CRAFTING_TICK_DELAY,
+                    TickPriority::Normal,
+                );
+                if let Some(be) = args.world.get_block_entity(args.position)
+                    && let Some(crafter) = be.as_any().downcast_ref::<CrafterBlockEntity>()
+                {
+                    crafter.set_triggered(true);
+                }
             }
         } else if !powered && props.triggered {
             props.triggered = false;
             props.crafting = false;
-            args.world.set_block_state(
+            args.world.set_block_state_if(
                 args.position,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
+                |current| current == state_id,
             );
             if let Some(be) = args.world.get_block_entity(args.position)
                 && let Some(crafter) = be.as_any().downcast_ref::<CrafterBlockEntity>()

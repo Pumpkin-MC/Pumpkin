@@ -176,9 +176,26 @@ impl BlockBehaviour for TrapDoorBlock {
             if powered == trapdoor_props.powered {
                 return;
             }
-            if powered != trapdoor_props.open {
+            let open_changed = powered != trapdoor_props.open;
+            if open_changed {
                 trapdoor_props.open = powered;
+            }
+            trapdoor_props.powered = powered;
 
+            if args
+                .world
+                .set_block_state_if(
+                    args.position,
+                    trapdoor_props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                    |current| current == block_state.id,
+                )
+                .is_none()
+            {
+                return;
+            }
+
+            if open_changed {
                 args.world.play_block_sound(
                     get_sound(args.block, powered),
                     SoundCategory::Blocks,
@@ -192,14 +209,6 @@ impl BlockBehaviour for TrapDoorBlock {
                 args.world
                     .emit_game_event(game_event.name(), args.position.to_centered_f64());
             }
-
-            trapdoor_props.powered = powered;
-
-            args.world.set_block_state(
-                args.position,
-                trapdoor_props.to_state_id(args.block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
         }
     }
 

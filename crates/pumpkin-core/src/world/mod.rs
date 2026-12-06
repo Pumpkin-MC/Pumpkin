@@ -7573,7 +7573,7 @@ impl World {
                         break_flags.insert(BlockFlags::SKIP_DROPS);
                     }
                 }
-                self.break_block(block_pos, None, break_flags);
+                self.break_block_if_state(block_pos, block_state_id, break_flags);
             } else {
                 self.set_block_state(block_pos, new_state_id, flags);
             }

@@ -56,9 +56,19 @@ pub struct LecternScreenHandler {
 impl LecternScreenHandler {
     const PREVIOUS_PAGE_BUTTON_ID: i32 = 1;
     const NEXT_PAGE_BUTTON_ID: i32 = 2;
-    const TAKE_BOOK_BUTTON_ID: i32 = 3;
+    pub const TAKE_BOOK_BUTTON_ID: i32 = 3;
     /// Button ids at or above this jump directly to `id - JUMP_TO_PAGE_OFFSET`.
     const JUMP_TO_PAGE_OFFSET: i32 = 100;
+
+    #[must_use]
+    pub fn controller(&self) -> Arc<dyn LecternController> {
+        self.controller.clone()
+    }
+
+    #[must_use]
+    pub fn current_book(&self) -> ItemStack {
+        self.inventory.get_stack(0)
+    }
 
     pub fn new(
         sync_id: u8,
@@ -106,10 +116,6 @@ impl ScreenHandler for LecternScreenHandler {
                 true
             }
             Self::TAKE_BOOK_BUTTON_ID => {
-                let preview = self.inventory.get_stack(0);
-                if preview.is_empty() || !self.controller.on_take_book(player, &preview) {
-                    return false;
-                }
                 let stack = self.inventory.remove_stack(0);
                 if stack.is_empty() {
                     return false;
