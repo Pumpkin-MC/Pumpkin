@@ -196,6 +196,17 @@ impl Raid {
     }
 
     #[must_use]
+    pub const fn get_enchant_odds(&self) -> f32 {
+        match self.raid_omen_level {
+            2 => 0.1,
+            3 => 0.25,
+            4 => 0.5,
+            5 => 0.75,
+            _ => 0.0,
+        }
+    }
+
+    #[must_use]
     pub const fn has_more_waves(&self) -> bool {
         if self.has_bonus_wave() {
             !self.has_spawned_bonus_wave()
@@ -360,7 +371,7 @@ impl Raid {
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
                     }
-                    raider.apply_raid_buffs(group_number, false);
+                    raider.apply_raid_buffs(self, group_number, false);
                 }
 
                 self.join_raid(group_number, uuid, &entity_base);
@@ -385,7 +396,7 @@ impl Raid {
                         if let Some(mob) = rider_base.get_mob()
                             && let Some(raider) = mob.as_raider()
                         {
-                            raider.apply_raid_buffs(group_number, false);
+                            raider.apply_raid_buffs(self, group_number, false);
                         }
                         self.join_raid(group_number, rider_uuid, &rider_base);
                         world.spawn_entity_non_save(rider_base);
