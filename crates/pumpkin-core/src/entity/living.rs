@@ -3502,7 +3502,8 @@ impl LivingEntity {
         }
 
         let player_pos = self.entity.pos.load();
-        let angle_rad = position.map_or(std::f64::consts::PI, |pos| {
+        let source_pos = position.or_else(|| source.map(|src| src.get_entity().pos.load()));
+        let angle_rad = source_pos.map_or(std::f64::consts::PI, |pos| {
             let look_vec = Vector3::rotation_vector(0.0, f64::from(self.entity.head_yaw.load()));
             let mut to_source = pos - player_pos;
             to_source.y = 0.0;
@@ -3631,6 +3632,9 @@ impl LivingEntity {
                         world.play_sound_event(disabled_sound, SoundCategory::Players, &player_pos);
                     }
                     world.play_bedrock_level_sound("item.shield.break", &player_pos, 0);
+                }
+                if let Some(attacker_mob) = direct_attacker.get_mob() {
+                    attacker_mob.blocked_by_item(caller);
                 }
             }
         }

@@ -2498,6 +2498,9 @@ pub trait Mob: EntityBase + Send + Sync {
         self.get_mob_entity().try_attack(self.get_entity(), target)
     }
 
+    /// Called on a melee attacker when `defender` blocks the hit with an item (e.g. a shield).
+    fn blocked_by_item(&self, _defender: &dyn EntityBase) {}
+
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
 
     /// Runs before the normal damage path; `Some` ends the damage with that result.
