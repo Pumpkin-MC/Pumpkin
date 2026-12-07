@@ -668,12 +668,16 @@ impl MobEntity {
         entity.yaw.store(rotlerp(entity.yaw.load(), yaw, max_yaw));
     }
 
-    pub fn set_guaranteed_drop(&self, slot: &EquipmentSlot) {
+    pub fn set_drop_chance(&self, slot: &EquipmentSlot, chance: f32) {
         self.living_entity
             .equipment_drop_chances
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(slot.clone(), Self::GUARANTEED_DROP_CHANCE);
+            .insert(slot.clone(), chance);
+    }
+
+    pub fn set_guaranteed_drop(&self, slot: &EquipmentSlot) {
+        self.set_drop_chance(slot, Self::GUARANTEED_DROP_CHANCE);
     }
 
     pub fn drop_preserved_equipment(&self) {
