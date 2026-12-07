@@ -7,7 +7,7 @@ impl BedrockClient {
     pub fn handle_player_action(
         &self,
         player: &Arc<Player>,
-        server: &Server,
+        server: &Arc<Server>,
         packet: &SPlayerAction,
     ) {
         if !player.has_client_loaded()
@@ -102,6 +102,12 @@ impl BedrockClient {
                             );
                         }
                     } else {
+                        // Bedrock faces use the same order as Java's `Direction`; Continue
+                        // packets carry the current face, like Java's direction change.
+                        player.mining_face.store(
+                            u8::try_from(packet.face.0).unwrap_or_default(),
+                            Ordering::Relaxed,
+                        );
                         let mut mining_pos = player
                             .mining_pos
                             .lock()
@@ -229,6 +235,48 @@ impl BedrockClient {
             }
             PlayerAction::DropItem => {
                 player.drop_held_item(false);
+            }
+            PlayerAction::StartGliding => {
+                Self::start_gliding(player, server);
+            }
+            PlayerAction::StopGliding => {
+                Self::stop_gliding(
+                    player,
+                    player.get_entity().on_ground.load(Ordering::Relaxed),
+                );
+            }
+            PlayerAction::StartSwimming => {
+                player.get_entity().set_swimming(true);
+                player.update_player_pose();
+            }
+            PlayerAction::StopSwimming => {
+                player.get_entity().set_swimming(false);
+                player.update_player_pose();
+            }
+            PlayerAction::StartSpinAttack => {
+                player
+                    .get_entity()
+                    .set_pose(pumpkin_data::entity::EntityPose::SpinAttack);
+            }
+            PlayerAction::StopSpinAttack => {
+                player.update_player_pose();
+            }
+            PlayerAction::StartSprinting => {
+                player.apply_sprint_input(server, true);
+            }
+            PlayerAction::StopSprinting => {
+                player.apply_sprint_input(server, false);
+            }
+            PlayerAction::StartCrawling => {
+                player
+                    .get_entity()
+                    .set_pose(pumpkin_data::entity::EntityPose::Swimming);
+            }
+            PlayerAction::StopCrawling => {
+                player.update_player_pose();
+            }
+            PlayerAction::StopSleeping => {
+                player.wake_up();
             }
             PlayerAction::Respawn
                 if player.living_entity.dead.load(Ordering::Relaxed)

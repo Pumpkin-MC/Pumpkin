@@ -107,7 +107,7 @@ pub(crate) fn from_wit_server_link(
     Ok((label, link.url))
 }
 
-const fn to_wasm_java_version(
+pub(crate) const fn to_wasm_java_version(
     version: JavaMinecraftVersion,
 ) -> pumpkin::plugin::player::JavaMinecraftVersion {
     match version {
@@ -167,14 +167,76 @@ const fn to_wasm_java_version(
     }
 }
 
-const fn to_wasm_bedrock_version(
+pub(crate) const fn from_wasm_java_version(
+    version: pumpkin::plugin::player::JavaMinecraftVersion,
+) -> JavaMinecraftVersion {
+    match version {
+        pumpkin::plugin::player::JavaMinecraftVersion::V172 => JavaMinecraftVersion::V_1_7_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V176 => JavaMinecraftVersion::V_1_7_6,
+        pumpkin::plugin::player::JavaMinecraftVersion::V18 => JavaMinecraftVersion::V_1_8,
+        pumpkin::plugin::player::JavaMinecraftVersion::V19 => JavaMinecraftVersion::V_1_9,
+        pumpkin::plugin::player::JavaMinecraftVersion::V191 => JavaMinecraftVersion::V_1_9_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V192 => JavaMinecraftVersion::V_1_9_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V193 => JavaMinecraftVersion::V_1_9_3,
+        pumpkin::plugin::player::JavaMinecraftVersion::V110 => JavaMinecraftVersion::V_1_10,
+        pumpkin::plugin::player::JavaMinecraftVersion::V111 => JavaMinecraftVersion::V_1_11,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1111 => JavaMinecraftVersion::V_1_11_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V112 => JavaMinecraftVersion::V_1_12,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1121 => JavaMinecraftVersion::V_1_12_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1122 => JavaMinecraftVersion::V_1_12_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V113 => JavaMinecraftVersion::V_1_13,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1131 => JavaMinecraftVersion::V_1_13_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1132 => JavaMinecraftVersion::V_1_13_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V114 => JavaMinecraftVersion::V_1_14,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1141 => JavaMinecraftVersion::V_1_14_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1142 => JavaMinecraftVersion::V_1_14_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1143 => JavaMinecraftVersion::V_1_14_3,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1144 => JavaMinecraftVersion::V_1_14_4,
+        pumpkin::plugin::player::JavaMinecraftVersion::V115 => JavaMinecraftVersion::V_1_15,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1151 => JavaMinecraftVersion::V_1_15_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1152 => JavaMinecraftVersion::V_1_15_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V116 => JavaMinecraftVersion::V_1_16,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1161 => JavaMinecraftVersion::V_1_16_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1162 => JavaMinecraftVersion::V_1_16_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1163 => JavaMinecraftVersion::V_1_16_3,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1164 => JavaMinecraftVersion::V_1_16_4,
+        pumpkin::plugin::player::JavaMinecraftVersion::V117 => JavaMinecraftVersion::V_1_17,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1171 => JavaMinecraftVersion::V_1_17_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V118 => JavaMinecraftVersion::V_1_18,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1182 => JavaMinecraftVersion::V_1_18_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V119 => JavaMinecraftVersion::V_1_19,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1191 => JavaMinecraftVersion::V_1_19_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1193 => JavaMinecraftVersion::V_1_19_3,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1194 => JavaMinecraftVersion::V_1_19_4,
+        pumpkin::plugin::player::JavaMinecraftVersion::V120 => JavaMinecraftVersion::V_1_20,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1202 => JavaMinecraftVersion::V_1_20_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1203 => JavaMinecraftVersion::V_1_20_3,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1205 => JavaMinecraftVersion::V_1_20_5,
+        pumpkin::plugin::player::JavaMinecraftVersion::V121 => JavaMinecraftVersion::V_1_21,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1212 => JavaMinecraftVersion::V_1_21_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1214 => JavaMinecraftVersion::V_1_21_4,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1215 => JavaMinecraftVersion::V_1_21_5,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1216 => JavaMinecraftVersion::V_1_21_6,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1217 => JavaMinecraftVersion::V_1_21_7,
+        pumpkin::plugin::player::JavaMinecraftVersion::V1219 => JavaMinecraftVersion::V_1_21_9,
+        pumpkin::plugin::player::JavaMinecraftVersion::V12111 => JavaMinecraftVersion::V_1_21_11,
+        pumpkin::plugin::player::JavaMinecraftVersion::V261 => JavaMinecraftVersion::V_26_1,
+        pumpkin::plugin::player::JavaMinecraftVersion::V262 => JavaMinecraftVersion::V_26_2,
+        pumpkin::plugin::player::JavaMinecraftVersion::V263 => JavaMinecraftVersion::V_26_3,
+        pumpkin::plugin::player::JavaMinecraftVersion::Unknown => JavaMinecraftVersion::Unknown,
+    }
+}
+
+pub(crate) const fn to_wasm_bedrock_version(
     version: BedrockMinecraftVersion,
 ) -> pumpkin::plugin::player::BedrockMinecraftVersion {
     match version {
         BedrockMinecraftVersion::V_1_21 => pumpkin::plugin::player::BedrockMinecraftVersion::V121,
         BedrockMinecraftVersion::V_1_26_51 => {
-            // The v0.1 ABI does not define this Bedrock version.
-            pumpkin::plugin::player::BedrockMinecraftVersion::Unknown
+            pumpkin::plugin::player::BedrockMinecraftVersion::V12651
+        }
+        BedrockMinecraftVersion::V_1_26_60 => {
+            pumpkin::plugin::player::BedrockMinecraftVersion::V12660
         }
         BedrockMinecraftVersion::Unknown => {
             pumpkin::plugin::player::BedrockMinecraftVersion::Unknown
@@ -1359,9 +1421,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pitch: f32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_name = format!("{sound:?}").to_lowercase().replace('_', ".");
-        let sound_data = pumpkin_data::sound::Sound::from_name(&sound_name)
-            .ok_or_else(|| wasmtime::Error::msg(format!("Unknown sound: {sound_name}")))?;
+        let sound_data = super::world::from_wit_sound(sound)?;
         let internal_category = super::world::from_wit_sound_category(category);
         let pos = player.position();
         player.play_sound(
@@ -1385,9 +1445,7 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         pitch: f32,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_name = format!("{sound:?}").to_lowercase().replace('_', ".");
-        let sound_data = pumpkin_data::sound::Sound::from_name(&sound_name)
-            .ok_or_else(|| wasmtime::Error::msg(format!("Unknown sound: {sound_name}")))?;
+        let sound_data = super::world::from_wit_sound(sound)?;
         let internal_category = super::world::from_wit_sound_category(category);
         player.play_sound(
             sound_data as u16,
@@ -1407,10 +1465,10 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         category: Option<pumpkin::plugin::sounds::SoundCategory>,
     ) -> wasmtime::Result<()> {
         let player = self.get(&player)?;
-        let sound_rl = sound.and_then(|s| {
-            let sound_name = format!("{s:?}").to_lowercase().replace('_', ".");
-            pumpkin_data::sound::Sound::from_name(&sound_name).map(|s| s.to_name().into())
-        });
+        let sound_rl = sound
+            .map(super::world::from_wit_sound)
+            .transpose()?
+            .map(|s| s.to_name().into());
         let cat = category.map(super::world::from_wit_sound_category);
         player.stop_sound(sound_rl, cat);
         Ok(())
@@ -1464,6 +1522,12 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
             .map(pumpkin_util::resource_location::ResourceLocation::from);
         let cat = category.map(super::world::from_wit_sound_category);
         player.stop_sound(sound_rl, cat);
+        Ok(())
+    }
+
+    fn stop_all_sounds(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        player.stop_sound(None, None);
         Ok(())
     }
 
@@ -2106,6 +2170,29 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         }))
     }
 
+    fn get_last_death_location(
+        &mut self,
+        player: Resource<Player>,
+    ) -> wasmtime::Result<Option<(String, pumpkin::plugin::common::BlockPos)>> {
+        let player = self.get(&player)?;
+        let guard = player.last_death_location.lock_ignore_poison();
+        Ok(guard.as_ref().map(|(dim, pos)| {
+            (
+                dim.clone(),
+                pumpkin::plugin::common::BlockPos {
+                    x: pos.0.x,
+                    y: pos.0.y,
+                    z: pos.0.z,
+                },
+            )
+        }))
+    }
+
+    fn get_client_view_distance(&mut self, player: Resource<Player>) -> wasmtime::Result<u8> {
+        let player = self.get(&player)?;
+        Ok(player.config.load().view_distance.get())
+    }
+
     fn hide_player(
         &mut self,
         player: Resource<Player>,
@@ -2478,6 +2565,12 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         Ok(player.experience_points.load(Ordering::Relaxed))
     }
 
+    fn get_exp_to_level(&mut self, player: Resource<Player>) -> wasmtime::Result<i32> {
+        let player = self.get(&player)?;
+        let level = player.experience_level.load(Ordering::Relaxed);
+        Ok(pumpkin_util::math::experience::points_in_level(level))
+    }
+
     fn is_flying(&mut self, player: Resource<Player>) -> wasmtime::Result<bool> {
         let player = self.get(&player)?;
         Ok(player.is_flying())
@@ -2793,12 +2886,284 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         }
     }
 
+    fn can_harvest_block(
+        &mut self,
+        player: Resource<Player>,
+        pos: pumpkin::plugin::world::BlockPos,
+    ) -> wasmtime::Result<bool> {
+        let player = self.get(&player)?;
+        let internal_pos = pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z);
+        let (block, state) = player.world().get_block_and_state(&internal_pos);
+        Ok(player.can_harvest(state, block))
+    }
+
+    fn get_mining_speed(
+        &mut self,
+        player: Resource<Player>,
+        pos: pumpkin::plugin::world::BlockPos,
+    ) -> wasmtime::Result<f32> {
+        let player = self.get(&player)?;
+        let internal_pos = pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z);
+        let block = player.world().get_block(&internal_pos);
+        Ok(player.get_mining_speed(block))
+    }
+
+    fn get_port(&mut self, player: Resource<Player>) -> wasmtime::Result<u16> {
+        let player = self.get(&player)?;
+        Ok(player.client.address().port())
+    }
+
+    fn clear_display_name(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        player.set_display_name(None);
+        Ok(())
+    }
+
+    fn send_health(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        player.send_health();
+        Ok(())
+    }
+
+    fn reset_title(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        player.try_enqueue_packet_editioned(
+            &pumpkin_protocol::java::client::play::CClearTitle::new(true),
+            &pumpkin_protocol::bedrock::client::set_title::CSetTitle::new(
+                pumpkin_protocol::bedrock::client::TitleType::Reset,
+                String::new(),
+                0,
+                0,
+                0,
+            ),
+        );
+        Ok(())
+    }
+
+    fn sleep(
+        &mut self,
+        player: Resource<Player>,
+        pos: pumpkin::plugin::world::BlockPos,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        player.sleep(pumpkin_util::math::position::BlockPos::new(
+            pos.x, pos.y, pos.z,
+        ));
+        Ok(())
+    }
+
+    fn clear_respawn_location(&mut self, player: Resource<Player>) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        *player.respawn_point.lock_ignore_poison() = None;
+        player.respawn_location.store(None);
+        Ok(())
+    }
+
+    fn get_respawn_location_full(
+        &mut self,
+        player: Resource<Player>,
+    ) -> wasmtime::Result<Option<(String, pumpkin::plugin::world::BlockPos, f32, f32)>> {
+        let player = self.get(&player)?;
+        let guard = player.respawn_point.lock_ignore_poison();
+        Ok(guard.as_ref().map(|pt| {
+            (
+                pt.dimension.minecraft_name.to_string(),
+                pumpkin::plugin::world::BlockPos {
+                    x: pt.position.0.x,
+                    y: pt.position.0.y,
+                    z: pt.position.0.z,
+                },
+                pt.yaw,
+                pt.pitch,
+            )
+        }))
+    }
+
+    fn play_sound_at_with_seed(
+        &mut self,
+        player: Resource<Player>,
+        pos: pumpkin::plugin::common::Position,
+        sound: pumpkin::plugin::sounds::Sound,
+        category: pumpkin::plugin::sounds::SoundCategory,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        let sound_data = super::world::from_wit_sound(sound)?;
+        let internal_category = super::world::from_wit_sound_category(category);
+        player.play_sound(
+            sound_data as u16,
+            internal_category,
+            &pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
+            volume,
+            pitch,
+            seed,
+        );
+        Ok(())
+    }
+
+    fn play_entity_sound(
+        &mut self,
+        player: Resource<Player>,
+        entity_id: i32,
+        sound: pumpkin::plugin::sounds::Sound,
+        category: pumpkin::plugin::sounds::SoundCategory,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        let sound_data = super::world::from_wit_sound(sound)?;
+        let internal_category = super::world::from_wit_sound_category(category);
+        if let Some(client) = player.client.java() {
+            let packet = pumpkin_protocol::java::client::play::CEntitySoundEffect::new(
+                pumpkin_protocol::IdOr::Id(sound_data as u16),
+                internal_category,
+                entity_id.into(),
+                volume,
+                pitch,
+                seed,
+            );
+            client.try_send_packet(&packet);
+        }
+        Ok(())
+    }
+
+    fn spawn_particle_raw(
+        &mut self,
+        player: Resource<Player>,
+        particle: pumpkin::plugin::particles::Particle,
+        force: bool,
+        pos: pumpkin::plugin::common::Position,
+        offset: pumpkin::plugin::common::Position,
+        max_speed: f32,
+        count: i32,
+        data: Vec<u8>,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?;
+        let particle_data =
+            pumpkin_data::particle::Particle::from_id(particle as u16).ok_or_else(|| {
+                wasmtime::Error::msg(format!("Unknown particle ID: {}", particle as u16))
+            })?;
+        if let Some(client) = player.client.java() {
+            let packet = pumpkin_protocol::java::client::play::CParticle::new(
+                force,
+                false,
+                pumpkin_util::math::vector3::Vector3::new(pos.0, pos.1, pos.2),
+                pumpkin_util::math::vector3::Vector3::new(
+                    offset.0 as f32,
+                    offset.1 as f32,
+                    offset.2 as f32,
+                ),
+                max_speed,
+                count,
+                pumpkin_protocol::codec::var_int::VarInt(particle_data as i32),
+                &data,
+            );
+            client.try_send_packet(&packet);
+        }
+        Ok(())
+    }
+
+    fn send_bossbar_raw(
+        &mut self,
+        player: Resource<Player>,
+        id: Uuid,
+        action: u8,
+        title: Option<Resource<pumpkin::plugin::text::TextComponent>>,
+        health: f32,
+        color: u8,
+        division: u8,
+        flags: u8,
+    ) -> wasmtime::Result<()> {
+        use pumpkin_core::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags};
+        let title_comp = title.map(|t| self.take(t)).transpose()?;
+        let player = self.get(&player)?;
+        let bossbar_uuid = Uuid::from_wit(&id);
+        let color = match color {
+            0 => BossbarColor::Pink,
+            1 => BossbarColor::Blue,
+            2 => BossbarColor::Red,
+            3 => BossbarColor::Green,
+            4 => BossbarColor::Yellow,
+            5 => BossbarColor::Purple,
+            _ => BossbarColor::White,
+        };
+        let division = match division {
+            1 => BossbarDivisions::Notches6,
+            2 => BossbarDivisions::Notches10,
+            3 => BossbarDivisions::Notches12,
+            4 => BossbarDivisions::Notches20,
+            _ => BossbarDivisions::NoDivision,
+        };
+        let flags = BossbarFlags::from_bits_truncate(flags);
+        match action {
+            0 => {
+                let bar = Bossbar {
+                    uuid: bossbar_uuid,
+                    title: title_comp
+                        .unwrap_or_else(|| pumpkin_util::text::TextComponent::text("")),
+                    health: health.clamp(0.0, 1.0),
+                    color,
+                    division,
+                    flags,
+                };
+                player.send_bossbar(&bar);
+            }
+            1 => player.remove_bossbar(bossbar_uuid),
+            2 => player.update_bossbar_health(&bossbar_uuid, health.clamp(0.0, 1.0)),
+            3 => {
+                if let Some(title) = title_comp {
+                    player.update_bossbar_title(&bossbar_uuid, title);
+                }
+            }
+            4 => player.update_bossbar_style(&bossbar_uuid, color, division),
+            5 => player.update_bossbar_flags(&bossbar_uuid, flags),
+            _ => {}
+        }
+        Ok(())
+    }
+
     fn drop(&mut self, rep: Resource<Player>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
 }
 
 impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn wake_up(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+    ) -> wasmtime::Result<()> {
+        let player = accessor.get_res(&player)?;
+        run_blocking(accessor, move || player.wake_up()).await
+    }
+
+    async fn set_respawn_location_full(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        world: Resource<World>,
+        pos: pumpkin::plugin::world::BlockPos,
+        yaw: f32,
+        pitch: f32,
+        force: bool,
+    ) -> wasmtime::Result<()> {
+        let (player, world) = accessor.with(|mut host| -> wasmtime::Result<_> {
+            let state = host.get();
+            Ok((state.get(&player)?.clone(), state.take(world)?))
+        })?;
+        run_blocking(accessor, move || {
+            player.set_respawn_point(
+                world.dimension.clone(),
+                pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z),
+                yaw,
+                pitch,
+                force,
+            );
+        })
+        .await
+    }
+
     async fn perform_command(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
@@ -2923,6 +3288,88 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         Ok(())
     }
 
+    async fn damage_item_in_slot(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        slot: pumpkin::plugin::world::EquipmentSlot,
+        amount: i32,
+    ) -> wasmtime::Result<bool> {
+        let player = accessor.get_res(&player)?;
+        let internal_slot = crate::living_entity::from_wit_equipment_slot(slot);
+        run_blocking(accessor, move || {
+            let Some(slot_index) = player.inventory().equipment_slot_index(&internal_slot) else {
+                return false;
+            };
+            let was_empty = player.inventory().get_slot(slot_index).is_empty();
+            if was_empty {
+                return false;
+            }
+            player.damage_item_in_slot(&internal_slot, amount);
+            player.inventory().get_slot(slot_index).is_empty()
+        })
+        .await
+    }
+
+    async fn damage_held_item(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        amount: i32,
+    ) -> wasmtime::Result<bool> {
+        let player = accessor.get_res(&player)?;
+        run_blocking(accessor, move || {
+            let slot_index = player.inventory().get_selected_slot() as usize;
+            if player.inventory().get_slot(slot_index).is_empty() {
+                return false;
+            }
+            player.damage_held_item(amount);
+            player.inventory().get_slot(slot_index).is_empty()
+        })
+        .await
+    }
+
+    async fn damage_item_stack(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        item: Resource<WitHostItemStack>,
+        amount: i32,
+    ) -> wasmtime::Result<bool> {
+        let stack_arc = accessor.get_res(&item)?;
+        let mut stack_clone = stack_arc.lock().await.clone();
+        let player = accessor.get_res(&player)?;
+        let (result, updated_stack) = run_blocking(accessor, move || {
+            let res = player.damage_item_stack(&mut stack_clone, amount);
+            (res, stack_clone)
+        })
+        .await?;
+        if result != pumpkin_data::item_stack::DamageResult::Untouched {
+            *stack_arc.lock().await = updated_stack;
+        }
+        Ok(result == pumpkin_data::item_stack::DamageResult::Broken)
+    }
+
+    async fn break_block(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        pos: pumpkin::plugin::world::BlockPos,
+    ) -> wasmtime::Result<bool> {
+        let player = accessor.get_res(&player)?;
+        let internal_pos = pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z);
+        run_blocking(accessor, move || player.break_block(&internal_pos)).await
+    }
+
+    async fn swing_hand(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        hand: pumpkin::plugin::common::Hand,
+    ) -> wasmtime::Result<()> {
+        let player = accessor.get_res(&player)?;
+        let internal_hand = from_wasm_hand(hand);
+        run_blocking(accessor, move || {
+            player.swing_hand(internal_hand, true);
+        })
+        .await
+    }
+
     async fn set_ender_chest_item(
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<Player>,
@@ -3006,7 +3453,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         if let Some(client) = player.client.java() {
             let packet =
                 pumpkin_protocol::java::client::play::CDeleteChat::from_signature(&signature);
-            client.send_packet(&packet).await;
+            client.try_send_packet(&packet);
         }
         Ok(())
     }
@@ -3020,7 +3467,7 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         if let Some(client) = player.client.java() {
             let packet =
                 pumpkin_protocol::java::client::play::CDeleteChat::from_cache_id(signature_id);
-            client.send_packet(&packet).await;
+            client.try_send_packet(&packet);
         }
         Ok(())
     }
@@ -3030,17 +3477,9 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
         player: Resource<Player>,
         host: String,
         port: u16,
-    ) -> wasmtime::Result<()> {
+    ) -> wasmtime::Result<bool> {
         let player = accessor.get_res(&player)?;
-        if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
-            client
-                .send_packet(&pumpkin_protocol::java::client::play::CTransfer::new(
-                    &host,
-                    pumpkin_protocol::codec::var_int::VarInt(i32::from(port)),
-                ))
-                .await;
-        }
-        Ok(())
+        run_blocking(accessor, move || player.transfer(&host, port).is_some()).await
     }
 
     async fn open_ender_chest(
@@ -3125,7 +3564,10 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
             blend: false,
         };
 
-        run_blocking(accessor, move || player.add_effect(effect)).await
+        run_blocking(accessor, move || {
+            player.add_effect(effect);
+        })
+        .await
     }
 
     async fn add_post_effect(
@@ -3551,6 +3993,35 @@ impl pumpkin::plugin::player::HostJavaPlayer for PluginHostState {
         Ok(to_wasm_java_version(client.version.load()))
     }
 
+    fn get_connection_id(
+        &mut self,
+        player: Resource<pumpkin::plugin::player::JavaPlayer>,
+    ) -> wasmtime::Result<u64> {
+        let player = self.get(&player)?.clone();
+
+        let client = player
+            .client
+            .java()
+            .ok_or_else(|| wasmtime::Error::msg("Not a java player"))?;
+        Ok(client.id)
+    }
+
+    fn send_raw_packet(
+        &mut self,
+        player: Resource<pumpkin::plugin::player::JavaPlayer>,
+        packet_id: i32,
+        payload: Vec<u8>,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?.clone();
+
+        let client = player
+            .client
+            .java()
+            .ok_or_else(|| wasmtime::Error::msg("Not a java player"))?;
+        client.try_enqueue_raw_packet_direct(packet_id, &payload);
+        Ok(())
+    }
+
     fn get_brand(
         &mut self,
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
@@ -3674,6 +4145,20 @@ impl pumpkin::plugin::player::HostJavaPlayer for PluginHostState {
         Ok(())
     }
 
+    fn send_raw_packet_data_unobserved(
+        &mut self,
+        player: Resource<pumpkin::plugin::player::JavaPlayer>,
+        data: Vec<u8>,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?.clone();
+        let client = player
+            .client
+            .java()
+            .ok_or_else(|| wasmtime::Error::msg("Not a java player"))?;
+        client.try_enqueue_packet_data_unobserved(bytes::Bytes::from(data));
+        Ok(())
+    }
+
     fn drop(&mut self, rep: Resource<pumpkin::plugin::player::JavaPlayer>) -> wasmtime::Result<()> {
         self.drop(rep)
     }
@@ -3687,7 +4172,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
         packet: pumpkin::plugin::java_packets::ClientboundPacket,
     ) -> wasmtime::Result<()> {
-        let player = accessor.get_res(&player)?.clone();
+        let player = accessor.get_res(&player)?;
 
         let client = player
             .client
@@ -3697,7 +4182,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
             &packet,
             pumpkin_data::packet::CURRENT_MC_VERSION,
         ) {
-            client.send_packet_now_data(bytes).await;
+            client.try_enqueue_packet_data(bytes);
         }
         Ok(())
     }
@@ -3725,7 +4210,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
         pack: pumpkin::plugin::player::JavaResourcePack,
     ) -> wasmtime::Result<()> {
-        let player = accessor.get_res(&player)?.clone();
+        let player = accessor.get_res(&player)?;
 
         let uuid = Uuid::from_wit(&pack.id);
         let prompt_message = pack
@@ -3734,17 +4219,15 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
             .transpose()?;
 
         if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
-            client
-                .send_packet(
-                    &pumpkin_protocol::java::client::play::CAddResourcePack::new(
-                        &uuid,
-                        &pack.url,
-                        &pack.hash,
-                        pack.forced,
-                        prompt_message,
-                    ),
-                )
-                .await;
+            client.try_send_packet(
+                &pumpkin_protocol::java::client::play::CAddResourcePack::new(
+                    &uuid,
+                    &pack.url,
+                    &pack.hash,
+                    pack.forced,
+                    prompt_message,
+                ),
+            );
         }
         Ok(())
     }
@@ -3754,16 +4237,14 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
         id: pumpkin::plugin::uuid::Uuid,
     ) -> wasmtime::Result<()> {
-        let player = accessor.get_res(&player)?.clone();
+        let player = accessor.get_res(&player)?;
 
         let uuid = Uuid::from_wit(&id);
 
         if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
-            client
-                .send_packet(
-                    &pumpkin_protocol::java::client::play::CRemoveResourcePack::new(Some(&uuid)),
-                )
-                .await;
+            client.try_send_packet(
+                &pumpkin_protocol::java::client::play::CRemoveResourcePack::new(Some(&uuid)),
+            );
         }
         Ok(())
     }
@@ -3772,12 +4253,12 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
         accessor: &Accessor<PluginHostState, Self>,
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
     ) -> wasmtime::Result<()> {
-        let player = accessor.get_res(&player)?.clone();
+        let player = accessor.get_res(&player)?;
 
         if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
-            client
-                .send_packet(&pumpkin_protocol::java::client::play::CRemoveResourcePack::new(None))
-                .await;
+            client.try_send_packet(
+                &pumpkin_protocol::java::client::play::CRemoveResourcePack::new(None),
+            );
         }
         Ok(())
     }
@@ -3802,7 +4283,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                         player.clone(),
                         protocol_dialog.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -3811,26 +4292,22 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
             if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
                 match client.connection_state.load() {
                     pumpkin_protocol::ConnectionState::Config => {
-                        client
-                            .send_packet(
-                                &pumpkin_protocol::java::client::config::CConfigShowDialog::new(
-                                    pumpkin_protocol::IdOr::Value(DialogNBT::from_dialog(
-                                        &protocol_dialog,
-                                    )),
-                                ),
-                            )
-                            .await;
+                        client.try_send_packet(
+                            &pumpkin_protocol::java::client::config::CConfigShowDialog::new(
+                                pumpkin_protocol::IdOr::Value(DialogNBT::from_dialog(
+                                    &protocol_dialog,
+                                )),
+                            ),
+                        );
                     }
                     pumpkin_protocol::ConnectionState::Play => {
-                        client
-                            .send_packet(
-                                &pumpkin_protocol::java::client::play::CPlayShowDialog::new(
-                                    pumpkin_protocol::IdOr::Value(DialogNBT::from_dialog(
-                                        &protocol_dialog,
-                                    )),
-                                ),
-                            )
-                            .await;
+                        client.try_send_packet(
+                            &pumpkin_protocol::java::client::play::CPlayShowDialog::new(
+                                pumpkin_protocol::IdOr::Value(DialogNBT::from_dialog(
+                                    &protocol_dialog,
+                                )),
+                            ),
+                        );
                     }
                     _ => {}
                 }
@@ -3858,7 +4335,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                     pumpkin_core::plugin::api::events::dialog::dialog_clear::DialogClearEvent::new(
                         player.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -3867,18 +4344,14 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
             if let pumpkin_core::net::ClientPlatform::Java(client) = player.client.as_ref() {
                 match client.connection_state.load() {
                     pumpkin_protocol::ConnectionState::Config => {
-                        client
-                            .send_packet(
-                                &pumpkin_protocol::java::client::config::CConfigClearDialog::new(),
-                            )
-                            .await;
+                        client.try_send_packet(
+                            &pumpkin_protocol::java::client::config::CConfigClearDialog::new(),
+                        );
                     }
                     pumpkin_protocol::ConnectionState::Play => {
-                        client
-                            .send_packet(
-                                &pumpkin_protocol::java::client::play::CPlayClearDialog::new(),
-                            )
-                            .await;
+                        client.try_send_packet(
+                            &pumpkin_protocol::java::client::play::CPlayClearDialog::new(),
+                        );
                     }
                     _ => {}
                 }
@@ -3920,7 +4393,7 @@ impl pumpkin::plugin::player::HostJavaPlayerWithStore<PluginHostState>
                         player_arc,
                         reason.clone().to_pretty_console(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }
@@ -3951,6 +4424,46 @@ impl pumpkin::plugin::player::HostBedrockPlayer for PluginHostState {
         } else {
             Ok(pumpkin::plugin::player::BedrockMinecraftVersion::Unknown)
         }
+    }
+
+    fn get_protocol_version(
+        &mut self,
+        player: Resource<pumpkin::plugin::player::BedrockPlayer>,
+    ) -> wasmtime::Result<u32> {
+        let player = self.get(&player)?;
+
+        if let pumpkin_core::net::ClientPlatform::Bedrock(client) = player.client.as_ref() {
+            Ok(client.protocol_version.load(Ordering::Relaxed))
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn get_connection_id(
+        &mut self,
+        player: Resource<pumpkin::plugin::player::BedrockPlayer>,
+    ) -> wasmtime::Result<u64> {
+        let player = self.get(&player)?;
+
+        if let pumpkin_core::net::ClientPlatform::Bedrock(client) = player.client.as_ref() {
+            Ok(client.id)
+        } else {
+            Ok(0)
+        }
+    }
+
+    fn send_raw_packet(
+        &mut self,
+        player: Resource<pumpkin::plugin::player::BedrockPlayer>,
+        packet_id: u16,
+        payload: Vec<u8>,
+    ) -> wasmtime::Result<()> {
+        let player = self.get(&player)?.clone();
+
+        if let pumpkin_core::net::ClientPlatform::Bedrock(client) = player.client.as_ref() {
+            client.try_enqueue_raw_packet_direct(packet_id, &payload);
+        }
+        Ok(())
     }
 
     fn get_ability(
@@ -4323,7 +4836,7 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
                         player_arc,
                         options.message.clone(),
                     );
-                server.plugin_manager.fire(&server, &mut event).await;
+                event = server.plugin_manager.fire(&server, event).await;
                 if event.cancelled {
                     return Ok(());
                 }

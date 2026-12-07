@@ -4,7 +4,6 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
-use crate::entity::EntityBase;
 use pumpkin_data::translation;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
@@ -34,28 +33,6 @@ static ERROR_NOT_RIDING: CommandErrorType<1> = CommandErrorType::new(
     "Not riding anything",
 );
 
-#[allow(clippy::assigning_clones)]
-fn is_riding_recursive(entity: &dyn EntityBase, possible_vehicle: &dyn EntityBase) -> bool {
-    let mut current = possible_vehicle
-        .get_entity()
-        .vehicle
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .clone();
-    while let Some(vehicle) = current {
-        if vehicle.get_entity().entity_id == entity.get_entity().entity_id {
-            return true;
-        }
-        current = vehicle
-            .get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-    }
-    false
-}
-
 struct RideMountExecutor;
 
 impl CommandExecutor for RideMountExecutor {
@@ -63,12 +40,7 @@ impl CommandExecutor for RideMountExecutor {
         let target = EntityArgumentType::get_entity(context, "target")?;
         let vehicle = EntityArgumentType::get_entity(context, "vehicle")?;
 
-        let current_vehicle = target
-            .get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let current_vehicle = target.get_entity().get_vehicle();
         if let Some(ref curr_veh) = current_vehicle {
             return Err(ERROR_ALREADY_RIDING
                 .create_without_context(target.get_display_name(), curr_veh.get_display_name()));
@@ -79,7 +51,9 @@ impl CommandExecutor for RideMountExecutor {
         }
 
         if target.get_entity().entity_id == vehicle.get_entity().entity_id
-            || is_riding_recursive(target.as_ref(), vehicle.as_ref())
+            || vehicle
+                .get_entity()
+                .rides_through(target.get_entity().entity_id)
         {
             return Err(ERROR_LOOP.create_without_context());
         }
@@ -92,7 +66,7 @@ impl CommandExecutor for RideMountExecutor {
 
         vehicle
             .get_entity()
-            .add_passenger(vehicle.clone(), target.clone());
+            .add_passenger_forced(vehicle.clone(), target.clone());
 
         let msg = TextComponent::translate_cross(
             translation::java::COMMANDS_RIDE_MOUNT_SUCCESS,
@@ -111,17 +85,16 @@ impl CommandExecutor for RideDismountExecutor {
     fn execute(&self, context: &CommandContext) -> CommandExecutorResult {
         let target = EntityArgumentType::get_entity(context, "target")?;
 
-        let current_vehicle = target
-            .get_entity()
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
+        let current_vehicle = target.get_entity().get_vehicle();
         current_vehicle.map_or_else(
             || Err(ERROR_NOT_RIDING.create_without_context(target.get_display_name())),
             |vehicle| {
                 let target_id = target.get_entity().entity_id;
-                vehicle.get_entity().remove_passenger_sync(target_id);
+                vehicle.get_entity().remove_passenger(target_id);
+                // A plugin may cancel the dismount.
+                if target.get_entity().get_vehicle().is_some() {
+                    return Ok(0);
+                }
 
                 let msg = TextComponent::translate_cross(
                     translation::java::COMMANDS_RIDE_DISMOUNT_SUCCESS,

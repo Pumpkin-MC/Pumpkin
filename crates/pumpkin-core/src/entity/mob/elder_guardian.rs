@@ -7,16 +7,21 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::potion::Effect;
 use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 
+use crate::entity::ai::behavior::hunting;
+use crate::entity::effect::add_effect_to_players_around;
+use crate::entity::mob::guardian::GUARDIAN_HUNTS;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
-        active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
-        look_at_entity::LookAtEntityGoal, swim::SwimGoal, wander_around::WanderAroundGoal,
+        look_around::RandomLookAroundGoal, look_at_entity::LookAtEntityGoal, swim::SwimGoal,
+        wander_around::WanderAroundGoal,
     },
     mob::{Mob, MobEntity},
 };
 
 const EFFECT_INTERVAL: i32 = 1200;
+const EFFECT_RADIUS: f64 = 50.0;
 
 pub struct ElderGuardianEntity {
     pub mob_entity: MobEntity,
@@ -44,10 +49,7 @@ impl ElderGuardianEntity {
             goal_selector.add_goal(6, Box::new(RandomLookAroundGoal::default()));
 
             let target_selector = &mob_arc.mob_entity.target_selector;
-            target_selector.add_goal(
-                1,
-                ActiveTargetGoal::with_default(&mob_arc.mob_entity, &EntityType::PLAYER, true),
-            );
+            hunting::apply(target_selector, &mob_arc.mob_entity, GUARDIAN_HUNTS);
         };
 
         mob_arc
@@ -55,8 +57,20 @@ impl ElderGuardianEntity {
 }
 
 impl Mob for ElderGuardianEntity {
+    fn get_walk_target_value_in(
+        &self,
+        pos: &pumpkin_util::math::position::BlockPos,
+        level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        crate::entity::mob::guardian::guardian_walk_target_value(level, pos)
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
+    }
+
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
@@ -66,22 +80,29 @@ impl Mob for ElderGuardianEntity {
         }
 
         if (entity.tick_count.load(Ordering::Relaxed) + entity.entity_id) % EFFECT_INTERVAL == 0 {
-            let pos = entity.pos.load();
-            let world = entity.world.load();
-            let players = world.get_nearby_players(pos, 50.0);
-            let packet = CGameEvent::new(GameEvent::PlayElderGuardianMobAppearance, 1.0);
-
+            let mining_fatigue = Effect {
+                effect_type: &StatusEffect::MINING_FATIGUE,
+                duration: 6000,
+                amplifier: 2,
+                ambient: false,
+                show_particles: true,
+                show_icon: true,
+                blend: false,
+            };
+            let players = add_effect_to_players_around(
+                &entity.world.load(),
+                Some(self),
+                entity.pos.load(),
+                EFFECT_RADIUS,
+                &mining_fatigue,
+                EFFECT_INTERVAL,
+            );
+            let packet = CGameEvent::new(
+                GameEvent::PlayElderGuardianMobAppearance,
+                if entity.is_silent() { 0.0 } else { 1.0 },
+            );
             for player in players {
                 player.try_send_client_packet(&packet);
-                player.living_entity.add_effect(Effect {
-                    effect_type: &StatusEffect::MINING_FATIGUE,
-                    duration: 6000,
-                    amplifier: 2,
-                    ambient: false,
-                    show_particles: true,
-                    show_icon: true,
-                    blend: false,
-                });
             }
         }
     }

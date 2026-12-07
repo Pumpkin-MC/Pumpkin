@@ -21,10 +21,15 @@ impl BlockBehaviour for LayeredSnowBlock {
 
     fn can_update_at(&self, args: CanUpdateAtArgs<'_>) -> bool {
         let props = SnowLikeProperties::from_state_id(args.state_id);
-        if props.layers < 8 {
-            args.direction == BlockDirection::Down
+        if props.layers >= 8 {
+            return false;
+        }
+        // Vanilla `SnowLayerBlock.canBeReplaced`: clicking the snow itself requires the top face;
+        // clicking a neighbour into the snow stacks from any face.
+        if *args.position == args.use_item_on.position {
+            args.direction == BlockDirection::Up
         } else {
-            false
+            true
         }
     }
 
@@ -64,7 +69,7 @@ impl BlockBehaviour for LayeredSnowBlock {
     }
 }
 
-fn can_place_at(block_accessor: &dyn BlockAccessor, position: &BlockPos) -> bool {
+pub(crate) fn can_place_at(block_accessor: &dyn BlockAccessor, position: &BlockPos) -> bool {
     let below_pos = position.down();
     let (below_block, state) = block_accessor.get_block_and_state(&below_pos);
 
