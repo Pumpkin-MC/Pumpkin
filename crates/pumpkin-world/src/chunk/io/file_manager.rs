@@ -396,7 +396,7 @@ where
             }
         };
         let _save = entry.save_lock.lock().await;
-        entry.open().await?;
+        entry.open().await.map_err(|e| { tracing::warn!("saved-world region open {}: {e:?}", D::file_path(folder, &R::file_name(region)).display()); e })?;
         let read_entry = entry.clone();
         run_blocking(move || {
             let pending = read_entry.pending.lock()

@@ -49,8 +49,8 @@ impl Host for PluginHostState {
         let result = tokio::time::timeout(IO_TIMEOUT, world.level.list_saved_regions()).await;
         Ok(match result {
             Ok(Ok(regions)) => Ok(regions.into_iter().map(|p| RegionPosition { x: p.x, z: p.y }).collect()),
-            Ok(Err(_)) => Err(ReadError::StorageError),
-            Err(_) => Err(ReadError::Timeout),
+            Ok(Err(e)) => { tracing::warn!("saved-world list_regions world={world_id} dimension={dimension}: {e:?}"); Err(ReadError::StorageError) },
+            Err(_) => { tracing::warn!("saved-world list_regions timeout world={world_id} dimension={dimension}"); Err(ReadError::Timeout) },
         })
     }
 
@@ -60,8 +60,8 @@ impl Host for PluginHostState {
         if !valid_region(region_x, region_z) { return Ok(Err(ReadError::InvalidCoordinate)); }
         Ok(match tokio::time::timeout(IO_TIMEOUT, world.level.list_saved_chunk_slots(Vector2::new(region_x, region_z))).await {
             Ok(Ok(slots)) => Ok(slots),
-            Ok(Err(_)) => Err(ReadError::StorageError),
-            Err(_) => Err(ReadError::Timeout),
+            Ok(Err(e)) => { tracing::warn!("saved-world list_chunk_slots world={world_id} dimension={dimension} region=({region_x},{region_z}): {e:?}"); Err(ReadError::StorageError) },
+            Err(_) => { tracing::warn!("saved-world list_chunk_slots timeout world={world_id} dimension={dimension} region=({region_x},{region_z})"); Err(ReadError::Timeout) },
         })
     }
 
@@ -72,17 +72,17 @@ impl Host for PluginHostState {
         let chunk = match tokio::time::timeout(IO_TIMEOUT, world.level.read_saved_chunk(Vector2::new(chunk_x, chunk_z))).await {
             Ok(Ok(Some(chunk))) => chunk,
             Ok(Ok(None)) => return Ok(Ok(None)),
-            Ok(Err(_)) => return Ok(Err(ReadError::StorageError)),
-            Err(_) => return Ok(Err(ReadError::Timeout)),
+            Ok(Err(e)) => { tracing::warn!("saved-world read_chunk_nbt world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z}): {e:?}"); return Ok(Err(ReadError::StorageError)); },
+            Err(_) => { tracing::warn!("saved-world read_chunk_nbt timeout world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z})"); return Ok(Err(ReadError::Timeout)); },
         };
         // Serialize an independent storage snapshot, not a loaded-world resource.
         // The size limit bounds the guest transfer, not the host decoder allocation.
         let result = tokio::task::spawn_blocking(move || {
-            let bytes = chunk.to_bytes().map_err(|_| ReadError::StorageError)?;
+            let bytes = chunk.to_bytes().map_err(|e| { tracing::warn!("saved-world serialize world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z}): {e:?}"); ReadError::StorageError })?;
             if bytes.len() > MAX_NBT { return Err(ReadError::TooLarge); }
             Ok(Some(bytes.to_vec()))
         }).await;
-        Ok(result.unwrap_or(Err(ReadError::StorageError)))
+        Ok(result.unwrap_or_else(|e| { tracing::warn!("saved-world serialization task chunk=({chunk_x},{chunk_z}): {e:?}"); Err(ReadError::StorageError) }))
     }
 }
 
