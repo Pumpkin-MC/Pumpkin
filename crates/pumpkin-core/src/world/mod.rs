@@ -203,13 +203,65 @@ use pumpkin_world::chunk::ChunkHeightmapType::{self, MotionBlocking, WorldSurfac
 use uuid::Uuid;
 use weather::Weather;
 
-const MAX_LIGHT_LEVEL: u8 = 15;
+pub(crate) const MAX_LIGHT_LEVEL: u8 = 15;
 pub(crate) const POI_TYPE_TEST_INSTANCE: &str = "minecraft:test_instance";
 const LIGHTNING_ROD_SEARCH_RADIUS: i32 = 128;
+/// How far a world event reaches, in blocks.
+const WORLD_EVENT_RANGE: f64 = 64.0;
+/// How far from a player a global world event is placed at most, in blocks.
+const GLOBAL_EVENT_DISTANCE: f64 = 32.0;
 pub const MOON_BRIGHTNESS_PER_PHASE: [f32; 8] = [1.0, 0.75, 0.5, 0.25, 0.0, 0.25, 0.5, 0.75];
 
 fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Option<NbtCompound> {
     crate::block::entities::chest_like_block_entity::build_chest_actor(position, state_id, None)
+}
+
+fn tick_entity(entity: &dyn EntityBase, server: &Server) {
+    let base = entity.get_entity();
+    base.tick_count.fetch_add(1, Relaxed);
+    // Vanilla `rideTick`: a rider starts its tick without motion.
+    if base.has_vehicle() {
+        base.velocity.store(Vector3::default());
+    }
+    entity.tick(entity, server);
+}
+
+fn tick_passengers(vehicle: &dyn EntityBase, ticking: &FxHashSet<i32>, server: &Server) {
+    let base = vehicle.get_entity();
+    let passengers = base
+        .passengers
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    for passenger in passengers {
+        let rider = passenger.get_entity();
+        if rider.is_removed()
+            || rider
+                .get_vehicle()
+                .is_none_or(|current| current.get_entity().entity_id != base.entity_id)
+        {
+            continue;
+        }
+        if passenger.get_player().is_some() {
+            // Players already ran their gameplay tick in the player phase.
+            crate::entity::position_rider(vehicle, passenger.as_ref());
+        } else {
+            let active = ticking.contains(&rider.entity_id);
+            if active {
+                tick_entity(passenger.as_ref(), server);
+                if rider.is_removed() {
+                    continue;
+                }
+            }
+            crate::entity::ride_tick(passenger.as_ref());
+            if !active {
+                // Keep positioning inactive riders without ticking their subtree.
+                crate::entity::ride_tick_riders(passenger.as_ref());
+                continue;
+            }
+        }
+        tick_passengers(passenger.as_ref(), ticking, server);
+    }
 }
 
 use rustc_hash::{FxHashMap, FxHashSet};
@@ -1056,10 +1108,11 @@ impl World {
     }
 
     pub fn set_difficulty(&self, difficulty: Difficulty) {
-        let current_info = self.level_info.load();
-        let mut new_info = (**current_info).clone();
-        new_info.difficulty = difficulty;
-        self.level_info.store(Arc::new(new_info));
+        self.level_info.rcu(|current_info| {
+            let mut new_info = (**current_info).clone();
+            new_info.difficulty = difficulty;
+            new_info
+        });
     }
 
     pub fn get_game_rule(&self, rule: &GameRule) -> GameRuleValue<i64, bool> {
@@ -1253,7 +1306,7 @@ impl World {
                     .iter()
                     .map(pumpkin_util::text::TextComponentBase::to_bedrock_string)
                     .collect();
-                SText::translation(key.to_string(), parameters)
+                SText::translation(message.0.to_bedrock_translation_message(key), parameters)
             }
             _ => SText::system_message(
                 message
@@ -1696,6 +1749,18 @@ impl World {
         pitch: f32,
     ) {
         let seed = rand::rng().random::<i64>();
+        self.play_sound_raw_with_seed(sound_id, category, position, volume, pitch, seed);
+    }
+
+    pub fn play_sound_raw_with_seed(
+        &self,
+        sound_id: u16,
+        category: SoundCategory,
+        position: &Vector3<f64>,
+        volume: f32,
+        pitch: f32,
+        seed: i64,
+    ) {
         let packet = CSoundEffect::new(IdOr::Id(sound_id), category, position, volume, pitch, seed);
 
         // Calculate the number of chunks the sound can be heard from based on its volume.
@@ -1854,23 +1919,25 @@ impl World {
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
             !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()
         };
-        let needs_ordered_peaceful_check = {
+        let needs_ordered_entity_ticks = {
             let info = self.level_info.load();
-            // A command block minecart can switch difficulty during its own entity turn.
-            (info.difficulty == Difficulty::Peaceful
-                || (info.game_rules.command_blocks_work
-                    && tickable.iter().any(|(entity, _)| {
-                        entity.get_entity().entity_type == &EntityType::COMMAND_BLOCK_MINECART
-                    })))
-                && tickable
-                    .iter()
-                    .any(|(entity, _)| despawns_in_peaceful(entity.as_ref()))
+            tickable.iter().any(|(entity, _)| {
+                let base = entity.get_entity();
+                // Rideable minecarts can board entities. Command block minecarts can
+                // mount them or change difficulty during their turn.
+                base.entity_type == &EntityType::MINECART
+                    || (info.game_rules.command_blocks_work
+                        && base.entity_type == &EntityType::COMMAND_BLOCK_MINECART)
+                    || (info.difficulty == Difficulty::Peaceful
+                        && despawns_in_peaceful(entity.as_ref()))
+                    || base.has_vehicle()
+            })
         };
         // Discarding a mob can dismount riders and release a leash at a saved position.
         // Entities that can affect each other tick in list order; separate islands run in
         // parallel.
         let islands_config = &server.advanced_config.world.entity_islands;
-        let plan_islands = !needs_ordered_peaceful_check
+        let plan_islands = !needs_ordered_entity_ticks
             && !entity_islands::plugins_observe_entity_ticks(server)
             && self
                 .island_schedule
@@ -1929,11 +1996,14 @@ impl World {
             None
         };
         let first_order = self.level.reserve_entity_tick_orders(tickable.len());
+        let set_turn_order = |index: usize| {
+            order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
+        };
 
         let discard_peaceful_mob = |index: usize| {
             // Use the mob's original turn order for spawns and scheduled block or fluid ticks.
             let (entity, _) = &tickable[index];
-            order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
+            set_turn_order(index);
             if self.discard_entity(entity.as_ref()) {
                 let base = entity.get_entity();
                 // Java advances the tick count and handles the leash after discarding the mob.
@@ -1947,18 +2017,6 @@ impl World {
             despawns_in_peaceful(tickable[index].0.as_ref())
                 && self.level_info.load().difficulty == Difficulty::Peaceful
         };
-        let server_ref = server.as_ref();
-        let tick_entity = |index: usize| {
-            let (entity, _) = &tickable[index];
-            order::set_entity_order(Some(first_order + index as u64 * order::ORDERS_PER_ENTITY));
-            let base = entity.get_entity();
-            base.tick_count.fetch_add(1, Relaxed);
-            // Vanilla `rideTick`: a rider starts its tick without motion
-            if base.has_vehicle() {
-                base.velocity.store(Vector3::default());
-            }
-            entity.tick(entity.as_ref(), server_ref);
-        };
         if let Some(islands) = islands {
             // A late switch to Peaceful can require removals with unbounded effects.
             // Skip the mob's turn. Other entities can still find, damage, or kill it
@@ -1970,6 +2028,9 @@ impl World {
                 .flat_map_iter(|island| {
                     let mut deferred = Vec::new();
                     for &index in island {
+                        if tickable[index].0.get_entity().is_removed() {
+                            continue;
+                        }
                         if should_discard(index) {
                             deferred.push(index);
                         } else {
@@ -1978,7 +2039,8 @@ impl World {
                                 &islands,
                                 tickable[index].0.get_entity().entity_id,
                             );
-                            tick_entity(index);
+                            set_turn_order(index);
+                            tick_entity(tickable[index].0.as_ref(), server);
                         }
                     }
                     order::set_entity_order(None);
@@ -1991,22 +2053,53 @@ impl World {
             for index in deferred {
                 discard_peaceful_mob(index);
             }
+            order::set_entity_order(None);
+            // Position riders outside the parallel workers, including links established
+            // externally after the tick was planned.
+            tickable.par_iter().for_each(|(entity, _)| {
+                if !entity.is_passenger() && entity.get_entity().has_passengers() {
+                    crate::entity::ride_tick_riders(entity.as_ref());
+                }
+            });
         } else {
-            for index in 0..tickable.len() {
+            let ticking = std::cell::OnceCell::new();
+            for (index, (entity, _)) in tickable.iter().enumerate() {
+                let base = entity.get_entity();
+                if base.is_removed() {
+                    continue;
+                }
                 if should_discard(index) {
                     discard_peaceful_mob(index);
-                } else {
-                    tick_entity(index);
+                    continue;
+                }
+                // Vanilla still checks despawn at the rider's own slot. Its gameplay
+                // tick happens when its vehicle reaches the passenger tree.
+                if base.get_vehicle().is_some_and(|vehicle| {
+                    // A plugin can mount an entity on a player. A root player runs in
+                    // the player phase, so its passenger still needs a list turn.
+                    let vehicle_can_tick_passengers =
+                        vehicle.get_player().is_none() || vehicle.is_passenger();
+                    let vehicle = vehicle.get_entity();
+                    vehicle_can_tick_passengers
+                        && !vehicle.is_removed()
+                        && vehicle.has_passenger(base.entity_id)
+                }) {
+                    continue;
+                }
+                set_turn_order(index);
+                tick_entity(entity.as_ref(), server);
+                if !base.is_removed() && base.has_passengers() {
+                    let ticking = ticking.get_or_init(|| {
+                        tickable
+                            .iter()
+                            .map(|(entity, _)| entity.get_entity().entity_id)
+                            .collect()
+                    });
+                    tick_passengers(entity.as_ref(), ticking, server);
                 }
             }
+            order::set_entity_order(None);
         }
-        order::set_entity_order(None);
-        // Vanilla `rideTick`: riders follow their vehicle's seat once it has moved
-        tickable.par_iter().for_each(|(entity, _)| {
-            if !entity.is_passenger() && entity.get_entity().has_passengers() {
-                crate::entity::ride_tick_riders(entity.as_ref());
-            }
-        });
         self.order_tick_spawns();
         let entity_elapsed = t_entities.elapsed();
 
@@ -5117,8 +5210,9 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
-                self.add_entity_silent(entity.clone());
-                entities.push(entity);
+                if self.add_entity_silent(entity.clone()) {
+                    entities.push(entity);
+                }
             }
         }
         chunk.live.store(true, Ordering::Release);
@@ -5807,8 +5901,7 @@ impl World {
         }
 
         entity.init_data_tracker();
-        self.add_entity_silent(entity);
-        true
+        self.add_entity_silent(entity)
     }
 
     /// Fires [`CreatureSpawnEvent`], then spawns the entity; `false` if either event is cancelled.
@@ -5839,34 +5932,46 @@ impl World {
     }
 
     #[expect(clippy::needless_pass_by_value)]
-    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) {
+    pub fn add_entity_silent(&self, entity: Arc<dyn EntityBase>) -> bool {
         let base_entity = entity.get_entity();
-
-        // Guard against duplicate entities with the same UUID.
-        // This can happen when chunk entity data is loaded while the entity
-        // already exists in the world (e.g. another player is still tracking it).
-        let already_exists = self
-            .entities
-            .load()
-            .iter()
-            .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid);
-        if already_exists {
-            return;
+        if base_entity.removed.load(Ordering::Acquire) {
+            return false;
         }
+
+        // Atomically reserve the UUID against concurrent spawns, existing entities, and online
+        // players before touching `spawn_state` or `entity_tracker`. Keeping insertion into
+        // `self.entities` last guarantees `remove_entity` cannot outrun tracker registration.
+        let Some(pending_guard) =
+            self.entity_index
+                .try_claim_entity_uuid(base_entity.entity_uuid, || {
+                    self.entities
+                        .load()
+                        .iter()
+                        .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid)
+                        || self
+                            .players
+                            .load()
+                            .iter()
+                            .any(|p| p.get_entity().entity_uuid == base_entity.entity_uuid)
+                })
+        else {
+            return false;
+        };
 
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
-
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
             new_entities.push(entity.clone());
             new_entities
         });
-        self.record_tick_spawn(entity.get_entity().entity_id);
+        drop(pending_guard);
+        self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
+        true
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase) {
@@ -5906,7 +6011,7 @@ impl World {
         self.entity_tracker.remove_entity(entity, self);
         self.entities.rcu(|current_entities| {
             let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_uuid != base_entity.entity_uuid);
+            new_entities.retain(|e| e.get_entity().entity_id != base_entity.entity_id);
             new_entities
         });
         if let Some(mob) = entity.get_mob() {
@@ -6397,32 +6502,19 @@ impl World {
             && broken_block != &Block::FIRE
             && broken_block != &Block::SOUL_FIRE
         {
-            let je_packet = CWorldEvent::new(
-                WorldEvent::ParticlesDestroyBlock as i32,
+            // Java predicts its own break effect; Bedrock needs the server event.
+            self.sync_world_event_from(
+                cause.map(AsRef::as_ref),
+                WorldEvent::ParticlesDestroyBlock,
                 *position,
                 broken_state_id.as_u16().into(),
-                false,
             );
             let be_packet = CLevelEvent {
                 event_id: VarInt(LevelEvent::ParticlesDestroyBlock as i32),
                 position: position.to_centered_f64().to_f32_lossy(),
                 data: VarInt(BlockState::to_be_network_id(broken_state_id) as i32),
             };
-            let chunk_pos = position.chunk_position();
-            if let Some(player) = cause {
-                // Java predicts its own break effect; Bedrock needs the server event.
-                if let ClientPlatform::Bedrock(client) = player.client.as_ref() {
-                    client.try_enqueue_client_packet(&be_packet);
-                }
-                self.broadcast_to_chunk_except_editioned(
-                    chunk_pos,
-                    &[player.get_entity().entity_uuid],
-                    &je_packet,
-                    &be_packet,
-                );
-            } else {
-                self.broadcast_to_chunk_editioned(chunk_pos, &je_packet, &be_packet);
-            }
+            self.broadcast_to_chunk_bedrock(position.chunk_position(), &be_packet);
         }
     }
 
@@ -6975,15 +7067,57 @@ impl World {
     /* End ItemScatterer.java */
 
     pub fn sync_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        let chunk_pos = position.chunk_position();
-        self.broadcast_to_chunk(
-            chunk_pos,
-            &CWorldEvent::new(world_event as i32, position, data, false),
-        );
+        self.sync_world_event_from(None, world_event, position, data);
     }
 
+    /// Like [`Self::sync_world_event`], but skips `source`, whose client already played it.
+    pub fn sync_world_event_from(
+        &self,
+        source: Option<&Player>,
+        world_event: WorldEvent,
+        position: BlockPos,
+        data: i32,
+    ) {
+        let packet = CWorldEvent::new(world_event as i32, position, data, false);
+        let origin = position.0.to_f64();
+        let players = self.players.load();
+        let recipients = players.iter().filter(|p| {
+            source.is_none_or(|source| source.entity_id() != p.entity_id())
+                && p.get_entity().pos.load().squared_distance_to_vec(&origin)
+                    < WORLD_EVENT_RANGE * WORLD_EVENT_RANGE
+        });
+        Self::broadcast_java_players(&packet, recipients);
+    }
+
+    /// Sends a world event every player hears when `global_sound_events` is on, and a
+    /// normal world event otherwise.
     pub fn sync_global_world_event(&self, world_event: WorldEvent, position: BlockPos, data: i32) {
-        self.broadcast_packet_all(&CWorldEvent::new(world_event as i32, position, data, true));
+        if !self.level_info.load().game_rules.global_sound_events {
+            self.sync_world_event(world_event, position, data);
+            return;
+        }
+        let Some(server) = self.server.upgrade() else {
+            return;
+        };
+        let center = position.to_centered_f64();
+        for player in server.get_all_players() {
+            let player_pos = player.get_entity().pos.load();
+            // Far players get it 32 blocks away in its direction, other dimensions on themselves.
+            let sound_pos = if !std::ptr::eq(player.world().as_ref(), self) {
+                player_pos
+            } else if player_pos.squared_distance_to_vec(&center) < GLOBAL_EVENT_DISTANCE.powi(2) {
+                center
+            } else {
+                player_pos + (center - player_pos).normalize() * GLOBAL_EVENT_DISTANCE
+            };
+            let packet = CWorldEvent::new(
+                world_event as i32,
+                BlockPos::floored_v(sound_pos),
+                data,
+                true,
+            );
+            Self::broadcast_java_players(&packet, std::iter::once(&player));
+        }
     }
 
     pub fn set_block_destroy_stage(&self, entity_id: i32, location: BlockPos, stage: i8) {
@@ -8884,6 +9018,115 @@ mod tests {
         NaturalSpawnChunkCache, bedrock_block_breaking_rate, bedrock_chest_block_actor,
         merge_entity_records, natural_spawn_chunk_count, spawn_list_for_tick,
     };
+
+    fn force_test_chunk(world: &super::World) {
+        let chunk = Vector2::new(0, 0);
+        world.level.loaded_chunks.insert(
+            chunk,
+            pumpkin_world::chunk::ChunkData::empty_sync(chunk.x, chunk.y),
+        );
+        world
+            .forced_chunks
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(chunk);
+    }
+
+    #[tokio::test]
+    async fn mounted_wither_ticks_in_peaceful_only_if_its_vehicle_goes_first()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{
+            Entity, EntityBase, ai::test_support, boss::wither::WitherEntity, r#type::from_type,
+        };
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::{Difficulty, math::vector3::Vector3};
+        use std::{sync::Arc, sync::atomic::Ordering::Relaxed};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        force_test_chunk(&world);
+        let position = Vector3::new(8.5, 194.0, 8.5);
+
+        for vehicle_first in [true, false] {
+            world.set_difficulty(Difficulty::Normal);
+            let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
+            let wither =
+                WitherEntity::new(Entity::new(world.clone(), position, &EntityType::WITHER));
+            wither.set_invulnerable_ticks(1);
+            let passenger: Arc<dyn EntityBase> = wither.clone();
+            let entrants = if vehicle_first {
+                [&boat, &passenger]
+            } else {
+                [&passenger, &boat]
+            };
+            for entrant in entrants {
+                assert!(world.spawn_entity(entrant.clone()));
+            }
+            assert!(
+                boat.get_entity()
+                    .add_passenger_forced(boat.clone(), passenger)
+            );
+
+            world.set_difficulty(Difficulty::Peaceful);
+            server.tick();
+
+            let base = wither.get_entity();
+            assert_eq!(
+                wither.get_invulnerable_ticks(),
+                i32::from(!vehicle_first),
+                "the Wither should finish charging only when its vehicle ticks first"
+            );
+            assert_eq!(
+                base.tick_count.load(Relaxed),
+                if vehicle_first { 2 } else { 1 }
+            );
+            assert!(world.get_entity_by_id(base.entity_id).is_none());
+            world.remove_entity(boat.as_ref());
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn passenger_of_a_player_ticks_once_with_or_without_a_root_vehicle()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::{EntityBase, ai::test_support, r#type::from_type};
+        use pumpkin_data::{dimension::Dimension, entity::EntityType};
+        use pumpkin_util::math::vector3::Vector3;
+        use std::{sync::Arc, sync::atomic::Ordering::Relaxed};
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        force_test_chunk(&world);
+        let position = Vector3::new(8.5, 194.0, 8.5);
+        let (player, _peer) = test_support::java_sound_recipient(&server, &world, "Notch")?;
+        player.get_entity().set_pos(position);
+        let player_vehicle: Arc<dyn EntityBase> = player.clone();
+        let passenger = from_type(&EntityType::MARKER, position, &world, Uuid::new_v4());
+        assert!(world.spawn_entity(passenger.clone()));
+        assert!(
+            player
+                .get_entity()
+                .add_passenger(player_vehicle.clone(), passenger.clone())
+        );
+
+        server.tick();
+        assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 1);
+
+        let boat = from_type(&EntityType::OAK_BOAT, position, &world, Uuid::new_v4());
+        assert!(world.spawn_entity(boat.clone()));
+        assert!(
+            boat.get_entity()
+                .add_passenger(boat.clone(), player_vehicle)
+        );
+        server.tick();
+        assert_eq!(passenger.get_entity().tick_count.load(Relaxed), 2);
+
+        server.shutdown().await;
+        Ok(())
+    }
 
     fn record(uuid: Option<Uuid>, id: &str) -> NbtCompound {
         let mut nbt = NbtCompound::new();

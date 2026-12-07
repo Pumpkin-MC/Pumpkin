@@ -139,7 +139,7 @@ pub struct LongJumpToRandomPos {
     max_long_jump_height: i32,
     max_long_jump_width: i32,
     max_jump_velocity_multiplier: f32,
-    jump_sound: Sound,
+    jump_sound: fn(&dyn Mob) -> Sound,
     acceptable_landing_spot: fn(&dyn Mob, BlockPos) -> bool,
     preferred: Option<PreferredBlock>,
     jump_candidates: Vec<PossibleJump>,
@@ -158,7 +158,7 @@ impl LongJumpToRandomPos {
         max_long_jump_height: i32,
         max_long_jump_width: i32,
         max_jump_velocity_multiplier: f32,
-        jump_sound: Sound,
+        jump_sound: fn(&dyn Mob) -> Sound,
         acceptable_landing_spot: fn(&dyn Mob, BlockPos) -> bool,
         preferred: Option<PreferredBlock>,
     ) -> Self {
@@ -377,7 +377,7 @@ impl Behavior for LongJumpToRandomPos {
                 .velocity
                 .store(chosen_jump * (length_with_jump_boost / length));
             tick.state.set(types::LONG_JUMP_MID_JUMP, true);
-            let sound = self.jump_sound;
+            let sound = (self.jump_sound)(tick.mob);
             let position = entity.pos.load();
             let world = tick.world.clone();
             tick.defer(move |mob| {
