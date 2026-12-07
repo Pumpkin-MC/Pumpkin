@@ -364,15 +364,8 @@ impl Raider for PillagerEntity {
         Sound::EntityPillagerCelebrate
     }
 
-    fn apply_raid_buffs(&self, wave: i32, _is_captain: bool) {
-        let world = self.get_entity().world.load_full();
-        let difficulty = world.level_info.load().difficulty;
-        let enchant_odds = match difficulty {
-            Difficulty::Normal => 0.25f32,
-            Difficulty::Hard => 0.5f32,
-            Difficulty::Peaceful | Difficulty::Easy => 0.0f32,
-        };
-        if self.get_random().random::<f32>() > enchant_odds {
+    fn apply_raid_buffs(&self, raid: &Raid, wave: i32, _is_captain: bool) {
+        if self.get_random().random::<f32>() > raid.get_enchant_odds() {
             return;
         }
         let provider = if wave > Raid::get_num_groups(Difficulty::Normal) {
@@ -382,6 +375,7 @@ impl Raider for PillagerEntity {
         } else {
             return;
         };
+        let world = self.get_entity().world.load_full();
         let regional = equipment::RegionalDifficulty::at(&world, self.get_entity().pos.load());
         let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
         provider.apply_to_stack(&mut crossbow, regional.special_multiplier);
