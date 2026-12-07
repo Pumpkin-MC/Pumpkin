@@ -238,7 +238,9 @@ impl JohnnyAttackGoal {
             true,
             true,
             Some(|target: &LivingEntity, _world: &World| {
-                target.entity.entity_type.attackable.unwrap_or(true)
+                // ArmorStand overrides LivingEntity.attackable() to false even though EntityType.attackable is true.
+                target.entity.entity_type != &EntityType::ARMOR_STAND
+                    && target.entity.entity_type.attackable.unwrap_or(true)
             }),
         ))
     }
