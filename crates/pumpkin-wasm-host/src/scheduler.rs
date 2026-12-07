@@ -1,4 +1,4 @@
-use std::sync::{Arc, atomic::Ordering};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use pumpkin_core::server::Server;
 use pumpkin_wasm_host_common::{
@@ -14,17 +14,34 @@ use crate::runtime::v0_2_disabled;
 pub fn tick(scheduler: &TaskScheduler, server: &Arc<Server>) {
     let current_tick = server.tick_count.load(Ordering::Relaxed) as u64;
     for task in scheduler.take_due_tasks(current_tick) {
-        run_task(server, &task);
+        // Missed periods coalesce rather than accumulating guest calls.
+        if let Some(permit) = Flight::acquire(&task.in_flight) {
+            run_task(server, &task, permit);
+        }
         scheduler.reschedule(task, current_tick);
     }
 }
 
-fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
+// Own the permit in the future, including before its first poll. Drop releases
+// it on completion, error, panic or cancellation of the submitted future.
+struct Flight(Arc<AtomicBool>);
+impl Flight {
+    fn acquire(flag: &Arc<AtomicBool>) -> Option<Self> {
+        flag.compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .ok().map(|_| Self(Arc::clone(flag)))
+    }
+}
+impl Drop for Flight {
+    fn drop(&mut self) { self.0.store(false, Ordering::Release); }
+}
+
+fn run_task(server: &Arc<Server>, task: &ScheduledTask, permit: Flight) {
     let plugin = task.plugin.clone();
     let handler_id = task.handler_id;
     let server_clone = server.clone();
 
     server.spawn_task(async move {
+        let _permit = permit;
         let plugin_instance = plugin.plugin_instance.clone();
         let api_version = plugin.api_version;
         if let Err(error) = plugin
@@ -79,4 +96,25 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
             tracing::error!(handler_id, %error, "Wasm scheduled task failed");
         }
     });
+}
+
+#[cfg(test)]
+mod isolation_0039_tests {
+    use super::*;
+    #[test]
+    fn repeating_task_never_accumulates() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let first = Flight::acquire(&flag).expect("first callback");
+        for _ in 0..1000 { assert!(Flight::acquire(&flag).is_none()); }
+        drop(first);
+        assert!(Flight::acquire(&flag).is_some());
+    }
+    #[test]
+    fn dropping_unpolled_future_releases_permit() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let permit = Flight::acquire(&flag).expect("first callback");
+        let future = async move { let _permit = permit; };
+        drop(future);
+        assert!(Flight::acquire(&flag).is_some());
+    }
 }

@@ -188,12 +188,38 @@ impl PluginLoader for NativeWitPluginLoader {
     }
 }
 
+// Only the explicitly selected map component receives this separate runtime.
+// A process-lifetime runtime avoids dropping a Tokio runtime inside async code.
+// All game APIs retain their existing implementation and locking contracts.
+fn isolated_map_runtime(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()) == Some("minedmap-pumpkin.wasm")
+}
+fn map_runtime_handle() -> std::io::Result<tokio::runtime::Handle> {
+    static RUNTIME: std::sync::OnceLock<Result<tokio::runtime::Runtime, String>> = std::sync::OnceLock::new();
+    match RUNTIME.get_or_init(|| tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .thread_name("minedmap-wasm")
+        .enable_all()
+        .build().map_err(|e| e.to_string())) {
+        Ok(runtime) => Ok(runtime.handle().clone()),
+        Err(error) => Err(std::io::Error::other(error.clone())),
+    }
+}
+
 impl PluginLoader for WasmPluginLoader {
     fn load<'a>(&'a self, path: &'a Path) -> PluginLoadFuture<'a> {
         Box::pin(async {
             let path = path.to_owned();
 
-            let spawner = Arc::new(TokioSpawner::new(tokio::runtime::Handle::current()));
+            let handle = if isolated_map_runtime(&path) {
+                let handle = map_runtime_handle()
+                    .map_err(|error| LoaderError::WasmInitializationError(Box::new(error)))?;
+                tracing::info!("0039: MinedMap WASM store isolated on dedicated Tokio workers");
+                handle
+            } else {
+                tokio::runtime::Handle::current()
+            };
+            let spawner = Arc::new(TokioSpawner::new(handle));
             let runtime = PluginRuntime::new(
                 &path,
                 self.legacy_sync_reentry.clone(),
