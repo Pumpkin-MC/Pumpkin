@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:vindicator_johnny_attacks_non_player_mobs",
+  "max_ticks": 160,
+  "setup_ticks": 0
+}
