@@ -822,6 +822,12 @@ impl Level {
 
     /// Read an independent chunk from storage without generating terrain, adding tickets,
     /// or inserting it into loaded_chunks. Pending saves may be newer than the disk file.
+    pub async fn read_saved_chunk_nbt(&self, pos: Vector2<i32>) -> Result<Option<bytes::Bytes>, ChunkReadingError> {
+        let region = Vector2::new(pos.x.div_euclid(32), pos.y.div_euclid(32));
+        if !valid_saved_region(region) { return Err(ChunkReadingError::RegionIsInvalid); }
+        self.chunk_saver.saved_nbt(&self.level_folder, pos).await
+    }
+
     pub async fn read_saved_chunk(&self, pos: Vector2<i32>) -> Result<Option<SyncChunk>, ChunkReadingError> {
         let region = Vector2::new(pos.x.div_euclid(32), pos.y.div_euclid(32));
         if !valid_saved_region(region) { return Err(ChunkReadingError::RegionIsInvalid); }

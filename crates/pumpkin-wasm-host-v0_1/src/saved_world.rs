@@ -3,7 +3,6 @@ use std::{sync::Arc, time::Duration};
 use pumpkin_core::{plugin::permissions::WORLD_SAVED_READ, world::World};
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_wasm_host_common::state::PluginHostState;
-use pumpkin_world::chunk::format::anvil::SingleChunkDataSerializer;
 use wasmtime::component::{HasSelf, Linker};
 
 wasmtime::component::bindgen!({
@@ -69,20 +68,13 @@ impl Host for PluginHostState {
         -> wasmtime::Result<Result<Option<Vec<u8>>, ReadError>> {
         let world = match find_world(self, &world_id, &dimension) { Ok(w) => w, Err(e) => return Ok(Err(e)) };
         if !valid_region(chunk_x.div_euclid(32), chunk_z.div_euclid(32)) { return Ok(Err(ReadError::InvalidCoordinate)); }
-        let chunk = match tokio::time::timeout(IO_TIMEOUT, world.level.read_saved_chunk(Vector2::new(chunk_x, chunk_z))).await {
-            Ok(Ok(Some(chunk))) => chunk,
-            Ok(Ok(None)) => return Ok(Ok(None)),
-            Ok(Err(e)) => { tracing::warn!("saved-world read_chunk_nbt world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z}): {e:?}"); return Ok(Err(ReadError::StorageError)); },
-            Err(_) => { tracing::warn!("saved-world read_chunk_nbt timeout world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z})"); return Ok(Err(ReadError::Timeout)); },
-        };
-        // Serialize an independent storage snapshot, not a loaded-world resource.
-        // The size limit bounds the guest transfer, not the host decoder allocation.
-        let result = tokio::task::spawn_blocking(move || {
-            let bytes = chunk.to_bytes().map_err(|e| { tracing::warn!("saved-world serialize world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z}): {e:?}"); ReadError::StorageError })?;
-            if bytes.len() > MAX_NBT { return Err(ReadError::TooLarge); }
-            Ok(Some(bytes.to_vec()))
-        }).await;
-        Ok(result.unwrap_or_else(|e| { tracing::warn!("saved-world serialization task chunk=({chunk_x},{chunk_z}): {e:?}"); Err(ReadError::StorageError) }))
+        Ok(match tokio::time::timeout(IO_TIMEOUT, world.level.read_saved_chunk_nbt(Vector2::new(chunk_x, chunk_z))).await {
+            Ok(Ok(Some(bytes))) if bytes.len() > MAX_NBT => Err(ReadError::TooLarge),
+            Ok(Ok(Some(bytes))) => Ok(Some(bytes.to_vec())),
+            Ok(Ok(None)) => Ok(None),
+            Ok(Err(e)) => { tracing::warn!("saved-world raw read world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z}): {e:?}"); Err(ReadError::StorageError) },
+            Err(_) => { tracing::warn!("saved-world raw timeout world={world_id} dimension={dimension} chunk=({chunk_x},{chunk_z})"); Err(ReadError::Timeout) },
+        })
     }
 }
 
