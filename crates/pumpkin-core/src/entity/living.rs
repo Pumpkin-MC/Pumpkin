@@ -2688,8 +2688,22 @@ impl LivingEntity {
         {
             return;
         }
-        // TODO: vanilla `Entity.checkFallDamage` adds the landing move's `ya` before the ground
-        // check, so it counts towards the fall.
+        if !ground && height_difference >= 0.0 {
+            return;
+        }
+        let prevent_fall_damage =
+            self.should_prevent_fall_damage() || self.should_prevent_fall_damage_in_area();
+        // Vanilla `Entity.checkFallDamage` counts the landing move too.
+        if height_difference < 0.0 {
+            if !prevent_fall_damage {
+                let distance = self.entity.fall_distance.load();
+                self.entity
+                    .fall_distance
+                    .store(distance - f64::from(height_difference as f32));
+            } else if !ground {
+                self.entity.fall_distance.store(0.0);
+            }
+        }
         if ground {
             let fall_distance = self.entity.fall_distance.swap(0.0);
             if fall_distance > 0.0 {
@@ -2707,10 +2721,7 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if fall_distance <= 0.0
-                || self.should_prevent_fall_damage()
-                || self.should_prevent_fall_damage_in_area()
-            {
+            if fall_distance <= 0.0 || prevent_fall_damage {
                 return;
             }
             let world = self.entity.world.load();
@@ -2718,16 +2729,6 @@ impl LivingEntity {
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
-        } else if height_difference < 0.0 {
-            let new_fall_distance = if !self.should_prevent_fall_damage()
-                && !self.should_prevent_fall_damage_in_area()
-            {
-                let distance = self.entity.fall_distance.load();
-                distance - f64::from(height_difference as f32)
-            } else {
-                0.0
-            };
-            self.entity.fall_distance.store(new_fall_distance);
         }
     }
 
@@ -6646,6 +6647,51 @@ mod ai_step_tests {
         world.level.shutdown().await;
         assert_eq!(age, -19);
         assert_eq!(tick_count, 7);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fall_damage_tests {
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::world::BlockFlags;
+
+    use super::LivingEntity;
+    use crate::entity::Entity;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fall_damage_includes_the_landing_move() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(
+            &BlockPos::new(0, 63, 0),
+            pumpkin_data::Block::STONE.default_state.id,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        for (height, expected_health) in [(22.0, 1.0), (23.0, 0.0)] {
+            let living = LivingEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0 + height, 0.5),
+                &EntityType::ZOMBIE,
+            ));
+            living.entity.set_pos(Vector3::new(0.5, 65.5, 0.5));
+            living.fall(&living, 1.5 - height, false);
+            assert_eq!(living.entity.fall_distance.load(), height - 1.5);
+            living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
+            living.fall(&living, -1.5, true);
+            assert_eq!(living.health.load(), expected_health, "{height}");
+            assert_eq!(living.entity.fall_distance.load(), 0.0);
+        }
+        world.level.shutdown().await;
         Ok(())
     }
 }
