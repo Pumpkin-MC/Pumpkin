@@ -122,6 +122,11 @@ impl HostEntity for PluginHostState {
         Ok(entity.get_entity().head_yaw.load())
     }
 
+    fn get_body_yaw(&mut self, entity: Resource<Entity>) -> wasmtime::Result<f32> {
+        let entity = self.get(&entity)?;
+        Ok(entity.get_entity().body_yaw.load())
+    }
+
     fn is_on_ground(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
         let entity = self.get(&entity)?;
         Ok(entity

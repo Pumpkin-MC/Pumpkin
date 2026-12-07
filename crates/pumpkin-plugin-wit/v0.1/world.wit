@@ -409,10 +409,14 @@ interface %world {
 
         get-position: func() -> position;
         get-world: func() -> %world;
+        /// Whether the entity has been removed from its world.
+        is-removed: func() -> bool;
 
         get-yaw: func() -> f32;
         get-pitch: func() -> f32;
         get-head-yaw: func() -> f32;
+        /// The direction the body faces, which can lag behind the head and movement yaw.
+        get-body-yaw: func() -> f32;
 
         teleport: func(pos: position, world-ref: %world);
         set-velocity: func(velocity: position);
