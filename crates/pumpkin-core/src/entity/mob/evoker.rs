@@ -1,6 +1,9 @@
+use std::collections::HashSet;
 use std::f32::consts::TAU;
 use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Weak};
+
+use crossbeam::atomic::AtomicCell;
 
 use pumpkin_data::BlockDirection;
 use pumpkin_data::data_component_impl::EquipmentSlot;
@@ -20,6 +23,7 @@ use crate::entity::ai::behavior::fleeing::{self, Flee};
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::brain::BrainState;
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::ai::target_predicate::TargetPredicate;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::mob::vex::VexEntity;
@@ -42,6 +46,7 @@ use crate::entity::{
 };
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
+use crate::world::raid::Raid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -84,7 +89,7 @@ pub struct EvokerEntity {
     pub raider_data: RaiderData,
     spell_casting_tick_count: AtomicI32,
     current_spell: AtomicU8,
-    wololo_target_id: Arc<Mutex<Option<i32>>>,
+    wololo_target_id: AtomicCell<Option<i32>>,
 }
 
 impl EvokerEntity {
@@ -96,7 +101,7 @@ impl EvokerEntity {
             raider_data: RaiderData::default(),
             spell_casting_tick_count: AtomicI32::new(0),
             current_spell: AtomicU8::new(IllagerSpell::None as u8),
-            wololo_target_id: Arc::new(Mutex::new(None)),
+            wololo_target_id: AtomicCell::new(None),
         };
         let mob_arc = Arc::new(evoker);
         let mob_weak: Weak<Self> = Arc::downgrade(&mob_arc);
@@ -176,11 +181,7 @@ impl EvokerEntity {
     }
 
     fn wololo_target(&self) -> Option<Arc<dyn EntityBase>> {
-        let target_id = *self
-            .wololo_target_id
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let target_id = target_id?;
+        let target_id = self.wololo_target_id.load()?;
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
         world
@@ -208,7 +209,7 @@ impl Mob for EvokerEntity {
         if !matches!(
             reason,
             EntitySpawnReason::Patrol | EntitySpawnReason::Event | EntitySpawnReason::Structure
-        ) && rand::random::<f32>() < 0.06
+        ) && self.get_random().random::<f32>() < 0.06
             && self.can_be_leader()
         {
             self.set_patrol_leader(true);
@@ -226,7 +227,17 @@ impl Mob for EvokerEntity {
     }
 
     fn remove_when_far_away(&self, distance_sq: f64) -> bool {
-        if self.has_active_raid() {
+        if let Some(raid_id) = self.raider_data.raid_id.load()
+            && self
+                .get_entity()
+                .world
+                .load()
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(raid_id)
+                .is_some_and(Raid::is_active)
+        {
             return false;
         }
         !self.is_patrolling() || distance_sq > 16_384.0
@@ -253,27 +264,40 @@ impl Mob for EvokerEntity {
         _brain: Option<&BrainState>,
     ) -> Option<bool> {
         let self_id = self.get_entity().entity_id;
-        let other_entity = other.get_entity();
-        if other_entity.entity_id == self_id {
+        let is_direct_ally = |candidate: &dyn EntityBase| {
+            let candidate_entity = candidate.get_entity();
+            candidate_entity.entity_id == self_id
+                || (candidate_entity
+                    .entity_type
+                    .has_tag(&tag::EntityType::MINECRAFT_ILLAGER_FRIENDS)
+                    && self.get_team_name().is_none()
+                    && candidate.get_team_name().is_none())
+                || self.is_on_same_team(candidate)
+        };
+
+        if is_direct_ally(other) {
             return Some(true);
         }
-        if other_entity
-            .entity_type
-            .has_tag(&tag::EntityType::MINECRAFT_ILLAGER_FRIENDS)
-            && self.get_team_name().is_none()
-            && other.get_team_name().is_none()
-        {
-            return Some(true);
-        }
-        if let Some(vex) = other.cast_any().downcast_ref::<VexEntity>() {
-            let world = self.get_entity().world.load();
-            if let Some(owner) = vex.owner().get(&world)
-                && owner.get_entity().entity_id != other_entity.entity_id
-                && (owner.get_entity().entity_id == self_id
-                    || (self as &dyn EntityBase).is_allied_to(owner.as_ref()))
-            {
+
+        // Walk Vex owner chains iteratively so crafted owner cycles cannot recurse unboundedly.
+        let mut visited = HashSet::new();
+        visited.insert(other.get_entity().entity_id);
+        let world = self.get_entity().world.load();
+        let mut current = other
+            .cast_any()
+            .downcast_ref::<VexEntity>()
+            .and_then(|vex| vex.owner().get(&world));
+        while let Some(owner) = current {
+            if !visited.insert(owner.get_entity().entity_id) {
+                return None;
+            }
+            if is_direct_ally(owner.as_ref()) {
                 return Some(true);
             }
+            current = owner
+                .cast_any()
+                .downcast_ref::<VexEntity>()
+                .and_then(|vex| vex.owner().get(&world));
         }
         None
     }
@@ -432,7 +456,7 @@ impl EvokerAttackSpellGoal {
                 if !state.is_air()
                     && let Some(max_top) = state
                         .get_block_collision_shapes_at(&pos)
-                        .map(|shape| shape.max.y - f64::from(pos.0.y))
+                        .map(|shape| shape.max.y)
                         .reduce(f64::max)
                 {
                     y_offset = max_top;
@@ -460,15 +484,16 @@ impl EvokerAttackSpellGoal {
                 angle_rad.to_degrees(),
                 Some(evoker_ent),
             ));
-            world.spawn_entity(fangs);
-            let source: &dyn EntityBase = evoker;
-            world.emit_game_event_with_context(
-                GameEvent::EntityPlace.name(),
-                spawn_pos,
-                &GameEventContext {
-                    source_entity: Some(source),
-                },
-            );
+            if world.spawn_entity(fangs) {
+                let source: &dyn EntityBase = evoker;
+                world.emit_game_event_with_context(
+                    GameEvent::EntityPlace.name(),
+                    spawn_pos,
+                    &GameEventContext {
+                        source_entity: Some(source),
+                    },
+                );
+            }
         }
     }
 }
@@ -608,12 +633,18 @@ impl Goal for EvokerSummonSpellGoal {
         }
         let world = entity.world.load();
         let bb = entity.bounding_box.load().expand_all(16.0);
+        let mut vex_targeting =
+            TargetPredicate::create_non_attackable().set_base_max_distance(16.0);
+        vex_targeting.respects_visibility = false;
+        vex_targeting.use_distance_scaling_factor = false;
         let vex_count = world
             .get_entities_at_box(&bb)
             .iter()
             .filter(|e| {
                 *e.get_entity().entity_type == EntityType::VEX
-                    && e.get_living_entity().is_some_and(LivingEntity::is_alive)
+                    && e.get_living_entity().is_some_and(|living| {
+                        vex_targeting.test(&world, Some(&evoker.mob_entity.living_entity), living)
+                    })
             })
             .count();
         (mob.get_random().random_range(0..8) + 1) as usize > vex_count
@@ -682,27 +713,24 @@ impl Goal for EvokerSummonSpellGoal {
             vex.set_bound_origin(spawn_block);
             vex.set_limited_life(life_ticks);
 
-            if let Some(ref team_name) = evoker_team {
-                let mut scoreboard = world
-                    .scoreboard
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                scoreboard.add_player_to_team(
-                    &world,
-                    team_name,
-                    vex.get_entity().entity_uuid.to_string(),
+            let vex_uuid = vex.get_entity().entity_uuid.to_string();
+            if world.spawn_entity(vex) {
+                if let Some(ref team_name) = evoker_team {
+                    let mut scoreboard = world
+                        .scoreboard
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    scoreboard.add_player_to_team(&world, team_name, vex_uuid);
+                }
+                let source: &dyn EntityBase = evoker.as_ref();
+                world.emit_game_event_with_context(
+                    GameEvent::EntityPlace.name(),
+                    spawn_pos,
+                    &GameEventContext {
+                        source_entity: Some(source),
+                    },
                 );
             }
-
-            world.spawn_entity(vex);
-            let source: &dyn EntityBase = evoker.as_ref();
-            world.emit_game_event_with_context(
-                GameEvent::EntityPlace.name(),
-                spawn_pos,
-                &GameEventContext {
-                    source_entity: Some(source),
-                },
-            );
         }
     }
 }
@@ -742,13 +770,16 @@ impl Goal for EvokerWololoSpellGoal {
         }
 
         let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
+        let wololo_targeting = TargetPredicate::create_non_attackable().set_base_max_distance(16.0);
         let blue_sheep: Vec<i32> = world
             .get_entities_at_box(&bb)
             .into_iter()
             .filter_map(|cand| {
-                if *cand.get_entity().entity_type != EntityType::SHEEP
-                    || !cand.get_living_entity().is_some_and(LivingEntity::is_alive)
-                {
+                if *cand.get_entity().entity_type != EntityType::SHEEP {
+                    return None;
+                }
+                let living = cand.get_living_entity()?;
+                if !wololo_targeting.test(&world, Some(&evoker.mob_entity.living_entity), living) {
                     return None;
                 }
                 let sheep = cand.cast_any().downcast_ref::<SheepEntity>()?;
@@ -761,10 +792,7 @@ impl Goal for EvokerWololoSpellGoal {
         }
 
         let picked = blue_sheep[mob.get_random().random_range(0..blue_sheep.len())];
-        *evoker
-            .wololo_target_id
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(picked);
+        evoker.wololo_target_id.store(Some(picked));
         true
     }
 
@@ -794,10 +822,7 @@ impl Goal for EvokerWololoSpellGoal {
 
     fn stop(&mut self, _mob: &dyn Mob) {
         if let Some(evoker) = self.evoker.upgrade() {
-            *evoker
-                .wololo_target_id
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            evoker.wololo_target_id.store(None);
         }
     }
 
