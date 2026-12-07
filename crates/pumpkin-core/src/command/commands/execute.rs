@@ -60,6 +60,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
+use pumpkin_world::chunk::ChunkHeightmapType;
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -68,6 +69,9 @@ const PERMISSION: &str = "minecraft:command.execute";
 
 static ERROR_INVALID_DIMENSION: CommandErrorType<1> =
     CommandErrorType::new("argument.dimension.invalid", "argument.dimension.invalid");
+
+static ERROR_INVALID_HEIGHTMAP: CommandErrorType<1> =
+    CommandErrorType::new("argument.heightmap.invalid", "Invalid heightmap type: %s");
 
 const ERROR_CONDITIONAL_FAILED: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_EXECUTE_CONDITIONAL_FAIL,
@@ -157,14 +161,25 @@ fn execute_positioned_as_modifier(
 fn execute_positioned_over_modifier(
     context: &CommandContext,
 ) -> crate::command::node::RedirectModifierResult {
+    let heightmap_name = StringArgumentType::get(context, "heightmap")?;
+    let heightmap_type = match heightmap_name {
+        "world_surface" | "world_surface_wg" => ChunkHeightmapType::WorldSurface,
+        "motion_blocking" | "ocean_floor" | "ocean_floor_wg" => ChunkHeightmapType::MotionBlocking,
+        "motion_blocking_no_leaves" => ChunkHeightmapType::MotionBlockingNoLeaves,
+        _ => {
+            return Err(ERROR_INVALID_HEIGHTMAP
+                .create_without_context(TextComponent::text(heightmap_name.to_string())));
+        }
+    };
+
     let mut source = context.source.as_ref().clone();
     let pos = source.position;
     let block_x = pos.x.floor() as i32;
     let block_z = pos.z.floor() as i32;
 
     if let Some(ref world) = source.world {
-        let top_y = world.get_top_block(Vector2::new(block_x, block_z));
-        source.position.y = (top_y + 1) as f64;
+        source.position.y =
+            f64::from(world.get_surface_y_for_heightmap(heightmap_type, block_x, block_z));
     }
     Ok(vec![Arc::new(source)])
 }
@@ -1787,5 +1802,75 @@ mod tests {
                 assert!(!result.errors.is_empty(), "{input}");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn positioned_over_uses_heightmap_and_avoids_off_by_one_on_empty_columns() {
+        let folder = tempfile::tempdir().unwrap();
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(2, 63, 4, pumpkin_data::Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(2, 70, 4, pumpkin_data::Block::OAK_LEAVES.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+
+        let mut source = CommandSource::dummy();
+        source.world = Some(world.clone());
+        source.position = pumpkin_util::math::vector3::Vector3::new(2.5, -100.0, 4.5);
+        let source = Arc::new(source);
+
+        let mut dispatcher = CommandDispatcher::new();
+        register(&mut dispatcher, &PermissionRegistry::default());
+
+        fn last_context<'a, 'b>(root: &'a CommandContext<'b>) -> &'a CommandContext<'b> {
+            let mut ctx = root;
+            while let Some(ref next) = ctx.child {
+                ctx = next;
+            }
+            ctx
+        }
+
+        let parsed_surface =
+            dispatcher.parse_input("execute positioned over world_surface", &source);
+        assert!(
+            parsed_surface.errors.is_empty(),
+            "{:?}",
+            parsed_surface.errors
+        );
+        let ctx_surface = parsed_surface
+            .context
+            .build("execute positioned over world_surface");
+        let surface_sources = execute_positioned_over_modifier(last_context(&ctx_surface)).unwrap();
+        assert_eq!(surface_sources[0].position.y, 71.0);
+
+        let parsed_no_leaves =
+            dispatcher.parse_input("execute positioned over motion_blocking_no_leaves", &source);
+        assert!(
+            parsed_no_leaves.errors.is_empty(),
+            "{:?}",
+            parsed_no_leaves.errors
+        );
+        let ctx_no_leaves = parsed_no_leaves
+            .context
+            .build("execute positioned over motion_blocking_no_leaves");
+        let no_leaves_sources =
+            execute_positioned_over_modifier(last_context(&ctx_no_leaves)).unwrap();
+        assert_eq!(no_leaves_sources[0].position.y, 64.0);
+
+        // Empty column in loaded chunk should resolve to min_y (-64), not -63.
+        let mut empty_source = (*source).clone();
+        empty_source.position = pumpkin_util::math::vector3::Vector3::new(1.5, -100.0, 1.5);
+        let empty_source = Arc::new(empty_source);
+        let parsed_empty =
+            dispatcher.parse_input("execute positioned over world_surface", &empty_source);
+        let ctx_empty = parsed_empty
+            .context
+            .build("execute positioned over world_surface");
+        let empty_sources = execute_positioned_over_modifier(last_context(&ctx_empty)).unwrap();
+        assert_eq!(
+            empty_sources[0].position.y,
+            f64::from(world.dimension.min_y)
+        );
+
+        world.level.shutdown().await;
     }
 }
