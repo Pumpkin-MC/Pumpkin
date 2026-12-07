@@ -282,7 +282,7 @@ fn load_registry_dir_recursive(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_registry_dir_recursive(namespace, base_dir, &path, insert);
         } else if path
             .extension()

@@ -484,7 +484,7 @@ fn load_trades_recursive<S: std::hash::BuildHasher>(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_trades_recursive(namespace, base_dir, &path, registry);
         } else if path
             .extension()
@@ -534,7 +534,7 @@ fn load_trade_sets_recursive<S: std::hash::BuildHasher>(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_trade_sets_recursive(namespace, base_dir, &path, registry);
         } else if path
             .extension()
@@ -584,7 +584,7 @@ fn load_trade_tags_recursive<S: std::hash::BuildHasher>(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_trade_tags_recursive(namespace, base_dir, &path, registry);
         } else if path
             .extension()
