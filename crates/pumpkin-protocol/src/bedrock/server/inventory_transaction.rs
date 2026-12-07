@@ -1,4 +1,5 @@
 use std::io::{Error, ErrorKind, Read};
+use std::num::NonZero;
 
 use pumpkin_macros::packet;
 use pumpkin_util::math::position::BlockPos;
@@ -132,7 +133,7 @@ pub enum HandSlot {
     Offhand,
 }
 
-#[derive(Debug, PacketRead)]
+#[derive(Debug)]
 pub struct UseItemTransactionData {
     pub action_type: VarInt,
     pub trigger_type: u8,
@@ -141,11 +142,41 @@ pub struct UseItemTransactionData {
     pub hot_bar_slot: VarInt,
     pub hand: HandSlot,
     pub item_in_hand: NetworkItemDescriptor,
+    /// Optional server-assigned stack identity echoed by the client.
+    pub item_in_hand_network_id: Option<NonZero<i32>>,
     pub player_position: Vector3<f32>,
     pub click_position: Vector3<f32>,
     pub block_runtime_id: VarUInt,
     pub client_prediction: u8,
     pub client_cooldown_state: u8,
+}
+
+impl PacketRead for UseItemTransactionData {
+    fn read<R: Read>(buf: &mut R) -> Result<Self, Error> {
+        let action_type = VarInt::read(buf)?;
+        let trigger_type = u8::read(buf)?;
+        let block_position = BlockPos::read(buf)?;
+        let block_face = u8::read(buf)?;
+        let hot_bar_slot = VarInt::read(buf)?;
+        let hand = HandSlot::read(buf)?;
+        let (item_in_hand, item_in_hand_network_id) =
+            NetworkItemDescriptor::read_with_network_id(buf)?;
+        Ok(Self {
+            action_type,
+            trigger_type,
+            block_position,
+            block_face,
+            hot_bar_slot,
+            hand,
+            item_in_hand,
+            item_in_hand_network_id,
+            player_position: Vector3::read(buf)?,
+            click_position: Vector3::read(buf)?,
+            block_runtime_id: VarUInt::read(buf)?,
+            client_prediction: u8::read(buf)?,
+            client_cooldown_state: u8::read(buf)?,
+        })
+    }
 }
 
 #[derive(Debug, PacketRead)]
@@ -256,6 +287,7 @@ mod tests {
         assert_eq!(data.action_type.0, 0);
         assert_eq!(data.hand, HandSlot::Offhand);
         assert_eq!(data.item_in_hand.id.0, 0);
+        assert_eq!(data.item_in_hand_network_id, None);
         assert_eq!(data.block_face, 3);
         assert!(reader.is_empty());
     }
@@ -266,10 +298,10 @@ mod tests {
             0x00, 0x00, 0x02, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x3a, 0x00, 0x01, 0x00, 0x00,
             0x00, 0xfd, 0x59, 0x0a, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
             0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x01, 0xa6, 0x05, 0x7e, 0xd9,
-            0x06, 0x01, 0x04, 0x00, 0x3a, 0x00, 0x01, 0x00, 0x00, 0x00, 0xfd, 0x59, 0x0a, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5f, 0x0f, 0xaa, 0x43, 0x72,
-            0x3d, 0x83, 0x42, 0xb8, 0x39, 0xd5, 0xc3, 0x00, 0x16, 0x15, 0x3f, 0x00, 0x00, 0x80,
-            0x3f, 0x00, 0xc8, 0x81, 0x3e, 0xb6, 0x5e, 0x01, 0x00,
+            0x06, 0x01, 0x04, 0x00, 0x3a, 0x00, 0x01, 0x00, 0x00, 0x01, 0x54, 0xfd, 0x59, 0x0a,
+            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x5f, 0x0f, 0xaa, 0x43,
+            0x72, 0x3d, 0x83, 0x42, 0xb8, 0x39, 0xd5, 0xc3, 0x00, 0x16, 0x15, 0x3f, 0x00, 0x00,
+            0x80, 0x3f, 0x00, 0xc8, 0x81, 0x3e, 0xb6, 0x5e, 0x01, 0x00,
         ];
         let mut reader = payload.as_slice();
         let packet = SInventoryTransaction::read(&mut reader).unwrap();
@@ -286,6 +318,7 @@ mod tests {
         assert_eq!(data.hand, HandSlot::Mainhand);
         assert_eq!(data.item_in_hand.id.0, 58);
         assert_eq!(data.item_in_hand.stack_size, 1);
+        assert_eq!(data.item_in_hand_network_id.map(NonZero::get), Some(42));
         assert_eq!(data.item_in_hand.block_runtime_id.0, 11_517);
         assert!(reader.is_empty());
     }

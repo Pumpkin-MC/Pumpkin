@@ -9004,6 +9004,9 @@ fn block_entity_nbt(block_entity: &dyn BlockEntity) -> NbtCompound {
 }
 
 #[cfg(test)]
+mod placement_tests;
+
+#[cfg(test)]
 mod tests {
     use pumpkin_data::{
         Block,

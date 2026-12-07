@@ -2,6 +2,12 @@
 use super::*;
 use crate::item::registry::should_try_block_placement;
 use pumpkin_data::block_properties::BlockProperties;
+use pumpkin_inventory::screen_handler::OFF_HAND_SCREEN_SLOT;
+use pumpkin_protocol::{
+    codec::item_stack_seralizer::ItemStackSerializer, java::client::play::CSetContainerSlot,
+};
+
+const HOTBAR_SCREEN_START: usize = 36;
 
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
@@ -20,8 +26,6 @@ impl JavaClient {
         let position = use_item_on.position;
         let cursor_pos = use_item_on.cursor_pos;
 
-        let mut should_try_decrement = false;
-
         if !player.can_interact_with_block_at(&position, 1.0) {
             // TODO: maybe log?
             return Err(BlockPlacingError::BlockOutOfReach);
@@ -35,7 +39,8 @@ impl JavaClient {
             return Err(BlockPlacingError::InvalidHand);
         };
 
-        if player.gamemode.load() == GameMode::Spectator {
+        let mode = player.gamemode.load();
+        if mode == GameMode::Spectator {
             let entity = &player.get_entity();
             let world = entity.world.load_full();
             let block = world.get_block(&position);
@@ -75,14 +80,43 @@ impl JavaClient {
         let held_item_empty = held_item.is_empty();
         let off_hand_item_empty = off_hand_item.is_empty();
 
-        let mut item = inventory.get_stack_in_hand(hand);
+        let slot_index = if matches!(hand, Hand::Right) {
+            inventory.get_selected_slot() as usize
+        } else {
+            PlayerInventory::OFF_HAND_SLOT
+        };
+        let mut item = inventory.get_slot(slot_index);
         let before = item.clone();
-        let item_id = item.item.id;
-        player.increment_stat(StatisticCategory::Used, item_id as i32, 1);
-
         let entity = &player.get_entity();
         let world = entity.world.load_full();
         let block = world.get_block(&position);
+        let placement_item = !before.is_empty() && Block::from_item_id(before.item.id).is_some();
+        let placement_context_is_current = || {
+            Arc::ptr_eq(&world, &player.world())
+                && player.gamemode.load() == mode
+                && (matches!(hand, Hand::Left)
+                    || inventory.get_selected_slot() as usize == slot_index)
+        };
+        let source_is_current = || {
+            let current = inventory.get_slot(slot_index);
+            current.uid == before.uid && current.are_equal(&before)
+        };
+        let can_try_placement = || {
+            placement_context_is_current()
+                && source_is_current()
+                && world.get_block(&position) == block
+        };
+        let repair_prediction = || {
+            if mode != GameMode::Creative {
+                repair_placement_slot(player, slot_index);
+            }
+        };
+
+        player.increment_stat(StatisticCategory::Used, i32::from(before.item.id), 1);
+        if placement_item && !can_try_placement() {
+            repair_prediction();
+            return Ok(());
+        }
 
         let event = PlayerInteractEvent::new(
             player,
@@ -100,20 +134,21 @@ impl JavaClient {
                     position,
                     VarInt(i32::from(state_id.as_u16())),
                 ));
+                if placement_item {
+                    repair_prediction();
+                }
                 return Ok(());
             }
         }}
+        if placement_item && !can_try_placement() {
+            repair_prediction();
+            return Ok(());
+        }
 
         let equipment_slot = if matches!(hand, Hand::Right) {
             EquipmentSlot::MAIN_HAND
         } else {
             EquipmentSlot::OFF_HAND
-        };
-
-        let slot_index = if matches!(hand, Hand::Right) {
-            inventory.get_selected_slot() as usize
-        } else {
-            PlayerInventory::OFF_HAND_SLOT
         };
 
         let sneaking = player.get_entity().is_sneaking();
@@ -133,7 +168,7 @@ impl JavaClient {
             );
             if result.consumes_action() {
                 trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
-                sync_used_hand_item(player, hand, slot_index, &before, item);
+                sync_used_hand_item(player, hand, slot_index, &before, &item);
 
                 if matches!(result, BlockActionResult::SuccessServer) {
                     player.swing_hand(hand, true);
@@ -147,26 +182,51 @@ impl JavaClient {
             // If the hand is empty we stop here
             return Ok(());
         }
+        if placement_item && !can_try_placement() {
+            repair_prediction();
+            return Ok(());
+        }
 
         let item_result = server
             .item_registry
             .use_on_block(&mut item, player, position, face, cursor_pos, block, server);
 
-        if should_try_block_placement(&item_result) {
-            // Check if the item is a block, because not every item can be placed :D
-            let item_id = item.item.id;
-            if let Some(block) = Block::from_item_id(item_id) {
-                should_try_decrement =
-                    Self::run_is_block_place(player, block, server, use_item_on, position, face)?;
+        if should_try_block_placement(&item_result)
+            && !item.is_empty()
+            && let Some(placed_block) = Block::from_item_id(item.item.id)
+        {
+            if !can_try_placement() {
+                repair_prediction();
+                return Ok(());
             }
-        }
 
-        if should_try_decrement {
-            // TODO: Config
-            // Decrease block count
-            if player.gamemode.load() != GameMode::Creative {
+            if mode != GameMode::Creative {
                 item.decrement(1);
             }
+            let changed = !item.are_equal(&before);
+            let placed = Self::run_is_block_place(
+                player,
+                placed_block,
+                server,
+                use_item_on,
+                face,
+                &before,
+                || {
+                    placement_context_is_current()
+                        && if changed {
+                            inventory.replace_slot_if_same(slot_index, &before, item.clone())
+                        } else {
+                            source_is_current()
+                        }
+                },
+            );
+            if !matches!(placed, Ok(true)) {
+                repair_prediction();
+            } else if changed {
+                trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
+                publish_used_hand_item(player, hand, slot_index, &before, &item);
+            }
+            return placed.map(|_| ());
         }
 
         if item_result.consumes_action() || !item.are_equal(&before) {
@@ -177,7 +237,7 @@ impl JavaClient {
             player.swing_hand(hand, true);
         }
 
-        sync_used_hand_item(player, hand, slot_index, &before, item);
+        sync_used_hand_item(player, hand, slot_index, &before, &item);
 
         Ok(())
     }
@@ -240,13 +300,20 @@ impl JavaClient {
         block: &'static Block,
         server: &Arc<Server>,
         use_item_on: &SUseItemOn,
-        location: BlockPos,
         face: BlockDirection,
+        source_stack: &ItemStack,
+        commit_item: impl Fn() -> bool,
     ) -> Result<bool, BlockPlacingError> {
-        match server
-            .block_registry
-            .place_block(player, block, server, use_item_on, location, face)
-        {
+        match server.block_registry.place_block_with_commit(
+            player,
+            block,
+            server,
+            use_item_on,
+            use_item_on.position,
+            face,
+            Some(source_stack),
+            commit_item,
+        ) {
             Ok(Some((final_block_pos, new_state))) => {
                 player.try_send_client_packet(&CBlockUpdate::new(
                     final_block_pos,
@@ -300,16 +367,29 @@ fn sync_used_hand_item(
     hand: Hand,
     slot_index: usize,
     before: &ItemStack,
-    after: ItemStack,
+    after: &ItemStack,
 ) {
-    if after.are_equal(before) {
+    if after.are_equal(before)
+        || !player
+            .inventory()
+            .replace_slot_if_same(slot_index, before, after.clone())
+    {
         return;
     }
+    publish_used_hand_item(player, hand, slot_index, before, after);
+}
 
+fn publish_used_hand_item(
+    player: &Player,
+    hand: Hand,
+    slot_index: usize,
+    before: &ItemStack,
+    after: &ItemStack,
+) {
     // Broadcast the break entity status before the slot sync; the client
     // needs the old item texture in the slot for break particles.
     if before.is_damageable() && after.is_empty() {
-        let slot = if slot_index == player.inventory.get_selected_slot() as usize {
+        let slot = if matches!(hand, Hand::Right) {
             &EquipmentSlot::MAIN_HAND
         } else {
             &EquipmentSlot::OFF_HAND
@@ -322,6 +402,31 @@ fn sync_used_hand_item(
         );
     }
 
-    player.inventory().set_stack_in_hand(hand, after.clone());
-    player.sync_hand_slot(slot_index, after);
+    player.sync_hand_slot(slot_index, player.inventory().get_slot(slot_index));
+}
+
+fn repair_placement_slot(player: &Player, slot_index: usize) {
+    let screen_slot = if slot_index == PlayerInventory::OFF_HAND_SLOT {
+        OFF_HAND_SCREEN_SLOT as i16
+    } else {
+        (HOTBAR_SCREEN_START + slot_index) as i16
+    };
+    let (screen_id, revision) = {
+        let screen = player
+            .player_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (
+            screen.sync_id() as i8,
+            screen.get_behaviour().next_revision() as i32,
+        )
+    };
+    // The client may have spent an item locally even when the server slot did not change.
+    let stack = ItemStackSerializer::from(player.inventory().get_slot(slot_index));
+    player.try_send_client_packet(&CSetContainerSlot::new(
+        screen_id,
+        revision,
+        screen_slot,
+        &stack,
+    ));
 }
