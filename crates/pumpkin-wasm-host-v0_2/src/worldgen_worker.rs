@@ -48,7 +48,7 @@ const SECTION_VOLUME: usize = 16 * 16 * 16;
 const COLUMN_COUNT: usize = 16 * 16;
 /// `{ u8 x, u8 z, u16 state_id, i32 y }`
 const BLOCK_ENTRY_SIZE: usize = 8;
-/// `{ i32 dx, i32 y, i32 dz, u16 state_id, u16 pad }`
+/// `{ i8 dx, i8 dz, u16 state_id, i32 y }`
 const NEIGHBOR_ENTRY_SIZE: usize = 8;
 
 #[derive(Clone, Copy, Debug)]

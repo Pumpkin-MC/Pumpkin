@@ -1247,12 +1247,12 @@ interface %world {
     }
 
     /// Phases a worldgen overlay runs in, after the world's base generator.
-    record overlay-phases {
-        biomes: bool,
-        noise: bool,
-        surface: bool,
-        carvers: bool,
-        features: bool,
+    flags overlay-phases {
+        biomes,
+        noise,
+        surface,
+        carvers,
+        features,
     }
 
     /// Per-stage routing configuration for a hybrid chunk generator.

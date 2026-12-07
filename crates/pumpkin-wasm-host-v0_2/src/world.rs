@@ -3330,15 +3330,16 @@ fn convert_generator_phases(
     }
 }
 
-const fn convert_overlay_phases(
+fn convert_overlay_phases(
     phases: pumpkin::plugin::world::OverlayPhases,
 ) -> pumpkin_world::generation::generator::OverlayPhases {
+    use pumpkin::plugin::world::OverlayPhases;
     pumpkin_world::generation::generator::OverlayPhases {
-        biomes: phases.biomes,
-        noise: phases.noise,
-        surface: phases.surface,
-        carvers: phases.carvers,
-        features: phases.features,
+        biomes: phases.contains(OverlayPhases::BIOMES),
+        noise: phases.contains(OverlayPhases::NOISE),
+        surface: phases.contains(OverlayPhases::SURFACE),
+        carvers: phases.contains(OverlayPhases::CARVERS),
+        features: phases.contains(OverlayPhases::FEATURES),
     }
 }
 
