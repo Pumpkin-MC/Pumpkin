@@ -1,4 +1,4 @@
-use super::{Controls, Goal, to_goal_ticks};
+use super::{Controls, Goal, GoalReach, to_goal_ticks};
 use crate::entity::EntityBase;
 use crate::entity::mob::Mob;
 use pumpkin_util::math::vector3::Vector3;
@@ -24,6 +24,19 @@ impl LeapAtTargetGoal {
 }
 
 impl Goal for LeapAtTargetGoal {
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<GoalReach> {
+        let mut links = Vec::new();
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            links.push(target.get_entity().entity_id);
+        }
+        if let Some(target) = mob.get_mob_entity().get_target() {
+            links.push(target.get_entity().entity_id);
+        }
+        Some(GoalReach {
+            links,
+            ..GoalReach::default()
+        })
+    }
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         if mob.get_controlling_passenger().is_some() {
             return false;

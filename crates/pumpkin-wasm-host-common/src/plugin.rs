@@ -1,4 +1,7 @@
-use std::{any::Any, sync::Arc};
+use std::{
+    any::Any,
+    sync::{Arc, OnceLock},
+};
 use thiserror::Error;
 
 use crate::{concurrent_store::LegacyStore, scheduler::TaskScheduler};
@@ -286,8 +289,8 @@ impl std::fmt::Display for PluginApiVersion {
 }
 
 pub struct WasmPlugin {
-    pub name: String,
-    pub version: String,
+    // Native WIT bootstrap needs the runtime handle before it can provide metadata.
+    pub identity: OnceLock<(String, String)>,
     /// The guest exports of the plugin, as generated for `api_version`.
     pub plugin_instance: Arc<dyn Any + Send + Sync>,
     pub api_version: PluginApiVersion,
@@ -297,6 +300,22 @@ pub struct WasmPlugin {
 }
 
 impl WasmPlugin {
+    /// The plugin name, or an initialization label until metadata is available.
+    #[must_use]
+    pub fn name(&self) -> &str {
+        self.identity
+            .get()
+            .map_or("being initialized", |(name, _)| name.as_str())
+    }
+
+    /// The plugin version, or `unknown` until metadata is available.
+    #[must_use]
+    pub fn version(&self) -> &str {
+        self.identity
+            .get()
+            .map_or("unknown", |(_, version)| version.as_str())
+    }
+
     /// Logs the skipped callback and returns `true` if the plugin store is stopped.
     #[must_use]
     pub fn report_stopped(&self, operation: &str) -> bool {
@@ -305,8 +324,8 @@ impl WasmPlugin {
         }
         tracing::error!(
             "Plugin \"{}\" ({}) is stopped; skipped {}.",
-            pumpkin_core::plugin::error::inline(&self.name),
-            pumpkin_core::plugin::error::inline(&self.version),
+            pumpkin_core::plugin::error::inline(self.name()),
+            pumpkin_core::plugin::error::inline(self.version()),
             pumpkin_core::plugin::error::inline(operation)
         );
         true
@@ -317,8 +336,8 @@ impl WasmPlugin {
         use pumpkin_core::plugin::error;
         let headline = format!(
             "Plugin \"{}\" ({}) failed during {}.",
-            error::inline(&self.name),
-            error::inline(&self.version),
+            error::inline(self.name()),
+            error::inline(self.version()),
             error::inline(operation)
         );
         let stopped = self.store.state().is_terminal()

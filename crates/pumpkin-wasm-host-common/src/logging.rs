@@ -12,6 +12,7 @@ pub fn format_plugin_message(state: &PluginHostState, text: &str) -> String {
         .plugin
         .as_ref()
         .and_then(std::sync::Weak::upgrade)
+        .and_then(|plugin| plugin.identity.get().cloned())
         .map_or_else(
             || match (&state.name, &state.plugin_file) {
                 (Some(name), _) => format!("\"{}\"", error::inline(name)),
@@ -27,13 +28,7 @@ pub fn format_plugin_message(state: &PluginHostState, text: &str) -> String {
                 ),
                 _ => "being initialized".into(),
             },
-            |plugin| {
-                format!(
-                    "\"{}\" ({})",
-                    error::inline(&plugin.name),
-                    error::inline(&plugin.version)
-                )
-            },
+            |(name, version)| format!("\"{}\" ({})", error::inline(&name), error::inline(&version)),
         );
     format!("Plugin {identity} reported: {}", error::sanitize(text))
 }

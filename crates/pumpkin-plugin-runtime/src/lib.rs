@@ -358,6 +358,10 @@ mod tests {
     }
 
     fn sync_reentry_component() -> Vec<u8> {
+        host_call_component(false)
+    }
+
+    fn host_call_component(async_functions: bool) -> Vec<u8> {
         let mut module = Module::new();
         let mut types = TypeSection::new();
         types.ty().function([], []);
@@ -385,6 +389,7 @@ mod tests {
         let mut component = ComponentBuilder::default();
         let (function_type, mut function) = component.type_function(Some("run-type"));
         function
+            .async_(async_functions)
             .params([] as [(&str, PrimitiveValType); 0])
             .result(None);
         let imported = component.import("host", ComponentTypeRef::Func(function_type));
@@ -583,47 +588,64 @@ mod tests {
         assert!(rejected.to_string().contains("shutting down"));
     }
 
-    async fn shutdown_waits_for_joined_store_background_tasks(mode: StoreMode) {
-        let store = TestStore::new(test_store(mode), mode).await;
+    async fn shutdown_waits_for_background_component_call() {
+        let engine = test_engine(StoreMode::Concurrent);
+        let component = Component::new(&engine, host_call_component(true)).expect("test component");
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let task_started = Arc::clone(&started);
-        let task_release = Arc::clone(&release);
-
-        // The guest call returns at once and leaves a task running in the Store's event loop.
-        store
-            .call_guest(move |scope| {
-                let accessor = scope.accessor().expect("concurrent store scope");
-                let spawned = accessor.spawn(async move |_accessor| {
-                    task_started.notify_one();
-                    task_release.notified().await;
-                    Ok(())
-                });
+        let finished = Arc::new(AtomicBool::new(false));
+        let host_started = Arc::clone(&started);
+        let host_release = Arc::clone(&release);
+        let host_finished = Arc::clone(&finished);
+        let mut linker = Linker::<TestHostState>::new(&engine);
+        linker
+            .root()
+            .func_wrap_concurrent("host", move |_, ()| {
+                let started = Arc::clone(&host_started);
+                let release = Arc::clone(&host_release);
+                let finished = Arc::clone(&host_finished);
                 Box::pin(async move {
-                    spawned?;
+                    started.notify_one();
+                    release.notified().await;
+                    finished.store(true, Ordering::Release);
                     Ok(())
                 })
             })
+            .expect("link guest gate");
+        let mut wasm_store = Store::new(&engine, TestHostState);
+        let instance = linker
+            .instantiate_async(&mut wasm_store, &component)
             .await
-            .expect("spawn background task");
+            .expect("instantiate test component");
+        let run = instance
+            .get_typed_func::<(), ()>(&mut wasm_store, "run")
+            .expect("run export");
+        let store = TestStore::new(wasm_store, StoreMode::Concurrent).await;
+
+        // Return from the setup call while the component call is still pending.
+        store
+            .call_guest(move |scope| {
+                let accessor = scope.accessor().expect("concurrent store scope");
+                let task =
+                    accessor.spawn(async move |accessor| run.call_concurrent(accessor, ()).await);
+                Box::pin(async move { task.map(drop) })
+            })
+            .await
+            .expect("spawn background component call");
         started.notified().await;
 
-        let shutdown_store = store.clone();
-        let shutdown = tokio::spawn(async move {
-            shutdown_store
-                .shutdown(|_| Box::pin(async move { Ok(()) }))
-                .await
-        });
-        for _ in 0..16 {
-            tokio::task::yield_now().await;
-        }
-        assert!(!shutdown.is_finished());
-
-        release.notify_one();
-        shutdown
+        // The shutdown drain must keep polling the guest after unload wakes it.
+        store
+            .shutdown(move |_| {
+                release.notify_one();
+                Box::pin(async { Ok(()) })
+            })
             .await
-            .expect("shutdown task")
-            .expect("shutdown result");
+            .expect("shut down test store");
+        assert!(
+            finished.load(Ordering::Acquire),
+            "shutdown returned before the background component call got past its gate"
+        );
     }
 
     async fn explicit_discard_drains_accepted_work(mode: StoreMode) {
@@ -1474,7 +1496,7 @@ mod tests {
                 explicit_discard_drains_accepted_work(mode).await;
                 owner_drop_drains_accepted_work(mode).await;
             }
-            shutdown_waits_for_joined_store_background_tasks(StoreMode::Concurrent).await;
+            shutdown_waits_for_background_component_call().await;
             shutdown_reentry_scenario().await;
         })
         .await
@@ -1844,6 +1866,41 @@ mod tests {
             later_error.to_string().contains("wasm backtrace"),
             "{later_error}"
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn native_export_failure_retains_its_typed_cause_for_later_calls() {
+        let mode = StoreMode::Concurrent;
+        let store = TestStore::new(test_store(mode), mode).await;
+        let failure = store
+            .call_guest(|mut guest| {
+                Box::pin(async move {
+                    guest
+                        .call_native_concurrent(|| {
+                            Err::<(), _>(
+                                wasmtime::Error::new(std::io::Error::from(
+                                    std::io::ErrorKind::PermissionDenied,
+                                ))
+                                .context("native export failed"),
+                            )
+                        })
+                        .await
+                })
+            })
+            .await
+            .expect_err("native export should fail");
+        let later = store
+            .call(|_| ())
+            .await
+            .expect_err("later calls should retain the native failure");
+        for failure in [&failure, &later] {
+            let source = super::guest_call_error(failure);
+            assert_eq!(source.to_string(), "native export failed");
+            assert_eq!(
+                source.downcast_ref::<std::io::Error>().unwrap().kind(),
+                std::io::ErrorKind::PermissionDenied
+            );
+        }
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

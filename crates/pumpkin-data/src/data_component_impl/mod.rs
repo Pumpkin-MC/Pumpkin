@@ -902,6 +902,26 @@ mod tests {
     }
 
     #[test]
+    fn custom_name_round_trip() {
+        assert_round_trip(
+            CustomNameImpl {
+                name: TextComponent::text("color me"),
+            },
+            CustomNameImpl::read_data,
+        );
+
+        // Styled names must not be modified after being a component, not coerced to a string
+        let styled = CustomNameImpl {
+            name: TextComponent::text("color me")
+                .color_named(NamedColor::Aqua)
+                .italic(),
+        };
+
+        assert!(matches!(styled.write_data(), NbtTag::Compound(_)));
+        assert_round_trip(styled, CustomNameImpl::read_data);
+    }
+
+    #[test]
     fn lore_round_trip() {
         assert_round_trip(
             LoreImpl {
