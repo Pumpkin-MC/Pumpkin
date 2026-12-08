@@ -405,12 +405,14 @@ impl Goal for NearestHealableRaiderTargetGoal {
     }
 
     fn start(&mut self, mob: &dyn Mob) {
-        if let Some(witch) = mob.cast_any().downcast_ref::<WitchEntity>() {
+        self.target_goal.start(mob);
+        if mob.get_mob_entity().get_target().is_some()
+            && let Some(witch) = mob.cast_any().downcast_ref::<WitchEntity>()
+        {
             witch
                 .heal_cooldown
                 .store(to_goal_ticks(HEAL_RAIDERS_COOLDOWN), Ordering::Relaxed);
         }
-        self.target_goal.start(mob);
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
