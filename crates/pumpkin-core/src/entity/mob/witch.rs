@@ -460,9 +460,7 @@ impl Mob for WitchEntity {
         reason: EntitySpawnReason,
         group_data: Option<SpawnGroupData>,
     ) -> Option<SpawnGroupData> {
-        if reason != EntitySpawnReason::Natural {
-            self.set_can_join_raid(true);
-        }
+        self.set_can_join_raid(reason != EntitySpawnReason::Natural);
         self.finalize_patrol_spawn(reason);
         self.default_finalize_spawn(world, group_data)
     }

@@ -12,6 +12,7 @@ use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+use pumpkin_world::world_info::data_files::{RaidSaveEntry, RaidsData};
 
 use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
@@ -36,6 +37,17 @@ impl RaidStatus {
             Self::Victory => "victory",
             Self::Loss => "loss",
             Self::Stopped => "stopped",
+        }
+    }
+
+    #[must_use]
+    pub fn from_serialized_name(name: &str) -> Option<Self> {
+        match name {
+            "ongoing" => Some(Self::Ongoing),
+            "victory" => Some(Self::Victory),
+            "loss" => Some(Self::Loss),
+            "stopped" => Some(Self::Stopped),
+            _ => None,
         }
     }
 }
@@ -110,12 +122,17 @@ impl Raid {
     pub const MAX_RAID_OMEN_LEVEL: i32 = 5;
 
     #[must_use]
-    pub fn new(id: i32, center: BlockPos, difficulty: Difficulty) -> Self {
+    fn default_bossbar() -> Bossbar {
         let mut bossbar = Bossbar::new(TextComponent::translate("event.minecraft.raid", []));
         bossbar.color = BossbarColor::Red;
         bossbar.division = BossbarDivisions::Notches10;
         bossbar.health = 0.0;
+        bossbar
+    }
 
+    #[must_use]
+    pub fn new(id: i32, center: BlockPos, difficulty: Difficulty) -> Self {
+        let bossbar = Self::default_bossbar();
         let num_groups = Self::get_num_groups(difficulty);
 
         Self {
@@ -138,6 +155,51 @@ impl Raid {
             heroes_of_the_village: HashSet::new(),
             players_in_raid: HashSet::new(),
             wave_spawn_pos: None,
+        }
+    }
+
+    #[must_use]
+    pub fn from_save_entry(entry: RaidSaveEntry) -> Option<Self> {
+        let status = RaidStatus::from_serialized_name(&entry.status)?;
+        Some(Self {
+            id: entry.id,
+            center: BlockPos::new(entry.center[0], entry.center[1], entry.center[2]),
+            status,
+            active: entry.active,
+            started: entry.started,
+            ticks_active: u64::try_from(entry.ticks_active).unwrap_or(0),
+            raid_omen_level: entry.raid_omen_level.clamp(0, Self::MAX_RAID_OMEN_LEVEL),
+            groups_spawned: entry.groups_spawned.max(0),
+            num_groups: entry.group_count.max(0),
+            raid_cooldown_ticks: entry.cooldown_ticks.max(0),
+            post_raid_ticks: entry.post_raid_ticks.max(0),
+            celebration_ticks: 0,
+            total_health: entry.total_health.max(0.0),
+            bossbar: Self::default_bossbar(),
+            group_to_leader_map: HashMap::new(),
+            group_raider_map: HashMap::new(),
+            heroes_of_the_village: entry.heroes_of_the_village.into_iter().collect(),
+            players_in_raid: HashSet::new(),
+            wave_spawn_pos: None,
+        })
+    }
+
+    #[must_use]
+    pub fn to_save_entry(&self) -> RaidSaveEntry {
+        RaidSaveEntry {
+            id: self.id,
+            started: self.started,
+            active: self.active,
+            ticks_active: i64::try_from(self.ticks_active).unwrap_or(i64::MAX),
+            raid_omen_level: self.raid_omen_level,
+            groups_spawned: self.groups_spawned,
+            cooldown_ticks: self.raid_cooldown_ticks,
+            post_raid_ticks: self.post_raid_ticks,
+            total_health: self.total_health,
+            group_count: self.num_groups,
+            status: self.status.get_serialized_name().to_string(),
+            center: [self.center.0.x, self.center.0.y, self.center.0.z],
+            heroes_of_the_village: self.heroes_of_the_village.iter().copied().collect(),
         }
     }
 
@@ -287,6 +349,15 @@ impl Raid {
         self.heroes_of_the_village.insert(killer_uuid);
     }
 
+    #[must_use]
+    pub fn get_leader(&self, wave: i32) -> Option<Uuid> {
+        self.group_to_leader_map.get(&wave).copied()
+    }
+
+    pub fn set_leader(&mut self, wave: i32, uuid: Uuid) {
+        self.group_to_leader_map.insert(wave, uuid);
+    }
+
     pub fn remove_leader(&mut self, wave: i32) {
         self.group_to_leader_map.remove(&wave);
     }
@@ -408,12 +479,10 @@ impl Raid {
                 {
                     if !leader_set && raider.can_be_leader() {
                         raider.set_patrol_leader(true);
-                        let banner = create_ominous_banner();
-                        let living = &mob.get_mob_entity().living_entity;
-                        if let Ok(mut equipment) = living.entity_equipment.try_lock() {
-                            equipment.put(&EquipmentSlot::HEAD, banner.clone());
-                        }
-                        living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
+                        mob.get_mob_entity().set_item_slot_and_drop_when_killed(
+                            &EquipmentSlot::HEAD,
+                            create_ominous_banner(),
+                        );
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
                     }
@@ -745,6 +814,35 @@ pub struct Raids {
 }
 
 impl Raids {
+    #[must_use]
+    pub fn from_save_data(data: RaidsData) -> Self {
+        let mut raid_map = HashMap::with_capacity(data.raids.len());
+        let mut max_id = 0;
+        for entry in data.raids {
+            if let Some(raid) = Raid::from_save_entry(entry) {
+                max_id = max_id.max(raid.id);
+                raid_map.insert(raid.id, raid);
+            }
+        }
+        Self {
+            raid_map,
+            next_id: data.next_id.max(max_id).max(1),
+            tick_counter: u64::try_from(data.tick).unwrap_or(0),
+        }
+    }
+
+    #[must_use]
+    pub fn to_save_data(&self) -> RaidsData {
+        let mut raids: Vec<RaidSaveEntry> =
+            self.raid_map.values().map(Raid::to_save_entry).collect();
+        raids.sort_unstable_by_key(|entry| entry.id);
+        RaidsData {
+            raids,
+            next_id: self.next_id,
+            tick: i32::try_from(self.tick_counter).unwrap_or(i32::MAX),
+        }
+    }
+
     #[must_use]
     pub fn get(&self, raid_id: i32) -> Option<&Raid> {
         self.raid_map.get(&raid_id)

@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use crossbeam::atomic::AtomicCell;
+use pumpkin_data::attributes::Attributes;
 use pumpkin_data::data_component_impl::{CustomNameImpl, EquipmentSlot};
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
@@ -83,7 +84,8 @@ fn is_dropped_ominous_banner(entity: &dyn EntityBase) -> bool {
         .cast_any()
         .downcast_ref::<ItemEntity>()
         .is_some_and(|item| {
-            item.get_pickup_delay() == 0
+            !item.get_entity().is_removed()
+                && item.get_pickup_delay() == 0
                 && is_ominous_banner(
                     &item
                         .get_item_stack()
@@ -281,6 +283,77 @@ pub fn on_raider_damaged(raider: &dyn Raider, cause: Option<&dyn crate::entity::
     }
 }
 
+/// Vanilla `Raider.pickUpItem` wave-leader ominous banner transfer.
+/// Returns `true` when the item was handled as a raid banner pickup.
+pub fn try_pick_up_raid_banner(raider: &dyn Raider, item: &ItemEntity) -> bool {
+    let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+        return false;
+    };
+    let stack = item
+        .get_item_stack()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if !is_ominous_banner(&stack) {
+        return false;
+    }
+
+    let mob_entity = raider.get_mob_entity();
+    let living = &mob_entity.living_entity;
+    let world = living.entity.world.load();
+    let wave = raider.get_wave();
+    let can_claim = {
+        let raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        raids
+            .get(raid_id)
+            .is_some_and(|raid| raid.is_active() && raid.get_leader(wave).is_none())
+    };
+    if !can_claim {
+        return false;
+    }
+
+    let Some(taken) = living.pick_up_from(item, stack.item_count, |ground| {
+        std::mem::replace(ground, ItemStack::EMPTY.clone())
+    }) else {
+        return true;
+    };
+
+    let current = living
+        .entity_equipment
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&EquipmentSlot::HEAD);
+    let drop_chance = mob_entity.drop_chance(&EquipmentSlot::HEAD);
+    if !current.is_empty() && (rand::random::<f32>() - 0.1).max(0.0) < drop_chance {
+        living.entity.spawn_at_location(current);
+    }
+
+    mob_entity.set_item_slot_and_drop_when_killed(&EquipmentSlot::HEAD, taken);
+
+    let claimed = {
+        let mut raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(raid) = raids.get_mut(raid_id)
+            && raid.is_active()
+            && raid.get_leader(wave).is_none()
+        {
+            raid.set_leader(wave, living.entity.entity_uuid);
+            true
+        } else {
+            false
+        }
+    };
+    if claimed {
+        raider.set_patrol_leader(true);
+    }
+    true
+}
+
 /// One in this many ticks a raider holding ground calls out.
 const AMBIENT_SOUND_CHANCE: i32 = 50;
 
@@ -387,6 +460,49 @@ impl Goal for HoldGroundAttackGoal {
     }
 }
 
+/// Vanilla `ObtainRaidLeaderBannerGoal.cannotPickUpBanner`.
+fn cannot_pick_up_banner(mob: &dyn Mob, raider: &dyn Raider) -> bool {
+    if !raider.can_be_leader() {
+        return true;
+    }
+    let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+        return true;
+    };
+    let head_item = mob
+        .get_mob_entity()
+        .living_entity
+        .entity_equipment
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(&EquipmentSlot::HEAD);
+    if is_ominous_banner(&head_item) {
+        return true;
+    }
+    let world = mob.get_entity().world.load();
+    let leader_uuid = {
+        let raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some(raid) = raids.get(raid_id) else {
+            return true;
+        };
+        if !raid.is_active() || raid.is_over() {
+            return true;
+        }
+        raid.get_leader(raider.get_wave())
+    };
+    leader_uuid.is_some_and(|uuid| {
+        world
+            .get_entity_by_uuid(uuid)
+            .and_then(|e| {
+                e.get_living_entity()
+                    .map(super::super::living::LivingEntity::is_alive)
+            })
+            .unwrap_or(false)
+    })
+}
+
 /// Goal for raiders to pick up dropped ominous banners and become raid / patrol leaders.
 pub struct ObtainRaidLeaderBannerGoal;
 
@@ -395,16 +511,26 @@ impl Goal for ObtainRaidLeaderBannerGoal {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        if !raider.can_be_leader() || raider.is_patrol_leader() {
+        if cannot_pick_up_banner(mob, raider) {
             return false;
         }
-        // Check if dropped banner nearby
         let entity = mob.get_entity();
         let world = entity.world.load();
-        let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
+        let follow_range = mob
+            .get_mob_entity()
+            .living_entity
+            .get_attribute_value(&Attributes::FOLLOW_RANGE);
+        let bb = entity
+            .bounding_box
+            .load()
+            .expand(follow_range, 8.0, follow_range);
         let nearby = world.get_entities_at_box(&bb);
 
         nearby.iter().any(|e| is_dropped_ominous_banner(e.as_ref()))
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        self.can_start(mob)
     }
 
     fn controls(&self) -> Controls {
@@ -415,30 +541,31 @@ impl Goal for ObtainRaidLeaderBannerGoal {
         let Some(raider) = mob.as_raider() else {
             return;
         };
-        if !raider.can_be_leader() || raider.is_patrol_leader() {
+        if cannot_pick_up_banner(mob, raider) {
             return;
         }
 
         let entity = mob.get_entity();
         let pos = entity.pos.load();
         let world = entity.world.load();
-        let bb = entity.bounding_box.load().expand(16.0, 4.0, 16.0);
+        let follow_range = mob
+            .get_mob_entity()
+            .living_entity
+            .get_attribute_value(&Attributes::FOLLOW_RANGE);
+        let bb = entity
+            .bounding_box
+            .load()
+            .expand(follow_range, 8.0, follow_range);
         let nearby = world.get_entities_at_box(&bb);
 
         for cand in nearby {
             if is_dropped_ominous_banner(cand.as_ref()) {
                 let cand_pos = cand.get_entity().pos.load();
                 let dist = pos.squared_distance_to_vec(&cand_pos);
-                if dist < 2.0 {
-                    raider.set_patrol_leader(true);
-                    let banner = create_ominous_banner();
-                    let living = &mob.get_mob_entity().living_entity;
-                    if let Ok(mut equipment) = living.entity_equipment.try_lock() {
-                        equipment.put(&EquipmentSlot::HEAD, banner.clone());
-                        drop(equipment);
-                        living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
-                    }
-                    cand.get_entity().remove();
+                if dist < 1.414 * 1.414
+                    && let Some(item) = cand.get_item_entity()
+                {
+                    mob.pick_up_item(item);
                     break;
                 }
                 let steered = mob.get_mob_entity().steered();
