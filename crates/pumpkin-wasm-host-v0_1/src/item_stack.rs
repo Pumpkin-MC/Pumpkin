@@ -119,19 +119,7 @@ impl HostItemStack for PluginHostState {
     async fn get_max_count(&mut self, res: Resource<ItemStackHandle>) -> wasmtime::Result<u8> {
         let stack = self.get(&res)?;
         let stack = stack.lock().await;
-        // Search in components for MaxStackSize
-        if let Some((_, data)) = stack
-            .item
-            .components
-            .iter()
-            .find(|(id, _)| *id == DataComponent::MaxStackSize)
-            && let Some(max_size) = data
-                .as_any()
-                .downcast_ref::<pumpkin_data::data_component_impl::MaxStackSizeImpl>()
-        {
-            return Ok(max_size.size);
-        }
-        Ok(64) // Default
+        Ok(stack.get_max_stack_size())
     }
 
     async fn get_enchantments(

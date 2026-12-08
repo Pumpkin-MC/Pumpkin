@@ -825,10 +825,17 @@ impl ToFromWasmEvent for BlockDropItemEvent {
     }
 
     fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
-        cleanup_event(&event, state);
-        if let Event::BlockDropItemEvent(data) = event {
+        if let Event::BlockDropItemEvent(data) = &event {
             self.cancelled = data.cancelled;
+            let items = data.items.iter().map(|item| {
+                let stack = state.get(item).ok()?;
+                Some(stack.try_lock().ok()?.clone())
+            });
+            if let Some(items) = items.collect::<Option<Vec<_>>>() {
+                self.items = items;
+            }
         }
+        cleanup_event(&event, state);
     }
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
