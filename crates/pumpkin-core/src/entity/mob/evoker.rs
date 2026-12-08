@@ -280,26 +280,25 @@ impl Mob for EvokerEntity {
         }
 
         // Walk Vex owner chains iteratively so crafted owner cycles cannot recurse unboundedly.
-        let mut visited = HashSet::new();
-        visited.insert(other.get_entity().entity_id);
         let world = self.get_entity().world.load();
         let mut current = other
             .cast_any()
             .downcast_ref::<VexEntity>()
-            .and_then(|vex| vex.owner().get(&world));
-        while let Some(owner) = current {
-            if !visited.insert(owner.get_entity().entity_id) {
+            .and_then(|vex| vex.owner().get(&world))?;
+        let mut visited = HashSet::new();
+        visited.insert(other.get_entity().entity_id);
+        loop {
+            if !visited.insert(current.get_entity().entity_id) {
                 return None;
             }
-            if is_direct_ally(owner.as_ref()) {
+            if is_direct_ally(current.as_ref()) {
                 return Some(true);
             }
-            current = owner
+            current = current
                 .cast_any()
                 .downcast_ref::<VexEntity>()
-                .and_then(|vex| vex.owner().get(&world));
+                .and_then(|vex| vex.owner().get(&world))?;
         }
-        None
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
@@ -642,9 +641,7 @@ impl Goal for EvokerSummonSpellGoal {
             .iter()
             .filter(|e| {
                 *e.get_entity().entity_type == EntityType::VEX
-                    && e.get_living_entity().is_some_and(|living| {
-                        vex_targeting.test(&world, Some(&evoker.mob_entity.living_entity), living)
-                    })
+                    && vex_targeting.test(&world, Some(evoker.as_ref()), e.as_ref())
             })
             .count();
         (mob.get_random().random_range(0..8) + 1) as usize > vex_count
@@ -778,8 +775,7 @@ impl Goal for EvokerWololoSpellGoal {
                 if *cand.get_entity().entity_type != EntityType::SHEEP {
                     return None;
                 }
-                let living = cand.get_living_entity()?;
-                if !wololo_targeting.test(&world, Some(&evoker.mob_entity.living_entity), living) {
+                if !wololo_targeting.test(&world, Some(evoker.as_ref()), cand.as_ref()) {
                     return None;
                 }
                 let sheep = cand.cast_any().downcast_ref::<SheepEntity>()?;
