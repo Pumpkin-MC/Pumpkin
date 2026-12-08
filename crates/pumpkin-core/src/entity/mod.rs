@@ -1012,31 +1012,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
 
     /// Emits the Java spawn and follow-up packets through the caller's delivery guard.
     fn send_java_spawn_packets(&self, client: &JavaClient, send: &mut dyn FnMut(bytes::Bytes)) {
-        let entity = self.get_entity();
-        let metadata = self.java_spawn_metadata(CURRENT_MC_VERSION);
-        let spawn_packet = entity.create_spawn_packet();
-        if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            send(data);
-        }
-        if let Some(meta) = metadata {
-            let meta_packet = CSetEntityMetadata::new(entity.entity_id.into(), meta);
-            if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                send(meta_data);
-            }
-        }
-        let holder = entity
-            .get_leash_holder()
-            .map(|holder| holder.get_entity().entity_id);
-        if let Some(holder_id) = holder {
-            let link_packet = pumpkin_protocol::java::client::play::CSetEntityLink::new(
-                entity.entity_id,
-                holder_id,
-                true,
-            );
-            if let Ok(link_data) = client.serialize_packet(&link_packet) {
-                send(link_data);
-            }
-        }
+        self.get_entity().emit_java_spawn(
+            client,
+            self.java_spawn_metadata(CURRENT_MC_VERSION),
+            |data| {
+                send(data);
+                true
+            },
+        );
     }
 
     fn damage_with_context(
@@ -4554,6 +4537,34 @@ impl Entity {
         }
     }
 
+    /// Emits the default Java spawn sequence and reports the queued spawn's position.
+    pub(crate) fn emit_java_spawn(
+        &self,
+        client: &JavaClient,
+        metadata: Option<Box<[u8]>>,
+        mut send: impl FnMut(bytes::Bytes) -> bool,
+    ) -> Option<Vector3<f64>> {
+        let spawn = self.create_spawn_packet();
+        let spawned = client.serialize_packet(&spawn).is_ok_and(&mut send);
+        if let Some(meta) = metadata {
+            let packet = CSetEntityMetadata::new(self.entity_id.into(), meta);
+            if let Ok(data) = client.serialize_packet(&packet) {
+                send(data);
+            }
+        }
+        if let Some(holder) = self.get_leash_holder() {
+            let packet = pumpkin_protocol::java::client::play::CSetEntityLink::new(
+                self.entity_id,
+                holder.get_entity().entity_id,
+                true,
+            );
+            if let Ok(data) = client.serialize_packet(&packet) {
+                send(data);
+            }
+        }
+        spawned.then_some(spawn.position)
+    }
+
     pub fn create_spawn_packet(&self) -> CSpawnEntity {
         let spawn = self.spawn_state();
         CSpawnEntity::new_packed(
@@ -7216,7 +7227,15 @@ impl Entity {
             vec![PositionFlag::YRot, PositionFlag::XRot],
         );
         if !position_is_current()
-            || !client.try_send_riding_position(&packet, player, before_mount, position_is_current)
+            || !client
+                .try_send_riding_position(
+                    &packet,
+                    player,
+                    before_mount,
+                    |_| position_is_current(),
+                    None,
+                )
+                .0
         {
             let mut awaiting = player
                 .awaiting_teleport
@@ -8143,6 +8162,7 @@ impl Entity {
             };
 
             let dismount_pos = dismount_pos.filter(|_| !guard_placement || still_owns_placement());
+            let mut committed_position = dismount_pos;
 
             // Phase 2: Teleport to safety (unblocks movement)
             if let Some(player) = passenger.get_player() {
@@ -8187,16 +8207,52 @@ impl Entity {
                     );
                     if guard_placement {
                         let still_current =
-                            || still_detached() && passenger_entity.pos.load() == dismount_pos;
+                            |position| still_detached() && passenger_entity.pos.load() == position;
+                        let sync_observers = |destination| {
+                            let Some(tracked) =
+                                world.entity_tracker.get_tracked_entity(passenger_id)
+                            else {
+                                return;
+                            };
+                            let sync = CEntityPositionSync::new(
+                                passenger_id.into(),
+                                destination,
+                                passenger_entity.velocity.load(),
+                                passenger_entity.yaw.load(),
+                                passenger_entity.pitch.load(),
+                                passenger_entity.on_ground.load(Relaxed),
+                            );
+                            // Unlink first, then establish the observer baseline before the rider
+                            // can confirm its own exit teleport and send relative movement.
+                            tracked.send_to_tracking_java_if(&sync, || {
+                                let awaiting = player
+                                    .awaiting_teleport
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                (still_current(destination)
+                                    && *awaiting == Some((id.into(), dismount_pos)))
+                                .then_some(awaiting)
+                            });
+                        };
                         let queued = match player.client.as_ref() {
-                            ClientPlatform::Java(client) => client.try_send_riding_position(
-                                &packet,
-                                player,
-                                rider_position,
-                                still_current,
-                            ),
+                            ClientPlatform::Java(client) => {
+                                let (queued, destination) = client.try_send_riding_position(
+                                    &packet,
+                                    player,
+                                    rider_position,
+                                    still_current,
+                                    self.entity_type
+                                        .boat
+                                        .is_some()
+                                        .then_some(&sync_observers as &dyn Fn(_)),
+                                );
+                                committed_position = Some(destination);
+                                queued
+                            }
                             ClientPlatform::Bedrock(client) => {
-                                client.try_send_dismount_position(player, id.into(), still_current)
+                                client.try_send_dismount_position(player, id.into(), || {
+                                    still_current(dismount_pos)
+                                })
                             }
                             ClientPlatform::SimulatedPlayer(_) => false,
                         };
@@ -8228,7 +8284,8 @@ impl Entity {
                 passenger_entity.set_pos(dismount_pos);
             }
             still_detached()
-                && dismount_pos.is_some_and(|position| passenger_entity.pos.load() == position)
+                && committed_position
+                    .is_some_and(|position| passenger_entity.pos.load() == position)
         } else {
             // No passenger was removed, still need to broadcast the passenger list
             self.send_passenger_update(&self.world.load(), None, &passenger_ids, &[]);

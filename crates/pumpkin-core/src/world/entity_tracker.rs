@@ -1143,6 +1143,80 @@ impl TrackedEntity {
         }
     }
 
+    fn send_java_player_pairing_spawn(
+        &self,
+        rider: &Player,
+        client: &JavaClient,
+        session: ViewerSession,
+    ) {
+        let entity = rider.get_entity();
+        let world = entity.world.load_full();
+        // Players use the default spawn sequence, with the queued spawn's exact baseline.
+        let Some(spawn_position) = entity.emit_java_spawn(
+            client,
+            rider.java_spawn_metadata(CURRENT_MC_VERSION),
+            |data| {
+                let mut queued = false;
+                client.try_enqueue_packet_data_projecting(
+                    data,
+                    || self.lock_pairing_session(session),
+                    |data, _, guard| guard.as_ref().map(|_| data),
+                    |_, primary, _| queued |= primary,
+                );
+                queued
+            },
+        ) else {
+            return;
+        };
+        let position = entity.pos.load();
+        if position == spawn_position {
+            return;
+        }
+        // A dismount can correct a newly registered viewer during the spawn callback, before
+        // the client knows this entity. Repair the baseline after the spawn has reached the queue.
+        let packet = |position| {
+            CEntityPositionSync::new(
+                self.entity_id.into(),
+                position,
+                entity.velocity.load(),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                entity.on_ground.load(Relaxed),
+            )
+        };
+        let native = client.version.load() == CURRENT_MC_VERSION;
+        let lock_current = || {
+            let awaiting = rider
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if entity.is_removed()
+                || !Arc::ptr_eq(&world, &entity.world.load())
+                || (!native && entity.pos.load() != position)
+            {
+                return None;
+            }
+            Some((awaiting, self.lock_pairing_session(session)?))
+        };
+
+        if let Ok(data) = client.serialize_packet(&packet(position)) {
+            client.try_enqueue_packet_data_projecting(
+                data,
+                lock_current,
+                |data, primary, guard| {
+                    guard.as_ref()?;
+                    if primary && native {
+                        // Relative moves sent during the callback precede this absolute update.
+                        client.serialize_packet(&packet(entity.pos.load())).ok()
+                    } else {
+                        Some(data)
+                    }
+                },
+                |_, _, _| {},
+            );
+        }
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn add_pairing(&self, player: &Arc<Player>) {
         let Some(session) = self.insert_viewer(player) else {
@@ -1150,6 +1224,10 @@ impl TrackedEntity {
         };
         if self.entity.get_entity().entity_type.boat.is_some() {
             self.send_boat_spawn(player, session);
+        } else if let Some(rider) = self.entity.get_player()
+            && let Some(client) = player.client.java()
+        {
+            self.send_java_player_pairing_spawn(rider, client, session);
         } else {
             player.client.try_enqueue_spawn_packet(&self.entity);
         }
@@ -2020,16 +2098,43 @@ impl TrackedEntity {
         self.broadcast_tracking_java(packet, self.tracking_viewers().iter());
     }
 
+    pub(crate) fn send_to_tracking_java_if<P: ClientPacket, G>(
+        &self,
+        packet: &P,
+        lock_if_current: impl Fn() -> Option<G>,
+    ) {
+        let viewers = self.tracking_viewers();
+        self.broadcast_tracking_java_if(
+            packet,
+            viewers
+                .iter()
+                .filter(|viewer| viewer.player.entity_id() != self.entity_id),
+            lock_if_current,
+        );
+    }
+
     fn broadcast_tracking_java<'a, P: ClientPacket>(
         &self,
         packet: &P,
         viewers: impl Iterator<Item = &'a TrackingViewer>,
+    ) {
+        self.broadcast_tracking_java_if(packet, viewers, || Some(()));
+    }
+
+    fn broadcast_tracking_java_if<'a, P: ClientPacket, G>(
+        &self,
+        packet: &P,
+        viewers: impl Iterator<Item = &'a TrackingViewer>,
+        lock_if_current: impl Fn() -> Option<G>,
     ) {
         let mut packet_data = None;
         for viewer in viewers {
             let Some(client) = viewer.player.client.java() else {
                 continue;
             };
+            if lock_if_current().is_none() {
+                break;
+            }
             let data = match &packet_data {
                 Some(data) => data,
                 None => {
@@ -2050,7 +2155,12 @@ impl TrackedEntity {
             // Translation can change the pairing. Keep the guard only while queuing its output.
             client.try_enqueue_packet_data_filtering(
                 data.clone(),
-                || self.lock_pairing_session(viewer.session()),
+                || {
+                    Some((
+                        lock_if_current()?,
+                        self.lock_pairing_session(viewer.session())?,
+                    ))
+                },
                 |_| None,
             );
         }

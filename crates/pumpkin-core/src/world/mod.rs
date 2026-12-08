@@ -23,6 +23,8 @@ use tracing::{debug, error, info, trace, warn};
 
 mod active_chunks;
 #[cfg(test)]
+mod boat_dismount_sync_tests;
+#[cfg(test)]
 mod boat_vehicle_tests;
 pub mod brightness;
 pub mod chunker;

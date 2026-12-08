@@ -80,7 +80,7 @@ pub use versions::JavaVersions;
 use arc_swap::ArcSwap;
 use pending::PendingConnection;
 
-use crate::entity::player::Player;
+use crate::entity::{EntityBase, player::Player};
 use crate::net::chunk_sender::{ChunkSendOutcome, DeliveryFailure};
 use crate::net::{
     ClientPlatform, GameProfile, MAX_PENDING_BYTES, PacketRateLimiter, PlayerConfig,
@@ -923,49 +923,66 @@ impl JavaClient {
         packet: &CPlayerPosition,
         player: &Player,
         before_teleport: Vector3<f64>,
-        still_current: impl FnOnce() -> bool,
-    ) -> bool {
+        still_current: impl Fn(Vector3<f64>) -> bool,
+        sync_observers: Option<&dyn Fn(Vector3<f64>)>,
+    ) -> (bool, Vector3<f64>) {
+        let original = packet.position;
+        let failed_placement = || {
+            if let Some(sync) = sync_observers {
+                sync(original);
+            }
+            (false, original)
+        };
         if self.close_token.is_cancelled() {
-            return false;
+            return failed_placement();
         }
         let Ok(data) = self.serialize_packet(packet) else {
-            return false;
+            return failed_placement();
         };
         let (primary, extras) = self.translate_outgoing(data, true);
         let mut awaiting = player
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let owns_teleport = awaiting
-            .as_ref()
-            .is_some_and(|(id, _)| *id == packet.teleport_id)
-            && still_current();
+        let owns_position = |awaiting: &Option<(VarInt, Vector3<f64>)>, position| {
+            *awaiting == Some((packet.teleport_id, original)) && still_current(position)
+        };
+        let mut current = original;
         let version = self.version.load();
         let has_confirmation = version >= JavaMinecraftVersion::V_1_9;
         let mut sent = false;
+        let mut published_position = None;
         let packets = primary
             .into_iter()
             .map(|data| (data, true))
             .chain(extras.into_iter().map(|data| (data, false)));
         for (data, is_primary) in packets {
-            // A listener can cancel the original and emit a replacement with the same ID.
-            let mut payload = data.as_ref();
-            let is_position = CPlayerPosition::wire_id(version)
-                .is_some_and(|id| payload.get_var_int().is_ok_and(|actual| actual.0 == id));
-            let position = is_position
-                .then(|| CPlayerPosition::read(&mut payload, &version))
-                .transpose();
-            let Ok(position) = position else {
+            let Ok(destination) =
+                Self::read_riding_destination(&data, version, packet.teleport_id, before_teleport)
+            else {
                 continue;
             };
-            if position.as_ref().is_some_and(|position| {
-                !payload.is_empty()
-                    || (has_confirmation && position.teleport_id != packet.teleport_id)
-            }) {
+            if (is_primary || destination.is_some()) && (sent || !owns_position(&awaiting, current))
+            {
                 continue;
             }
-            if (is_primary || position.is_some()) && (!owns_teleport || sent) {
-                continue;
+            if let Some(destination) = destination
+                && let Some(sync) = sync_observers
+                && published_position.is_none()
+            {
+                // A viewer that pairs during fan-out starts at this same destination.
+                player.get_entity().set_pos(destination);
+                current = destination;
+                drop(awaiting);
+                sync(destination);
+                published_position = Some(destination);
+                awaiting = player
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                if !owns_position(&awaiting, current) {
+                    continue;
+                }
             }
             let Some(length) = self.reserve_bytes(data.len()) else {
                 break;
@@ -973,28 +990,60 @@ impl JavaClient {
             if !self.queue_outgoing(OutgoingPacket::normal(data), length) {
                 break;
             }
-            if let Some(position) = position {
-                let mut destination = position.position;
-                for relative in position.relatives {
-                    match relative {
-                        PositionFlag::X => destination.x += before_teleport.x,
-                        PositionFlag::Y => destination.y += before_teleport.y,
-                        PositionFlag::Z => destination.z += before_teleport.z,
-                        _ => {}
-                    }
-                }
+            if let Some(destination) = destination {
                 if has_confirmation {
-                    *awaiting = Some((position.teleport_id, destination));
+                    *awaiting = Some((packet.teleport_id, destination));
                     if version >= JavaMinecraftVersion::V_26_3 {
                         player
                             .riding_look_confirmation
-                            .store(Some(position.teleport_id));
+                            .store(Some(packet.teleport_id));
                     }
                 }
                 sent = true;
             }
         }
-        sent && has_confirmation
+        if !sent && published_position != Some(original) {
+            if published_position.is_some() {
+                if !owns_position(&awaiting, current) {
+                    return (false, original);
+                }
+                // A rejected replacement cannot change the authoritative exit.
+                player.get_entity().set_pos(original);
+            }
+            drop(awaiting);
+            return failed_placement();
+        }
+        (sent && has_confirmation, current)
+    }
+
+    fn read_riding_destination(
+        mut payload: &[u8],
+        version: JavaMinecraftVersion,
+        teleport_id: VarInt,
+        before_teleport: Vector3<f64>,
+    ) -> Result<Option<Vector3<f64>>, ()> {
+        let id = payload.get_var_int().map_err(|_| ())?;
+        if CPlayerPosition::wire_id(version) != Some(id.0) {
+            return Ok(None);
+        }
+        let position = CPlayerPosition::read(&mut payload, &version).map_err(|_| ())?;
+        if !payload.is_empty()
+            || (version >= JavaMinecraftVersion::V_1_9 && position.teleport_id != teleport_id)
+        {
+            return Err(());
+        }
+        let mut destination = position.position;
+        for relative in &position.relatives {
+            match relative {
+                PositionFlag::X => destination.x += before_teleport.x,
+                PositionFlag::Y => destination.y += before_teleport.y,
+                PositionFlag::Z => destination.z += before_teleport.z,
+                _ => {}
+            }
+        }
+        (destination.x.is_finite() && destination.y.is_finite() && destination.z.is_finite())
+            .then_some(Some(destination))
+            .ok_or(())
     }
 
     pub async fn send_packet<P: ClientPacket>(&self, packet: &P) {
