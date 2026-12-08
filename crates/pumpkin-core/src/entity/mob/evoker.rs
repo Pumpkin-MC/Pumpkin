@@ -46,7 +46,6 @@ use crate::entity::{
 };
 use crate::world::World;
 use crate::world::game_event::GameEventContext;
-use crate::world::raid::Raid;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[repr(u8)]
@@ -224,23 +223,6 @@ impl Mob for EvokerEntity {
             self.set_patrolling(true);
         }
         self.default_finalize_spawn(world, group_data)
-    }
-
-    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
-        if let Some(raid_id) = self.raider_data.raid_id.load()
-            && self
-                .get_entity()
-                .world
-                .load()
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(raid_id)
-                .is_some_and(Raid::is_active)
-        {
-            return false;
-        }
-        !self.is_patrolling() || distance_sq > 16_384.0
     }
 
     fn get_ambient_sound(&self) -> Option<Sound> {

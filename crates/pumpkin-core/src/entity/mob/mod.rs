@@ -1790,7 +1790,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn requires_custom_persistence(&self) -> bool {
         let entity = self.get_entity();
-        entity.has_vehicle() || entity.is_leashed()
+        entity.has_vehicle()
+            || entity.is_leashed()
+            || self
+                .as_raider()
+                .is_some_and(raider::Raider::has_active_raid)
     }
 
     /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
@@ -1861,7 +1865,16 @@ pub trait Mob: EntityBase + Send + Sync {
         self.get_entity().is_sneaking()
     }
 
-    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
+        if self
+            .as_raider()
+            .is_some_and(raider::Raider::has_active_raid)
+        {
+            return false;
+        }
+        if let Some(patrol) = self.as_patrolling_monster() {
+            return !patrol.is_patrolling() || distance_sq > 16_384.0;
+        }
         self.as_animal().is_none()
     }
 

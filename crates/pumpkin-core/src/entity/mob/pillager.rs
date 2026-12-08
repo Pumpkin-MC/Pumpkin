@@ -218,13 +218,6 @@ impl Mob for PillagerEntity {
         }
     }
 
-    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
-        if self.has_active_raid() {
-            return false;
-        }
-        !self.is_patrolling() || distance_sq > 16_384.0
-    }
-
     fn get_ambient_sound(&self) -> Option<Sound> {
         Some(Sound::EntityPillagerAmbient)
     }
