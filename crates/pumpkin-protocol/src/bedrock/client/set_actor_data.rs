@@ -62,6 +62,25 @@ impl CSetActorData {
         })
     }
 
+    /// Reads a 32-bit floating-point metadata field for the given actor.
+    ///
+    /// # Errors
+    /// Returns an error if a field needed for the search cannot be decoded or the
+    /// requested field has a different type.
+    pub fn float_field(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<Option<f32>, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |kind, input| {
+            if kind != 3 {
+                return Err(Error::other("Expected a float actor metadata field"));
+            }
+            f32::read(input)
+        })
+    }
+
     fn find_field<T>(
         payload: &[u8],
         actor: VarULong,
@@ -617,6 +636,12 @@ mod tests {
             &payload, actor, PROTOCOL, float_key
         )?);
         assert!(CSetActorData::long_field(&payload, actor, PROTOCOL, float_key).is_err());
+        assert_eq!(
+            CSetActorData::float_field(&payload, actor, PROTOCOL, float_key)?.map(f32::to_bits),
+            Some(1.5f32.to_bits())
+        );
+        assert!(CSetActorData::float_field(&payload, actor, PROTOCOL, absent_key)?.is_none());
+        assert!(CSetActorData::float_field(&payload, actor, PROTOCOL, flags).is_err());
         Ok(())
     }
 

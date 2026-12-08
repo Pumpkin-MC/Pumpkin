@@ -9,7 +9,11 @@ use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_world::chunk::ChunkData;
 
 use crate::{
-    entity::{Entity, EntityBase, passive::pig::PigEntity, vehicle::boat::BoatEntity},
+    entity::{
+        Entity, EntityBase,
+        passive::pig::PigEntity,
+        vehicle::boat::{BEDROCK_BOAT_YAW_OFFSET, BoatEntity},
+    },
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
         api::events::{
@@ -152,10 +156,18 @@ fn read_boat_prediction_correction(
         boat.bedrock_pos().to_f32_lossy()
     );
     Vector3::<f32>::read(&mut correction)?;
-    Vector2::<f32>::read(&mut correction)?;
+    let hull = boat.get_entity();
+    let rotation = Vector2::<f32>::read(&mut correction)?;
+    let pitch = hull.pitch.load();
+    let yaw = hull.yaw.load() + BEDROCK_BOAT_YAW_OFFSET;
+    assert!(
+        [rotation.x, rotation.y].map(f32::to_bits) == [pitch, yaw].map(f32::to_bits),
+        "correction at tick {tick} must carry the committed hull rotation ({pitch}, {yaw}), got {rotation:?}"
+    );
     let turn = Option::<f32>::read(&mut correction)?.ok_or("Missing vehicle turn")?;
     bool::read(&mut correction)?;
     assert_eq!(VarULong::read(&mut correction)?.0, tick);
+    assert!(correction.is_empty());
     Ok(turn)
 }
 
@@ -281,25 +293,50 @@ async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
     Ok(())
 }
 
+fn read_boat_row_time(payload: &[u8], boat_id: i32, key: u32) -> std::io::Result<Option<f32>> {
+    use pumpkin_protocol::{bedrock::client::CSetActorData, codec::var_ulong::VarULong};
+    use pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL;
+
+    CSetActorData::float_field(
+        payload,
+        VarULong(boat_id as u64),
+        CURRENT_BEDROCK_MC_PROTOCOL,
+        key,
+    )
+}
+
+fn read_boat_row_updates(
+    packets: &mut BedrockQueue,
+    boat_id: i32,
+) -> std::io::Result<Vec<[Option<f32>; 2]>> {
+    use pumpkin_protocol::{
+        bedrock::client::{CSetActorData, set_actor_data::entity_data_key},
+        packet::Packet,
+    };
+
+    let mut updates = Vec::new();
+    while let Ok(packet) = packets.try_recv() {
+        let (id, payload) = crate::net::bedrock::split_raw_packet(&packet.data)
+            .ok_or_else(|| std::io::Error::other("Invalid Bedrock packet header"))?;
+        if i32::from(id) != CSetActorData::PACKET_ID {
+            continue;
+        }
+        let left = read_boat_row_time(&payload, boat_id, entity_data_key::ROW_TIME_LEFT)?;
+        let right = read_boat_row_time(&payload, boat_id, entity_data_key::ROW_TIME_RIGHT)?;
+        if left.is_some() || right.is_some() {
+            updates.push([left, right]);
+        }
+    }
+    Ok(updates)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_boat_row_times_are_repaired_after_the_java_driver_remounts() -> TestResult {
     use crate::{entity::player::Player, plugin::api::events::server::packet::PacketSentEvent};
     use pumpkin_protocol::{
         bedrock::client::{CSetActorData, set_actor_data::entity_data_key},
-        codec::var_ulong::VarULong,
         packet::Packet,
     };
-    use pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL;
-
-    fn row_update(payload: &[u8], boat_id: i32, key: u32) -> bool {
-        CSetActorData::updates_key(
-            payload,
-            VarULong(boat_id as u64),
-            CURRENT_BEDROCK_MC_PROTOCOL,
-            key,
-        )
-        .unwrap_or(false)
-    }
 
     struct RemountDuringRowUpdate {
         boat: Arc<BoatEntity>,
@@ -315,10 +352,13 @@ async fn bedrock_boat_row_times_are_repaired_after_the_java_driver_remounts() ->
             Box::pin(async move {
                 let hull = self.boat.get_entity();
                 if event.packet_id == CSetActorData::PACKET_ID
-                    && row_update(
-                        &event.payload,
-                        hull.entity_id,
-                        entity_data_key::ROW_TIME_LEFT,
+                    && matches!(
+                        read_boat_row_time(
+                            &event.payload,
+                            hull.entity_id,
+                            entity_data_key::ROW_TIME_LEFT
+                        ),
+                        Ok(Some(time)) if time > 0.0
                     )
                     && !self.ran.swap(true, Ordering::Relaxed)
                 {
@@ -355,31 +395,24 @@ async fn bedrock_boat_row_times_are_repaired_after_the_java_driver_remounts() ->
     server
         .plugin_manager
         .register_blocking::<PacketSentEvent, _>(remount.clone(), EventPriority::Normal, None);
-    let read_row_updates = |packets: &mut BedrockQueue| {
-        std::iter::from_fn(|| packets.try_recv().ok())
-            .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
-            .filter(|(id, _)| i32::from(*id) == CSetActorData::PACKET_ID)
-            .map(|(_, payload)| {
-                [
-                    entity_data_key::ROW_TIME_LEFT,
-                    entity_data_key::ROW_TIME_RIGHT,
-                ]
-                .map(|key| row_update(&payload, hull.entity_id, key))
-            })
-            .filter(|&keys| keys != [false, false])
-            .collect::<Vec<_>>()
-    };
     boat.set_paddles(true, false);
     boat.tick(boat.as_ref(), &server);
     assert!(remount.ran.load(Ordering::Relaxed));
     assert_mounted(hull, rider);
     assert_ne!(rider.riding_revision(), attachment);
     assert_eq!(hull.vehicle_motion_epoch(), epoch);
-    assert!(read_row_updates(&mut packets).is_empty());
+    assert!(read_boat_row_updates(&mut packets, hull.entity_id)?.is_empty());
 
     boat.set_paddles(false, false);
     boat.tick(boat.as_ref(), &server);
-    assert_eq!(read_row_updates(&mut packets), [[true, true]]);
+    let updates = read_boat_row_updates(&mut packets, hull.entity_id)?;
+    let [times] = updates.as_slice() else {
+        return Err(format!("Expected one row repair update, got {updates:?}").into());
+    };
+    assert!(
+        times.map(|time| time.map(f32::to_bits)) == [Some(0.0f32.to_bits()); 2],
+        "repair must reset both paddles to zero, got {times:?}"
+    );
 
     client.clear_player();
     client.close().await;
