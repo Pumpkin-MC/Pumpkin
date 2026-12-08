@@ -1,3 +1,9 @@
+use pumpkin_nbt::{
+    Nbt,
+    compound::NbtCompound,
+    deserializer::{NbtReadHelperJava, NbtStreamReader},
+    tag::NbtTag,
+};
 use pumpkin_util::text::TextComponent;
 
 use crate::ser::NetworkWriteExt;
@@ -22,9 +28,11 @@ impl<'a> DialogNBT<'a> {
         version: &JavaMinecraftVersion,
     ) -> Result<(), crate::ser::WritingError> {
         match &self.0 {
-            DialogNBTSource::Struct(_dialog) => Err(crate::ser::WritingError::Message(
-                "Serializing Dialog struct to NBT is not supported".to_string(),
-            )),
+            DialogNBTSource::Struct(dialog) => {
+                let tag = NbtTag::Compound(dialog.to_nbt(version));
+                write.write_nbt_with_version(Some(&tag), version)?;
+                Ok(())
+            }
             DialogNBTSource::Nbt(nbt) => {
                 let tag = pumpkin_nbt::tag::NbtTag::Compound((*nbt).clone());
                 write.write_nbt_with_version(Some(&tag), version)?;
@@ -108,4 +116,494 @@ pub enum DialogAction {
 pub struct DialogLink {
     pub label: crate::Label,
     pub url: String,
+}
+
+/// Reads an NBT compound from raw bytes (the wire format used for dialog
+/// payloads). Tries the unnamed form first and falls back to the named form,
+/// accepting only a parse that consumes the whole input. Returns `None` for
+/// empty/invalid input.
+fn parse_nbt(bytes: &[u8]) -> Option<NbtTag> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let (unnamed, consumed) = {
+        let mut cursor = std::io::Cursor::new(bytes);
+        let mut reader = NbtReadHelperJava::new(NbtStreamReader(&mut cursor));
+        let parsed = Nbt::read_unnamed(&mut reader).ok();
+        drop(reader);
+        (parsed, cursor.position() as usize)
+    };
+    if let Some(nbt) = unnamed.filter(|_| consumed == bytes.len()) {
+        return Some(NbtTag::Compound(nbt.root_tag));
+    }
+    let mut cursor = std::io::Cursor::new(bytes);
+    let mut reader = NbtReadHelperJava::new(NbtStreamReader(&mut cursor));
+    let named = Nbt::read(&mut reader).ok();
+    drop(reader);
+    named
+        .filter(|_| cursor.position() as usize == bytes.len())
+        .map(|nbt| NbtTag::Compound(nbt.root_tag))
+}
+
+/// Normalizes `after_action` to the vanilla values. The plugin API uses
+/// `peek`/`pop`; vanilla expects `none`/`close`/`wait_for_response`.
+fn normalize_after_action(value: &str) -> &str {
+    match value {
+        "peek" => "none",
+        "pop" => "close",
+        other => other,
+    }
+}
+
+fn text_tag(text: &TextComponent, version: &JavaMinecraftVersion) -> NbtTag {
+    text.to_nbt_tag_for_version(version)
+}
+
+/// Text as a compound, for NBT lists that must be homogeneous.
+fn text_element(text: &TextComponent, version: &JavaMinecraftVersion) -> NbtTag {
+    NbtTag::Compound(text.to_nbt_compound_for_version(version))
+}
+
+fn action_to_nbt(action: &DialogAction) -> NbtTag {
+    let mut compound = NbtCompound::new();
+    match action {
+        DialogAction::OpenUrl { url } => {
+            compound.put_string("type", "minecraft:open_url".to_string());
+            compound.put_string("url", url.clone());
+        }
+        DialogAction::Custom { id, payload } => {
+            compound.put_string("type", "minecraft:custom".to_string());
+            compound.put_string("id", id.clone());
+            if let Some(payload) = payload
+                && let Some(NbtTag::Compound(additions)) = parse_nbt(payload)
+            {
+                compound.put_compound("additions", additions);
+            }
+        }
+    }
+    NbtTag::Compound(compound)
+}
+
+fn button_to_nbt(button: &ActionButton, version: &JavaMinecraftVersion) -> NbtTag {
+    let mut compound = NbtCompound::new();
+    compound.put("label", text_tag(&button.text, version));
+    if let Some(tooltip) = &button.tooltip {
+        compound.put("tooltip", text_tag(tooltip, version));
+    }
+    if let Some(width) = button.width {
+        compound.put_int("width", i32::try_from(width.clamp(1, 1024)).unwrap_or(1024));
+    }
+    compound.put("action", action_to_nbt(&button.action));
+    NbtTag::Compound(compound)
+}
+
+/// Vanilla expects `exit_action` to be a full button (label required), not a
+/// bare action.
+fn exit_action_to_nbt(action: &DialogAction, version: &JavaMinecraftVersion) -> NbtTag {
+    let mut compound = NbtCompound::new();
+    compound.put(
+        "label",
+        text_tag(&TextComponent::text("Close".to_string()), version),
+    );
+    compound.put("action", action_to_nbt(action));
+    NbtTag::Compound(compound)
+}
+
+fn default_button(label: &str, id: &str) -> ActionButton {
+    ActionButton {
+        text: TextComponent::text(label.to_owned()),
+        tooltip: None,
+        width: None,
+        action: DialogAction::Custom {
+            id: id.to_string(),
+            payload: None,
+        },
+    }
+}
+
+fn slug(text: &TextComponent) -> String {
+    let plain = text.clone().get_text().to_lowercase();
+    let mut out = String::new();
+    for ch in plain.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch);
+        } else if !out.ends_with('_') && !out.is_empty() {
+            out.push('_');
+        }
+    }
+    while out.ends_with('_') {
+        out.pop();
+    }
+    out
+}
+
+fn input_to_nbt(input: &DialogInput, key: &str, version: &JavaMinecraftVersion) -> NbtTag {
+    let mut compound = NbtCompound::new();
+    compound.put_string("key", key.to_string());
+    match input {
+        DialogInput::Boolean {
+            label,
+            default_value,
+        } => {
+            compound.put_string("type", "minecraft:boolean".to_string());
+            compound.put("label", text_tag(label, version));
+            compound.put_bool("initial", *default_value);
+        }
+        DialogInput::Text {
+            label,
+            placeholder,
+            default_value,
+        } => {
+            compound.put_string("type", "minecraft:text".to_string());
+            compound.put("label", text_tag(label, version));
+            compound.put("placeholder", text_tag(placeholder, version));
+            compound.put_string("initial", default_value.clone());
+        }
+        DialogInput::NumberRange {
+            label,
+            min,
+            max,
+            initial,
+            step,
+            label_format,
+        } => {
+            compound.put_string("type", "minecraft:number_range".to_string());
+            compound.put("label", text_tag(label, version));
+            compound.put_float("start", *min);
+            compound.put_float("end", *max);
+            compound.put_float("initial", *initial);
+            compound.put_float("step", *step);
+            if let Some(format) = label_format {
+                compound.put_string("label_format", format.clone());
+            }
+        }
+        DialogInput::SingleOption {
+            label,
+            options,
+            initial_index,
+        } => {
+            compound.put_string("type", "minecraft:single_option".to_string());
+            compound.put("label", text_tag(label, version));
+            let options: Vec<NbtTag> = options
+                .iter()
+                .map(|option| text_element(option, version))
+                .collect();
+            compound.put_list("options", options);
+            compound.put_int("initial", i32::try_from(*initial_index).unwrap_or(i32::MAX));
+        }
+    }
+    NbtTag::Compound(compound)
+}
+
+impl Dialog {
+    /// Serializes this dialog to the NBT form expected by the client
+    /// (`minecraft:show_dialog` packet).
+    ///
+    /// Inputs get stable, derived `key`s (`input_0`, `input_1`, ...) because the
+    /// plugin API does not expose input keys yet.
+    #[must_use]
+    #[allow(clippy::too_many_lines)]
+    pub fn to_nbt(&self, version: &JavaMinecraftVersion) -> NbtCompound {
+        let mut root = NbtCompound::new();
+        root.put_string("type", self.r#type.clone());
+        root.put("title", text_tag(&self.title, version));
+        if let Some(external_title) = &self.external_title {
+            root.put("external_title", text_tag(external_title, version));
+        }
+        root.put_bool("can_close_with_escape", self.can_close_with_escape);
+        if let Some(after_action) = &self.after_action {
+            let after_action = normalize_after_action(after_action);
+            root.put_string("after_action", after_action.to_string());
+            // Vanilla only accepts `none` when the dialog does not pause.
+            if after_action == "none" {
+                root.put_bool("pause", false);
+            }
+        }
+
+        let body: Vec<NbtTag> = self
+            .body
+            .iter()
+            .filter_map(|body| match body {
+                DialogBody::PlainMessage { contents } => {
+                    let mut compound = NbtCompound::new();
+                    compound.put_string("type", "minecraft:plain_message".to_string());
+                    compound.put("contents", text_tag(contents, version));
+                    Some(NbtTag::Compound(compound))
+                }
+                // TODO: ItemStack NBT is not modeled yet, skip rather than send
+                // invalid data.
+                DialogBody::Item { .. } => None,
+            })
+            .collect();
+        if !body.is_empty() {
+            root.put_list("body", body);
+        }
+
+        if !self.inputs.is_empty() {
+            let mut used: Vec<String> = Vec::new();
+            let inputs: Vec<NbtTag> = self
+                .inputs
+                .iter()
+                .enumerate()
+                .map(|(index, input)| {
+                    let label = match input {
+                        DialogInput::Boolean { label, .. }
+                        | DialogInput::Text { label, .. }
+                        | DialogInput::NumberRange { label, .. }
+                        | DialogInput::SingleOption { label, .. } => label,
+                    };
+                    let base = {
+                        let slug = slug(label);
+                        if slug.is_empty() {
+                            format!("input_{index}")
+                        } else {
+                            slug
+                        }
+                    };
+                    let mut key = base.clone();
+                    let mut suffix = 2;
+                    while used.contains(&key) {
+                        key = format!("{base}_{suffix}");
+                        suffix += 1;
+                    }
+                    used.push(key.clone());
+                    input_to_nbt(input, &key, version)
+                })
+                .collect();
+            root.put_list("inputs", inputs);
+        }
+
+        let exit_action = self
+            .exit_action
+            .as_ref()
+            .map(|action| exit_action_to_nbt(action, version));
+
+        match self.r#type.as_str() {
+            "minecraft:notice" => {
+                let button = self
+                    .buttons
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| default_button("OK", "minecraft:ok"));
+                root.put("action", button_to_nbt(&button, version));
+            }
+            "minecraft:confirmation" => {
+                let yes = self
+                    .buttons
+                    .first()
+                    .cloned()
+                    .unwrap_or_else(|| default_button("Yes", "minecraft:yes"));
+                let no = self
+                    .buttons
+                    .get(1)
+                    .cloned()
+                    .unwrap_or_else(|| default_button("No", "minecraft:no"));
+                root.put("yes", button_to_nbt(&yes, version));
+                root.put("no", button_to_nbt(&no, version));
+            }
+            "minecraft:dialog_list" => {
+                let dialogs: Vec<NbtTag> = self
+                    .links
+                    .iter()
+                    .map(|link| NbtTag::String(link.url.clone().into_boxed_str()))
+                    .collect();
+                if !dialogs.is_empty() {
+                    root.put_list("dialogs", dialogs);
+                }
+                if let Some(exit_action) = exit_action {
+                    root.put("exit_action", exit_action);
+                }
+            }
+            "minecraft:server_links" => {
+                if let Some(exit_action) = exit_action {
+                    root.put("exit_action", exit_action);
+                }
+            }
+            _ => {
+                let actions: Vec<NbtTag> = if self.buttons.is_empty() {
+                    vec![button_to_nbt(
+                        &default_button("OK", "minecraft:ok"),
+                        version,
+                    )]
+                } else {
+                    self.buttons
+                        .iter()
+                        .map(|button| button_to_nbt(button, version))
+                        .collect()
+                };
+                root.put_list("actions", actions);
+                if let Some(exit_action) = exit_action {
+                    root.put("exit_action", exit_action);
+                }
+            }
+        }
+
+        root
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_util::version::JavaMinecraftVersion;
+
+    fn version() -> JavaMinecraftVersion {
+        JavaMinecraftVersion::V_1_21_11
+    }
+
+    fn base(r#type: &str) -> Dialog {
+        Dialog {
+            r#type: r#type.to_string(),
+            title: TextComponent::text("Title"),
+            body: vec![],
+            inputs: vec![],
+            buttons: vec![],
+            links: vec![],
+            exit_action: None,
+            after_action: None,
+            can_close_with_escape: true,
+            external_title: None,
+        }
+    }
+
+    #[test]
+    fn normalizes_plugin_after_action() {
+        assert_eq!(normalize_after_action("peek"), "none");
+        assert_eq!(normalize_after_action("pop"), "close");
+        assert_eq!(
+            normalize_after_action("wait_for_response"),
+            "wait_for_response"
+        );
+    }
+
+    #[test]
+    fn notice_gets_default_action_and_normalized_after_action() {
+        let mut dialog = base("minecraft:notice");
+        dialog.after_action = Some("pop".to_string());
+        let nbt = dialog.to_nbt(&version());
+        assert_eq!(nbt.get_string("type"), Some("minecraft:notice"));
+        assert_eq!(nbt.get_string("after_action"), Some("close"));
+        assert_eq!(nbt.get_bool("can_close_with_escape"), Some(true));
+        let action = nbt.get_compound("action").expect("notice action");
+        assert!(action.get_compound("action").is_some());
+    }
+
+    #[test]
+    fn none_after_action_disables_pause() {
+        let mut dialog = base("minecraft:notice");
+        dialog.after_action = Some("peek".to_string());
+        let nbt = dialog.to_nbt(&version());
+        assert_eq!(nbt.get_string("after_action"), Some("none"));
+        assert_eq!(nbt.get_bool("pause"), Some(false));
+    }
+
+    #[test]
+    fn confirmation_maps_first_two_buttons() {
+        let mut dialog = base("minecraft:confirmation");
+        dialog.buttons = vec![
+            ActionButton {
+                text: TextComponent::text("Tak"),
+                tooltip: None,
+                width: None,
+                action: DialogAction::Custom {
+                    id: "test:yes".to_string(),
+                    payload: None,
+                },
+            },
+            ActionButton {
+                text: TextComponent::text("Nie"),
+                tooltip: None,
+                width: None,
+                action: DialogAction::Custom {
+                    id: "test:no".to_string(),
+                    payload: None,
+                },
+            },
+        ];
+        let nbt = dialog.to_nbt(&version());
+        let yes = nbt.get_compound("yes").expect("yes");
+        let no = nbt.get_compound("no").expect("no");
+        assert_eq!(
+            yes.get_compound("action").and_then(|a| a.get_string("id")),
+            Some("test:yes")
+        );
+        assert_eq!(
+            no.get_compound("action").and_then(|a| a.get_string("id")),
+            Some("test:no")
+        );
+    }
+
+    #[test]
+    fn inputs_get_unique_keys() {
+        let mut dialog = base("minecraft:multi_action");
+        dialog.inputs = vec![
+            DialogInput::Boolean {
+                label: TextComponent::text("Same label"),
+                default_value: true,
+            },
+            DialogInput::Boolean {
+                label: TextComponent::text("Same label"),
+                default_value: false,
+            },
+            DialogInput::Text {
+                label: TextComponent::text("Nick"),
+                placeholder: TextComponent::text("..."),
+                default_value: "x".to_string(),
+            },
+        ];
+        let nbt = dialog.to_nbt(&version());
+        let inputs = nbt.get_list("inputs").expect("inputs");
+        let keys: Vec<_> = inputs
+            .iter()
+            .filter_map(|input| match input {
+                NbtTag::Compound(compound) => Some(compound),
+                _ => None,
+            })
+            .filter_map(|input| input.get_string("key"))
+            .collect();
+        assert_eq!(keys, vec!["same_label", "same_label_2", "nick"]);
+    }
+
+    #[test]
+    fn dialog_list_uses_link_urls_as_dialog_ids() {
+        let mut dialog = base("minecraft:dialog_list");
+        dialog.links = vec![DialogLink {
+            label: crate::Label::BuiltIn(crate::LinkType::Website),
+            url: "minecraft:quick_actions".to_string(),
+        }];
+        let nbt = dialog.to_nbt(&version());
+        let dialogs = nbt.get_list("dialogs").expect("dialogs");
+        assert_eq!(dialogs[0].extract_string(), Some("minecraft:quick_actions"));
+    }
+
+    #[test]
+    fn multi_action_without_buttons_gets_default_action() {
+        let dialog = base("minecraft:multi_action");
+        let nbt = dialog.to_nbt(&version());
+        let actions = nbt.get_list("actions").expect("actions");
+        assert_eq!(actions.len(), 1);
+    }
+
+    #[test]
+    fn named_payload_is_parsed() {
+        let compound = {
+            let mut c = NbtCompound::new();
+            c.put_string("src", "qa".to_string());
+            c
+        };
+        let named = Nbt::new("additions".to_string(), compound).write().to_vec();
+        let unnamed = {
+            let mut c = NbtCompound::new();
+            c.put_string("src", "qa".to_string());
+            Nbt::from(c).write_unnamed().to_vec()
+        };
+        for bytes in [named, unnamed] {
+            match parse_nbt(&bytes) {
+                Some(NbtTag::Compound(parsed)) => {
+                    assert_eq!(parsed.get_string("src"), Some("qa"));
+                }
+                other => panic!("unexpected parse result: {other:?}"),
+            }
+        }
+    }
 }

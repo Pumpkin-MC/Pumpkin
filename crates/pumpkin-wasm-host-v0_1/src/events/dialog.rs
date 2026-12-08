@@ -142,8 +142,10 @@ pub(crate) fn protocol_dialog_from_wasm(
         links,
         exit_action: None,
         after_action: dialog.after_action.map(|a| match a {
-            AfterAction::Peek => "peek".to_string(),
-            AfterAction::Pop => "pop".to_string(),
+            // Plugin API: peek = return to previous screen, pop = close screens.
+            // Vanilla protocol: none = keep screen state, close = close dialog.
+            AfterAction::Peek => "none".to_string(),
+            AfterAction::Pop => "close".to_string(),
         }),
         can_close_with_escape: dialog.can_close_with_escape,
         external_title: dialog
@@ -338,7 +340,7 @@ pub(crate) fn protocol_dialog_to_wasm(
         buttons,
         links,
         after_action: dialog.after_action.as_deref().map(|a| match a {
-            "peek" => AfterAction::Peek,
+            "none" | "peek" => AfterAction::Peek,
             _ => AfterAction::Pop,
         }),
         can_close_with_escape: dialog.can_close_with_escape,
