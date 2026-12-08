@@ -2012,10 +2012,6 @@ impl World {
     pub fn tick(self: &Arc<Self>, server: &Arc<Server>) {
         let start = std::time::Instant::now();
 
-        self.worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .tick();
         self.flush_block_updates();
         self.flush_synced_block_events();
         // Scan newly loaded chunks for POIs before the packets, so `/locate poi` finds them.

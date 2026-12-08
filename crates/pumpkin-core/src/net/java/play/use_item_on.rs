@@ -6,6 +6,11 @@ use pumpkin_util::{text::color::NamedColor, version::JavaMinecraftVersion};
 
 const BLOCK_HIT_DISTANCE_FROM_CENTER: f64 = 1.000_000_1;
 
+enum BlockUse {
+    WithItem,
+    Default,
+}
+
 impl JavaClient {
     #[allow(clippy::too_many_lines)]
     pub fn handle_use_item_on(
@@ -126,8 +131,8 @@ impl JavaClient {
         let sneaking = player.get_entity().is_sneaking();
 
         // Code based on the java class ServerPlayerInteractionManager
-        if !(sneaking && (!held_item_empty || !off_hand_item_empty)) {
-            let result = Self::call_use_item_on(
+        if !(sneaking && (!held_item_empty || !off_hand_item_empty))
+            && let Some((result, _)) = Self::call_use_item_on(
                 player,
                 &position,
                 &cursor_pos,
@@ -137,16 +142,15 @@ impl JavaClient {
                 &world,
                 block,
                 server,
-            );
-            if result.consumes_action() {
-                trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
-                sync_used_hand_item(player, hand, slot_index, &before, item);
+            )
+        {
+            trigger_item_used_on_block_advancement(player, &world, &position, block, &before);
+            sync_used_hand_item(player, hand, slot_index, &before, item);
 
-                if matches!(result, BlockActionResult::SuccessServer) {
-                    player.swing_hand(hand, true);
-                }
-                return Ok(());
+            if matches!(result, BlockActionResult::SuccessServer) {
+                player.swing_hand(hand, true);
             }
+            return Ok(());
         }
 
         if item.is_empty() {
@@ -256,7 +260,7 @@ impl JavaClient {
             let event = server.plugin_manager.fire_blocking(server, event);
             if !event.cancelled && is_current() && !player.get_entity().is_sneaking() {
                 let mut held = source.clone();
-                let result = Self::call_use_item_on(
+                if let Some((result, block_use)) = Self::call_use_item_on(
                     player,
                     &position,
                     &cursor,
@@ -266,15 +270,17 @@ impl JavaClient {
                     &world,
                     block,
                     server,
-                );
-                if result.consumes_action() {
-                    if !held.are_equal(source)
-                        && inventory.replace_slot_if_same(slot, source, held.clone())
-                    {
-                        player.sync_hand_slot(slot, held);
-                        trigger_item_used_on_block_advancement(
-                            player, &world, &position, block, source,
-                        );
+                ) {
+                    let unchanged = held.are_equal(source);
+                    if unchanged || inventory.replace_slot_if_same(slot, source, held.clone()) {
+                        if !unchanged {
+                            player.sync_hand_slot(slot, held);
+                        }
+                        if matches!(block_use, BlockUse::WithItem) {
+                            trigger_item_used_on_block_advancement(
+                                player, &world, &position, block, source,
+                            );
+                        }
                     }
                     Self::swing_after_boat_block_use(
                         self.version.load(),
@@ -338,7 +344,7 @@ impl JavaClient {
         world: &Arc<World>,
         block: &Block,
         server: &Arc<Server>,
-    ) -> BlockActionResult {
+    ) -> Option<(BlockActionResult, BlockUse)> {
         let result = server.block_registry.use_with_item(
             block,
             player,
@@ -354,7 +360,7 @@ impl JavaClient {
         );
 
         if result.consumes_action() {
-            return result;
+            return Some((result, BlockUse::WithItem));
         }
 
         if matches!(result, BlockActionResult::PassToDefaultBlockAction)
@@ -373,11 +379,11 @@ impl JavaClient {
             );
 
             if result.consumes_action() {
-                return result;
+                return Some((result, BlockUse::Default));
             }
         }
 
-        BlockActionResult::Pass
+        None
     }
 
     fn run_is_block_place(
@@ -469,4 +475,116 @@ fn sync_used_hand_item(
 
     player.inventory().set_stack_in_hand(hand, after.clone());
     player.sync_hand_slot(slot_index, after);
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pumpkin_data::{
+        Advancement, Block, BlockDirection,
+        block_properties::{AttachFace, LeverLikeProperties},
+        item::Item,
+        item_stack::ItemStack,
+    };
+    use pumpkin_protocol::{VarInt, java::server::play::SUseItemOn};
+    use pumpkin_util::{
+        GameMode,
+        math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
+    };
+    use pumpkin_world::chunk::ChunkData;
+
+    use crate::{
+        block::entities::decorated_pot::DecoratedPotBlockEntity,
+        entity::{
+            EntityBase,
+            player::advancement::{
+                ActiveCriterionListener,
+                predicate::{CriterionConditions, ItemUsedOnBlockPredicate},
+            },
+        },
+        world::vehicle_tests::{TestResult, java_rider, vehicle_world},
+    };
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn creative_boat_awards_advancement_only_for_item_use() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let (player, _peer) = java_rider(&server, &world, "Notch")?;
+        let client = player.client.java().ok_or("Missing Java client")?;
+        player.gamemode.store(GameMode::Creative);
+        player.get_entity().set_pos(Vector3::new(8.5, 64.0, 7.5));
+
+        let chunk = ChunkData::empty_sync(0, 0);
+        let lever_position = BlockPos::new(8, 64, 8);
+        let pot_position = BlockPos::new(9, 64, 8);
+        let mut lever = LeverLikeProperties::default(&Block::LEVER);
+        lever.face = AttachFace::Floor;
+        lever.powered = false;
+        let lever_state = lever.to_state_id(&Block::LEVER);
+        chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(8, 64, 8, lever_state);
+        chunk.set_block_absolute_y(9, 64, 8, Block::DECORATED_POT.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        let pot = Arc::new(DecoratedPotBlockEntity::new(pot_position));
+        world.add_block_entity(pot.clone());
+
+        let advancement = Advancement::ADVENTURE_USE_LODESTONE;
+        {
+            let mut advancements = player
+                .advancements
+                .lock()
+                .map_err(|_| "Advancement lock poisoned")?;
+            advancements.set_player(&player);
+            // Listen for every item-on-block event so the lever would award this criterion too.
+            advancements.active_listeners.insert(
+                "minecraft:item_used_on_block",
+                vec![ActiveCriterionListener {
+                    advancement,
+                    criterion: "use_lodestone",
+                    conditions: Arc::new(CriterionConditions::ItemUsedOnBlock(
+                        ItemUsedOnBlockPredicate::from_value(&serde_json::Value::Null),
+                    )),
+                }],
+            )
+        };
+
+        let boat = ItemStack::new(1, &Item::OAK_BOAT);
+        player.inventory().set_held_item(boat.clone());
+        let interact = |position, sequence| {
+            client
+                .handle_use_item_on(
+                    &player,
+                    &SUseItemOn {
+                        hand: VarInt(0),
+                        position,
+                        face: VarInt(i32::from(BlockDirection::Up.to_index())),
+                        cursor_pos: Vector3::new(0.5, 0.5, 0.5),
+                        inside_block: false,
+                        is_against_world_border: false,
+                        sequence: VarInt(sequence),
+                    },
+                    &server,
+                )
+                .map_err(|error| format!("Block interaction failed: {error:?}"))?;
+            let held = player.inventory().held_item();
+            assert_eq!(held.uid, boat.uid);
+            assert!(held.are_equal(&boat));
+            Ok::<_, Box<dyn std::error::Error>>(())
+        };
+
+        assert!(!player.has_advancement(advancement));
+        interact(lever_position, 1)?;
+        assert!(
+            LeverLikeProperties::from_state_id(world.get_block_state_id(&lever_position)).powered
+        );
+        assert!(!player.has_advancement(advancement));
+
+        assert!(pot.get_item().is_none());
+        interact(pot_position, 2)?;
+        assert!(pot.get_item().is_some_and(|item| item.are_equal(&boat)));
+        assert!(player.has_advancement(advancement));
+        world.level.shutdown().await;
+        Ok(())
+    }
 }

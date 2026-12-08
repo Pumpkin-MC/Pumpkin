@@ -214,6 +214,7 @@ pub(super) async fn test_riding_shulker_keeps_attach_face(
             helper
                 .execute_command(&seat, "kill @e[type=minecraft:oak_boat,distance=..3]")
                 .await?;
+            // Return the shulker to the wall to check that it can attach again after riding.
             helper
                 .execute_command(&seat, "tp @e[type=minecraft:shulker,distance=..3] ~ ~ ~")
                 .await?;
@@ -225,7 +226,7 @@ pub(super) async fn test_riding_shulker_keeps_attach_face(
                 &helper,
                 &seat,
                 face,
-                "Dismounted shulker must attach to the support wall",
+                "Dismounted shulker must reattach after teleporting beside the wall",
             )
             .await
         })

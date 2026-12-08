@@ -2,86 +2,133 @@ use pumpkin_data::packet::clientbound::play;
 use pumpkin_protocol::ser::NetworkReadExt;
 use pumpkin_util::version::JavaMinecraftVersion;
 
-/// Tests the outgoing wire type after a translator has run.
-pub(super) fn matches_entity_motion(
-    payload: &[u8],
-    version: JavaMinecraftVersion,
-    entity_id: i32,
-) -> bool {
-    motion_kind_for_actor(payload, version, entity_id).is_some()
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum MotionKind {
+    Absolute,
+    RelativePosition,
+    RelativePositionAndRotation,
+    Rotation,
+    MinecartTrack,
+    Velocity,
+    HeadYaw,
 }
 
-/// A translated replacement acknowledges a repair only when its kind and
-/// corrective payload agree with the snapshot encoded for that wire version.
-pub(super) fn verifies_translated_motion(
-    mut outgoing: &[u8],
-    version: JavaMinecraftVersion,
-    entity_id: i32,
-    native: &[u8],
-    expected_body: &[u8],
-) -> bool {
-    const VELOCITY_BYTES: usize = size_of::<[f64; 3]>();
-    const ANGLES_AND_GROUND_BYTES: usize = size_of::<[f32; 2]>() + 1;
-
-    let Some(kind) = motion_kind_for_actor(native, JavaMinecraftVersion::V_26_3, entity_id) else {
-        return false;
-    };
-    if motion_kind_for_actor(outgoing, version, entity_id) != Some(kind) {
-        return false;
-    }
-    let Ok(packet_id) = outgoing.get_var_int() else {
-        return false;
-    };
-    if kind != 1 || version < JavaMinecraftVersion::V_1_21_2 {
-        return outgoing == expected_body;
+impl MotionKind {
+    pub(super) const fn uses_relative_position(self) -> bool {
+        matches!(
+            self,
+            Self::RelativePosition | Self::RelativePositionAndRotation
+        )
     }
 
-    // The absolute sync changed from position and velocity to a position path
-    // in 26.3. Translators can supply an older format's velocity independently.
-    let Some(position_end) = expected_body
-        .len()
-        .checked_sub(VELOCITY_BYTES + ANGLES_AND_GROUND_BYTES)
-    else {
-        return false;
-    };
-    let (position, expected_tail) = expected_body.split_at(position_end);
-    let Some(outgoing_angles_and_ground) = outgoing
-        .strip_prefix(position)
-        .and_then(|tail| tail.get(VELOCITY_BYTES..))
-    else {
-        return false;
-    };
-    let expected_angles_and_ground = &expected_tail[VELOCITY_BYTES..];
-    if motion_ids(version).is_some_and(|ids| ids[0] == packet_id.0) {
-        // TeleportEntity also contains relative flags. An absolute repair
-        // requires those flags to be zero.
-        let (angles, ground) = expected_angles_and_ground.split_at(size_of::<[f32; 2]>());
-        return outgoing_angles_and_ground
-            .strip_prefix(angles)
-            .and_then(|tail| tail.strip_prefix(&[0; 4]))
-            == Some(ground);
+    pub(super) const fn writes_position(self) -> bool {
+        self.uses_relative_position() || matches!(self, Self::Absolute | Self::MinecartTrack)
     }
-    outgoing_angles_and_ground == expected_angles_and_ground
+
+    const fn writes_body_rotation(self) -> bool {
+        matches!(
+            self,
+            Self::Absolute
+                | Self::RelativePositionAndRotation
+                | Self::Rotation
+                | Self::MinecartTrack
+        )
+    }
+
+    pub(super) fn overlaps(self, other: Self) -> bool {
+        self == other
+            || (self.writes_position() && other.writes_position())
+            || (self.writes_body_rotation() && other.writes_body_rotation())
+    }
 }
 
-fn motion_kind_for_actor(
+pub(super) struct MotionFrame<'a> {
+    pub(super) kind: MotionKind,
+    body: &'a [u8],
+    is_teleport: bool,
+}
+
+impl MotionFrame<'_> {
+    /// A translated frame acknowledges repair only if it represents the encoded correction.
+    pub(super) fn verifies(
+        &self,
+        version: JavaMinecraftVersion,
+        kind: MotionKind,
+        expected_body: &[u8],
+    ) -> bool {
+        const VELOCITY_BYTES: usize = size_of::<[f64; 3]>();
+        const ANGLES_AND_GROUND_BYTES: usize = size_of::<[f32; 2]>() + 1;
+
+        if self.kind != kind {
+            return false;
+        }
+        if kind != MotionKind::Absolute || version < JavaMinecraftVersion::V_1_21_2 {
+            return self.body == expected_body;
+        }
+
+        // The absolute sync changed from position and velocity to a position path
+        // in 26.3. Translators can supply an older format's velocity independently.
+        let Some(position_end) = expected_body
+            .len()
+            .checked_sub(VELOCITY_BYTES + ANGLES_AND_GROUND_BYTES)
+        else {
+            return false;
+        };
+        let (position, expected_tail) = expected_body.split_at(position_end);
+        let Some(outgoing_angles_and_ground) = self
+            .body
+            .strip_prefix(position)
+            .and_then(|tail| tail.get(VELOCITY_BYTES..))
+        else {
+            return false;
+        };
+        let expected_angles_and_ground = &expected_tail[VELOCITY_BYTES..];
+        if self.is_teleport {
+            // TeleportEntity also contains relative flags. An absolute repair
+            // requires those flags to be zero.
+            let (angles, ground) = expected_angles_and_ground.split_at(size_of::<[f32; 2]>());
+            return outgoing_angles_and_ground
+                .strip_prefix(angles)
+                .and_then(|tail| tail.strip_prefix(&[0; 4]))
+                == Some(ground);
+        }
+        outgoing_angles_and_ground == expected_angles_and_ground
+    }
+}
+
+pub(super) fn motion_frame_for_actor(
     mut payload: &[u8],
     version: JavaMinecraftVersion,
     entity_id: i32,
-) -> Option<usize> {
+) -> Option<MotionFrame<'_>> {
     let packet_id = payload.get_var_int().ok()?.0;
     if packet_id < 0 {
         return None;
     }
-    let kind = motion_ids(version)?
+    let index = motion_ids(version)?
         .iter()
         .position(|&id| packet_id == id)?;
+    let kind = match index {
+        0 | 1 => MotionKind::Absolute,
+        2 => MotionKind::RelativePosition,
+        3 => MotionKind::RelativePositionAndRotation,
+        4 => MotionKind::Rotation,
+        5 => MotionKind::MinecartTrack,
+        6 => MotionKind::Velocity,
+        7 => MotionKind::HeadYaw,
+        _ => return None,
+    };
+    let body = payload;
     let actor = if version < JavaMinecraftVersion::V_1_8 {
         payload.get_i32_be().ok()?
     } else {
         payload.get_var_int().ok()?.0
     };
-    (actor == entity_id).then_some(kind.max(1))
+    (actor == entity_id).then_some(MotionFrame {
+        kind,
+        body,
+        is_teleport: index == 0,
+    })
 }
 
 const fn motion_ids(version: JavaMinecraftVersion) -> Option<[i32; 8]> {
@@ -136,6 +183,24 @@ const fn motion_ids(version: JavaMinecraftVersion) -> Option<[i32; 8]> {
 mod tests {
     use super::*;
     use JavaMinecraftVersion as V;
+
+    fn matches_entity_motion(payload: &[u8], version: V, actor: i32) -> bool {
+        motion_frame_for_actor(payload, version, actor).is_some()
+    }
+
+    fn verifies_translated_motion(
+        outgoing: &[u8],
+        version: V,
+        actor: i32,
+        native: &[u8],
+        expected_body: &[u8],
+    ) -> bool {
+        motion_frame_for_actor(native, V::V_26_3, actor)
+            .zip(motion_frame_for_actor(outgoing, version, actor))
+            .is_some_and(|(source, outgoing)| {
+                outgoing.verifies(version, source.kind, expected_body)
+            })
+    }
 
     #[test]
     fn legacy_motion_actor_uses_the_negotiated_id_width() {

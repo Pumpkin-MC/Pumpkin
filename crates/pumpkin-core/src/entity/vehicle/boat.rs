@@ -199,10 +199,16 @@ struct BedrockBoatControl {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct BedrockBoatDriver {
+struct BoatDriver {
     rider: i32,
     attachment: u64,
+    bedrock: bool,
     movement_locked: bool,
+}
+
+struct BedrockBoatSteering {
+    yaw: f32,
+    turn: f32,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -332,24 +338,23 @@ impl BoatEntity {
     }
 
     fn is_client_controlled(&self) -> bool {
-        self.get_controlling_passenger()
-            .and_then(|passenger| {
-                passenger
-                    .get_player()
-                    .map(|player| matches!(&*player.client, ClientPlatform::Java(_)))
-            })
-            .unwrap_or(false)
+        self.driver_state().is_some_and(|driver| !driver.bedrock)
     }
 
-    fn bedrock_driver(&self) -> Option<BedrockBoatDriver> {
+    fn driver_state(&self) -> Option<BoatDriver> {
         let driver = self.get_controlling_passenger()?;
         let player = driver.get_player()?;
-        player.client.bedrock()?;
+        let bedrock = match &*player.client {
+            ClientPlatform::Java(_) => false,
+            ClientPlatform::Bedrock(_) => true,
+            ClientPlatform::SimulatedPlayer(_) => return None,
+        };
         let rider = driver.get_entity();
-        Some(BedrockBoatDriver {
+        Some(BoatDriver {
             rider: rider.entity_id,
             attachment: rider.riding_revision(),
-            movement_locked: player.is_movement_locked(),
+            bedrock,
+            movement_locked: bedrock && player.is_movement_locked(),
         })
     }
 
@@ -524,7 +529,7 @@ impl BoatEntity {
         velocity: Vector3<f64>,
         friction: f32,
         control: Option<BedrockBoatControl>,
-    ) -> Option<(f64, f64, Option<BedrockBoatInput>)> {
+    ) -> Option<(f64, f64, BedrockBoatSteering, Option<BedrockBoatInput>)> {
         const LOW_SPEED_SQUARED: f32 = 0.01;
         const LOW_SPEED_TURN_BOOST: f32 = 1.6;
         const PADDLE_TORQUE: f32 = 30.0;
@@ -551,15 +556,13 @@ impl BoatEntity {
             torque *= LOW_SPEED_TURN_BOOST;
         }
         let turn = (self.bedrock_turn.load() * friction + torque) * friction;
-        self.bedrock_turn.store(turn);
-        let entity = self.get_entity();
-        let yaw = wrap_degrees(entity.yaw.load() + turn);
-        entity.set_rotation(yaw, entity.pitch.load());
+        let yaw = wrap_degrees(self.get_entity().yaw.load() + turn);
         // The Bedrock controller rotates by (90 - wire yaw), equal to -internal yaw here.
         let (sin, cos) = (-yaw).to_radians().sin_cos();
         Some((
             f64::from((x + sin * thrust) * friction),
             f64::from((z + cos * thrust) * friction),
+            BedrockBoatSteering { yaw, turn },
             prediction,
         ))
     }
@@ -616,6 +619,8 @@ impl BoatEntity {
         let wire_yaw = hull.yaw.load() + BEDROCK_BOAT_YAW_OFFSET;
         let yaw = wrap_degrees(wire_yaw);
         let predicted_yaw = wrap_degrees(predicted_rotation.y);
+        // The Bedrock correction policy excludes the seam band for both headings
+        // before comparing their normalized difference.
         let both_near_seam = yaw.abs() > 180.0 - YAW_ERROR_DEGREES
             && predicted_yaw.abs() > 180.0 - YAW_ERROR_DEGREES;
         let yaw_error = !both_near_seam && (yaw - predicted_yaw).abs() >= YAW_ERROR_DEGREES;
@@ -744,7 +749,7 @@ impl BoatEntity {
                     BubbleColumnDirection::Down => velocity.y -= BUBBLE_COLUMN_SINK_SPEED,
                 }
                 entity.velocity.store(velocity);
-                if self.bedrock_driver().is_some() {
+                if self.driver_state().is_some_and(|driver| driver.bedrock) {
                     entity.velocity_dirty.store(true, Ordering::SeqCst);
                 }
             }
@@ -755,6 +760,7 @@ impl BoatEntity {
         &self,
         caller: &dyn EntityBase,
         surface_snap: Option<Vector3<f64>>,
+        steering: Option<&BedrockBoatSteering>,
         continue_bedrock_move: impl FnOnce() -> bool,
     ) -> bool {
         let entity = self.get_entity();
@@ -767,10 +773,19 @@ impl BoatEntity {
             motion.y = 0.0;
         }
         let requested = start + motion;
-        if requested != from
+        let update_rotation = if requested != from
             && let Some(server) = world.server.upgrade()
             && server.plugin_manager.has_handlers::<VehicleMoveEvent>()
         {
+            let rotation = || {
+                [
+                    entity.yaw.load(),
+                    entity.pitch.load(),
+                    entity.head_yaw.load(),
+                ]
+                .map(f32::to_bits)
+            };
+            let before = steering.map(|_| rotation());
             let event = VehicleMoveEvent::new(entity.entity_id, from, requested);
             let event = server.plugin_manager.fire_blocking(&server, event);
             if entity.is_removed()
@@ -807,6 +822,15 @@ impl BoatEntity {
                 // Retry the uncommitted water entry using the live surface on the next tick.
                 self.status.store(Some(BoatStatus::InAir));
                 return true;
+            }
+            before.is_none_or(|before| before == rotation())
+        } else {
+            true
+        };
+        if let Some(&BedrockBoatSteering { yaw, turn }) = steering {
+            self.bedrock_turn.store(turn);
+            if update_rotation {
+                entity.set_rotation(yaw, entity.pitch.load());
             }
         }
         if surface_snap.is_some() {
@@ -1112,10 +1136,6 @@ impl EntityBase for BoatEntity {
         }
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Keep the ordered movement phases and callback guards in view."
-    )]
     fn tick(&self, caller: &dyn EntityBase, _server: &Server) {
         let entity = self.get_entity();
         let tick_start = entity.pos.load();
@@ -1157,9 +1177,9 @@ impl EntityBase for BoatEntity {
             }
         }
         let (paddles, prediction);
-        let row_driver = self.bedrock_driver();
         // A paddle packet observer can mount a driver without moving the boat.
-        if self.is_client_controlled() {
+        let row_driver = self.driver_state();
+        if row_driver.is_some_and(|driver| !driver.bedrock) {
             self.bedrock_motion_frame.store(None);
             self.bedrock_paddle_timing
                 .store(BedrockPaddleTiming::default());
@@ -1169,15 +1189,14 @@ impl EntityBase for BoatEntity {
             // A callback can change water or support without moving the boat.
             let status = self.get_status();
             self.status.store(Some(status));
-            let driver = row_driver.filter(|driver| !driver.movement_locked);
-            let previous_yaw = entity.yaw.load();
+            let driver = row_driver.filter(|driver| driver.bedrock && !driver.movement_locked);
             let previous_velocity = entity.velocity.load();
             let step = self.float_boat(status, old_status);
             (paddles, prediction) = (step.paddles, step.prediction);
-            let steering_yaw = entity.yaw.load();
             let steering_velocity = entity.velocity.load();
-            if !self.move_from_physics(caller, step.water_entry_offset, || {
-                if driver.is_none() || self.bedrock_driver() == driver {
+            let steering = step.steering.as_ref();
+            if !self.move_from_physics(caller, step.water_entry_offset, steering, || {
+                if driver.is_none() || self.driver_state() == driver {
                     return true;
                 }
                 // A callback may supply its own velocity. Discard only the superseded input.
@@ -1187,9 +1206,6 @@ impl EntityBase for BoatEntity {
                         steering_velocity.y,
                         previous_velocity.z,
                     ));
-                }
-                if entity.yaw.load().to_bits() == steering_yaw.to_bits() {
-                    entity.set_rotation(previous_yaw, entity.pitch.load());
                 }
                 self.bedrock_turn.store(0.0);
                 self.bedrock_motion_frame.store(None);

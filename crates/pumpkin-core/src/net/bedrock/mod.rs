@@ -1051,13 +1051,7 @@ impl BedrockClient {
             packet_data,
             lock_if_current,
             |data, primary, guard| {
-                if guard.is_some() {
-                    Some(data)
-                } else if primary {
-                    None
-                } else {
-                    filter_stale_extra(data)
-                }
+                super::filter_stale_packet(data, primary, guard.is_some(), &filter_stale_extra)
             },
             |_, _, _| {},
         );

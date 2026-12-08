@@ -122,3 +122,68 @@ pub enum Animation {
     CriticalEffect,
     MagicCriticaleffect,
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        CSwingArm, ClientPacket, InteractAnimationImpl, JavaMinecraftVersion, SwingAnimationType,
+        VarInt,
+    };
+    use crate::ser::NetworkReadExt;
+
+    #[test]
+    fn writes_swing_animation_fields_in_26_3() -> Result<(), Box<dyn std::error::Error>> {
+        let entity = VarInt(300);
+        let cases = [
+            (
+                CSwingArm::new(entity, false).with_animation(InteractAnimationImpl {
+                    animation_type: SwingAnimationType::None,
+                    duration: 0,
+                }),
+                0,
+                0,
+                0,
+            ),
+            (CSwingArm::new(entity, false), 0, 1, 6),
+            (
+                CSwingArm::new(entity, true).with_animation(InteractAnimationImpl {
+                    animation_type: SwingAnimationType::Stab,
+                    duration: 130,
+                }),
+                1,
+                2,
+                130,
+            ),
+        ];
+
+        for (packet, hand, animation, duration) in cases {
+            let mut payload = Vec::new();
+            packet.write_packet_data(&mut payload, &JavaMinecraftVersion::V_26_3)?;
+            let mut input = payload.as_slice();
+            assert_eq!(input.get_var_int()?, entity);
+            assert_eq!(input.get_var_int()?.0, hand);
+            assert_eq!(input.get_var_int()?.0, animation);
+            assert_eq!(input.get_var_int()?.0, duration);
+            assert!(input.is_empty());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn writes_legacy_swing_arm_fields() -> Result<(), Box<dyn std::error::Error>> {
+        let entity = VarInt(300);
+        for (off_hand, animation_id) in [(false, 0), (true, 3)] {
+            let packet = CSwingArm::new(entity, off_hand).with_animation(InteractAnimationImpl {
+                animation_type: SwingAnimationType::Stab,
+                duration: 130,
+            });
+            let mut payload = Vec::new();
+            packet.write_packet_data(&mut payload, &JavaMinecraftVersion::V_26_2)?;
+            let mut input = payload.as_slice();
+            assert_eq!(input.get_var_int()?, entity);
+            assert_eq!(input.get_u8()?, animation_id);
+            assert!(input.is_empty());
+        }
+        Ok(())
+    }
+}

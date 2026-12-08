@@ -223,3 +223,93 @@ pub(super) fn bedrock_links(
 }
 pub(super) type BedrockQueue =
     tokio::sync::mpsc::UnboundedReceiver<crate::net::bedrock::OutgoingPacket>;
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_boat_teleport_respects_a_reentrant_exit_listener() -> TestResult {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
+
+    use pumpkin_data::entity::EntityType;
+
+    use crate::{
+        entity::{player::Player, vehicle::boat::BoatEntity},
+        plugin::{
+            BoxFuture, EventPriority, EventRwHandler,
+            api::events::vehicle::vehicle_exit::VehicleExitEvent,
+        },
+    };
+
+    struct TeleportOnExit {
+        player: std::sync::Weak<Player>,
+        cancelled: AtomicBool,
+        calls: AtomicUsize,
+    }
+
+    impl EventRwHandler<VehicleExitEvent> for TeleportOnExit {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut VehicleExitEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.calls.fetch_add(1, Relaxed) == 0
+                    && let Some(player) = self.player.upgrade()
+                {
+                    player.request_teleport(CENTER.add_raw(4.0, 0.0, 0.0), 0.0, 0.0);
+                }
+                event.cancelled = self.cancelled.load(Relaxed);
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (player, _packets) = bedrock_rider(&server, &world, "Rider").await?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let rider = player.get_entity();
+    assert!(
+        boat.get_entity()
+            .add_passenger(boat.clone(), player.clone())
+    );
+    assert_mounted(boat.get_entity(), rider);
+    let seated = rider.pos.load();
+    let generation = player.teleport_id_count.load(Relaxed);
+    let listener = Arc::new(TeleportOnExit {
+        player: Arc::downgrade(&player),
+        cancelled: AtomicBool::new(true),
+        calls: AtomicUsize::new(0),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<VehicleExitEvent, _>(listener.clone(), EventPriority::Normal, None);
+
+    let target = CENTER.add_raw(8.0, 0.0, 0.0);
+    player.request_teleport(target, 0.0, 0.0);
+    assert_eq!(listener.calls.swap(0, Relaxed), 1);
+    assert_mounted(boat.get_entity(), rider);
+    assert_eq!(rider.pos.load(), seated);
+    assert_eq!(player.teleport_id_count.load(Relaxed), generation);
+
+    listener.cancelled.store(false, Relaxed);
+    player.request_teleport(target, 0.0, 0.0);
+    assert_eq!(listener.calls.load(Relaxed), 1);
+    assert!(!boat.get_entity().has_passenger(rider.entity_id));
+    assert!(!rider.has_vehicle());
+    assert_eq!(rider.pos.load(), target);
+    assert_eq!(
+        player.teleport_id_count.load(Relaxed),
+        generation.wrapping_add(1)
+    );
+
+    world.remove_player(&player, false).await;
+    player
+        .client
+        .bedrock()
+        .ok_or("Bedrock player")?
+        .clear_player();
+    server.shutdown().await;
+    Ok(())
+}

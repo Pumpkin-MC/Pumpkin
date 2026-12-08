@@ -346,15 +346,14 @@ impl TrackedEntity {
                         tick,
                         rot_changed,
                         force_position || self.was_riding.load(Relaxed),
-                    );
-                    true
+                    )
                 };
                 let Some(_motion_guard) = update.lock_if_current() else {
                     self.request_absolute_position();
                     return;
                 };
-                if repair && !sent {
-                    self.request_absolute_position();
+                if !sent {
+                    self.retry_java_move(repair);
                 }
                 entity.last_sent_pos.store(update.position);
                 entity.last_sent_yaw.store(yaw, Relaxed);
@@ -418,8 +417,8 @@ impl TrackedEntity {
             self.recover_partial_move(send_rotation);
             return false;
         };
-        if repair && !sent {
-            self.request_absolute_position();
+        if !sent {
+            self.retry_java_move(repair);
         } else if send_rotation {
             entity.last_sent_yaw.store(yaw, Relaxed);
             entity.last_sent_pitch.store(pitch, Relaxed);
@@ -460,8 +459,8 @@ impl TrackedEntity {
             self.recover_partial_move(sync.is_some());
             return false;
         };
-        if repair && !sent {
-            self.request_absolute_position();
+        if !sent {
+            self.retry_java_move(repair);
         }
         if matches!(sync, Some(MoveSync::Absolute)) {
             self.was_on_ground.store(on_ground, Relaxed);
@@ -484,6 +483,15 @@ impl TrackedEntity {
 
     fn recover_partial_move(&self, sent_motion: bool) {
         if sent_motion {
+            self.request_absolute_position();
+        }
+    }
+
+    fn retry_java_move(&self, repairing: bool) {
+        if repairing {
+            // A persistent packet veto must not force a position update every tick.
+            self.java_move_needs_repair.store(true, Relaxed);
+        } else {
             self.request_absolute_position();
         }
     }
@@ -552,15 +560,14 @@ impl TrackedEntity {
         tick: u32,
         rot_changed: bool,
         force_position: bool,
-    ) {
+    ) -> bool {
         let entity = update.entity;
         let id = VarInt(self.entity_id);
         if steps
             .last()
             .is_some_and(|step| step.position == update.position)
         {
-            self.send_java_update(&CMoveMinecartAlongTrack::new(id, steps), update);
-            return;
+            return self.send_java_update(&CMoveMinecartAlongTrack::new(id, steps), update);
         }
         let velocity = entity.velocity.load();
         // Vanilla never updates `lastSentMovement` here.
@@ -582,7 +589,9 @@ impl TrackedEntity {
                 pitch: entity.pitch.load(),
                 weight: 1.0,
             };
-            self.send_java_update(&CMoveMinecartAlongTrack::new(id, &[step]), update);
+            self.send_java_update(&CMoveMinecartAlongTrack::new(id, &[step]), update)
+        } else {
+            true
         }
     }
 
@@ -2402,5 +2411,119 @@ impl EntityTracker {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::packet::clientbound::play::{ENTITY_POSITION_SYNC, MOVE_ENTITY_POS};
+
+    use super::*;
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
+    };
+    use crate::server::Server;
+    use crate::world::vehicle_tests::{CENTER, TestResult, java_rider, vehicle_world};
+
+    struct MovementObserver {
+        absolute_updates: Arc<AtomicU32>,
+        conflicting_position: Bytes,
+        other_entity_position: Bytes,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for MovementObserver {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == MOVE_ENTITY_POS.0 {
+                    event.cancelled = true;
+                } else if event.packet_id == ENTITY_POSITION_SYNC.0 {
+                    if self.absolute_updates.fetch_add(1, Relaxed) == 0 {
+                        event
+                            .extra_packets
+                            .push((event.packet_id, self.conflicting_position.clone()));
+                    } else {
+                        event.cancelled = true;
+                        event
+                            .extra_packets
+                            .push((event.packet_id, event.payload.clone()));
+                        event
+                            .extra_packets
+                            .push((event.packet_id, self.other_entity_position.clone()));
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn boat_retries_tracking_until_the_viewers_last_position_is_correct() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let (viewer, _peer) = java_rider(&server, &world, "BoatWatcher")?;
+        let client = viewer.client.java().ok_or("Missing Java client")?;
+        client.set_player(viewer.clone());
+
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            CENTER,
+            &EntityType::OAK_BOAT,
+        )));
+        let tracker = TrackedEntity::new(boat.clone(), 32, 3, true);
+        tracker
+            .seen_by
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                viewer.gameprofile.id,
+                TrackingViewer {
+                    player: viewer.clone(),
+                    generation: 1,
+                },
+            );
+        let actor = boat.get_entity();
+        let displaced = CENTER.add_raw(0.125, 0.0, 0.0);
+        let position_body = |id| {
+            let mut body = Vec::new();
+            CEntityPositionSync::new(VarInt(id), CENTER, Vector3::default(), 0.0, 0.0, false)
+                .write_packet_data(&mut body, &CURRENT_MC_VERSION)?;
+            Ok::<_, WritingError>(Bytes::from(body))
+        };
+        let absolute_updates = Arc::new(AtomicU32::new(0));
+        server.plugin_manager.register_blocking(
+            Arc::new(MovementObserver {
+                absolute_updates: absolute_updates.clone(),
+                conflicting_position: position_body(actor.entity_id)?,
+                other_entity_position: position_body(actor.entity_id + 1)?,
+            }),
+            EventPriority::Normal,
+            None,
+        );
+
+        assert!(!tracker.java_move_needs_repair.load(Relaxed));
+        actor.set_pos(displaced);
+        tracker.send_changes(&world);
+        assert_eq!(absolute_updates.load(Relaxed), 0);
+        assert!(tracker.java_move_needs_repair.load(Relaxed));
+
+        tracker.send_changes(&world);
+        assert_eq!(absolute_updates.load(Relaxed), 1);
+        assert!(tracker.java_move_needs_repair.load(Relaxed));
+
+        tracker.send_changes(&world);
+        assert_eq!(absolute_updates.load(Relaxed), 1);
+        assert!(tracker.java_move_needs_repair.load(Relaxed));
+
+        tracker.send_changes(&world);
+        tracker.send_changes(&world);
+        assert_eq!(absolute_updates.load(Relaxed), 2);
+        assert!(!tracker.java_move_needs_repair.load(Relaxed));
+
+        client.clear_player();
+        world.level.shutdown().await;
+        Ok(())
     }
 }

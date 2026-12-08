@@ -578,6 +578,62 @@ pub struct ItemCooldown {
     pub duration: i32,
 }
 
+impl ItemCooldown {
+    /// Keep vanilla resource keys in the same form as bare item registry keys.
+    pub(crate) fn group_key(group: &str) -> &str {
+        match group.split_once(':') {
+            Some(("" | "minecraft", path)) if !path.contains(':') => path,
+            _ => group,
+        }
+    }
+
+    pub(crate) const fn remaining_at(self, tick: i32) -> i32 {
+        self.duration
+            .saturating_sub(tick.saturating_sub(self.start_tick))
+    }
+
+    pub(crate) fn find_group(
+        cooldowns: &HashMap<String, Self>,
+        group: &str,
+        tick: i32,
+    ) -> Option<Self> {
+        let group = Self::group_key(group);
+        let exact = cooldowns.get(group).copied();
+        if group.contains(':') || cooldowns.len() <= usize::from(exact.is_some()) {
+            return exact;
+        }
+        // Native plugins can write either default namespace alias directly.
+        // The last matching key wins ties, so the canonical key comes last.
+        let qualified = format!("minecraft:{group}");
+        let empty_namespace = &qualified["minecraft".len()..];
+        [
+            cooldowns.get(empty_namespace).copied(),
+            cooldowns.get(&qualified).copied(),
+            exact,
+        ]
+        .into_iter()
+        .flatten()
+        .max_by_key(|cooldown| cooldown.remaining_at(tick))
+    }
+
+    pub(crate) fn set_group(cooldowns: &mut HashMap<String, Self>, group: &str, cooldown: Self) {
+        let canonical = Self::group_key(group);
+        Self::remove_aliases(cooldowns, canonical);
+        if canonical != group {
+            cooldowns.remove(canonical);
+        }
+        cooldowns.insert(group.to_owned(), cooldown);
+    }
+
+    fn remove_aliases(cooldowns: &mut HashMap<String, Self>, group: &str) {
+        if !group.contains(':') && !cooldowns.is_empty() {
+            let qualified = format!("minecraft:{group}");
+            cooldowns.remove(&qualified["minecraft".len()..]);
+            cooldowns.remove(&qualified);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PlayerWeather {
     Clear,
@@ -635,8 +691,8 @@ pub struct Player {
     bedrock_mount_screen: AtomicCell<Option<(u8, usize)>>,
     /// The village position where Raid Omen was triggered.
     pub raid_omen_position: AtomicCell<Option<BlockPos>>,
-    /// Starting position when riding a vehicle in lava (for advancement tracking).
-    pub entered_lava_pos: AtomicCell<Option<Vector3<f64>>>,
+    /// Riding revision and starting position for the ride-in-lava advancement.
+    pub entered_lava_pos: AtomicCell<Option<(u64, Vector3<f64>)>>,
     /// The item currently being held by the player.
     pub carried_item: Mutex<Option<ItemStack>>,
     /// The player's abilities and special powers.
@@ -1216,13 +1272,15 @@ impl Player {
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        cooldowns.insert(
-            group.clone(),
+        ItemCooldown::set_group(
+            &mut cooldowns,
+            &group,
             ItemCooldown {
                 start_tick: self.tick_counter.load(Ordering::Relaxed),
                 duration,
             },
         );
+        drop(cooldowns);
         self.try_send_client_packet(&CItemCooldown::new(group, VarInt(duration)));
     }
 
@@ -1231,26 +1289,29 @@ impl Player {
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cooldown) = cooldowns.get(group) {
-            let current_tick = self.tick_counter.load(Ordering::Relaxed);
-            let elapsed = current_tick - cooldown.start_tick;
-            if elapsed < cooldown.duration {
-                return 1.0 - (elapsed as f32 / cooldown.duration as f32);
+        let tick = self.tick_counter.load(Ordering::Relaxed);
+        ItemCooldown::find_group(&cooldowns, group, tick).map_or(0.0, |cooldown| {
+            let remaining = cooldown.remaining_at(tick);
+            if remaining > 0 {
+                remaining as f32 / cooldown.duration as f32
+            } else {
+                0.0
             }
-        }
-        0.0
+        })
     }
 
     pub fn is_on_cooldown(&self, group: &str) -> bool {
+        let group = ItemCooldown::group_key(group);
         let mut cooldowns = self
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cooldown) = cooldowns.get(group) {
-            let current_tick = self.tick_counter.load(Ordering::Relaxed);
-            if current_tick - cooldown.start_tick < cooldown.duration {
+        let tick = self.tick_counter.load(Ordering::Relaxed);
+        if let Some(cooldown) = ItemCooldown::find_group(&cooldowns, group, tick) {
+            if cooldown.remaining_at(tick) > 0 {
                 return true;
             }
+            ItemCooldown::remove_aliases(&mut cooldowns, group);
             cooldowns.remove(group);
         }
         false
@@ -4937,14 +4998,10 @@ impl Player {
             .item_cooldowns
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(cooldown) = cooldowns.get(item_id) {
-            let current_tick = self.tick_counter.load(Ordering::Relaxed);
-            let elapsed = current_tick - cooldown.start_tick;
-            if elapsed < cooldown.duration {
-                return Some(cooldown.duration - elapsed);
-            }
-        }
-        None
+        let tick = self.tick_counter.load(Ordering::Relaxed);
+        ItemCooldown::find_group(&cooldowns, item_id, tick)
+            .map(|cooldown| cooldown.remaining_at(tick))
+            .filter(|&remaining| remaining > 0)
     }
 
     pub fn has_item_cooldown(&self, item_id: &str) -> bool {

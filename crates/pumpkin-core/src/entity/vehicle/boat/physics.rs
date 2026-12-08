@@ -3,7 +3,7 @@ use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3};
 
 use super::super::DEFAULT_GRAVITY;
-use super::{BedrockBoatInput, BoatEntity};
+use super::{BedrockBoatInput, BedrockBoatSteering, BoatEntity};
 use crate::entity::EntityBase;
 
 const WATER_OFFSET: f64 = 0.001;
@@ -26,6 +26,7 @@ impl BoatStatus {
 pub(super) struct BoatPhysicsStep {
     pub(super) water_entry_offset: Option<Vector3<f64>>,
     pub(super) paddles: Option<[f32; 2]>,
+    pub(super) steering: Option<BedrockBoatSteering>,
     pub(super) prediction: Option<BedrockBoatInput>,
 }
 
@@ -206,6 +207,7 @@ impl BoatEntity {
             return BoatPhysicsStep {
                 water_entry_offset: self.water_entry_offset(),
                 paddles: None,
+                steering: None,
                 prediction: None,
             };
         }
@@ -226,15 +228,16 @@ impl BoatEntity {
         };
         let velocity = entity.velocity.load();
         let control = self.step_bedrock_control();
-        let (x, z, prediction) = self
-            .bedrock_horizontal_motion(velocity, friction, control)
-            .unwrap_or_else(|| {
-                (
+        let (x, z, steering, prediction) =
+            match self.bedrock_horizontal_motion(velocity, friction, control) {
+                Some((x, z, steering, prediction)) => (x, z, Some(steering), prediction),
+                None => (
                     velocity.x * f64::from(friction),
                     velocity.z * f64::from(friction),
                     None,
-                )
-            });
+                    None,
+                ),
+            };
         let mut velocity = Vector3::new(x, velocity.y + vertical_speed, z);
         if buoyancy > 0.0 {
             velocity.y = (velocity.y + buoyancy * (DEFAULT_GRAVITY / 0.65)) * 0.75;
@@ -243,6 +246,7 @@ impl BoatEntity {
         BoatPhysicsStep {
             water_entry_offset: None,
             paddles: control.map(|control| control.paddles),
+            steering,
             prediction,
         }
     }

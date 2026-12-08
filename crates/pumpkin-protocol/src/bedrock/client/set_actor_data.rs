@@ -557,7 +557,68 @@ pub mod entity_data_flag {
 
 #[cfg(test)]
 mod tests {
-    use super::{SyncedActorDataList, entity_data_key};
+    use super::{
+        CSetActorData, Error, MetadataValue, PacketWrite, PropertySyncData, SyncedActorDataList,
+        VarULong, entity_data_key,
+    };
+
+    #[test]
+    fn reads_fields_from_a_serialized_metadata_update() -> Result<(), Error> {
+        const PROTOCOL: u32 = 2225;
+        let actor = VarULong(300);
+        let long_fields = [
+            (entity_data_key::FLAGS, i64::MIN),
+            (entity_data_key::FLAGS_TWO, 1 << 20),
+        ];
+        let mut actor_data = SyncedActorDataList::new();
+        for (key, value) in long_fields {
+            actor_data.set(key, MetadataValue::Int64(value));
+        }
+        actor_data.set(entity_data_key::ROW_TIME_LEFT, MetadataValue::Float(1.5));
+        let mut payload = Vec::new();
+        CSetActorData {
+            target_runtime_id: actor,
+            actor_data,
+            synced_properties: PropertySyncData::default(),
+            tick: VarULong(42),
+        }
+        .write(&mut payload)?;
+
+        // Looking up both long fields exercises skipping an earlier entry in any map order.
+        for (key, value) in long_fields {
+            assert!(CSetActorData::updates_key(&payload, actor, PROTOCOL, key)?);
+            assert_eq!(
+                CSetActorData::long_field(&payload, actor, PROTOCOL, key)?,
+                Some(value)
+            );
+        }
+        let absent_key = entity_data_key::ROW_TIME_RIGHT;
+        assert!(!CSetActorData::updates_key(
+            &payload, actor, PROTOCOL, absent_key
+        )?);
+        assert_eq!(
+            CSetActorData::long_field(&payload, actor, PROTOCOL, absent_key)?,
+            None
+        );
+        let other_actor = VarULong(301);
+        let flags = entity_data_key::FLAGS;
+        assert!(!CSetActorData::updates_key(
+            &payload,
+            other_actor,
+            PROTOCOL,
+            flags
+        )?);
+        assert_eq!(
+            CSetActorData::long_field(&payload, other_actor, PROTOCOL, flags)?,
+            None
+        );
+        let float_key = entity_data_key::ROW_TIME_LEFT;
+        assert!(CSetActorData::updates_key(
+            &payload, actor, PROTOCOL, float_key
+        )?);
+        assert!(CSetActorData::long_field(&payload, actor, PROTOCOL, float_key).is_err());
+        Ok(())
+    }
 
     #[test]
     fn partial_metadata_does_not_reset_flags() {
@@ -570,7 +631,7 @@ mod tests {
 
     #[test]
     fn actor_flag_sets_correct_flags_key() {
-        use super::{MetadataValue, entity_data_flag};
+        use super::entity_data_flag;
         let mut metadata = SyncedActorDataList::new();
 
         metadata.set_actor_flag(entity_data_flag::BABY, true);

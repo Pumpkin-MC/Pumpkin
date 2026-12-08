@@ -270,6 +270,10 @@ impl ShulkerEntity {
                     {
                         return false;
                     }
+                    // The dismount event may change the destination or its support.
+                    if !self.can_stay_at(&candidate, dir) {
+                        continue;
+                    }
                 }
 
                 self.set_attach_face(dir);

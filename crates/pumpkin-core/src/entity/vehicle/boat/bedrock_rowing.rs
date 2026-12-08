@@ -5,7 +5,7 @@ use pumpkin_protocol::bedrock::client::set_actor_data::{
     MetadataValue, SyncedActorDataList, entity_data_key,
 };
 
-use super::{BEDROCK_PADDLE_IMPULSE, BedrockBoatDriver, BoatEntity};
+use super::{BEDROCK_PADDLE_IMPULSE, BoatDriver, BoatEntity};
 use crate::entity::EntityBase;
 
 const ROW_TIME_KEYS: [u32; 2] = [
@@ -18,12 +18,12 @@ impl BoatEntity {
     pub(super) fn tick_bedrock_row_time(
         &self,
         paddles: Option<[f32; 2]>,
-        sampled_driver: Option<BedrockBoatDriver>,
+        sampled_driver: Option<BoatDriver>,
     ) {
-        let current_driver = self.bedrock_driver();
+        let current_driver = self.driver_state();
         let paddles = if sampled_driver == current_driver {
             paddles.unwrap_or_else(|| {
-                if self.is_client_controlled() {
+                if current_driver.is_some_and(|driver| !driver.bedrock) {
                     [
                         self.left_paddle_moving.load(Ordering::Relaxed),
                         self.right_paddle_moving.load(Ordering::Relaxed),
@@ -69,7 +69,7 @@ impl BoatEntity {
             let is_current = !hull.is_removed()
                 && hull.vehicle_motion_epoch() == motion_epoch
                 && Arc::ptr_eq(&world, &hull.world.load())
-                && self.bedrock_driver() == current_driver
+                && self.driver_state() == current_driver
                 && self.bedrock_row_time.load().map(f32::to_bits) == next.map(f32::to_bits);
             if !is_current {
                 self.bedrock_row_time_needs_repair

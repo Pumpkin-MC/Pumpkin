@@ -213,6 +213,7 @@ impl JavaClient {
             return;
         }
         let Some(root) = root_vehicle(player) else {
+            player.entered_lava_pos.store(None);
             return;
         };
         let vehicle = root.get_entity();
@@ -385,14 +386,14 @@ impl JavaClient {
                 .load(Ordering::Relaxed)
             && world.no_blocks_around(root, vehicle.bounding_box.load());
         self.vehicle_movement.store(Some(state));
-        self.commit_vehicle_rider_move(player, root, target, delta, rider_before);
+        self.commit_vehicle_rider_move(player, root, &state, delta, rider_before);
     }
 
     fn commit_vehicle_rider_move(
         &self,
         player: &Arc<Player>,
         root: &dyn EntityBase,
-        target: Vector3<f64>,
+        state: &VehicleMovement,
         delta: Vector3<f64>,
         rider_before: Vector3<f64>,
     ) {
@@ -409,7 +410,7 @@ impl JavaClient {
                 player.increment_custom_stat(player.get_movement_statistic(), cm);
             }
         }
-        check_ride_in_lava(player, root, target);
+        check_ride_in_lava(player, root, state.last_good, state.rider_revision);
         chunker::update_position(player);
     }
 }
@@ -456,7 +457,15 @@ const fn bounded_position(position: Vector3<f64>) -> Vector3<f64> {
     )
 }
 
-fn check_ride_in_lava(player: &Player, vehicle: &dyn EntityBase, pos: Vector3<f64>) {
+fn check_ride_in_lava(
+    player: &Player,
+    vehicle: &dyn EntityBase,
+    pos: Vector3<f64>,
+    riding_revision: u64,
+) {
+    if player.get_entity().riding_revision() != riding_revision {
+        return;
+    }
     let world = player.world();
     let vehicle_pos = pos.to_block_pos();
     let below = BlockPos::new(vehicle_pos.0.x, vehicle_pos.0.y - 1, vehicle_pos.0.z);
@@ -464,8 +473,14 @@ fn check_ride_in_lava(player: &Player, vehicle: &dyn EntityBase, pos: Vector3<f6
         player.entered_lava_pos.store(None);
         return;
     }
-    let start = player.entered_lava_pos.load().unwrap_or(pos);
-    player.entered_lava_pos.store(Some(start));
+    let start = player
+        .entered_lava_pos
+        .load()
+        .filter(|(revision, _)| *revision == riding_revision)
+        .map_or(pos, |(_, start)| start);
+    player
+        .entered_lava_pos
+        .store(Some((riding_revision, start)));
     player.trigger_advancement(AdvancementTrigger::RideEntityInLava {
         distance_horizontal: (pos - start).horizontal_length(),
         dimension: world.dimension.minecraft_name.to_string(),
@@ -513,4 +528,95 @@ fn clips_fall_resetting_block(
             .ray_intersection(from, ray)
             .is_some()
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_protocol::java::server::play::SConfirmTeleport;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::ChunkData;
+
+    use super::*;
+    use crate::entity::{Entity, vehicle::boat::BoatEntity};
+    use crate::world::vehicle_tests::{CENTER, TestResult, java_rider, vehicle_world};
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_remount_starts_a_new_lava_distance_sample() -> TestResult {
+        let directory = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&directory).await?;
+        let chunk = ChunkData::empty_sync(0, 0);
+        for x in [8, 9] {
+            chunk.set_block_absolute_y(x, 63, 8, Block::LAVA.default_state.id);
+        }
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+        assert_eq!(world.get_block(&BlockPos::new(8, 63, 8)), &Block::LAVA);
+        assert_eq!(world.get_block(&BlockPos::new(9, 63, 8)), &Block::LAVA);
+        let (player, _peer) = java_rider(&server, &world, "Rider")?;
+        let start = CENTER.add_raw(-0.25, 0.0, -0.25);
+        let boat = Arc::new(BoatEntity::new(Entity::new(
+            world.clone(),
+            start,
+            &EntityType::OAK_BOAT,
+        )));
+        let boat_entity = boat.get_entity();
+        let rider = player.get_entity();
+        let client = player.client.java().ok_or("Missing Java client")?;
+        let prepare_mount = || -> TestResult {
+            let (teleport_id, position) = player
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .ok_or("Mount did not send a seat correction")?;
+            client.handle_confirm_teleport(
+                &player,
+                &SConfirmTeleport {
+                    teleport_id,
+                    position,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                },
+            );
+            assert!(client.prepare_vehicle_movement(&player));
+            Ok(())
+        };
+        let move_vehicle = |target: Vector3<f64>| {
+            client.handle_move_vehicle(
+                &player,
+                &server,
+                &SMoveVehicle {
+                    x: target.x,
+                    y: target.y,
+                    z: target.z,
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    on_ground: false,
+                },
+            );
+            assert_eq!(boat_entity.pos.load(), target);
+        };
+
+        assert!(boat_entity.add_passenger_forced(boat.clone(), player.clone()));
+        prepare_mount()?;
+        let first = rider.riding_revision();
+        let next_position = start.add_raw(1.0, 0.0, 0.0);
+        move_vehicle(start);
+        move_vehicle(next_position);
+        assert_eq!(player.entered_lava_pos.load(), Some((first, start)));
+
+        boat_entity.remove_passenger_before_teleport(rider.entity_id);
+        assert!(!rider.has_vehicle());
+        assert!(boat_entity.add_passenger_forced(boat.clone(), player.clone()));
+        prepare_mount()?;
+        let second = rider.riding_revision();
+        assert_ne!(first, second);
+        move_vehicle(next_position);
+        assert_eq!(
+            player.entered_lava_pos.load(),
+            Some((second, next_position))
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
 }

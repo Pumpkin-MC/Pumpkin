@@ -40,6 +40,21 @@ pub mod management;
 mod proxy;
 pub mod query;
 
+fn filter_stale_packet(
+    data: Bytes,
+    primary: bool,
+    current: bool,
+    filter_stale_extra: impl FnOnce(Bytes) -> Option<Bytes>,
+) -> Option<Bytes> {
+    if current {
+        Some(data)
+    } else if primary {
+        None
+    } else {
+        filter_stale_extra(data)
+    }
+}
+
 /// The addressed block can still be interacted with after a packet callback.
 pub(crate) fn vehicle_block_interaction_is_current(
     player: &Player,

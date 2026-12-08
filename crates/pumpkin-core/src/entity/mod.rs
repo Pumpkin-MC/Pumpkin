@@ -123,6 +123,14 @@ pub use lightning::LightningBoltEntity;
 pub(crate) mod combat;
 pub mod predicate;
 
+fn axis_step_order(movement: Vector3<f64>) -> [Axis; 3] {
+    if movement.x.abs() < movement.z.abs() {
+        [Axis::Y, Axis::Z, Axis::X]
+    } else {
+        Axis::all()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum DelayedLeash {
     Entity(Uuid),
@@ -1463,6 +1471,14 @@ enum PassengerRemoval {
     VehicleRemoved,
 }
 
+struct BoatExitDispatch<'a>(&'a AtomicBool);
+
+impl Drop for BoatExitDispatch<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum PassengerMount {
     Gameplay,
@@ -1785,6 +1801,7 @@ pub struct Entity {
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Advanced under the vehicle mutex for each new or ended attachment.
     riding_revision: std::sync::atomic::AtomicU64,
+    dispatching_boat_exit: AtomicBool,
     /// The entity this entity is attached/leashed to (if any)
     pub leashed_to: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Saving can happen after the weak holder expires. Read this UUID under `leashed_to`.
@@ -2104,6 +2121,7 @@ impl Entity {
             passengers: std::sync::Mutex::new(Vec::new()),
             vehicle: std::sync::Mutex::new(None),
             riding_revision: std::sync::atomic::AtomicU64::new(0),
+            dispatching_boat_exit: AtomicBool::new(false),
             leashed_to: std::sync::Mutex::new(None),
             saved_leash_holder: std::sync::Mutex::new(None),
             tracking_pairing_lock: std::sync::Mutex::new(()),
@@ -2906,13 +2924,8 @@ impl Entity {
         bounding_box: BoundingBox,
         colliders: &[BoundingBox],
     ) -> Vector3<f64> {
-        let axes = if movement.x.abs() < movement.z.abs() {
-            [Axis::Y, Axis::Z, Axis::X]
-        } else {
-            [Axis::Y, Axis::X, Axis::Z]
-        };
         let mut resolved = Vector3::new(0.0, 0.0, 0.0);
-        for axis in axes {
+        for axis in axis_step_order(movement) {
             let mut amount = movement.get_axis(axis);
             if amount == 0.0 {
                 continue;
@@ -3002,13 +3015,8 @@ impl Entity {
         }
 
         // Vanilla `collideWithShapes`: Y, then the larger horizontal axis, on the already moved box.
-        let order = if movement.x.abs() < movement.z.abs() {
-            [Axis::Y, Axis::Z, Axis::X]
-        } else {
-            [Axis::Y, Axis::X, Axis::Z]
-        };
         let mut adjusted_movement = Vector3::new(0.0, 0.0, 0.0);
-        for axis in order {
+        for axis in axis_step_order(movement) {
             let wanted = movement.get_axis(axis);
             if wanted == 0.0 {
                 continue;
@@ -6689,7 +6697,7 @@ impl Entity {
         let source = previous.as_ref().map(|source| source.get_entity());
         if let Some(source) = source
             && (std::ptr::eq(source, self)
-                || !source.allow_dismount(rider.entity_id, PassengerRemoval::Teleport))
+                || !source.allow_dismount(rider, PassengerRemoval::Teleport))
         {
             return false;
         }
@@ -6795,7 +6803,7 @@ impl Entity {
                 }
             }
             // Later mount vetoes can still abort the switch after the exit callbacks.
-            if !source.allow_dismount(rider.entity_id, PassengerRemoval::Dismount) {
+            if !source.allow_dismount(rider, PassengerRemoval::Dismount) {
                 return false;
             }
         }
@@ -6953,6 +6961,7 @@ impl Entity {
             passenger_entity.pose.store(EntityPose::Standing);
         }
         *rider_vehicle = Some(Arc::downgrade(&vehicle));
+        passenger_entity.init_bedrock_flags();
         passenger_entity
             .bedrock_flags
             .fetch_or(1i64 << entity_data_flag::RIDING, Ordering::Relaxed);
@@ -7369,6 +7378,7 @@ impl Entity {
             return;
         }
         *rider_vehicle = Some(Arc::downgrade(&vehicle));
+        rider.init_bedrock_flags();
         rider
             .bedrock_flags
             .fetch_or(1i64 << entity_data_flag::RIDING, Relaxed);
@@ -7868,7 +7878,19 @@ impl Entity {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn allow_dismount(&self, passenger_id: i32, reason: PassengerRemoval) -> bool {
+    fn allow_dismount(&self, rider: &Self, reason: PassengerRemoval) -> bool {
+        // A listener can request another exit while the old attachment is still live.
+        // The outer dispatch owns vetoable exits. Mandatory removal can unlink the
+        // rider during the callback without dispatching the same exit events again.
+        let _dispatch = if self.entity_type.boat.is_some() {
+            if rider.dispatching_boat_exit.swap(true, Ordering::AcqRel) {
+                return reason == PassengerRemoval::VehicleRemoved;
+            }
+            Some(BoatExitDispatch(&rider.dispatching_boat_exit))
+        } else {
+            None
+        };
+        let passenger_id = rider.entity_id;
         let mut dismount_event =
             crate::plugin::api::events::entity::entity_dismount::EntityDismountEvent::new(
                 passenger_id,
@@ -7960,7 +7982,7 @@ impl Entity {
         let previous_teleport = previous_rider
             .get_player()
             .map(|player| player.teleport_id_count.load(Ordering::Acquire));
-        if !self.allow_dismount(passenger_id, reason) {
+        if !self.allow_dismount(previous_entity, reason) {
             return false;
         }
         let reposition = reason != PassengerRemoval::Teleport;
@@ -8774,6 +8796,30 @@ mod tests {
         world.spawn_entity(boat.clone());
         boat.entity.add_passenger(boat.clone(), player);
         assert!(boat.positioned.load(Relaxed));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn restored_passengers_keep_bedrock_default_flags()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::world;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let position = Vector3::new(8.5, 64.0, 8.5);
+        let boat = Arc::new(Entity::new(world.clone(), position, &EntityType::OAK_BOAT));
+        let rider = Arc::new(Entity::new(world.clone(), position, &EntityType::PIG));
+        assert_eq!(rider.bedrock_flags.load(Relaxed), 0);
+
+        boat.add_passenger_silently(boat.clone(), rider.clone());
+
+        let expected = (1i64 << entity_data_flag::RIDING)
+            | (1i64 << entity_data_flag::HAS_GRAVITY)
+            | (1i64 << entity_data_flag::CLIMB)
+            | (1i64 << entity_data_flag::HAS_COLLISION)
+            | (1i64 << entity_data_flag::BREATHING);
+        assert_eq!(rider.bedrock_flag_word() & expected, expected);
         world.level.shutdown().await;
         Ok(())
     }

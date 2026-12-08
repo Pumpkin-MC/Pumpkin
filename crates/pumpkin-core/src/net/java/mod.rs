@@ -613,35 +613,51 @@ impl JavaClient {
     ) -> bool {
         let version = self.version.load();
         let expected = data.clone();
+        let expected_kind =
+            entity_motion::motion_frame_for_actor(&expected, CURRENT_MC_VERSION, entity_id)
+                .map(|frame| frame.kind);
         let mut legacy_body = None;
         let mut delivered = false;
+        let mut wrote_position = false;
         self.try_enqueue_packet_data_projecting(
             data,
             lock_if_current,
             |data, primary, guard| {
                 (guard.is_some()
                     || (!primary
-                        && !entity_motion::matches_entity_motion(&data, version, entity_id)))
+                        && entity_motion::motion_frame_for_actor(&data, version, entity_id)
+                            .is_none()))
                 .then_some(data)
             },
             |data, _, guard| {
-                delivered |= guard.is_some()
-                    && if version == CURRENT_MC_VERSION {
-                        *data == expected
-                    } else {
-                        let body = legacy_body.get_or_insert_with(|| {
-                            let mut body = Vec::new();
-                            packet
-                                .write_packet_data(&mut body, &version)
-                                .ok()
-                                .map(|()| body)
-                        });
-                        body.as_ref().is_some_and(|body| {
-                            entity_motion::verifies_translated_motion(
-                                data, version, entity_id, &expected, body,
-                            )
-                        })
-                    };
+                if guard.is_none() {
+                    return;
+                }
+                let Some((kind, outgoing)) = expected_kind.zip(
+                    entity_motion::motion_frame_for_actor(data, version, entity_id),
+                ) else {
+                    return;
+                };
+                if !kind.overlaps(outgoing.kind) {
+                    return;
+                }
+                let verified = if version == CURRENT_MC_VERSION {
+                    *data == expected
+                } else {
+                    let body = legacy_body.get_or_insert_with(|| {
+                        let mut body = Vec::new();
+                        packet
+                            .write_packet_data(&mut body, &version)
+                            .ok()
+                            .map(|()| body)
+                    });
+                    body.as_ref()
+                        .is_some_and(|body| outgoing.verifies(version, kind, body))
+                };
+                // Later frames can overwrite a correction. A relative delta also
+                // needs the original baseline, so it must move that position once.
+                delivered = verified && (!kind.uses_relative_position() || !wrote_position);
+                wrote_position |= outgoing.kind.writes_position();
             },
         );
         delivered
@@ -657,13 +673,7 @@ impl JavaClient {
             packet_data,
             lock_if_current,
             |data, primary, guard| {
-                if guard.is_some() {
-                    Some(data)
-                } else if primary {
-                    None
-                } else {
-                    filter_stale_extra(data)
-                }
+                super::filter_stale_packet(data, primary, guard.is_some(), &filter_stale_extra)
             },
             |_, _, _| {},
         );

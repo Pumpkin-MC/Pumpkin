@@ -14,7 +14,7 @@ use rand::RngExt;
 
 use super::movement_history::{BLOCK_INTERSECTION_EPSILON, VehicleMovement};
 use crate::block::blocks::{cauldron, fire::FireBlockBase, powder_snow};
-use crate::entity::{Entity, EntityBase};
+use crate::entity::{Entity, EntityBase, axis_step_order};
 use crate::server::Server;
 use crate::world::World;
 
@@ -557,13 +557,7 @@ fn add_collisions_along_travel(
 ) -> Option<usize> {
     let corner = furthest_corner(movement);
     let size = destination.max - destination.min;
-    let mut to = (destination.min + destination.max) * 0.5;
-    for component in Axis::all() {
-        to.set_axis(
-            component,
-            to.get_axis(component) + size.get_axis(component) * 0.5 * corner.get_axis(component),
-        );
-    }
+    let to = destination.get_center() + (size * 0.5).multiply(corner.x, corner.y, corner.z);
     let from = to - movement;
     let mut cell = BlockPos::floored_v(from);
     let (step, interval, mut next) = traversal_steps(from, movement);
@@ -660,14 +654,6 @@ fn opposite_corner(
         );
     }
     BlockPos::floored_v(opposite)
-}
-
-fn axis_step_order(movement: Vector3<f64>) -> [Axis; 3] {
-    if movement.x.abs() < movement.z.abs() {
-        [Axis::Y, Axis::Z, Axis::X]
-    } else {
-        Axis::all()
-    }
 }
 
 fn between_corners_in_direction(

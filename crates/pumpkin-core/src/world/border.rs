@@ -21,7 +21,6 @@ pub struct Worldborder {
     pub warning_time: i32,
     pub damage_per_block: f32,
     pub buffer: f32,
-    lerp_ticks_remaining: i64,
 }
 
 impl Worldborder {
@@ -45,7 +44,6 @@ impl Worldborder {
             warning_time,
             damage_per_block: 0.0,
             buffer: 0.0,
-            lerp_ticks_remaining: 0,
         }
     }
 
@@ -72,52 +70,25 @@ impl Worldborder {
     }
 
     pub fn set_diameter(&mut self, world: &World, diameter: f64, speed: Option<i64>) {
-        self.old_diameter = self.current_diameter();
+        self.old_diameter = self.new_diameter;
         self.new_diameter = diameter;
-        self.lerp_ticks_remaining = speed.unwrap_or(0).max(0) / 50;
-        self.speed = self.lerp_ticks_remaining * 50;
-        if self.lerp_ticks_remaining > 0 {
-            world.broadcast_packet_all(&CSetBorderLerpSize::new(
-                self.old_diameter,
-                self.new_diameter,
-                self.speed.into(),
-            ));
-        } else {
-            world.broadcast_packet_all(&CSetBorderSize::new(self.new_diameter));
+
+        match speed {
+            Some(speed) => {
+                world.broadcast_packet_all(&CSetBorderLerpSize::new(
+                    self.old_diameter,
+                    self.new_diameter,
+                    speed.into(),
+                ));
+            }
+            None => {
+                world.broadcast_packet_all(&CSetBorderSize::new(self.new_diameter));
+            }
         }
     }
 
     pub fn add_diameter(&mut self, world: &World, offset: f64, speed: Option<i64>) {
         self.set_diameter(world, self.new_diameter + offset, speed);
-    }
-
-    pub(super) const fn tick(&mut self) {
-        if self.lerp_ticks_remaining > 0 {
-            self.lerp_ticks_remaining -= 1;
-        }
-    }
-
-    #[must_use]
-    pub fn current_diameter(&self) -> f64 {
-        self.diameter_at(self.lerp_ticks_remaining)
-    }
-
-    fn diameter_at(&self, remaining: i64) -> f64 {
-        let duration = self.speed / 50;
-        if remaining <= 0 || duration <= 0 {
-            return self.new_diameter;
-        }
-        let progress = (duration - remaining.min(duration)) as f64 / duration as f64;
-        self.old_diameter + progress * (self.new_diameter - self.old_diameter)
-    }
-
-    fn collision_diameter(&self) -> f64 {
-        // Java's border geometry uses a partial-tick value of zero for collisions.
-        if self.lerp_ticks_remaining == 0 {
-            self.new_diameter
-        } else {
-            self.diameter_at(self.lerp_ticks_remaining + 1)
-        }
     }
 
     pub fn set_warning_delay(&mut self, world: &World, delay: i32) {
@@ -146,7 +117,6 @@ impl Worldborder {
         self.old_diameter = 29_999_984.0;
         self.new_diameter = 29_999_984.0;
         self.speed = 0;
-        self.lerp_ticks_remaining = 0;
         self.portal_teleport_boundary = 29_999_984;
         self.warning_blocks = 5;
         self.warning_time = 15;
@@ -174,12 +144,16 @@ impl Worldborder {
     /// Pulls `x` and `z` just inside the border.
     #[must_use]
     pub fn clamp_to_bounds(&self, position: Vector3<f64>) -> Vector3<f64> {
-        let [min_x, max_x, min_z, max_z] = self.limits();
+        let half = self.new_diameter / 2.0;
         let inset = f64::from(1.0e-5f32);
         Vector3::new(
-            position.x.clamp(min_x, (max_x - inset).max(min_x)),
+            position
+                .x
+                .clamp(self.center_x - half, self.center_x + half - inset),
             position.y,
-            position.z.clamp(min_z, (max_z - inset).max(min_z)),
+            position
+                .z
+                .clamp(self.center_z - half, self.center_z + half - inset),
         )
     }
 
@@ -215,7 +189,7 @@ impl Worldborder {
     }
 
     fn limits(&self) -> [f64; 4] {
-        let half = self.collision_diameter() / 2.0;
+        let half = self.new_diameter / 2.0;
         let limit = f64::from(self.portal_teleport_boundary);
         [
             (self.center_x - half).clamp(-limit, limit),
@@ -258,14 +232,14 @@ impl Worldborder {
 
     #[must_use]
     pub fn clamp_block(&self, x: i32, z: i32) -> (i32, i32) {
-        let [min_x, max_x, min_z, max_z] = self.limits();
+        let half = self.new_diameter / 2.0;
         // A border narrower than one block spans no block boundary, leaving `max`
         // below `min`. `Ord::clamp` panics on an inverted range, so collapse the
         // range onto the single block that holds the centre instead.
-        let min_x = min_x.floor() as i32;
-        let max_x = (max_x.floor() as i32 - 1).max(min_x);
-        let min_z = min_z.floor() as i32;
-        let max_z = (max_z.floor() as i32 - 1).max(min_z);
+        let min_x = (self.center_x - half).floor() as i32;
+        let max_x = ((self.center_x + half).floor() as i32 - 1).max(min_x);
+        let min_z = (self.center_z - half).floor() as i32;
+        let max_z = ((self.center_z + half).floor() as i32 - 1).max(min_z);
         (x.clamp(min_x, max_x), z.clamp(min_z, max_z))
     }
 
@@ -274,11 +248,11 @@ impl Worldborder {
     pub fn clamp_to_bound(&self, x: f64, z: f64) -> (f64, f64) {
         // Unlike `f64::clamp`, an inverted range does not panic.
         let clamp = |value: f64, min: f64, max: f64| if value < min { min } else { value.min(max) };
-        let [min_x, max_x, min_z, max_z] = self.limits();
+        let half = self.new_diameter / 2.0;
         let margin = f64::from(1.0E-5f32);
         (
-            clamp(x, min_x, (max_x - margin).max(min_x)),
-            clamp(z, min_z, (max_z - margin).max(min_z)),
+            clamp(x, self.center_x - half, self.center_x + half - margin),
+            clamp(z, self.center_z - half, self.center_z + half - margin),
         )
     }
 }

@@ -1,7 +1,6 @@
 use super::item_stack_request::SlotUpdate;
 #[allow(clippy::wildcard_imports)]
 use super::*;
-use crate::block::registry::BlockPlacementCommit;
 use crate::item::registry::should_try_block_placement;
 use crate::world::World;
 use pumpkin_data::Block;
@@ -26,7 +25,7 @@ impl BoatBlockClick<'_> {
             && current.are_equal(&self.source)
     }
 
-    fn handle(&self, held_boat: bool) -> bool {
+    fn handle(&self) -> bool {
         let Self {
             player,
             server,
@@ -80,113 +79,11 @@ impl BoatBlockClick<'_> {
             self.publish_source_update(held);
             return true;
         }
-        if matches!(result, BlockActionResult::PassToDefaultBlockAction)
+        matches!(result, BlockActionResult::PassToDefaultBlockAction)
             && server
                 .block_registry
                 .on_use(block, player, position, &hit, server, world)
                 .consumes_action()
-        {
-            return true;
-        }
-
-        // A boat places via the air-use transaction. The offhand may still have an
-        // ordinary item to use on this block when the boat is in the main hand.
-        if held_boat || held.is_empty() || !source_is_current() {
-            return false;
-        }
-        self.use_offhand_item(held, block, face, source_is_current)
-    }
-
-    fn use_offhand_item(
-        &self,
-        mut held: ItemStack,
-        block: &Block,
-        face: BlockDirection,
-        source_is_current: impl Fn() -> bool,
-    ) -> bool {
-        let Self {
-            player,
-            server,
-            world,
-            data,
-            slot,
-            source,
-            ..
-        } = self;
-        let position = &data.block_position;
-        let mode = player.gamemode.load();
-        let placement_is_current = || {
-            player.gamemode.load() == mode
-                && mode != GameMode::Spectator
-                && source_is_current()
-                && crate::net::vehicle_block_use_is_eligible(player, world, position)
-        };
-        if !placement_is_current() {
-            return false;
-        }
-
-        let result = server.item_registry.use_on_block(
-            &mut held,
-            player,
-            *position,
-            face,
-            data.click_position,
-            block,
-            server,
-        );
-        let consumed = if should_try_block_placement(&result)
-            && let Some(placed_block) = Block::from_item_id(held.item.id)
-        {
-            let request = pumpkin_protocol::java::server::play::SUseItemOn {
-                hand: VarInt(1),
-                position: *position,
-                face: VarInt(i32::from(data.block_face)),
-                cursor_pos: data.click_position,
-                inside_block: false,
-                is_against_world_border: false,
-                sequence: VarInt(0),
-            };
-            held.decrement_unless_creative(mode, 1);
-            let inventory = player.inventory();
-            let changed = !held.are_equal(source);
-            let commit = || {
-                self.source_slot_is_current()
-                    && (!changed || inventory.replace_slot_if_same(*slot, source, held.clone()))
-            };
-            let placed = matches!(
-                server.block_registry.place_block_with_commit(
-                    player,
-                    placed_block,
-                    server,
-                    &request,
-                    *position,
-                    face,
-                    Some(BlockPlacementCommit {
-                        validate: &placement_is_current,
-                        commit_item: &commit,
-                    }),
-                ),
-                Ok(Some(_)),
-            );
-            if placed && changed {
-                player.sync_hand_slot(*slot, inventory.get_slot(*slot));
-            }
-            placed
-        } else if result.consumes_action() {
-            self.publish_source_update(held);
-            true
-        } else {
-            false
-        };
-
-        if consumed {
-            player.increment_stat(
-                pumpkin_data::statistic::StatisticCategory::Used,
-                i32::from(source.item.id),
-                1,
-            );
-        }
-        consumed
     }
 
     fn publish_source_update(&self, held: ItemStack) {
@@ -221,15 +118,7 @@ impl BedrockClient {
         let held = inventory.get_slot(slot);
         let descriptor = descriptor_to_stack(&data.item_in_hand);
         let boat = server.item_registry.boat_item(held.item.id);
-        let protect_main_hand = data.action_type.0 == 0
-            && matches!(hand, Hand::Left)
-            && server
-                .item_registry
-                .uses_boat_placement(inventory.held_item().item.id);
-        if boat.is_none()
-            && !protect_main_hand
-            && !server.item_registry.uses_boat_placement(descriptor.item.id)
-        {
+        if boat.is_none() && !server.item_registry.uses_boat_placement(descriptor.item.id) {
             return None;
         }
         if descriptor.item.id != held.item.id || !data.matches_source_slot(slot, held.uid) {
@@ -247,7 +136,7 @@ impl BedrockClient {
                     slot,
                     source: held,
                 }
-                .handle(boat.is_some()),
+                .handle(),
             );
         }
 

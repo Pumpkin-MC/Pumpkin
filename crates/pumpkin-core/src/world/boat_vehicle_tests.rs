@@ -4,6 +4,7 @@ use std::sync::{
 };
 
 use pumpkin_data::{Block, entity::EntityType};
+use pumpkin_protocol::bedrock::server::player_auth_input::{InputData, SPlayerAuthInput};
 use pumpkin_util::math::{vector2::Vector2, vector3::Vector3};
 use pumpkin_world::chunk::ChunkData;
 
@@ -11,7 +12,10 @@ use crate::{
     entity::{Entity, EntityBase, passive::pig::PigEntity, vehicle::boat::BoatEntity},
     plugin::{
         BoxFuture, EventPriority, EventRwHandler,
-        api::events::player::player_interact_event::PlayerInteractEvent,
+        api::events::{
+            player::player_interact_event::PlayerInteractEvent,
+            vehicle::vehicle_move::VehicleMoveEvent,
+        },
     },
     server::Server,
 };
@@ -19,7 +23,7 @@ use crate::{
 use super::{
     World,
     vehicle_tests::{
-        CENTER, TestResult, assert_mounted, bedrock_links, bedrock_rider, java_rider,
+        BedrockQueue, CENTER, TestResult, assert_mounted, bedrock_links, bedrock_rider, java_rider,
         queue_vehicle_position, vehicle_world,
     },
 };
@@ -29,13 +33,12 @@ async fn bedrock_boats_spawn_with_shared_actor_ids_and_hull_variants() -> TestRe
     use pumpkin_protocol::{
         bedrock::client::{
             CAddActor,
-            set_actor_data::{MetadataValue, entity_data_key},
+            set_actor_data::{MetadataValue, SyncedActorDataList, entity_data_key},
         },
-        codec::{var_long::VarLong, var_ulong::VarULong},
+        codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
         packet::Packet,
         serial::PacketRead,
     };
-
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     let (viewer, _packets) = bedrock_rider(&server, &world, "Notch").await?;
@@ -61,9 +64,24 @@ async fn bedrock_boats_spawn_with_shared_actor_ids_and_hull_variants() -> TestRe
         assert_eq!(Vector3::<f32>::read(&mut fields)?.y, 64.375);
         Vector3::<f32>::read(&mut fields)?;
         assert_eq!(Vector2::<f32>::read(&mut fields)?.y, 90.0);
-        let metadata = boat
-            .entity_bedrock_spawn_metadata()
-            .ok_or("Missing hull metadata")?;
+        f32::read(&mut fields)?;
+        f32::read(&mut fields)?;
+        assert_eq!(VarUInt::read(&mut fields)?.0, 0, "attribute count");
+        let mut metadata = SyncedActorDataList::new();
+        for _ in 0..VarUInt::read(&mut fields)?.0 {
+            let key = VarUInt::read(&mut fields)?.0;
+            let kind = VarUInt::read(&mut fields)?.0;
+            assert_eq!(u32::from(u8::read(&mut fields)?), kind);
+            let value = match kind {
+                0 => MetadataValue::Byte(i8::read(&mut fields)?),
+                2 => MetadataValue::Int(VarInt::read(&mut fields)?.0),
+                3 => MetadataValue::Float(f32::read(&mut fields)?),
+                4 => MetadataValue::String(String::read(&mut fields)?),
+                7 => MetadataValue::Int64(VarLong::read(&mut fields)?.0),
+                _ => return Err(format!("Unexpected boat metadata type {kind}").into()),
+            };
+            metadata.set(key, value);
+        }
         assert!(matches!(
             metadata.0.get(&entity_data_key::VARIANT),
             Some(MetadataValue::Int(variant)) if *variant == expected_variant
@@ -81,22 +99,105 @@ async fn bedrock_boats_spawn_with_shared_actor_ids_and_hull_variants() -> TestRe
             "waves"
         );
     }
+    client.clear_player();
+    client.close().await;
     world.level.shutdown().await;
     Ok(())
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
+struct ChangeBoatMove {
+    boat: Arc<BoatEntity>,
+    veto: AtomicBool,
+    rotate: AtomicBool,
+}
+impl EventRwHandler<VehicleMoveEvent> for ChangeBoatMove {
+    fn handle<'a>(
+        &'a self,
+        _: &'a Arc<Server>,
+        event: &'a mut VehicleMoveEvent,
+    ) -> BoxFuture<'a, ()> {
+        Box::pin(async move {
+            let hull = self.boat.get_entity();
+            if event.vehicle_id == hull.entity_id {
+                event.cancelled |= self.veto.load(Ordering::Relaxed);
+                if self.rotate.load(Ordering::Relaxed) {
+                    hull.set_rotation(35.0, 10.0);
+                    hull.head_yaw.store(42.0);
+                }
+            }
+        })
+    }
+}
+
+fn read_boat_prediction_correction(
+    packets: &mut BedrockQueue,
+    boat: &BoatEntity,
+    tick: u64,
+) -> Result<f32, Box<dyn std::error::Error>> {
     use pumpkin_protocol::{
-        bedrock::{
-            client::CCorrectPlayerMovePrediction,
-            server::player_auth_input::{InputData, SPlayerAuthInput},
-        },
-        codec::{bitset::Bitset, var_long::VarLong, var_ulong::VarULong},
-        packet::Packet,
+        bedrock::client::CCorrectPlayerMovePrediction, codec::var_ulong::VarULong, packet::Packet,
         serial::PacketRead,
     };
 
+    let correction = std::iter::from_fn(|| packets.try_recv().ok())
+        .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+        .find_map(|(id, data)| {
+            (i32::from(id) == CCorrectPlayerMovePrediction::PACKET_ID).then_some(data)
+        })
+        .ok_or("Missing vehicle prediction correction")?;
+    let mut correction = correction.as_ref();
+    assert_eq!(u8::read(&mut correction)?, 1);
+    assert_eq!(
+        Vector3::<f32>::read(&mut correction)?,
+        boat.bedrock_pos().to_f32_lossy()
+    );
+    Vector3::<f32>::read(&mut correction)?;
+    Vector2::<f32>::read(&mut correction)?;
+    let turn = Option::<f32>::read(&mut correction)?.ok_or("Missing vehicle turn")?;
+    bool::read(&mut correction)?;
+    assert_eq!(VarULong::read(&mut correction)?.0, tick);
+    Ok(turn)
+}
+
+fn boat_prediction_input(
+    boat: &BoatEntity,
+    tick: u64,
+    direction: Option<InputData>,
+) -> SPlayerAuthInput {
+    use pumpkin_protocol::codec::{bitset::Bitset, var_long::VarLong, var_ulong::VarULong};
+
+    let mut input_data = Bitset::default();
+    input_data.set(InputData::ClientPredictedVehicle as usize, true);
+    if let Some(flag) = direction {
+        input_data.set(flag as usize, true);
+    }
+    SPlayerAuthInput {
+        pitch: 0.0,
+        yaw: -35.0,
+        position: boat.bedrock_pos().to_f32_lossy(),
+        move_vec: Vector2::default(),
+        head_yaw: -35.0,
+        input_data,
+        input_mode: 1.into(),
+        play_mode: 0.into(),
+        interaction_model: 0.into(),
+        interact_pitch: 0.0,
+        interact_yaw: 0.0,
+        tick: VarULong(tick),
+        delta: Vector3::default(),
+        block_actions: None,
+        item_interaction: None,
+        item_stack_request: None,
+        vehicle_rotation: Some(Vector2::new(0.0, 180.0)),
+        vehicle_unique_id: Some(VarLong(i64::from(boat.get_entity().entity_id))),
+        analog_move: Vector2::default(),
+        camera_orientation: Vector3::default(),
+        raw_move: Vector2::default(),
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     let chunk = ChunkData::empty_sync(0, 0);
@@ -120,36 +221,7 @@ async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
     hull.set_rotation(90.0, 0.0);
     hull.add_passenger(boat.clone(), driver.clone());
     assert_mounted(hull, driver.get_entity());
-    let input = |tick, direction: Option<InputData>| {
-        let mut input_data = Bitset::default();
-        input_data.set(InputData::ClientPredictedVehicle as usize, true);
-        if let Some(flag) = direction {
-            input_data.set(flag as usize, true);
-        }
-        SPlayerAuthInput {
-            pitch: 0.0,
-            yaw: -35.0,
-            position: boat.bedrock_pos().to_f32_lossy(),
-            move_vec: Vector2::default(),
-            head_yaw: -35.0,
-            input_data,
-            input_mode: 1.into(),
-            play_mode: 0.into(),
-            interaction_model: 0.into(),
-            interact_pitch: 0.0,
-            interact_yaw: 0.0,
-            tick: VarULong(tick),
-            delta: Vector3::default(),
-            block_actions: None,
-            item_interaction: None,
-            item_stack_request: None,
-            vehicle_rotation: Some(Vector2::new(0.0, 180.0)),
-            vehicle_unique_id: Some(VarLong(i64::from(hull.entity_id))),
-            analog_move: Vector2::default(),
-            camera_orientation: Vector3::default(),
-            raw_move: Vector2::default(),
-        }
-    };
+    let input = |tick, direction| boat_prediction_input(&boat, tick, direction);
     client.handle_player_auth_input(&driver, input(1, Some(InputData::Up)), &server);
     assert_eq!(hull.pos.load(), start);
     boat.tick(boat.as_ref(), &server);
@@ -161,23 +233,153 @@ async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
     boat.tick(boat.as_ref(), &server);
     assert!(hull.yaw.load() > 90.0, "fresh right input should win");
 
-    while packets.try_recv().is_ok() {}
-    let mut mismatched_prediction = input(9, None);
-    mismatched_prediction.position.x += 0.75;
-    client.handle_player_auth_input(&driver, mismatched_prediction, &server);
+    let correct_prediction = |packets: &mut BedrockQueue, tick, direction| {
+        while packets.try_recv().is_ok() {}
+        let mut mismatched_prediction = input(tick, direction);
+        mismatched_prediction.position.x += 0.75;
+        client.handle_player_auth_input(&driver, mismatched_prediction, &server);
+        boat.tick(boat.as_ref(), &server);
+        read_boat_prediction_correction(packets, &boat, tick)
+    };
+    let previous_turn = correct_prediction(&mut packets, 9, None)?;
+    let before = hull.pos.load();
+    let previous_yaw = hull.yaw.load();
+    let change = Arc::new(ChangeBoatMove {
+        boat: boat.clone(),
+        veto: AtomicBool::new(true),
+        rotate: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<VehicleMoveEvent, _>(change.clone(), EventPriority::Normal, None);
+    let turn = correct_prediction(&mut packets, 15, Some(InputData::Right))?;
+    assert_eq!(hull.pos.load(), before);
+    assert_eq!(hull.yaw.load().to_bits(), previous_yaw.to_bits());
+    assert_eq!(turn.to_bits(), previous_turn.to_bits());
+
+    let assert_listener_rotation = || {
+        assert_eq!(hull.yaw.load().to_bits(), 35.0f32.to_bits());
+        assert_eq!(hull.head_yaw.load().to_bits(), 42.0f32.to_bits());
+        assert_eq!(hull.pitch.load().to_bits(), 10.0f32.to_bits());
+    };
+    change.rotate.store(true, Ordering::Relaxed);
+    let turn = correct_prediction(&mut packets, 21, Some(InputData::Left))?;
+    assert_eq!(hull.pos.load(), before);
+    assert_listener_rotation();
+    assert_eq!(turn.to_bits(), previous_turn.to_bits());
+
+    hull.set_rotation(previous_yaw, 0.0);
+    change.veto.store(false, Ordering::Relaxed);
+    let turn = correct_prediction(&mut packets, 27, Some(InputData::Right))?;
+    assert_ne!(hull.pos.load(), before);
+    assert_listener_rotation();
+    assert!(turn > previous_turn);
+
+    client.clear_player();
+    client.close().await;
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn bedrock_boat_row_times_are_repaired_after_the_java_driver_remounts() -> TestResult {
+    use crate::{entity::player::Player, plugin::api::events::server::packet::PacketSentEvent};
+    use pumpkin_protocol::{
+        bedrock::client::{CSetActorData, set_actor_data::entity_data_key},
+        codec::var_ulong::VarULong,
+        packet::Packet,
+    };
+    use pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL;
+
+    fn row_update(payload: &[u8], boat_id: i32, key: u32) -> bool {
+        CSetActorData::updates_key(
+            payload,
+            VarULong(boat_id as u64),
+            CURRENT_BEDROCK_MC_PROTOCOL,
+            key,
+        )
+        .unwrap_or(false)
+    }
+
+    struct RemountDuringRowUpdate {
+        boat: Arc<BoatEntity>,
+        driver: Arc<Player>,
+        ran: AtomicBool,
+    }
+    impl EventRwHandler<PacketSentEvent> for RemountDuringRowUpdate {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let hull = self.boat.get_entity();
+                if event.packet_id == CSetActorData::PACKET_ID
+                    && row_update(
+                        &event.payload,
+                        hull.entity_id,
+                        entity_data_key::ROW_TIME_LEFT,
+                    )
+                    && !self.ran.swap(true, Ordering::Relaxed)
+                {
+                    hull.remove_passenger(self.driver.get_entity().entity_id);
+                    hull.add_passenger(self.boat.clone(), self.driver.clone());
+                }
+            })
+        }
+    }
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    boat_placement_platform(&world);
+    let (viewer, mut packets) = bedrock_rider(&server, &world, "Notch").await?;
+    let client = viewer.client.bedrock().ok_or("Missing Bedrock client")?;
+    let (driver, _peer) = java_rider(&server, &world, "jeb_")?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        CENTER,
+        &EntityType::OAK_BOAT,
+    )));
+    let hull = boat.get_entity();
+    let rider = driver.get_entity();
+    rider.set_pos(CENTER);
+    hull.add_passenger(boat.clone(), driver.clone());
+    assert_mounted(hull, rider);
+    let attachment = rider.riding_revision();
+    let epoch = hull.vehicle_motion_epoch();
+    let remount = Arc::new(RemountDuringRowUpdate {
+        boat: boat.clone(),
+        driver: driver.clone(),
+        ran: AtomicBool::new(false),
+    });
+    server
+        .plugin_manager
+        .register_blocking::<PacketSentEvent, _>(remount.clone(), EventPriority::Normal, None);
+    let read_row_updates = |packets: &mut BedrockQueue| {
+        std::iter::from_fn(|| packets.try_recv().ok())
+            .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
+            .filter(|(id, _)| i32::from(*id) == CSetActorData::PACKET_ID)
+            .map(|(_, payload)| {
+                [
+                    entity_data_key::ROW_TIME_LEFT,
+                    entity_data_key::ROW_TIME_RIGHT,
+                ]
+                .map(|key| row_update(&payload, hull.entity_id, key))
+            })
+            .filter(|&keys| keys != [false, false])
+            .collect::<Vec<_>>()
+    };
+    boat.set_paddles(true, false);
     boat.tick(boat.as_ref(), &server);
-    let correction = std::iter::from_fn(|| packets.try_recv().ok())
-        .filter_map(|packet| crate::net::bedrock::split_raw_packet(&packet.data))
-        .find_map(|(id, data)| {
-            (i32::from(id) == CCorrectPlayerMovePrediction::PACKET_ID).then_some(data)
-        })
-        .ok_or("Missing vehicle prediction correction")?;
-    let mut correction = correction.as_ref();
-    assert_eq!(u8::read(&mut correction)?, 1);
-    assert_eq!(
-        Vector3::<f32>::read(&mut correction)?,
-        boat.bedrock_pos().to_f32_lossy()
-    );
+    assert!(remount.ran.load(Ordering::Relaxed));
+    assert_mounted(hull, rider);
+    assert_ne!(rider.riding_revision(), attachment);
+    assert_eq!(hull.vehicle_motion_epoch(), epoch);
+    assert!(read_row_updates(&mut packets).is_empty());
+
+    boat.set_paddles(false, false);
+    boat.tick(boat.as_ref(), &server);
+    assert_eq!(read_row_updates(&mut packets), [[true, true]]);
 
     client.clear_player();
     client.close().await;
@@ -264,10 +466,20 @@ async fn boat_ejects_after_sixty_consecutive_submerged_ticks() -> TestResult {
     let rider = PigEntity::new(Entity::new(world.clone(), start, &EntityType::PIG));
     let entity = boat.get_entity();
     entity.add_passenger(boat.clone(), rider.clone());
-    for _ in 0..59 {
-        boat.tick(boat.as_ref(), &server);
-        assert!(rider.get_entity().has_vehicle());
-    }
+    let dive = || {
+        entity.set_pos(start);
+        entity.velocity.store(Vector3::default());
+        for _ in 0..59 {
+            boat.tick(boat.as_ref(), &server);
+            assert!(rider.get_entity().has_vehicle());
+        }
+    };
+    dive();
+    entity.set_pos(Vector3::new(8.5, 65.75, 8.5));
+    entity.velocity.store(Vector3::default());
+    boat.tick(boat.as_ref(), &server);
+    assert!(rider.get_entity().has_vehicle());
+    dive();
     assert!(entity.touching_water.load(Ordering::Relaxed));
     boat.tick(boat.as_ref(), &server);
     assert!(!rider.get_entity().has_vehicle());
@@ -399,6 +611,91 @@ async fn boat_placement_rejects_a_replaced_stack_of_the_same_item() -> TestResul
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_placement_shares_cooldown_between_equivalent_group_names() -> TestResult {
+    use crate::entity::player::ItemCooldown;
+    use pumpkin_data::{data_component_impl::UseCooldownImpl, item::Item, item_stack::ItemStack};
+    use pumpkin_util::Hand;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    boat_placement_platform(&world);
+    let (player, _peer) = java_rider(&server, &world, "Notch")?;
+    player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
+    let [first, second] = ["fleet", "minecraft:fleet"].map(|group| {
+        let mut stack = ItemStack::new(1, &Item::OAK_BOAT);
+        stack.set_data_component(UseCooldownImpl {
+            seconds: 5.0,
+            cooldown_group: Some(group.to_owned()),
+        });
+        stack
+    });
+    let place = |stack: &ItemStack| {
+        server
+            .item_registry
+            .on_use_with_rotation(stack, &player, 0.0, 45.0, Hand::Right);
+    };
+    player.inventory().set_held_item(first.clone());
+    place(&first);
+    let boats = boat_placement_actors(&world);
+    assert_eq!(boats.len(), 1);
+    assert!(player.inventory().held_item().is_empty());
+    assert!(player.is_on_cooldown("fleet"));
+    // Keep the placement ray clear so only the shared cooldown can reject the next hull.
+    let hull = boats.first().ok_or("Missing first boat")?.get_entity();
+    hull.set_pos(hull.pos.load().add_raw(4.0, 0.0, 0.0));
+
+    player.inventory().set_held_item(second.clone());
+    place(&second);
+    assert_eq!(boat_placement_actors(&world).len(), 1);
+    assert_eq!(player.inventory().held_item().uid, second.uid);
+    assert_eq!(player.inventory().held_item().item_count, 1);
+    assert!(player.is_on_cooldown("minecraft:fleet"));
+
+    player.tick_counter.fetch_add(100, Ordering::Relaxed);
+    // Native plugins can still write a qualified key directly into the public map.
+    player
+        .item_cooldowns
+        .lock()
+        .map_err(|_| "Cooldown lock poisoned")?
+        .insert(
+            "minecraft:fleet".to_owned(),
+            ItemCooldown {
+                start_tick: player.tick_counter.load(Ordering::Relaxed),
+                duration: 100,
+            },
+        );
+    let from_native_group = first.copy_with_count(1);
+    player.inventory().set_held_item(from_native_group.clone());
+    place(&from_native_group);
+    assert_eq!(boat_placement_actors(&world).len(), 1);
+    assert_eq!(player.inventory().held_item().uid, from_native_group.uid);
+    assert_eq!(player.get_item_cooldown("fleet"), Some(100));
+
+    player.tick_counter.fetch_add(100, Ordering::Relaxed);
+    place(&from_native_group);
+    assert_eq!(boat_placement_actors(&world).len(), 2);
+    assert!(player.inventory().held_item().is_empty());
+
+    player.start_cooldown("minecraft:fleet".to_owned(), 45);
+    let (qualified, bare) = {
+        let cooldowns = player
+            .item_cooldowns
+            .lock()
+            .map_err(|_| "Cooldown lock poisoned")?;
+        (
+            cooldowns.contains_key("minecraft:fleet"),
+            cooldowns.contains_key("fleet"),
+        )
+    };
+    assert!(qualified);
+    assert!(!bare);
+    assert_eq!(player.get_item_cooldown("fleet"), Some(45));
+
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_boat_placement_uses_the_selected_hotbar_slot() -> TestResult {
     use crate::plugin::api::events::player::item_held::PlayerItemHeldEvent;
     use pumpkin_data::{item::Item, item_stack::ItemStack, statistic::StatisticCategory};
@@ -502,14 +799,15 @@ async fn boat_placement_rejects_a_water_target_removed_during_spawn() -> TestRes
     check_boat_spawn_revalidation(false).await
 }
 
-fn boat_placement_platform(world: &World) -> Arc<ChunkData> {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn boat_placement_rejects_an_eye_obstruction_added_during_spawn() -> TestResult {
+    check_boat_spawn_revalidation(true).await
+}
+
+fn boat_placement_platform(world: &World) {
     let chunk = ChunkData::empty_sync(0, 0);
     chunk.set_block_absolute_y(8, 63, 8, Block::STONE.default_state.id);
-    world
-        .level
-        .loaded_chunks
-        .insert(Vector2::new(0, 0), chunk.clone());
-    chunk
+    world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
 }
 
 fn boat_placement_actors(world: &World) -> Vec<Arc<dyn EntityBase>> {
@@ -527,21 +825,12 @@ fn bedrock_boat_click(
     slot: i32,
     stack: &pumpkin_data::item_stack::ItemStack,
 ) -> TestResult {
-    bedrock_boat_interaction(player, slot, stack, 1)
-}
-
-fn bedrock_boat_interaction(
-    player: &Arc<crate::entity::player::Player>,
-    slot: i32,
-    stack: &pumpkin_data::item_stack::ItemStack,
-    action: i32,
-) -> TestResult {
     let client = player.client.bedrock().ok_or("Bedrock player")?;
-    client.handle_inventory_action(player, bedrock_use_item_transaction(slot, stack, action));
+    client.handle_inventory_action(player, bedrock_use_item_transaction(slot, stack, 1));
     Ok(())
 }
 
-pub(super) fn bedrock_use_item_transaction(
+fn bedrock_use_item_transaction(
     slot: i32,
     stack: &pumpkin_data::item_stack::ItemStack,
     action: i32,

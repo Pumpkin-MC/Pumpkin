@@ -513,12 +513,6 @@ impl BlockActionResult {
 /// Marks a block with no registered behaviour. Never handed out as a real index.
 const NO_BEHAVIOUR: u16 = u16::MAX;
 
-#[derive(Clone, Copy)]
-pub(crate) struct BlockPlacementCommit<'a> {
-    pub(crate) validate: &'a dyn Fn() -> bool,
-    pub(crate) commit_item: &'a dyn Fn() -> bool,
-}
-
 pub struct BlockRegistry {
     block_indices: [u16; pumpkin_data::BlockId::COUNT as usize],
     behaviours: Vec<Arc<dyn BlockBehaviour>>,
@@ -706,6 +700,7 @@ impl BlockRegistry {
         replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
     }
 
+    #[expect(clippy::too_many_lines)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -714,30 +709,6 @@ impl BlockRegistry {
         use_item_on: &SUseItemOn,
         location: BlockPos,
         face: BlockDirection,
-    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
-        self.place_block_with_commit(
-            player,
-            placed_block,
-            server,
-            use_item_on,
-            location,
-            face,
-            None,
-        )
-    }
-
-    /// The optional source commit runs with the target state locked.
-    /// It must not read the target or notify observers.
-    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
-    pub(crate) fn place_block_with_commit(
-        &self,
-        player: &Arc<Player>,
-        placed_block: &'static Block,
-        server: &Arc<Server>,
-        use_item_on: &SUseItemOn,
-        location: BlockPos,
-        face: BlockDirection,
-        conditional: Option<BlockPlacementCommit<'_>>,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
         let entity = &player.get_entity();
         let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
@@ -790,7 +761,6 @@ impl BlockRegistry {
             return Ok(None);
         };
 
-        let target_state = conditional.map(|_| world.get_block_state_id(&final_block_pos));
         if world.is_in_spawn_protection(player, &final_block_pos) {
             player.send_system_message(&pumpkin_util::text::TextComponent::translate_cross(
                 pumpkin_data::translation::java::BUILD_SPAWN_PROTECTION,
@@ -892,29 +862,8 @@ impl BlockRegistry {
             return Ok(None);
         }
 
-        if let Some((
-            BlockPlacementCommit {
-                validate,
-                commit_item,
-            },
-            target_state,
-        )) = conditional.zip(target_state)
-        {
-            if !validate()
-                || world
-                    .set_block_state_if(
-                        &final_block_pos,
-                        new_state,
-                        BlockFlags::NOTIFY_ALL,
-                        |current| current == target_state && commit_item(),
-                    )
-                    .is_none()
-            {
-                return Ok(None);
-            }
-        } else {
+        let _replaced_id =
             world.set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL);
-        }
 
         world.play_bedrock_level_sound(
             "place",
