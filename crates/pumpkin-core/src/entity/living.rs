@@ -4101,6 +4101,9 @@ impl LivingEntity {
                 equipment.put(slot, stack);
             }
         }
+        drop(equipment);
+        crate::enchantment::EnchantmentHelper::stop_location_based_effects(self);
+        self.last_block_pos.store(None);
     }
 
     /// Calculates damage after armor reduction, mirroring vanilla `LivingEntity.getDamageAfterArmorAbsorb`.
