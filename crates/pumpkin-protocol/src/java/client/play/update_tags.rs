@@ -1,19 +1,110 @@
-use std::io::Write;
-
+use crate::codec::var_int::VarInt;
 use crate::packet::MultiVersionJavaPacket;
 use crate::{ClientPacket, WritingError, ser::NetworkWriteExt};
-
-use crate::codec::var_int::VarInt;
 use pumpkin_data::{
     packet::clientbound::play::UPDATE_TAGS,
     tag::{RegistryKey, get_registry_key_tags},
 };
 use pumpkin_util::version::JavaMinecraftVersion;
+use std::io::Write;
+
+/// Extra tag entries merged into the static (vanilla) tag data when the
+/// `update_tags` packet is written. Used for datapack-defined tags such as
+/// `minecraft:quick_actions`.
+#[derive(Default)]
+pub struct DynamicTags {
+    pub categories: Vec<DynamicTagCategory>,
+}
+
+impl DynamicTags {
+    #[must_use]
+    pub fn category(&self, key: RegistryKey) -> Option<&DynamicTagCategory> {
+        self.categories.iter().find(|category| category.key == key)
+    }
+
+    #[must_use]
+    pub fn has_category(&self, key: RegistryKey) -> bool {
+        self.category(key).is_some()
+    }
+}
+
+pub struct DynamicTagCategory {
+    pub key: RegistryKey,
+    /// Tag name (e.g. `minecraft:quick_actions`) and resolved numeric entry ids.
+    pub tags: Vec<(String, Vec<u16>)>,
+}
+
+/// Merged tag entries for one registry: static vanilla data plus dynamic
+/// datapack entries (deduplicated, static order preserved).
+///
+/// Returns `None` when neither source defines tags for this registry.
+#[must_use]
+pub fn merged_tag_entries(
+    version: JavaMinecraftVersion,
+    key: RegistryKey,
+    dynamic: Option<&DynamicTags>,
+) -> Option<Vec<(String, Vec<u16>)>> {
+    let static_tags = get_registry_key_tags(version, key);
+    let dynamic_tags = dynamic.and_then(|dynamic| dynamic.category(key));
+    if static_tags.is_none() && dynamic_tags.is_none() {
+        return None;
+    }
+    let mut entries: Vec<(String, Vec<u16>)> = Vec::new();
+    if let Some(map) = static_tags {
+        for (name, tag) in map.entries() {
+            let mut ids = tag.1.to_vec();
+            if let Some((_, extra)) = dynamic_tags
+                .and_then(|category| category.tags.iter().find(|(tag_name, _)| tag_name == name))
+            {
+                for id in extra {
+                    if !ids.contains(id) {
+                        ids.push(*id);
+                    }
+                }
+            }
+            entries.push(((*name).to_string(), ids));
+        }
+    }
+    if let Some(category) = dynamic_tags {
+        for (name, ids) in &category.tags {
+            if !entries.iter().any(|(tag_name, _)| tag_name == name) {
+                entries.push((name.clone(), ids.clone()));
+            }
+        }
+    }
+    Some(entries)
+}
+
+/// Writes one registry's tag list (registry id, tag count, tags) in the
+/// modern `update_tags` format.
+pub fn write_registry_tags<W: Write>(
+    write: &mut W,
+    version: JavaMinecraftVersion,
+    key: RegistryKey,
+    dynamic: Option<&DynamicTags>,
+) -> Result<(), WritingError> {
+    write.write_string(&format!("minecraft:{}", key.identifier_string()))?;
+    let Some(entries) = merged_tag_entries(version, key, dynamic) else {
+        // no tags defined for that registry key in this version
+        write.write_var_int(&VarInt::from(0))?;
+        return Ok(());
+    };
+    write.write_var_int(&VarInt::from(
+        i32::try_from(entries.len())
+            .map_err(|_| WritingError::Message("too many tags".to_string()))?,
+    ))?;
+    for (name, ids) in entries {
+        // This is technically a `ResourceLocation` but same thing
+        write.write_string_bounded(&name, u16::MAX as usize)?;
+        write.write_list(&ids, |p, &id| p.write_var_int(&VarInt::from(id)))?;
+    }
+    Ok(())
+}
 
 pub struct CUpdateTagsPlay<'a> {
     pub tags: &'a [pumpkin_data::tag::RegistryKey],
+    pub dynamic: Option<&'a DynamicTags>,
 }
-
 impl MultiVersionJavaPacket for CUpdateTagsPlay<'_> {
     fn to_id(version: JavaMinecraftVersion) -> i32 {
         let id = UPDATE_TAGS.to_id(version);
@@ -51,14 +142,26 @@ impl MultiVersionJavaPacket for CUpdateTagsPlay<'_> {
         }
     }
 }
-
 impl<'a> CUpdateTagsPlay<'a> {
     #[must_use]
     pub const fn new(tags: &'a [RegistryKey]) -> Self {
-        Self { tags }
+        Self {
+            tags,
+            dynamic: None,
+        }
+    }
+
+    /// Like [`Self::new`], but merges `dynamic` tag entries on top of the
+    /// static vanilla data. Entries that already exist in the static data get
+    /// the extra ids appended (deduplicated); new tag names are added.
+    #[must_use]
+    pub const fn new_with_dynamic(tags: &'a [RegistryKey], dynamic: &'a DynamicTags) -> Self {
+        Self {
+            tags,
+            dynamic: Some(dynamic),
+        }
     }
 }
-
 impl ClientPacket for CUpdateTagsPlay<'_> {
     fn write_packet_data(
         &self,
@@ -68,11 +171,11 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
         if version < &JavaMinecraftVersion::V_1_13 {
             return Ok(());
         }
-
         if version < &JavaMinecraftVersion::V_1_17 {
             // 1.13 to 1.16.5 fixed category format without registry identifier strings:
             // 1.13 - 1.13.2: 3 categories (Block, Item, Fluid)
             // 1.14 - 1.16.5: 4 categories (Block, Item, Fluid, EntityType)
+            // Dynamic (datapack) tags are only merged in the modern format.
             let categories = if version < &JavaMinecraftVersion::V_1_14 {
                 &[RegistryKey::Block, RegistryKey::Item, RegistryKey::Fluid][..]
             } else {
@@ -83,7 +186,6 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
                     RegistryKey::EntityType,
                 ][..]
             };
-
             for &key in categories {
                 let Some(values) = get_registry_key_tags(*version, key) else {
                     write.write_var_int(&VarInt::from(0))?;
@@ -97,34 +199,14 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
             }
             return Ok(());
         }
-
         let valid_keys: Vec<_> = self
             .tags
             .iter()
             .copied()
             .filter(|key| key.is_valid_for_version(*version))
             .collect();
-
         write.write_list(&valid_keys, |p, &registry_key| {
-            p.write_string(&format!("minecraft:{}", registry_key.identifier_string()))?;
-
-            let Some(values) = get_registry_key_tags(*version, registry_key) else {
-                // no tags defined for that registry key in this version
-                // write an empty list and continue
-                p.write_var_int(&VarInt::from(0))?;
-                return Ok(());
-            };
-            p.write_var_int(&values.len().try_into().map_err(|_| {
-                WritingError::Message(format!("{} isn't representable as a VarInt", values.len()))
-            })?)?;
-
-            for (key, values) in values.entries() {
-                // This is technically a `ResourceLocation` but same thing
-                p.write_string_bounded(key, u16::MAX as usize)?;
-                p.write_list(values.1, |p, &id| p.write_var_int(&VarInt::from(id)))?;
-            }
-
-            Ok(())
+            write_registry_tags(p, *version, registry_key, self.dynamic)
         })
     }
 }

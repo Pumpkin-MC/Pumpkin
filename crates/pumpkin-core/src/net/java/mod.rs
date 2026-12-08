@@ -1302,7 +1302,10 @@ impl JavaClient {
                     packet.action_id.to_string(),
                     packet.payload.map(Bytes::copy_from_slice),
                 );
-                server.plugin_manager.fire_blocking(server, event);
+                let event = server.plugin_manager.fire_blocking(server, event);
+                if !event.cancelled {
+                    let _ = crate::quick_actions::handle(&player, &event.id);
+                }
             }
             id if id == SSelectTrade::to_id(version) => {
                 self.handle_select_trade(player, &SSelectTrade::read(&mut payload, &version)?);

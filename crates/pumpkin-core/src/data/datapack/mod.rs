@@ -532,6 +532,48 @@ impl DatapackManager {
         })
     }
 
+    /// Collects datapack tags for network-synced registries, resolving entry
+    /// ids to raw registry ids so they can be merged into the `update_tags`
+    /// packet (e.g. `minecraft:quick_actions` dialog tags).
+    #[must_use]
+    pub fn collect_dynamic_network_tags(
+        &self,
+    ) -> pumpkin_protocol::java::client::play::DynamicTags {
+        use pumpkin_data::tag::RegistryKey;
+        use pumpkin_protocol::java::client::play::{DynamicTagCategory, DynamicTags};
+
+        let mut categories = Vec::new();
+        for key in RegistryKey::NETWORK_KEYS {
+            let category_name = key.identifier_string();
+            let tags = self.get_tags_for_category(category_name);
+            if tags.is_empty() {
+                continue;
+            }
+            let registry_id = format!("minecraft:{category_name}");
+            let mut entries = Vec::new();
+            for (tag_id, values) in tags {
+                let ids: Vec<u16> = values
+                    .iter()
+                    .filter_map(|value| {
+                        self.dynamic_registry_manager
+                            .get_raw_id(&registry_id, value)
+                            .and_then(|id| u16::try_from(id).ok())
+                    })
+                    .collect();
+                if !ids.is_empty() {
+                    entries.push((tag_id, ids));
+                }
+            }
+            if !entries.is_empty() {
+                categories.push(DynamicTagCategory {
+                    key: *key,
+                    tags: entries,
+                });
+            }
+        }
+        DynamicTags { categories }
+    }
+
     pub fn get_advancement(
         &self,
         id: &str,
