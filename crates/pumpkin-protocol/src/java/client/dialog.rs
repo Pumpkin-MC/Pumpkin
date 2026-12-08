@@ -430,14 +430,9 @@ impl Dialog {
                 root.put("no", button_to_nbt(&no, version));
             }
             "minecraft:dialog_list" => {
-                let dialogs: Vec<NbtTag> = self
-                    .links
-                    .iter()
-                    .map(|link| NbtTag::String(link.url.clone().into_boxed_str()))
-                    .collect();
-                if !dialogs.is_empty() {
-                    root.put_list("dialogs", dialogs);
-                }
+                // No dialog-list source in the plugin API yet; do not invent
+                // dialog ids from server links.
+                root.put_list("dialogs", Vec::new());
                 if let Some(exit_action) = exit_action {
                     root.put("exit_action", exit_action);
                 }
@@ -593,7 +588,7 @@ mod tests {
     }
 
     #[test]
-    fn dialog_list_uses_link_urls_as_dialog_ids() {
+    fn dialog_list_ignores_link_urls() {
         let mut dialog = base("minecraft:dialog_list");
         dialog.links = vec![DialogLink {
             label: crate::Label::BuiltIn(crate::LinkType::Website),
@@ -601,7 +596,7 @@ mod tests {
         }];
         let nbt = dialog.to_nbt(&version());
         let dialogs = nbt.get_list("dialogs").expect("dialogs");
-        assert_eq!(dialogs[0].extract_string(), Some("minecraft:quick_actions"));
+        assert!(dialogs.is_empty());
     }
 
     #[test]

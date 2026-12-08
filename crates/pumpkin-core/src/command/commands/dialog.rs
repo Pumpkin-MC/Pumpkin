@@ -91,10 +91,6 @@ impl CommandExecutor for DialogShowExecutor {
                         return Err(REGISTRY_ERROR.create_without_context());
                     };
                     nbt.root_tag
-                } else if entry_id == crate::quick_actions::DIALOG_ID {
-                    // Built-in dialog is appended to the registry sent to clients,
-                    // but it is not part of the datapack registry data.
-                    crate::quick_actions::dialog().to_nbt(&pumpkin_data::packet::CURRENT_MC_VERSION)
                 } else {
                     return Err(REGISTRY_ERROR.create_without_context());
                 };

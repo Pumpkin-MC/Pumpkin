@@ -61,7 +61,6 @@ pub mod item;
 pub mod logging;
 pub mod net;
 pub mod plugin;
-pub mod quick_actions;
 pub mod server;
 pub mod telemetry;
 pub mod update_checker;
