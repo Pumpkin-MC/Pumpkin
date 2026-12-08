@@ -10,6 +10,7 @@ use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::mob::Mob;
 use crate::entity::mob::raider::create_ominous_banner;
+use crate::entity::mob::spawn::EntitySpawnReason;
 
 pub struct PatrolData {
     pub patrol_target: AtomicCell<Option<BlockPos>>,
@@ -84,25 +85,22 @@ pub trait PatrollingMonster: Mob {
         self.set_patrol_target(target);
     }
 
-    fn finalize_patrol_spawn(&self, is_patrol_spawn: bool) {
-        if !is_patrol_spawn && self.can_be_leader() {
-            let r: f32 = rand::random();
-            if r < 0.06 {
-                self.set_patrol_leader(true);
-            }
+    fn finalize_patrol_spawn(&self, reason: EntitySpawnReason) {
+        if !matches!(
+            reason,
+            EntitySpawnReason::Patrol | EntitySpawnReason::Event | EntitySpawnReason::Structure
+        ) && self.can_be_leader()
+            && rand::random::<f32>() < 0.06
+        {
+            self.set_patrol_leader(true);
         }
 
         if self.is_patrol_leader() {
-            let banner = create_ominous_banner();
-            let living = &self.get_mob_entity().living_entity;
-            if let Ok(mut equipment) = living.entity_equipment.try_lock() {
-                equipment.put(&EquipmentSlot::HEAD, banner.clone());
-                drop(equipment);
-                living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
-            }
+            self.get_mob_entity()
+                .set_item_slot_and_drop_when_killed(&EquipmentSlot::HEAD, create_ominous_banner());
         }
 
-        if is_patrol_spawn {
+        if reason == EntitySpawnReason::Patrol {
             self.set_patrolling(true);
         }
     }
