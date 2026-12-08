@@ -535,9 +535,17 @@ pub(crate) fn collect_loot_for_player(
         ),
         ..params.clone()
     };
-    let items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
+    let mut items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
     if items.is_empty() {
         return items;
+    }
+
+    if let Some(block_entity) = world.get_block_entity(pos) {
+        for stack in &mut items {
+            if Block::from_item_id(stack.item.id) == Some(block) {
+                block_entity.collect_item_components(stack);
+            }
+        }
     }
 
     let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
@@ -554,16 +562,7 @@ pub(crate) fn collect_loot_for_player(
         return Vec::new();
     }
 
-    let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
-        for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
-                block_entity.collect_item_components(stack);
-            }
-        }
-    }
-    items
+    event.items
 }
 
 pub fn drop_loot(
