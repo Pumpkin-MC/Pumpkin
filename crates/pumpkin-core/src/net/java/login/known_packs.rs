@@ -19,7 +19,9 @@ impl PendingConnection {
             self.send_packet_now(&CRegistryData::new(&reg.registry_id, &reg.registry_entries))
                 .await;
         }
-        let mut dynamic = server.datapack_manager.collect_dynamic_network_tags();
+        let mut dynamic = server
+            .datapack_manager
+            .collect_dynamic_network_tags(&synced);
         if let Some(raw_id) = quick_action_id {
             crate::quick_actions::merge_tag(&mut dynamic, raw_id);
         }

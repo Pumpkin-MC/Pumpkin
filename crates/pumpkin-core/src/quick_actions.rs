@@ -103,7 +103,7 @@ pub fn append_registry(
 /// Adds the built-in dialog to the quick actions tag.
 pub fn merge_tag(dynamic: &mut pumpkin_protocol::java::client::play::DynamicTags, raw_id: u16) {
     use pumpkin_data::tag::RegistryKey;
-    use pumpkin_protocol::java::client::play::DynamicTagCategory;
+    use pumpkin_protocol::java::client::play::{DynamicTag, DynamicTagCategory};
 
     let Some(category) = dynamic
         .categories
@@ -112,16 +112,24 @@ pub fn merge_tag(dynamic: &mut pumpkin_protocol::java::client::play::DynamicTags
     else {
         dynamic.categories.push(DynamicTagCategory {
             key: RegistryKey::Dialog,
-            tags: vec![(TAG_ID.to_string(), vec![raw_id])],
+            tags: vec![DynamicTag {
+                name: TAG_ID.to_string(),
+                ids: vec![raw_id],
+                replace: false,
+            }],
         });
         return;
     };
-    if let Some((_, ids)) = category.tags.iter_mut().find(|(name, _)| name == TAG_ID) {
-        if !ids.contains(&raw_id) {
-            ids.push(raw_id);
+    if let Some(tag) = category.tags.iter_mut().find(|tag| tag.name == TAG_ID) {
+        if !tag.ids.contains(&raw_id) {
+            tag.ids.push(raw_id);
         }
     } else {
-        category.tags.push((TAG_ID.to_string(), vec![raw_id]));
+        category.tags.push(DynamicTag {
+            name: TAG_ID.to_string(),
+            ids: vec![raw_id],
+            replace: false,
+        });
     }
 }
 
@@ -131,7 +139,9 @@ pub fn merge_tag(dynamic: &mut pumpkin_protocol::java::client::play::DynamicTags
 pub fn handle(player: &Arc<Player>, action_id: &str) -> bool {
     match action_id {
         ACTION_HEAL => {
-            player.set_health(20.0);
+            player
+                .living_entity
+                .set_health(player.living_entity.get_max_health());
             player.send_system_message(&TextComponent::text("Quick Actions: uleczono."));
             true
         }

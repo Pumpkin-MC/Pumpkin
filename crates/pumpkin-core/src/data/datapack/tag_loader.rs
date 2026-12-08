@@ -8,6 +8,8 @@ use serde::Deserialize;
 pub struct DynamicTagEntry {
     pub id: String,
     pub values: Vec<String>,
+    /// Whether this tag replaces the static vanilla tag instead of extending it.
+    pub replace: bool,
 }
 
 #[derive(Deserialize, Debug)]
@@ -111,6 +113,7 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
                         DynamicTagEntry {
                             id: tag_id,
                             values: string_values,
+                            replace: true,
                         },
                     );
                 } else {
@@ -120,6 +123,7 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
                             .or_insert_with(|| DynamicTagEntry {
                                 id: tag_id,
                                 values: Vec::new(),
+                                replace: false,
                             });
                     for val in string_values {
                         if !entry.values.contains(&val) {
@@ -154,5 +158,26 @@ mod tests {
         let block_map = map.get("block").expect("block tags");
         let entry = block_map.get("custom:custom_tag").expect("custom_tag");
         assert_eq!(entry.values, ["minecraft:stone", "minecraft:dirt"]);
+        assert!(!entry.replace);
+    }
+
+    #[test]
+    fn replace_flag_is_preserved() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let block_tags = temp.path().join("tags/block");
+        fs::create_dir_all(&block_tags).expect("create dir");
+        fs::write(
+            block_tags.join("replaced.json"),
+            r#"{"replace": true, "values": ["minecraft:stone"]}"#,
+        )
+        .expect("write");
+        let mut map: HashMap<String, HashMap<String, DynamicTagEntry>> = HashMap::new();
+        load_tags_from_dir("custom", &temp.path().join("tags"), &mut map);
+        let entry = map
+            .get("block")
+            .and_then(|tags| tags.get("custom:replaced"))
+            .expect("replaced tag");
+        assert!(entry.replace);
+        assert_eq!(entry.values, ["minecraft:stone"]);
     }
 }

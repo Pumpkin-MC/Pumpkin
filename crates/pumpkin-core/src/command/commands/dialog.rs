@@ -79,21 +79,27 @@ impl CommandExecutor for DialogShowExecutor {
                     return Err(REGISTRY_ERROR.create_without_context());
                 };
                 let entry_id = id.to_string();
-                let Some(data) = server
+                let root = if let Some(data) = server
                     .datapack_manager
                     .get_dynamic_registry_entry_data("minecraft:dialog", &entry_id)
-                else {
-                    return Err(REGISTRY_ERROR.create_without_context());
-                };
-                let mut cursor = std::io::Cursor::new(&data[..]);
-                let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
-                    pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
-                );
-                let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(&mut reader) else {
+                {
+                    let mut cursor = std::io::Cursor::new(&data[..]);
+                    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                        pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+                    );
+                    let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(&mut reader) else {
+                        return Err(REGISTRY_ERROR.create_without_context());
+                    };
+                    nbt.root_tag
+                } else if entry_id == crate::quick_actions::DIALOG_ID {
+                    // Built-in dialog is appended to the registry sent to clients,
+                    // but it is not part of the datapack registry data.
+                    crate::quick_actions::dialog().to_nbt(&pumpkin_data::packet::CURRENT_MC_VERSION)
+                } else {
                     return Err(REGISTRY_ERROR.create_without_context());
                 };
                 let count = targets.len();
-                let dialog_nbt = DialogNBT::from_nbt(&nbt.root_tag);
+                let dialog_nbt = DialogNBT::from_nbt(&root);
                 let packet = CPlayShowDialog::new(IdOr::Value(dialog_nbt));
 
                 for player in &targets {

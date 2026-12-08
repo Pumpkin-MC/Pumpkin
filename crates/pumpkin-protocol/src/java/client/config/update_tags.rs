@@ -45,3 +45,33 @@ impl ClientPacket for CUpdateTags<'_> {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::java::client::play::{DynamicTag, DynamicTagCategory, DynamicTags};
+
+    #[test]
+    fn config_packet_serializes_dynamic_tags() {
+        let dynamic = DynamicTags {
+            categories: vec![DynamicTagCategory {
+                key: RegistryKey::Dialog,
+                tags: vec![DynamicTag {
+                    name: "minecraft:quick_actions".to_string(),
+                    ids: vec![42],
+                    replace: false,
+                }],
+            }],
+        };
+        let tags = [RegistryKey::Dialog];
+        let packet = CUpdateTags::new_with_dynamic(&tags, &dynamic);
+        let mut bytes = Vec::new();
+        packet
+            .write_packet_data(
+                &mut bytes,
+                &pumpkin_util::version::JavaMinecraftVersion::V_1_21_11,
+            )
+            .expect("serialize update_tags");
+        assert!(!bytes.is_empty());
+    }
+}

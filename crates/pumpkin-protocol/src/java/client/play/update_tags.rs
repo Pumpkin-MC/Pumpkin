@@ -30,8 +30,17 @@ impl DynamicTags {
 
 pub struct DynamicTagCategory {
     pub key: RegistryKey,
-    /// Tag name (e.g. `minecraft:quick_actions`) and resolved numeric entry ids.
-    pub tags: Vec<(String, Vec<u16>)>,
+    /// Tags defined by datapacks for this registry.
+    pub tags: Vec<DynamicTag>,
+}
+
+/// One datapack tag: its name, resolved raw entry ids and whether it replaces
+/// the static vanilla tag instead of extending it.
+#[derive(Clone, Debug)]
+pub struct DynamicTag {
+    pub name: String,
+    pub ids: Vec<u16>,
+    pub replace: bool,
 }
 
 /// Merged tag entries for one registry: static vanilla data plus dynamic
@@ -52,23 +61,31 @@ pub fn merged_tag_entries(
     let mut entries: Vec<(String, Vec<u16>)> = Vec::new();
     if let Some(map) = static_tags {
         for (name, tag) in map.entries() {
-            let mut ids = tag.1.to_vec();
-            if let Some((_, extra)) = dynamic_tags
-                .and_then(|category| category.tags.iter().find(|(tag_name, _)| tag_name == name))
+            let dynamic_tag = dynamic_tags
+                .and_then(|category| category.tags.iter().find(|tag| tag.name == *name));
+            let ids = if let Some(dynamic_tag) = dynamic_tag
+                && dynamic_tag.replace
             {
-                for id in extra {
-                    if !ids.contains(id) {
-                        ids.push(*id);
+                // `replace: true` discards the static members.
+                dynamic_tag.ids.clone()
+            } else {
+                let mut ids = tag.1.to_vec();
+                if let Some(dynamic_tag) = dynamic_tag {
+                    for id in &dynamic_tag.ids {
+                        if !ids.contains(id) {
+                            ids.push(*id);
+                        }
                     }
                 }
-            }
+                ids
+            };
             entries.push(((*name).to_string(), ids));
         }
     }
     if let Some(category) = dynamic_tags {
-        for (name, ids) in &category.tags {
-            if !entries.iter().any(|(tag_name, _)| tag_name == name) {
-                entries.push((name.clone(), ids.clone()));
+        for tag in &category.tags {
+            if !entries.iter().any(|(name, _)| name == &tag.name) {
+                entries.push((tag.name.clone(), tag.ids.clone()));
             }
         }
     }
@@ -208,5 +225,110 @@ impl ClientPacket for CUpdateTagsPlay<'_> {
         write.write_list(&valid_keys, |p, &registry_key| {
             write_registry_tags(p, *version, registry_key, self.dynamic)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VERSION: JavaMinecraftVersion = JavaMinecraftVersion::V_1_21_11;
+
+    fn static_block_tag() -> (&'static str, Vec<u16>) {
+        let map = get_registry_key_tags(VERSION, RegistryKey::Block).expect("block tags");
+        let (name, tag) = map.entries().next().expect("at least one block tag");
+        (name, tag.1.to_vec())
+    }
+
+    #[test]
+    fn dynamic_tag_extends_static_members() {
+        let (name, static_ids) = static_block_tag();
+        let extra = 60_000;
+        assert!(!static_ids.contains(&extra));
+        let dynamic = DynamicTags {
+            categories: vec![DynamicTagCategory {
+                key: RegistryKey::Block,
+                tags: vec![DynamicTag {
+                    name: name.to_string(),
+                    ids: vec![extra],
+                    replace: false,
+                }],
+            }],
+        };
+        let entries =
+            merged_tag_entries(VERSION, RegistryKey::Block, Some(&dynamic)).expect("merged tags");
+        let (_, ids) = entries
+            .iter()
+            .find(|(entry_name, _)| entry_name == name)
+            .expect("tag exists");
+        assert!(ids.contains(&extra));
+        for id in static_ids {
+            assert!(ids.contains(&id));
+        }
+    }
+
+    #[test]
+    fn dynamic_tag_replace_discards_static_members() {
+        let (name, _) = static_block_tag();
+        let replacement = vec![60_001];
+        let dynamic = DynamicTags {
+            categories: vec![DynamicTagCategory {
+                key: RegistryKey::Block,
+                tags: vec![DynamicTag {
+                    name: name.to_string(),
+                    ids: replacement.clone(),
+                    replace: true,
+                }],
+            }],
+        };
+        let entries =
+            merged_tag_entries(VERSION, RegistryKey::Block, Some(&dynamic)).expect("merged tags");
+        let (_, ids) = entries
+            .iter()
+            .find(|(entry_name, _)| entry_name == name)
+            .expect("tag exists");
+        assert_eq!(ids, &replacement);
+    }
+
+    #[test]
+    fn dynamic_only_tag_is_appended() {
+        let dynamic = DynamicTags {
+            categories: vec![DynamicTagCategory {
+                key: RegistryKey::Dialog,
+                tags: vec![DynamicTag {
+                    name: "custom:only_dynamic".to_string(),
+                    ids: vec![7],
+                    replace: false,
+                }],
+            }],
+        };
+        let entries =
+            merged_tag_entries(VERSION, RegistryKey::Dialog, Some(&dynamic)).expect("merged tags");
+        assert!(
+            entries
+                .iter()
+                .any(|(name, ids)| { name == "custom:only_dynamic" && ids == &vec![7] })
+        );
+    }
+
+    #[test]
+    fn play_packet_serializes_dynamic_tags() {
+        let dynamic = DynamicTags {
+            categories: vec![DynamicTagCategory {
+                key: RegistryKey::Dialog,
+                tags: vec![DynamicTag {
+                    name: "minecraft:quick_actions".to_string(),
+                    ids: vec![42],
+                    replace: false,
+                }],
+            }],
+        };
+        let tags = [RegistryKey::Dialog];
+        let packet = CUpdateTagsPlay::new_with_dynamic(&tags, &dynamic);
+        let mut bytes = Vec::new();
+        packet
+            .write_packet_data(&mut bytes, &VERSION)
+            .expect("serialize update_tags");
+        assert!(!bytes.is_empty());
     }
 }
