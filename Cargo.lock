@@ -3441,6 +3441,7 @@ version = "0.2.2+26.3-26.63"
 dependencies = [
  "bytes",
  "crossbeam",
+ "flate2",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",

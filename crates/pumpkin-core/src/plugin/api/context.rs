@@ -96,7 +96,8 @@ impl Context {
         *self.sealed.write().unwrap_or_else(PoisonError::into_inner) = true;
     }
 
-    pub(crate) fn is_sealed(&self) -> bool {
+    #[must_use]
+    pub fn is_sealed(&self) -> bool {
         *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
     }
 

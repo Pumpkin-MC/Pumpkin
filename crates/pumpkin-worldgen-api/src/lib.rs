@@ -14,6 +14,9 @@ mod biome;
 
 pub use biome::Biome;
 
+/// Raw block state ID exchanged across the worker ABI.
+pub type BlockStateId = u16;
+
 impl Biome {
     /// Network ID of this biome.
     #[must_use]
@@ -42,64 +45,83 @@ pub mod sys {
             props: *const u8,
             props_len: usize,
         ) -> i32;
-        pub safe fn is_block_in_tag(state_id: u32, tag: *const u8, tag_len: usize) -> i32;
-        pub safe fn rotate_block_state(state_id: u32, rotation: i32) -> i32;
-        pub safe fn mirror_block_state(state_id: u32, mirror: i32) -> i32;
+        pub safe fn is_block_in_tag(
+            state_id: super::BlockStateId,
+            tag: *const u8,
+            tag_len: usize,
+        ) -> bool;
+        pub safe fn rotate_block_state(state_id: super::BlockStateId, rotation: i32) -> i32;
+        pub safe fn mirror_block_state(state_id: super::BlockStateId, mirror: i32) -> i32;
 
         pub safe fn get_x() -> i32;
         pub safe fn get_z() -> i32;
         pub safe fn get_min_y() -> i32;
         pub safe fn get_height() -> u32;
         pub safe fn get_sea_level() -> i32;
-        pub fn get_dimension(out: *mut u8, cap: usize) -> i32;
-        pub safe fn run_vanilla() -> i32;
+        pub fn get_dimension(out: *mut u8, cap: usize) -> usize;
+        pub safe fn run_vanilla() -> bool;
         pub safe fn sample_vanilla_biome_id(x: i32, y: i32, z: i32) -> i32;
         pub safe fn sample_vanilla_height(x: i32, z: i32) -> i64;
 
-        pub safe fn get_block_state_id(x: i32, y: i32, z: i32) -> i32;
-        pub safe fn set_block_state_id(x: i32, y: i32, z: i32, state_id: u32);
-        pub safe fn is_air(x: i32, y: i32, z: i32) -> i32;
-        pub safe fn is_solid(x: i32, y: i32, z: i32) -> i32;
-        pub safe fn is_liquid(x: i32, y: i32, z: i32) -> i32;
-        pub safe fn replace_block(x: i32, y: i32, z: i32, expected: u32, new_state: u32) -> i32;
-        pub safe fn get_top_y(x: i32, z: i32) -> i32;
-        pub safe fn get_top_y_by_kind(x: i32, z: i32, kind: i32) -> i32;
-        pub safe fn fill_layer(y: i32, state_id: u32);
-        pub safe fn fill_range(x: i32, min_y: i32, max_y: i32, z: i32, state_id: u32);
+        pub safe fn get_block_state_id(x: u8, y: i32, z: u8) -> super::BlockStateId;
+        pub safe fn set_block_state_id(x: u8, y: i32, z: u8, state_id: super::BlockStateId);
+        pub safe fn is_air(x: u8, y: i32, z: u8) -> bool;
+        pub safe fn is_solid(x: u8, y: i32, z: u8) -> bool;
+        pub safe fn is_liquid(x: u8, y: i32, z: u8) -> bool;
+        pub safe fn replace_block(
+            x: u8,
+            y: i32,
+            z: u8,
+            expected: super::BlockStateId,
+            new_state: super::BlockStateId,
+        ) -> bool;
+        pub safe fn get_top_y(x: u8, z: u8) -> i32;
+        pub safe fn get_top_y_by_kind(x: u8, z: u8, kind: i32) -> i32;
+        pub safe fn fill_layer(y: i32, state_id: super::BlockStateId);
         pub safe fn fill_cuboid(
-            min_x: i32,
+            min_x: u8,
             min_y: i32,
-            min_z: i32,
-            max_x: i32,
+            min_z: u8,
+            max_x: u8,
             max_y: i32,
-            max_z: i32,
-            state_id: u32,
+            max_z: u8,
+            state_id: super::BlockStateId,
         );
 
-        pub fn get_heightmap_by_kind(kind: i32, out: *mut i32) -> i32;
+        pub fn get_heightmap_by_kind(kind: i32, out: *mut i32) -> usize;
         pub fn get_column_blocks(
-            x: i32,
-            z: i32,
+            x: u8,
+            z: u8,
             min_y: i32,
             max_y: i32,
-            out: *mut u16,
+            out: *mut super::BlockStateId,
             cap: usize,
-        ) -> i32;
-        pub safe fn set_column_blocks(x: i32, z: i32, min_y: i32, states: *const u16, count: usize);
+        ) -> usize;
+        pub safe fn set_column_blocks(
+            x: u8,
+            z: u8,
+            min_y: i32,
+            states: *const super::BlockStateId,
+            count: usize,
+        );
         pub safe fn set_blocks_batch(entries: *const super::BlockEntry, count: usize);
-        pub fn get_section_blocks(section_y: i32, out: *mut u16) -> i32;
-        pub safe fn set_section_blocks(section_y: i32, states: *const u16, count: usize);
+        pub fn get_section_blocks(section_y: i32, out: *mut super::BlockStateId) -> usize;
+        pub safe fn set_section_blocks(
+            section_y: i32,
+            states: *const super::BlockStateId,
+            count: usize,
+        );
 
-        pub safe fn get_biome_id(x: i32, y: i32, z: i32) -> i32;
-        pub safe fn set_biome_id(x: i32, y: i32, z: i32, biome_id: u32);
-        pub safe fn fill_biome_id(biome_id: u32);
-        pub fn get_biomes_grid(out: *mut u8, cap: usize) -> i32;
+        pub safe fn get_biome_id(x: u8, y: i32, z: u8) -> u8;
+        pub safe fn set_biome_id(x: u8, y: i32, z: u8, biome_id: u8);
+        pub safe fn fill_biome_id(biome_id: u8);
+        pub fn get_biomes_grid(out: *mut u8, cap: usize) -> usize;
         pub safe fn set_biomes_grid(biomes: *const u8, len: usize);
 
         pub fn set_block_entity_nbt(
-            x: i32,
+            x: u8,
             y: i32,
-            z: i32,
+            z: u8,
             nbt: *const u8,
             nbt_len: usize,
             err: *mut u8,
@@ -112,7 +134,7 @@ pub mod sys {
             y: f64,
             z: f64,
             nbt: *const u8,
-            nbt_len: isize,
+            nbt_len: usize,
             err: *mut u8,
             err_cap: usize,
         ) -> i32;
@@ -128,9 +150,9 @@ pub mod sys {
             err_cap: usize,
         ) -> i32;
 
-        pub safe fn has_neighbor_access() -> i32;
-        pub safe fn get_neighbor_block(dx: i32, y: i32, dz: i32) -> i32;
-        pub safe fn set_neighbor_block(dx: i32, y: i32, dz: i32, state_id: u32);
+        pub safe fn has_neighbor_access() -> bool;
+        pub safe fn get_neighbor_block(dx: i8, y: i32, dz: i8) -> super::BlockStateId;
+        pub safe fn set_neighbor_block(dx: i8, y: i32, dz: i8, state_id: super::BlockStateId);
         pub safe fn set_neighbor_blocks_batch(
             entries: *const super::NeighborBlockEntry,
             count: usize,
@@ -211,19 +233,19 @@ pub enum LogLevel {
 pub struct BlockEntry {
     pub x: u8,
     pub z: u8,
-    pub state_id: u16,
+    pub state_id: BlockStateId,
     pub y: i32,
 }
 
 impl BlockEntry {
     #[must_use]
-    pub const fn new(x: u8, y: i32, z: u8, state_id: u16) -> Self {
+    pub const fn new(x: u8, y: i32, z: u8, state_id: BlockStateId) -> Self {
         Self { x, z, state_id, y }
     }
 }
 
-impl From<(u8, i32, u8, u16)> for BlockEntry {
-    fn from((x, y, z, state_id): (u8, i32, u8, u16)) -> Self {
+impl From<(u8, i32, u8, BlockStateId)> for BlockEntry {
+    fn from((x, y, z, state_id): (u8, i32, u8, BlockStateId)) -> Self {
         Self::new(x, y, z, state_id)
     }
 }
@@ -234,13 +256,13 @@ impl From<(u8, i32, u8, u16)> for BlockEntry {
 pub struct NeighborBlockEntry {
     pub dx: i8,
     pub dz: i8,
-    pub state_id: u16,
+    pub state_id: BlockStateId,
     pub y: i32,
 }
 
 impl NeighborBlockEntry {
     #[must_use]
-    pub const fn new(dx: i8, y: i32, dz: i8, state_id: u16) -> Self {
+    pub const fn new(dx: i8, y: i32, dz: i8, state_id: BlockStateId) -> Self {
         Self {
             dx,
             dz,
@@ -250,8 +272,8 @@ impl NeighborBlockEntry {
     }
 }
 
-impl From<(i8, i32, i8, u16)> for NeighborBlockEntry {
-    fn from((dx, y, dz, state_id): (i8, i32, i8, u16)) -> Self {
+impl From<(i8, i32, i8, BlockStateId)> for NeighborBlockEntry {
+    fn from((dx, y, dz, state_id): (i8, i32, i8, BlockStateId)) -> Self {
         Self::new(dx, y, dz, state_id)
     }
 }
@@ -269,8 +291,8 @@ fn with_error_buffer(call: impl FnOnce(*mut u8, usize) -> i32) -> Result<u32, St
     })
 }
 
-fn optional_state(raw: i32) -> Option<u16> {
-    u16::try_from(raw).ok()
+fn optional_state(raw: i32) -> Option<BlockStateId> {
+    BlockStateId::try_from(raw).ok()
 }
 
 pub fn log(level: LogLevel, message: &str) {
@@ -279,7 +301,7 @@ pub fn log(level: LogLevel, message: &str) {
 
 /// Resolves a block's default state ID by registry name (e.g. `"minecraft:moss_block"` or `"moss_block"`).
 #[must_use]
-pub fn get_default_block_state(name: &str) -> Option<u16> {
+pub fn get_default_block_state(name: &str) -> Option<BlockStateId> {
     optional_state(sys::get_default_block_state(name.as_ptr(), name.len()))
 }
 
@@ -288,7 +310,7 @@ pub fn get_default_block_state(name: &str) -> Option<u16> {
 pub fn resolve_block_state<K: AsRef<str>, V: AsRef<str>>(
     name: &str,
     properties: &[(K, V)],
-) -> Option<u16> {
+) -> Option<BlockStateId> {
     let mut props = String::new();
     for (key, value) in properties {
         if !props.is_empty() {
@@ -306,24 +328,20 @@ pub fn resolve_block_state<K: AsRef<str>, V: AsRef<str>>(
 
 /// Whether the block of `state_id` is in `tag` (e.g. `"#minecraft:base_stone_overworld"`).
 #[must_use]
-pub fn is_block_in_tag(state_id: u16, tag: &str) -> bool {
-    sys::is_block_in_tag(u32::from(state_id), tag.as_ptr(), tag.len()) != 0
+pub fn is_block_in_tag(state_id: BlockStateId, tag: &str) -> bool {
+    sys::is_block_in_tag(state_id, tag.as_ptr(), tag.len())
 }
 
 /// Rotates directional properties (`facing`, `axis`, `rotation`) of `state_id`.
 #[must_use]
-pub fn rotate_block_state(state_id: u16, rotation: BlockRotation) -> u16 {
-    optional_state(sys::rotate_block_state(
-        u32::from(state_id),
-        rotation as i32,
-    ))
-    .unwrap_or(state_id)
+pub fn rotate_block_state(state_id: BlockStateId, rotation: BlockRotation) -> BlockStateId {
+    optional_state(sys::rotate_block_state(state_id, rotation as i32)).unwrap_or(state_id)
 }
 
 /// Mirrors directional properties (`facing`, `rotation`) of `state_id`.
 #[must_use]
-pub fn mirror_block_state(state_id: u16, mirror: BlockMirror) -> u16 {
-    optional_state(sys::mirror_block_state(u32::from(state_id), mirror as i32)).unwrap_or(state_id)
+pub fn mirror_block_state(state_id: BlockStateId, mirror: BlockMirror) -> BlockStateId {
+    optional_state(sys::mirror_block_state(state_id, mirror as i32)).unwrap_or(state_id)
 }
 
 /// The 16x16 chunk column of the running generation stage.
@@ -364,7 +382,6 @@ impl WorldgenChunkBuffer {
         loop {
             // SAFETY: the host writes at most `buf.len()` bytes into `buf`.
             let len = unsafe { sys::get_dimension(buf.as_mut_ptr(), buf.len()) };
-            let len = usize::try_from(len).unwrap_or(0);
             if len <= buf.len() {
                 buf.truncate(len);
                 return String::from_utf8_lossy(&buf).into_owned();
@@ -380,7 +397,7 @@ impl WorldgenChunkBuffer {
         reason = "callers usually run vanilla for its effect"
     )]
     pub fn run_vanilla(&self) -> bool {
-        sys::run_vanilla() != 0
+        sys::run_vanilla()
     }
 
     /// Vanilla biome ID at world coordinates `(x, y, z)`, if a vanilla generator is attached.
@@ -402,52 +419,53 @@ impl WorldgenChunkBuffer {
         i32::try_from(sys::sample_vanilla_height(x, z)).ok()
     }
 
-    pub fn set_block_state_id(&self, x: u8, y: i32, z: u8, state_id: u16) {
-        sys::set_block_state_id(i32::from(x), y, i32::from(z), u32::from(state_id));
+    pub fn set_block_state_id(&self, x: u8, y: i32, z: u8, state_id: BlockStateId) {
+        sys::set_block_state_id(x, y, z, state_id);
     }
 
     #[must_use]
-    pub fn get_block_state_id(&self, x: u8, y: i32, z: u8) -> u16 {
-        optional_state(sys::get_block_state_id(i32::from(x), y, i32::from(z))).unwrap_or(0)
+    pub fn get_block_state_id(&self, x: u8, y: i32, z: u8) -> BlockStateId {
+        sys::get_block_state_id(x, y, z)
     }
 
     #[must_use]
     pub fn is_air(&self, x: u8, y: i32, z: u8) -> bool {
-        sys::is_air(i32::from(x), y, i32::from(z)) != 0
+        sys::is_air(x, y, z)
     }
 
     #[must_use]
     pub fn is_solid(&self, x: u8, y: i32, z: u8) -> bool {
-        sys::is_solid(i32::from(x), y, i32::from(z)) != 0
+        sys::is_solid(x, y, z)
     }
 
     #[must_use]
     pub fn is_liquid(&self, x: u8, y: i32, z: u8) -> bool {
-        sys::is_liquid(i32::from(x), y, i32::from(z)) != 0
+        sys::is_liquid(x, y, z)
     }
 
     /// Replaces the block at `(x, y, z)` only if its current state equals `expected_state`.
     #[must_use = "the block may not have been replaced"]
-    pub fn replace_block(&self, x: u8, y: i32, z: u8, expected_state: u16, new_state: u16) -> bool {
-        sys::replace_block(
-            i32::from(x),
-            y,
-            i32::from(z),
-            u32::from(expected_state),
-            u32::from(new_state),
-        ) != 0
+    pub fn replace_block(
+        &self,
+        x: u8,
+        y: i32,
+        z: u8,
+        expected_state: BlockStateId,
+        new_state: BlockStateId,
+    ) -> bool {
+        sys::replace_block(x, y, z, expected_state, new_state)
     }
 
     /// Highest non-air Y at `(x, z)`, or `min_y - 1` if the column is empty.
     #[must_use]
     pub fn get_top_y(&self, x: u8, z: u8) -> i32 {
-        sys::get_top_y(i32::from(x), i32::from(z))
+        sys::get_top_y(x, z)
     }
 
     /// Highest Y matching `kind` at `(x, z)`, or `min_y - 1` if none does.
     #[must_use]
     pub fn get_top_y_by_kind(&self, x: u8, z: u8, kind: HeightmapKind) -> i32 {
-        sys::get_top_y_by_kind(i32::from(x), i32::from(z), kind as i32)
+        sys::get_top_y_by_kind(x, z, kind as i32)
     }
 
     /// 256 top non-air Y coordinates indexed as `x * 16 + z`.
@@ -462,40 +480,26 @@ impl WorldgenChunkBuffer {
         let mut out = vec![0i32; 256];
         // SAFETY: `out` holds the 256 values the host writes.
         let count = unsafe { sys::get_heightmap_by_kind(kind as i32, out.as_mut_ptr()) };
-        out.truncate(usize::try_from(count).unwrap_or(0));
+        out.truncate(count);
         out
     }
 
     /// Block state IDs in `min_y..=max_y` at `(x, z)`. Empty when the range is taller than the
     /// chunk.
     #[must_use]
-    pub fn get_column_blocks(&self, x: u8, z: u8, min_y: i32, max_y: i32) -> Vec<u16> {
+    pub fn get_column_blocks(&self, x: u8, z: u8, min_y: i32, max_y: i32) -> Vec<BlockStateId> {
         let requested = usize::try_from(i64::from(max_y) - i64::from(min_y) + 1).unwrap_or(0);
-        let mut out = vec![0u16; requested.min(self.get_height() as usize)];
+        let mut out = vec![0; requested.min(self.get_height() as usize)];
         // SAFETY: the host writes at most `out.len()` values into `out`.
-        let count = unsafe {
-            sys::get_column_blocks(
-                i32::from(x),
-                i32::from(z),
-                min_y,
-                max_y,
-                out.as_mut_ptr(),
-                out.len(),
-            )
-        };
-        out.truncate(usize::try_from(count).unwrap_or(0));
+        let count =
+            unsafe { sys::get_column_blocks(x, z, min_y, max_y, out.as_mut_ptr(), out.len()) };
+        out.truncate(count);
         out
     }
 
     /// Writes block state IDs starting at `(x, min_y, z)` going upward.
-    pub fn set_column_blocks(&self, x: u8, z: u8, min_y: i32, states: &[u16]) {
-        sys::set_column_blocks(
-            i32::from(x),
-            i32::from(z),
-            min_y,
-            states.as_ptr(),
-            states.len(),
-        );
+    pub fn set_column_blocks(&self, x: u8, z: u8, min_y: i32, states: &[BlockStateId]) {
+        sys::set_column_blocks(x, z, min_y, states.as_ptr(), states.len());
     }
 
     /// Writes a batch of blocks into the center chunk.
@@ -505,31 +509,21 @@ impl WorldgenChunkBuffer {
 
     /// A 16x16x16 section as 4096 state IDs ordered `local_y * 256 + z * 16 + x`.
     #[must_use]
-    pub fn get_section_blocks(&self, section_y: i32) -> Vec<u16> {
-        let mut out = vec![0u16; 4096];
+    pub fn get_section_blocks(&self, section_y: i32) -> Vec<BlockStateId> {
+        let mut out = vec![0; 4096];
         // SAFETY: `out` holds the 4096 values the host writes.
         let count = unsafe { sys::get_section_blocks(section_y, out.as_mut_ptr()) };
-        out.truncate(usize::try_from(count).unwrap_or(0));
+        out.truncate(count);
         out
     }
 
     /// Writes a 16x16x16 section of 4096 state IDs ordered `local_y * 256 + z * 16 + x`.
-    pub fn set_section_blocks(&self, section_y: i32, states: &[u16]) {
+    pub fn set_section_blocks(&self, section_y: i32, states: &[BlockStateId]) {
         sys::set_section_blocks(section_y, states.as_ptr(), states.len());
     }
 
-    pub fn fill_layer(&self, y: i32, state_id: u16) {
-        sys::fill_layer(y, u32::from(state_id));
-    }
-
-    pub fn fill_range(&self, x: u8, min_y: i32, max_y: i32, z: u8, state_id: u16) {
-        sys::fill_range(
-            i32::from(x),
-            min_y,
-            max_y,
-            i32::from(z),
-            u32::from(state_id),
-        );
+    pub fn fill_layer(&self, y: i32, state_id: BlockStateId) {
+        sys::fill_layer(y, state_id);
     }
 
     #[expect(clippy::too_many_arguments, reason = "two corners and a state")]
@@ -541,34 +535,16 @@ impl WorldgenChunkBuffer {
         max_x: u8,
         max_y: i32,
         max_z: u8,
-        state_id: u16,
+        state_id: BlockStateId,
     ) {
-        sys::fill_cuboid(
-            i32::from(min_x),
-            min_y,
-            i32::from(min_z),
-            i32::from(max_x),
-            max_y,
-            i32::from(max_z),
-            u32::from(state_id),
-        );
+        sys::fill_cuboid(min_x, min_y, min_z, max_x, max_y, max_z, state_id);
     }
 
     /// Queues a block entity from unnamed Java NBT at `(x, y, z)` in the center chunk.
     pub fn set_block_entity_nbt(&self, x: u8, y: i32, z: u8, nbt: &[u8]) -> Result<(), String> {
         with_error_buffer(|err, err_cap| {
             // SAFETY: the host writes at most `err_cap` bytes into `err`.
-            unsafe {
-                sys::set_block_entity_nbt(
-                    i32::from(x),
-                    y,
-                    i32::from(z),
-                    nbt.as_ptr(),
-                    nbt.len(),
-                    err,
-                    err_cap,
-                )
-            }
+            unsafe { sys::set_block_entity_nbt(x, y, z, nbt.as_ptr(), nbt.len(), err, err_cap) }
         })
         .map(drop)
     }
@@ -584,12 +560,7 @@ impl WorldgenChunkBuffer {
         z: f64,
         nbt: Option<&[u8]>,
     ) -> Result<(), String> {
-        let (nbt_ptr, nbt_len) = nbt.map_or((std::ptr::null(), -1), |nbt| {
-            (
-                nbt.as_ptr(),
-                isize::try_from(nbt.len()).unwrap_or(isize::MAX),
-            )
-        });
+        let (nbt_ptr, nbt_len) = nbt.map_or((std::ptr::null(), 0), |nbt| (nbt.as_ptr(), nbt.len()));
         with_error_buffer(|err, err_cap| {
             // SAFETY: the host writes at most `err_cap` bytes into `err`.
             unsafe {
@@ -616,7 +587,7 @@ impl WorldgenChunkBuffer {
 
     #[must_use]
     pub fn get_biome_id(&self, x: u8, y: i32, z: u8) -> u8 {
-        u8::try_from(sys::get_biome_id(i32::from(x), y, i32::from(z))).unwrap_or(0)
+        sys::get_biome_id(x, y, z)
     }
 
     pub fn set_biome(&self, x: u8, y: i32, z: u8, biome: Biome) {
@@ -625,7 +596,7 @@ impl WorldgenChunkBuffer {
 
     /// Sets a raw network biome ID, including custom biomes registered by a plugin.
     pub fn set_biome_id(&self, x: u8, y: i32, z: u8, biome_id: u8) {
-        sys::set_biome_id(i32::from(x), y, i32::from(z), u32::from(biome_id));
+        sys::set_biome_id(x, y, z, biome_id);
     }
 
     pub fn fill_biome(&self, biome: Biome) {
@@ -634,14 +605,14 @@ impl WorldgenChunkBuffer {
 
     /// Fills the whole chunk with a raw network biome ID (vanilla or custom).
     pub fn fill_biome_id(&self, biome_id: u8) {
-        sys::fill_biome_id(u32::from(biome_id));
+        sys::fill_biome_id(biome_id);
     }
 
     #[must_use]
     pub fn get_biomes_grid(&self) -> Vec<u8> {
         // SAFETY: a zero capacity makes the host only report the length.
         let len = unsafe { sys::get_biomes_grid(std::ptr::null_mut(), 0) };
-        let mut out = vec![0u8; usize::try_from(len).unwrap_or(0)];
+        let mut out = vec![0u8; len];
         // SAFETY: the host writes at most `out.len()` bytes into `out`.
         unsafe { sys::get_biomes_grid(out.as_mut_ptr(), out.len()) };
         out
@@ -653,17 +624,17 @@ impl WorldgenChunkBuffer {
 
     #[must_use]
     pub fn has_neighbor_access(&self) -> bool {
-        sys::has_neighbor_access() != 0
+        sys::has_neighbor_access()
     }
 
     /// Block at `(dx, y, dz)` from the center chunk's origin (`dx`, `dz` in `-16..32`).
     #[must_use]
-    pub fn get_neighbor_block(&self, dx: i32, y: i32, dz: i32) -> u16 {
-        optional_state(sys::get_neighbor_block(dx, y, dz)).unwrap_or(0)
+    pub fn get_neighbor_block(&self, dx: i8, y: i32, dz: i8) -> BlockStateId {
+        sys::get_neighbor_block(dx, y, dz)
     }
 
-    pub fn set_neighbor_block(&self, dx: i32, y: i32, dz: i32, state_id: u16) {
-        sys::set_neighbor_block(dx, y, dz, u32::from(state_id));
+    pub fn set_neighbor_block(&self, dx: i8, y: i32, dz: i8, state_id: BlockStateId) {
+        sys::set_neighbor_block(dx, y, dz, state_id);
     }
 
     pub fn set_neighbor_blocks_batch(&self, blocks: &[NeighborBlockEntry]) {

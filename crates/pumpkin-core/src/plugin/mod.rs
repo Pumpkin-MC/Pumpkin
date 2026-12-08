@@ -1937,17 +1937,19 @@ impl PluginManager {
         plugins.iter().any(|p| p.metadata.name == name)
     }
 
-    /// Whether the plugin called `name` is loaded and not past its unload's last cleanup sweep, so
-    /// what it registers now still gets removed when it unloads.
+    /// Returns the live `Context` for `name` if it is loaded and not past its unload's last
+    /// cleanup sweep. Holding the returned `Context` lets callers check `is_sealed()` on that
+    /// exact plugin instance even if the plugin unloads and reloads while async work runs.
     #[must_use]
-    pub fn accepts_registrations(&self, name: &str) -> bool {
+    pub fn active_plugin_context(&self, name: &str) -> Option<Arc<Context>> {
         let plugins = self
             .plugins
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins
             .iter()
-            .any(|p| p.metadata.name == name && !p.context.is_sealed())
+            .find(|p| p.metadata.name == name && !p.context.is_sealed())
+            .map(|p| Arc::clone(&p.context))
     }
 
     /// Get list of loaded plugins

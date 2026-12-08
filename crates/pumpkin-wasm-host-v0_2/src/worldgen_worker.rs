@@ -31,8 +31,14 @@ const HOST_MODULE: &str = "pumpkin";
 /// Linear memory one worker can hold across all of its memories (64 MiB).
 const WORKER_MEMORY_LIMIT_BYTES: usize = 64 * 1024 * 1024;
 
-/// Elements one worker table can hold, wasmtime's default limit.
+/// Elements one worker can hold across all of its tables.
 const WORKER_TABLE_LIMIT_ELEMENTS: usize = 10_000;
+
+/// Maximum tables a single worker module can declare.
+const WORKER_TABLE_LIMIT_COUNT: usize = 16;
+
+/// Uncompressed size cap for a structure `.nbt` passed to `place_structure_nbt` (4 MiB).
+const WORKER_STRUCTURE_NBT_LIMIT_BYTES: usize = 4 * 1024 * 1024;
 
 /// Per-invocation Wasm fuel budget to prevent runaway loops from stalling chunk threads.
 const WORKER_PHASE_FUEL_BUDGET: u64 = 500_000_000;
@@ -844,21 +850,48 @@ fn transform_yaw(yaw: f32, rotation: Rotation, mirror: Mirror) -> f32 {
     rotated + mirrored - yaw
 }
 
-/// Reads a structure template from `.nbt` bytes, gzipped or not.
-fn parse_structure_template(nbt_bytes: &[u8]) -> Result<StructureTemplate, String> {
-    StructureTemplate::from_nbt_bytes(nbt_bytes)
-        .or_else(|_| {
-            let mut cursor = Cursor::new(nbt_bytes);
-            let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
-                pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
-            );
-            let compound = pumpkin_nbt::Nbt::read(&mut reader)
-                .map_err(|e| format!("failed to parse structure NBT: {e}"))?
-                .root_tag;
-            StructureTemplate::from_nbt_compound(&compound)
+/// Reads a structure template from `.nbt` bytes (gzipped or uncompressed) under a strict
+/// decompression cap, returning both the parse result and any extra decompressed bytes to charge.
+fn parse_structure_template(nbt_bytes: &[u8]) -> (Result<StructureTemplate, String>, usize) {
+    use std::io::Read as _;
+
+    let (raw, decompressed_bytes): (std::borrow::Cow<'_, [u8]>, usize) =
+        if nbt_bytes.starts_with(&[0x1f, 0x8b]) {
+            let mut decoder = flate2::read::GzDecoder::new(nbt_bytes)
+                .take((WORKER_STRUCTURE_NBT_LIMIT_BYTES + 1) as u64);
+            let mut buf = Vec::new();
+            if let Err(err) = decoder.read_to_end(&mut buf) {
+                let len = buf.len();
+                return (
+                    Err(format!("failed to decompress structure template: {err}")),
+                    len,
+                );
+            }
+            if buf.len() > WORKER_STRUCTURE_NBT_LIMIT_BYTES {
+                return (
+                    Err(format!(
+                        "structure template exceeds {WORKER_STRUCTURE_NBT_LIMIT_BYTES}-byte limit"
+                    )),
+                    buf.len(),
+                );
+            }
+            let len = buf.len();
+            (std::borrow::Cow::Owned(buf), len)
+        } else {
+            (std::borrow::Cow::Borrowed(nbt_bytes), 0)
+        };
+
+    let mut cursor = Cursor::new(raw.as_ref());
+    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+        pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+    );
+    let parsed = pumpkin_nbt::Nbt::read(&mut reader)
+        .map_err(|e| format!("failed to parse structure NBT: {e}"))
+        .and_then(|nbt| {
+            StructureTemplate::from_nbt_compound(&nbt.root_tag)
                 .map_err(|e| format!("invalid structure template: {e}"))
-        })
-        .map_err(|e| format!("failed to load structure template: {e}"))
+        });
+    (parsed, decompressed_bytes)
 }
 
 fn le_u16s(bytes: &[u8]) -> impl Iterator<Item = u16> + '_ {
@@ -999,6 +1032,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "log",
         |mut caller: WorkerCaller<'_>, level: i32, ptr: u32, len: u32| -> wasmtime::Result<()> {
+            charge(&mut caller, len as usize)?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
             let message = String::from_utf8_lossy(guest_bytes(mem, ptr, len as usize)?);
             match level {
@@ -1016,6 +1050,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "get_default_block_state",
         |mut caller: WorkerCaller<'_>, ptr: u32, len: u32| -> wasmtime::Result<i32> {
+            charge(&mut caller, len as usize)?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
             Ok(block_by_name(guest_str(mem, ptr, len)?)
                 .map_or(-1, |block| i32::from(block.default_state.id.as_u16())))
@@ -1030,6 +1065,10 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          props_ptr: u32,
          props_len: u32|
          -> wasmtime::Result<i32> {
+            charge(
+                &mut caller,
+                (name_len as usize).saturating_add(props_len as usize),
+            )?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
             let name = guest_str(mem, name_ptr, name_len)?;
             let props = guest_str(mem, props_ptr, props_len)?;
@@ -1044,6 +1083,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          ptr: u32,
          len: u32|
          -> wasmtime::Result<i32> {
+            charge(&mut caller, len as usize)?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
             Ok(bool_abi(is_block_in_tag(
                 state_id,
@@ -1086,11 +1126,11 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
     linker.func_wrap(
         HOST_MODULE,
         "get_dimension",
-        |mut caller: WorkerCaller<'_>, out_ptr: u32, out_cap: u32| -> wasmtime::Result<i32> {
+        |mut caller: WorkerCaller<'_>, out_ptr: u32, out_cap: u32| -> wasmtime::Result<u32> {
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let dimension = buf.map_or("", |buf| buf.dimension);
             write_truncated(mem, out_ptr, out_cap, dimension.as_bytes())?;
-            Ok(i32::try_from(dimension.len()).unwrap_or(i32::MAX))
+            Ok(u32::try_from(dimension.len()).unwrap_or(u32::MAX))
         },
     )?;
     linker.func_wrap(
@@ -1128,7 +1168,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "get_block_state_id",
         |caller: WorkerCaller<'_>, x: i32, y: i32, z: i32| {
-            chunk(&caller).map_or(0, |buf| i32::from(buf.get_block_state_id(x, y, z)))
+            chunk(&caller).map_or(0, |buf| u32::from(buf.get_block_state_id(x, y, z)))
         },
     )?;
     linker.func_wrap(
@@ -1202,27 +1242,6 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
     )?;
     linker.func_wrap(
         HOST_MODULE,
-        "fill_range",
-        |mut caller: WorkerCaller<'_>,
-         x: i32,
-         min_y: i32,
-         max_y: i32,
-         z: i32,
-         state_id: u32|
-         -> wasmtime::Result<()> {
-            if !in_chunk(x) || !in_chunk(z) {
-                return Ok(());
-            }
-            let units = cuboid_volume(&caller, (x, min_y, z), (x, max_y, z));
-            charge(&mut caller, units)?;
-            if let Some(buf) = chunk_mut(&mut caller) {
-                buf.fill_cuboid((x, min_y, z), (x, max_y, z), state_id);
-            }
-            Ok(())
-        },
-    )?;
-    linker.func_wrap(
-        HOST_MODULE,
         "fill_cuboid",
         |mut caller: WorkerCaller<'_>,
          min_x: i32,
@@ -1246,7 +1265,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
     linker.func_wrap(
         HOST_MODULE,
         "get_heightmap_by_kind",
-        |mut caller: WorkerCaller<'_>, kind: i32, out_ptr: u32| -> wasmtime::Result<i32> {
+        |mut caller: WorkerCaller<'_>, kind: i32, out_ptr: u32| -> wasmtime::Result<u32> {
             let kind = heightmap_from_abi(kind)?;
             let units = COLUMN_COUNT * chunk_height(&caller);
             charge(&mut caller, units)?;
@@ -1260,7 +1279,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
                 let (x, z) = ((i / 16) as i32, (i % 16) as i32);
                 *dst = buf.get_top_y_by_kind(x, z, kind).to_le_bytes();
             }
-            Ok(COLUMN_COUNT as i32)
+            Ok(COLUMN_COUNT as u32)
         },
     )?;
     linker.func_wrap(
@@ -1273,7 +1292,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          max_y: i32,
          out_ptr: u32,
          out_cap: u32|
-         -> wasmtime::Result<i32> {
+         -> wasmtime::Result<u32> {
             let units = chunk_height(&caller);
             charge(&mut caller, units)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
@@ -1287,7 +1306,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             {
                 buf.write_column_blocks(x, z, min_y, max_y, out);
             }
-            Ok(i32::try_from(total).unwrap_or(i32::MAX))
+            Ok(u32::try_from(total).unwrap_or(u32::MAX))
         },
     )?;
     linker.func_wrap(
@@ -1325,7 +1344,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
     linker.func_wrap(
         HOST_MODULE,
         "get_section_blocks",
-        |mut caller: WorkerCaller<'_>, section_y: i32, out_ptr: u32| -> wasmtime::Result<i32> {
+        |mut caller: WorkerCaller<'_>, section_y: i32, out_ptr: u32| -> wasmtime::Result<u32> {
             charge(&mut caller, SECTION_VOLUME)?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let out = guest_bytes_mut(mem, out_ptr, SECTION_VOLUME * 2)?;
@@ -1333,7 +1352,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
                 return Ok(0);
             };
             buf.write_section_blocks(section_y, out);
-            Ok(SECTION_VOLUME as i32)
+            Ok(SECTION_VOLUME as u32)
         },
     )?;
     linker.func_wrap(
@@ -1360,7 +1379,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         HOST_MODULE,
         "get_biome_id",
         |caller: WorkerCaller<'_>, x: i32, y: i32, z: i32| {
-            chunk(&caller).map_or(0, |buf| i32::from(buf.get_biome_id(x, y, z)))
+            chunk(&caller).map_or(0, |buf| u32::from(buf.get_biome_id(x, y, z)))
         },
     )?;
     linker.func_wrap(
@@ -1386,11 +1405,11 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
     linker.func_wrap(
         HOST_MODULE,
         "get_biomes_grid",
-        |mut caller: WorkerCaller<'_>, out_ptr: u32, out_cap: u32| -> wasmtime::Result<i32> {
+        |mut caller: WorkerCaller<'_>, out_ptr: u32, out_cap: u32| -> wasmtime::Result<u32> {
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let biomes = buf.map_or(&[][..], |buf| &buf.center_chunk().flat_biome_map);
             write_truncated(mem, out_ptr, out_cap, biomes)?;
-            Ok(i32::try_from(biomes.len()).unwrap_or(i32::MAX))
+            Ok(u32::try_from(biomes.len()).unwrap_or(u32::MAX))
         },
     )?;
     linker.func_wrap(
@@ -1441,18 +1460,21 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
          y: f64,
          z: f64,
          nbt_ptr: u32,
-         nbt_len: i32,
+         nbt_len: u32,
          err_ptr: u32,
          err_cap: u32|
          -> wasmtime::Result<i32> {
-            charge(&mut caller, usize::try_from(nbt_len).unwrap_or(0))?;
+            charge(
+                &mut caller,
+                (type_len as usize).saturating_add(nbt_len as usize),
+            )?;
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let entity_type = guest_str(mem, type_ptr, type_len)?;
-            // A negative length means no NBT.
-            let nbt = u32::try_from(nbt_len)
-                .ok()
-                .map(|len| guest_bytes(mem, nbt_ptr, len as usize))
-                .transpose()?;
+            let nbt = if nbt_len == 0 {
+                None
+            } else {
+                Some(guest_bytes(mem, nbt_ptr, nbt_len as usize)?)
+            };
             let result = buf
                 .ok_or_else(|| "no chunk is being generated".to_string())
                 .and_then(|buf| buf.spawn_initial_entity(entity_type, (x, y, z), nbt))
@@ -1478,8 +1500,10 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             let mirror = mirror_from_abi(mirror)?;
             charge(&mut caller, nbt_len as usize)?;
             let (mem, _) = memory_and_chunk(&mut caller)?;
-            let template = parse_structure_template(guest_bytes(mem, nbt_ptr, nbt_len as usize)?);
-            // The NBT may be gzipped, so charge for what it unpacked to as well.
+            let (template, decompressed_bytes) =
+                parse_structure_template(guest_bytes(mem, nbt_ptr, nbt_len as usize)?);
+            // Charge decompressed bytes even if parsing failed so gzip bombs cannot bypass fuel.
+            charge(&mut caller, decompressed_bytes)?;
             if let Ok(template) = &template {
                 charge(
                     &mut caller,
@@ -1513,7 +1537,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         |caller: WorkerCaller<'_>, dx: i32, y: i32, dz: i32| {
             chunk(&caller)
                 .and_then(|buf| buf.neighbor_block_state(dx, y, dz))
-                .map_or(0, i32::from)
+                .map_or(0, u32::from)
         },
     )?;
     linker.func_wrap(
@@ -1610,10 +1634,11 @@ impl Drop for ScopedChunkGuard<'_> {
     }
 }
 
-/// Caps the total size of a worker's linear memories, since a module can have more than one.
+/// Caps the total linear memory and table elements a worker can hold across all memories/tables.
 #[derive(Default)]
 struct MemoryBudget {
     used: usize,
+    table_elements: usize,
 }
 
 impl ResourceLimiter for MemoryBudget {
@@ -1642,11 +1667,27 @@ impl ResourceLimiter for MemoryBudget {
 
     fn table_growing(
         &mut self,
-        _current: usize,
+        current: usize,
         desired: usize,
-        _maximum: Option<usize>,
+        maximum: Option<usize>,
     ) -> wasmtime::Result<bool> {
-        Ok(desired <= WORKER_TABLE_LIMIT_ELEMENTS)
+        if maximum.is_some_and(|maximum| desired > maximum) {
+            return Ok(false);
+        }
+        match desired
+            .checked_sub(current)
+            .and_then(|growth| self.table_elements.checked_add(growth))
+        {
+            Some(total) if total <= WORKER_TABLE_LIMIT_ELEMENTS => {
+                self.table_elements = total;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    fn tables(&self) -> usize {
+        WORKER_TABLE_LIMIT_COUNT
     }
 }
 

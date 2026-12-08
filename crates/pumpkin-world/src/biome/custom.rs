@@ -20,10 +20,16 @@ pub fn register(id: u8, name: &str) {
     let mut biomes = CUSTOM_BIOMES
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    if let Some(old_name) = biomes.names.insert(id, name.into()) {
+    if let Some(old_name) = biomes.names.insert(id, name.into())
+        && old_name.as_ref() != name
+    {
         biomes.ids.remove(&old_name);
     }
-    biomes.ids.insert(name.into(), id);
+    if let Some(old_id) = biomes.ids.insert(name.into(), id)
+        && old_id != id
+    {
+        biomes.names.remove(&old_id);
+    }
 }
 
 /// Returns the namespaced name of the runtime biome with raw ID `id`.

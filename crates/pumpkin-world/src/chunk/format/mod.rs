@@ -259,30 +259,42 @@ fn extract_u16_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[BlockStateId
     }
 }
 
-fn extract_u8_array(tag: &pumpkin_nbt::tag::NbtTag) -> Option<Box<[u8]>> {
+fn extract_u8_array(
+    tag: &pumpkin_nbt::tag::NbtTag,
+) -> Result<Option<Box<[u8]>>, ChunkParsingError> {
     match tag {
-        pumpkin_nbt::tag::NbtTag::ByteArray(arr) => Some(arr.iter().map(|&x| x as u8).collect()),
-        pumpkin_nbt::tag::NbtTag::IntArray(arr) => Some(arr.iter().map(|&x| x as u8).collect()),
+        pumpkin_nbt::tag::NbtTag::ByteArray(arr) => {
+            Ok(Some(arr.iter().map(|&x| x as u8).collect()))
+        }
+        pumpkin_nbt::tag::NbtTag::IntArray(arr) => Ok(Some(arr.iter().map(|&x| x as u8).collect())),
         pumpkin_nbt::tag::NbtTag::List(list) => {
-            let bytes: Box<[u8]> = list
-                .iter()
-                .map(|t| match t {
+            let mut bytes = Vec::with_capacity(list.len());
+            for t in list {
+                let id = match t {
                     pumpkin_nbt::tag::NbtTag::Byte(x) => *x as u8,
                     pumpkin_nbt::tag::NbtTag::Int(x) => *x as u8,
                     pumpkin_nbt::tag::NbtTag::Short(x) => *x as u8,
                     pumpkin_nbt::tag::NbtTag::String(s) => {
                         let name = s.strip_prefix("minecraft:").unwrap_or(s);
-                        pumpkin_data::biome::Biome::from_name(name)
-                            .map(|b| b.id)
-                            .or_else(|| crate::biome::custom::id(s))
-                            .unwrap_or(0)
+                        if let Some(biome) = pumpkin_data::biome::Biome::from_name(name) {
+                            biome.id
+                        } else if let Some(custom) = crate::biome::custom::id(s) {
+                            custom
+                        } else if s.contains(':') && !s.starts_with("minecraft:") {
+                            return Err(ChunkParsingError::MissingCustomBiome(Box::from(
+                                s.as_ref(),
+                            )));
+                        } else {
+                            0
+                        }
                     }
                     _ => 0,
-                })
-                .collect();
-            Some(bytes)
+                };
+                bytes.push(id);
+            }
+            Ok(Some(bytes.into_boxed_slice()))
         }
-        _ => None,
+        _ => Ok(None),
     }
 }
 
@@ -453,7 +465,9 @@ impl ChunkData {
                             .map(|arr| arr.to_vec().into_boxed_slice());
                         let palette = b_compound
                             .get("palette")
-                            .and_then(extract_u8_array)
+                            .map(extract_u8_array)
+                            .transpose()?
+                            .flatten()
                             .unwrap_or_else(|| vec![0].into_boxed_slice());
 
                         biome_palettes[index] =
@@ -1901,7 +1915,9 @@ mod tests {
         let list_tag = NbtTag::List(vec![NbtTag::String(
             "pumpkin_test:custom_biome".to_string().into(),
         )]);
-        let result = extract_u8_array(&list_tag).expect("should extract biome palette");
+        let result = extract_u8_array(&list_tag)
+            .expect("biome names should resolve")
+            .expect("should extract biome palette");
 
         assert_eq!(&*result, &[250]);
     }
@@ -1912,7 +1928,9 @@ mod tests {
             NbtTag::String("minecraft:plains".to_string().into()),
             NbtTag::String("minecraft:the_void".to_string().into()),
         ]);
-        let result = extract_u8_array(&list_tag).expect("should extract biome palette");
+        let result = extract_u8_array(&list_tag)
+            .expect("biome names should resolve")
+            .expect("should extract biome palette");
 
         assert_eq!(result.len(), 2);
         assert_eq!(

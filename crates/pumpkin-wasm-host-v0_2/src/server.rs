@@ -403,16 +403,20 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
     ) -> wasmtime::Result<Result<u8, String>> {
         let server = self.require_server()?;
         let id = config.id.trim().to_string();
-        let valid = id.split_once(':').is_some_and(|(namespace, path)| {
+        let Some((namespace, _)) = id.split_once(':').filter(|(namespace, path)| {
             !namespace.is_empty()
                 && !path.is_empty()
                 && pumpkin_util::identifier::Identifier::is_valid_namespace(namespace)
                 && pumpkin_util::identifier::Identifier::is_valid_path(path)
-        });
-        if !valid {
+        }) else {
             return Ok(Err(
                 "custom biome ID must be a valid namespaced ID (e.g. \"myplugin:crimson_highlands\")"
                     .to_string(),
+            ));
+        };
+        if namespace == "minecraft" {
+            return Ok(Err(
+                "custom biome ID cannot use the \"minecraft\" namespace".to_string(),
             ));
         }
 

@@ -1782,18 +1782,25 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Result<u32, String>> {
         use pumpkin_world::generation::generator::{HybridChunkGenerator, WorldGenerator};
 
-        let (world, owner, server, cache_dir) = accessor.with(|mut host| {
+        let (world, owner, context, cache_dir) = accessor.with(|mut host| {
             let state = host.get();
             let server = state.require_server()?.clone();
+            let context = state
+                .name
+                .as_deref()
+                .and_then(|name| server.plugin_manager.active_plugin_context(name));
             world_from_state(state, &world).map(|world| {
                 (
                     world,
                     state.name.as_deref().map(Arc::<str>::from),
-                    server,
+                    context,
                     state.cache_dir.clone(),
                 )
             })
         })?;
+        let Some(context) = context else {
+            return Ok(Err("the plugin is unloading".to_string()));
+        };
         run_blocking(accessor, move || {
             let worker: Arc<dyn pumpkin_world::generation::generator::CustomChunkGenerator> =
                 Arc::new(
@@ -1809,11 +1816,9 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             let phases = convert_overlay_phases(phases);
             let mut id = Err("flat worlds can't take worldgen overlays".to_string());
             world.level.world_gen.rcu(|current| {
-                // Checked per attempt, so an overlay can't land after the unload's last sweep.
-                if !owner
-                    .as_deref()
-                    .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
-                {
+                // Checked per attempt on this plugin instance's context, so an overlay can't land
+                // after the unload's last sweep even if the same plugin name reloads meanwhile.
+                if context.is_sealed() {
                     id = Err("the plugin is unloading".to_string());
                     return Arc::clone(current);
                 }
@@ -1829,9 +1834,7 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             // The unload sweep can run between the check above and the publish, so take the
             // overlay back out if the plugin got sealed meanwhile.
             if let Ok(overlay_id) = id
-                && !owner
-                    .as_deref()
-                    .is_some_and(|name| server.plugin_manager.accepts_registrations(name))
+                && context.is_sealed()
             {
                 world.level.world_gen.rcu(|current| match &**current {
                     WorldGenerator::Hybrid(hybrid) => hybrid
@@ -1862,12 +1865,17 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
             let state = host.get();
             world_from_state(state, &world).map(|world| (world, state.name.clone()))
         })?;
+        let Some(owner) = owner else {
+            return Ok(Err(format!(
+                "this plugin has no worldgen overlay {id} on this world"
+            )));
+        };
         let mut removed = false;
         world.level.world_gen.rcu(|current| {
             // A plugin can only remove its own overlays.
             let next = match &**current {
                 WorldGenerator::Hybrid(hybrid) => hybrid.without_overlays(|overlay| {
-                    overlay.id == id && overlay.owner.as_deref() == owner.as_deref()
+                    overlay.id == id && overlay.owner.as_deref() == Some(owner.as_str())
                 }),
                 _ => None,
             };

@@ -12,7 +12,7 @@ interface server {
 
     /// Configuration for registering a custom biome in `minecraft:worldgen/biome`.
     record custom-biome-config {
-        /// Namespaced biome identifier (e.g. `"myplugin:crimson_highlands"`).
+        /// Namespaced biome identifier outside the `"minecraft"` namespace (e.g. `"myplugin:crimson_highlands"`).
         id: string,
         has-precipitation: bool,
         temperature: f32,

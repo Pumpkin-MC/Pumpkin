@@ -530,6 +530,9 @@ impl HybridChunkGenerator {
             .with_structure_context(|ctx| chunk.set_structure_starts_in(ctx))
             .is_none()
         {
+            if let Some(base) = &self.base {
+                base.set_structure_starts(chunk);
+            }
             chunk.stage = StagedChunkEnum::StructureStart;
         }
     }
@@ -539,6 +542,9 @@ impl HybridChunkGenerator {
             .with_structure_context(|ctx| chunk.set_structure_references_in(ctx))
             .is_none()
         {
+            if let Some(base) = &self.base {
+                base.set_structure_references(chunk);
+            }
             chunk.stage = StagedChunkEnum::StructureReferences;
         }
     }
@@ -588,7 +594,7 @@ impl HybridChunkGenerator {
             |v, c| c.step_to_carvers(v),
             CustomChunkGenerator::step_to_carvers_with_vanilla,
         );
-        if self.phases.carvers.is_skip() {
+        if self.phases.carvers.is_skip() || chunk.flat_surface_wg_height_map[0] == i16::MIN {
             chunk.prime_heightmaps();
             chunk.snapshot_wg_heightmaps();
         }

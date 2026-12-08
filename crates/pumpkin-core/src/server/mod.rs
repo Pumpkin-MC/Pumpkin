@@ -568,7 +568,9 @@ impl Server {
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
-            let path = world_storage_path(&self.basic_config.get_world_path(), &name);
+            let Some(path) = world_storage_path(&self.basic_config.get_world_path(), &name) else {
+                return self.get_world_from_dimension(&dimension);
+            };
             if let Some(world) = self.find_world(&path, &dimension) {
                 return world;
             }
@@ -600,7 +602,8 @@ impl Server {
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
-            let path = world_storage_path(&self.basic_config.get_world_path(), &name);
+            let path = world_storage_path(&self.basic_config.get_world_path(), &name)
+                .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
             if self.find_world(&path, &dimension).is_some() {
                 return Err(format!("world '{}' is already loaded", name.display()));
             }
@@ -668,11 +671,11 @@ impl Server {
     /// Finds loaded worlds by storage path, dimension, or an unambiguous short name.
     #[must_use]
     pub fn get_world_by_name(&self, name: &str) -> Option<Arc<World>> {
-        let path = world_storage_path(&self.basic_config.get_world_path(), Path::new(name));
         let worlds = self.worlds.load();
-        if let Some(world) = worlds
-            .iter()
-            .find(|world| world.level.level_folder.root_folder == path)
+        if let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+            && let Some(world) = worlds
+                .iter()
+                .find(|world| world.level.level_folder.root_folder == path)
         {
             return Some(Arc::clone(world));
         }
@@ -1749,15 +1752,19 @@ impl Server {
 }
 
 /// Resolves a portable world name below `root`. The primary world also accepts its own name.
-fn world_storage_path(root: &Path, name: &Path) -> PathBuf {
+/// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
+fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
     let folder = world_folder(name);
+    if folder.as_os_str().is_empty() {
+        return None;
+    }
     if root
         .file_name()
         .is_some_and(|name| folder == Path::new(name))
     {
-        root.to_path_buf()
+        Some(root.to_path_buf())
     } else {
-        root.join(folder)
+        Some(root.join(folder))
     }
 }
 
