@@ -20,6 +20,7 @@ use crate::enchantment::EnchantmentHelper;
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::crackiness::{Crackiness, CrackinessLevel};
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::behavior::neutral::apply_targets,
@@ -38,7 +39,7 @@ use crate::entity::{
     player::Player,
 };
 use crate::plugin::api::events::entity::entity_target::TargetReason;
-use crate::world::{World, natural_spawner::is_valid_empty_spawn_block};
+use crate::world::natural_spawner::is_valid_empty_spawn_block;
 
 use super::water_animal;
 
@@ -305,9 +306,9 @@ impl Mob for IronGolemEntity {
         true
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let pos = self.get_entity().block_pos.load();
-        if !world
+        if !level
             .get_block_state(&pos.down())
             .is_side_solid(BlockDirection::Up)
         {
@@ -316,8 +317,8 @@ impl Mob for IronGolemEntity {
         let entity_type = &EntityType::IRON_GOLEM;
         [pos, pos.up(), pos.up().up()]
             .iter()
-            .all(|pos| is_valid_empty_spawn_block(world.get_block_state(pos), entity_type))
-            && water_animal::check_spawn_obstruction(self, world)
+            .all(|pos| is_valid_empty_spawn_block(level, level.get_block_state(pos), entity_type))
+            && water_animal::check_spawn_obstruction(self, level)
     }
 
     fn mob_init_data_tracker(&self) {

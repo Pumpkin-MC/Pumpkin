@@ -196,6 +196,17 @@ impl Raid {
     }
 
     #[must_use]
+    pub const fn get_enchant_odds(&self) -> f32 {
+        match self.raid_omen_level {
+            2 => 0.1,
+            3 => 0.25,
+            4 => 0.5,
+            5 => 0.75,
+            _ => 0.0,
+        }
+    }
+
+    #[must_use]
     pub const fn has_more_waves(&self) -> bool {
         if self.has_bonus_wave() {
             !self.has_spawned_bonus_wave()
@@ -360,9 +371,7 @@ impl Raid {
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
                     }
-                    raider.set_wave(group_number);
-                    raider.set_can_join_raid(true);
-                    raider.apply_raid_buffs(group_number, false);
+                    raider.apply_raid_buffs(self, group_number, false);
                 }
 
                 self.join_raid(group_number, uuid, &entity_base);
@@ -387,9 +396,7 @@ impl Raid {
                         if let Some(mob) = rider_base.get_mob()
                             && let Some(raider) = mob.as_raider()
                         {
-                            raider.set_wave(group_number);
-                            raider.set_can_join_raid(true);
-                            raider.apply_raid_buffs(group_number, false);
+                            raider.apply_raid_buffs(self, group_number, false);
                         }
                         self.join_raid(group_number, rider_uuid, &rider_base);
                         world.spawn_entity_non_save(rider_base);
@@ -403,8 +410,19 @@ impl Raid {
         self.update_bossbar(world);
     }
 
+    /// Vanilla `Raid.joinRaid` for a raider that is, or is about to be, in the world.
     pub fn join_raid(&mut self, wave: i32, uuid: Uuid, entity_base: &Arc<dyn EntityBase>) {
         self.group_raider_map.entry(wave).or_default().insert(uuid);
+
+        if let Some(raider) = entity_base.get_mob().and_then(|mob| mob.as_raider()) {
+            raider.get_raider_data().raid_id.store(Some(self.id));
+            raider.set_wave(wave);
+            raider.set_can_join_raid(true);
+            raider
+                .get_raider_data()
+                .ticks_outside_raid
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
 
         if let Some(living) = entity_base.get_living_entity() {
             self.total_health += living.health.load();

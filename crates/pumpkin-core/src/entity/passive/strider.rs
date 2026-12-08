@@ -21,7 +21,9 @@ use uuid::Uuid;
 use crate::block::PathComputationType;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::attributes::{Modifier, ModifierOperation};
-use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData, finalize_spawn};
+use crate::entity::mob::spawn::{
+    EntitySpawnReason, SpawnGroupData, SpawnRuleLevel, finalize_spawn,
+};
 use crate::entity::r#type::from_type;
 use crate::entity::{
     Entity, EntityBase,
@@ -291,7 +293,7 @@ impl StriderEntity {
     #[must_use]
     pub fn check_strider_spawn_rules(
         _entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         _reason: EntitySpawnReason,
     ) -> bool {
@@ -326,9 +328,8 @@ impl Animal for StriderEntity {
         item_stack.item.has_tag(&tag::Item::MINECRAFT_STRIDER_FOOD)
     }
 
-    fn animal_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        let world = self.get_mob_entity().living_entity.entity.world.load();
-        let (block, _) = world.get_block_and_state(pos);
+    fn animal_walk_target_value(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        let (block, _) = level.get_block_and_state(pos);
         if block == &Block::LAVA {
             10.0
         } else if self.get_entity().touching_lava.load(Ordering::Relaxed) {
@@ -426,8 +427,8 @@ impl Mob for StriderEntity {
         true
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn get_ambient_sound(&self) -> Option<Sound> {
@@ -817,14 +818,14 @@ mod tests {
 
         assert!(StriderEntity::check_strider_spawn_rules(
             &EntityType::STRIDER,
-            &world,
+            world.as_ref(),
             &lava_pos,
             EntitySpawnReason::Natural,
         ));
 
         assert!(StriderEntity::check_strider_spawn_rules(
             &EntityType::STRIDER,
-            &world,
+            world.as_ref(),
             &solid_pos,
             EntitySpawnReason::Natural,
         ));
@@ -836,7 +837,7 @@ mod tests {
         );
         assert!(!StriderEntity::check_strider_spawn_rules(
             &EntityType::STRIDER,
-            &world,
+            world.as_ref(),
             &lava_pos,
             EntitySpawnReason::Natural,
         ));

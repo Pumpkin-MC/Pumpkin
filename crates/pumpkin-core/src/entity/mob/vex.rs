@@ -56,4 +56,8 @@ impl Mob for VexEntity {
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }
+
+    fn get_light_level_dependent_magic_value(&self) -> f32 {
+        1.0
+    }
 }

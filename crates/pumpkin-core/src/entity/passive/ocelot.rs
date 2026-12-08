@@ -12,6 +12,7 @@ use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use rand::RngExt;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::behavior::{
@@ -25,7 +26,6 @@ use crate::entity::{
     passive::animal::Animal,
     player::Player,
 };
-use crate::world::World;
 
 const AMBIENT_SOUND_INTERVAL: i32 = 900;
 /// How far away a player can be and still feed it.
@@ -166,16 +166,18 @@ impl Mob for OcelotEntity {
         feline::is_stepping_carefully(self)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let entity = self.get_entity();
-        if !world.is_unobstructed(entity) || world.contains_any_liquid(entity.bounding_box.load()) {
+        if !level.world().is_unobstructed(entity)
+            || level.contains_any_liquid(entity.bounding_box.load())
+        {
             return false;
         }
         let pos = entity.block_pos.load();
-        if pos.0.y < world.sea_level {
+        if pos.0.y < level.world().sea_level {
             return false;
         }
-        let below = world.get_block(&pos.down());
+        let below = level.get_block(&pos.down());
         below == &Block::GRASS_BLOCK || below.has_tag(&tag::Block::MINECRAFT_LEAVES)
     }
 
