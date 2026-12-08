@@ -1,6 +1,9 @@
 use pumpkin_util::{
     HeightMap,
-    math::{block_box::BlockBox, vector3::Axis},
+    math::{
+        block_box::BlockBox,
+        vector3::{Axis, Vector3},
+    },
 };
 
 use crate::{
@@ -42,7 +45,7 @@ impl ShiftableStructurePiece {
         }
     }
 
-    pub fn adjust_to_average_height(&mut self, chunk: &ProtoChunk) -> bool {
+    pub fn adjust_to_average_height(&mut self, chunk: &ProtoChunk, chunk_box: &BlockBox) -> bool {
         let bounding_box = self.piece.bounding_box;
         if self.h_pos >= 0 {
             return true;
@@ -53,9 +56,11 @@ impl ShiftableStructurePiece {
 
         for z in bounding_box.min.z..=bounding_box.max.z {
             for x in bounding_box.min.x..=bounding_box.max.x {
-                let y = chunk.get_top_y(&HeightMap::OceanFloorWg, x, z);
-                sum_y += y;
-                count += 1;
+                if chunk_box.contains_pos(&Vector3::new(x, 64, z)) {
+                    let y = chunk.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z);
+                    sum_y += y;
+                    count += 1;
+                }
             }
         }
 

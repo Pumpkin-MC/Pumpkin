@@ -39,10 +39,14 @@ impl StructureGenerator for SwampHutGenerator {
         let z = start_block_z(context.chunk_z);
 
         let facing = BlockDirection::get_random_horizontal_direction(&mut context.random);
+        let y = context
+            .height_sampler
+            .as_mut()
+            .map_or(64, |sampler| sampler.estimate_height(x + 8, z + 8));
         let mut shiftable_piece = ShiftableStructurePiece::new(
             StructurePieceType::SwampHut,
             x,
-            64,
+            y,
             z,
             7,
             7,
@@ -59,7 +63,7 @@ impl StructureGenerator for SwampHutGenerator {
         }));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(x, 64, z),
+            start_pos: BlockPos::new(x + 8, y, z + 8),
             collector: Arc::new(collector.into()),
         })
     }
@@ -139,7 +143,7 @@ impl StructurePieceBase for SwampHutPiece {
     ) {
         if !self
             .shiftable_structure_piece
-            .adjust_to_average_height(chunk)
+            .adjust_to_average_height(chunk, chunk_box)
         {
             return;
         }

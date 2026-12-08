@@ -162,6 +162,7 @@ pub struct ProtoChunk {
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
+    pending_template_entities: Vec<(NbtCompound, bool)>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
@@ -283,6 +284,7 @@ impl ProtoChunk {
             blending_data: None,
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
+            pending_template_entities: Vec::new(),
             fluid_ticks: Vec::new(),
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
@@ -487,8 +489,16 @@ impl ProtoChunk {
         self.pending_structure_entities.push(nbt);
     }
 
+    pub fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.pending_template_entities.push((nbt, finalize));
+    }
+
     pub fn take_pending_structure_entities(&mut self) -> Vec<NbtCompound> {
         std::mem::take(&mut self.pending_structure_entities)
+    }
+
+    pub fn take_pending_template_entities(&mut self) -> Vec<(NbtCompound, bool)> {
+        std::mem::take(&mut self.pending_template_entities)
     }
 
     pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32, fluid: &'static Fluid) {
@@ -1171,13 +1181,17 @@ impl ProtoChunk {
         block_registry.spawn_mobs_for_chunk_generation(cache, biome, x, z);
 
         let center = cache.get_center_chunk_mut();
-        let entities = center
+        let piece_entities = center
             .take_pending_structure_entities()
             .into_iter()
-            .map(|nbt| {
+            .map(|nbt| (nbt, true));
+        let template_entities = center.take_pending_template_entities().into_iter();
+        let entities = piece_entities
+            .chain(template_entities)
+            .map(|(nbt, finalize)| {
                 let entity_biome = structure_entity_position(&nbt)
                     .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
-                (nbt, entity_biome)
+                (nbt, entity_biome, finalize)
             })
             .collect();
         block_registry.spawn_structure_entities(entities);
@@ -2003,6 +2017,10 @@ impl BlockPlacer for ProtoChunk {
 
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.add_block_entity(nbt);
+    }
+
+    fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.add_template_entity(nbt, finalize);
     }
 
     fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
