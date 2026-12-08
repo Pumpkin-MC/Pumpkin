@@ -367,12 +367,24 @@ pub(crate) fn load_dynamic_registries_from_ns<
 ) -> usize {
     let mut total_loaded = 0;
     let mut visited_paths = HashSet::new();
+    // Two directory listings answer every registry folder name, instead of a stat per name.
+    let top_dirs = super::child_dirs(ns_path);
+    let worldgen_dirs = if top_dirs.contains("worldgen") {
+        super::child_dirs(&ns_path.join("worldgen"))
+    } else {
+        HashSet::new()
+    };
+    let has_dir = |dir_name: &str| match dir_name.split_once('/') {
+        Some(("worldgen", sub)) => worldgen_dirs.contains(sub),
+        Some(_) => ns_path.join(dir_name).is_dir(),
+        None => top_dirs.contains(dir_name),
+    };
 
     for &(registry_id, dir_names) in DYNAMIC_REGISTRIES {
         let registry_map = registries.entry(registry_id.to_string()).or_default();
         for &dir_name in dir_names {
-            let reg_dir = ns_path.join(dir_name);
-            if reg_dir.is_dir() {
+            if has_dir(dir_name) {
+                let reg_dir = ns_path.join(dir_name);
                 visited_paths.insert(reg_dir.clone());
                 let dimension_definitions = if registry_id == "minecraft:dimension" {
                     dimension_definitions.as_deref_mut()
@@ -390,7 +402,7 @@ pub(crate) fn load_dynamic_registries_from_ns<
         for entry in entries.flatten() {
             let path = entry.path();
             let name = entry.file_name().to_string_lossy().to_string();
-            if !path.is_dir()
+            if !super::entry_is_dir(&entry)
                 || EXCLUDED_REGISTRY_DIRS.contains(&name.as_str())
                 || visited_paths.contains(&path)
             {
@@ -402,7 +414,7 @@ pub(crate) fn load_dynamic_registries_from_ns<
                     for sub_entry in sub_entries.flatten() {
                         let sub_path = sub_entry.path();
                         let sub_name = sub_entry.file_name().to_string_lossy().to_string();
-                        if sub_path.is_dir() && !visited_paths.contains(&sub_path) {
+                        if super::entry_is_dir(&sub_entry) && !visited_paths.contains(&sub_path) {
                             let reg_id = format!("{namespace}:worldgen/{sub_name}");
                             let registry_map = registries.entry(reg_id).or_default();
                             total_loaded +=
