@@ -615,21 +615,6 @@ impl MobEntity {
             .tick(mob);
     }
 
-    fn update_control_flags(&self, mob: &dyn Mob) {
-        let no_controller = mob
-            .get_controlling_passenger()
-            .is_none_or(|passenger| passenger.get_mob().is_none());
-        let not_in_boat = self
-            .living_entity
-            .entity
-            .get_vehicle()
-            .is_none_or(|vehicle| !(vehicle.as_ref() as &dyn std::any::Any).is::<BoatEntity>());
-        let goals = &self.goals_selector;
-        goals.set_control_enabled(Controls::MOVE, no_controller);
-        goals.set_control_enabled(Controls::LOOK, no_controller);
-        goals.set_control_enabled(Controls::JUMP, no_controller && not_in_boat);
-    }
-
     pub fn clear_ai_goals(&self, mob: &dyn Mob) {
         self.goals_selector.clear(mob);
         self.target_selector.clear(mob);
@@ -668,12 +653,16 @@ impl MobEntity {
         entity.yaw.store(rotlerp(entity.yaw.load(), yaw, max_yaw));
     }
 
-    pub fn set_guaranteed_drop(&self, slot: &EquipmentSlot) {
+    pub fn set_drop_chance(&self, slot: &EquipmentSlot, chance: f32) {
         self.living_entity
             .equipment_drop_chances
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(slot.clone(), Self::GUARANTEED_DROP_CHANCE);
+            .insert(slot.clone(), chance);
+    }
+
+    pub fn set_guaranteed_drop(&self, slot: &EquipmentSlot) {
+        self.set_drop_chance(slot, Self::GUARANTEED_DROP_CHANCE);
     }
 
     pub fn drop_preserved_equipment(&self) {
@@ -2509,6 +2498,26 @@ pub trait Mob: EntityBase + Send + Sync {
         self.get_mob_entity().try_attack(self.get_entity(), target)
     }
 
+    /// Called on a melee attacker when `defender` blocks the hit with an item (e.g. a shield).
+    fn blocked_by_item(&self, _defender: &dyn EntityBase) {}
+
+    /// Updates goal control flags based on vehicle and controlling passenger.
+    fn update_control_flags(&self) {
+        let no_controller = self
+            .get_controlling_passenger()
+            .is_none_or(|passenger| passenger.get_mob().is_none());
+        let mob_entity = self.get_mob_entity();
+        let not_in_boat = mob_entity
+            .living_entity
+            .entity
+            .get_vehicle()
+            .is_none_or(|vehicle| !(vehicle.as_ref() as &dyn std::any::Any).is::<BoatEntity>());
+        let goals = &mob_entity.goals_selector;
+        goals.set_control_enabled(Controls::MOVE, no_controller);
+        goals.set_control_enabled(Controls::LOOK, no_controller);
+        goals.set_control_enabled(Controls::JUMP, no_controller && not_in_boat);
+    }
+
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
 
     /// Runs before the normal damage path; `Some` ends the damage with that result.
@@ -3441,7 +3450,7 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             % MobEntity::CONTROL_FLAGS_UPDATE_INTERVAL
             == 0
         {
-            mob_entity.update_control_flags(self);
+            self.update_control_flags();
         }
     }
 
@@ -4328,7 +4337,7 @@ mod lifecycle_tests {
                 goals.add_goal(0, Box::new(ControlProbe(control, observed.clone())));
             }
         }
-        entity.update_control_flags(mob);
+        mob.update_control_flags();
         GoalSelector::tick(&entity.goals_selector, mob);
         ran.map(|ran| ran.load(Relaxed))
     }
