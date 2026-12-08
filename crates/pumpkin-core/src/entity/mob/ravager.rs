@@ -25,7 +25,7 @@ use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
-        look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, swim::SwimGoal,
+        Controls, look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, swim::SwimGoal,
         wander_around::WanderAroundGoal,
     },
     mob::{
@@ -36,6 +36,7 @@ use crate::entity::{
             RaiderData, RaiderMoveThroughVillageGoal,
         },
     },
+    vehicle::boat::BoatEntity,
 };
 use crate::world::game_event::GameEventContext;
 
@@ -192,6 +193,25 @@ impl Mob for RavagerEntity {
 
     fn get_max_head_rotation(&self) -> f32 {
         45.0
+    }
+
+    fn update_control_flags(&self) {
+        let no_non_raider_controller = self.get_controlling_passenger().is_none_or(|passenger| {
+            passenger.get_mob().is_none()
+                || passenger
+                    .get_entity()
+                    .entity_type
+                    .has_tag(&tag::EntityType::MINECRAFT_RAIDERS)
+        });
+        let not_in_boat = self
+            .get_entity()
+            .get_vehicle()
+            .is_none_or(|vehicle| !(vehicle.as_ref() as &dyn std::any::Any).is::<BoatEntity>());
+        let goals = &self.mob_entity.goals_selector;
+        goals.set_control_enabled(Controls::MOVE, no_non_raider_controller);
+        goals.set_control_enabled(Controls::JUMP, no_non_raider_controller && not_in_boat);
+        goals.set_control_enabled(Controls::LOOK, no_non_raider_controller);
+        goals.set_control_enabled(Controls::TARGET, no_non_raider_controller);
     }
 
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
