@@ -4096,6 +4096,7 @@ impl LivingEntity {
             Relaxed,
         );
 
+        let previous = self.snapshot_equipped_stacks();
         let mut equipment = self
             .entity_equipment
             .lock()
@@ -4113,8 +4114,21 @@ impl LivingEntity {
             }
         }
         drop(equipment);
-        crate::enchantment::EnchantmentHelper::stop_location_based_effects(self);
-        self.last_block_pos.store(None);
+        let current = self.snapshot_equipped_stacks();
+        for (slot, _) in previous.iter().chain(&current) {
+            let find = |stacks: &[(EquipmentSlot, ItemStack)]| {
+                stacks
+                    .iter()
+                    .find(|(other, _)| other == slot)
+                    .map_or_else(|| ItemStack::EMPTY.clone(), |(_, stack)| stack.clone())
+            };
+            if !find(&previous).are_items_and_components_equal(&find(&current)) {
+                crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(
+                    self, slot,
+                );
+                self.last_block_pos.store(None);
+            }
+        }
     }
 
     /// Calculates damage after armor reduction, mirroring vanilla `LivingEntity.getDamageAfterArmorAbsorb`.
