@@ -4,7 +4,7 @@ use std::sync::{
     atomic::{AtomicI32, AtomicU32, Ordering},
 };
 
-use pumpkin_data::{damage::DamageType, entity::EntityType};
+use pumpkin_data::{damage::DamageType, entity::EntityType, tag::Fluid};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::{
     boundingbox::BoundingBox,
@@ -287,8 +287,20 @@ impl EntityBase for ExperienceOrbEntity {
             .load()
             .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
         self.entity.no_physics.store(no_physics, Ordering::Relaxed);
-        // TODO: isSubmergedIn
-        if !no_physics {
+        if self.entity.is_submerged_in_water() {
+            velo = Vector3::new(velo.x * 0.99, (velo.y + 5.0e-4).min(0.06), velo.z * 0.99);
+        } else if self
+            .entity
+            .world
+            .load()
+            .fluid_state_has_tag(&self.entity.block_pos.load(), &Fluid::MINECRAFT_LAVA)
+        {
+            velo = Vector3::new(
+                rand::random_range(-1.0..1.0) * 0.2,
+                0.2,
+                rand::random_range(-1.0..1.0) * 0.2,
+            );
+        } else if !no_physics {
             velo.y -= self.get_gravity();
         }
 
