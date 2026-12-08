@@ -1071,7 +1071,7 @@ pub fn read_raids(dimension_folder: &Path) -> RaidsData {
 pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), WorldInfoError> {
     let directory = ensure_minecraft_data_dir(dimension_folder)?;
     let path = directory.join(RAIDS_FILE);
-    let temporary = directory.join("raids.dat.tmp");
+    let temporary = directory.join(format!("raids.dat.{}.tmp", uuid::Uuid::new_v4()));
 
     let mut raids_list = Vec::with_capacity(data.raids.len());
     for entry in &data.raids {
@@ -1106,15 +1106,21 @@ pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), Worl
     root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
     root.put_compound("data", inner);
 
-    let file = File::create(&temporary)?;
-    let mut writer = BufWriter::new(file);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-    writer.flush()?;
-    writer.get_ref().sync_all()?;
-    drop(writer);
-    fs::rename(temporary, path)?;
-    Ok(())
+    let write_result = (|| -> Result<(), WorldInfoError> {
+        let file = File::create(&temporary)?;
+        let mut writer = BufWriter::new(file);
+        pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
+            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
 }
 
 #[cfg(test)]

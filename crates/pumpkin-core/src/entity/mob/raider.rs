@@ -199,7 +199,7 @@ pub trait Raider: PatrollingMonster {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(raid) = raids.get_mut(raid_id)
-                && raid.is_active()
+                && !raid.is_stopped()
             {
                 let wave = data.wave.load(Ordering::Relaxed);
                 let uuid = self.get_mob_entity().living_entity.entity.entity_uuid;
@@ -663,11 +663,25 @@ impl Goal for RaiderMoveThroughVillageGoal {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        if !raider.has_active_raid() {
+        let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+            return false;
+        };
+        let world = mob.get_entity().world.load();
+        let is_ongoing_raid = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(raid_id)
+            .is_some_and(|raid| raid.is_active() && !raid.is_over());
+        if !is_ongoing_raid {
             return false;
         }
         let target = mob.get_mob_entity().get_target().clone();
         target.is_none()
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        self.can_start(mob)
     }
 
     fn controls(&self) -> Controls {

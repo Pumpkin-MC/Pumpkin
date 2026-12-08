@@ -693,8 +693,18 @@ impl Raid {
         }
 
         if self.status == RaidStatus::Ongoing {
+            let was_active = self.active;
+            let center_chunk = self.center.chunk_position();
+            self.active = world.level.is_chunk_loaded(&center_chunk)
+                && world.level.get_entity_chunk_sync(&center_chunk).is_some();
             if world.level_info.load().difficulty == Difficulty::Peaceful {
                 self.stop(world);
+                return;
+            }
+            if was_active && !self.active {
+                self.remove_all_players(world);
+            }
+            if !self.active {
                 return;
             }
 

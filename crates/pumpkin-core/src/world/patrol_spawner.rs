@@ -90,23 +90,29 @@ impl PatrolSpawner {
         let difficulty = RegionalDifficulty::at(world, initial_pos.to_f64());
         let group_size = difficulty.effective_difficulty.ceil() as i32 + 1;
 
+        let mut leader_target = None;
         for i in 0..group_size {
             let y =
                 world.get_heightmap_height(ChunkHeightmapType::MotionBlockingNoLeaves, x, z) + 1;
             let spawn_block = BlockPos::new(x, y, z);
             if i == 0 {
-                if !Self::spawn_patrol_member(world, spawn_block, true) {
+                if !Self::spawn_patrol_member(world, spawn_block, true, &mut leader_target) {
                     break;
                 }
             } else {
-                Self::spawn_patrol_member(world, spawn_block, false);
+                Self::spawn_patrol_member(world, spawn_block, false, &mut leader_target);
             }
             x += rng.random_range(0..5) - rng.random_range(0..5);
             z += rng.random_range(0..5) - rng.random_range(0..5);
         }
     }
 
-    fn spawn_patrol_member(world: &Arc<World>, pos: BlockPos, is_leader: bool) -> bool {
+    fn spawn_patrol_member(
+        world: &Arc<World>,
+        pos: BlockPos,
+        is_leader: bool,
+        leader_target: &mut Option<BlockPos>,
+    ) -> bool {
         if !world.has_chunks_at(pos.0.x, pos.0.z, pos.0.x, pos.0.z) {
             return false;
         }
@@ -135,12 +141,16 @@ impl PatrolSpawner {
             f64::from(pos.0.z) + 0.5,
         );
         let pillager = from_type(&EntityType::PILLAGER, spawn_pos, world, Uuid::new_v4());
-        if is_leader
-            && let Some(mob) = pillager.get_mob()
+        if let Some(mob) = pillager.get_mob()
             && let Some(patrol) = mob.as_patrolling_monster()
         {
-            patrol.set_patrol_leader(true);
-            patrol.find_patrol_target();
+            if is_leader {
+                patrol.set_patrol_leader(true);
+                patrol.find_patrol_target();
+                *leader_target = patrol.get_patrol_target();
+            } else if let Some(target) = *leader_target {
+                patrol.set_patrol_target(target);
+            }
         }
         finalize_spawn(&pillager, world, EntitySpawnReason::Patrol, None);
         world.spawn_entity(pillager)
