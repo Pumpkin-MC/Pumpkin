@@ -245,16 +245,19 @@ fn input_to_nbt(input: &DialogInput, key: &str, version: &JavaMinecraftVersion) 
             compound.put_string("type", "minecraft:boolean".to_string());
             compound.put("label", text_tag(label, version));
             compound.put_bool("initial", *default_value);
+            compound.put_string("on_true", "true".to_string());
+            compound.put_string("on_false", "false".to_string());
         }
         DialogInput::Text {
             label,
-            placeholder,
             default_value,
+            ..
         } => {
             compound.put_string("type", "minecraft:text".to_string());
             compound.put("label", text_tag(label, version));
-            compound.put("placeholder", text_tag(placeholder, version));
             compound.put_string("initial", default_value.clone());
+            // Vanilla requires a positive maximum length; 32 is the default.
+            compound.put_int("max_length", 32);
         }
         DialogInput::NumberRange {
             label,
@@ -281,6 +284,12 @@ fn input_to_nbt(input: &DialogInput, key: &str, version: &JavaMinecraftVersion) 
         } => {
             compound.put_string("type", "minecraft:single_option".to_string());
             compound.put("label", text_tag(label, version));
+            let selected = usize::try_from(*initial_index).unwrap_or(0);
+            let selected = if selected < options.len() {
+                selected
+            } else {
+                0
+            };
             let mut used: Vec<String> = Vec::new();
             let options: Vec<NbtTag> = options
                 .iter()
@@ -304,10 +313,7 @@ fn input_to_nbt(input: &DialogInput, key: &str, version: &JavaMinecraftVersion) 
                     let mut entry = NbtCompound::new();
                     entry.put_string("id", option_id);
                     entry.put("display", text_tag(option, version));
-                    entry.put_bool(
-                        "initial",
-                        usize::try_from(*initial_index).is_ok_and(|initial| initial == index),
-                    );
+                    entry.put_bool("initial", index == selected);
                     NbtTag::Compound(entry)
                 })
                 .collect();
@@ -604,6 +610,24 @@ mod tests {
         let nbt = dialog.to_nbt(&version());
         let actions = nbt.get_list("actions").expect("actions");
         assert_eq!(actions.len(), 1);
+    }
+
+    #[test]
+    fn text_input_uses_vanilla_fields() {
+        let mut dialog = base("minecraft:multi_action");
+        dialog.inputs = vec![DialogInput::Text {
+            label: TextComponent::text("Nick"),
+            placeholder: TextComponent::text("ignored"),
+            default_value: "x".to_string(),
+        }];
+        let nbt = dialog.to_nbt(&version());
+        let inputs = nbt.get_list("inputs").expect("inputs");
+        let NbtTag::Compound(input) = &inputs[0] else {
+            panic!("input must be a compound");
+        };
+        assert_eq!(input.get_string("initial"), Some("x"));
+        assert_eq!(input.get_int("max_length"), Some(32));
+        assert!(input.get("placeholder").is_none());
     }
 
     #[test]
