@@ -113,6 +113,8 @@ pub struct Raid {
     pub heroes_of_the_village: HashSet<Uuid>,
     pub players_in_raid: HashSet<Uuid>,
     pub wave_spawn_pos: Option<BlockPos>,
+    /// True after loading a started raid from disk until entity chunks in raid range are loaded.
+    pub restoring_entities: bool,
 }
 
 impl Raid {
@@ -155,6 +157,7 @@ impl Raid {
             heroes_of_the_village: HashSet::new(),
             players_in_raid: HashSet::new(),
             wave_spawn_pos: None,
+            restoring_entities: false,
         }
     }
 
@@ -181,6 +184,9 @@ impl Raid {
             heroes_of_the_village: entry.heroes_of_the_village.into_iter().collect(),
             players_in_raid: HashSet::new(),
             wave_spawn_pos: None,
+            restoring_entities: entry.started
+                && entry.groups_spawned > 0
+                && entry.total_health > 0.0,
         })
     }
 
@@ -686,6 +692,40 @@ impl Raid {
         health
     }
 
+    fn are_raid_entity_chunks_loaded(&self, world: &World) -> bool {
+        const REQUIRED_CHUNK_RADIUS: i32 = 2;
+        const RAID_CHUNK_RADIUS: i32 = 7;
+        let center_chunk = self.center.chunk_position();
+        if !world.level.is_chunk_loaded(&center_chunk)
+            || world.level.get_entity_chunk_sync(&center_chunk).is_none()
+        {
+            return false;
+        }
+        if !self.restoring_entities {
+            return true;
+        }
+        // Require the 5x5 chunks around the raid center to have both block and entity chunks
+        // loaded (and any other loaded chunk in raid range to have finished loading its entities)
+        // before treating an empty `group_raider_map` as a defeated wave.
+        for dx in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
+            for dz in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
+                let cp = pumpkin_util::math::vector2::Vector2::new(
+                    center_chunk.x + dx,
+                    center_chunk.y + dz,
+                );
+                let in_core =
+                    dx.abs() <= REQUIRED_CHUNK_RADIUS && dz.abs() <= REQUIRED_CHUNK_RADIUS;
+                let loaded = world.level.is_chunk_loaded(&cp);
+                if (in_core && !loaded)
+                    || (loaded && world.level.get_entity_chunk_sync(&cp).is_none())
+                {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn tick(&mut self, world: &Arc<World>) {
         if self.is_stopped() {
@@ -694,9 +734,7 @@ impl Raid {
 
         if self.status == RaidStatus::Ongoing {
             let was_active = self.active;
-            let center_chunk = self.center.chunk_position();
-            self.active = world.level.is_chunk_loaded(&center_chunk)
-                && world.level.get_entity_chunk_sync(&center_chunk).is_some();
+            self.active = self.are_raid_entity_chunks_loaded(world);
             if world.level_info.load().difficulty == Difficulty::Peaceful {
                 self.stop(world);
                 return;
@@ -706,6 +744,9 @@ impl Raid {
             }
             if !self.active {
                 return;
+            }
+            if self.restoring_entities {
+                self.restoring_entities = false;
             }
 
             self.ticks_active += 1;
