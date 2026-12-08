@@ -1948,11 +1948,12 @@ impl DataComponentCodec<Self> for EnchantmentGlintOverrideImpl {
 }
 
 impl DataComponentCodec<Self> for IntangibleProjectileImpl {
-    fn serialize(&self, _seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
-        Ok(())
+    fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
+        seq.write_nbt(&self.write_data())
     }
 
-    fn deserialize(_seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+    fn deserialize(seq: &mut impl NetworkReadExt) -> Result<Self, ReadingError> {
+        seq.get_nbt_owned()?;
         Ok(Self)
     }
 }
@@ -2496,11 +2497,10 @@ impl DataComponentCodec<Self> for MapPostProcessingImpl {
 impl DataComponentCodec<Self> for ChargedProjectilesImpl {
     fn serialize(&self, seq: &mut impl NetworkWriteExt) -> Result<(), WritingError> {
         seq.write_var_int(&VarInt::from(self.projectiles.len() as i32))?;
-        for _ in &self.projectiles {
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
-            seq.write_var_int(&VarInt(0))?;
+        for nbt in &self.projectiles {
+            let stack = pumpkin_data::item_stack::ItemStack::read_item_stack(nbt)
+                .ok_or_else(|| WritingError::Message("invalid charged projectile".into()))?;
+            serialize_item_stack_template(&stack, seq)?;
         }
         Ok(())
     }
@@ -2510,8 +2510,12 @@ impl DataComponentCodec<Self> for ChargedProjectilesImpl {
         let len = read_count(seq, MAX_PROJECTILES)?;
         let mut projectiles = Vec::with_capacity(len);
         for _ in 0..len {
-            let _ = deserialize_item_stack_template(seq)?;
-            projectiles.push(pumpkin_nbt::compound::NbtCompound::new());
+            let stack = deserialize_item_stack_template(seq)?;
+            projectiles.push(
+                stack
+                    .to_nbt()
+                    .ok_or_else(|| ReadingError::Message("invalid charged projectile".into()))?,
+            );
         }
         Ok(Self { projectiles })
     }
@@ -3917,6 +3921,19 @@ mod tests {
         let stew =
             pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::MUSHROOM_STEW);
         roundtrip(stew.get_data_component::<UseRemainderImpl>().unwrap());
+
+        let mut intangible_bytes = Vec::new();
+        IntangibleProjectileImpl
+            .serialize(&mut intangible_bytes)
+            .unwrap();
+        assert_eq!(intangible_bytes, [0x0A, 0x00]);
+
+        let mut arrow =
+            pumpkin_data::item_stack::ItemStack::new(1, &pumpkin_data::item::Item::ARROW);
+        arrow.set_data_component(IntangibleProjectileImpl);
+        roundtrip(&ChargedProjectilesImpl {
+            projectiles: vec![arrow.to_nbt().unwrap()],
+        });
 
         roundtrip(&TooltipDisplayImpl {
             hide_tooltip: false,

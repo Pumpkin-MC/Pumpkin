@@ -26,6 +26,7 @@ use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 use uuid::Uuid;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -320,12 +321,11 @@ impl Animal for MooshroomEntity {
         baby
     }
 
-    fn animal_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        let world = self.get_entity().world.load();
-        if world.get_block(&pos.down()) == &pumpkin_data::Block::MYCELIUM {
+    fn animal_walk_target_value(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if level.get_block(&pos.down()) == &pumpkin_data::Block::MYCELIUM {
             10.0
         } else {
-            world.get_pathfinding_cost_from_light_levels(pos)
+            level.get_pathfinding_cost_from_light_levels(pos)
         }
     }
 }
