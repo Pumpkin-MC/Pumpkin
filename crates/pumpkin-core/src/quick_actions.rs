@@ -62,7 +62,7 @@ pub fn dialog() -> Dialog {
         }),
         after_action: Some("close".to_string()),
         can_close_with_escape: true,
-        external_title: Some(TextComponent::text("CheatSMP")),
+        external_title: None,
     }
 }
 
