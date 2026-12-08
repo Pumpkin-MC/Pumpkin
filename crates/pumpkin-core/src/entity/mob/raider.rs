@@ -12,11 +12,12 @@ use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+use rand::RngExt;
 
 use crate::entity::EntityBase;
 use crate::entity::ai::behavior::fleeing::Flee;
 use crate::entity::ai::goal::revenge::RevengeGoal;
-use crate::entity::ai::goal::{Controls, Goal};
+use crate::entity::ai::goal::{Controls, Goal, to_goal_ticks};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::item::ItemEntity;
@@ -190,8 +191,93 @@ pub trait Raider: PatrollingMonster {
             data.can_join_raid.store(can_join, Ordering::Relaxed);
         }
         if let Some(raid_id) = nbt.get_int("RaidId") {
-            data.raid_id.store(Some(raid_id));
+            let world = self.get_mob_entity().living_entity.entity.world.load();
+            let mut raids = world
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(raid) = raids.get_mut(raid_id)
+                && raid.is_active()
+            {
+                let wave = data.wave.load(Ordering::Relaxed);
+                let uuid = self.get_mob_entity().living_entity.entity.entity_uuid;
+                raid.group_raider_map.entry(wave).or_default().insert(uuid);
+                if self.is_patrol_leader() {
+                    raid.group_to_leader_map.insert(wave, uuid);
+                }
+                data.raid_id.store(Some(raid_id));
+            } else {
+                data.raid_id.store(None);
+            }
         }
+    }
+}
+
+/// Vanilla `Raider.aiStep` server-side bookkeeping.
+pub fn tick_raider(raider: &dyn Raider) {
+    let mob_entity = raider.get_mob_entity();
+    let living = &mob_entity.living_entity;
+    if !living.is_alive() {
+        return;
+    }
+    let entity = &living.entity;
+    let has_active_raid = raider.has_active_raid();
+    if has_active_raid
+        && let Some(target) = mob_entity.get_target()
+        && (target.get_entity().entity_type == &EntityType::PLAYER
+            || target.get_entity().entity_type == &EntityType::IRON_GOLEM)
+    {
+        living.no_action_time.store(0, Ordering::Relaxed);
+    }
+
+    if !has_active_raid
+        && raider.can_join_raid()
+        && living.no_action_time.load(Ordering::Relaxed) <= 2400
+        && entity.tick_count.load(Ordering::Relaxed) % 20 == 0
+    {
+        let world = entity.world.load();
+        let pos = entity.block_pos.load();
+        let mut raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(raid) = raids.get_raid_at_mut(&pos)
+            && raid.is_active()
+            && !raid.is_over()
+            && raid.get_groups_spawned() > 0
+        {
+            let wave = raid.get_groups_spawned();
+            raid.join_existing_raider(wave, entity.entity_uuid, raider);
+            raid.update_bossbar(&world);
+        }
+    }
+}
+
+/// Vanilla `Raider.hurtServer` and `Raider.die` raid bookkeeping.
+pub fn on_raider_damaged(raider: &dyn Raider, cause: Option<&dyn crate::entity::EntityBase>) {
+    let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+        return;
+    };
+    let living = &raider.get_mob_entity().living_entity;
+    let entity = &living.entity;
+    let world = entity.world.load();
+    let mut raids = world
+        .raids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    let Some(raid) = raids.get_mut(raid_id) else {
+        return;
+    };
+    if living.dead.load(Ordering::Relaxed) {
+        if raider.is_patrol_leader() {
+            raid.remove_leader(raider.get_wave());
+        }
+        if let Some(player) = cause.and_then(|c| c.get_player()) {
+            raid.add_hero_of_the_village(player.gameprofile.id);
+        }
+        raid.remove_from_raid(&world, entity.entity_uuid, raider, false);
+    } else if raid.is_active() {
+        raid.update_bossbar(&world);
     }
 }
 
@@ -372,20 +458,33 @@ impl Goal for ObtainRaidLeaderBannerGoal {
 pub struct RaiderCelebrationGoal;
 
 impl Goal for RaiderCelebrationGoal {
+    fn controls(&self) -> Controls {
+        Controls::MOVE
+    }
+
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let Some(raider) = mob.as_raider() else {
             return false;
         };
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_none() && raider.is_celebrating()
+        if !mob.get_mob_entity().living_entity.is_alive()
+            || mob.get_mob_entity().get_target().is_some()
+        {
+            return false;
+        }
+        let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+            return false;
+        };
+        let world = mob.get_entity().world.load();
+        world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(raid_id)
+            .is_some_and(Raid::is_loss)
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        let Some(raider) = mob.as_raider() else {
-            return false;
-        };
-        let target = mob.get_mob_entity().get_target().clone();
-        target.is_none() && raider.is_celebrating()
+        self.can_start(mob)
     }
 
     fn start(&mut self, mob: &dyn Mob) {
@@ -405,16 +504,17 @@ impl Goal for RaiderCelebrationGoal {
             return;
         };
         let entity = mob.get_entity();
-        let pos = entity.pos.load();
-        let world = entity.world.load();
-
-        let r: f32 = rand::random();
-        if r < 0.02 && !entity.silent.load(Ordering::Relaxed) {
-            world.play_sound(
-                raider.get_celebrate_sound(),
-                pumpkin_data::sound::SoundCategory::Hostile,
-                &pos,
-            );
+        if !entity.has_vehicle() && mob.get_random().random_range(0..to_goal_ticks(50)) == 0 {
+            mob.get_mob_entity()
+                .jump_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .jump();
+        }
+        if mob.get_random().random_range(0..to_goal_ticks(100)) == 0
+            && !entity.silent.load(Ordering::Relaxed)
+        {
+            mob.play_entity_sound(raider.get_celebrate_sound(), 1.0, 1.0);
         }
     }
 }

@@ -3446,6 +3446,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             return;
         }
 
+        if let Some(raider) = self.as_raider() {
+            raider::tick_raider(raider);
+        }
         mob_entity.living_entity.tick(caller, server);
         self.post_tick();
         if mob_entity.living_entity.entity.tick_count.load(Relaxed)
@@ -3496,6 +3499,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         );
         self.post_damage_with_context(damage_type, source, cause);
         if damaged {
+            if let Some(raider) = self.as_raider() {
+                raider::on_raider_damaged(raider, cause.or(source));
+            }
             return self.on_damage_with_context(damage_type, source, cause);
         }
         damaged

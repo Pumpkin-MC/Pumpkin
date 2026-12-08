@@ -18,23 +18,15 @@ use crate::world::natural_spawner::is_valid_empty_spawn_block;
 
 const BASE_COOLDOWN_TICKS: i32 = 12_000;
 const EXTRA_COOLDOWN_TICKS: i32 = 1_200;
-const MIN_SKY_DARKEN_FOR_DARK: i32 = 4;
 const VILLAGE_EXCLUSION_SECTIONS: i32 = 2;
 const SPAWN_OFFSET_MIN: i32 = 24;
 const SPAWN_OFFSET_RANGE: i32 = 24;
 const CHUNK_CHECK_RADIUS: i32 = 10;
 
 /// Vanilla `net.minecraft.world.level.levelgen.PatrolSpawner`.
+#[derive(Default)]
 pub struct PatrolSpawner {
     next_tick: AtomicI32,
-}
-
-impl Default for PatrolSpawner {
-    fn default() -> Self {
-        Self {
-            next_tick: AtomicI32::new(BASE_COOLDOWN_TICKS),
-        }
-    }
 }
 
 impl PatrolSpawner {
@@ -51,8 +43,7 @@ impl PatrolSpawner {
             Relaxed,
         );
 
-        // Vanilla `isBrightOutside()`: sky darken < 4.
-        if world.get_sky_darken() >= MIN_SKY_DARKEN_FOR_DARK {
+        if !world.is_bright_outside() {
             return;
         }
         if rng.random_range(0..5) != 0 {
@@ -88,9 +79,7 @@ impl PatrolSpawner {
             return;
         }
 
-        let initial_y =
-            world.get_heightmap_height(ChunkHeightmapType::MotionBlockingNoLeaves, x, z) + 1;
-        let initial_pos = BlockPos::new(x, initial_y, z);
+        let initial_pos = BlockPos::new(x, player_pos.0.y, z);
         if !world.environment_attributes().get_value_bool(
             EnvironmentAttribute::GameplayCanPillagerPatrolSpawn,
             &initial_pos,

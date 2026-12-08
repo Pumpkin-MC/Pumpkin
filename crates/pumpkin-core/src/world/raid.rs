@@ -287,6 +287,52 @@ impl Raid {
         self.heroes_of_the_village.insert(killer_uuid);
     }
 
+    pub fn remove_leader(&mut self, wave: i32) {
+        self.group_to_leader_map.remove(&wave);
+    }
+
+    pub fn remove_from_raid(
+        &mut self,
+        world: &World,
+        uuid: Uuid,
+        raider: &dyn crate::entity::mob::raider::Raider,
+        remove_from_total_health: bool,
+    ) {
+        let wave = raider.get_wave();
+        if let Some(raiders) = self.group_raider_map.get_mut(&wave)
+            && raiders.remove(&uuid)
+        {
+            if remove_from_total_health {
+                self.total_health = (self.total_health
+                    - raider.get_mob_entity().living_entity.health.load())
+                .max(0.0);
+            }
+            if self.group_to_leader_map.get(&wave) == Some(&uuid) {
+                self.group_to_leader_map.remove(&wave);
+            }
+            self.update_bossbar(world);
+        }
+        raider.get_raider_data().raid_id.store(None);
+    }
+
+    pub fn join_existing_raider(
+        &mut self,
+        wave: i32,
+        uuid: Uuid,
+        raider: &dyn crate::entity::mob::raider::Raider,
+    ) {
+        if self.group_raider_map.entry(wave).or_default().insert(uuid) {
+            raider.get_raider_data().raid_id.store(Some(self.id));
+            raider.set_wave(wave);
+            raider.set_can_join_raid(true);
+            raider
+                .get_raider_data()
+                .ticks_outside_raid
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+            self.total_health += raider.get_mob_entity().living_entity.health.load();
+        }
+    }
+
     const fn get_default_num_spawns(
         &self,
         raider_type: RaiderType,
@@ -498,7 +544,7 @@ impl Raid {
         let center_f64 = self.center.to_f64();
         let entities = world.entities.load();
 
-        for raiders in self.group_raider_map.values_mut() {
+        for (&wave, raiders) in &mut self.group_raider_map {
             let mut wave_dead = Vec::new();
             for &raider_uuid in raiders.iter() {
                 let entity = entities
@@ -507,12 +553,19 @@ impl Raid {
 
                 match entity {
                     Some(e) => {
-                        let is_dead = e
+                        let health = e
                             .get_living_entity()
-                            .is_none_or(|living| living.health.load() <= 0.0);
+                            .map_or(0.0, |living| living.health.load());
+                        let is_dead = health <= 0.0;
                         let pos = e.get_entity().pos.load();
                         let dist_sq = pos.squared_distance_to_vec(&center_f64);
                         if is_dead || dist_sq >= Self::RAID_REMOVAL_THRESHOLD_SQR {
+                            if !is_dead {
+                                self.total_health = (self.total_health - health).max(0.0);
+                            }
+                            if let Some(raider) = e.get_mob().and_then(|mob| mob.as_raider()) {
+                                raider.get_raider_data().raid_id.store(None);
+                            }
                             wave_dead.push(raider_uuid);
                         }
                     }
@@ -524,6 +577,9 @@ impl Raid {
 
             for uuid in wave_dead {
                 raiders.remove(&uuid);
+                if self.group_to_leader_map.get(&wave) == Some(&uuid) {
+                    self.group_to_leader_map.remove(&wave);
+                }
             }
         }
     }
