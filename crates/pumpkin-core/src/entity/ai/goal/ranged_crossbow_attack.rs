@@ -5,10 +5,12 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_util::Hand;
+use rand::RngExt;
 
 use crate::entity::EntityBase;
 use crate::entity::ai::goal::{Controls, Goal};
 use crate::entity::ai::pathfinder::NavigatorGoal;
+use crate::entity::living::LivingEntity;
 use crate::entity::mob::Mob;
 use crate::item::items::crossbow::CrossbowItem;
 
@@ -34,8 +36,6 @@ pub struct RangedCrossbowAttackGoal {
 }
 
 impl RangedCrossbowAttackGoal {
-    /// Vanilla crossbow charge duration (ticks).
-    const CHARGE_DURATION: i32 = 25;
     /// Vanilla arrow speed for crossbow shots.
     const ARROW_SPEED: f64 = 1.6;
 
@@ -53,15 +53,29 @@ impl RangedCrossbowAttackGoal {
         }
     }
 
-    fn is_holding_crossbow(mob: &dyn Mob) -> bool {
-        let equipment_guard = mob
+    fn crossbow_hand(mob: &dyn Mob) -> Option<(Hand, ItemStack)> {
+        let equipment = mob
             .get_mob_entity()
             .living_entity
             .entity_equipment
-            .try_lock();
-        equipment_guard.is_ok_and(|equipment| {
-            equipment.get(&EquipmentSlot::MAIN_HAND).item.id == Item::CROSSBOW.id
-                || equipment.get(&EquipmentSlot::OFF_HAND).item.id == Item::CROSSBOW.id
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let main = equipment.get(&EquipmentSlot::MAIN_HAND);
+        if main.item.id == Item::CROSSBOW.id {
+            return Some((Hand::Right, main));
+        }
+        let off = equipment.get(&EquipmentSlot::OFF_HAND);
+        if off.item.id == Item::CROSSBOW.id {
+            return Some((Hand::Left, off));
+        }
+        None
+    }
+
+    fn valid_target(mob: &dyn Mob) -> Option<Arc<dyn EntityBase>> {
+        mob.get_mob_entity().get_target().filter(|target| {
+            target
+                .get_living_entity()
+                .map_or_else(|| target.get_entity().is_alive(), LivingEntity::is_alive)
         })
     }
 
@@ -72,22 +86,13 @@ impl RangedCrossbowAttackGoal {
 
 impl Goal for RangedCrossbowAttackGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
-        let target = mob.get_mob_entity().get_target().clone();
-        let Some(target) = target else {
-            return false;
-        };
-        if !target.get_entity().is_alive() {
-            return false;
-        }
-        Self::is_holding_crossbow(mob)
+        Self::valid_target(mob).is_some() && Self::crossbow_hand(mob).is_some()
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
-        let target = mob.get_mob_entity().get_target().clone();
-        let Some(target) = target else {
-            return false;
-        };
-        target.get_entity().is_alive() && Self::is_holding_crossbow(mob)
+        Self::valid_target(mob).is_some()
+            && (self.can_start(mob) || !mob.get_mob_entity().steered().navigator().is_done())
+            && Self::crossbow_hand(mob).is_some()
     }
 
     fn start(&mut self, _mob: &dyn Mob) {
@@ -99,18 +104,22 @@ impl Goal for RangedCrossbowAttackGoal {
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
+        mob.get_mob_entity().set_attacking(false);
+        mob.get_mob_entity().set_target(None);
+        self.see_time = 0;
         if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
             crossbow_mob.set_charging_crossbow(false);
         }
+        mob.get_mob_entity().set_attacking(false);
         mob.get_mob_entity().living_entity.clear_active_hand();
         self.state = CrossbowState::Uncharged;
+        self.charge_ticks = 0;
         mob.get_mob_entity().steered().navigator().stop();
     }
 
     #[expect(clippy::too_many_lines)]
     fn tick(&mut self, mob: &dyn Mob) {
-        let target = mob.get_mob_entity().get_target().clone();
-        let Some(target) = target else {
+        let Some(target) = Self::valid_target(mob) else {
             return;
         };
 
@@ -119,11 +128,10 @@ impl Goal for RangedCrossbowAttackGoal {
         let distance_sq = mob_pos.squared_distance_to_vec(&target_pos);
 
         let has_line_of_sight = mob.has_line_of_sight(target.get_entity());
-        if has_line_of_sight {
-            self.see_time += 1;
-        } else {
+        if has_line_of_sight != (self.see_time > 0) {
             self.see_time = 0;
         }
+        self.see_time += if has_line_of_sight { 1 } else { -1 };
 
         let needs_to_move =
             (distance_sq > self.squared_range || self.see_time < 5) && self.attack_delay == 0;
@@ -136,15 +144,22 @@ impl Goal for RangedCrossbowAttackGoal {
                 } else {
                     self.speed * 0.5
                 };
-                mob.get_mob_entity()
-                    .steered()
-                    .navigator()
-                    .set_progress(NavigatorGoal {
+                let steered = mob.get_mob_entity().steered();
+                let mut navigator = steered.navigator();
+                if let Some(living) = target.get_living_entity() {
+                    navigator.move_to_entity(
+                        living,
+                        move_speed,
+                        &steered.mob_entity().living_entity,
+                    );
+                } else {
+                    navigator.set_progress(NavigatorGoal {
                         current_progress: mob_pos,
                         destination: target_pos,
                         speed: move_speed,
                     });
-                self.update_path_delay = 20 + rand::random_range(0..20);
+                }
+                self.update_path_delay = mob.get_random().random_range(20..=40);
             }
         } else {
             self.update_path_delay = 0;
@@ -159,20 +174,11 @@ impl Goal for RangedCrossbowAttackGoal {
 
         match self.state {
             CrossbowState::Uncharged => {
-                if !needs_to_move {
-                    let stack = mob
-                        .get_mob_entity()
-                        .living_entity
-                        .entity_equipment
-                        .try_lock()
-                        .map_or_else(
-                            |_| ItemStack::EMPTY.clone(),
-                            |eq| eq.get(&EquipmentSlot::MAIN_HAND),
-                        );
+                if !needs_to_move && let Some((hand, stack)) = Self::crossbow_hand(mob) {
                     mob.get_mob_entity().living_entity.set_active_hand(
-                        Hand::Right,
+                        hand,
                         stack,
-                        i32::MAX,
+                        CrossbowItem::USE_DURATION,
                     );
                     self.state = CrossbowState::Charging;
                     self.charge_ticks = 0;
@@ -187,6 +193,8 @@ impl Goal for RangedCrossbowAttackGoal {
                 }
             }
             CrossbowState::Charging => {
+                let charge_duration = Self::crossbow_hand(mob)
+                    .map_or(25, |(_, stack)| CrossbowItem::get_charge_duration(&stack));
                 self.charge_ticks += 1;
                 if self.charge_ticks == 10 {
                     mob.get_entity().world.load().play_sound(
@@ -195,10 +203,10 @@ impl Goal for RangedCrossbowAttackGoal {
                         &mob_pos,
                     );
                 }
-                if self.charge_ticks >= Self::CHARGE_DURATION {
+                if self.charge_ticks >= charge_duration {
                     mob.get_mob_entity().living_entity.clear_active_hand();
                     self.state = CrossbowState::Charged;
-                    self.attack_delay = 20 + rand::random_range(0..20);
+                    self.attack_delay = 20 + mob.get_random().random_range(0..20);
                     if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
                         crossbow_mob.set_charging_crossbow(false);
                     }

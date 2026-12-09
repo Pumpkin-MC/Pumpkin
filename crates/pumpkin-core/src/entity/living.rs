@@ -1544,6 +1544,9 @@ impl LivingEntity {
         {
             return false;
         }
+        if entity_type == &EntityType::PARCHED && effect.effect_type == &StatusEffect::WEAKNESS {
+            return false;
+        }
         if (entity_type == &EntityType::NAUTILUS
             || entity_type == &EntityType::ZOMBIE_NAUTILUS
             || entity_type == &EntityType::SPIDER
@@ -2045,6 +2048,10 @@ impl LivingEntity {
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
+            // Bright light speeds up a monster's random despawn.
+            if mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5 {
+                self.no_action_time.fetch_add(2, Relaxed);
+            }
         }
         let client_controlled = caller.get_mob().is_some()
             && caller
@@ -2681,8 +2688,22 @@ impl LivingEntity {
         {
             return;
         }
-        // TODO: vanilla `Entity.checkFallDamage` adds the landing move's `ya` before the ground
-        // check, so it counts towards the fall.
+        if !ground && height_difference >= 0.0 {
+            return;
+        }
+        let prevent_fall_damage =
+            self.should_prevent_fall_damage() || self.should_prevent_fall_damage_in_area();
+        // Vanilla `Entity.checkFallDamage` counts the landing move too.
+        if height_difference < 0.0 {
+            if !prevent_fall_damage {
+                let distance = self.entity.fall_distance.load();
+                self.entity
+                    .fall_distance
+                    .store(distance - f64::from(height_difference as f32));
+            } else if !ground {
+                self.entity.fall_distance.store(0.0);
+            }
+        }
         if ground {
             let fall_distance = self.entity.fall_distance.swap(0.0);
             if fall_distance > 0.0 {
@@ -2700,10 +2721,7 @@ impl LivingEntity {
             }
             // Vanilla `fallOn` runs for creative players and fall immune mobs too (farmland,
             // turtle eggs); `cause_fall_damage` filters the damage itself
-            if fall_distance <= 0.0
-                || self.should_prevent_fall_damage()
-                || self.should_prevent_fall_damage_in_area()
-            {
+            if fall_distance <= 0.0 || prevent_fall_damage {
                 return;
             }
             let world = self.entity.world.load();
@@ -2711,16 +2729,6 @@ impl LivingEntity {
             world
                 .block_registry
                 .on_landed_upon(block, &world, fall_distance, caller);
-        } else if height_difference < 0.0 {
-            let new_fall_distance = if !self.should_prevent_fall_damage()
-                && !self.should_prevent_fall_damage_in_area()
-            {
-                let distance = self.entity.fall_distance.load();
-                distance - f64::from(height_difference as f32)
-            } else {
-                0.0
-            };
-            self.entity.fall_distance.store(new_fall_distance);
         }
     }
 
@@ -2988,12 +2996,7 @@ impl LivingEntity {
                 tool,
                 is_raining: Some(is_raining),
                 is_thundering: Some(is_thundering),
-                is_on_fire: Some(
-                    self.entity
-                        .fire_ticks
-                        .load(std::sync::atomic::Ordering::Relaxed)
-                        > 0,
-                ),
+                is_on_fire: Some(dyn_self.is_on_fire()),
                 direct_attacker_weapon: source.and_then(|direct| {
                     direct
                         .get_living_entity()
@@ -3001,6 +3004,10 @@ impl LivingEntity {
                 }),
                 ..Default::default()
             };
+
+            if perished && let Some(mob) = dyn_self.get_mob() {
+                mob.pre_drop_death_loot();
+            }
 
             let should_drop_loot = perished && dyn_self.should_drop_loot();
             if should_drop_loot {
@@ -3075,6 +3082,9 @@ impl LivingEntity {
                 .get(slot)
                 .copied()
                 .unwrap_or(DEFAULT_EQUIPMENT_DROP_CHANCE);
+            if chance <= 0.0 {
+                continue;
+            }
             // A chance above 1.0 marks a guaranteed, undamaged drop.
             let preserved = chance > 1.0;
             // Vanilla approximation: EnchantmentHelper.processEquipmentDropChance
@@ -3495,7 +3505,8 @@ impl LivingEntity {
         }
 
         let player_pos = self.entity.pos.load();
-        let angle_rad = position.map_or(std::f64::consts::PI, |pos| {
+        let source_pos = position.or_else(|| source.map(|src| src.get_entity().pos.load()));
+        let angle_rad = source_pos.map_or(std::f64::consts::PI, |pos| {
             let look_vec = Vector3::rotation_vector(0.0, f64::from(self.entity.head_yaw.load()));
             let mut to_source = pos - player_pos;
             to_source.y = 0.0;
@@ -3624,6 +3635,9 @@ impl LivingEntity {
                         world.play_sound_event(disabled_sound, SoundCategory::Players, &player_pos);
                     }
                     world.play_bedrock_level_sound("item.shield.break", &player_pos, 0);
+                }
+                if let Some(attacker_mob) = direct_attacker.get_mob() {
+                    attacker_mob.blocked_by_item(caller);
                 }
             }
         }
@@ -4019,6 +4033,10 @@ impl LivingEntity {
         drop(hidden_effects);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
+        self.entity
+            .set_invisible(active_effects.contains_key(&StatusEffect::INVISIBILITY));
+        drop(active_effects);
+        self.sync_effect_particles();
     }
 
     pub fn read_living_nbt_non_mut(&self, nbt: &NbtCompound) {
@@ -4907,63 +4925,7 @@ impl EntityBase for LivingEntity {
                 .clone();
             if let Some(item) = item_in_use.as_ref() {
                 // Consume item
-                self.on_consume_food(caller, item);
-
-                if caller.get_player().is_none()
-                    && item.get_data_component::<ConsumableImpl>().is_some()
-                {
-                    self.play_consume_sound(caller, item);
-                }
-                self.apply_consumable_effects(caller, item);
-
-                // Handle potion consumption
-                if item
-                    .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
-                    .is_some()
-                {
-                    let effects = crate::item::potion::PotionContents::read_potion_effects(item);
-                    crate::item::potion::PotionContents::apply_effects_to(
-                        self,
-                        effects,
-                        1.0,
-                        crate::item::potion::PotionApplicationSource::Normal,
-                        None,
-                        None,
-                    );
-                }
-
-                if let Some(ominous) = item
-                    .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
-                {
-                    self.add_effect(Effect {
-                        effect_type: &StatusEffect::BAD_OMEN,
-                        duration: 120_000,
-                        amplifier: ominous.amplifier.clamp(0, 4) as u8,
-                        ambient: false,
-                        show_particles: false,
-                        show_icon: true,
-                        blend: false,
-                    });
-                }
-
-                if let Some(stew) = item
-                    .get_data_component::<pumpkin_data::data_component_impl::SuspiciousStewEffectsImpl>()
-                {
-                    for entry in stew.effects.iter() {
-                        if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect)
-                        {
-                            self.add_effect(Effect {
-                                effect_type,
-                                duration: entry.duration,
-                                amplifier: 0,
-                                ambient: false,
-                                show_particles: true,
-                                show_icon: true,
-                                blend: false,
-                            });
-                        }
-                    }
-                }
+                self.consume_food_and_effects(caller, item);
 
                 if let Some(player) = caller.get_player() {
                     player.trigger_advancement(
@@ -4973,25 +4935,19 @@ impl EntityBase for LivingEntity {
                     );
 
                     // Vanilla `ItemStack.finishUsingItem`: consume one, then apply `use_remainder`.
-                    let finish_using = |mut stack: ItemStack| {
-                        let stack_count_before_using = stack.item_count;
-                        let gamemode = player.gamemode.load();
-                        stack.decrement_unless_creative(gamemode, 1);
-                        match item.get_data_component::<UseRemainderImpl>() {
-                            Some(use_remainder) => use_remainder.convert_into_remainder(
-                                stack,
-                                stack_count_before_using,
-                                gamemode == GameMode::Creative,
-                                |mut extra| {
-                                    if !player.inventory.insert_stack_anywhere(&mut extra)
-                                        && !extra.is_empty()
-                                    {
-                                        player.drop_item(extra);
-                                    }
-                                },
-                            ),
-                            None => stack,
-                        }
+                    let finish_using = |stack: ItemStack| {
+                        Self::apply_use_remainder(
+                            item,
+                            stack,
+                            player.gamemode.load() == GameMode::Creative,
+                            |mut extra| {
+                                if !player.inventory.insert_stack_anywhere(&mut extra)
+                                    && !extra.is_empty()
+                                {
+                                    player.drop_item(extra);
+                                }
+                            },
+                        )
                     };
 
                     // Prefer modifying the exact stack that matches the consumed item:
@@ -5141,6 +5097,83 @@ impl LivingEntity {
         super_factor + efficiency * (1.0 - super_factor)
     }
 
+    pub(crate) fn consume_food_and_effects(&self, caller: &dyn EntityBase, item: &ItemStack) {
+        self.on_consume_food(caller, item);
+
+        if caller.get_player().is_none() && item.get_data_component::<ConsumableImpl>().is_some() {
+            self.play_consume_sound(caller, item);
+        }
+        self.apply_consumable_effects(caller, item);
+
+        if item
+            .get_data_component::<pumpkin_data::data_component_impl::PotionContentsImpl>()
+            .is_some()
+        {
+            let effects = crate::item::potion::PotionContents::read_potion_effects(item);
+            crate::item::potion::PotionContents::apply_effects_to(
+                self,
+                effects,
+                1.0,
+                crate::item::potion::PotionApplicationSource::Normal,
+                None,
+                None,
+            );
+        }
+
+        if let Some(ominous) = item
+            .get_data_component::<pumpkin_data::data_component_impl::OminousBottleAmplifierImpl>()
+        {
+            self.add_effect(Effect {
+                effect_type: &StatusEffect::BAD_OMEN,
+                duration: 120_000,
+                amplifier: ominous.amplifier.clamp(0, 4) as u8,
+                ambient: false,
+                show_particles: false,
+                show_icon: true,
+                blend: false,
+            });
+        }
+
+        if let Some(stew) = item
+            .get_data_component::<pumpkin_data::data_component_impl::SuspiciousStewEffectsImpl>()
+        {
+            for entry in stew.effects.iter() {
+                if let Some(effect_type) = StatusEffect::from_minecraft_name(&entry.effect) {
+                    self.add_effect(Effect {
+                        effect_type,
+                        duration: entry.duration,
+                        amplifier: 0,
+                        ambient: false,
+                        show_particles: true,
+                        show_icon: true,
+                        blend: false,
+                    });
+                }
+            }
+        }
+    }
+
+    pub(crate) fn apply_use_remainder(
+        consumed_template: &ItemStack,
+        mut stack: ItemStack,
+        is_creative: bool,
+        on_extra: impl FnMut(ItemStack),
+    ) -> ItemStack {
+        let stack_count_before_using = stack.item_count;
+        if !is_creative {
+            stack.decrement(1);
+        }
+        match consumed_template.get_data_component::<UseRemainderImpl>() {
+            Some(use_remainder) => use_remainder.convert_into_remainder(
+                stack,
+                stack_count_before_using,
+                is_creative,
+                on_extra,
+            ),
+            None => stack,
+        }
+    }
+
     fn play_consume_sound(&self, caller: &dyn EntityBase, item: &ItemStack) {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
@@ -5172,19 +5205,19 @@ impl LivingEntity {
         let Some(food) = item.get_data_component::<FoodImpl>() else {
             return;
         };
-        let world = self.entity.world.load();
-        let pos = self.entity.pos.load();
-        let mut rng = rand::rng();
-        if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
-            world.play_sound_event_fine(
-                &consumable.sound_event,
-                SoundCategory::Neutral,
-                &pos,
-                1.0,
-                rng.triangle(1.0, 0.4) as f32,
-            );
-        }
         if let Some(player) = caller.get_player() {
+            let world = self.entity.world.load();
+            let pos = self.entity.pos.load();
+            let mut rng = rand::rng();
+            if let Some(consumable) = item.get_data_component::<ConsumableImpl>() {
+                world.play_sound_event_fine(
+                    &consumable.sound_event,
+                    SoundCategory::Neutral,
+                    &pos,
+                    1.0,
+                    rng.triangle(1.0, 0.4) as f32,
+                );
+            }
             player
                 .hunger_manager
                 .eat(player, food.nutrition as u8, food.saturation);
@@ -5278,11 +5311,13 @@ impl LivingEntity {
                             ActorEventID::None,
                         );
                         world.emit_game_event("teleport", center);
-                        world.play_sound(
-                            Sound::ItemChorusFruitTeleport,
-                            SoundCategory::Players,
-                            &destination,
-                        );
+                        let (sound, category) =
+                            if caller.get_entity().entity_type == &EntityType::FOX {
+                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
+                            } else {
+                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
+                            };
+                        world.play_sound(sound, category, &destination);
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {
@@ -6623,6 +6658,51 @@ mod ai_step_tests {
         world.level.shutdown().await;
         assert_eq!(age, -19);
         assert_eq!(tick_count, 7);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod fall_damage_tests {
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::position::BlockPos;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::world::BlockFlags;
+
+    use super::LivingEntity;
+    use crate::entity::Entity;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn fall_damage_includes_the_landing_move() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let world = server.get_world_from_dimension(&pumpkin_data::dimension::Dimension::OVERWORLD);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            pumpkin_world::chunk::ChunkData::empty_sync(0, 0),
+        );
+        world.set_block_state(
+            &BlockPos::new(0, 63, 0),
+            pumpkin_data::Block::STONE.default_state.id,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+        for (height, expected_health) in [(22.0, 1.0), (23.0, 0.0)] {
+            let living = LivingEntity::new(Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.0 + height, 0.5),
+                &EntityType::ZOMBIE,
+            ));
+            living.entity.set_pos(Vector3::new(0.5, 65.5, 0.5));
+            living.fall(&living, 1.5 - height, false);
+            assert_eq!(living.entity.fall_distance.load(), height - 1.5);
+            living.entity.set_pos(Vector3::new(0.5, 64.0, 0.5));
+            living.fall(&living, -1.5, true);
+            assert_eq!(living.health.load(), expected_health, "{height}");
+            assert_eq!(living.entity.fall_distance.load(), 0.0);
+        }
+        world.level.shutdown().await;
         Ok(())
     }
 }

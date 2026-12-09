@@ -38,8 +38,6 @@ use pumpkin_util::HeightMap;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::random::{RandomImpl, hash_block_pos, legacy_rand::LegacyRand};
 
-use crate::ProtoChunk;
-
 pub use block_state_resolver::BlockStateResolver;
 pub use cache::{
     TemplateCache, all_embedded_datapack_names, all_pool_names, all_structure_names,
@@ -62,6 +60,7 @@ pub trait BlockPlacer {
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState);
     fn add_block_entity(&mut self, nbt: NbtCompound);
+    fn add_template_entity(&mut self, _nbt: NbtCompound, _finalize: bool) {}
     /// The first free y above the heightmap column, like vanilla `LevelReader.getHeight`, or
     /// `None` if this placer has no such heightmap.
     fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32>;
@@ -258,11 +257,12 @@ pub fn place_template_with_options(
 }
 
 pub(crate) fn place_template_entities(
-    chunk: &mut ProtoChunk,
+    placer: &mut impl BlockPlacer,
     template: &StructureTemplate,
     origin: Vector3<i32>,
     rotation: Rotation,
-    chunk_box: &pumpkin_util::math::block_box::BlockBox,
+    chunk_box: Option<&pumpkin_util::math::block_box::BlockBox>,
+    finalize: bool,
 ) {
     for entity in &template.entities {
         let block_pos = rotation.transform_pos(entity.block_pos, template.size);
@@ -271,7 +271,9 @@ pub(crate) fn place_template_entities(
             origin.y + block_pos.y,
             origin.z + block_pos.z,
         );
-        if !chunk_box.contains_pos(&world_block_pos) {
+        if let Some(chunk_box) = chunk_box
+            && !chunk_box.contains_pos(&world_block_pos)
+        {
             continue;
         }
 
@@ -318,7 +320,7 @@ pub(crate) fn place_template_entities(
             nbt.put("Rotation", NbtTag::List(vec![yaw.into(), pitch.into()]));
         }
 
-        chunk.add_structure_entity(nbt);
+        placer.add_template_entity(nbt, finalize);
     }
 }
 

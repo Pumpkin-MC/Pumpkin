@@ -30,19 +30,48 @@ use crate::{
 #[derive(Deserialize)]
 pub struct SwampHutGenerator;
 
-impl StructureGenerator for SwampHutGenerator {
-    fn get_structure_position(
+impl SwampHutGenerator {
+    #[must_use]
+    pub fn get_structure_position_checked(
         &self,
         mut context: StructureGeneratorContext<'_>,
+        is_valid_biome: impl FnOnce(BlockPos) -> bool,
     ) -> Option<StructurePosition> {
         let x = start_block_x(context.chunk_x);
         let z = start_block_z(context.chunk_z);
 
+        let max_y = context.min_y + i32::from(context.height).saturating_sub(1);
+        let fallback_y = context.sea_level.clamp(context.min_y, max_y);
         let facing = BlockDirection::get_random_horizontal_direction(&mut context.random);
+        let center_y = context
+            .height_sampler
+            .as_deref_mut()
+            .map_or(fallback_y, |sampler| sampler.estimate_height(x + 8, z + 8));
+        let start_pos = BlockPos::new(x + 8, center_y, z + 8);
+        if !is_valid_biome(start_pos) {
+            return None;
+        }
+
+        let footprint = BlockBox::create_box(x, center_y, z, facing.get_axis(), 7, 7, 9);
+        let piece_y = context
+            .height_sampler
+            .as_deref_mut()
+            .map_or(fallback_y, |sampler| {
+                let mut sum_y = 0;
+                let mut count = 0;
+                for bz in footprint.min.z..=footprint.max.z {
+                    for bx in footprint.min.x..=footprint.max.x {
+                        sum_y += sampler.estimate_height(bx, bz);
+                        count += 1;
+                    }
+                }
+                if count > 0 { sum_y / count } else { center_y }
+            });
+
         let mut shiftable_piece = ShiftableStructurePiece::new(
             StructurePieceType::SwampHut,
             x,
-            64,
+            piece_y,
             z,
             7,
             7,
@@ -59,9 +88,18 @@ impl StructureGenerator for SwampHutGenerator {
         }));
 
         Some(StructurePosition {
-            start_pos: BlockPos::new(x, 64, z),
+            start_pos,
             collector: Arc::new(collector.into()),
         })
+    }
+}
+
+impl StructureGenerator for SwampHutGenerator {
+    fn get_structure_position(
+        &self,
+        context: StructureGeneratorContext<'_>,
+    ) -> Option<StructurePosition> {
+        self.get_structure_position_checked(context, |_| true)
     }
 }
 
@@ -139,7 +177,7 @@ impl StructurePieceBase for SwampHutPiece {
     ) {
         if !self
             .shiftable_structure_piece
-            .adjust_to_average_height(chunk)
+            .adjust_to_average_height(chunk, chunk_box)
         {
             return;
         }
@@ -346,5 +384,105 @@ impl StructurePieceBase for SwampHutPiece {
 
     fn get_structure_piece_mut(&mut self) -> &mut super::StructurePiece {
         &mut self.shiftable_structure_piece.piece
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::generation::structure::structures::{HeightSampler, create_chunk_random};
+    use pumpkin_data::structures::StructureKeys;
+
+    struct RidgeAtCenterSampler {
+        samples: usize,
+    }
+
+    impl HeightSampler for RidgeAtCenterSampler {
+        fn estimate_height(&mut self, block_x: i32, block_z: i32) -> i32 {
+            self.samples += 1;
+            if block_x == 8 && block_z == 8 { 80 } else { 64 }
+        }
+    }
+
+    #[test]
+    fn swamp_hut_piece_bounds_use_footprint_average_not_center_ridge()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let mut sampler = RidgeAtCenterSampler { samples: 0 };
+        let context = StructureGeneratorContext {
+            seed: 42,
+            chunk_x: 0,
+            chunk_z: 0,
+            random: create_chunk_random(42, 0, 0),
+            sea_level: 63,
+            min_y: -64,
+            height: 384,
+            height_sampler: Some(&mut sampler),
+            structure_key: Some(StructureKeys::SwampHut),
+        };
+
+        let position = SwampHutGenerator
+            .get_structure_position_checked(context, |_| true)
+            .ok_or("missing swamp hut position")?;
+        assert_eq!(position.start_pos, BlockPos::new(8, 80, 8));
+        let collector = position
+            .collector
+            .lock()
+            .map_err(|error| error.to_string())?;
+        let piece_box = collector.pieces[0].bounding_box();
+        assert_eq!(piece_box.min.y, 64);
+        assert_eq!(piece_box.max.y, 70);
+        Ok(())
+    }
+
+    #[test]
+    fn swamp_hut_skips_footprint_sampling_when_biome_is_rejected() {
+        let mut sampler = RidgeAtCenterSampler { samples: 0 };
+        let context = StructureGeneratorContext {
+            seed: 42,
+            chunk_x: 0,
+            chunk_z: 0,
+            random: create_chunk_random(42, 0, 0),
+            sea_level: 63,
+            min_y: -64,
+            height: 384,
+            height_sampler: Some(&mut sampler),
+            structure_key: Some(StructureKeys::SwampHut),
+        };
+
+        assert!(
+            SwampHutGenerator
+                .get_structure_position_checked(context, |_| false)
+                .is_none()
+        );
+        assert_eq!(sampler.samples, 1);
+    }
+
+    #[test]
+    fn swamp_hut_without_sampler_clamps_fallback_height_into_dimension_bounds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let context = StructureGeneratorContext {
+            seed: 42,
+            chunk_x: 0,
+            chunk_z: 0,
+            random: create_chunk_random(42, 0, 0),
+            sea_level: 63,
+            min_y: 80,
+            height: 128,
+            height_sampler: None,
+            structure_key: Some(StructureKeys::SwampHut),
+        };
+
+        let position = SwampHutGenerator
+            .get_structure_position(context)
+            .ok_or("missing swamp hut position")?;
+        assert_eq!(position.start_pos, BlockPos::new(8, 80, 8));
+        let collector = position
+            .collector
+            .lock()
+            .map_err(|error| error.to_string())?;
+        let piece_box = collector.pieces[0].bounding_box();
+        assert_eq!(piece_box.min.y, 80);
+        assert_eq!(piece_box.max.y, 86);
+        Ok(())
     }
 }
