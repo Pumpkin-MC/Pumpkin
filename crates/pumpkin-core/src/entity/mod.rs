@@ -3062,6 +3062,9 @@ impl Entity {
         eye_level_box.min.y += eye_height;
         eye_level_box.max.y = eye_level_box.min.y;
 
+        // Vanilla `Entity.isInWall` returns false whenever `noPhysics` is set, even if
+        // `isAffectedByBlocks` still runs block-inside effects (e.g. Vex).
+        let can_suffocate = !self.no_physics.load(Relaxed);
         let mut suffocating = false;
         let world = self.world.load();
 
@@ -3071,19 +3074,19 @@ impl Entity {
                 continue;
             }
 
-            let check_suffocation = !suffocating && state.is_suffocating();
-
-            World::check_collision(
-                &bounding_box,
-                pos,
-                state,
-                check_suffocation,
-                |collision_shape: &BoundingBox| {
-                    if collision_shape.intersects(&eye_level_box) {
-                        suffocating = true;
-                    }
-                },
-            );
+            if can_suffocate && !suffocating && state.is_suffocating() {
+                World::check_collision(
+                    &bounding_box,
+                    pos,
+                    state,
+                    true,
+                    |collision_shape: &BoundingBox| {
+                        if collision_shape.intersects(&eye_level_box) {
+                            suffocating = true;
+                        }
+                    },
+                );
+            }
 
             let collision_shape = if block == &Block::POWDER_SNOW {
                 crate::block::blocks::powder_snow::inside_collision_shape_for_entity(caller, &pos)
