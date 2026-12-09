@@ -16,6 +16,7 @@ use crate::entity::ai::goal::{
 };
 use crate::entity::ai::sensing::Sensing;
 use crate::entity::living::prevents_armor_change;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::player::Player;
 use crate::entity::predicate::EntityPredicate;
 use crate::entity::projectile::arrow::ArrowEntity;
@@ -106,11 +107,8 @@ pub mod zombified_piglin;
 pub use metadata::MobMetadata;
 
 /// Vanilla `Monster.getWalkTargetValue`: darker spots score higher.
-pub fn monster_walk_target_value<M: Mob + ?Sized>(mob: &M, pos: &BlockPos) -> f32 {
-    -mob.get_entity()
-        .world
-        .load()
-        .get_pathfinding_cost_from_light_levels(pos)
+pub fn monster_walk_target_value(level: &dyn SpawnRuleLevel, pos: &BlockPos) -> f32 {
+    -level.get_pathfinding_cost_from_light_levels(pos)
 }
 
 /// Vanilla `AbstractSkeleton.rideTick` and `Drowned.rideTick`: face the way the steered mob faces.
@@ -617,21 +615,6 @@ impl MobEntity {
             .tick(mob);
     }
 
-    fn update_control_flags(&self, mob: &dyn Mob) {
-        let no_controller = mob
-            .get_controlling_passenger()
-            .is_none_or(|passenger| passenger.get_mob().is_none());
-        let not_in_boat = self
-            .living_entity
-            .entity
-            .get_vehicle()
-            .is_none_or(|vehicle| !(vehicle.as_ref() as &dyn std::any::Any).is::<BoatEntity>());
-        let goals = &self.goals_selector;
-        goals.set_control_enabled(Controls::MOVE, no_controller);
-        goals.set_control_enabled(Controls::LOOK, no_controller);
-        goals.set_control_enabled(Controls::JUMP, no_controller && not_in_boat);
-    }
-
     pub fn clear_ai_goals(&self, mob: &dyn Mob) {
         self.goals_selector.clear(mob);
         self.target_selector.clear(mob);
@@ -670,12 +653,16 @@ impl MobEntity {
         entity.yaw.store(rotlerp(entity.yaw.load(), yaw, max_yaw));
     }
 
-    pub fn set_guaranteed_drop(&self, slot: &EquipmentSlot) {
+    pub fn set_drop_chance(&self, slot: &EquipmentSlot, chance: f32) {
         self.living_entity
             .equipment_drop_chances
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(slot.clone(), Self::GUARANTEED_DROP_CHANCE);
+            .insert(slot.clone(), chance);
+    }
+
+    pub fn set_guaranteed_drop(&self, slot: &EquipmentSlot) {
+        self.set_drop_chance(slot, Self::GUARANTEED_DROP_CHANCE);
     }
 
     pub fn drop_preserved_equipment(&self) {
@@ -1080,7 +1067,7 @@ impl MobEntity {
     }
 
     pub fn is_breeding_ready(&self) -> bool {
-        self.living_entity.entity.age.load(Relaxed) >= 0
+        self.living_entity.entity.age.load(Relaxed) == 0
             && self.breeding_cooldown.load(Relaxed) <= 0
     }
 
@@ -1088,16 +1075,20 @@ impl MobEntity {
         is_within_melee_attack_range(self, target, |range| self.get_attack_box(range))
     }
 
-    pub fn is_dark_enough_to_spawn(world: &World, pos: &BlockPos, is_thundering: bool) -> bool {
+    pub fn is_dark_enough_to_spawn(
+        world: &dyn SpawnRuleLevel,
+        pos: &BlockPos,
+        is_thundering: bool,
+    ) -> bool {
         let sky_light = world.get_sky_light_level(pos);
         if sky_light > rand::random_range(0..32) {
             return false;
         }
 
-        let dimension = &world.dimension;
+        let dimension = &world.world().dimension;
         let block_light_limit = dimension.monster_spawn_block_light_limit;
 
-        let block_light = world.get_block_light_level(pos).unwrap_or(0);
+        let block_light = world.get_block_light_level(pos);
         if block_light_limit < 15 && block_light > block_light_limit {
             return false;
         }
@@ -1115,7 +1106,7 @@ impl MobEntity {
 
     pub fn check_mob_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
@@ -1124,12 +1115,12 @@ impl MobEntity {
 
     pub fn check_monster_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         is_thundering: bool,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
-        if world.level_info.load().difficulty == Difficulty::Peaceful {
+        if world.world().level_info.load().difficulty == Difficulty::Peaceful {
             return false;
         }
 
@@ -1144,11 +1135,11 @@ impl MobEntity {
 
     pub fn check_any_light_monster_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
-        if world.level_info.load().difficulty == Difficulty::Peaceful {
+        if world.world().level_info.load().difficulty == Difficulty::Peaceful {
             return false;
         }
 
@@ -1157,7 +1148,7 @@ impl MobEntity {
 
     pub fn check_surface_monsters_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         is_thundering: bool,
         reason: spawn::EntitySpawnReason,
@@ -1167,7 +1158,7 @@ impl MobEntity {
     }
 
     pub fn check_animal_spawn_rules(
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: spawn::EntitySpawnReason,
     ) -> bool {
@@ -1178,12 +1169,15 @@ impl MobEntity {
             && (reason.ignores_light_requirements() || Self::is_bright_enough_to_spawn(world, pos))
     }
 
-    pub fn is_bright_enough_to_spawn(world: &World, pos: &BlockPos) -> bool {
+    pub fn is_bright_enough_to_spawn(world: &dyn SpawnRuleLevel, pos: &BlockPos) -> bool {
         world.get_raw_brightness(pos, 0) > 8
     }
 
-    pub fn check_surface_water_animal_spawn_rules(world: &World, pos: &BlockPos) -> bool {
-        let sea_level = world.sea_level;
+    pub fn check_surface_water_animal_spawn_rules(
+        world: &dyn SpawnRuleLevel,
+        pos: &BlockPos,
+    ) -> bool {
+        let sea_level = world.world().sea_level;
         let min_spawn_level = sea_level - 13;
         pos.0.y >= min_spawn_level
             && pos.0.y <= sea_level
@@ -1193,7 +1187,10 @@ impl MobEntity {
             && world.get_block(&pos.up()) == &Block::WATER
     }
 
-    pub fn check_surface_ageable_water_creature_spawn_rules(world: &World, pos: &BlockPos) -> bool {
+    pub fn check_surface_ageable_water_creature_spawn_rules(
+        world: &dyn SpawnRuleLevel,
+        pos: &BlockPos,
+    ) -> bool {
         Self::check_surface_water_animal_spawn_rules(world, pos)
     }
 
@@ -1715,6 +1712,19 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    fn is_on_fire(&self) -> bool {
+        self.get_entity().is_on_fire()
+    }
+
+    /// Brightness at the eyes, from 0 to 1.
+    fn get_light_level_dependent_magic_value(&self) -> f32 {
+        let entity = self.get_entity();
+        entity
+            .world
+            .load()
+            .get_light_level_dependent_magic_value(&entity.get_eye_pos().to_block_pos())
+    }
+
     fn get_random(&self) -> rand::rngs::ThreadRng {
         rand::rng()
     }
@@ -1780,7 +1790,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn requires_custom_persistence(&self) -> bool {
         let entity = self.get_entity();
-        entity.has_vehicle() || entity.is_leashed()
+        entity.has_vehicle()
+            || entity.is_leashed()
+            || self
+                .as_raider()
+                .is_some_and(raider::Raider::has_active_raid)
     }
 
     /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
@@ -1851,7 +1865,16 @@ pub trait Mob: EntityBase + Send + Sync {
         self.get_entity().is_sneaking()
     }
 
-    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
+        if self
+            .as_raider()
+            .is_some_and(raider::Raider::has_active_raid)
+        {
+            return false;
+        }
+        if let Some(patrol) = self.as_patrolling_monster() {
+            return !patrol.is_patrolling() || distance_sq > 16_384.0;
+        }
         self.as_animal().is_none()
     }
 
@@ -2151,9 +2174,14 @@ pub trait Mob: EntityBase + Send + Sync {
         Some(true)
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
         let entity = self.get_entity();
-        !world.contains_any_liquid(entity.bounding_box.load()) && world.is_unobstructed(entity)
+        !level.contains_any_liquid(entity.bounding_box.load())
+            && level.world().is_unobstructed(entity)
+    }
+
+    fn check_spawn_rules(&self, level: &dyn SpawnRuleLevel) -> bool {
+        self.get_walk_target_value_in(&self.get_entity().block_pos.load(), level) >= 0.0
     }
 
     /// Per-mob tick hook called each tick before AI runs. Override for mob-specific logic.
@@ -2303,6 +2331,11 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn pick_up_item(&self, item: &crate::entity::item::ItemEntity) {
+        if let Some(raider) = self.as_raider()
+            && raider::try_pick_up_raid_banner(raider, item)
+        {
+            return;
+        }
         equipment::pick_up_item_as_equipment(self, item);
     }
 
@@ -2472,6 +2505,26 @@ pub trait Mob: EntityBase + Send + Sync {
         self.get_mob_entity().try_attack(self.get_entity(), target)
     }
 
+    /// Called on a melee attacker when `defender` blocks the hit with an item (e.g. a shield).
+    fn blocked_by_item(&self, _defender: &dyn EntityBase) {}
+
+    /// Updates goal control flags based on vehicle and controlling passenger.
+    fn update_control_flags(&self) {
+        let no_controller = self
+            .get_controlling_passenger()
+            .is_none_or(|passenger| passenger.get_mob().is_none());
+        let mob_entity = self.get_mob_entity();
+        let not_in_boat = mob_entity
+            .living_entity
+            .entity
+            .get_vehicle()
+            .is_none_or(|vehicle| !(vehicle.as_ref() as &dyn std::any::Any).is::<BoatEntity>());
+        let goals = &mob_entity.goals_selector;
+        goals.set_control_enabled(Controls::MOVE, no_controller);
+        goals.set_control_enabled(Controls::LOOK, no_controller);
+        goals.set_control_enabled(Controls::JUMP, no_controller && not_in_boat);
+    }
+
     fn do_push(&self, _entity: &Arc<dyn EntityBase>) {}
 
     /// Runs before the normal damage path; `Some` ends the damage with that result.
@@ -2543,7 +2596,11 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_ambient_sound_interval(&self) -> i32 {
-        MobEntity::DEFAULT_AMBIENT_SOUND_INTERVAL
+        if self.as_animal().is_some() {
+            crate::entity::passive::animal::DEFAULT_AMBIENT_SOUND_INTERVAL
+        } else {
+            MobEntity::DEFAULT_AMBIENT_SOUND_INTERVAL
+        }
     }
 
     fn play_ambient_sound(&self) {
@@ -2625,8 +2682,18 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        self.as_animal()
-            .map_or(0.0, |animal| animal.animal_walk_target_value(pos))
+        let world = self.get_entity().world.load();
+        self.get_walk_target_value_in(pos, world.as_ref())
+    }
+
+    fn get_walk_target_value_in(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if let Some(animal) = self.as_animal() {
+            return animal.animal_walk_target_value(pos, level);
+        }
+        if self.is_monster_class() {
+            return monster_walk_target_value(level, pos);
+        }
+        0.0
     }
 
     fn as_tamable(&self) -> Option<&dyn crate::entity::passive::tamable::TamableAnimal> {
@@ -2874,6 +2941,9 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn mob_read_nbt(&self, _nbt: &NbtCompound) {}
 
+    /// Hook called when a custom name is applied to this mob (vanilla `Entity.setCustomName`).
+    fn on_custom_name_changed(&self, _name: &pumpkin_util::text::TextComponent) {}
+
     fn mob_remove_nbt(&self, _removed: &[Box<str>]) {}
 
     /// Drops a target the mob is not allowed to attack, such as a creative player.
@@ -3110,7 +3180,9 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Vanilla `instanceof Monster`. No ageable mob is one, which keeps zombie horses
-    /// and camel husks out despite their category.
+    /// and camel husks out despite their category. Monster category mobs that extend
+    /// `Mob` or `AbstractGolem` instead (ghast, phantom, shulker, ender dragon, slimes)
+    /// override this.
     fn is_monster_class(&self) -> bool {
         self.as_ageable().is_none()
             && self.get_entity().entity_type.category == &pumpkin_data::entity::MobCategory::MONSTER
@@ -3379,13 +3451,16 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             return;
         }
 
+        if let Some(raider) = self.as_raider() {
+            raider::tick_raider(raider);
+        }
         mob_entity.living_entity.tick(caller, server);
         self.post_tick();
         if mob_entity.living_entity.entity.tick_count.load(Relaxed)
             % MobEntity::CONTROL_FLAGS_UPDATE_INTERVAL
             == 0
         {
-            mob_entity.update_control_flags(self);
+            self.update_control_flags();
         }
     }
 
@@ -3429,6 +3504,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         );
         self.post_damage_with_context(damage_type, source, cause);
         if damaged {
+            if let Some(raider) = self.as_raider() {
+                raider::on_raider_damaged(raider, cause.or(source));
+            }
             return self.on_damage_with_context(damage_type, source, cause);
         }
         damaged
@@ -3526,9 +3604,13 @@ impl<T: Mob + Send + 'static> EntityBase for T {
     }
 
     fn set_breeding_cooldown(&self, ticks: i32) {
-        self.get_mob_entity()
-            .breeding_cooldown
-            .store(ticks, Relaxed);
+        if let Some(ageable) = self.as_ageable() {
+            ageable.set_age(ticks);
+        } else {
+            self.get_mob_entity()
+                .breeding_cooldown
+                .store(ticks, Relaxed);
+        }
     }
 
     fn is_panicking(&self) -> bool {
@@ -4268,7 +4350,7 @@ mod lifecycle_tests {
                 goals.add_goal(0, Box::new(ControlProbe(control, observed.clone())));
             }
         }
-        entity.update_control_flags(mob);
+        mob.update_control_flags();
         GoalSelector::tick(&entity.goals_selector, mob);
         ran.map(|ran| ran.load(Relaxed))
     }
