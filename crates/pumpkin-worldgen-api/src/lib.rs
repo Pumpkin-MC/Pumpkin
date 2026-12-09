@@ -12,6 +12,7 @@ pub use pumpkin_worldgen_math as math;
 pub use tracing;
 
 mod biome;
+pub mod helpers;
 
 pub use biome::Biome;
 
@@ -518,6 +519,14 @@ impl WorldgenChunkBuffer {
         out
     }
 
+    /// Reads a 16x16x16 section into `out` (ordered `local_y * 256 + z * 16 + x`) without
+    /// allocating. Returns how many states the host wrote; the rest of `out` is left untouched.
+    pub fn read_section_into(&self, section_y: i32, out: &mut [u16; 4096]) -> usize {
+        // SAFETY: `out` holds the 4096 values the host writes.
+        let count = unsafe { sys::get_section_blocks(section_y, out.as_mut_ptr()) };
+        usize::try_from(count).unwrap_or(0)
+    }
+
     /// Writes a 16x16x16 section of 4096 state IDs ordered `local_y * 256 + z * 16 + x`.
     pub fn set_section_blocks(&self, section_y: i32, states: &[BlockStateId]) {
         sys::set_section_blocks(section_y, states.as_ptr(), states.len());
@@ -963,4 +972,108 @@ macro_rules! register_worldgen_worker {
             }
         };
     };
+}
+
+/// Defines a struct of cached block state IDs resolved once during worker initialization.
+///
+/// Each field resolves to a `u16` state ID via [`get_default_block_state`] (when no properties are
+/// given) or [`resolve_block_state`] (when `[key = "value", ...]` properties are listed).
+///
+/// ```rust,ignore
+/// define_blocks! {
+///     pub struct Blocks {
+///         stone: "minecraft:stone",
+///         oak_log_x: "minecraft:oak_log" [axis = "x"],
+///     }
+/// }
+///
+/// let blocks = Blocks::resolve();
+/// ```
+#[macro_export]
+macro_rules! define_blocks {
+    (
+        $(#[$meta:meta])*
+        $vis:vis struct $name:ident {
+            $(
+                $(#[$field_meta:meta])*
+                $field:ident : $block:literal $( [ $( $prop:ident = $val:literal ),+ $(,)? ] )?
+            ),* $(,)?
+        }
+    ) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        $vis struct $name {
+            $(
+                $(#[$field_meta])*
+                $vis $field: u16,
+            )*
+        }
+
+        impl $name {
+            /// Resolves every block state via the host, logging a warning and falling back to `0`
+            /// (air) for any unknown block or property combination.
+            #[allow(dead_code)]
+            #[must_use]
+            $vis fn resolve() -> Self {
+                Self {
+                    $(
+                        $field: $crate::define_blocks!(@resolve_or_warn $block $( [ $( $prop = $val ),+ ] )?),
+                    )*
+                }
+            }
+
+            /// Resolves every block state via the host.
+            ///
+            /// # Errors
+            ///
+            /// Returns the registry name of the first block that failed to resolve.
+            #[allow(dead_code)]
+            $vis fn try_resolve() -> ::core::result::Result<Self, &'static str> {
+                ::core::result::Result::Ok(Self {
+                    $(
+                        $field: $crate::define_blocks!(@resolve $block $( [ $( $prop = $val ),+ ] )?)
+                            .ok_or($block)?,
+                    )*
+                })
+            }
+        }
+    };
+    (@resolve $block:literal) => {
+        $crate::get_default_block_state($block)
+    };
+    (@resolve $block:literal [ $( $prop:ident = $val:literal ),+ ]) => {
+        $crate::resolve_block_state($block, &[ $( (stringify!($prop), $val) ),+ ])
+    };
+    (@resolve_or_warn $block:literal) => {
+        $crate::get_default_block_state($block).unwrap_or_else(|| {
+            $crate::tracing::warn!("failed to resolve block state: {}", $block);
+            0
+        })
+    };
+    (@resolve_or_warn $block:literal [ $( $prop:ident = $val:literal ),+ ]) => {
+        $crate::resolve_block_state($block, &[ $( (stringify!($prop), $val) ),+ ])
+            .unwrap_or_else(|| {
+                $crate::tracing::warn!(
+                    "failed to resolve block state: {} {:?}",
+                    $block,
+                    &[ $( (stringify!($prop), $val) ),+ ],
+                );
+                0
+            })
+    };
+}
+
+#[cfg(test)]
+mod define_blocks_compile_check {
+    // Shadow `Result` to verify macro hygiene inside `try_resolve`.
+    #[allow(dead_code)]
+    type Result<T> = ::core::result::Result<T, ()>;
+
+    define_blocks! {
+        struct SampleBlocks {
+            stone: "minecraft:stone",
+            oak_log_x: "minecraft:oak_log" [axis = "x"],
+            top_slab: "minecraft:oak_slab" [type = "top", waterlogged = "false"],
+        }
+    }
 }
