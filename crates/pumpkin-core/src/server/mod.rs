@@ -602,10 +602,13 @@ impl Server {
                     );
                 }
                 settings.seed
-            } else if has_sibling_dimension {
+            } else if has_sibling_dimension
+                || std::fs::read_dir(&world_path).is_ok_and(|mut entries| entries.next().is_some())
+            {
                 warn!(
-                    "Ignoring custom seed {custom_seed} for world at {} because another dimension is already loaded",
-                    world_path.display()
+                    "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                    world_path.display(),
+                    level_info.world_gen_settings.seed
                 );
                 level_info.world_gen_settings.seed
             } else {
