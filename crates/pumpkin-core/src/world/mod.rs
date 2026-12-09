@@ -333,8 +333,12 @@ pub struct World {
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
-    /// Serializes `save_raids` snapshots against `World::tick`'s `std::mem::take` window.
-    raids_tick_lock: std::sync::Mutex<()>,
+    /// Serializes `World::tick`'s `std::mem::take` window against `save_raids` snapshots and
+    /// `read_raider_nbt` chunk-load restoration.
+    pub(crate) raids_tick_lock: std::sync::Mutex<()>,
+    /// Serializes `save_raids` snapshot capture and disk replacement so concurrent saves
+    /// cannot rename an older snapshot over a newer one.
+    raids_save_lock: tokio::sync::Mutex<()>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -345,6 +349,7 @@ pub struct World {
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    pending_raid_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
@@ -540,6 +545,7 @@ impl World {
             village_siege: village_siege::VillageSiege::default(),
             raids: std::sync::Mutex::new(raids),
             raids_tick_lock: std::sync::Mutex::new(()),
+            raids_save_lock: tokio::sync::Mutex::new(()),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -548,6 +554,7 @@ impl World {
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
@@ -5200,6 +5207,48 @@ impl World {
         });
     }
 
+    /// Requests and activates an entity chunk asynchronously so restored raids do not wait
+    /// on player view-distance requests (and never re-enter `raids_tick_lock` synchronously).
+    pub(crate) fn request_raid_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) {
+        if self
+            .level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+        {
+            return;
+        }
+        {
+            let mut pending = self
+                .pending_raid_entity_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !pending.insert(pos) {
+                return;
+            }
+        }
+        let world = self.clone();
+        if self
+            .level
+            .spawn_task(async move {
+                let chunk = world.level.get_entity_chunk(pos).await;
+                if world.level.is_chunk_loaded(&pos) {
+                    world.activate_entity_chunk(&chunk);
+                }
+                world
+                    .pending_raid_entity_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&pos);
+            })
+            .is_none()
+        {
+            self.pending_raid_entity_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&pos);
+        }
+    }
+
     /// Makes saved entities in a loaded chunk live once.
     pub(crate) fn activate_entity_chunk(
         self: &Arc<Self>,
@@ -8468,6 +8517,7 @@ impl World {
     }
 
     async fn save_raids(&self) {
+        let _save_guard = self.raids_save_lock.lock().await;
         let raids_data = {
             let _raids_tick = self
                 .raids_tick_lock

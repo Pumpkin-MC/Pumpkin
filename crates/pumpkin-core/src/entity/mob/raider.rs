@@ -194,6 +194,10 @@ pub trait Raider: PatrollingMonster {
         }
         if let Some(raid_id) = nbt.get_int("RaidId") {
             let world = self.get_mob_entity().living_entity.entity.world.load();
+            let _raids_tick = world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut raids = world
                 .raids
                 .lock()
