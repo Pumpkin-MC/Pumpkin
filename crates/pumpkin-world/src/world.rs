@@ -57,6 +57,8 @@ impl std::fmt::Display for GetBlockError {
 }
 
 pub trait WorldPortalExt: Send + Sync {
+    fn save_scoreboard_teams(&self) {}
+
     fn can_place_at(
         &self,
         block: &Block,

@@ -1,7 +1,15 @@
 use rustc_hash::FxHashMap;
+use std::fs::{self, File};
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::io;
+use std::path::Path;
 
-use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
+use pumpkin_data::{packet::CURRENT_MC_VERSION, scoreboard::ScoreboardDisplaySlot};
+use pumpkin_nbt::{
+    NbtCompound,
+    nbt_compress::{read_gzip_compound_tag, write_gzip_compound_tag},
+    tag::NbtTag,
+};
 use pumpkin_protocol::{
     BClientPacket, ClientPacket, NumberFormat,
     bedrock::client::{
@@ -16,10 +24,13 @@ use pumpkin_protocol::{
     },
 };
 use pumpkin_util::text::{TextComponent, color::NamedColor};
+use pumpkin_world::world_info::data_files::minecraft_data_dir;
 use tracing::warn;
 
 use super::World;
 use crate::{entity::player::Player, net::bedrock::BedrockClient};
+
+const SCOREBOARD_FILE: &str = "scoreboard.dat";
 
 pub trait ScoreboardTarget: Send + Sync {
     fn send_editioned<J: ClientPacket + Sync, B: BClientPacket + Sync>(
@@ -125,6 +136,82 @@ impl Scoreboard {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    fn read_save_file(path: &Path) -> io::Result<Option<NbtCompound>> {
+        match File::open(path) {
+            Ok(file) => read_gzip_compound_tag(file)
+                .map(Some)
+                .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(super) fn load_teams(folder: &Path) -> io::Result<Self> {
+        let Some(root) = Self::read_save_file(&minecraft_data_dir(folder).join(SCOREBOARD_FILE))?
+        else {
+            return Ok(Self::default());
+        };
+        let data = root
+            .get_compound("data")
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Missing scoreboard data"))?;
+        let mut scoreboard = Self::default();
+        if data.get("Teams").is_some() {
+            let teams = data
+                .get_list("Teams")
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "Invalid team list"))?;
+            for entry in teams {
+                let team = entry
+                    .extract_compound()
+                    .and_then(Team::from_nbt)
+                    .ok_or_else(|| {
+                        io::Error::new(io::ErrorKind::InvalidData, "Invalid team entry")
+                    })?;
+                scoreboard.teams.insert(team.name.clone(), team);
+            }
+        }
+        Ok(scoreboard)
+    }
+
+    pub(super) fn save_teams(
+        folder: &Path,
+        data_version: i32,
+        mut teams: Vec<Team>,
+    ) -> io::Result<()> {
+        let directory = minecraft_data_dir(folder);
+        let path = directory.join(SCOREBOARD_FILE);
+        let mut root = Self::read_save_file(&path)?.unwrap_or_default();
+        let mut data = if root.is_empty() {
+            NbtCompound::new()
+        } else {
+            root.get_compound("data").cloned().ok_or_else(|| {
+                io::Error::new(io::ErrorKind::InvalidData, "Missing scoreboard data")
+            })?
+        };
+
+        teams.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        let teams: Vec<_> = teams
+            .iter()
+            .map(|team| NbtTag::Compound(team.to_nbt()))
+            .collect();
+        if data.get_list("Teams").unwrap_or_default() == teams {
+            return Ok(());
+        }
+
+        data.put_list("Teams", teams);
+        root.put_compound("data", data);
+        if root.get_int("DataVersion").is_none() {
+            root.put_int("DataVersion", data_version);
+        }
+
+        fs::create_dir_all(directory)?;
+        let temporary = path.with_extension("tmp");
+        let mut file = File::create(&temporary)?;
+        write_gzip_compound_tag(root, &mut file).map_err(io::Error::other)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(temporary, path)
     }
 
     #[must_use]
@@ -765,6 +852,15 @@ pub enum NameTagVisibility {
 }
 
 impl NameTagVisibility {
+    fn from_saved_name(name: &str) -> Self {
+        match name {
+            "never" => Self::Never,
+            "hideForOtherTeams" => Self::HideForOtherTeams,
+            "hideForOwnTeam" => Self::HideForOwnTeam,
+            _ => Self::Always,
+        }
+    }
+
     #[must_use]
     pub const fn to_str(&self) -> &'static str {
         match self {
@@ -785,6 +881,15 @@ pub enum CollisionRule {
 }
 
 impl CollisionRule {
+    fn from_saved_name(name: &str) -> Self {
+        match name {
+            "never" => Self::Never,
+            "pushOtherTeams" => Self::PushOtherTeams,
+            "pushOwnTeam" => Self::PushOwnTeam,
+            _ => Self::Always,
+        }
+    }
+
     #[must_use]
     pub const fn to_str(&self) -> &'static str {
         match self {
@@ -812,6 +917,84 @@ pub struct Team {
 impl Team {
     pub(crate) const ALLOW_FRIENDLY_FIRE: i8 = 0x01;
     pub(crate) const SEE_FRIENDLY_INVISIBLES: i8 = 0x02;
+
+    fn from_nbt(data: &NbtCompound) -> Option<Self> {
+        let name = data.get_string("Name")?.to_owned();
+        let mut options = 0;
+        if data.get_bool("AllowFriendlyFire").unwrap_or(true) {
+            options |= Self::ALLOW_FRIENDLY_FIRE;
+        }
+        if data.get_bool("SeeFriendlyInvisibles").unwrap_or(true) {
+            options |= Self::SEE_FRIENDLY_INVISIBLES;
+        }
+        Some(Self {
+            display_name: data.get("DisplayName").map_or_else(
+                || TextComponent::text(name.clone()),
+                TextComponent::from_nbt,
+            ),
+            name,
+            options,
+            nametag_visibility: NameTagVisibility::from_saved_name(
+                data.get_string("NameTagVisibility").unwrap_or("always"),
+            ),
+            collision_rule: CollisionRule::from_saved_name(
+                data.get_string("CollisionRule").unwrap_or("always"),
+            ),
+            color: data
+                .get_string("TeamColor")
+                .and_then(|color| NamedColor::try_from(color).ok())
+                .unwrap_or(NamedColor::White),
+            player_prefix: data
+                .get("MemberNamePrefix")
+                .map_or_else(TextComponent::empty, TextComponent::from_nbt),
+            player_suffix: data
+                .get("MemberNameSuffix")
+                .map_or_else(TextComponent::empty, TextComponent::from_nbt),
+            players: data
+                .get_list("Players")
+                .unwrap_or_default()
+                .iter()
+                .filter_map(NbtTag::extract_string)
+                .map(str::to_owned)
+                .collect(),
+        })
+    }
+
+    fn to_nbt(&self) -> NbtCompound {
+        let mut data = NbtCompound::new();
+        data.put_string("Name", self.name.clone());
+        data.put(
+            "DisplayName",
+            self.display_name
+                .to_nbt_tag_for_version(&CURRENT_MC_VERSION),
+        );
+        data.put_string("TeamColor", self.color.name().to_owned());
+        data.put_bool("AllowFriendlyFire", self.is_allow_friendly_fire());
+        data.put_bool("SeeFriendlyInvisibles", self.can_see_friendly_invisibles());
+        data.put(
+            "MemberNamePrefix",
+            self.player_prefix
+                .to_nbt_tag_for_version(&CURRENT_MC_VERSION),
+        );
+        data.put(
+            "MemberNameSuffix",
+            self.player_suffix
+                .to_nbt_tag_for_version(&CURRENT_MC_VERSION),
+        );
+        data.put_string(
+            "NameTagVisibility",
+            self.nametag_visibility.to_str().to_owned(),
+        );
+        data.put_string("CollisionRule", self.collision_rule.to_str().to_owned());
+        data.put_list(
+            "Players",
+            self.players
+                .iter()
+                .map(|name| NbtTag::String(name.clone().into_boxed_str()))
+                .collect(),
+        );
+        data
+    }
 
     #[must_use]
     pub const fn is_allow_friendly_fire(&self) -> bool {
