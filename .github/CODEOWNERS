@@ -18,7 +18,6 @@
 /crates/pumpkin-core/src/plugin/                                            @yunuservices @Phoenixxo @QuantumSegfault
 /crates/pumpkin-wasm-host/                                                  @yunuservices @Phoenixxo @QuantumSegfault
 /crates/pumpkin-wasm-host-common/                                           @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-wasm-host-v0_2/                                             @yunuservices @Phoenixxo @QuantumSegfault
 
 # --- Documentation ---
 *.md                                                                        @Q2297045667

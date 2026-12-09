@@ -102,7 +102,7 @@ impl PluginRuntime {
 
         let engine = new_engine(&path, StoreMode::Concurrent)?;
 
-        let linker = setup_linker_v0_2(&engine).map_err(PluginInitError::LinkerSetupFailed)?;
+        let linker = setup_linker(&engine).map_err(PluginInitError::LinkerSetupFailed)?;
 
         Ok(Self {
             engine,
@@ -152,15 +152,11 @@ impl PluginRuntime {
                     .instantiate_pre(&component)
                     .map_err(PluginInitError::ApiMismatch)?;
 
-                let plugin_pre = pumpkin_wasm_host_v0_2::prepare_plugin(&instance_pre)
-                    .map_err(PluginInitError::ApiMismatch)?;
+                let plugin_pre =
+                    crate::prepare_plugin(&instance_pre).map_err(PluginInitError::ApiMismatch)?;
 
-                let (plugin, store, metadata) = pumpkin_wasm_host_v0_2::init_plugin(
-                    engine,
-                    plugin_pre,
-                    &self.legacy_sync_reentry,
-                )
-                .await?;
+                let (plugin, store, metadata) =
+                    crate::init_plugin(engine, plugin_pre, &self.legacy_sync_reentry).await?;
                 (
                     Arc::new(plugin) as Arc<dyn Any + Send + Sync>,
                     store,
@@ -245,7 +241,7 @@ async fn init_native_v0_2_plugin(
             "failed to construct concurrent Wasmtime engine for native WIT: {error}"
         )))
     })?;
-    let (plugin, store) = pumpkin_wasm_host_v0_2::load_native_plugin(engine, path)?;
+    let (plugin, store) = crate::load_native_plugin(engine, path)?;
     let plugin = Arc::new(plugin);
 
     let store = concurrent_store::start_legacy_store(
@@ -314,9 +310,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
 ) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
     let path = path.as_ref();
     match pumpkin_native_wit::detect_native_wit_world_version(path) {
-        Some(version) if version.starts_with("0.2.") => {
-            v0_2_api_version(&version)?;
-        }
+        Some(version) if version.starts_with("0.2.") => {}
         Some(version) => return Err(PluginInitError::UnsupportedApiVersion(version)),
         None => {
             return Err(PluginInitError::UnsupportedApiVersion(
@@ -408,13 +402,13 @@ fn new_engine(cache_dir: &Path, mode: StoreMode) -> Result<Engine, PluginInitErr
     Engine::new(&config).map_err(PluginInitError::EngineCreationFailed)
 }
 
-fn setup_linker_v0_2(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
+fn setup_linker(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
     let mut linker = Linker::<PluginHostState>::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
     wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)?;
     wasmtime_wasi::p3::add_to_linker(&mut linker)?;
     wasmtime_wasi_http::p3::add_to_linker(&mut linker)?;
-    pumpkin_wasm_host_v0_2::add_to_linker(&mut linker)?;
+    crate::add_to_linker(&mut linker)?;
     Ok(linker)
 }
 
@@ -525,8 +519,8 @@ pub async fn on_load(
     }
 
     let is_native = matches!(wasm_plugin.api_version, PluginApiVersion::V0_2)
-        && guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&wasm_plugin.plugin_instance)
-            .is_ok_and(pumpkin_wasm_host_v0_2::Plugin::is_native);
+        && guest_exports::<crate::Plugin>(&wasm_plugin.plugin_instance)
+            .is_ok_and(crate::Plugin::is_native);
 
     let native_data_folder = if is_native {
         let data_folder = context.get_data_folder();
@@ -586,8 +580,7 @@ pub async fn on_load(
 
                 match api_version {
                     PluginApiVersion::V0_2 => {
-                        let plugin =
-                            guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&plugin_instance)?;
+                        let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
                         let context_res = guest.with(|mut store| store.data_mut().add(context))?;
 
                         plugin.call_on_load(&mut guest, context_res).await
@@ -619,8 +612,7 @@ pub async fn on_unload(
             Box::pin(async move {
                 match api_version {
                     PluginApiVersion::V0_2 => {
-                        let plugin =
-                            guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&plugin_instance)?;
+                        let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
                         let (context_res, context_rep) = guest.with(|mut store| {
                             let resource = store.data_mut().add(context)?;
                             let rep = resource.rep();
@@ -659,8 +651,7 @@ pub async fn handle_ipc_message(
             Box::pin(async move {
                 match api_version {
                     PluginApiVersion::V0_2 => {
-                        let plugin =
-                            guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&plugin_instance)?;
+                        let plugin = guest_exports::<crate::Plugin>(&plugin_instance)?;
                         plugin
                             .call_handle_ipc_message(&mut context, sender, message)
                             .await

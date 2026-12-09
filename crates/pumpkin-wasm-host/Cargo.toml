@@ -13,7 +13,6 @@ doctest = false
 pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true
 pumpkin-wasm-host-common.workspace = true
-pumpkin-wasm-host-v0_2 = { workspace = true }
 pumpkin-plugin-runtime.workspace = true
 tokio = { workspace = true, features = [
     "macros",
@@ -25,6 +24,21 @@ tracing.workspace = true
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 wasmtime-wasi-http = { workspace = true }
+
+pumpkin-config.workspace = true
+pumpkin-data = { workspace = true, features = ["default"] }
+pumpkin-inventory.workspace = true
+pumpkin-macros.workspace = true
+pumpkin-nbt.workspace = true
+pumpkin-protocol = { workspace = true, features = ["default"] }
+pumpkin-util.workspace = true
+pumpkin-world.workspace = true
+bytes.workspace = true
+rand.workspace = true
+serde_json.workspace = true
+sysinfo.workspace = true
+time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
+uuid.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true
