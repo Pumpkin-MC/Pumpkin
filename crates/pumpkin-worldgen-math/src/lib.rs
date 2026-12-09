@@ -48,7 +48,7 @@ mod tests {
     #[test]
     fn c_header_golden_vectors() {
         // Bit patterns printed by crates/pumpkin-worldgen-api/include/pumpkin_worldgen_math.h.
-        // .github/scripts/worldgen_math_parity.sh compares a much larger set in CI.
+        // .github/scripts/worldgen_header_parity.sh compares a much larger set in CI.
         let mut xoro = Xoroshiro128::from_seed(0x1234_5678_9ABC_DEF0);
         assert_eq!(xoro.next_u64(), 8_158_243_457_423_347_947);
         assert_eq!(xoro.next_u64(), 5_232_595_719_026_988_595);

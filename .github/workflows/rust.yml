@@ -137,8 +137,8 @@ jobs:
             wasm-tools validate "$RUNNER_TEMP/pumpkin-$version.wasm"
           done
 
-  worldgen_math_header:
-    name: Check `pumpkin_worldgen_math.h` parity
+  worldgen_c_headers:
+    name: Check worldgen C header parity
     needs: prepare
     if: contains(fromJSON(needs.prepare.outputs.affected_packages), 'pumpkin-worldgen-api')
     runs-on: ubuntu-latest
@@ -152,7 +152,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           shared-key: debug-${{ runner.os }}-${{ runner.arch }}
-      - run: .github/scripts/worldgen_math_parity.sh
+      - run: .github/scripts/worldgen_header_parity.sh
 
   test:
     name: Test (${{ matrix.name }})
