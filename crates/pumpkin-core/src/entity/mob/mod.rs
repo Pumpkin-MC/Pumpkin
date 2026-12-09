@@ -2241,6 +2241,11 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    /// See [`EntityBase::is_affected_by_blocks`].
+    fn mob_is_affected_by_blocks(&self) -> bool {
+        self.get_entity().is_affected_by_blocks()
+    }
+
     /// See [`EntityBase::on_flap`].
     fn mob_on_flap(&self) {}
 
@@ -3293,6 +3298,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn is_flapping(&self) -> bool {
         self.mob_is_flapping()
+    }
+
+    fn is_affected_by_blocks(&self) -> bool {
+        self.mob_is_affected_by_blocks()
     }
 
     fn on_flap(&self) {

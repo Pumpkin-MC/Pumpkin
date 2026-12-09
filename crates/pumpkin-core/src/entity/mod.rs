@@ -879,6 +879,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         false
     }
 
+    fn is_affected_by_blocks(&self) -> bool {
+        self.get_entity().is_affected_by_blocks()
+    }
+
     /// Vanilla `onFlap`.
     fn on_flap(&self) {}
 
@@ -3036,7 +3040,7 @@ impl Entity {
     // TODO: vanilla `applyEffectsFromBlocks` checks the blocks along every move of the tick,
     // not only the final box.
     pub fn tick_block_collisions(&self, caller: &dyn EntityBase) -> bool {
-        if !self.is_affected_by_blocks() {
+        if !caller.is_affected_by_blocks() {
             return false;
         }
 
