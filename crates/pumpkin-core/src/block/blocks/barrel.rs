@@ -1,13 +1,12 @@
 use std::sync::Arc;
 use std::sync::Mutex;
 
-use crate::block::{GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnPlaceArgs, PlacedArgs};
+use crate::block::{GetComparatorOutputArgs, GetScreenHandlerFactoryArgs, OnPlaceArgs};
 use crate::block::{
     registry::BlockActionResult,
     {BlockBehaviour, NormalUseArgs},
 };
 
-use crate::block::entities::barrel::BarrelBlockEntity;
 use crate::entity::EntityBase;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::block_properties::BarrelLikeProperties;
@@ -81,11 +80,6 @@ impl BlockBehaviour for BarrelBlock {
         let block_entity = args.world.get_block_entity(args.position)?;
         let inventory = block_entity.get_inventory()?;
         Some(Box::new(BarrelScreenFactory(inventory)))
-    }
-
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let barrel_block_entity = BarrelBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(barrel_block_entity));
     }
 
     fn get_comparator_output(&self, args: GetComparatorOutputArgs<'_>) -> Option<u8> {

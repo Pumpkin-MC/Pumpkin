@@ -1489,7 +1489,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             return Ok(Err("Unsupported or invalid block entity NBT".to_string()));
         };
 
-        let current = world_ref.get_block_entity(&internal_pos);
+        let current = world_ref.get_registered_block_entity(&internal_pos);
         // The block decides the block entity type, as in vanilla.
         if let Some(current) = &current
             && block_entity.resource_location() != current.resource_location()
@@ -1501,38 +1501,18 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             )));
         }
 
-        // Preserve custom persistent data (e.g. Bukkit PDC) on both live and pending paths.
-        if let Some(custom_data) = nbt
-            .get_compound("PumpkinCustomData")
-            .or_else(|| nbt.get_compound("BukkitValues"))
-        {
-            world_ref
-                .custom_block_entity_data
-                .insert(internal_pos, custom_data.clone());
-        } else {
-            world_ref.custom_block_entity_data.remove(&internal_pos);
-        }
-
         // A loaded block entity never reads the pending NBT again, so swap in
         // a new one like `/clone` does, which also sends it to clients.
         if current.is_some() {
             // Open screens hold the old block entity's inventory, and clicks
             // there would no longer reach the block.
             world_ref.close_container_screens_at(&internal_pos);
-            world_ref.add_block_entity(block_entity);
-            // Like vanilla `BlockEntity.setChanged`, so comparators see the change.
-            world_ref.update_neighbour_for_output_signal(
-                &internal_pos,
-                world_ref.get_block(&internal_pos),
-            );
-            return Ok(Ok(()));
         }
-
-        world_ref.add_block_entity(block_entity);
-        // Always persist raw caller NBT too: `add_block_entity` skips pending NBT when
-        // `chunk_data_nbt()` is `None` (e.g. chests) and otherwise drops save-only fields.
-        world_ref.add_block_entity_nbt(internal_pos, &nbt);
-        world_ref.close_container_screens_at(&internal_pos);
+        if !world_ref.restore_block_entity(current.as_ref(), &block_entity, &nbt) {
+            return Ok(Err(
+                "Block entity NBT could not be applied at this position".to_string(),
+            ));
+        }
         Ok(Ok(()))
     }
 
@@ -3184,6 +3164,191 @@ pub(crate) fn from_wit_biome(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use pumpkin_core::world::World as InternalWorld;
+    use pumpkin_data::Block;
+    use pumpkin_nbt::{Nbt, NbtCompound};
+    use pumpkin_world::chunk::ChunkData;
+    use std::path::{Path, PathBuf};
+
+    fn restore_test_world() -> (Arc<InternalWorld>, Arc<ChunkData>, PathBuf) {
+        use pumpkin_config::world::LevelConfig;
+        use pumpkin_core::block::registry::default_registry;
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::{level::Level, world_info::LevelData};
+
+        let folder =
+            std::env::temp_dir().join(format!("pumpkin-wit-restore-{}", uuid::Uuid::new_v4()));
+        let dimension = Dimension::OVERWORLD.clone();
+        let world = Arc::new(InternalWorld::load(
+            Level::from_root_folder(
+                &LevelConfig::default(),
+                folder.clone(),
+                0,
+                dimension.clone(),
+            ),
+            Arc::new(Arc::new(LevelData::default(Seed(0))).into()),
+            dimension,
+            default_registry(),
+            std::sync::Weak::new(),
+        ));
+        let chunk = ChunkData::empty_sync(0, 0);
+        world.level.loaded_chunks.insert(
+            pumpkin_util::math::vector2::Vector2::new(0, 0),
+            chunk.clone(),
+        );
+        (world, chunk, folder)
+    }
+
+    fn test_record(id: &str, position: BlockPos) -> NbtCompound {
+        let mut nbt = NbtCompound::new();
+        nbt.put_string("id", id.to_string());
+        nbt.put_int("x", position.0.x);
+        nbt.put_int("y", position.0.y);
+        nbt.put_int("z", position.0.z);
+        nbt
+    }
+
+    fn restore_through_wit(
+        host: &mut PluginHostState,
+        world: &Resource<World>,
+        position: BlockPos,
+        nbt: NbtCompound,
+    ) -> wasmtime::Result<Result<(), String>> {
+        pumpkin::plugin::world::HostWorld::set_block_entity_nbt(
+            host,
+            Resource::new_borrow(world.rep()),
+            WitBlockPos {
+                x: position.0.x,
+                y: position.0.y,
+                z: position.0.z,
+            },
+            Nbt::from(nbt).write_unnamed().to_vec(),
+        )
+    }
+
+    fn pending_record(chunk: &ChunkData, position: &BlockPos) -> Option<NbtCompound> {
+        chunk
+            .pending_block_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(position)
+            .cloned()
+    }
+
+    async fn remove_restore_test_world(
+        host: PluginHostState,
+        world: Arc<InternalWorld>,
+        folder: &Path,
+    ) -> std::io::Result<()> {
+        world.level.shutdown().await;
+        drop(host);
+        drop(world);
+        std::fs::remove_dir_all(folder)
+    }
+
+    #[tokio::test]
+    async fn wit_restore_rejects_incompatible_nbt_without_activating_saved_entities()
+    -> wasmtime::Result<()> {
+        let (world, chunk, folder) = restore_test_world();
+        let stone = BlockPos::new(8, 64, 8);
+        let barrel = BlockPos::new(9, 64, 8);
+        chunk.set_block_absolute_y(8, 64, 8, Block::STONE.default_state.id);
+        chunk.set_block_absolute_y(9, 64, 8, Block::BARREL.default_state.id);
+        let mut saved_barrel = test_record("minecraft:barrel", barrel);
+        let mut custom_data = NbtCompound::new();
+        custom_data.put_int("marker", 17);
+        saved_barrel.put_compound("BukkitValues", custom_data);
+        world.add_block_entity_nbt(barrel, &saved_barrel);
+        let barrel_was_pending = world.get_registered_block_entity(&barrel).is_none();
+
+        let mut host = PluginHostState::new();
+        let world_resource = host.add::<World>(world.clone())?;
+        let outcomes = [(stone, None), (barrel, Some(saved_barrel))].map(|(position, expected)| {
+            let mut nbt = test_record("minecraft:chest", position);
+            let mut plugin_data = NbtCompound::new();
+            plugin_data.put_int("marker", 99);
+            nbt.put_compound("BukkitValues", plugin_data);
+            let result = restore_through_wit(&mut host, &world_resource, position, nbt);
+            (
+                result,
+                pending_record(&chunk, &position),
+                expected,
+                world.custom_block_entity_data.contains_key(&position),
+                world.get_registered_block_entity(&position).is_some(),
+            )
+        });
+        remove_restore_test_world(host, world, &folder).await?;
+
+        assert!(barrel_was_pending);
+        for (result, pending, expected, has_custom_data, is_registered) in outcomes {
+            assert!(result?.is_err());
+            assert_eq!(pending, expected);
+            assert!(!has_custom_data);
+            assert!(!is_registered);
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wit_restore_replaces_raw_bedrock_actor_data_and_clears_legacy_custom_data()
+    -> wasmtime::Result<()> {
+        let (world, chunk, folder) = restore_test_world();
+        let position = BlockPos::new(8, 64, 8);
+        let bed = Block::RED_BED.default_state;
+        chunk.set_block_absolute_y(8, 64, 8, bed.id);
+        let was_vacant = world.get_registered_block_entity(&position).is_none();
+
+        let mut host = PluginHostState::new();
+        let world_resource = host.add::<World>(world.clone())?;
+        let mut nbt = test_record("minecraft:bed", position);
+        nbt.put_int("RawMarker", 17);
+        let mut custom_data = NbtCompound::new();
+        custom_data.put_int("marker", 31);
+        nbt.put_compound("BukkitValues", custom_data.clone());
+        let first_result = restore_through_wit(&mut host, &world_resource, position, nbt);
+        let first = world.get_registered_block_entity(&position);
+        let first_pending = pending_record(&chunk, &position);
+        let first_custom = world
+            .custom_block_entity_data
+            .get(&position)
+            .as_deref()
+            .cloned();
+
+        let mut nbt = test_record("minecraft:bed", position);
+        nbt.put_int("RawMarker", 29);
+        let second_result = restore_through_wit(&mut host, &world_resource, position, nbt);
+        let second = world.get_registered_block_entity(&position);
+        let second_pending = pending_record(&chunk, &position);
+        let has_custom_data = world.custom_block_entity_data.contains_key(&position);
+        remove_restore_test_world(host, world, &folder).await?;
+
+        assert!(!bed.has_block_entity());
+        assert!(was_vacant);
+        assert!(first_result?.is_ok());
+        let first = first.ok_or_else(|| wasmtime::Error::msg("missing restored bed"))?;
+        let pending =
+            first_pending.ok_or_else(|| wasmtime::Error::msg("missing restored bed record"))?;
+        assert_eq!(pending.get_int("RawMarker"), Some(17));
+        assert_eq!(
+            pending.get_compound("PumpkinCustomData"),
+            Some(&custom_data)
+        );
+        assert!(!pending.child_tags.contains_key("BukkitValues"));
+        assert_eq!(first_custom.as_ref(), Some(&custom_data));
+
+        assert!(second_result?.is_ok());
+        let second = second.ok_or_else(|| wasmtime::Error::msg("missing replacement bed"))?;
+        assert!(!Arc::ptr_eq(&first, &second));
+        let pending =
+            second_pending.ok_or_else(|| wasmtime::Error::msg("missing replacement bed record"))?;
+        assert_eq!(pending.get_int("RawMarker"), Some(29));
+        assert!(!pending.child_tags.contains_key("BukkitValues"));
+        assert!(!pending.child_tags.contains_key("PumpkinCustomData"));
+        assert!(!has_custom_data);
+        Ok(())
+    }
 
     #[test]
     fn wit_particle_ids_match_internal_particle_ids() {

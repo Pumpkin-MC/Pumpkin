@@ -710,8 +710,8 @@ impl EntityBase for AbstractMinecart {
                 theirs.apply(other_entity);
             }
         } else {
-            this.push_by(push * -1.0);
-            other_entity.push_by(push * 0.25);
+            self.push_by(push * -1.0);
+            other.push_by(push * 0.25);
         }
     }
 

@@ -106,15 +106,7 @@ fn on_place_chest_impl(args: &OnPlaceArgs<'_>) -> BlockStateId {
     chest_props.to_state_id(args.block)
 }
 
-fn placed_chest_impl<E: BlockEntity + 'static>(
-    args: &PlacedArgs<'_>,
-    create_entity: impl FnOnce(BlockPos) -> E,
-) {
-    if args.world.get_block_entity(args.position).is_none() {
-        let chest = create_entity(*args.position);
-        args.world.add_block_entity(Arc::new(chest));
-    }
-
+fn placed_chest_impl(args: &PlacedArgs<'_>) {
     let chest_props = ChestLikeProperties::from_state_id(args.state_id);
     let connected_towards = match chest_props.r#type {
         ChestType::Single => return,
@@ -441,7 +433,7 @@ impl BlockBehaviour for ChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        placed_chest_impl(&args, ChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
@@ -676,7 +668,7 @@ impl BlockBehaviour for CopperChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        placed_chest_impl(&args, ChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
@@ -741,8 +733,7 @@ impl BlockBehaviour for TrappedChestBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        use crate::block::entities::trapped_chest::TrappedChestBlockEntity;
-        placed_chest_impl(&args, TrappedChestBlockEntity::new);
+        placed_chest_impl(&args);
     }
 
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {

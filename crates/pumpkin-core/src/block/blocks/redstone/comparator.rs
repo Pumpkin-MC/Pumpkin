@@ -83,9 +83,6 @@ impl BlockBehaviour for ComparatorBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let comparator = ComparatorBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(comparator));
-
         RedstoneGateBlock::update_target(
             self,
             args.world,

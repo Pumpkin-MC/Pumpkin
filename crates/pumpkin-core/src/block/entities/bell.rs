@@ -309,8 +309,13 @@ mod tests {
 
         let pos = BlockPos::new(0, 64, 0);
         world.set_block_state(&pos, Block::BELL.default_state.id, BlockFlags::NOTIFY_ALL);
-        let bell = Arc::new(BellBlockEntity::new(pos));
-        world.add_block_entity(bell.clone());
+        let block_entity = world
+            .get_registered_block_entity(&pos)
+            .ok_or("placing the bell did not register a block entity")?;
+        let bell = block_entity
+            .as_any()
+            .downcast_ref::<BellBlockEntity>()
+            .ok_or("placing the bell registered the wrong block entity type")?;
 
         let near_raider = crate::entity::r#type::from_type(
             &EntityType::PILLAGER,

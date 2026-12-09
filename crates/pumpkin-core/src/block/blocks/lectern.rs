@@ -6,7 +6,7 @@ use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, EmitsRedstonePowerArgs, GetComparatorOutputArgs, GetRedstonePowerArgs,
     GetScreenHandlerFactoryArgs, NormalUseArgs, OnPlaceArgs, OnScheduledTickArgs,
-    OnStateReplacedArgs, PathComputationType, PlacedArgs, UseWithItemArgs,
+    OnStateReplacedArgs, PathComputationType, UseWithItemArgs,
 };
 use crate::world::World;
 use pumpkin_data::block_properties::LecternLikeProperties;
@@ -143,11 +143,6 @@ impl LecternBlock {
 }
 
 impl BlockBehaviour for LecternBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        let block_entity = LecternBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(block_entity));
-    }
-
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = LecternLikeProperties::default(args.block);
         props.facing = args
