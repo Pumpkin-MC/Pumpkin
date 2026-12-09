@@ -1,6 +1,6 @@
 //! Prints results as `name hex-bits` lines over the fixed input set of
 //! `crates/pumpkin-worldgen-api/tests/header_parity/parity.c`, which prints the same lines
-//! from the C header. `.github/scripts/worldgen_math_parity.sh` diffs the two.
+//! from the C header. `.github/scripts/worldgen_header_parity.sh` diffs the two.
 
 use std::io::{self, BufWriter, Write};
 
@@ -109,7 +109,6 @@ fn main() -> io::Result<()> {
         line("sd_sphere", f64_bits(sd_sphere(p, 1.0 + u * 4.0)))?;
         line("sd_box", f64_bits(sd_box(p, b)))?;
     }
-
     emit_edge_cases(&perlin, &mut line)?;
     drop(line);
     out.flush()
@@ -119,6 +118,9 @@ fn emit_edge_cases(
     perlin: &Perlin,
     line: &mut impl FnMut(&str, u64) -> io::Result<()>,
 ) -> io::Result<()> {
+    let zero = Vec3::new(0.0, 0.0, 0.0);
+    let one = Vec3::new(1.0, 1.0, 1.0);
+    let radii = Vec3::new(3.0, 1.5, 4.0);
     line("pos2_ref_pos", pos_hash_2d(42, 1, 1))?;
     line("pos2_ref_neg", pos_hash_2d(42, -1, -1))?;
     line("pos3_ref_pos", pos_hash_3d(42, 1, 3, 1))?;
@@ -158,5 +160,14 @@ fn emit_edge_cases(
     line(
         "fbm_zero_1025",
         f64_bits(Fbm::new(perlin, 1025).sample_2d(0.0, 0.0)),
+    )?;
+    line(
+        "sd_ellipsoid_inf",
+        f64_bits(sd_ellipsoid(Vec3::new(f64::INFINITY, 0.0, 0.0), one)),
+    )?;
+    line("sd_ellipsoid_zero", f64_bits(sd_ellipsoid(zero, radii)))?;
+    line(
+        "sd_capsule_axis",
+        f64_bits(sd_capsule(one, zero, radii, 0.5)),
     )
 }

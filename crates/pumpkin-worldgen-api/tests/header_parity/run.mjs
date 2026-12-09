@@ -1,4 +1,4 @@
-// Runs the freestanding wasm32 build of parity.c and prints its output.
+// Runs a freestanding wasm32 build of a header parity driver and prints its output.
 import { readFileSync } from "node:fs";
 
 const module = new WebAssembly.Module(readFileSync(process.argv[2]));

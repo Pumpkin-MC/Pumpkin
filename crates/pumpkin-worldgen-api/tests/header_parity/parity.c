@@ -1,8 +1,7 @@
 /*
  * Prints pumpkin_worldgen_math.h results as "name hex-bits" lines over a fixed input set.
  * The pumpkin-worldgen-math example `header_parity` prints the same lines from Rust, and
- * .github/scripts/worldgen_math_parity.sh diffs the two for native and wasm32 builds.
- * Builds hosted (main writes to stdout) or freestanding on wasm32 (exports the buffer).
+ * .github/scripts/worldgen_header_parity.sh diffs the two for native and wasm32 builds.
  */
 #if defined(__clang__) && defined(PUMPKIN_TEST_PRE_NO_FMA)
 #pragma STDC FP_CONTRACT OFF
@@ -16,30 +15,7 @@
 
 #define SAMPLES 2000u
 
-static char out[1u << 22];
-static uint32_t len;
-
-static void put_char(char c) {
-    if (len >= sizeof(out)) __builtin_trap();
-    out[len++] = c;
-}
-
-static void line(const char *name, uint64_t value) {
-    static const char HEX[] = "0123456789abcdef";
-    while (*name) put_char(*name++);
-    put_char(' ');
-    for (int shift = 60; shift >= 0; shift -= 4) {
-        put_char(HEX[(value >> shift) & 15u]);
-    }
-    put_char('\n');
-}
-
-static uint64_t f64_bits(double d) {
-    if (d != d) return UINT64_C(0x7FF8000000000000);
-    uint64_t u;
-    __builtin_memcpy(&u, &d, sizeof(u));
-    return u;
-}
+#include "driver.h"
 
 static uint64_t f32_bits(float f) {
     uint32_t u;
@@ -115,12 +91,15 @@ static void run(void) {
         line("sd_sphere", f64_bits(pumpkin_sd_sphere(p, 1.0 + u * 4.0)));
         line("sd_box", f64_bits(pumpkin_sd_box(p, box)));
     }
-
     /* Targeted edge cases: reflected odd coords, hypot(NaN,0) & ULP sphere, smootherstep, etc. */
     double nan_v = f64_from_bits(UINT64_C(0x7FF8000000000000));
     double inf_v = f64_from_bits(UINT64_C(0x7FF0000000000000));
     pumpkin_vec3 p56 = {5.0, 6.0, 0.0};
     pumpkin_vec3 pnan = {nan_v, 0.0, 0.0};
+    pumpkin_vec3 inf_x = {inf_v, 0.0, 0.0};
+    pumpkin_vec3 zero = {0.0, 0.0, 0.0};
+    pumpkin_vec3 one = {1.0, 1.0, 1.0};
+    pumpkin_vec3 radii = {3.0, 1.5, 4.0};
     line("pos2_ref_pos", pumpkin_pos_hash_2d(42u, 1, 1));
     line("pos2_ref_neg", pumpkin_pos_hash_2d(42u, -1, -1));
     line("pos3_ref_pos", pumpkin_pos_hash_3d(42u, 1, 3, 1));
@@ -134,22 +113,7 @@ static void run(void) {
     line("smoothstep_eq_nan", f64_bits(pumpkin_smoothstep(1.0, 1.0, nan_v)));
     line("remap_eq_nan", f64_bits(pumpkin_remap(nan_v, 1.0, 1.0, 0.0, 10.0)));
     line("fbm_zero_1025", f64_bits(pumpkin_fbm_perlin_2d(&perlin, 0.0, 0.0, 1025u, 2.0, 0.5)));
+    line("sd_ellipsoid_inf", f64_bits(pumpkin_sd_ellipsoid(inf_x, one)));
+    line("sd_ellipsoid_zero", f64_bits(pumpkin_sd_ellipsoid(zero, radii)));
+    line("sd_capsule_axis", f64_bits(pumpkin_sd_capsule(one, zero, radii, 0.5)));
 }
-
-#if defined(__wasm__) && !defined(__wasi__)
-__attribute__((export_name("parity_run"))) const char *parity_run(void) {
-    run();
-    return out;
-}
-
-__attribute__((export_name("parity_len"))) uint32_t parity_len(void) {
-    return len;
-}
-#else
-#include <stdio.h>
-
-int main(void) {
-    run();
-    return fwrite(out, 1, len, stdout) == len ? 0 : 1;
-}
-#endif
