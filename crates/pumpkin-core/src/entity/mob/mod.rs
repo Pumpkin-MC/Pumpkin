@@ -2421,6 +2421,10 @@ pub trait Mob: EntityBase + Send + Sync {
         None
     }
 
+    fn set_inventory_slot(&self, _slot: usize, _stack: ItemStack) -> bool {
+        false
+    }
+
     fn can_replace_current_item(
         &self,
         new_item: &ItemStack,
