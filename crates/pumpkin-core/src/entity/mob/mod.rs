@@ -2254,6 +2254,11 @@ pub trait Mob: EntityBase + Send + Sync {
         self.default_can_use_portal()
     }
 
+    /// See [`EntityBase::is_affected_by_blocks`].
+    fn mob_is_affected_by_blocks(&self) -> bool {
+        self.get_entity().is_affected_by_blocks()
+    }
+
     /// See [`EntityBase::on_flap`].
     fn mob_on_flap(&self) {}
 
@@ -2432,6 +2437,10 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn get_preferred_weapon_type(&self) -> Option<&'static pumpkin_data::tag::Tag> {
         None
+    }
+
+    fn set_inventory_slot(&self, _slot: usize, _stack: ItemStack) -> bool {
+        false
     }
 
     fn can_replace_current_item(
@@ -3310,6 +3319,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn can_use_portal(&self) -> bool {
         self.mob_can_use_portal()
+    }
+
+    fn is_affected_by_blocks(&self) -> bool {
+        self.mob_is_affected_by_blocks()
     }
 
     fn on_flap(&self) {
