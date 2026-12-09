@@ -688,7 +688,7 @@ mod tests {
     use wasm_encoder::{ComponentBuilder, ComponentExportKind, ComponentTypeRef, InstanceType};
 
     use super::{
-        PluginApiVersion, PluginInitError, SocketPolicy, permissions, plugin_api_version,
+        PluginInitError, SocketPolicy, permissions, plugin_api_version,
         socket_policy_for_permissions,
     };
 
