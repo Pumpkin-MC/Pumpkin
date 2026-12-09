@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone",
+  "max_ticks": 160,
+  "setup_ticks": 0
+}

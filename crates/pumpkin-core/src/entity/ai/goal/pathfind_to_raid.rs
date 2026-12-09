@@ -112,17 +112,29 @@ impl Goal for PathfindToRaidGoal {
                 .store(current_age + 20, std::sync::atomic::Ordering::Relaxed);
 
             let bb = entity.bounding_box.load().expand(16.0, 16.0, 16.0);
-            let nearby = world.get_entities_at_box(&bb);
+            // `has_active_raid` locks the raids, so filter before taking the lock.
+            let mut recruits = world.get_entities_at_box(&bb);
+            recruits.retain(|cand| {
+                cand.get_entity().entity_id != entity.entity_id
+                    && cand
+                        .get_mob()
+                        .and_then(Mob::as_raider)
+                        .is_some_and(|raider| !raider.has_active_raid() && raider.can_join_raid())
+            });
 
-            for cand in nearby {
-                if cand.get_entity().entity_id != entity.entity_id
-                    && let Some(cand_mob) = cand.get_mob()
-                    && let Some(cand_raider) = cand_mob.as_raider()
-                    && !cand_raider.has_active_raid()
-                    && cand_raider.can_join_raid()
-                {
-                    cand_raider.get_raider_data().raid_id.store(Some(raid_id));
+            if !recruits.is_empty()
+                && let Some(raid) = world
+                    .raids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get_mut(raid_id)
+                && raid.is_active()
+            {
+                let wave = raid.get_groups_spawned();
+                for recruit in &recruits {
+                    raid.join_raid(wave, recruit.get_entity().entity_uuid, recruit);
                 }
+                raid.update_bossbar(&world);
             }
         }
 
@@ -152,5 +164,63 @@ impl Goal for PathfindToRaidGoal {
                     ));
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::world;
+    use crate::entity::mob::raider::Raider;
+    use crate::entity::r#type::from_type;
+    use crate::world::raid::Raid;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::{Difficulty, math::position::BlockPos};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn recruits_count_in_the_current_wave() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let [member, recruit] = [0.5, 3.5].map(|x| {
+            let vindicator = from_type(
+                &EntityType::VINDICATOR,
+                Vector3::new(x, 64.0, 0.5),
+                &world,
+                Uuid::new_v4(),
+            );
+            world.add_entity_silent(vindicator.clone());
+            vindicator
+        });
+        let mut raid = Raid::new(1, BlockPos::new(0, 64, 0), Difficulty::Hard);
+        raid.groups_spawned = 2;
+        raid.join_raid(2, member.get_entity().entity_uuid, &member);
+        world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .raid_map
+            .insert(1, raid);
+        if let Some(raider) = recruit.get_mob().and_then(Mob::as_raider) {
+            raider.set_can_join_raid(true);
+        }
+
+        if let Some(mob) = member.get_mob() {
+            PathfindToRaidGoal::default().tick(mob);
+        }
+
+        {
+            let raids = world
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let raid = raids.get(1).ok_or("raid is gone")?;
+            assert!(raid.group_raider_map[&2].contains(&recruit.get_entity().entity_uuid));
+            assert_eq!(raid.get_total_raiders_alive(), 2);
+        };
+        let recruit = recruit.get_mob().and_then(Mob::as_raider);
+        assert_eq!(recruit.map(Raider::get_wave), Some(2));
+        world.level.shutdown().await;
+        Ok(())
     }
 }

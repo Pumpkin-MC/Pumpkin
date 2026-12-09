@@ -136,6 +136,26 @@ impl BoundingBox {
         self.expand_all(-value)
     }
 
+    /// Moves each boundary one floating-point step inward, like vanilla `AABB.nextDeflated`.
+    #[must_use]
+    pub const fn next_deflated(&self) -> Self {
+        let min = Vector3::new(
+            self.min.x.next_up(),
+            self.min.y.next_up(),
+            self.min.z.next_up(),
+        );
+        let max = Vector3::new(
+            self.max.x.next_down(),
+            self.max.y.next_down(),
+            self.max.z.next_down(),
+        );
+        // AABB's constructor orders the bounds even when a dimension is zero.
+        Self::new(
+            Vector3::new(min.x.min(max.x), min.y.min(max.y), min.z.min(max.z)),
+            Vector3::new(min.x.max(max.x), min.y.max(max.y), min.z.max(max.z)),
+        )
+    }
+
     /// Returns a new bounding box shifted to a specific block position.
     ///
     /// # Arguments
@@ -597,6 +617,23 @@ mod tests {
             Vector3::new(min.0, min.1, min.2),
             Vector3::new(max.0, max.1, max.2),
         )
+    }
+
+    #[test]
+    fn next_deflated_excludes_touching_blocks_but_keeps_thin_overlap() {
+        let touching = bb((1.0, 0.0, -2.0), (2.0, 1.0, -1.0)).next_deflated();
+        assert_eq!(BlockPos::floored_v(touching.min), BlockPos::new(1, 0, -2));
+        assert_eq!(BlockPos::floored_v(touching.max), BlockPos::new(1, 0, -2));
+
+        let overlapping = bb((1.0 - 1.0e-8, 0.0, -2.0), (2.0 + 1.0e-8, 1.0, -1.0)).next_deflated();
+        assert_eq!(
+            BlockPos::floored_v(overlapping.min),
+            BlockPos::new(0, 0, -2)
+        );
+        assert_eq!(
+            BlockPos::floored_v(overlapping.max),
+            BlockPos::new(2, 0, -2)
+        );
     }
 
     #[test]

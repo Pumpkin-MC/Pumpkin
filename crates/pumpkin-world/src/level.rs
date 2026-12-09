@@ -231,6 +231,7 @@ impl Level {
         let seed = Seed(world_gen.seed());
         let dim_min_y = dimension.min_y;
         let dim_height = dimension.height;
+        crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
         let (namespace, name) = match dimension.minecraft_name.split_once(':') {
             Some((ns, n)) => (ns, n),
             None => ("minecraft", dimension.minecraft_name),

@@ -293,6 +293,10 @@ impl EntityBase for FishingBobberEntity {
         None
     }
 
+    fn can_use_portal(&self) -> bool {
+        false
+    }
+
     fn cast_any(&self) -> &dyn std::any::Any {
         self
     }

@@ -481,6 +481,7 @@ interface player {
         v-1-26-30,
         v-1-26-51,
         v-1-26-60,
+        v-1-26-70,
         unknown,
     }
 

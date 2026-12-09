@@ -663,6 +663,18 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:villager_stays_when_player_is_far" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/villager_stays_when_player_is_far.json"
         )),
+        "pumpkin:vindicator_ignores_baby_villager" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_ignores_baby_villager.json"
+        )),
+        "pumpkin:vindicator_ignores_dropped_items" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_ignores_dropped_items.json"
+        )),
+        "pumpkin:vindicator_johnny_attacks_non_player_mobs" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_johnny_attacks_non_player_mobs.json"
+        )),
+        "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/vindicator_without_johnny_name_leaves_mobs_alone.json"
+        )),
         "pumpkin:wall_connects_to_fence_gate" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/wall_connects_to_fence_gate.json"
         )),
@@ -937,6 +949,10 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:trapdoor_wooden_variants_redstone",
         "pumpkin:tripwire_entity_collision",
         "pumpkin:villager_stays_when_player_is_far",
+        "pumpkin:vindicator_ignores_baby_villager",
+        "pumpkin:vindicator_ignores_dropped_items",
+        "pumpkin:vindicator_johnny_attacks_non_player_mobs",
+        "pumpkin:vindicator_without_johnny_name_leaves_mobs_alone",
         "pumpkin:wall_connects_to_fence_gate",
         "pumpkin:wall_connects_to_iron_bars_and_glass_pane",
         "pumpkin:wall_corner_raises_center_post",

@@ -2954,7 +2954,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "clap",
  "console-subscriber",
@@ -2976,7 +2976,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-api-macros"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "proc-macro-error2",
  "proc-macro2",
@@ -2986,7 +2986,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-auth"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "base64 0.23.1",
  "crypto-bigint",
@@ -3006,7 +3006,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-codecs"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "serde_json",
  "tracing",
@@ -3014,7 +3014,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-codegen"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -3037,7 +3037,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-command"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "pumpkin-codecs",
  "pumpkin-data",
@@ -3052,7 +3052,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-config"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "pumpkin-util",
  "rand 0.10.3",
@@ -3066,7 +3066,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-core"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "aes 0.9.4",
  "arc-swap",
@@ -3128,7 +3128,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-data"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "crc32c",
  "criterion",
@@ -3147,7 +3147,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-fuzzer"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "clap",
  "colored",
@@ -3157,7 +3157,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-gametest"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "async-trait",
  "pumpkin-data",
@@ -3173,7 +3173,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-headless-client-bot"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
  "pumpkin-config",
@@ -3192,7 +3192,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-inventory"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "pumpkin-data",
  "pumpkin-nbt",
@@ -3206,7 +3206,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-macros"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "heck",
  "proc-macro-error2",
@@ -3217,7 +3217,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-native-wit"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "libloading",
  "object",
@@ -3231,7 +3231,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-native-wit-macro"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "anyhow",
  "heck",
@@ -3245,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-nbt"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
  "criterion",
@@ -3259,7 +3259,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-api"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "postcard",
  "serde_json",
@@ -3270,7 +3270,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-api-v0_2"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "postcard",
  "serde_json",
@@ -3283,7 +3283,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-runtime"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -3295,7 +3295,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-utils"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -3313,7 +3313,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-protocol"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
@@ -3334,7 +3334,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-scheduler"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -3344,7 +3344,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-util"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
  "colored",
@@ -3365,7 +3365,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-wasm-host"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "pumpkin-core",
  "pumpkin-native-wit",
@@ -3384,7 +3384,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-wasm-host-common"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -3412,7 +3412,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-wasm-host-v0_1"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
  "pumpkin-config",
@@ -3437,7 +3437,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-wasm-host-v0_2"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "bytes",
  "crossbeam",
@@ -3466,7 +3466,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-world"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "arc-swap",
  "bitflags 2.13.2",
@@ -3501,7 +3501,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-worldgen-api"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "tracing",
 ]

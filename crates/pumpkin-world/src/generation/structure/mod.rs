@@ -66,8 +66,7 @@ fn generate_structure_position_checked(
                 .filter(|pos| is_valid_biome(pos.start_pos))
         }
         StructureKeys::SwampHut => {
-            SwampHutGenerator::get_structure_position(&SwampHutGenerator, context)
-                .filter(|pos| is_valid_biome(pos.start_pos))
+            SwampHutGenerator.get_structure_position_checked(context, is_valid_biome)
         }
         StructureKeys::Stronghold => {
             StrongholdGenerator::get_structure_position(&StrongholdGenerator, context)
