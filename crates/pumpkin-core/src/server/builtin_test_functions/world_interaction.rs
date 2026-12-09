@@ -1,6 +1,6 @@
 use pumpkin_data::{
-    Block, Enchantment, block_properties::OakTrapdoorLikeProperties, damage::DamageType,
-    entity::EntityType, item::Item, item_stack::ItemStack,
+    Block, Enchantment, block_properties::OakTrapdoorLikeProperties, entity::EntityType,
+    item::Item, item_stack::ItemStack,
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_util::{
@@ -156,9 +156,8 @@ pub(super) async fn test_mining_infested_stone_releases_silverfish(
         async move {
             test.assert_true(
                 player.living_entity.health.load() < initial_health
-                    && player.living_entity.get_last_damage_source()
-                        == Some((DamageType::MOB_ATTACK, id)),
-                "The released silverfish has not attacked the miner",
+                    && player.living_entity.get_last_hurt_by_mob_id() == Some(id),
+                "Expected the miner to take damage and remember the released silverfish as its attacker",
             )
         }
     })?;

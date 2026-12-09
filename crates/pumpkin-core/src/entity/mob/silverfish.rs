@@ -75,6 +75,10 @@ impl Mob for SilverfishEntity {
         }
     }
 
+    fn do_hurt_target(&self, target: &dyn EntityBase) -> bool {
+        self.entity.try_attack(self, target)
+    }
+
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {
         self.play_entity_sound(Sound::EntitySilverfishStep, 0.15, 1.0);
     }
