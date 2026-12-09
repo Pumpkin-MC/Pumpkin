@@ -26,15 +26,21 @@ check() {
 strict=(-std=c99 -pedantic -Wall -Wextra -Wconversion -Werror -O2 -I "$include")
 
 gcc "${strict[@]}" -ffp-contract=off -fsanitize=undefined,address -fno-sanitize-recover=all \
-    "$driver/parity.c" -o "$out/gcc"
+    "$driver/parity.c" -o "$out/gcc" -lm
 "$out/gcc" > "$out/gcc.txt"
 check gcc
 
-# No -ffp-contract flag: the header's pragma has to keep clang from fusing into FMA.
+# No -ffp-contract flag: the header's per-function pragma has to keep clang from fusing into FMA.
 clang -std=gnu99 -Wall -Wextra -Werror -O2 -march=native -I "$include" \
-    "$driver/parity.c" -o "$out/clang"
+    "$driver/parity.c" -o "$out/clang" -lm
 "$out/clang" > "$out/clang.txt"
 check clang
+
+# Also verify including the header does not clobber a caller's file-scope FP_CONTRACT OFF.
+clang -std=gnu99 -Wall -Wextra -Werror -O2 -march=native -DPUMPKIN_TEST_PRE_NO_FMA -I "$include" \
+    "$driver/parity.c" -o "$out/clang_pre" -lm
+"$out/clang_pre" > "$out/clang_pre.txt"
+check clang_pre
 
 g++ -std=c++11 -Wall -Wextra -Werror -fsyntax-only -x c++ -I "$include" "$driver/parity.c"
 

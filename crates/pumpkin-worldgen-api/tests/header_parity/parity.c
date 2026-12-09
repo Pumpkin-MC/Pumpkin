@@ -4,12 +4,15 @@
  * .github/scripts/worldgen_math_parity.sh diffs the two for native and wasm32 builds.
  * Builds hosted (main writes to stdout) or freestanding on wasm32 (exports the buffer).
  */
-/* Set FP_CONTRACT OFF before including the header so Clang verifies the header preserves it. */
-#if defined(__clang__)
+#if defined(__clang__) && defined(PUMPKIN_TEST_PRE_NO_FMA)
 #pragma STDC FP_CONTRACT OFF
 #endif
 
 #include "pumpkin_worldgen_math.h"
+
+#if defined(__clang__) && !defined(PUMPKIN_TEST_PRE_NO_FMA)
+#pragma STDC FP_CONTRACT OFF
+#endif
 
 #define SAMPLES 2000u
 
