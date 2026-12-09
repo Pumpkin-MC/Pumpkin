@@ -432,7 +432,7 @@ impl WitherEntity {
                 );
 
                 if !entity.silent.load(Ordering::Relaxed) {
-                    world.sync_world_event(
+                    world.sync_global_world_event(
                         WorldEvent::SoundWitherBossSpawn,
                         entity.block_pos.load(),
                         0,
@@ -595,6 +595,10 @@ impl Mob for WitherEntity {
     }
 
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        false
+    }
+
+    fn mob_can_use_portal(&self) -> bool {
         false
     }
 
