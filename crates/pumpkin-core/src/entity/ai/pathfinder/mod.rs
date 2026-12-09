@@ -612,27 +612,17 @@ impl PathNavigation {
     ) -> bool {
         self.has_pending_path = false;
         self.current_goal = None;
-        let Some(new_path) = path else {
+        let Some(mut new_path) = path else {
             self.path = None;
             self.is_idle.store(true, Ordering::Relaxed);
             return false;
         };
-        if new_path.same_as(self.path.as_ref()) {
-            self.target_pos = Some(new_path.get_target());
-            if let Some(existing) = &mut self.path {
-                // Keep a searched path's pre-scan sequence so concurrent block changes still
-                // invalidate it; stamp the current sequence for caller-built routes.
-                existing.world_change = new_path.world_change.or_else(|| {
-                    let world = entity.entity.world.load();
-                    Some((
-                        world.uuid,
-                        world.navigation_change_sequence.load(Ordering::Acquire),
-                    ))
-                });
-            }
-        } else {
-            self.install_path(new_path, entity);
+        if new_path.same_as(self.path.as_ref())
+            && let Some(existing) = &self.path
+        {
+            new_path.set_next_node_index(existing.get_next_node_index());
         }
+        self.install_path(new_path, entity);
         if self.path.as_ref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
             return false;
@@ -2222,13 +2212,27 @@ impl PathNavigationTrait for WallClimberNavigation {
     }
 
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
-        let fallback = path.as_ref().map(|new_path| {
-            new_path
-                .requested_target
-                .unwrap_or_else(|| new_path.get_target())
+        let fallback = path.as_ref().and_then(|new_path| {
+            (new_path.get_node_count() > 0).then(|| {
+                new_path
+                    .requested_target
+                    .unwrap_or_else(|| new_path.get_target())
+            })
         });
         let moved = self.inner.move_to_path(path, speed, entity);
-        self.path_to_position = if moved { fallback } else { None };
+        if moved {
+            self.path_to_position = fallback;
+        } else if fallback.is_some()
+            && self
+                .inner
+                .get_path()
+                .is_some_and(|installed| installed.get_node_count() > 0)
+        {
+            self.path_to_position = fallback;
+            self.inner.inner.speed_modifier = speed;
+        } else {
+            self.path_to_position = None;
+        }
         moved
     }
 
@@ -3264,6 +3268,7 @@ mod tests {
             .ok_or("missing installed path")?
             .set_next_node_index(1);
 
+        let new_target = BlockPos::new(5, 64, 0);
         let mut recomputed_nodes = vec![
             Node::new(BlockPos::new(0, 64, 0)),
             Node::new(BlockPos::new(1, 64, 0)),
@@ -3271,12 +3276,17 @@ mod tests {
         ];
         recomputed_nodes[1].g = 3.5;
         recomputed_nodes[2].f = 9.0;
-        let recomputed = Path::new(recomputed_nodes, target, true);
+        let recomputed = Path::new(recomputed_nodes, new_target, false);
         assert!(navigation.move_to_path(Some(recomputed.clone()), 1.0, &living));
         assert_eq!(
             navigation.get_path().map(Path::get_next_node_index),
             Some(1),
             "equivalent route must preserve next_node_index"
+        );
+        assert_eq!(navigation.get_target_pos(), Some(new_target));
+        assert_eq!(
+            navigation.get_path().map(Path::get_target),
+            Some(new_target)
         );
 
         navigation
@@ -3364,6 +3374,18 @@ mod tests {
             &living,
         ));
         assert_eq!(navigation.path_to_position, Some(replacement));
+
+        // Finishing a non-empty ground route and re-installing an equivalent route to an elevated
+        // destination must keep the elevated fallback and requested speed.
+        navigation
+            .get_path_mut()
+            .ok_or("missing installed route")?
+            .set_next_node_index(1);
+        let mut elevated_same = Path::new(vec![Node::new(replacement)], replacement, false);
+        elevated_same.requested_target = Some(destination);
+        assert!(!navigation.move_to_path(Some(elevated_same), 1.5, &living));
+        assert_eq!(navigation.path_to_position, Some(destination));
+        assert_eq!(navigation.get_speed_modifier(), 1.5);
 
         // A rejected (empty) path must clear the fallback so is_done() becomes true.
         assert!(!navigation.move_to_path(Some(Path::empty(destination)), 1.0, &living));
