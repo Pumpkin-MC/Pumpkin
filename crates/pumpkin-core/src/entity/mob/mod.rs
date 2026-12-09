@@ -1791,7 +1791,11 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn requires_custom_persistence(&self) -> bool {
         let entity = self.get_entity();
-        entity.has_vehicle() || entity.is_leashed()
+        entity.has_vehicle()
+            || entity.is_leashed()
+            || self
+                .as_raider()
+                .is_some_and(raider::Raider::has_active_raid)
     }
 
     /// Whether daylight burns this mob. Default: entity tag `burn_in_daylight`.
@@ -1862,7 +1866,16 @@ pub trait Mob: EntityBase + Send + Sync {
         self.get_entity().is_sneaking()
     }
 
-    fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
+        if self
+            .as_raider()
+            .is_some_and(raider::Raider::has_active_raid)
+        {
+            return false;
+        }
+        if let Some(patrol) = self.as_patrolling_monster() {
+            return !patrol.is_patrolling() || distance_sq > 16_384.0;
+        }
         self.as_animal().is_none()
     }
 
@@ -2323,6 +2336,11 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     fn pick_up_item(&self, item: &crate::entity::item::ItemEntity) {
+        if let Some(raider) = self.as_raider()
+            && raider::try_pick_up_raid_banner(raider, item)
+        {
+            return;
+        }
         equipment::pick_up_item_as_equipment(self, item);
     }
 
@@ -3451,6 +3469,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
             return;
         }
 
+        if let Some(raider) = self.as_raider() {
+            raider::tick_raider(raider);
+        }
         mob_entity.living_entity.tick(caller, server);
         self.post_tick();
         if mob_entity.living_entity.entity.tick_count.load(Relaxed)
@@ -3501,6 +3522,9 @@ impl<T: Mob + Send + 'static> EntityBase for T {
         );
         self.post_damage_with_context(damage_type, source, cause);
         if damaged {
+            if let Some(raider) = self.as_raider() {
+                raider::on_raider_damaged(raider, cause.or(source));
+            }
             return self.on_damage_with_context(damage_type, source, cause);
         }
         damaged

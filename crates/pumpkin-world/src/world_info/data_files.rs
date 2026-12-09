@@ -17,6 +17,7 @@ use crate::world_info::{
 // Vanilla ChunkMap.FORCED_TICKET_LEVEL is the entity-ticking level (31 in 26.3).
 const FORCED_TICKET_LEVEL: i32 = 31;
 const CHUNK_TICKETS_FILE: &str = "chunk_tickets.dat";
+const RAIDS_FILE: &str = "raids.dat";
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
 pub struct DataFileRoot<T> {
@@ -934,4 +935,226 @@ pub fn write_stopwatches_stub(
     let file = File::create(&path)?;
     pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, file)
         .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct RaidSaveEntry {
+    pub id: i32,
+    pub started: bool,
+    pub active: bool,
+    pub ticks_active: i64,
+    pub raid_omen_level: i32,
+    pub groups_spawned: i32,
+    pub cooldown_ticks: i32,
+    pub post_raid_ticks: i32,
+    pub total_health: f32,
+    pub group_count: i32,
+    pub status: String,
+    pub center: [i32; 3],
+    pub heroes_of_the_village: Vec<uuid::Uuid>,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct RaidsData {
+    pub raids: Vec<RaidSaveEntry>,
+    pub next_id: i32,
+    pub tick: i32,
+}
+
+impl Default for RaidsData {
+    fn default() -> Self {
+        Self {
+            raids: Vec::new(),
+            next_id: 1,
+            tick: 0,
+        }
+    }
+}
+
+const fn uuid_to_int_array(uuid: uuid::Uuid) -> [i32; 4] {
+    let bits = uuid.as_u128();
+    [
+        (bits >> 96) as i32,
+        (bits >> 64) as i32,
+        (bits >> 32) as i32,
+        bits as i32,
+    ]
+}
+
+fn int_array_to_uuid(arr: &[i32]) -> Option<uuid::Uuid> {
+    if arr.len() != 4 {
+        return None;
+    }
+    let bits = (u128::from(arr[0] as u32) << 96)
+        | (u128::from(arr[1] as u32) << 64)
+        | (u128::from(arr[2] as u32) << 32)
+        | u128::from(arr[3] as u32);
+    Some(uuid::Uuid::from_u128(bits))
+}
+
+fn parse_raid_entry(compound: &NbtCompound) -> Option<RaidSaveEntry> {
+    let center = match compound.get_int_array("center") {
+        Some([x, y, z]) => [*x, *y, *z],
+        _ => return None,
+    };
+    let heroes_of_the_village = compound
+        .get_list("heroes_of_the_village")
+        .map(|list| {
+            list.iter()
+                .filter_map(|tag| match tag {
+                    NbtTag::IntArray(arr) => int_array_to_uuid(arr),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
+    Some(RaidSaveEntry {
+        id: compound.get_int("id")?,
+        started: compound.get_bool("started")?,
+        active: compound.get_bool("active")?,
+        ticks_active: compound.get_long("ticks_active")?,
+        raid_omen_level: compound.get_int("raid_omen_level")?,
+        groups_spawned: compound.get_int("groups_spawned")?,
+        cooldown_ticks: compound.get_int("cooldown_ticks")?,
+        post_raid_ticks: compound.get_int("post_raid_ticks")?,
+        total_health: compound.get_float("total_health")?,
+        group_count: compound.get_int("group_count")?,
+        status: compound.get_string("status")?.to_string(),
+        center,
+        heroes_of_the_village,
+    })
+}
+
+/// Reads persistent raids for one dimension from `data/minecraft/raids.dat` (vanilla `Raids.CODEC`).
+#[must_use]
+pub fn read_raids(dimension_folder: &Path) -> RaidsData {
+    let path = minecraft_data_dir(dimension_folder).join(RAIDS_FILE);
+    let file = match File::open(&path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return RaidsData::default(),
+        Err(error) => {
+            warn!("Failed to open {}: {error}", path.display());
+            return RaidsData::default();
+        }
+    };
+    let root = match read_gzip_compound_tag(file) {
+        Ok(root) => root,
+        Err(error) => {
+            warn!("Failed to parse {}: {error}", path.display());
+            return RaidsData::default();
+        }
+    };
+    let Some(data) = root.get_compound("data") else {
+        warn!("{} missing 'data' compound, using defaults", path.display());
+        return RaidsData::default();
+    };
+    let raids = data
+        .get_list("raids")
+        .map(|list| {
+            list.iter()
+                .filter_map(|tag| match tag {
+                    NbtTag::Compound(compound) => parse_raid_entry(compound),
+                    _ => None,
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    RaidsData {
+        raids,
+        next_id: data.get_int("next_id").unwrap_or(1),
+        tick: data.get_int("tick").unwrap_or(0),
+    }
+}
+
+/// Saves persistent raids for one dimension to `data/minecraft/raids.dat` (vanilla `Raids.CODEC`).
+pub fn write_raids(dimension_folder: &Path, data: &RaidsData) -> Result<(), WorldInfoError> {
+    let directory = ensure_minecraft_data_dir(dimension_folder)?;
+    let path = directory.join(RAIDS_FILE);
+    let temporary = directory.join(format!("raids.dat.{}.tmp", uuid::Uuid::new_v4()));
+
+    let mut raids_list = Vec::with_capacity(data.raids.len());
+    for entry in &data.raids {
+        let mut compound = NbtCompound::new();
+        compound.put_int("id", entry.id);
+        compound.put_bool("started", entry.started);
+        compound.put_bool("active", entry.active);
+        compound.put_long("ticks_active", entry.ticks_active);
+        compound.put_int("raid_omen_level", entry.raid_omen_level);
+        compound.put_int("groups_spawned", entry.groups_spawned);
+        compound.put_int("cooldown_ticks", entry.cooldown_ticks);
+        compound.put_int("post_raid_ticks", entry.post_raid_ticks);
+        compound.put_float("total_health", entry.total_health);
+        compound.put_int("group_count", entry.group_count);
+        compound.put_string("status", entry.status.clone());
+        compound.put("center", NbtTag::IntArray(entry.center.to_vec()));
+        let heroes: Vec<NbtTag> = entry
+            .heroes_of_the_village
+            .iter()
+            .map(|uuid| NbtTag::IntArray(uuid_to_int_array(*uuid).to_vec()))
+            .collect();
+        compound.put_list("heroes_of_the_village", heroes);
+        raids_list.push(NbtTag::Compound(compound));
+    }
+
+    let mut inner = NbtCompound::new();
+    inner.put_list("raids", raids_list);
+    inner.put_int("next_id", data.next_id);
+    inner.put_int("tick", data.tick);
+
+    let mut root = NbtCompound::new();
+    root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+    root.put_compound("data", inner);
+
+    let write_result = (|| -> Result<(), WorldInfoError> {
+        let file = File::create(&temporary)?;
+        let mut writer = BufWriter::new(file);
+        pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
+            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn raids_dat_round_trip() -> Result<(), Box<dyn std::error::Error>> {
+        let dir = tempfile::tempdir()?;
+        assert_eq!(read_raids(dir.path()), RaidsData::default());
+
+        let hero = uuid::Uuid::from_u128(0x0123_4567_89ab_cdef_fedc_ba98_7654_3210);
+        let saved = RaidsData {
+            raids: vec![RaidSaveEntry {
+                id: 3,
+                started: true,
+                active: true,
+                ticks_active: 1234,
+                raid_omen_level: 4,
+                groups_spawned: 2,
+                cooldown_ticks: 150,
+                post_raid_ticks: 0,
+                total_health: 96.5,
+                group_count: 7,
+                status: "ongoing".to_string(),
+                center: [120, 65, -44],
+                heroes_of_the_village: vec![hero],
+            }],
+            next_id: 4,
+            tick: 9876,
+        };
+        write_raids(dir.path(), &saved)?;
+        let loaded = read_raids(dir.path());
+        assert_eq!(loaded, saved);
+        Ok(())
+    }
 }

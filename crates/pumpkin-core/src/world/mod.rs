@@ -34,6 +34,7 @@ pub mod generation_cache;
 pub mod loot;
 pub mod map;
 mod neighbor_updater;
+pub mod patrol_spawner;
 pub mod phantom_spawner;
 pub mod poi_scan;
 pub mod portal;
@@ -326,11 +327,18 @@ pub struct World {
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
     /// Villager job sites and their current owners.
     pub wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner,
+    pub patrol_spawner: patrol_spawner::PatrolSpawner,
     pub phantom_spawner: phantom_spawner::PhantomSpawner,
     pub cat_spawner: cat_spawner::CatSpawner,
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
+    /// Serializes `World::tick`'s `std::mem::take` window against `save_raids` snapshots,
+    /// `activate_entity_chunk` raider restoration, and active raid chunk retention.
+    pub(crate) raids_tick_lock: std::sync::Mutex<()>,
+    /// Serializes `save_raids` snapshot capture and disk replacement so concurrent saves
+    /// cannot rename an older snapshot over a newer one.
+    raids_save_lock: tokio::sync::Mutex<()>,
     /// End Dragon fight manager (only present in `THE_END` dimension).
     pub dragon_fight: Option<std::sync::Mutex<dragon_fight::DragonFight>>,
     pub spawn_state: ArcSwap<SpawnState>,
@@ -341,6 +349,7 @@ pub struct World {
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
     pending_forced_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
+    pending_raid_entity_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
@@ -489,6 +498,9 @@ impl World {
             )
             .into_iter()
             .collect();
+        let raids = raid::Raids::from_save_data(pumpkin_world::world_info::data_files::read_raids(
+            &level.level_folder.dim_folder,
+        ));
         let mut chunk_loading = level
             .chunk_loading
             .lock()
@@ -527,10 +539,13 @@ impl World {
             portal_poi: std::sync::Mutex::new(portal_poi),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
+            patrol_spawner: patrol_spawner::PatrolSpawner::default(),
             phantom_spawner: phantom_spawner::PhantomSpawner::default(),
             cat_spawner: cat_spawner::CatSpawner::default(),
             village_siege: village_siege::VillageSiege::default(),
-            raids: std::sync::Mutex::new(raid::Raids::default()),
+            raids: std::sync::Mutex::new(raids),
+            raids_tick_lock: std::sync::Mutex::new(()),
+            raids_save_lock: tokio::sync::Mutex::new(()),
             dragon_fight,
             spawn_state: ArcSwap::new(Arc::new(SpawnState::empty())),
             natural_spawn_chunk_cache: std::sync::Mutex::new(NaturalSpawnChunkCache::default()),
@@ -539,6 +554,7 @@ impl World {
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
+            pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
             server,
@@ -809,6 +825,7 @@ impl World {
 
     pub async fn shutdown(&self) {
         self.save_forced_chunks().await;
+        self.save_raids().await;
         let entities = self.entities.load_full();
         self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
             .await;
@@ -1847,25 +1864,31 @@ impl World {
         let packet_elapsed = t_packets.elapsed();
         self.update_active_chunks();
         self.tick_environment();
-        let mut raids = {
-            let mut guard = self
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
-        };
-        raids.tick(self);
         {
-            let mut guard = self
-                .raids
+            let _raids_tick = self
+                .raids_tick_lock
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for (id, raid) in guard.raid_map.drain() {
-                raids.raid_map.insert(id, raid);
+            let mut raids = {
+                let mut guard = self
+                    .raids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                std::mem::take(&mut *guard)
+            };
+            raids.tick(self);
+            {
+                let mut guard = self
+                    .raids
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                for (id, raid) in guard.raid_map.drain() {
+                    raids.raid_map.insert(id, raid);
+                }
+                raids.next_id = raids.next_id.max(guard.next_id);
+                *guard = raids;
             }
-            raids.next_id = raids.next_id.max(guard.next_id);
-            *guard = raids;
-        };
+        }
 
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
@@ -2387,13 +2410,16 @@ impl World {
             // Auto-save logic
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
-                let cleaned_chunks = self.level.clean_memory();
+                let mut cleaned_chunks = self.level.clean_memory();
                 if !cleaned_chunks.is_empty() {
                     let world_clone = self.clone();
                     if let Some(server) = self.server.upgrade() {
                         server.spawn_task(async move {
-                            world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
-                            world_clone.level.clean_entity_chunks(&cleaned_chunks);
+                            world_clone.retain_active_raid_entity_chunks(&mut cleaned_chunks);
+                            if !cleaned_chunks.is_empty() {
+                                world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
+                                world_clone.level.clean_entity_chunks(&cleaned_chunks);
+                            }
                         });
                     }
                 }
@@ -2579,6 +2605,7 @@ impl World {
 
         if spawn_mobs && self.dimension == Dimension::OVERWORLD {
             self.phantom_spawner.tick(self, spawn_enemies);
+            self.patrol_spawner.tick(self, spawn_enemies);
             self.cat_spawner.tick(self);
             self.village_siege.tick(self, spawn_enemies);
             self.wandering_trader_spawner.tick(self);
@@ -5183,6 +5210,87 @@ impl World {
         });
     }
 
+    /// Keeps loaded entity chunks in range of non-stopped raids from being evicted while
+    /// simulation distance holds their block chunks open outside player view distance.
+    pub(crate) fn retain_active_raid_entity_chunks(&self, chunks_to_clean: &mut Vec<Vector2<i32>>) {
+        if chunks_to_clean.is_empty() {
+            return;
+        }
+        let centers: Vec<Vector2<i32>> = {
+            let _raids_tick = self
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let raids = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            raids
+                .raid_map
+                .values()
+                .filter(|raid| !raid.is_stopped())
+                .map(|raid| raid.center.chunk_position())
+                .collect()
+        };
+        if centers.is_empty() {
+            return;
+        }
+        chunks_to_clean.retain(|pos| {
+            let retained = self.level.is_chunk_loaded(pos)
+                && centers.iter().any(|center| {
+                    (pos.x - center.x).abs() <= raid::RAID_CHUNK_RADIUS
+                        && (pos.y - center.y).abs() <= raid::RAID_CHUNK_RADIUS
+                });
+            if retained {
+                // Flush block-entity state into the loaded chunk before tickets can release it.
+                self.save_block_entities(*pos);
+            }
+            !retained
+        });
+    }
+
+    /// Requests and activates an entity chunk asynchronously so restored raids do not wait
+    /// on player view-distance requests (and never re-enter `raids_tick_lock` synchronously).
+    pub(crate) fn request_raid_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) {
+        if self
+            .level
+            .get_entity_chunk_sync(&pos)
+            .is_some_and(|chunk| chunk.live.load(Ordering::Acquire))
+        {
+            return;
+        }
+        {
+            let mut pending = self
+                .pending_raid_entity_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if !pending.insert(pos) {
+                return;
+            }
+        }
+        let world = self.clone();
+        if self
+            .level
+            .spawn_task(async move {
+                let chunk = world.level.get_entity_chunk(pos).await;
+                if world.level.is_chunk_loaded(&pos) {
+                    world.activate_entity_chunk(&chunk);
+                }
+                world
+                    .pending_raid_entity_chunks
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&pos);
+            })
+            .is_none()
+        {
+            self.pending_raid_entity_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .remove(&pos);
+        }
+    }
+
     /// Makes saved entities in a loaded chunk live once.
     pub(crate) fn activate_entity_chunk(
         self: &Arc<Self>,
@@ -5210,7 +5318,22 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
-                if self.add_entity_silent(entity.clone()) {
+                let is_restored_raider = entity
+                    .get_mob()
+                    .and_then(|mob| mob.as_raider())
+                    .is_some_and(|raider| raider.get_raider_data().raid_id.load().is_some());
+                if is_restored_raider {
+                    let _raids_tick = self
+                        .raids_tick_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if self.add_entity_silent(entity.clone()) {
+                        if let Some(raider) = entity.get_mob().and_then(|mob| mob.as_raider()) {
+                            raider.register_restored_raid_membership();
+                        }
+                        entities.push(entity);
+                    }
+                } else if self.add_entity_silent(entity.clone()) {
                     entities.push(entity);
                 }
             }
@@ -8507,8 +8630,33 @@ impl World {
         }
     }
 
+    async fn save_raids(&self) {
+        let _save_guard = self.raids_save_lock.lock().await;
+        let raids_data = {
+            let _raids_tick = self
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .to_save_data()
+        };
+        let folder = self.level.level_folder.dim_folder.clone();
+        match tokio::task::spawn_blocking(move || {
+            pumpkin_world::world_info::data_files::write_raids(&folder, &raids_data)
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => warn!("Failed to save raids: {error}"),
+            Err(error) => warn!("Failed to save raids: {error}"),
+        }
+    }
+
     pub async fn save(&self) {
         self.save_forced_chunks().await;
+        self.save_raids().await;
         let entities = self.entities.load_full();
         self.save_entities_by_chunk(&entities, self.level.live_entity_chunk_positions(), false)
             .await;

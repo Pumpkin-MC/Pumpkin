@@ -218,13 +218,6 @@ impl Mob for PillagerEntity {
         }
     }
 
-    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
-        if self.has_active_raid() {
-            return false;
-        }
-        !self.is_patrolling() || distance_sq > 16_384.0
-    }
-
     fn get_ambient_sound(&self) -> Option<Sound> {
         Some(Sound::EntityPillagerAmbient)
     }
@@ -261,6 +254,9 @@ impl Mob for PillagerEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
         if stack.item.has_tag(&tag::Item::MINECRAFT_BANNERS) {
+            if super::raider::try_pick_up_raid_banner(self, item) {
+                return;
+            }
             equipment::pick_up_item_as_equipment(self, item);
             return;
         }

@@ -227,13 +227,6 @@ impl Mob for RavagerEntity {
             .expand(-0.05, 0.0, -0.05)
     }
 
-    fn remove_when_far_away(&self, distance_sq: f64) -> bool {
-        if self.has_active_raid() {
-            return false;
-        }
-        !self.is_patrolling() || distance_sq > 16_384.0
-    }
-
     fn is_mob_immobile(&self) -> bool {
         self.mob_entity.living_entity.is_dead_or_dying()
             || self.attack_tick.load(Ordering::Relaxed) > 0
