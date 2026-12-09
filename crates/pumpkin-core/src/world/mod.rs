@@ -290,6 +290,12 @@ impl PumpkinError for GetBlockError {
 /// - Manages the `Level` instance for handling chunk-related operations.
 /// - Stores and tracks active `Player` entities within the world.
 /// - Provides a central hub for interacting with the world's entities and environment.
+struct PendingPortalTeleport {
+    entity_id: i32,
+    yaw: f32,
+    transition: portal::TeleportTransition,
+}
+
 #[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
@@ -324,6 +330,8 @@ pub struct World {
     unsent_block_changes: std::sync::Mutex<HashMap<BlockPos, BlockStateId>>,
     /// Persisted vanilla POI storage for portals, test controllers, and other block POIs.
     pub portal_poi: std::sync::Mutex<portal::PortalPoiStorage>,
+    pending_portal_teleports: crossbeam::queue::SegQueue<PendingPortalTeleport>,
+    pending_mounts: crossbeam::queue::SegQueue<(i32, Uuid)>,
     poi_chunk_receiver: std::sync::Mutex<Receiver<(ChunkPos, Weak<ChunkData>)>>,
     /// Villager job sites and their current owners.
     pub wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner,
@@ -537,6 +545,8 @@ impl World {
             synced_block_event_queue: std::sync::Mutex::new(Vec::new()),
             unsent_block_changes: std::sync::Mutex::new(HashMap::new()),
             portal_poi: std::sync::Mutex::new(portal_poi),
+            pending_portal_teleports: crossbeam::queue::SegQueue::new(),
+            pending_mounts: crossbeam::queue::SegQueue::new(),
             poi_chunk_receiver: std::sync::Mutex::new(poi_chunk_receiver),
             wandering_trader_spawner: wandering_trader_spawner::WanderingTraderSpawner::default(),
             patrol_spawner: patrol_spawner::PatrolSpawner::default(),
@@ -850,6 +860,52 @@ impl World {
         }
 
         self.level.shutdown().await;
+    }
+
+    pub(crate) fn queue_portal_teleport(
+        &self,
+        entity_id: i32,
+        yaw: f32,
+        transition: portal::TeleportTransition,
+    ) {
+        self.pending_portal_teleports.push(PendingPortalTeleport {
+            entity_id,
+            yaw,
+            transition,
+        });
+    }
+
+    pub(crate) fn queue_pending_mount(&self, vehicle_id: i32, player_uuid: Uuid) {
+        self.pending_mounts.push((vehicle_id, player_uuid));
+    }
+
+    fn drain_pending_portal_teleports(self: &Arc<Self>) {
+        while let Some(pending) = self.pending_portal_teleports.pop() {
+            let Some(entity_arc) = self.get_entity_by_id(pending.entity_id) else {
+                continue;
+            };
+            Entity::complete_portal_teleport(self, &entity_arc, pending.yaw, pending.transition);
+        }
+        while let Some((vehicle_id, player_uuid)) = self.pending_mounts.pop() {
+            let Some(vehicle) = self.get_entity_by_id(vehicle_id) else {
+                continue;
+            };
+            let Some(player) = self.get_player_by_uuid(player_uuid) else {
+                continue;
+            };
+            if vehicle.get_entity().is_removed()
+                || player.get_entity().is_removed()
+                || player.get_entity().has_vehicle()
+                || !Arc::ptr_eq(&vehicle.get_entity().world.load(), self)
+                || !Arc::ptr_eq(&player.get_entity().world.load(), self)
+            {
+                continue;
+            }
+            let player_entity: Arc<dyn EntityBase> = player;
+            vehicle
+                .get_entity()
+                .add_passenger_forced(vehicle.clone(), player_entity);
+        }
     }
 
     /// Writes `entities` into the saved data of the chunks they are in. A live chunk is
@@ -1914,6 +1970,8 @@ impl World {
             touch_entities(self, player);
         }
         let player_elapsed = t_players.elapsed();
+
+        self.drain_pending_portal_teleports();
 
         let entities_to_tick = self.entities.load();
         let entity_count = entities_to_tick.len();

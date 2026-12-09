@@ -2241,6 +2241,19 @@ pub trait Mob: EntityBase + Send + Sync {
         false
     }
 
+    fn default_can_use_portal(&self) -> bool {
+        let entity = self.get_entity();
+        !entity.is_removed()
+            && !entity.has_vehicle()
+            && self.get_mob_entity().living_entity.is_alive()
+            && entity.pose.load() != pumpkin_data::entity::EntityPose::Sleeping
+    }
+
+    /// See [`EntityBase::can_use_portal`].
+    fn mob_can_use_portal(&self) -> bool {
+        self.default_can_use_portal()
+    }
+
     /// See [`EntityBase::is_affected_by_blocks`].
     fn mob_is_affected_by_blocks(&self) -> bool {
         self.get_entity().is_affected_by_blocks()
@@ -3302,6 +3315,10 @@ impl<T: Mob + Send + 'static> EntityBase for T {
 
     fn is_flapping(&self) -> bool {
         self.mob_is_flapping()
+    }
+
+    fn can_use_portal(&self) -> bool {
+        self.mob_can_use_portal()
     }
 
     fn is_affected_by_blocks(&self) -> bool {
