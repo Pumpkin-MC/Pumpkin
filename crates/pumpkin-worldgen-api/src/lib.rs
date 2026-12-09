@@ -82,7 +82,7 @@ pub mod sys {
         ) -> bool;
         pub safe fn rotate_block_state(state_id: super::BlockStateId, rotation: i32) -> i32;
         pub safe fn mirror_block_state(state_id: super::BlockStateId, mirror: i32) -> i32;
-        pub fn get_tag_block_states(
+        pub unsafe fn get_tag_block_states(
             tag: *const u8,
             tag_len: usize,
             out: *mut super::BlockStateId,
@@ -97,6 +97,7 @@ pub mod sys {
         pub safe fn get_sea_level() -> i32;
         pub unsafe fn get_dimension(out: *mut u8, cap: usize) -> usize;
         pub safe fn run_vanilla() -> bool;
+        pub safe fn run_vanilla_feature_steps(step_mask: u32) -> bool;
         pub safe fn sample_vanilla_biome_id(x: i32, y: i32, z: i32) -> i32;
         pub safe fn sample_vanilla_height(x: i32, z: i32) -> i64;
 
@@ -233,6 +234,23 @@ pub enum HeightmapKind {
     MotionBlocking = 2,
     /// Highest solid or liquid block, skipping leaves.
     MotionBlockingNoLeaves = 3,
+}
+
+/// A vanilla decoration step, in the order they run.
+#[repr(u32)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FeatureStep {
+    RawGeneration = 0,
+    Lakes = 1,
+    LocalModifications = 2,
+    UndergroundStructures = 3,
+    SurfaceStructures = 4,
+    Strongholds = 5,
+    UndergroundOres = 6,
+    UndergroundDecoration = 7,
+    FluidSprings = 8,
+    VegetalDecoration = 9,
+    TopLayerModification = 10,
 }
 
 /// 90-degree step rotation around the vertical Y axis.
@@ -456,6 +474,18 @@ impl WorldgenChunkBuffer {
     )]
     pub fn run_vanilla(&self) -> bool {
         sys::run_vanilla()
+    }
+
+    /// Like [`run_vanilla`](Self::run_vanilla) during the `features` phase, but only places the
+    /// features of `steps`. Structures are still placed in every step. Returns `false` outside
+    /// `features` or once vanilla ran. What it placed stays if the worker traps later.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "callers usually run vanilla for its effect"
+    )]
+    pub fn run_vanilla_feature_steps(&self, steps: &[FeatureStep]) -> bool {
+        let mask = steps.iter().fold(0, |mask, &step| mask | 1 << step as u32);
+        sys::run_vanilla_feature_steps(mask)
     }
 
     /// Vanilla biome ID at world coordinates `(x, y, z)`, if a vanilla generator is attached.

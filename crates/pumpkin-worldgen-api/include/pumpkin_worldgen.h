@@ -43,6 +43,22 @@ typedef enum {
 } pumpkin_heightmap_kind;
 
 typedef enum {
+    PUMPKIN_FEATURE_STEP_RAW_GENERATION = 0,
+    PUMPKIN_FEATURE_STEP_LAKES = 1,
+    PUMPKIN_FEATURE_STEP_LOCAL_MODIFICATIONS = 2,
+    PUMPKIN_FEATURE_STEP_UNDERGROUND_STRUCTURES = 3,
+    PUMPKIN_FEATURE_STEP_SURFACE_STRUCTURES = 4,
+    PUMPKIN_FEATURE_STEP_STRONGHOLDS = 5,
+    PUMPKIN_FEATURE_STEP_UNDERGROUND_ORES = 6,
+    PUMPKIN_FEATURE_STEP_UNDERGROUND_DECORATION = 7,
+    PUMPKIN_FEATURE_STEP_FLUID_SPRINGS = 8,
+    PUMPKIN_FEATURE_STEP_VEGETAL_DECORATION = 9,
+    PUMPKIN_FEATURE_STEP_TOP_LAYER_MODIFICATION = 10,
+} pumpkin_feature_step;
+
+#define PUMPKIN_FEATURE_STEP_BIT(step) (UINT32_C(1) << (step))
+
+typedef enum {
     PUMPKIN_ROTATION_NONE = 0,
     PUMPKIN_ROTATION_CLOCKWISE_90 = 1,
     PUMPKIN_ROTATION_CLOCKWISE_180 = 2,
@@ -144,6 +160,11 @@ PUMPKIN_IMPORT(get_dimension) size_t pumpkin_get_dimension(char *out, size_t cap
 
 /* Runs at most once per phase. */
 PUMPKIN_IMPORT(run_vanilla) bool pumpkin_run_vanilla(void);
+/* run_vanilla for PUMPKIN_PHASE_FEATURES that only places the features of the steps in
+ * step_mask (PUMPKIN_FEATURE_STEP_BIT). Structures are still placed. Unknown bits trap. Shares
+ * run_vanilla's once per phase, and what it placed stays if the worker traps later. */
+PUMPKIN_IMPORT(run_vanilla_feature_steps)
+bool pumpkin_run_vanilla_feature_steps(uint32_t step_mask);
 PUMPKIN_IMPORT(sample_vanilla_biome_id)
 int32_t pumpkin_sample_vanilla_biome_id(int32_t x, int32_t y, int32_t z);
 /* INT64_MIN without a vanilla generator. */

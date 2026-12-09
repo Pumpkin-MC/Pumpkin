@@ -23,7 +23,9 @@ pub trait GeneratorInit {
     fn new(seed: Seed, dimension: Dimension) -> Self;
 }
 
-use pumpkin_data::structures::{StructureKeys, StructurePlacementCalculator, StructureSet};
+use pumpkin_data::structures::{
+    GenerationStep, StructureKeys, StructurePlacementCalculator, StructureSet,
+};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use std::sync::Arc;
@@ -41,6 +43,34 @@ pub struct FlatLayer {
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct StructureQueryFailed;
+
+/// The decoration steps whose placed features run. Bit `n` is the step with ordinal `n` (see
+/// [`GenerationStep`]); structures are placed in every step regardless.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FeatureSteps(u16);
+
+impl FeatureSteps {
+    pub const ALL: Self = Self((1 << Self::COUNT) - 1);
+    pub const COUNT: usize = GenerationStep::TopLayerModification.ordinal() + 1;
+
+    /// `None` when `bits` names a step that doesn't exist.
+    #[must_use]
+    pub const fn from_bits(bits: u32) -> Option<Self> {
+        if bits & !(Self::ALL.0 as u32) != 0 {
+            return None;
+        }
+        Some(Self(bits as u16))
+    }
+
+    #[must_use]
+    pub const fn contains(self, step: usize) -> bool {
+        step < Self::COUNT && self.0 & (1 << step) != 0
+    }
+}
+
+/// Runs vanilla decoration of the selected steps on a region.
+pub type VanillaFeatures<'a> =
+    dyn Fn(&mut crate::chunk_system::generation_cache::Cache, FeatureSteps) + 'a;
 
 pub trait CustomChunkGenerator: Send + Sync {
     fn dimension(&self) -> &Dimension;
@@ -128,7 +158,7 @@ pub trait CustomChunkGenerator: Send + Sync {
         cache: &mut crate::chunk_system::generation_cache::Cache,
         block_registry: &dyn crate::world::WorldPortalExt,
         _vanilla: Option<&VanillaGenerator>,
-        _run_vanilla: Option<&dyn Fn(&mut crate::chunk_system::generation_cache::Cache)>,
+        _run_vanilla: Option<&VanillaFeatures<'_>>,
     ) {
         self.step_to_features(cache, block_registry);
     }
@@ -645,23 +675,28 @@ impl HybridChunkGenerator {
     ) {
         let vanilla = self.vanilla.as_deref();
         let run_vanilla_features = |cache: &mut crate::chunk_system::generation_cache::Cache,
-                                    vanilla: &VanillaGenerator| {
-            ProtoChunk::generate_features_and_structure(
+                                    vanilla: &VanillaGenerator,
+                                    steps: FeatureSteps| {
+            ProtoChunk::generate_feature_steps(
                 cache,
                 block_registry,
                 &vanilla.random_config,
+                steps,
             );
         };
         match (self.phases.features, vanilla, &self.base) {
-            (PhaseMode::Vanilla, Some(vanilla), _) => run_vanilla_features(cache, vanilla),
+            (PhaseMode::Vanilla, Some(vanilla), _) => {
+                run_vanilla_features(cache, vanilla, FeatureSteps::ALL);
+            }
             (PhaseMode::Skip, Some(vanilla), _) if self.uses_vanilla_structures() => {
                 ProtoChunk::generate_structures(cache, block_registry, &vanilla.random_config);
             }
             (PhaseMode::Custom, Some(vanilla), Some(base)) => {
                 let vanilla_ran = std::cell::Cell::new(false);
-                let run_vanilla = |c: &mut crate::chunk_system::generation_cache::Cache| {
+                let run_vanilla = |c: &mut crate::chunk_system::generation_cache::Cache,
+                                   steps: FeatureSteps| {
                     vanilla_ran.set(true);
-                    run_vanilla_features(c, vanilla);
+                    run_vanilla_features(c, vanilla, steps);
                 };
                 base.step_to_features_with_vanilla(
                     cache,

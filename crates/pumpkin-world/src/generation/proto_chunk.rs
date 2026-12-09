@@ -24,6 +24,7 @@ use super::{
     blender::{Blender, BlenderImpl},
     feature::placed_features::PLACED_FEATURES,
     feature_order::select_features,
+    generator::FeatureSteps,
     noise::router::{
         multi_noise_sampler::MultiNoiseSampler, proto_noise_router::DoublePerlinNoiseBuilder,
         surface_height_sampler::SurfaceHeightEstimateSampler,
@@ -1970,6 +1971,17 @@ impl ProtoChunk {
         block_registry: &dyn WorldPortalExt,
         random_config: &GlobalRandomConfig,
     ) {
+        Self::generate_feature_steps(cache, block_registry, random_config, FeatureSteps::ALL);
+    }
+
+    /// Places structures and the placed features of `steps`. Features keep the decorator seed
+    /// of their global index, so each selected step comes out as it would in a full run.
+    pub fn generate_feature_steps<T: GenerationCache>(
+        cache: &mut T,
+        block_registry: &dyn WorldPortalExt,
+        random_config: &GlobalRandomConfig,
+        steps: FeatureSteps,
+    ) {
         let (center_x, center_z, min_y, generation_min_y, generation_height) = {
             let chunk = cache.get_center_chunk();
             (
@@ -2014,7 +2026,7 @@ impl ProtoChunk {
             }
         }
 
-        for step in 0..11 {
+        for step in 0..FeatureSteps::COUNT {
             Self::generate_structure_step(
                 cache,
                 block_registry,
@@ -2022,6 +2034,9 @@ impl ProtoChunk {
                 population_seed,
                 random_config.seed as i64,
             );
+            if !steps.contains(step) {
+                continue;
+            }
 
             let selected = select_features(&possible_biomes, step);
 
@@ -2055,7 +2070,7 @@ impl ProtoChunk {
         population_seed: u64,
         world_seed: i64,
     ) {
-        static STRUCTURES_PER_STEP: LazyLock<[Vec<StructureKeys>; 11]> = LazyLock::new(|| {
+        static STRUCTURES_PER_STEP: LazyLock<[Vec<StructureKeys>; FeatureSteps::COUNT]> = LazyLock::new(|| {
             let mut steps: [Vec<StructureKeys>; 11] = Default::default();
             for name in StructureKeys::all_names() {
                 if let Some(key) = StructureKeys::from_name(name) {

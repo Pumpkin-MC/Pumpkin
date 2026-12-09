@@ -18,7 +18,7 @@ use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
 use pumpkin_world::generation::generator::{
-    CustomChunkGenerator, StructureQueryFailed, VanillaGenerator,
+    CustomChunkGenerator, FeatureSteps, StructureQueryFailed, VanillaFeatures, VanillaGenerator,
 };
 use pumpkin_world::generation::positions::chunk_pos;
 use pumpkin_world::generation::proto_chunk::{VanillaFeatureEdits, WorldgenPhaseSnapshot};
@@ -104,7 +104,7 @@ fn mirror_from_abi(value: i32) -> wasmtime::Result<Mirror> {
 /// `features`) and the vanilla step for that phase.
 enum Target<'a> {
     Single(&'a mut ProtoChunk, Option<&'a dyn Fn(&mut ProtoChunk)>),
-    Region(&'a mut Cache, Option<&'a dyn Fn(&mut Cache)>),
+    Region(&'a mut Cache, Option<&'a VanillaFeatures<'a>>),
 }
 
 enum TargetRef<'a> {
@@ -120,7 +120,7 @@ enum ErasedTarget {
         NonNull<ProtoChunk>,
         Option<NonNull<VanillaStep<ProtoChunk>>>,
     ),
-    Region(NonNull<Cache>, Option<NonNull<VanillaStep<Cache>>>),
+    Region(NonNull<Cache>, Option<NonNull<VanillaFeatures<'static>>>),
 }
 
 /// The borrows of one `wg_generate_phase` call with their lifetimes erased, so they can sit in
@@ -162,8 +162,8 @@ impl ErasedBorrows {
                     // SAFETY: only the trait object lifetime changes, see `ErasedBorrows`.
                     unsafe {
                         std::mem::transmute::<
-                            NonNull<dyn Fn(&mut Cache) + '_>,
-                            NonNull<VanillaStep<Cache>>,
+                            NonNull<VanillaFeatures<'_>>,
+                            NonNull<VanillaFeatures<'static>>,
                         >(NonNull::from(f))
                     }
                 }),
@@ -419,6 +419,11 @@ impl HostWorldgenChunkBuffer {
     }
 
     fn run_vanilla(&mut self) -> bool {
+        self.run_vanilla_steps(FeatureSteps::ALL)
+    }
+
+    /// `steps` only applies during `features`; other phases have a single vanilla step.
+    fn run_vanilla_steps(&mut self, steps: FeatureSteps) -> bool {
         if self.vanilla_ran {
             return false;
         }
@@ -442,7 +447,7 @@ impl HostWorldgenChunkBuffer {
                         (index, rollback, checkpoint)
                     })
                     .collect();
-                run_vanilla(cache);
+                run_vanilla(cache, steps);
                 for (index, rollback, checkpoint) in checkpoints {
                     let chunk = cache.chunks[index].get_proto_chunk_mut();
                     rollback.vanilla = Some(checkpoint.finish(chunk));
@@ -1192,6 +1197,18 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         "run_vanilla",
         |mut caller: WorkerCaller<'_>| {
             bool_abi(chunk_mut(&mut caller).is_some_and(HostWorldgenChunkBuffer::run_vanilla))
+        },
+    )?;
+    linker.func_wrap(
+        HOST_MODULE,
+        "run_vanilla_feature_steps",
+        |mut caller: WorkerCaller<'_>, step_mask: u32| -> wasmtime::Result<i32> {
+            let steps = FeatureSteps::from_bits(step_mask).ok_or_else(|| {
+                wasmtime::Error::msg(format!("invalid feature step mask {step_mask:#x}"))
+            })?;
+            Ok(bool_abi(chunk_mut(&mut caller).is_some_and(|buf| {
+                matches!(buf.borrows.target(), TargetRef::Region(_)) && buf.run_vanilla_steps(steps)
+            })))
         },
     )?;
     linker.func_wrap(
@@ -1993,7 +2010,7 @@ impl SyncWasmWorldgen {
         &self,
         cache: &mut Cache,
         vanilla: Option<&VanillaGenerator>,
-        run_vanilla: Option<&dyn Fn(&mut Cache)>,
+        run_vanilla: Option<&VanillaFeatures<'_>>,
     ) {
         let mid = ((cache.size * cache.size) >> 1) as usize;
         let (x, z, min_y, height) = {
@@ -2020,7 +2037,7 @@ impl SyncWasmWorldgen {
         if self.run_with_target(WorldgenPhase::Features, buffer)
             && let Some(run_vanilla) = run_vanilla
         {
-            run_vanilla(cache);
+            run_vanilla(cache, FeatureSteps::ALL);
         }
     }
 }
@@ -2172,7 +2189,7 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
         cache: &mut Cache,
         _block_registry: &dyn WorldPortalExt,
         vanilla: Option<&VanillaGenerator>,
-        run_vanilla: Option<&dyn Fn(&mut Cache)>,
+        run_vanilla: Option<&VanillaFeatures<'_>>,
     ) {
         self.invoke_features(cache, vanilla, run_vanilla);
         let mid = ((cache.size * cache.size) >> 1) as usize;
@@ -2184,6 +2201,7 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
 mod tests {
     use super::*;
     use pumpkin_data::BlockStateId;
+    use pumpkin_data::structures::GenerationStep;
     use pumpkin_world::generation::generator::WorldGenerator;
 
     /// Noise places the state from the config at (0, 64, 0), surface writes a heightmap past
@@ -2242,6 +2260,21 @@ mod tests {
             (drop (call $vanilla))
             (call $set (i32.const 1) (i32.const 64) (i32.const 0) (i32.const 0))
             unreachable))
+    "#;
+
+    /// Features runs vanilla with the step mask from the config.
+    const FEATURE_STEPS_GUEST: &str = r#"
+        (module
+          (import "pumpkin" "run_vanilla_feature_steps" (func $steps (param i32) (result i32)))
+          (memory (export "memory") 1)
+          (global $mask (mut i32) (i32.const 0))
+          (func (export "wg_alloc") (param $size i32) (param $align i32) (result i32)
+            (i32.const 1024))
+          (func (export "wg_init") (param $seed i64) (param $ptr i32) (param $len i32)
+            (global.set $mask (i32.load (local.get $ptr))))
+          (func (export "wg_generate_phase") (param $phase i32)
+            (if (i32.eq (local.get $phase) (i32.const 4))
+              (then (drop (call $steps (global.get $mask)))))))
     "#;
 
     fn stone() -> u16 {
@@ -2435,6 +2468,45 @@ mod tests {
         Ok(())
     }
 
+    /// The steps vanilla decoration ran with when the guest asked for `mask`.
+    fn vanilla_feature_steps(mask: u32) -> wasmtime::Result<Vec<FeatureSteps>> {
+        let worker = Arc::new(SyncWasmWorldgen::with_engine(
+            Engine::new(&SyncWasmWorldgen::engine_config())?,
+            FEATURE_STEPS_GUEST.as_bytes(),
+            Dimension::OVERWORLD,
+            0,
+            mask.to_le_bytes().to_vec(),
+        )?);
+        let mut cache = Cache::new(-1, -1, 3);
+        let generator = WorldGenerator::Custom(worker.clone());
+        for x in -1..=1 {
+            for z in -1..=1 {
+                cache
+                    .chunks
+                    .push(Chunk::Proto(Box::new(ProtoChunk::new(x, z, &generator))));
+            }
+        }
+        let runs = std::cell::RefCell::new(Vec::new());
+        let vanilla = |_: &mut Cache, steps: FeatureSteps| runs.borrow_mut().push(steps);
+        worker.invoke_features(&mut cache, None, Some(&vanilla));
+        Ok(runs.into_inner())
+    }
+
+    #[test]
+    fn feature_step_mask_reaches_vanilla() -> wasmtime::Result<()> {
+        for mask in [1 << GenerationStep::UndergroundOres.ordinal(), 0] {
+            let steps = FeatureSteps::from_bits(mask)
+                .ok_or_else(|| wasmtime::Error::msg("invalid test mask"))?;
+            assert_eq!(vanilla_feature_steps(mask)?, [steps]);
+        }
+        // An unknown step traps, and the failed phase falls back to all of vanilla.
+        assert_eq!(
+            vanilla_feature_steps(1 << FeatureSteps::COUNT)?,
+            [FeatureSteps::ALL]
+        );
+        Ok(())
+    }
+
     #[test]
     fn features_trap_keeps_vanilla_writes_and_restores_guest_edits_in_neighbors()
     -> wasmtime::Result<()> {
@@ -2458,7 +2530,7 @@ mod tests {
         neighbor.set_block_state(16, 64, 0, stone);
         neighbor.set_block_state(16, 63, 0, stone);
         let calls = std::cell::Cell::new(0);
-        let vanilla = |cache: &mut Cache| {
+        let vanilla = |cache: &mut Cache, _: FeatureSteps| {
             calls.set(calls.get() + 1);
             cache.chunks[4]
                 .get_proto_chunk_mut()
