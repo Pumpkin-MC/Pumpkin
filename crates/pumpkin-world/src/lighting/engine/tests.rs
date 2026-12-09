@@ -340,3 +340,99 @@ fn a_covering_bottom_face_shuts_the_top_face_below() {
     );
     assert_eq!(into(Block::AIR.default_state), 0);
 }
+
+/// `GenerationCache::get_*_light_level` reads what vanilla `WorldGenRegion` gets from the
+/// level's light engine: sky 15 above the world (`SkyLightSectionStorage.getLightValue`),
+/// block 0 without data (`BlockLightSectionStorage.getLightValue`), and the stored value
+/// in both proto and level chunks.
+#[test]
+fn the_cache_light_lookup_matches_vanilla_light_storage() {
+    use super::{cache_block_light, cache_sky_light};
+    use crate::generation::height_limit::HeightLimitView;
+    use pumpkin_util::math::position::BlockPos;
+
+    let mut cache = Cache::new(-1, -1, 3);
+    for dx in 0..3 {
+        for dz in 0..3 {
+            let (x, z) = (-1 + dx, -1 + dz);
+            cache.chunks.push(if (x, z) == (0, 0) {
+                Chunk::Proto(Box::new(proto_chunk(x, z)))
+            } else if (x, z) == (1, 0) {
+                Chunk::Level(level_chunk(x, z, |updates| {
+                    updates.push((0, 30, 5, Block::GLOWSTONE.default_state.id));
+                    updates.push((0, 30, 6, Block::AIR.default_state.id));
+                }))
+            } else {
+                Chunk::Level(level_chunk(x, z, |_| {}))
+            });
+        }
+    }
+    LightEngine::new().initialize_light(&mut cache, &LightingEngineConfig::Default, true);
+
+    let bottom = i32::from(cache.bottom_y());
+    let top = bottom + cache.height() as i32;
+
+    // Proto centre: stored values, open sky above the world, dark below it.
+    let Chunk::Proto(centre) = &cache.chunks[4] else {
+        panic!("the centre is not a proto chunk");
+    };
+    let surface = centre.top_block_height_exclusive(8, 8);
+    let stored_sky = centre.light.sky_light[((surface - bottom) / 16) as usize].get(
+        8,
+        ((surface - bottom) % 16) as usize,
+        8,
+    );
+    assert_eq!(
+        cache_sky_light(&cache, &BlockPos::new(8, surface, 8)),
+        stored_sky
+    );
+    assert_eq!(cache_sky_light(&cache, &BlockPos::new(8, top, 8)), 15);
+    assert_eq!(cache_block_light(&cache, &BlockPos::new(8, top, 8)), 0);
+    assert_eq!(cache_sky_light(&cache, &BlockPos::new(8, bottom - 1, 8)), 0);
+
+    // Level neighbour: the runtime cursor's values.
+    let Chunk::Level(lit) = &cache.chunks[7] else {
+        panic!("the neighbour at (1, 0) is not a level chunk");
+    };
+    assert_eq!(
+        cache_sky_light(&cache, &BlockPos::new(16, SURFACE + 5, 5)),
+        sky_light(lit, 0, SURFACE + 5, 5)
+    );
+    assert_eq!(
+        cache_block_light(&cache, &BlockPos::new(16, 30, 6)),
+        block_light(lit, 0, 30, 6)
+    );
+    assert_eq!(cache_sky_light(&cache, &BlockPos::new(16, top, 5)), 15);
+
+    // Outside the cache nothing is loaded.
+    assert_eq!(
+        cache_sky_light(&cache, &BlockPos::new(48, SURFACE + 5, 8)),
+        0
+    );
+}
+
+/// A dimension without sky light stores 0 in every proto section. Vanilla has no sky
+/// engine there, and every sky read is 0.
+#[test]
+fn the_cache_light_lookup_reads_no_sky_without_skylight() {
+    use super::cache_sky_light;
+    use pumpkin_util::math::position::BlockPos;
+
+    let mut cache = Cache::new(-1, -1, 3);
+    for dx in 0..3 {
+        for dz in 0..3 {
+            let (x, z) = (-1 + dx, -1 + dz);
+            cache.chunks.push(if (x, z) == (0, 0) {
+                Chunk::Proto(Box::new(proto_chunk(x, z)))
+            } else {
+                Chunk::Level(level_chunk(x, z, |_| {}))
+            });
+        }
+    }
+    LightEngine::new().initialize_light(&mut cache, &LightingEngineConfig::Default, false);
+
+    assert_eq!(
+        cache_sky_light(&cache, &BlockPos::new(8, SURFACE + 100, 8)),
+        0
+    );
+}

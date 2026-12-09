@@ -24,7 +24,7 @@ pub(super) enum VerticalInChunk {
     Above,
 }
 
-const fn vertical_in(chunk: &ChunkData, relative: &Vector3<i32>) -> VerticalInChunk {
+pub(super) const fn vertical_in(chunk: &ChunkData, relative: &Vector3<i32>) -> VerticalInChunk {
     let rel_y = relative.y - chunk.section.min_y;
     if rel_y < 0 {
         return VerticalInChunk::Below;

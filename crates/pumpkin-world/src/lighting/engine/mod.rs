@@ -1,11 +1,12 @@
 //! Worldgen light pass. Runtime restitch is [`crate::lighting::DynamicLightEngine`].
 
+use crate::chunk::ChunkData;
 use crate::chunk::format::LightContainer;
 use crate::chunk_system::Chunk;
 use crate::chunk_system::generation_cache::Cache;
 use crate::generation::height_limit::HeightLimitView;
 use crate::generation::proto_chunk::GenerationCache;
-use crate::lighting::chunk_access::{ChunkCursor, VerticalInChunk};
+use crate::lighting::chunk_access::{ChunkCursor, VerticalInChunk, vertical_in};
 use crate::lighting::occlusion;
 use pumpkin_config::lighting::LightingEngineConfig;
 use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
@@ -34,6 +35,63 @@ fn set_light_in(
         s.set(lx, ly, lz, level);
         true
     })
+}
+
+/// Stored sky light of one cell in the cache, for `GenerationCache::get_sky_light_level`.
+///
+/// Vanilla `WorldGenRegion` reads the level's `SkyLightSectionStorage.getLightValue`: 15
+/// above the world and in a section without data. Outside the cache 0.
+#[must_use]
+pub fn cache_sky_light(cache: &Cache, pos: &BlockPos) -> u8 {
+    cache_light::<SkyLightProvider>(cache, pos, ChunkCursor::sky_light_at)
+}
+
+/// Stored block light of one cell in the cache, for `GenerationCache::get_block_light_level`.
+///
+/// Vanilla `BlockLightSectionStorage.getLightValue`: 0 in a section without data.
+#[must_use]
+pub fn cache_block_light(cache: &Cache, pos: &BlockPos) -> u8 {
+    cache_light::<BlockLightProvider>(cache, pos, |chunk, cell| {
+        ChunkCursor::block_light_at(chunk, cell).unwrap_or(0)
+    })
+}
+
+/// Level chunks read like the runtime cursor, proto chunks like the flood.
+fn cache_light<P: LightProvider>(
+    cache: &Cache,
+    pos: &BlockPos,
+    level_light: fn(&ChunkData, VerticalInChunk) -> u8,
+) -> u8 {
+    let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+    let rel_x = chunk_pos.x - cache.x;
+    let rel_z = chunk_pos.y - cache.z;
+    if rel_x < 0 || rel_z < 0 || rel_x >= cache.size || rel_z >= cache.size {
+        return 0;
+    }
+    match &cache.chunks[(rel_x * cache.size + rel_z) as usize] {
+        Chunk::Level(chunk) => level_light(chunk, vertical_in(chunk, &relative)),
+        Chunk::Proto(chunk) => proto_light::<P>(chunk, pos),
+    }
+}
+
+/// Stored light of one cell in a proto chunk: 0 outside its column and below the world,
+/// [`LightProvider::PROTO_MISSING`] above it.
+#[must_use]
+pub fn proto_light<P: LightProvider>(chunk: &crate::ProtoChunk, pos: &BlockPos) -> u8 {
+    let (chunk_pos, relative) = pos.chunk_and_chunk_relative_position();
+    if chunk_pos.x != chunk.x || chunk_pos.y != chunk.z {
+        return 0;
+    }
+    let Ok(rel_y) = usize::try_from(pos.0.y - i32::from(chunk.bottom_y())) else {
+        return 0;
+    };
+    P::get_light_proto(
+        chunk,
+        rel_y / 16,
+        relative.x as usize,
+        rel_y % 16,
+        relative.z as usize,
+    )
 }
 
 /// One block of the flood: where it sits in the world and in its chunk's sections.

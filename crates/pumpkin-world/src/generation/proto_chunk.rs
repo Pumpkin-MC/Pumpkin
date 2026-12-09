@@ -55,6 +55,7 @@ use crate::generation::structure::structures::{
     StructureGeneratorContext, StructureInstance, StructurePiecesCollector, create_chunk_random,
 };
 use crate::generation::surface::rule::try_apply_material_rule;
+use crate::lighting::engine::{BlockLightProvider, SkyLightProvider, proto_light};
 use crate::lighting::section_flags::SectionMask;
 use crate::{
     chunk::CHUNK_AREA,
@@ -2035,22 +2036,6 @@ impl ProtoChunk {
     }
 }
 
-impl ProtoChunk {
-    fn light_at(&self, sections: &[LightContainer], pos: &BlockPos) -> u8 {
-        if pos.0.x >> 4 != self.x || pos.0.z >> 4 != self.z || pos.0.y < self.bottom_y() as i32 {
-            return 0;
-        }
-        let section = ((pos.0.y - self.bottom_y() as i32) >> 4) as usize;
-        sections.get(section).map_or(0, |light| {
-            light.get(
-                (pos.0.x & 15) as usize,
-                (pos.0.y & 15) as usize,
-                (pos.0.z & 15) as usize,
-            )
-        })
-    }
-}
-
 impl BlockAccessor for ProtoChunk {
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         self.get_block_state(&position.0).to_block()
@@ -2145,10 +2130,10 @@ impl GenerationCache for ProtoChunk {
         self.is_air(local_pos)
     }
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
-        self.light_at(&self.light.sky_light, pos)
+        proto_light::<SkyLightProvider>(self, pos)
     }
     fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
-        self.light_at(&self.light.block_light, pos)
+        proto_light::<BlockLightProvider>(self, pos)
     }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_terrain_gen_biome_pos(x, y, z);
