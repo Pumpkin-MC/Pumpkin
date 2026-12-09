@@ -40,28 +40,33 @@ impl SwampHutGenerator {
         let x = start_block_x(context.chunk_x);
         let z = start_block_z(context.chunk_z);
 
+        let max_y = context.min_y + i32::from(context.height).saturating_sub(1);
+        let fallback_y = context.sea_level.clamp(context.min_y, max_y);
         let facing = BlockDirection::get_random_horizontal_direction(&mut context.random);
         let center_y = context
             .height_sampler
             .as_deref_mut()
-            .map_or(64, |sampler| sampler.estimate_height(x + 8, z + 8));
+            .map_or(fallback_y, |sampler| sampler.estimate_height(x + 8, z + 8));
         let start_pos = BlockPos::new(x + 8, center_y, z + 8);
         if !is_valid_biome(start_pos) {
             return None;
         }
 
         let footprint = BlockBox::create_box(x, center_y, z, facing.get_axis(), 7, 7, 9);
-        let piece_y = context.height_sampler.as_deref_mut().map_or(64, |sampler| {
-            let mut sum_y = 0;
-            let mut count = 0;
-            for bz in footprint.min.z..=footprint.max.z {
-                for bx in footprint.min.x..=footprint.max.x {
-                    sum_y += sampler.estimate_height(bx, bz);
-                    count += 1;
+        let piece_y = context
+            .height_sampler
+            .as_deref_mut()
+            .map_or(fallback_y, |sampler| {
+                let mut sum_y = 0;
+                let mut count = 0;
+                for bz in footprint.min.z..=footprint.max.z {
+                    for bx in footprint.min.x..=footprint.max.x {
+                        sum_y += sampler.estimate_height(bx, bz);
+                        count += 1;
+                    }
                 }
-            }
-            if count > 0 { sum_y / count } else { center_y }
-        });
+                if count > 0 { sum_y / count } else { center_y }
+            });
 
         let mut shiftable_piece = ShiftableStructurePiece::new(
             StructurePieceType::SwampHut,
@@ -450,5 +455,34 @@ mod tests {
                 .is_none()
         );
         assert_eq!(sampler.samples, 1);
+    }
+
+    #[test]
+    fn swamp_hut_without_sampler_clamps_fallback_height_into_dimension_bounds()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let context = StructureGeneratorContext {
+            seed: 42,
+            chunk_x: 0,
+            chunk_z: 0,
+            random: create_chunk_random(42, 0, 0),
+            sea_level: 63,
+            min_y: 80,
+            height: 128,
+            height_sampler: None,
+            structure_key: Some(StructureKeys::SwampHut),
+        };
+
+        let position = SwampHutGenerator
+            .get_structure_position(context)
+            .ok_or("missing swamp hut position")?;
+        assert_eq!(position.start_pos, BlockPos::new(8, 80, 8));
+        let collector = position
+            .collector
+            .lock()
+            .map_err(|error| error.to_string())?;
+        let piece_box = collector.pieces[0].bounding_box();
+        assert_eq!(piece_box.min.y, 80);
+        assert_eq!(piece_box.max.y, 86);
+        Ok(())
     }
 }
