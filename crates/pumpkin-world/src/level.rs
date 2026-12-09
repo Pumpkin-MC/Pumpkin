@@ -185,6 +185,7 @@ impl Level {
         dimension: Dimension,
         generator: Option<&Generator>,
     ) -> Arc<Self> {
+        crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
         let canonical_dim_folder = canonical_dimension_folder(&root_folder, &dimension);
 
         // Use the 26.3 folder if it exists, or fall back to the old root/`DIM-1`/`DIM1` folders

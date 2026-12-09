@@ -278,6 +278,11 @@ fn replace_entity_slots(
                     .put(&eq, item_stack.clone());
                 living.send_equipment_changes(&[(eq, item_stack.clone())]);
                 used_items.push(item_stack);
+            } else if entity
+                .get_mob()
+                .is_some_and(|mob| mob.set_inventory_slot(mojang_slot, item_stack.clone()))
+            {
+                used_items.push(item_stack);
             }
         }
     }

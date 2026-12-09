@@ -122,7 +122,7 @@ unused_async_trait_impl = "allow"
 assert_is_empty = "allow"
 
 [workspace.package]
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0"
