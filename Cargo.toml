@@ -16,7 +16,6 @@ members = [
     "crates/pumpkin-nbt",
     "crates/pumpkin-native-wit",
     "crates/pumpkin-native-wit-macro",
-    "crates/pumpkin-plugin-api",
     "crates/pumpkin-plugin-api-v0_2",
     "crates/pumpkin-plugin-runtime",
     "crates/pumpkin-plugin-utils",
@@ -24,7 +23,6 @@ members = [
     "crates/pumpkin-util",
     "crates/pumpkin-wasm-host",
     "crates/pumpkin-wasm-host-common",
-    "crates/pumpkin-wasm-host-v0_1",
     "crates/pumpkin-wasm-host-v0_2",
     "crates/pumpkin-world",
     "tools/pumpkin-codegen",
@@ -151,10 +149,6 @@ codegen-units = 16
 
 [profile.release.package.pumpkin-wasm-host-common]
 codegen-units = 16
-
-[profile.release.package.pumpkin-wasm-host-v0_1]
-codegen-units = 16
-
 [profile.release.package.pumpkin-wasm-host-v0_2]
 codegen-units = 16
 
@@ -225,13 +219,12 @@ pumpkin-macros = { path = "crates/pumpkin-macros", default-features = false }
 pumpkin-nbt = { path = "crates/pumpkin-nbt", default-features = false }
 pumpkin-native-wit = { path = "crates/pumpkin-native-wit", default-features = false }
 pumpkin-native-wit-macro = { path = "crates/pumpkin-native-wit-macro", default-features = false }
-pumpkin-plugin-api = { path = "crates/pumpkin-plugin-api", default-features = false }
+pumpkin-plugin-api-v0_2 = { path = "crates/pumpkin-plugin-api-v0_2", default-features = false }
 pumpkin-plugin-runtime = { path = "crates/pumpkin-plugin-runtime", default-features = false }
 pumpkin-protocol = { path = "crates/pumpkin-protocol", default-features = false }
 pumpkin-util = { path = "crates/pumpkin-util", default-features = false }
 pumpkin-wasm-host = { path = "crates/pumpkin-wasm-host", default-features = false }
 pumpkin-wasm-host-common = { path = "crates/pumpkin-wasm-host-common", default-features = false }
-pumpkin-wasm-host-v0_1 = { path = "crates/pumpkin-wasm-host-v0_1", default-features = false }
 pumpkin-wasm-host-v0_2 = { path = "crates/pumpkin-wasm-host-v0_2", default-features = false }
 pumpkin-world = { path = "crates/pumpkin-world", default-features = false }
 quote = { version = "1.0", default-features = false, features = ["proc-macro"] }

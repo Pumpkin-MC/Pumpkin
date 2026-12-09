@@ -11,15 +11,13 @@
 /crates/pumpkin-core/src/command/                                           @aure31
 
 # --- Plugins ---
-/crates/pumpkin-plugin-api/                                                 @yunuservices @Phoenixxo
-/crates/pumpkin-plugin-api-v0_2/                                                 @yunuservices @Phoenixxo
+/crates/pumpkin-plugin-api-v0_2/                                            @yunuservices @Phoenixxo
 /crates/pumpkin-api-macros/                                                 @yunuservices @Phoenixxo
 /crates/pumpkin-plugin-runtime/                                             @Phoenixxo
 /crates/pumpkin-plugin-wit/                                                 @yunuservices @Phoenixxo @QuantumSegfault
 /crates/pumpkin-core/src/plugin/                                            @yunuservices @Phoenixxo @QuantumSegfault
 /crates/pumpkin-wasm-host/                                                  @yunuservices @Phoenixxo @QuantumSegfault
 /crates/pumpkin-wasm-host-common/                                           @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-wasm-host-v0_1/                                             @yunuservices @Phoenixxo @QuantumSegfault
 /crates/pumpkin-wasm-host-v0_2/                                             @yunuservices @Phoenixxo @QuantumSegfault
 
 # --- Documentation ---
@@ -91,4 +89,3 @@
 /crates/pumpkin-protocol/fuzz/fuzz_targets/*_bedrock.rs                     @Snowiiii @xRookieFight @QuantumSegfault
 /crates/pumpkin-nbt/fuzz/fuzz_targets/deserialize_bedrock.rs                @QuantumSegfault
 /crates/pumpkin-core/src/plugin/api/events/player/bedrock_form_response.rs  @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-plugin-api/src/events/player/bedrock_form_response.rs       @yunuservices @Phoenixxo @QuantumSegfault

@@ -82,12 +82,8 @@ fn socket_policy_for_permissions(
 /// version gets the engine that suits its host imports: v0.1 imports call back into the guest,
 /// v0.2 imports are concurrent.
 pub struct PluginRuntime {
-    engine_v0_1: Engine,
-    #[cfg(feature = "v0_2")]
     engine_v0_2: Engine,
     cache_dir: std::path::PathBuf,
-    linker_v0_1: wasmtime::component::Linker<PluginHostState>,
-    #[cfg(feature = "v0_2")]
     linker_v0_2: wasmtime::component::Linker<PluginHostState>,
     legacy_sync_reentry: LegacySyncReentry,
     task_scheduler: Arc<TaskScheduler>,
@@ -106,23 +102,14 @@ impl PluginRuntime {
         path.pop();
         path.push("cache");
 
-        let engine_v0_1 = new_engine(&path, StoreMode::Sequential)?;
-        #[cfg(feature = "v0_2")]
         let engine_v0_2 = new_engine(&path, StoreMode::Concurrent)?;
 
-        let linker_v0_1 =
-            setup_linker_v0_1(&engine_v0_1).map_err(PluginInitError::LinkerSetupFailed)?;
-        #[cfg(feature = "v0_2")]
         let linker_v0_2 =
             setup_linker_v0_2(&engine_v0_2).map_err(PluginInitError::LinkerSetupFailed)?;
 
         Ok(Self {
-            engine_v0_1,
-            #[cfg(feature = "v0_2")]
             engine_v0_2,
             cache_dir: path,
-            linker_v0_1,
-            #[cfg(feature = "v0_2")]
             linker_v0_2,
             legacy_sync_reentry,
             task_scheduler,
@@ -132,11 +119,7 @@ impl PluginRuntime {
 
     const fn engine(&self, api_version: PluginApiVersion) -> &Engine {
         match api_version {
-            PluginApiVersion::V0_1 => &self.engine_v0_1,
-            #[cfg(feature = "v0_2")]
             PluginApiVersion::V0_2 => &self.engine_v0_2,
-            #[cfg(not(feature = "v0_2"))]
-            PluginApiVersion::V0_2 => &self.engine_v0_1,
         }
     }
 
@@ -166,28 +149,6 @@ impl PluginRuntime {
         let component = load_component(engine, &wasm_bytes, &self.cache_dir)?;
 
         let (plugin_instance, store, metadata) = match api_version {
-            PluginApiVersion::V0_1 => {
-                let instance_pre = self
-                    .linker_v0_1
-                    .instantiate_pre(&component)
-                    .map_err(PluginInitError::ApiMismatch)?;
-
-                let plugin_pre = pumpkin_wasm_host_v0_1::prepare_plugin(&instance_pre)
-                    .map_err(PluginInitError::ApiMismatch)?;
-
-                let (plugin, store, metadata) = pumpkin_wasm_host_v0_1::init_plugin(
-                    engine,
-                    plugin_pre,
-                    &self.legacy_sync_reentry,
-                )
-                .await?;
-                (
-                    Arc::new(plugin) as Arc<dyn Any + Send + Sync>,
-                    store,
-                    metadata,
-                )
-            }
-            #[cfg(feature = "v0_2")]
             PluginApiVersion::V0_2 => {
                 let instance_pre = self
                     .linker_v0_2
@@ -209,8 +170,6 @@ impl PluginRuntime {
                     metadata,
                 )
             }
-            #[cfg(not(feature = "v0_2"))]
-            PluginApiVersion::V0_2 => return Err(PluginInitError::ApiMismatch(v0_2_disabled())),
         };
 
         let store = concurrent_store::start_legacy_store(
@@ -218,7 +177,6 @@ impl PluginRuntime {
             self.legacy_sync_reentry.clone(),
             Arc::clone(&self.store_spawner),
             match api_version {
-                PluginApiVersion::V0_1 => StoreMode::Sequential,
                 PluginApiVersion::V0_2 => StoreMode::Concurrent,
             },
         )
@@ -243,7 +201,6 @@ impl PluginRuntime {
 
         tracing::debug!(
             wasm_plugin_api = match api_version {
-                PluginApiVersion::V0_1 => "0.1",
                 PluginApiVersion::V0_2 => "0.2",
             },
             wasm_plugin_language = wasm_plugin.binding_language.as_deref().unwrap_or("wasm"),
@@ -257,7 +214,6 @@ impl PluginRuntime {
 
 /// Shared lightweight Wasmtime engine with concurrency support used purely to back concurrent v0.2
 /// `Store<PluginHostState>` for native WIT plugins.
-#[cfg(feature = "v0_2")]
 static NATIVE_CONCURRENT_ENGINE: std::sync::LazyLock<Result<Engine, String>> =
     std::sync::LazyLock::new(|| {
         let mut config = wasmtime::Config::new();
@@ -267,12 +223,10 @@ static NATIVE_CONCURRENT_ENGINE: std::sync::LazyLock<Result<Engine, String>> =
         Engine::new(&config).map_err(|error| error.to_string())
     });
 
-#[cfg(feature = "v0_2")]
 struct StoreHandleConcurrentRunner(
     pumpkin_plugin_runtime::StoreHandle<PluginHostState, LegacySyncReentry>,
 );
 
-#[cfg(feature = "v0_2")]
 impl pumpkin_native_wit::ConcurrentStoreRunner<PluginHostState> for StoreHandleConcurrentRunner {
     fn run_with_accessor(
         &self,
@@ -283,7 +237,6 @@ impl pumpkin_native_wit::ConcurrentStoreRunner<PluginHostState> for StoreHandleC
     }
 }
 
-#[cfg(feature = "v0_2")]
 async fn init_native_v0_2_plugin(
     path: &Path,
     legacy_sync_reentry: &LegacySyncReentry,
@@ -356,7 +309,6 @@ async fn init_native_v0_2_plugin(
 }
 
 /// Loads and initializes a native (`cdylib`) WIT plugin into the shared `WasmPlugin` runtime.
-#[cfg(feature = "v0_2")]
 pub async fn init_native_plugin<P: AsRef<Path>>(
     path: P,
     legacy_sync_reentry: &LegacySyncReentry,
@@ -389,30 +341,14 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
     Ok((wasm_plugin, metadata))
 }
 
-/// Native WIT plugins require the v0.2 host, which is disabled in this build.
-#[cfg(not(feature = "v0_2"))]
-#[allow(clippy::unused_async)]
-pub async fn init_native_plugin<P: AsRef<Path>>(
-    _path: P,
-    _legacy_sync_reentry: &LegacySyncReentry,
-    _task_scheduler: Arc<TaskScheduler>,
-    _store_spawner: Arc<dyn RuntimeSpawner>,
-) -> Result<(Arc<WasmPlugin>, PluginMetadata), PluginInitError> {
-    Err(PluginInitError::ApiMismatch(v0_2_disabled()))
-}
-
 /// Returns the shared native library handle if `plugin` was loaded through the native WIT host.
 #[cfg(target_os = "windows")]
 #[must_use]
 pub fn native_library(plugin: &WasmPlugin) -> Option<Arc<pumpkin_native_wit::libloading::Library>> {
     match plugin.api_version {
-        PluginApiVersion::V0_1 => None,
-        #[cfg(feature = "v0_2")]
         PluginApiVersion::V0_2 => plugin
             .instance::<pumpkin_wasm_host_v0_2::Plugin>()
             .native_library(),
-        #[cfg(not(feature = "v0_2"))]
-        PluginApiVersion::V0_2 => None,
     }
 }
 
@@ -440,14 +376,7 @@ fn inspect_plugin(
     // `starts_with` to ignore "minor" version differences
     // WIT enforces semver. Will always be major.minor.patch
     // For early/unstable release: 0.major.minor
-    let api_version = if version.starts_with("0.1.") {
-        // WASI 0.3 needs concurrency support, which the v0.1 engine doesn't have, so the linker
-        // would report this as an API mismatch.
-        if let Some(import) = names.wasi_p3_import {
-            return Err(PluginInitError::UnsupportedWasi(import));
-        }
-        PluginApiVersion::V0_1
-    } else if version.starts_with("0.2.") {
+    let api_version = if version.starts_with("0.2.") {
         v0_2_api_version(&version)?
     } else {
         return Err(PluginInitError::UnsupportedApiVersion(version));
@@ -482,37 +411,11 @@ fn new_engine(cache_dir: &Path, mode: StoreMode) -> Result<Engine, PluginInitErr
     Engine::new(&config).map_err(PluginInitError::EngineCreationFailed)
 }
 
-fn setup_linker_v0_1(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
-    let mut linker = Linker::<PluginHostState>::new(engine);
-    wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
-    wasmtime_wasi_http::p2::add_only_http_to_linker_async(&mut linker)?;
-    // WASI 0.3 is left out: its host functions are concurrent, and the v0.1 engine has
-    // concurrency support off.
-    pumpkin_wasm_host_v0_1::add_to_linker(&mut linker)?;
-    Ok(linker)
-}
-
-#[cfg(feature = "v0_2")]
 #[allow(clippy::unnecessary_wraps)] // same signature as the build without the feature
 const fn v0_2_api_version(_version: &str) -> Result<PluginApiVersion, PluginInitError> {
     Ok(PluginApiVersion::V0_2)
 }
 
-#[cfg(not(feature = "v0_2"))]
-fn v0_2_api_version(version: &str) -> Result<PluginApiVersion, PluginInitError> {
-    Err(PluginInitError::UnsupportedApiVersion(format!(
-        "{version} (this server was built without the `plugin-v0_2` feature)"
-    )))
-}
-
-/// The error for the `V0_2` arms when the `v0_2` feature is off. `plugin_api_version` already
-/// rejects v0.2 plugins at load time, so these arms are only a fallback.
-#[cfg(not(feature = "v0_2"))]
-pub fn v0_2_disabled() -> wasmtime::Error {
-    wasmtime::Error::msg("this server was built without the `plugin-v0_2` feature")
-}
-
-#[cfg(feature = "v0_2")]
 fn setup_linker_v0_2(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
     let mut linker = Linker::<PluginHostState>::new(engine);
     wasmtime_wasi::p2::add_to_linker_async(&mut linker)?;
@@ -629,12 +532,9 @@ pub async fn on_load(
         }
     }
 
-    #[cfg(feature = "v0_2")]
     let is_native = matches!(wasm_plugin.api_version, PluginApiVersion::V0_2)
         && guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&wasm_plugin.plugin_instance)
             .is_ok_and(pumpkin_wasm_host_v0_2::Plugin::is_native);
-    #[cfg(not(feature = "v0_2"))]
-    let is_native = false;
 
     let native_data_folder = if is_native {
         let data_folder = context.get_data_folder();
@@ -693,17 +593,6 @@ pub async fn on_load(
                 });
 
                 match api_version {
-                    PluginApiVersion::V0_1 => {
-                        let plugin =
-                            guest_exports::<pumpkin_wasm_host_v0_1::Plugin>(&plugin_instance)?;
-                        let context_res = guest.with(|mut store| store.data_mut().add(context))?;
-
-                        guest
-                            .call(plugin.func_on_load(), (context_res,))
-                            .await
-                            .map(|(result,)| result)
-                    }
-                    #[cfg(feature = "v0_2")]
                     PluginApiVersion::V0_2 => {
                         let plugin =
                             guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&plugin_instance)?;
@@ -711,8 +600,6 @@ pub async fn on_load(
 
                         plugin.call_on_load(&mut guest, context_res).await
                     }
-                    #[cfg(not(feature = "v0_2"))]
-                    PluginApiVersion::V0_2 => Err(v0_2_disabled()),
                 }
             })
         })
@@ -739,29 +626,6 @@ pub async fn on_unload(
         .shutdown(move |mut guest| {
             Box::pin(async move {
                 match api_version {
-                    PluginApiVersion::V0_1 => {
-                        let plugin =
-                            guest_exports::<pumpkin_wasm_host_v0_1::Plugin>(&plugin_instance)?;
-                        let (context_res, context_rep) = guest.with(|mut store| {
-                            let resource = store.data_mut().add(context)?;
-                            let rep = resource.rep();
-                            Ok::<_, wasmtime::Error>((resource, rep))
-                        })?;
-
-                        let result = guest
-                            .call(plugin.func_on_unload(), (context_res,))
-                            .await
-                            .map(|(result,)| result);
-
-                        guest.with(|mut store| {
-                            let _ = store.data_mut().resource_table.delete::<Arc<Context>>(
-                                wasmtime::component::Resource::new_own(context_rep),
-                            );
-                        });
-
-                        result
-                    }
-                    #[cfg(feature = "v0_2")]
                     PluginApiVersion::V0_2 => {
                         let plugin =
                             guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&plugin_instance)?;
@@ -781,8 +645,6 @@ pub async fn on_unload(
 
                         result
                     }
-                    #[cfg(not(feature = "v0_2"))]
-                    PluginApiVersion::V0_2 => Err(v0_2_disabled()),
                 }
             })
         })
@@ -804,18 +666,6 @@ pub async fn handle_ipc_message(
         .call_guest(move |mut context| {
             Box::pin(async move {
                 match api_version {
-                    PluginApiVersion::V0_1 => {
-                        let plugin =
-                            guest_exports::<pumpkin_wasm_host_v0_1::Plugin>(&plugin_instance)?;
-                        context
-                            .call_func::<(String, Vec<u8>), (Result<Vec<u8>, String>,)>(
-                                *plugin.func_handle_ipc_message().func(),
-                                (sender, message),
-                            )
-                            .await
-                            .map(|(result,)| result)
-                    }
-                    #[cfg(feature = "v0_2")]
                     PluginApiVersion::V0_2 => {
                         let plugin =
                             guest_exports::<pumpkin_wasm_host_v0_2::Plugin>(&plugin_instance)?;
@@ -823,8 +673,6 @@ pub async fn handle_ipc_message(
                             .call_handle_ipc_message(&mut context, sender, message)
                             .await
                     }
-                    #[cfg(not(feature = "v0_2"))]
-                    PluginApiVersion::V0_2 => Err(v0_2_disabled()),
                 }
             })
         })
@@ -869,24 +717,6 @@ mod tests {
             );
         }
         component.finish()
-    }
-
-    #[test]
-    fn v0_1_plugin_is_identified_by_its_metadata_export() {
-        let bytes = component(Some("0.1.0"), &["wasi:random/random@0.2.6"]);
-        assert!(matches!(
-            plugin_api_version(&bytes),
-            Ok(PluginApiVersion::V0_1)
-        ));
-    }
-
-    #[test]
-    fn v0_1_plugin_importing_wasi_p3_is_rejected_with_the_import_name() {
-        let bytes = component(Some("0.1.0"), &["wasi:random/random@0.3.0"]);
-        assert!(matches!(
-            plugin_api_version(&bytes),
-            Err(PluginInitError::UnsupportedWasi(name)) if name == "wasi:random/random@0.3.0"
-        ));
     }
 
     #[test]
@@ -1034,21 +864,11 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "v0_2")]
     #[test]
     fn v0_2_plugins_are_accepted_with_the_feature() {
         assert!(matches!(
             super::v0_2_api_version("0.2.0"),
             Ok(super::PluginApiVersion::V0_2)
-        ));
-    }
-
-    #[cfg(not(feature = "v0_2"))]
-    #[test]
-    fn v0_2_plugins_are_rejected_without_the_feature() {
-        assert!(matches!(
-            super::v0_2_api_version("0.2.0"),
-            Err(super::PluginInitError::UnsupportedApiVersion(version)) if version.contains("plugin-v0_2")
         ));
     }
 }

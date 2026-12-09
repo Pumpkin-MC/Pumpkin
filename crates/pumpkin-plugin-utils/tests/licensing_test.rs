@@ -127,7 +127,7 @@ fn crashlytics_reporter_key_persistence_pii_scrubbing_and_signature_guard() {
     let dir = tempdir().unwrap();
     let data_folder = dir.path();
 
-    let wit_meta = pumpkin_plugin_api::MarketplaceMetadata {
+    let wit_meta = pumpkin_plugin_api_v0_2::MarketplaceMetadata {
         marketplace_url: "http://127.0.0.1:0".to_string(),
         plugin_id: 42,
         plugin_name: "spleef-pro".to_string(),
