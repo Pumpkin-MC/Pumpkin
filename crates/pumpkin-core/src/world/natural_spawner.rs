@@ -573,7 +573,13 @@ pub fn get_random_pos_within(
         .heightmap
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y)
+        .get_with_height(
+            ChunkHeightmapType::WorldSurface,
+            x,
+            z,
+            chunk.section.min_y,
+            (chunk.section.count * 16) as u32,
+        )
         + 1;
     let y = rng.next_inbetween_i32(min_y, temp_y);
     BlockPos::new(x, y, z)

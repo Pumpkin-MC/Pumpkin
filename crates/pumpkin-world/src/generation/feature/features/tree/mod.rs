@@ -419,7 +419,7 @@ impl TreeFeature {
 
         let min_y = pos.0.y.min(trunk_start.0.y);
         let max_y = pos.0.y.max(trunk_start.0.y) + height as i32 + 1;
-        if min_y < chunk.bottom_y() as i32 + 1 || max_y > chunk.top_y() as i32 {
+        if min_y < chunk.bottom_y() + 1 || max_y > chunk.top_y() {
             return (vec![], vec![], vec![]);
         }
 

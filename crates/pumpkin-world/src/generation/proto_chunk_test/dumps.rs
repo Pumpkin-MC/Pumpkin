@@ -45,7 +45,7 @@ fn count_dump_mismatches(chunk: &ProtoChunk, expected_data: &[u16], test_name: &
     let dumped_height = dumped_window_height(expected_data);
     assert!(dumped_height <= chunk.height() as usize);
 
-    let min_y = chunk.bottom_y() as i32;
+    let min_y = chunk.bottom_y();
     let mut mismatches = 0;
     for x in 0..16usize {
         for local_y in 0..dumped_height {
@@ -80,7 +80,7 @@ fn count_dump_mismatches(chunk: &ProtoChunk, expected_data: &[u16], test_name: &
 }
 
 fn assert_air_above_dumped_window(chunk: &ProtoChunk, expected_data: &[u16], test_name: &str) {
-    let min_y = chunk.bottom_y() as i32;
+    let min_y = chunk.bottom_y();
     for x in 0..16usize {
         for local_y in dumped_window_height(expected_data)..chunk.height() as usize {
             for z in 0..16usize {

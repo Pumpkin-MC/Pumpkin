@@ -105,7 +105,6 @@ impl CrashReport {
     #[allow(clippy::print_stderr)]
     pub fn print_to_console(&self) {
         const RED: Color = Color::Named(NamedColor::Red);
-
         error!(
             "{}",
             TextComponent::text("Pumpkin has encountered a panic!")

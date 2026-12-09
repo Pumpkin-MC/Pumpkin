@@ -1960,7 +1960,7 @@ impl pumpkin::plugin::world::HostChunkBuffer for PluginHostState {
                 .proto_chunk
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let local_y = y - proto.bottom_y() as i32;
+            let local_y = y - proto.bottom_y();
             if local_y >= 0 && local_y < proto.height() as i32 {
                 Ok(proto
                     .get_block_state_raw(x as i32, local_y, z as i32)
@@ -2077,7 +2077,7 @@ impl pumpkin::plugin::world::HostChunkBuffer for PluginHostState {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let biome_x = x as i32 / 4;
             let biome_z = z as i32 / 4;
-            let biome_y = (y - proto.bottom_y() as i32) / 4;
+            let biome_y = (y - proto.bottom_y()) / 4;
             if biome_y >= 0 && (biome_y as usize) < (proto.height() as usize / 4) {
                 let index = proto.local_biome_pos_to_biome_index(biome_x, biome_y, biome_z);
                 if index < proto.flat_biome_map.len() {
@@ -2140,7 +2140,7 @@ impl WasmChunkGenerator {
     ) {
         let x = proto_chunk.x;
         let z = proto_chunk.z;
-        let min_y = proto_chunk.bottom_y() as i32;
+        let min_y = proto_chunk.bottom_y();
         let height = proto_chunk.height() as u32;
         let placeholder_generator =
             pumpkin_world::generation::generator::WorldGenerator::Custom(Arc::new(self.clone()));

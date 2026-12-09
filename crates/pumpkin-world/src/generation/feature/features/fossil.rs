@@ -46,7 +46,7 @@ impl FossilFeature {
     pub fn generate<T: GenerationCache>(
         &self,
         chunk: &mut T,
-        min_y: i8,
+        min_y: i32,
         height: u16,
         random: &mut RandomGenerator,
         pos: BlockPos,
@@ -92,7 +92,7 @@ impl FossilFeature {
             }
         }
 
-        let origin_y = (ocean_floor - 15 - random.next_bounded_i32(10)).max(i32::from(min_y) + 10);
+        let origin_y = (ocean_floor - 15 - random.next_bounded_i32(10)).max(min_y + 10);
         let origin = Vector3::new(origin_x, origin_y, origin_z);
         let fossil_box = BlockBox::new(
             origin.x,
@@ -111,10 +111,10 @@ impl FossilFeature {
         let chunk_min_z = (pos.0.z >> 4) << 4;
         let placement_box = BlockBox::new(
             chunk_min_x - 16,
-            i32::from(min_y),
+            min_y,
             chunk_min_z - 16,
             chunk_min_x + 31,
-            i32::from(min_y) + i32::from(height) - 1,
+            min_y + i32::from(height) - 1,
             chunk_min_z + 31,
         );
 

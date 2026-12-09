@@ -416,7 +416,7 @@ impl ChunkData {
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: super::RandomlyTickingMask::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             min_y,
         };
@@ -429,19 +429,22 @@ impl ChunkData {
             },
             // A heightmap of the wrong length is dropped rather than stored:
             // every reader indexes it by column and would run off the end.
-            |h_compound| ChunkHeightmaps {
-                world_surface: h_compound
-                    .get_long_array("WORLD_SURFACE")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking: h_compound
-                    .get_long_array("MOTION_BLOCKING")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
-                motion_blocking_no_leaves: h_compound
-                    .get_long_array("MOTION_BLOCKING_NO_LEAVES")
-                    .filter(|a| a.len() == ChunkHeightmaps::LONGS)
-                    .map(|a| a.to_vec().into_boxed_slice()),
+            |h_compound| {
+                let expected = ChunkHeightmaps::longs_for_height((section.count * 16) as u32);
+                ChunkHeightmaps {
+                    world_surface: h_compound
+                        .get_long_array("WORLD_SURFACE")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                    motion_blocking: h_compound
+                        .get_long_array("MOTION_BLOCKING")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                    motion_blocking_no_leaves: h_compound
+                        .get_long_array("MOTION_BLOCKING_NO_LEAVES")
+                        .filter(|a| a.len() == expected)
+                        .map(|a| a.to_vec().into_boxed_slice()),
+                }
             },
         );
         let mut block_ticks = Vec::new();
@@ -503,7 +506,20 @@ impl ChunkData {
             .cloned()
             .unwrap_or_default();
 
-        Ok(Self {
+        let expected_hm_longs = ChunkHeightmaps::longs_for_height((section.count * 16) as u32);
+        let needs_recompute = heightmaps
+            .world_surface
+            .as_ref()
+            .is_none_or(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking
+                .as_ref()
+                .is_none_or(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking_no_leaves
+                .as_ref()
+                .is_none_or(|a| a.len() != expected_hm_longs);
+        let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
@@ -521,7 +537,14 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
             structure_spawn_bounds: std::sync::OnceLock::new(),
-        })
+        };
+        if needs_recompute && chunk.section.count > 0 {
+            *chunk
+                .heightmap
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+        }
+        Ok(chunk)
     }
 
     #[allow(clippy::too_many_lines)]
@@ -618,7 +641,7 @@ impl ChunkData {
         let mut sections_list = Vec::new();
         for i in 0..self.section.count {
             let mut section_comp = NbtCompound::new();
-            let y_val = i as i8 + min_section_y;
+            let y_val = (i as i32 + i32::from(min_section_y)) as i8;
             section_comp.put_byte("Y", y_val);
 
             // block_states
@@ -781,18 +804,19 @@ impl ChunkData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
+        let expected_longs = ChunkHeightmaps::longs_for_height((self.section.count * 16) as u32);
         let ws = heightmap_lock
             .world_surface
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let mb = heightmap_lock
             .motion_blocking
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let mbnl = heightmap_lock
             .motion_blocking_no_leaves
             .as_deref()
-            .filter(|a| a.len() == ChunkHeightmaps::LONGS);
+            .filter(|a| a.len() == expected_longs);
         let has_custom = !custom_data.is_empty();
         let has_preserved = !preserved_tags.is_empty();
 
@@ -812,6 +836,10 @@ impl ChunkData {
         // Unmodeled Anvil root tags, so Anvil -> Pump -> Anvil keeps them.
         if has_preserved {
             flags |= 1 << 5;
+        }
+        let has_custom_hm_len = expected_longs != ChunkHeightmaps::LONGS;
+        if has_custom_hm_len {
+            flags |= 1 << 6;
         }
 
         let status_u8 = match self.status {
@@ -839,6 +867,9 @@ impl ChunkData {
         out.put_u64(self.inhabited_time.load(Ordering::Relaxed));
 
         for hm in [ws, mb, mbnl].into_iter().flatten() {
+            if has_custom_hm_len {
+                out.put_u8(hm.len() as u8);
+            }
             for &val in hm {
                 out.put_i64(val);
             }
@@ -975,18 +1006,29 @@ impl ChunkData {
         };
         let light_correct = (flags & 1) != 0;
 
+        let has_custom_hm_len = (flags & (1 << 6)) != 0;
         let read_heightmap =
             |buf: &mut &[u8], present: bool| -> Result<Option<Box<[i64]>>, ChunkParsingError> {
                 if !present {
                     return Ok(None);
                 }
-                if buf.remaining() < ChunkHeightmaps::LONGS * 8 {
+                let hm_longs = if has_custom_hm_len {
+                    if !buf.has_remaining() {
+                        return Err(ChunkParsingError::ErrorDeserializingChunk(
+                            "Unexpected EOF reading heightmap length".into(),
+                        ));
+                    }
+                    usize::from(buf.get_u8())
+                } else {
+                    ChunkHeightmaps::LONGS
+                };
+                if buf.remaining() < hm_longs * 8 {
                     return Err(ChunkParsingError::ErrorDeserializingChunk(
                         "Unexpected EOF reading heightmap".into(),
                     ));
                 }
-                let mut hm = Vec::with_capacity(ChunkHeightmaps::LONGS);
-                for _ in 0..ChunkHeightmaps::LONGS {
+                let mut hm = Vec::with_capacity(hm_longs);
+                for _ in 0..hm_longs {
                     hm.push(buf.get_i64());
                 }
                 Ok(Some(hm.into_boxed_slice()))
@@ -1008,6 +1050,22 @@ impl ChunkData {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Section count {section_count} exceeds maximum {MAX_SECTIONS}"
             )));
+        }
+        let expected_hm_longs = ChunkHeightmaps::longs_for_height((section_count * 16) as u32);
+        for hm in [
+            heightmaps.world_surface.as_deref(),
+            heightmaps.motion_blocking.as_deref(),
+            heightmaps.motion_blocking_no_leaves.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            if hm.len() != expected_hm_longs && hm.len() != ChunkHeightmaps::LONGS {
+                return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                    "Invalid heightmap length {} for {section_count} sections (expected {expected_hm_longs})",
+                    hm.len()
+                )));
+            }
         }
 
         let mut block_palettes = Vec::with_capacity(section_count);
@@ -1059,7 +1117,7 @@ impl ChunkData {
             count: block_palettes.len(),
             block_sections: RwLock::new(block_palettes.into_boxed_slice()),
             random_tick_sections: RwLock::new(random_tick_sections),
-            randomly_ticking_mask: std::sync::atomic::AtomicU32::new(randomly_ticking_mask),
+            randomly_ticking_mask: super::RandomlyTickingMask::new(randomly_ticking_mask),
             biome_sections: RwLock::new(biome_palettes.into_boxed_slice()),
             min_y,
         };
@@ -1200,7 +1258,19 @@ impl ChunkData {
             NbtCompound::default()
         };
 
-        Ok(Self {
+        let needs_recompute = heightmaps
+            .world_surface
+            .as_ref()
+            .is_some_and(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs)
+            || heightmaps
+                .motion_blocking_no_leaves
+                .as_ref()
+                .is_some_and(|a| a.len() != expected_hm_longs);
+        let mut chunk = Self {
             section,
             heightmap: std::sync::Mutex::new(heightmaps),
             x: position.x,
@@ -1217,7 +1287,14 @@ impl ChunkData {
             custom_data: std::sync::Mutex::new(custom_data),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: std::sync::OnceLock::new(),
-        })
+        };
+        if needs_recompute && chunk.section.count > 0 {
+            *chunk
+                .heightmap
+                .get_mut()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = chunk.calculate_heightmap();
+        }
+        Ok(chunk)
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {

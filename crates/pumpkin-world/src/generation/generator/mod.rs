@@ -185,13 +185,12 @@ impl VanillaGenerator {
         wanted: &[StructureKeys],
     ) -> bool {
         let dimension = &self.dimension;
-        let bottom_y = dimension.min_y as i8;
-        let shape = self
-            .settings
-            .shape
-            .trim_height(bottom_y, (dimension.min_y + dimension.height) as u16);
-        let min_y = i32::from(shape.min_y.max(bottom_y));
-        let height = shape.height.min(dimension.height as u16);
+        let shape = &self.settings.shape;
+        let min_y = i32::from(shape.min_y).max(dimension.min_y);
+        let shape_top_y = i32::from(shape.min_y) + i32::from(shape.height);
+        let dim_top_y = dimension.min_y + dimension.height;
+        let top_y = shape_top_y.min(dim_top_y);
+        let height = (top_y - min_y).max(0) as u16;
         ProtoChunk::structure_references_in_chunk(
             self,
             pos.0.x >> 4,
@@ -347,6 +346,18 @@ impl GeneratorInit for VanillaGenerator {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn vanilla_generator_preserves_negative_min_y() {
+        let seed = Seed(42);
+        let mut dimension = Dimension::OVERWORLD;
+        dimension.min_y = -2032;
+        dimension.height = 2048;
+
+        let generator = VanillaGenerator::new_with_settings(seed, dimension, None);
+
+        assert_eq!(generator.dimension.min_y, -2032);
+    }
 
     #[test]
     fn vanilla_generator_settings() {

@@ -15,7 +15,7 @@ impl Carver for CanyonCarver {
         random: &mut RandomGenerator,
         chunk_pos: &Vector2<i32>,
         carver_chunk_pos: &Vector2<i32>,
-        min_gen_y: i8,
+        min_gen_y: i32,
         gen_depth: u16,
         legacy_random_source: bool,
     ) {
@@ -64,7 +64,7 @@ impl CanyonCarver {
         config: &CarverConfig,
         chunk_pos: Vector2<i32>,
         output: &mut dyn CarverOutput,
-        min_gen_y: i8,
+        min_gen_y: i32,
         gen_depth: u16,
         tunnel_seed: i64,
         mut x: f64,
@@ -132,14 +132,7 @@ impl CanyonCarver {
                     vertical_radius,
                     output,
                     |xd, yd, zd, world_y| {
-                        Self::should_skip(
-                            &width_factor_per_height,
-                            xd,
-                            yd,
-                            zd,
-                            world_y,
-                            min_gen_y as i32,
-                        )
+                        Self::should_skip(&width_factor_per_height, xd, yd, zd, world_y, min_gen_y)
                     },
                 );
             }
