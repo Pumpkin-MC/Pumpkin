@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crossbeam::queue::SegQueue;
+use pumpkin_data::chunk::unquantize_coord;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::placed_feature::PlacedFeature as PlacedFeatureKey;
@@ -61,6 +62,8 @@ const HOST_FUEL_PER_UNIT: u64 = 16;
 const VANILLA_SAMPLE_UNITS: usize = 1024;
 
 const SECTION_VOLUME: usize = 16 * 16 * 16;
+/// `pumpkin_climate_point`: six little-endian `f32`s.
+const CLIMATE_POINT_SIZE: usize = 6 * 4;
 /// Units one vanilla feature placement is charged as. Its real cost isn't known up front, so
 /// this is a flat estimate on the order of a section write.
 const FEATURE_PLACEMENT_UNITS: usize = SECTION_VOLUME;
@@ -339,6 +342,25 @@ fn tag_block_states(tag: &str) -> Option<Vec<u16>> {
     )
 }
 
+/// The highest `y` in a column whose block counts for `kind`, or one below the column if none
+/// does. `state_at` reads the block at a `y` relative to `bottom_y`.
+fn top_y(
+    bottom_y: i32,
+    height: u16,
+    kind: HeightMap,
+    state_at: impl Fn(i32) -> Option<pumpkin_data::BlockStateId>,
+) -> i32 {
+    (0..i32::from(height))
+        .rev()
+        .find(|&local_y| {
+            state_at(local_y).is_some_and(|state_id| {
+                let block = pumpkin_data::BlockId::from_state_id(state_id);
+                ProtoChunk::counts_for_heightmap(kind, state_id.to_state(), block)
+            })
+        })
+        .map_or(bottom_y - 1, |local_y| bottom_y + local_y)
+}
+
 /// The state of `state_id` after `transform`, or `-1` for an unknown state.
 fn transform_state(
     state_id: u32,
@@ -592,15 +614,37 @@ impl HostWorldgenChunkBuffer {
             return self.min_y - 1;
         }
         let proto = self.center_chunk();
-        let bottom_y = i32::from(proto.bottom_y());
-        for local_y in (0..i32::from(proto.height())).rev() {
-            let state_id = proto.get_block_state_raw(x, local_y, z);
-            let block = pumpkin_data::BlockId::from_state_id(state_id);
-            if ProtoChunk::counts_for_heightmap(kind, state_id.to_state(), block) {
-                return bottom_y + local_y;
+        top_y(self.min_y, proto.height(), kind, |local_y| {
+            Some(proto.get_block_state_raw(x, local_y, z))
+        })
+    }
+
+    /// [`get_top_y_by_kind`](Self::get_top_y_by_kind) at `(dx, dz)` from the center chunk's
+    /// origin, reading the 3x3 region during `features`.
+    fn get_neighbor_top_y(&self, dx: i32, dz: i32, kind: HeightMap) -> Option<i32> {
+        let (offset_cx, offset_cz) = (dx.div_euclid(16), dz.div_euclid(16));
+        let (x, z) = (dx.rem_euclid(16), dz.rem_euclid(16));
+        let height = self.center_chunk().height();
+        match self.borrows.target() {
+            TargetRef::Single(_) => {
+                (offset_cx == 0 && offset_cz == 0).then(|| self.get_top_y_by_kind(x, z, kind))
+            }
+            TargetRef::Region(cache) => {
+                let idx = Self::neighbor_index(cache, offset_cx, offset_cz)?;
+                Some(match cache.chunks.get(idx)? {
+                    Chunk::Proto(proto) => top_y(self.min_y, height, kind, |local_y| {
+                        Some(proto.get_block_state_raw(x, local_y, z))
+                    }),
+                    Chunk::Level(level) => top_y(self.min_y, height, kind, |local_y| {
+                        level.section.get_block_absolute_y(
+                            x as usize,
+                            self.min_y + local_y,
+                            z as usize,
+                        )
+                    }),
+                })
             }
         }
-        bottom_y - 1
     }
 
     /// Returns the column length for `min_y..=max_y` at `(x, z)`, or 0 if out of bounds or
@@ -1341,6 +1385,75 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
 
     linker.func_wrap(
         HOST_MODULE,
+        "sample_vanilla_heightmap",
+        |mut caller: WorkerCaller<'_>, out_ptr: u32| -> wasmtime::Result<u32> {
+            charge(&mut caller, COLUMN_COUNT * VANILLA_SAMPLE_UNITS)?;
+            let (mem, buf) = memory_and_chunk(&mut caller)?;
+            let out = guest_bytes_mut(mem, out_ptr, COLUMN_COUNT * 4)?;
+            let Some(buf) = buf else {
+                return Ok(0);
+            };
+            let Some(vanilla) = buf.borrows.vanilla() else {
+                return Ok(0);
+            };
+            let (start_x, start_z) = (
+                chunk_pos::start_block_x(buf.x),
+                chunk_pos::start_block_z(buf.z),
+            );
+            for (i, dst) in out.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                // Indexed `x * 16 + z`.
+                let (x, z) = ((i / 16) as i32, (i % 16) as i32);
+                let height = vanilla.sample_surface_height(
+                    start_x + x,
+                    start_z + z,
+                    &mut buf.vanilla_heights,
+                );
+                *dst = height.to_le_bytes();
+            }
+            Ok(COLUMN_COUNT as u32)
+        },
+    )?;
+    linker.func_wrap(
+        HOST_MODULE,
+        "sample_vanilla_climate_grid",
+        |mut caller: WorkerCaller<'_>, out_ptr: u32, out_cap: u32| -> wasmtime::Result<u32> {
+            let cells = chunk(&caller).map_or(0, |buf| buf.center_chunk().flat_biome_map.len());
+            charge(&mut caller, cells * VANILLA_SAMPLE_UNITS)?;
+            let (mem, buf) = memory_and_chunk(&mut caller)?;
+            let Some(buf) = buf else {
+                return Ok(0);
+            };
+            let Some(vanilla) = buf.borrows.vanilla() else {
+                return Ok(0);
+            };
+            let points =
+                vanilla.sample_climate_cells(buf.x, buf.z, buf.min_y, buf.center_chunk().height());
+            let write_len = points.len().min(out_cap as usize);
+            let out = guest_bytes_mut(mem, out_ptr, write_len * CLIMATE_POINT_SIZE)?;
+            for (dst, point) in out
+                .as_chunks_mut::<CLIMATE_POINT_SIZE>()
+                .0
+                .iter_mut()
+                .zip(&points)
+            {
+                let values = [
+                    point.temperature,
+                    point.humidity,
+                    point.continentalness,
+                    point.erosion,
+                    point.depth,
+                    point.weirdness,
+                ];
+                for (field, value) in dst.as_chunks_mut::<4>().0.iter_mut().zip(values) {
+                    *field = unquantize_coord(value).to_le_bytes();
+                }
+            }
+            Ok(u32::try_from(points.len()).unwrap_or(u32::MAX))
+        },
+    )?;
+
+    linker.func_wrap(
+        HOST_MODULE,
         "get_block_state_id",
         |caller: WorkerCaller<'_>, x: i32, y: i32, z: i32| {
             chunk(&caller).map_or(0, |buf| u32::from(buf.get_block_state_id(x, y, z)))
@@ -1437,6 +1550,18 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         },
     )?;
 
+    linker.func_wrap(
+        HOST_MODULE,
+        "get_neighbor_top_y",
+        |mut caller: WorkerCaller<'_>, dx: i32, dz: i32, kind: i32| -> wasmtime::Result<i32> {
+            let kind = heightmap_from_abi(kind)?;
+            let units = chunk_height(&caller);
+            charge(&mut caller, units)?;
+            Ok(chunk(&caller)
+                .and_then(|buf| buf.get_neighbor_top_y(dx, dz, kind))
+                .unwrap_or(i32::MIN))
+        },
+    )?;
     linker.func_wrap(
         HOST_MODULE,
         "get_heightmap_by_kind",

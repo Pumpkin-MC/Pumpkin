@@ -965,6 +965,40 @@ impl VanillaGenerator {
             .id
     }
 
+    /// Vanilla's climate at every biome cell of a chunk, indexed like
+    /// [`ProtoChunk::flat_biome_map`].
+    #[must_use]
+    pub fn sample_climate_cells(
+        &self,
+        chunk_x: i32,
+        chunk_z: i32,
+        bottom_y: i32,
+        height: u16,
+    ) -> Vec<crate::biome::multi_noise::NoiseValuePoint> {
+        use crate::generation::biome_coords;
+
+        let mut sampler =
+            crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler::generate(
+                &self.base_router.multi_noise,
+            );
+        let cells_xz = biome_coords::from_block(16);
+        let cells_y = biome_coords::from_block(i32::from(height));
+        let (x0, y0, z0) = (
+            biome_coords::from_chunk(chunk_x),
+            biome_coords::from_block(bottom_y),
+            biome_coords::from_chunk(chunk_z),
+        );
+        let mut cells = Vec::with_capacity((cells_xz * cells_y * cells_xz) as usize);
+        for x in 0..cells_xz {
+            for y in 0..cells_y {
+                for z in 0..cells_xz {
+                    cells.push(sampler.sample(x0 + x, y0 + y, z0 + z));
+                }
+            }
+        }
+        cells
+    }
+
     /// Vanilla's surface height estimate at `(block_x, block_z)`. `cache` keeps the estimates
     /// between calls, keyed by biome-aligned column.
     #[must_use]
