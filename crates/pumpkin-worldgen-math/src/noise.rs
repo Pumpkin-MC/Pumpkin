@@ -380,13 +380,16 @@ impl OctavePerlin {
             .iter()
             .copied()
             .enumerate()
-            .filter(|(_, a)| *a != 0.0)
+            .filter(|(_, a)| a.is_finite() && *a != 0.0)
             .map(|(i, a)| weight_exponent(i, a))
             .max()
             .unwrap_or(0);
         let mut amp_sum = 0.0;
         for (i, &amp) in amplitudes.iter().enumerate() {
             let sub_seed = sm.next_u64();
+            if !amp.is_finite() {
+                continue;
+            }
             let index = octave_index(i);
             let weight = float::scale_pow2(amp, (-index).saturating_sub(largest));
             if weight != 0.0 {
@@ -934,7 +937,7 @@ pub struct Curl2D<N> {
     epsilon: f64,
 }
 
-impl<N: Noise2D> Curl2D<N> {
+impl<N> Curl2D<N> {
     #[must_use]
     pub const fn new(source: N) -> Self {
         Self {
@@ -948,7 +951,9 @@ impl<N: Noise2D> Curl2D<N> {
         self.epsilon = epsilon.abs().max(f64::EPSILON);
         self
     }
+}
 
+impl<N: Noise2D> Curl2D<N> {
     /// Approximates the 2D curl vector `(dN/dz, -dN/dx)`.
     #[must_use]
     pub fn sample(&self, x: f64, z: f64) -> (f64, f64) {
@@ -970,7 +975,7 @@ pub struct Curl3D<N> {
     epsilon: f64,
 }
 
-impl<N: Noise3D> Curl3D<N> {
+impl<N> Curl3D<N> {
     #[must_use]
     pub const fn new(source: N) -> Self {
         Self {
@@ -984,7 +989,9 @@ impl<N: Noise3D> Curl3D<N> {
         self.epsilon = epsilon.abs().max(f64::EPSILON);
         self
     }
+}
 
+impl<N: Noise3D> Curl3D<N> {
     /// Approximates the 3D curl vector `(dPz/dy - dPy/dz, dPx/dz - dPz/dx, dPy/dx - dPx/dy)`.
     #[must_use]
     pub fn sample(&self, x: f64, y: f64, z: f64) -> (f64, f64, f64) {

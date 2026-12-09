@@ -54,11 +54,11 @@ mod tests {
         assert_eq!(xoro.next_u64(), 5_232_595_719_026_988_595);
         assert_eq!(
             pos_hash_2d(0xCAFE_BABE, -42, 1337),
-            6_369_515_509_249_409_357
+            12_924_141_817_072_385_573
         );
         assert_eq!(
             pos_hash_3d(0xCAFE_BABE, -42, 64, 1337),
-            6_627_098_503_311_637_410
+            183_524_645_549_146_255
         );
 
         let perlin = Perlin::new(42);

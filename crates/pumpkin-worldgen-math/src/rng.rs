@@ -54,21 +54,17 @@ pub(crate) fn uniform_below(bound: u64, mut next: impl FnMut() -> u64) -> u64 {
 #[inline]
 #[must_use]
 pub const fn pos_hash_2d(seed: u64, x: i32, z: i32) -> u64 {
-    let h = seed
-        ^ (x as i64 as u64).wrapping_mul(GOLDEN_RATIO_64)
-        ^ (z as i64 as u64).wrapping_mul(MIX13_M1);
-    SplitMix64::mix(h)
+    let h = SplitMix64::mix(seed ^ (x as i64 as u64).wrapping_mul(GOLDEN_RATIO_64));
+    SplitMix64::mix(h ^ (z as i64 as u64).wrapping_mul(MIX13_M1))
 }
 
 /// Allocation-free deterministic 3D coordinate hash.
 #[inline]
 #[must_use]
 pub const fn pos_hash_3d(seed: u64, x: i32, y: i32, z: i32) -> u64 {
-    let h = seed
-        ^ (x as i64 as u64).wrapping_mul(GOLDEN_RATIO_64)
-        ^ (y as i64 as u64).wrapping_mul(MIX13_M2)
-        ^ (z as i64 as u64).wrapping_mul(MIX13_M1);
-    SplitMix64::mix(h)
+    let h = SplitMix64::mix(seed ^ (x as i64 as u64).wrapping_mul(GOLDEN_RATIO_64));
+    let h = SplitMix64::mix(h ^ (y as i64 as u64).wrapping_mul(MIX13_M2));
+    SplitMix64::mix(h ^ (z as i64 as u64).wrapping_mul(MIX13_M1))
 }
 
 /// Maps a 64-bit hash to a uniform `f64` in `[0.0, 1.0)`.
@@ -570,5 +566,9 @@ mod tests {
         }
         assert_eq!(unexpected, 0);
         assert!(common > 1600 && rare > 100);
+
+        // Reflected odd lattice coordinates must not collide.
+        assert_ne!(pos_hash_2d(42, 1, 1), pos_hash_2d(42, -1, -1));
+        assert_ne!(pos_hash_3d(42, 1, 3, 1), pos_hash_3d(42, -1, 3, -1));
     }
 }

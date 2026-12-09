@@ -3553,7 +3553,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-worldgen-math"
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 dependencies = [
  "libm",
 ]

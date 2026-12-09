@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Checks that include/pumpkin_worldgen_math.h gives the same bits as pumpkin-worldgen-math,
 # natively and as a freestanding wasm32 module built without a sysroot.
-# Needs gcc, clang, wasm-ld and node.
+# Needs gcc, g++, clang, wasm-ld and node.
 set -euo pipefail
 
 root="$(git rev-parse --show-toplevel)"
@@ -10,7 +10,7 @@ driver="$root/crates/pumpkin-worldgen-api/tests/header_parity"
 out="$(mktemp -d)"
 trap 'rm -rf "$out"' EXIT
 
-cargo run --quiet -p pumpkin-worldgen-math --example header_parity > "$out/rust.txt"
+cargo run --locked --quiet -p pumpkin-worldgen-math --example header_parity > "$out/rust.txt"
 
 check() {
     local name="$1"
@@ -25,7 +25,7 @@ check() {
 
 strict=(-std=c99 -pedantic -Wall -Wextra -Wconversion -Werror -O2 -I "$include")
 
-gcc "${strict[@]}" -ffp-contract=off -fsanitize=undefined -fno-sanitize-recover=all \
+gcc "${strict[@]}" -ffp-contract=off -fsanitize=undefined,address -fno-sanitize-recover=all \
     "$driver/parity.c" -o "$out/gcc"
 "$out/gcc" > "$out/gcc.txt"
 check gcc
@@ -42,3 +42,5 @@ clang "${strict[@]}" --target=wasm32 -nostdlib -Wl,--no-entry \
     "$driver/parity.c" -o "$out/parity.wasm"
 node "$driver/run.mjs" "$out/parity.wasm" > "$out/wasm.txt"
 check wasm
+
+cargo test --locked -p pumpkin-worldgen-math --no-default-features --features libm

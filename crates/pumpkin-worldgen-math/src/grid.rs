@@ -63,7 +63,7 @@ impl BilinearGrid2D {
         }
     }
 
-    /// Bilinearly interpolates the grid at chunk-local `(x, z)` in `0..16`.
+    /// Bilinearly interpolates the grid at chunk-local `(x, z)` in `0..=16`.
     #[inline]
     #[must_use]
     pub fn get(&self, x: usize, z: usize) -> f64 {
@@ -188,7 +188,7 @@ impl TrilinearCellGrid3D {
         self.values[(cz * self.stride_xz + cx) * self.stride_y + cy]
     }
 
-    /// Trilinearly interpolates density at chunk-local `(x, z)` in `0..16` and `world_y`.
+    /// Trilinearly interpolates density at chunk-local `(x, z)` in `0..=16` and `world_y`.
     #[inline]
     #[must_use]
     pub fn get(&self, x: usize, world_y: i32, z: usize) -> f64 {
