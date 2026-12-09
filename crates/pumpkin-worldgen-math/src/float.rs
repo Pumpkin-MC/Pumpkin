@@ -39,14 +39,23 @@ pub fn floor(x: f64) -> f64 {
 
 #[inline]
 pub fn hypot(x: f64, y: f64) -> f64 {
-    #[cfg(feature = "std")]
-    {
-        x.hypot(y)
+    let ax = x.abs();
+    let ay = y.abs();
+    if ax.is_infinite() {
+        return ax;
     }
-    #[cfg(all(not(feature = "std"), feature = "libm"))]
-    {
-        libm::hypot(x, y)
+    if ay.is_infinite() {
+        return ay;
     }
+    if ax.is_nan() || ay.is_nan() {
+        return ax + ay;
+    }
+    let (big, small) = if ax > ay { (ax, ay) } else { (ay, ax) };
+    if big == 0.0 {
+        return 0.0;
+    }
+    let r = small / big;
+    big * sqrt(1.0 + r * r)
 }
 
 #[inline]

@@ -41,7 +41,13 @@ fn inverse_lerp(a: f64, b: f64, x: f64) -> f64 {
 #[must_use]
 pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     if edge1 == edge0 {
-        return if x < edge0 { 0.0 } else { 1.0 };
+        return if x.is_nan() {
+            f64::NAN
+        } else if x < edge0 {
+            0.0
+        } else {
+            1.0
+        };
     }
     let t = inverse_lerp(edge0, edge1, x).clamp(0.0, 1.0);
     t * t * (3.0 - 2.0 * t)
@@ -52,10 +58,16 @@ pub fn smoothstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 #[must_use]
 pub fn smootherstep(edge0: f64, edge1: f64, x: f64) -> f64 {
     if edge1 == edge0 {
-        return if x < edge0 { 0.0 } else { 1.0 };
+        return if x.is_nan() {
+            f64::NAN
+        } else if x < edge0 {
+            0.0
+        } else {
+            1.0
+        };
     }
     let t = inverse_lerp(edge0, edge1, x).clamp(0.0, 1.0);
-    t * t * t * (t * (t * 6.0 - 15.0) + 10.0)
+    (t * t * t * (t * (t * 6.0 - 15.0) + 10.0)).clamp(0.0, 1.0)
 }
 
 /// Maps `x` linearly from `[in_min, in_max]` to `[out_min, out_max]`.
@@ -63,7 +75,7 @@ pub fn smootherstep(edge0: f64, edge1: f64, x: f64) -> f64 {
 #[must_use]
 pub fn remap(x: f64, in_min: f64, in_max: f64, out_min: f64, out_max: f64) -> f64 {
     if in_max == in_min {
-        return out_min;
+        return if x.is_nan() { f64::NAN } else { out_min };
     }
     let t = inverse_lerp(in_min, in_max, x);
     lerp(out_min, out_max, t)
@@ -74,7 +86,7 @@ pub fn remap(x: f64, in_min: f64, in_max: f64, out_min: f64, out_max: f64) -> f6
 #[must_use]
 pub fn remap_clamped(x: f64, in_min: f64, in_max: f64, out_min: f64, out_max: f64) -> f64 {
     if in_max == in_min {
-        return out_min;
+        return if x.is_nan() { f64::NAN } else { out_min };
     }
     let t = inverse_lerp(in_min, in_max, x).clamp(0.0, 1.0);
     lerp(out_min, out_max, t)
@@ -101,6 +113,9 @@ pub fn logistic_stretch(x: f64, center: f64, sigma: f64) -> f64 {
     let k = sigma.abs();
     if k <= f64::EPSILON || x == 0.0 || x == 1.0 {
         return x;
+    }
+    if k.is_infinite() && x == center {
+        return 0.5;
     }
     // Factor the endpoint differences before either sigmoid can round to 0 or 1.
     let rise = float::expm1(-k * x) / float::expm1(-k);
@@ -263,13 +278,24 @@ impl CubicHermiteSpline {
         let left = u * u * p0.derivative;
         let right = t * t * p1.derivative;
         // h*t and h*(t-1) are the two endpoint offsets.
-        let left_term = if left == 0.0 { 0.0 } else { left * (x - p0.x) };
-        let right_term = if right == 0.0 {
-            0.0
-        } else {
-            right * (x - p1.x)
-        };
+        let left_term = scaled_offset_term(left, x, p0.x);
+        let right_term = scaled_offset_term(right, x, p1.x);
         value + (left_term + right_term)
+    }
+}
+
+#[inline]
+fn scaled_offset_term(weight: f64, x: f64, knot_x: f64) -> f64 {
+    if weight == 0.0 {
+        return 0.0;
+    }
+    let dx = x - knot_x;
+    if dx.is_finite() {
+        weight * dx
+    } else if x.is_finite() && knot_x.is_finite() {
+        (weight * 2.0) * (0.5 * x - 0.5 * knot_x)
+    } else {
+        weight * dx
     }
 }
 
@@ -321,7 +347,7 @@ impl CatmullRomSpline {
             });
         }
         Self {
-            inner: CubicHermiteSpline::new(hermite),
+            inner: CubicHermiteSpline { points: hermite },
         }
     }
 
@@ -355,16 +381,26 @@ impl MonotoneCubicSpline {
                 })
                 .collect();
             return Self {
-                inner: CubicHermiteSpline::new(hermite),
+                inner: CubicHermiteSpline { points: hermite },
             };
         }
 
         let secants: Vec<_> = points.windows(2).map(|w| secant(w[0], w[1])).collect();
         let mut tangents = vec![0.0; n];
-        tangents[0] = secants[0];
-        tangents[n - 1] = secants[n - 2];
+        tangents[0] = if secants[0].is_finite() {
+            secants[0]
+        } else {
+            0.0
+        };
+        tangents[n - 1] = if secants[n - 2].is_finite() {
+            secants[n - 2]
+        } else {
+            0.0
+        };
         for i in 1..n - 1 {
-            if secants[i - 1] == 0.0
+            if !secants[i - 1].is_finite()
+                || !secants[i].is_finite()
+                || secants[i - 1] == 0.0
                 || secants[i] == 0.0
                 || secants[i - 1].is_sign_negative() != secants[i].is_sign_negative()
             {
@@ -376,7 +412,7 @@ impl MonotoneCubicSpline {
 
         for i in 0..n - 1 {
             let delta = secants[i].abs();
-            if delta == 0.0 {
+            if delta == 0.0 || !delta.is_finite() {
                 tangents[i] = 0.0;
                 tangents[i + 1] = 0.0;
                 continue;
@@ -404,7 +440,7 @@ impl MonotoneCubicSpline {
             })
             .collect();
         Self {
-            inner: CubicHermiteSpline::new(hermite),
+            inner: CubicHermiteSpline { points: hermite },
         }
     }
 
@@ -506,5 +542,29 @@ mod tests {
         assert_eq!(pw.sample(-5.0), 1.0);
         // The last point at a repeated x wins.
         assert_eq!(pw.sample(5.0), 4.0);
+
+        // Extreme secants and endpoint spans stay finite and monotone.
+        let steep = MonotoneCubicSpline::new(vec![(0.0, 0.0), (f64::MIN_POSITIVE, 8.0)]);
+        let mid = steep.sample(0.5 * f64::MIN_POSITIVE);
+        assert!(mid > 0.0 && mid < 8.0, "midpoint out of bounds: {mid}");
+
+        let wide = CubicHermiteSpline::new(vec![
+            HermitePoint {
+                x: -f64::MAX,
+                value: 0.0,
+                derivative: 1.0,
+            },
+            HermitePoint {
+                x: f64::MAX,
+                value: 0.0,
+                derivative: 0.0,
+            },
+        ]);
+        assert!(wide.sample(f64::MAX * 0.5).is_finite());
+
+        assert!(smootherstep(0.0, 1.0, 0.999_999_999_999_999_9) <= 1.0);
+        assert!(smoothstep(1.0, 1.0, f64::NAN).is_nan());
+        assert!(remap(f64::NAN, 1.0, 1.0, 0.0, 10.0).is_nan());
+        assert_eq!(logistic_stretch(0.5, 0.5, f64::INFINITY), 0.5);
     }
 }

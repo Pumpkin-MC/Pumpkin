@@ -3,6 +3,15 @@
 use crate::float;
 use crate::noise::{Noise2D, Noise3D};
 
+#[inline]
+const fn scale_coord(coord: f64, freq: f64) -> f64 {
+    if coord == 0.0 && !freq.is_nan() {
+        0.0
+    } else {
+        coord * freq
+    }
+}
+
 /// Geometrically weighted sum divided by the sum of absolute amplitudes.
 fn octave_sum(octaves: u32, lacunarity: f64, gain: f64, mut signal: impl FnMut(f64) -> f64) -> f64 {
     let mut freq = 1.0;
@@ -65,7 +74,8 @@ impl<N> Fbm<N> {
 impl<N: Noise2D> Noise2D for Fbm<N> {
     fn sample_2d(&self, x: f64, z: f64) -> f64 {
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
-            self.source.sample_2d(x * freq, z * freq)
+            self.source
+                .sample_2d(scale_coord(x, freq), scale_coord(z, freq))
         })
     }
 }
@@ -73,7 +83,11 @@ impl<N: Noise2D> Noise2D for Fbm<N> {
 impl<N: Noise3D> Noise3D for Fbm<N> {
     fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
-            self.source.sample_3d(x * freq, y * freq, z * freq)
+            self.source.sample_3d(
+                scale_coord(x, freq),
+                scale_coord(y, freq),
+                scale_coord(z, freq),
+            )
         })
     }
 }
@@ -131,7 +145,11 @@ impl<N: Noise2D> Noise2D for Ridged<N> {
     fn sample_2d(&self, x: f64, z: f64) -> f64 {
         let mut weight = 1.0;
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
-            self.ridge(self.source.sample_2d(x * freq, z * freq), &mut weight)
+            self.ridge(
+                self.source
+                    .sample_2d(scale_coord(x, freq), scale_coord(z, freq)),
+                &mut weight,
+            )
         })
     }
 }
@@ -141,7 +159,11 @@ impl<N: Noise3D> Noise3D for Ridged<N> {
         let mut weight = 1.0;
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
             self.ridge(
-                self.source.sample_3d(x * freq, y * freq, z * freq),
+                self.source.sample_3d(
+                    scale_coord(x, freq),
+                    scale_coord(y, freq),
+                    scale_coord(z, freq),
+                ),
                 &mut weight,
             )
         })
@@ -184,7 +206,11 @@ impl<N> Billow<N> {
 impl<N: Noise2D> Noise2D for Billow<N> {
     fn sample_2d(&self, x: f64, z: f64) -> f64 {
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
-            self.source.sample_2d(x * freq, z * freq).abs() * 2.0 - 1.0
+            self.source
+                .sample_2d(scale_coord(x, freq), scale_coord(z, freq))
+                .abs()
+                * 2.0
+                - 1.0
         })
     }
 }
@@ -192,7 +218,15 @@ impl<N: Noise2D> Noise2D for Billow<N> {
 impl<N: Noise3D> Noise3D for Billow<N> {
     fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
-            self.source.sample_3d(x * freq, y * freq, z * freq).abs() * 2.0 - 1.0
+            self.source
+                .sample_3d(
+                    scale_coord(x, freq),
+                    scale_coord(y, freq),
+                    scale_coord(z, freq),
+                )
+                .abs()
+                * 2.0
+                - 1.0
         })
     }
 }
@@ -247,7 +281,11 @@ impl<N> PingPong<N> {
 impl<N: Noise2D> Noise2D for PingPong<N> {
     fn sample_2d(&self, x: f64, z: f64) -> f64 {
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
-            let v = (1.0 + self.source.sample_2d(x * freq, z * freq)) * self.strength;
+            let v = (1.0
+                + self
+                    .source
+                    .sample_2d(scale_coord(x, freq), scale_coord(z, freq)))
+                * self.strength;
             Self::ping_pong(v) * 2.0 - 1.0
         })
     }
@@ -256,7 +294,12 @@ impl<N: Noise2D> Noise2D for PingPong<N> {
 impl<N: Noise3D> Noise3D for PingPong<N> {
     fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
         octave_sum(self.octaves, self.lacunarity, self.gain, |freq| {
-            let v = (1.0 + self.source.sample_3d(x * freq, y * freq, z * freq)) * self.strength;
+            let v =
+                (1.0 + self.source.sample_3d(
+                    scale_coord(x, freq),
+                    scale_coord(y, freq),
+                    scale_coord(z, freq),
+                )) * self.strength;
             Self::ping_pong(v) * 2.0 - 1.0
         })
     }
@@ -285,6 +328,9 @@ impl<S, W> DomainWarp2D<S, W> {
 
 impl<S: Noise2D, W: Noise2D> Noise2D for DomainWarp2D<S, W> {
     fn sample_2d(&self, x: f64, z: f64) -> f64 {
+        if self.amplitude == 0.0 {
+            return self.source.sample_2d(x, z);
+        }
         let wx = self.warp.sample_2d(x * self.frequency, z * self.frequency) * self.amplitude;
         let wz = self
             .warp
@@ -317,6 +363,9 @@ impl<S, W> DomainWarp3D<S, W> {
 
 impl<S: Noise3D, W: Noise3D> Noise3D for DomainWarp3D<S, W> {
     fn sample_3d(&self, x: f64, y: f64, z: f64) -> f64 {
+        if self.amplitude == 0.0 {
+            return self.source.sample_3d(x, y, z);
+        }
         let f = self.frequency;
         let wx = self.warp.sample_3d(x * f, y * f, z * f) * self.amplitude;
         let wy = self.warp.sample_3d(x * f + 5.2, y * f + 1.3, z * f + 2.8) * self.amplitude;
@@ -425,6 +474,9 @@ mod tests {
             warp3.sample_3d(1.5, 0.5, -2.5),
             perlin.sample_3d(1.5, 0.5, -2.5)
         );
+        let zero_extreme = DomainWarp2D::new(&perlin, &value, 0.0, f64::MAX);
+        assert_eq!(zero_extreme.sample_2d(2.0, 0.0), perlin.sample_2d(2.0, 0.0));
+        assert!(Fbm::new(&perlin, 1025).sample_2d(0.0, 0.0).is_finite());
     }
 
     #[test]
@@ -435,7 +487,11 @@ mod tests {
         for gx in -10..=10 {
             let x = f64::from(gx) * 0.43;
             let v = sharp.sample_2d(x, 0.3);
-            assert_eq!((v * 4.0).fract(), 0.0, "sharp terrace off a step: {v}");
+            assert_eq!(
+                (v * 4.0) - float::floor(v * 4.0),
+                0.0,
+                "sharp terrace off a step: {v}"
+            );
             assert_eq!(nan_smooth.sample_2d(x, 0.3), v);
         }
 

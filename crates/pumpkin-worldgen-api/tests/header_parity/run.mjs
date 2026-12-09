@@ -8,6 +8,6 @@ if (imports.length !== 0) {
     process.exit(1);
 }
 const { exports } = new WebAssembly.Instance(module, {});
-const ptr = exports.parity_run();
-const bytes = new Uint8Array(exports.memory.buffer, ptr, exports.parity_len());
+const ptr = exports.parity_run() >>> 0;
+const bytes = new Uint8Array(exports.memory.buffer, ptr, exports.parity_len() >>> 0);
 process.stdout.write(bytes);

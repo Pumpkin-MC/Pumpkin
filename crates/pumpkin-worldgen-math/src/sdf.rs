@@ -93,6 +93,16 @@ pub fn sd_ellipsoid(p: Vec3, r: Vec3) -> f64 {
     if k0.is_normal() && k1.is_normal() {
         return (k0 / k1) * (k0 - 1.0);
     }
+    if (p.x.is_infinite() || p.y.is_infinite() || p.z.is_infinite())
+        && r.x.is_finite()
+        && r.y.is_finite()
+        && r.z.is_finite()
+        && !p.x.is_nan()
+        && !p.y.is_nan()
+        && !p.z.is_nan()
+    {
+        return f64::INFINITY;
+    }
 
     // The IQ estimate is the signed distance to the supporting plane with normal p/r².
     // Recover its direction when a squared inverse radius exceeds the exponent range.
@@ -117,7 +127,8 @@ fn segment_parameter(offset: Vec3, segment: Vec3) -> f64 {
         return 0.0;
     }
     let direction = Vec3::new(segment.x / scale, segment.y / scale, segment.z / scale);
-    ((offset.dot(direction) / direction.dot(direction)) / scale).clamp(0.0, 1.0)
+    let scaled_offset = Vec3::new(offset.x / scale, offset.y / scale, offset.z / scale);
+    (scaled_offset.dot(direction) / direction.dot(direction)).clamp(0.0, 1.0)
 }
 
 /// Signed distance to a capsule segment from `a` to `b` with `radius`.
@@ -126,6 +137,29 @@ fn segment_parameter(offset: Vec3, segment: Vec3) -> f64 {
 pub fn sd_capsule(p: Vec3, a: Vec3, b: Vec3, radius: f64) -> f64 {
     let pa = p - a;
     let ba = b - a;
+    if !(ba.x.is_finite() && ba.y.is_finite() && ba.z.is_finite())
+        && a.x.is_finite()
+        && a.y.is_finite()
+        && a.z.is_finite()
+        && b.x.is_finite()
+        && b.y.is_finite()
+        && b.z.is_finite()
+        && p.x.is_finite()
+        && p.y.is_finite()
+        && p.z.is_finite()
+    {
+        let a2 = a.scale(0.5);
+        let b2 = b.scale(0.5);
+        let p2 = p.scale(0.5);
+        let pa2 = p2 - a2;
+        let ba2 = b2 - a2;
+        let h = segment_parameter(pa2, ba2);
+        return if h == 1.0 {
+            2.0 * (p2 - b2).length() - radius
+        } else {
+            2.0 * (pa2 - ba2.scale(h)).length() - radius
+        };
+    }
     let h = segment_parameter(pa, ba);
     if h == 1.0 {
         (p - b).length() - radius
@@ -218,10 +252,22 @@ pub const fn op_intersect(d1: f64, d2: f64) -> f64 {
 #[inline]
 #[must_use]
 pub fn op_smooth_union(d1: f64, d2: f64, k: f64) -> f64 {
+    if d1.is_nan() || d2.is_nan() || k.is_nan() {
+        return f64::NAN;
+    }
     let d = op_union(d1, d2);
-    let gap = (d1 - d2).abs();
-    if k <= 0.0 || gap >= k {
+    if k <= 0.0 {
         return d;
+    }
+    if d1 == d2 && d1.is_infinite() {
+        return d1;
+    }
+    let gap = (d1 - d2).abs();
+    if gap >= k {
+        return d;
+    }
+    if k.is_infinite() {
+        return f64::NEG_INFINITY;
     }
     let overlap = k - gap;
     d - 0.25 * (overlap / k) * overlap
@@ -278,5 +324,34 @@ mod tests {
         assert!(op_smooth_union(d1, d2, 0.5) <= op_union(d1, d2));
         assert!(op_smooth_intersect(d1, d2, 0.5) >= op_intersect(d1, d2));
         assert!(op_smooth_subtract(d1, d2, 0.5) >= op_subtract(d1, d2));
+        assert_eq!(
+            op_smooth_union(f64::INFINITY, f64::INFINITY, 1.0),
+            f64::INFINITY
+        );
+        assert!(op_smooth_union(f64::NAN, 1.0, 0.0).is_nan());
+        assert_eq!(
+            sd_ellipsoid(Vec3::new(f64::INFINITY, 0.0, 0.0), Vec3::new(1.0, 1.0, 1.0)),
+            f64::INFINITY
+        );
+        assert!(
+            (sd_capsule(
+                Vec3::new(9.5e307, 9.5e307, 0.0),
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(1e308, 1e308, 0.0),
+                1.0
+            ) + 1.0)
+                .abs()
+                < 1e-12
+        );
+        assert!(
+            (sd_capsule(
+                Vec3::new(0.0, 0.0, 0.0),
+                Vec3::new(-1e308, 0.0, 0.0),
+                Vec3::new(1e308, 0.0, 0.0),
+                1.0
+            ) + 1.0)
+                .abs()
+                < 1e-12
+        );
     }
 }

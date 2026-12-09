@@ -4,12 +4,12 @@
  * .github/scripts/worldgen_math_parity.sh diffs the two for native and wasm32 builds.
  * Builds hosted (main writes to stdout) or freestanding on wasm32 (exports the buffer).
  */
-#include "pumpkin_worldgen_math.h"
-
-/* The header resets contraction at its end; the driver's own arithmetic must not fuse either. */
+/* Set FP_CONTRACT OFF before including the header so Clang verifies the header preserves it. */
 #if defined(__clang__)
 #pragma STDC FP_CONTRACT OFF
 #endif
+
+#include "pumpkin_worldgen_math.h"
 
 #define SAMPLES 2000u
 
@@ -17,6 +17,7 @@ static char out[1u << 22];
 static uint32_t len;
 
 static void put_char(char c) {
+    if (len >= sizeof(out)) __builtin_trap();
     out[len++] = c;
 }
 
@@ -31,22 +32,22 @@ static void line(const char *name, uint64_t value) {
 }
 
 static uint64_t f64_bits(double d) {
-    union { double d; uint64_t u; } v;
     if (d != d) return UINT64_C(0x7FF8000000000000);
-    v.d = d;
-    return v.u;
+    uint64_t u;
+    __builtin_memcpy(&u, &d, sizeof(u));
+    return u;
 }
 
 static uint64_t f32_bits(float f) {
-    union { float f; uint32_t u; } v;
-    v.f = f;
-    return v.u;
+    uint32_t u;
+    __builtin_memcpy(&u, &f, sizeof(u));
+    return u;
 }
 
 static double f64_from_bits(uint64_t u) {
-    union { double d; uint64_t u; } v;
-    v.u = u;
-    return v.d;
+    double d;
+    __builtin_memcpy(&d, &u, sizeof(d));
+    return d;
 }
 
 static const double SCALES[5] = {1.0, 300.0, 1e6, 1e10, 1e15};
@@ -106,7 +107,30 @@ static void run(void) {
         line("fbm", f64_bits(pumpkin_fbm_perlin_2d(&perlin, x, z, i % 9u, 1.5 + u, u * 4.0 - 2.0)));
         line("ridged", f64_bits(pumpkin_ridged_perlin_2d(&perlin, x, z, i % 7u, 2.0, u * 3.0 - 1.5)));
         line("smooth_union", f64_bits(pumpkin_sd_smooth_union(x, y, u * 2.0)));
+        pumpkin_vec3 p = {x, y, z};
+        pumpkin_vec3 box = {0.5 + u * 5.0, 1.0 + u * 3.0, 0.25 + u * 4.0};
+        line("sd_sphere", f64_bits(pumpkin_sd_sphere(p, 1.0 + u * 4.0)));
+        line("sd_box", f64_bits(pumpkin_sd_box(p, box)));
     }
+
+    /* Targeted edge cases: reflected odd coords, hypot(NaN,0) & ULP sphere, smootherstep, etc. */
+    double nan_v = f64_from_bits(UINT64_C(0x7FF8000000000000));
+    double inf_v = f64_from_bits(UINT64_C(0x7FF0000000000000));
+    pumpkin_vec3 p56 = {5.0, 6.0, 0.0};
+    pumpkin_vec3 pnan = {nan_v, 0.0, 0.0};
+    line("pos2_ref_pos", pumpkin_pos_hash_2d(42u, 1, 1));
+    line("pos2_ref_neg", pumpkin_pos_hash_2d(42u, -1, -1));
+    line("pos3_ref_pos", pumpkin_pos_hash_3d(42u, 1, 3, 1));
+    line("pos3_ref_neg", pumpkin_pos_hash_3d(42u, -1, 3, -1));
+    line("sd_sphere_56", f64_bits(pumpkin_sd_sphere(p56, 7.810249675906655)));
+    line("sd_sphere_nan0", f64_bits(pumpkin_sd_sphere(pnan, 1.0)));
+    line("smooth_union_inf", f64_bits(pumpkin_sd_smooth_union(inf_v, inf_v, 1.0)));
+    line("smooth_union_k_inf", f64_bits(pumpkin_sd_smooth_union(1.0, 2.0, inf_v)));
+    line("smooth_union_nan0", f64_bits(pumpkin_sd_smooth_union(nan_v, 1.0, 0.0)));
+    line("smootherstep_hi", f64_bits(pumpkin_smootherstep(0.0, 1.0, 0.9999999999999999)));
+    line("smoothstep_eq_nan", f64_bits(pumpkin_smoothstep(1.0, 1.0, nan_v)));
+    line("remap_eq_nan", f64_bits(pumpkin_remap(nan_v, 1.0, 1.0, 0.0, 10.0)));
+    line("fbm_zero_1025", f64_bits(pumpkin_fbm_perlin_2d(&perlin, 0.0, 0.0, 1025u, 2.0, 0.5)));
 }
 
 #if defined(__wasm__) && !defined(__wasi__)

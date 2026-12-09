@@ -104,7 +104,52 @@ fn main() -> io::Result<()> {
             .with_gain(u * 3.0 - 1.5);
         line("ridged", f64_bits(ridged.sample_2d(x, z)))?;
         line("smooth_union", f64_bits(op_smooth_union(x, y, u * 2.0)))?;
+        let p = Vec3::new(x, y, z);
+        let b = Vec3::new(0.5 + u * 5.0, 1.0 + u * 3.0, 0.25 + u * 4.0);
+        line("sd_sphere", f64_bits(sd_sphere(p, 1.0 + u * 4.0)))?;
+        line("sd_box", f64_bits(sd_box(p, b)))?;
     }
+
+    line("pos2_ref_pos", pos_hash_2d(42, 1, 1))?;
+    line("pos2_ref_neg", pos_hash_2d(42, -1, -1))?;
+    line("pos3_ref_pos", pos_hash_3d(42, 1, 3, 1))?;
+    line("pos3_ref_neg", pos_hash_3d(42, -1, 3, -1))?;
+    line(
+        "sd_sphere_56",
+        f64_bits(sd_sphere(Vec3::new(5.0, 6.0, 0.0), 7.810_249_675_906_655)),
+    )?;
+    line(
+        "sd_sphere_nan0",
+        f64_bits(sd_sphere(Vec3::new(f64::NAN, 0.0, 0.0), 1.0)),
+    )?;
+    line(
+        "smooth_union_inf",
+        f64_bits(op_smooth_union(f64::INFINITY, f64::INFINITY, 1.0)),
+    )?;
+    line(
+        "smooth_union_k_inf",
+        f64_bits(op_smooth_union(1.0, 2.0, f64::INFINITY)),
+    )?;
+    line(
+        "smooth_union_nan0",
+        f64_bits(op_smooth_union(f64::NAN, 1.0, 0.0)),
+    )?;
+    line(
+        "smootherstep_hi",
+        f64_bits(smootherstep(0.0, 1.0, 0.999_999_999_999_999_9)),
+    )?;
+    line(
+        "smoothstep_eq_nan",
+        f64_bits(smoothstep(1.0, 1.0, f64::NAN)),
+    )?;
+    line(
+        "remap_eq_nan",
+        f64_bits(remap(f64::NAN, 1.0, 1.0, 0.0, 10.0)),
+    )?;
+    line(
+        "fbm_zero_1025",
+        f64_bits(Fbm::new(&perlin, 1025).sample_2d(0.0, 0.0)),
+    )?;
     drop(line);
     out.flush()
 }

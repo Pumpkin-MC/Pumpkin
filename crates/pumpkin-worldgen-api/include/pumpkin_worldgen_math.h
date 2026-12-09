@@ -1,15 +1,17 @@
 /*
+ * SPDX-License-Identifier: MIT OR Apache-2.0
+ *
  * Freestanding C99 math, RNG, noise, shaping, and SDF helpers matching pumpkin-worldgen-math.
  *
  * Build with -ffp-contract=off (or strict -std=c99) on GCC for bit-identical float parity
- * (clang disables FP contraction via pragma). Uses compiler builtins on GCC/clang and falls
- * back to <math.h> elsewhere; exp/hypot in sigmoid and SDFs may differ in the last ULP.
+ * (clang disables FP contraction per function via pragma). Uses compiler builtins on GCC/clang
+ * (baseline x86_64 without SSE4.1 may need -lm for __builtin_floor) and falls back to <math.h>
+ * elsewhere; exp in sigmoid may differ in the last ULP.
  */
 #ifndef PUMPKIN_WORLDGEN_MATH_H
 #define PUMPKIN_WORLDGEN_MATH_H
 
 #include <float.h>
-#include <stddef.h>
 #include <stdint.h>
 
 #if defined(__GNUC__) || defined(__clang__)
@@ -28,7 +30,9 @@
 #endif
 
 #if defined(__clang__)
-#pragma STDC FP_CONTRACT OFF
+#define PUMPKIN__NO_FMA _Pragma("STDC FP_CONTRACT OFF")
+#else
+#define PUMPKIN__NO_FMA
 #endif
 
 #ifdef __cplusplus
@@ -59,18 +63,18 @@ static inline uint64_t pumpkin_splitmix64_next_u64(pumpkin_splitmix64 *rng) {
 }
 
 static inline uint64_t pumpkin_pos_hash_2d(uint64_t seed, int32_t x, int32_t z) {
-    uint64_t h = seed
-        ^ ((uint64_t)(int64_t)x * UINT64_C(0x9E3779B97F4A7C15))
-        ^ ((uint64_t)(int64_t)z * UINT64_C(0xBF58476D1CE4E5B9));
-    return pumpkin_splitmix64_mix(h);
+    uint64_t h = pumpkin_splitmix64_mix(
+        seed ^ ((uint64_t)(int64_t)x * UINT64_C(0x9E3779B97F4A7C15))
+    );
+    return pumpkin_splitmix64_mix(h ^ ((uint64_t)(int64_t)z * UINT64_C(0xBF58476D1CE4E5B9)));
 }
 
 static inline uint64_t pumpkin_pos_hash_3d(uint64_t seed, int32_t x, int32_t y, int32_t z) {
-    uint64_t h = seed
-        ^ ((uint64_t)(int64_t)x * UINT64_C(0x9E3779B97F4A7C15))
-        ^ ((uint64_t)(int64_t)y * UINT64_C(0x94D049BB133111EB))
-        ^ ((uint64_t)(int64_t)z * UINT64_C(0xBF58476D1CE4E5B9));
-    return pumpkin_splitmix64_mix(h);
+    uint64_t h = pumpkin_splitmix64_mix(
+        seed ^ ((uint64_t)(int64_t)x * UINT64_C(0x9E3779B97F4A7C15))
+    );
+    h = pumpkin_splitmix64_mix(h ^ ((uint64_t)(int64_t)y * UINT64_C(0x94D049BB133111EB)));
+    return pumpkin_splitmix64_mix(h ^ ((uint64_t)(int64_t)z * UINT64_C(0xBF58476D1CE4E5B9)));
 }
 
 static inline double pumpkin_hash_to_unit_f64(uint64_t hash) {
@@ -83,7 +87,7 @@ static inline float pumpkin_hash_to_unit_f32(uint64_t hash) {
 
 static inline uint64_t pumpkin_rotl64(uint64_t x, unsigned int k) {
     unsigned int s = k & 63u;
-    return (x << s) | (x >> ((-s) & 63u));
+    return (x << s) | (x >> ((0u - s) & 63u));
 }
 
 typedef struct {
@@ -137,24 +141,28 @@ static inline int pumpkin_isinf(double x) {
     return x > DBL_MAX || x < -DBL_MAX;
 }
 
-/* NaN-ignoring like fmin/fmax and Rust's f64::min/max. */
+/* NaN-ignoring like fmin/fmax and Rust's f64::min/max, preserving signed zero. */
 static inline double pumpkin_fmin(double a, double b) {
     if (a != a) return b;
     if (b != b) return a;
+    if (a == 0.0 && b == 0.0) return (1.0 / a < 0.0) ? a : b;
     return a < b ? a : b;
 }
 
 static inline double pumpkin_fmax(double a, double b) {
     if (a != a) return b;
     if (b != b) return a;
+    if (a == 0.0 && b == 0.0) return (1.0 / a > 0.0) ? a : b;
     return a > b ? a : b;
 }
 
 static inline double pumpkin_hypot(double x, double y) {
+    PUMPKIN__NO_FMA
     double ax = PUMPKIN_FABS(x);
     double ay = PUMPKIN_FABS(y);
     if (pumpkin_isinf(ax)) return ax;
     if (pumpkin_isinf(ay)) return ay;
+    if (ax != ax || ay != ay) return ax + ay;
     double big = ax > ay ? ax : ay;
     double small = ax > ay ? ay : ax;
     if (big == 0.0) return 0.0;
@@ -166,7 +174,7 @@ static inline double pumpkin_hypot(double x, double y) {
 static inline double pumpkin_pow2i(int k) {
     double result = 1.0;
     double base = k < 0 ? 0.5 : 2.0;
-    unsigned int n = k < 0 ? (unsigned int)(-k) : (unsigned int)k;
+    unsigned int n = k < 0 ? (0u - (unsigned int)k) : (unsigned int)k;
     while (n != 0u) {
         if (n & 1u) result *= base;
         base *= base;
@@ -175,8 +183,20 @@ static inline double pumpkin_pow2i(int k) {
     return result;
 }
 
-/* exp(x) for x <= 0, using fdlibm's e_exp.c reduction and polynomial. */
+/*
+ * exp(x) for x <= 0, adapted from fdlibm's e_exp.c:
+ *
+ * ====================================================
+ * Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+ *
+ * Developed at SunSoft, a Sun Microsystems, Inc. business.
+ * Permission to use, copy, modify, and distribute this
+ * software is freely granted, provided that this notice
+ * is preserved.
+ * ====================================================
+ */
 static inline double pumpkin_exp_nonpositive(double x) {
+    PUMPKIN__NO_FMA
     static const double LN2_HI = 6.93147180369123816490e-01;
     static const double LN2_LO = 1.90821492927058770002e-10;
     static const double INV_LN2 = 1.44269504088896338700e+00;
@@ -186,6 +206,7 @@ static inline double pumpkin_exp_nonpositive(double x) {
     static const double P4 = -1.65339022054652515390e-06;
     static const double P5 = 4.13813679705723846039e-08;
     if (x != x) return x;
+    if (x >= 0.0) return 1.0;
     if (x < -746.0) return 0.0;
     int k = (int)PUMPKIN_FLOOR(x * INV_LN2 + 0.5);
     double hi = x - (double)k * LN2_HI;
@@ -208,6 +229,7 @@ static inline double pumpkin_clamp_f64(double x, double lo, double hi) {
 }
 
 static inline double pumpkin_lerp(double a, double b, double t) {
+    PUMPKIN__NO_FMA
     if (t == 0.0) return a;
     if (t == 1.0) return b;
     if ((a < 0.0 && b > 0.0) || (a > 0.0 && b < 0.0)) {
@@ -217,6 +239,7 @@ static inline double pumpkin_lerp(double a, double b, double t) {
 }
 
 static inline double pumpkin_inverse_lerp(double a, double b, double x) {
+    PUMPKIN__NO_FMA
     double span = b - a;
     double offset = x - a;
     if (pumpkin_isfinite(a) && pumpkin_isfinite(b) && pumpkin_isfinite(x)
@@ -227,7 +250,9 @@ static inline double pumpkin_inverse_lerp(double a, double b, double x) {
 }
 
 static inline double pumpkin_smoothstep(double edge0, double edge1, double x) {
+    PUMPKIN__NO_FMA
     if (edge0 == edge1) {
+        if (x != x) return x;
         return x < edge0 ? 0.0 : 1.0;
     }
     double t = pumpkin_clamp_f64(pumpkin_inverse_lerp(edge0, edge1, x), 0.0, 1.0);
@@ -235,11 +260,13 @@ static inline double pumpkin_smoothstep(double edge0, double edge1, double x) {
 }
 
 static inline double pumpkin_smootherstep(double edge0, double edge1, double x) {
+    PUMPKIN__NO_FMA
     if (edge0 == edge1) {
+        if (x != x) return x;
         return x < edge0 ? 0.0 : 1.0;
     }
     double t = pumpkin_clamp_f64(pumpkin_inverse_lerp(edge0, edge1, x), 0.0, 1.0);
-    return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
+    return pumpkin_clamp_f64(t * t * t * (t * (t * 6.0 - 15.0) + 10.0), 0.0, 1.0);
 }
 
 static inline double pumpkin_remap(
@@ -249,7 +276,9 @@ static inline double pumpkin_remap(
     double out_min,
     double out_max
 ) {
+    PUMPKIN__NO_FMA
     if (in_min == in_max) {
+        if (x != x) return x;
         return out_min;
     }
     return pumpkin_lerp(out_min, out_max, pumpkin_inverse_lerp(in_min, in_max, x));
@@ -262,7 +291,9 @@ static inline double pumpkin_remap_clamped(
     double out_min,
     double out_max
 ) {
+    PUMPKIN__NO_FMA
     if (in_min == in_max) {
+        if (x != x) return x;
         return out_min;
     }
     double t = pumpkin_clamp_f64(pumpkin_inverse_lerp(in_min, in_max, x), 0.0, 1.0);
@@ -270,18 +301,21 @@ static inline double pumpkin_remap_clamped(
 }
 
 static inline double pumpkin_sigmoid(double x, double steepness) {
+    PUMPKIN__NO_FMA
     double v = steepness * x;
     double e = pumpkin_exp_nonpositive(-PUMPKIN_FABS(v));
     return v < 0.0 ? e / (1.0 + e) : 1.0 / (1.0 + e);
 }
 
 static inline double pumpkin_bias(double x, double b) {
+    PUMPKIN__NO_FMA
     x = pumpkin_clamp_f64(x, 0.0, 1.0);
     b = pumpkin_clamp_f64(b, 1e-6, 1.0 - 1e-6);
     return x / (((1.0 / b) - 2.0) * (1.0 - x) + 1.0);
 }
 
 static inline double pumpkin_gain(double x, double g) {
+    PUMPKIN__NO_FMA
     x = pumpkin_clamp_f64(x, 0.0, 1.0);
     if (x < 0.5) {
         return 0.5 * pumpkin_bias(2.0 * x, 1.0 - g);
@@ -299,16 +333,19 @@ typedef struct {
 } pumpkin_perlin;
 
 static inline double pumpkin_fade(double t) {
+    PUMPKIN__NO_FMA
     return t * t * t * (t * (t * 6.0 - 15.0) + 10.0);
 }
 
 /* Interpolation for bounded noise values, where b - a cannot overflow. */
 static inline double pumpkin_noise_lerp(double a, double b, double t) {
+    PUMPKIN__NO_FMA
     return a + t * (b - a);
 }
 
 /* Low 32 bits of floor(x), wrapping every 2^32 cells, and the local offset x - floor(x). */
 static inline uint32_t pumpkin_lattice_axis(double x, double *frac) {
+    PUMPKIN__NO_FMA
     double base = PUMPKIN_FLOOR(x);
     *frac = x - base;
     if (base >= -2147483648.0 && base <= 2147483647.0) {
@@ -330,6 +367,7 @@ static inline uint32_t pumpkin_perlin_axis(double x, double origin, double *frac
 }
 
 static inline double pumpkin_grad_dot_2d(uint32_t hash, double x, double z) {
+    PUMPKIN__NO_FMA
     static const double G2[8][2] = {
         { 1.0,  0.0},
         {-1.0,  0.0},
@@ -345,6 +383,7 @@ static inline double pumpkin_grad_dot_2d(uint32_t hash, double x, double z) {
 }
 
 static inline double pumpkin_grad_dot_3d(uint32_t hash, double x, double y, double z) {
+    PUMPKIN__NO_FMA
     static const double G3[16][3] = {
         { 1.0,  1.0,  0.0}, {-1.0,  1.0,  0.0}, { 1.0, -1.0,  0.0}, {-1.0, -1.0,  0.0},
         { 1.0,  0.0,  1.0}, {-1.0,  0.0,  1.0}, { 1.0,  0.0, -1.0}, {-1.0,  0.0, -1.0},
@@ -371,7 +410,7 @@ static inline void pumpkin_perlin_init(pumpkin_perlin *p, uint64_t seed) {
     }
     for (int i = 255; i >= 1; --i) {
         uint64_t bound = (uint64_t)(i + 1);
-        uint64_t threshold = -bound % bound;
+        uint64_t threshold = (0u - bound) % bound;
         uint64_t bits;
         do {
             bits = pumpkin_splitmix64_next_u64(&sm);
@@ -477,6 +516,7 @@ static inline pumpkin_octaves pumpkin_octaves_new(double gain) {
 }
 
 static inline void pumpkin_octaves_add(pumpkin_octaves *o, double signal, double lacunarity) {
+    PUMPKIN__NO_FMA
     o->sum = o->sum / o->shrink + signal * o->amp;
     o->mass = o->mass / o->shrink + PUMPKIN_FABS(o->amp);
     o->freq *= lacunarity;
@@ -487,6 +527,10 @@ static inline double pumpkin_octaves_result(const pumpkin_octaves *o) {
     return o->mass == 0.0 ? 0.0 : o->sum / o->mass;
 }
 
+static inline double pumpkin__scale_coord(double coord, double freq) {
+    return (coord == 0.0 && freq == freq) ? 0.0 : coord * freq;
+}
+
 static inline double pumpkin_fbm_perlin_2d(
     const pumpkin_perlin *p,
     double x,
@@ -495,9 +539,14 @@ static inline double pumpkin_fbm_perlin_2d(
     double lacunarity,
     double gain
 ) {
+    PUMPKIN__NO_FMA
     pumpkin_octaves o = pumpkin_octaves_new(gain);
     for (uint32_t i = 0; i < octaves && o.amp != 0.0; ++i) {
-        pumpkin_octaves_add(&o, pumpkin_perlin_2d(p, x * o.freq, z * o.freq), lacunarity);
+        pumpkin_octaves_add(
+            &o,
+            pumpkin_perlin_2d(p, pumpkin__scale_coord(x, o.freq), pumpkin__scale_coord(z, o.freq)),
+            lacunarity
+        );
     }
     return pumpkin_octaves_result(&o);
 }
@@ -511,10 +560,13 @@ static inline double pumpkin_ridged_perlin_2d(
     double lacunarity,
     double gain
 ) {
+    PUMPKIN__NO_FMA
     pumpkin_octaves o = pumpkin_octaves_new(PUMPKIN_FABS(gain));
     double weight = 1.0;
     for (uint32_t i = 0; i < octaves && o.amp != 0.0; ++i) {
-        double sample = PUMPKIN_FABS(pumpkin_perlin_2d(p, x * o.freq, z * o.freq));
+        double sample = PUMPKIN_FABS(
+            pumpkin_perlin_2d(p, pumpkin__scale_coord(x, o.freq), pumpkin__scale_coord(z, o.freq))
+        );
         double ridge = 1.0 - pumpkin_clamp_f64(sample, 0.0, 1.0);
         double signal = ridge * ridge * weight;
         weight = pumpkin_clamp_f64(signal * 2.0, 0.0, 1.0);
@@ -548,10 +600,23 @@ static inline double pumpkin_sd_box(pumpkin_vec3 p, pumpkin_vec3 half_extents) {
 }
 
 static inline double pumpkin_sd_smooth_union(double d1, double d2, double k) {
+    PUMPKIN__NO_FMA
+    if (d1 != d1 || d2 != d2 || k != k) {
+        return d1 + d2 + k;
+    }
     double d = pumpkin_fmin(d1, d2);
-    double gap = PUMPKIN_FABS(d1 - d2);
-    if (k <= 0.0 || gap >= k) {
+    if (k <= 0.0) {
         return d;
+    }
+    if (d1 == d2 && pumpkin_isinf(d1)) {
+        return d1;
+    }
+    double gap = PUMPKIN_FABS(d1 - d2);
+    if (gap >= k) {
+        return d;
+    }
+    if (pumpkin_isinf(k)) {
+        return -k;
     }
     double overlap = k - gap;
     return d - 0.25 * (overlap / k) * overlap;
@@ -561,8 +626,6 @@ static inline double pumpkin_sd_smooth_union(double d1, double d2, double k) {
 }
 #endif
 
-#if defined(__clang__)
-#pragma STDC FP_CONTRACT DEFAULT
-#endif
+#undef PUMPKIN__NO_FMA
 
 #endif
