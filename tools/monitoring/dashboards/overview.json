@@ -1169,6 +1169,18 @@
         "targetBlank": false,
         "includeVars": false,
         "keepTime": true
+      },
+      {
+        "title": "Chunk management",
+        "type": "link",
+        "icon": "",
+        "tooltip": "",
+        "url": "/d/pumpkin-chunks",
+        "tags": [],
+        "asDropdown": false,
+        "targetBlank": false,
+        "includeVars": false,
+        "keepTime": true
       }
     ],
     "liveNow": false,
