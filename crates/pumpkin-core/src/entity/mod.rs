@@ -5171,20 +5171,16 @@ impl Entity {
             mob.get_mob_entity().finish_removal(mob);
         }
 
-        // Transfer passengers recursively before spawning the new vehicle so they can re-mount.
+        // Transfer non-player passengers recursively before spawning the new vehicle so they can
+        // re-mount immediately. Defer player passengers until `new_entity` exists in `dest_world`
+        // so they can re-mount once `Player::teleport_world` finishes.
         let mut new_passengers = Vec::with_capacity(old_passengers.len());
+        let mut player_passengers = Vec::new();
         for passenger in old_passengers {
             let passenger_entity = passenger.get_entity();
             let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
             if passenger.get_player().is_some() {
-                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
-                Self::teleport_passengers_recursive(
-                    passenger_entity,
-                    position,
-                    yaw_delta,
-                    dest_world,
-                    false,
-                );
+                player_passengers.push((passenger, passenger_yaw));
             } else if let Some(new_passenger) = passenger_entity.transfer_to_world(
                 source_world,
                 dest_world,
@@ -5197,8 +5193,21 @@ impl Entity {
             }
         }
 
-        let new_entity =
-            crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)?;
+        let Some(new_entity) =
+            crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
+        else {
+            for (passenger, passenger_yaw) in player_passengers {
+                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
+                Self::teleport_passengers_recursive(
+                    passenger.get_entity(),
+                    position,
+                    yaw_delta,
+                    dest_world,
+                    false,
+                );
+            }
+            return None;
+        };
         let new_base = new_entity.get_entity();
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
@@ -5209,10 +5218,28 @@ impl Entity {
         for new_passenger in new_passengers {
             new_base.add_passenger_silently(new_entity.clone(), new_passenger);
         }
-        if !dest_world.add_entity_silent(new_entity.clone()) {
-            return None;
+        let added = dest_world.add_entity_silent(new_entity.clone());
+        for (passenger, passenger_yaw) in player_passengers {
+            if added && let Some(player) = passenger.get_player() {
+                player.teleport_world_and_mount(
+                    dest_world.clone(),
+                    position,
+                    passenger_yaw,
+                    None,
+                    new_base.entity_id,
+                );
+            } else {
+                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
+            }
+            Self::teleport_passengers_recursive(
+                passenger.get_entity(),
+                position,
+                yaw_delta,
+                dest_world,
+                false,
+            );
         }
-        Some(new_entity)
+        added.then_some(new_entity)
     }
 
     pub fn get_eye_pos(&self) -> Vector3<f64> {
