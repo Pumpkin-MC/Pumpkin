@@ -43,7 +43,12 @@ impl PatrolSpawner {
             Relaxed,
         );
 
-        if !world.is_bright_outside() {
+        let day = world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .query_day();
+        if day < 5 || !world.is_bright_outside() {
             return;
         }
         if rng.random_range(0..5) != 0 {

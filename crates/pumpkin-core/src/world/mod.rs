@@ -333,8 +333,8 @@ pub struct World {
     pub village_siege: village_siege::VillageSiege,
     /// Active raids in this world.
     pub raids: std::sync::Mutex<raid::Raids>,
-    /// Serializes `World::tick`'s `std::mem::take` window against `save_raids` snapshots and
-    /// `read_raider_nbt` chunk-load restoration.
+    /// Serializes `World::tick`'s `std::mem::take` window against `save_raids` snapshots,
+    /// `activate_entity_chunk` raider restoration, and active raid chunk retention.
     pub(crate) raids_tick_lock: std::sync::Mutex<()>,
     /// Serializes `save_raids` snapshot capture and disk replacement so concurrent saves
     /// cannot rename an older snapshot over a newer one.
@@ -2410,13 +2410,16 @@ impl World {
             // Auto-save logic
             if level_time.world_age % 100 == 0 {
                 self.level.should_unload.store(true, Relaxed);
-                let cleaned_chunks = self.level.clean_memory();
+                let mut cleaned_chunks = self.level.clean_memory();
                 if !cleaned_chunks.is_empty() {
                     let world_clone = self.clone();
                     if let Some(server) = self.server.upgrade() {
                         server.spawn_task(async move {
-                            world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
-                            world_clone.level.clean_entity_chunks(&cleaned_chunks);
+                            world_clone.retain_active_raid_entity_chunks(&mut cleaned_chunks);
+                            if !cleaned_chunks.is_empty() {
+                                world_clone.remove_entities_in_chunks(&cleaned_chunks).await;
+                                world_clone.level.clean_entity_chunks(&cleaned_chunks);
+                            }
                         });
                     }
                 }
@@ -5207,6 +5210,40 @@ impl World {
         });
     }
 
+    /// Keeps loaded entity chunks in range of non-stopped raids from being evicted while
+    /// simulation distance holds their block chunks open outside player view distance.
+    pub(crate) fn retain_active_raid_entity_chunks(&self, chunks_to_clean: &mut Vec<Vector2<i32>>) {
+        if chunks_to_clean.is_empty() {
+            return;
+        }
+        let centers: Vec<Vector2<i32>> = {
+            let _raids_tick = self
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let raids = self
+                .raids
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            raids
+                .raid_map
+                .values()
+                .filter(|raid| !raid.is_stopped())
+                .map(|raid| raid.center.chunk_position())
+                .collect()
+        };
+        if centers.is_empty() {
+            return;
+        }
+        chunks_to_clean.retain(|pos| {
+            !(self.level.is_chunk_loaded(pos)
+                && centers.iter().any(|center| {
+                    (pos.x - center.x).abs() <= raid::RAID_CHUNK_RADIUS
+                        && (pos.y - center.y).abs() <= raid::RAID_CHUNK_RADIUS
+                }))
+        });
+    }
+
     /// Requests and activates an entity chunk asynchronously so restored raids do not wait
     /// on player view-distance requests (and never re-enter `raids_tick_lock` synchronously).
     pub(crate) fn request_raid_entity_chunk(self: &Arc<Self>, pos: Vector2<i32>) {
@@ -5276,7 +5313,22 @@ impl World {
 
                 // Residual velocity from a saved item drop is stale on the client.
                 entity.get_entity().velocity.store(Vector3::default());
-                if self.add_entity_silent(entity.clone()) {
+                let is_restored_raider = entity
+                    .get_mob()
+                    .and_then(|mob| mob.as_raider())
+                    .is_some_and(|raider| raider.get_raider_data().raid_id.load().is_some());
+                if is_restored_raider {
+                    let _raids_tick = self
+                        .raids_tick_lock
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if self.add_entity_silent(entity.clone()) {
+                        if let Some(raider) = entity.get_mob().and_then(|mob| mob.as_raider()) {
+                            raider.register_restored_raid_membership();
+                        }
+                        entities.push(entity);
+                    }
+                } else if self.add_entity_silent(entity.clone()) {
                     entities.push(entity);
                 }
             }

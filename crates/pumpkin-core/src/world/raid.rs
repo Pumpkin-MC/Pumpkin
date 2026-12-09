@@ -117,6 +117,8 @@ pub struct Raid {
     pub restoring_entities: bool,
 }
 
+pub(crate) const RAID_CHUNK_RADIUS: i32 = 7;
+
 impl Raid {
     pub const VALID_RAID_RADIUS: f64 = 96.0;
     pub const VALID_RAID_RADIUS_SQR: f64 = 9216.0;
@@ -694,7 +696,6 @@ impl Raid {
 
     fn are_raid_entity_chunks_loaded(&self, world: &Arc<World>) -> bool {
         const REQUIRED_CHUNK_RADIUS: i32 = 2;
-        const RAID_CHUNK_RADIUS: i32 = 7;
         let is_entity_chunk_live = |pos: &pumpkin_util::math::vector2::Vector2<i32>| {
             world
                 .level
@@ -751,6 +752,9 @@ impl Raid {
             }
             if was_active && !self.active {
                 self.remove_all_players(world);
+                if self.started && self.groups_spawned > 0 && self.total_health > 0.0 {
+                    self.restoring_entities = true;
+                }
             }
             if !self.active {
                 return;

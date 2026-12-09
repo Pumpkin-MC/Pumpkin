@@ -192,29 +192,32 @@ pub trait Raider: PatrollingMonster {
         if let Some(can_join) = nbt.get_bool("CanJoinRaid") {
             data.can_join_raid.store(can_join, Ordering::Relaxed);
         }
-        if let Some(raid_id) = nbt.get_int("RaidId") {
-            let world = self.get_mob_entity().living_entity.entity.world.load();
-            let _raids_tick = world
-                .raids_tick_lock
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut raids = world
-                .raids
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if let Some(raid) = raids.get_mut(raid_id)
-                && !raid.is_stopped()
-            {
-                let wave = data.wave.load(Ordering::Relaxed);
-                let uuid = self.get_mob_entity().living_entity.entity.entity_uuid;
-                raid.group_raider_map.entry(wave).or_default().insert(uuid);
-                if self.is_patrol_leader() {
-                    raid.group_to_leader_map.insert(wave, uuid);
-                }
-                data.raid_id.store(Some(raid_id));
-            } else {
-                data.raid_id.store(None);
+        data.raid_id.store(nbt.get_int("RaidId"));
+    }
+
+    /// Registers a loaded raider's saved `RaidId` after the entity is published to
+    /// `world.entities`. Callers must hold `world.raids_tick_lock`.
+    fn register_restored_raid_membership(&self) {
+        let data = self.get_raider_data();
+        let Some(raid_id) = data.raid_id.load() else {
+            return;
+        };
+        let world = self.get_mob_entity().living_entity.entity.world.load();
+        let mut raids = world
+            .raids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(raid) = raids.get_mut(raid_id)
+            && !raid.is_stopped()
+        {
+            let wave = data.wave.load(Ordering::Relaxed);
+            let uuid = self.get_mob_entity().living_entity.entity.entity_uuid;
+            raid.group_raider_map.entry(wave).or_default().insert(uuid);
+            if self.is_patrol_leader() {
+                raid.group_to_leader_map.insert(wave, uuid);
             }
+        } else {
+            data.raid_id.store(None);
         }
     }
 }
@@ -290,6 +293,9 @@ pub fn on_raider_damaged(raider: &dyn Raider, cause: Option<&dyn crate::entity::
 /// Vanilla `Raider.pickUpItem` wave-leader ominous banner transfer.
 /// Returns `true` when the item was handled as a raid banner pickup.
 pub fn try_pick_up_raid_banner(raider: &dyn Raider, item: &ItemEntity) -> bool {
+    if !raider.can_be_leader() {
+        return false;
+    }
     let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
         return false;
     };

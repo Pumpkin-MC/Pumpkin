@@ -206,6 +206,7 @@ impl Goal for LongDistancePatrolGoal {
                     }
                     if let Some(other_mob) = cand.get_mob()
                         && let Some(companion) = other_mob.as_patrolling_monster()
+                        && companion.can_join_patrol()
                         && companion.is_patrolling()
                         && !companion.is_patrol_leader()
                     {
