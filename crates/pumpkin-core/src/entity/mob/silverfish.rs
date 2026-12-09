@@ -85,13 +85,7 @@ impl Mob for SilverfishEntity {
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         let entity = &self.entity.living_entity.entity;
-        if !entity.is_alive() {
-            return;
-        }
-
-        let yaw = entity.yaw.load();
-        entity.body_yaw.store(yaw);
-        entity.head_yaw.store(yaw);
+        entity.body_yaw.store(entity.yaw.load());
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
@@ -106,5 +100,42 @@ impl Mob for SilverfishEntity {
         if self.wake_up_friends_ticks.load(Ordering::Relaxed) == 0 {
             self.wake_up_friends_ticks.store(20, Ordering::Relaxed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_util::math::vector3::Vector3;
+
+    #[tokio::test]
+    async fn looking_to_the_side_continues_across_ticks() -> Result<(), Box<dyn std::error::Error>>
+    {
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let silverfish = SilverfishEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 64.0, 0.0),
+            &EntityType::SILVERFISH,
+        ));
+        let entity = &silverfish.entity.living_entity.entity;
+        entity.yaw.store(5.0);
+        {
+            let mut look = silverfish
+                .entity
+                .look_control
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            look.look_at_with_range(-1.0, entity.get_eye_y(), 0.0, 10.0, 10.0);
+            for _ in 0..2 {
+                silverfish.mob_tick(silverfish.as_ref());
+                look.tick(silverfish.as_ref());
+            }
+        }
+        assert_eq!(entity.body_yaw.load().to_bits(), 5.0f32.to_bits());
+        assert_eq!(entity.head_yaw.load().to_bits(), 20.0f32.to_bits());
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }
