@@ -601,7 +601,11 @@ impl Mob for PiglinEntity {
         );
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.get_entity()
             .world
             .load()
@@ -610,7 +614,7 @@ impl Mob for PiglinEntity {
             .game_rules
             .mob_griefing
             && self.mob_entity.can_pick_up_loot()
-            && PiglinAi::wants_to_pickup(self, stack)
+            && PiglinAi::wants_to_pickup_with_brain(self, stack, brain)
     }
 
     fn pick_up_item(&self, item: &ItemEntity) {

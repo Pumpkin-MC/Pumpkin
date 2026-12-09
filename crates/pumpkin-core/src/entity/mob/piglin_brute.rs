@@ -100,7 +100,11 @@ impl PiglinBruteEntity {
 }
 
 impl Mob for PiglinBruteEntity {
-    fn wants_to_pick_up(&self, stack: &pumpkin_data::item_stack::ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &pumpkin_data::item_stack::ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         stack.item.id == pumpkin_data::item::Item::GOLDEN_AXE.id && self.can_hold_item(stack)
     }
 

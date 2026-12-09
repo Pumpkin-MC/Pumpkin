@@ -157,7 +157,11 @@ impl NeutralMob for ZombifiedPiglinEntity {
 impl Mob for ZombifiedPiglinEntity {
     crate::zombie_mob_hooks!(entity);
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.can_hold_item(stack)
     }
 

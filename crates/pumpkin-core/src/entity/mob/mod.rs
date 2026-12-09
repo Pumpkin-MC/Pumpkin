@@ -1565,7 +1565,7 @@ pub(crate) fn pick_up_nearby_items(mob: &dyn Mob) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if !stack.is_empty() && mob.wants_to_pick_up(&stack) {
+        if !stack.is_empty() && mob.wants_to_pick_up(&stack, None) {
             mob.pick_up_item(item);
         }
     }
@@ -2295,7 +2295,11 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.can_hold_item(stack)
     }
 

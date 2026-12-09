@@ -437,7 +437,11 @@ impl Mob for FoxEntity {
     }
 
     // Needs fox eating first.
-    fn wants_to_pick_up(&self, _stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        _stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         false
     }
 

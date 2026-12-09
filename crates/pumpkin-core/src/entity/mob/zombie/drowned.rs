@@ -238,7 +238,11 @@ impl RangedAttackMob for DrownedEntity {
 impl Mob for DrownedEntity {
     crate::zombie_mob_hooks!(entity);
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         !stack.item.has_tag(&tag::Item::MINECRAFT_SPEARS) && super::wants_to_pick_up(self, stack)
     }
 

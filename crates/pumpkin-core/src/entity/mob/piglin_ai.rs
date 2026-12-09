@@ -398,11 +398,16 @@ impl PiglinAi {
         idle
     }
 
+    fn has_memory(piglin: &PiglinEntity, brain: Option<&BrainState>, id: MemoryModuleId) -> bool {
+        brain.map_or_else(
+            || piglin.mob_entity.brain_has_memory_value(id),
+            |state| state.has_memory_value(id),
+        )
+    }
+
     #[must_use]
     pub fn is_admiring_disabled(piglin: &PiglinEntity) -> bool {
-        piglin
-            .mob_entity
-            .brain_has_memory_value(types::ADMIRING_DISABLED.id())
+        Self::has_memory(piglin, None, types::ADMIRING_DISABLED.id())
     }
 
     #[must_use]
@@ -428,6 +433,15 @@ impl PiglinAi {
 
     #[must_use]
     pub fn wants_to_pickup(piglin: &PiglinEntity, item_stack: &ItemStack) -> bool {
+        Self::wants_to_pickup_with_brain(piglin, item_stack, None)
+    }
+
+    #[must_use]
+    pub fn wants_to_pickup_with_brain(
+        piglin: &PiglinEntity,
+        item_stack: &ItemStack,
+        brain: Option<&BrainState>,
+    ) -> bool {
         if piglin.is_baby()
             && item_stack
                 .item
@@ -441,10 +455,8 @@ impl PiglinAi {
         {
             return false;
         }
-        let has_attack_target = piglin
-            .mob_entity
-            .brain_has_memory_value(types::ATTACK_TARGET.id());
-        if Self::is_admiring_disabled(piglin) && has_attack_target {
+        let has_attack_target = Self::has_memory(piglin, brain, types::ATTACK_TARGET.id());
+        if Self::has_memory(piglin, brain, types::ADMIRING_DISABLED.id()) && has_attack_target {
             return false;
         }
         if Self::is_barter_currency(item_stack) {
@@ -456,9 +468,7 @@ impl PiglinAi {
             return has_space;
         }
         if Self::is_food(item_stack) {
-            let ate_recently = piglin
-                .mob_entity
-                .brain_has_memory_value(types::ATE_RECENTLY.id());
+            let ate_recently = Self::has_memory(piglin, brain, types::ATE_RECENTLY.id());
             return !ate_recently && has_space;
         }
         if Self::is_loved_item(item_stack) {
@@ -2241,6 +2251,249 @@ mod tests {
         assert!(dropped_pearls);
 
         srv2.shutdown().await;
+        Ok(())
+    }
+
+    struct CancelInventoryOpen {
+        cancel: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl EventRwHandler<crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent>
+        for CancelInventoryOpen
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if self.cancel.load(std::sync::atomic::Ordering::Relaxed) {
+                    event.cancelled = true;
+                }
+            })
+        }
+    }
+
+    #[tokio::test]
+    async fn nearest_item_sensor_respects_brain_memories_while_brain_is_locked() -> TestResult {
+        use crate::entity::ai::brain::sensing::{Sensor, nearest_items::NearestItemSensor};
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let piglin = spawn_piglin(&world, 0.5)?;
+        let attacker = spawn_piglin(&world, 9.5)?;
+
+        let porkchop = Arc::new(ItemEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(2.5, 64.0, 0.5),
+                &EntityType::ITEM,
+            ),
+            ItemStack::new(1, &Item::COOKED_PORKCHOP),
+        ));
+        let gold_ingot = Arc::new(ItemEntity::new(
+            Entity::new(
+                world.clone(),
+                Vector3::new(5.5, 64.0, 0.5),
+                &EntityType::ITEM,
+            ),
+            ItemStack::new(1, &Item::GOLD_INGOT),
+        ));
+        world.spawn_entity(porkchop);
+        world.spawn_entity(gold_ingot.clone());
+
+        let (locked_try_lock_failed, picked_over_porkchop, ignored_while_fighting) =
+            piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+                brain.set_with_expiry(types::ATE_RECENTLY, true, 200);
+                // Confirm the brain mutex is locked here, matching `Brain::tick_sensors`.
+                let try_lock_failed = !piglin
+                    .mob_entity
+                    .brain_has_memory_value(types::ATE_RECENTLY.id());
+
+                let mut sensor = NearestItemSensor;
+                sensor.do_tick(&mut BrainTick {
+                    state: brain,
+                    world: &world,
+                    mob: piglin.as_ref(),
+                    time: 0,
+                });
+                let picked_id = brain
+                    .get(types::NEAREST_VISIBLE_WANTED_ITEM)
+                    .map(|item| item.get_entity().entity_id);
+
+                brain.set(types::ADMIRING_DISABLED, true);
+                brain.set(types::ATTACK_TARGET, attacker);
+                sensor.do_tick(&mut BrainTick {
+                    state: brain,
+                    world: &world,
+                    mob: piglin.as_ref(),
+                    time: 1,
+                });
+                let fighting_pick = brain.get(types::NEAREST_VISIBLE_WANTED_ITEM).cloned();
+                (try_lock_failed, picked_id, fighting_pick)
+            });
+
+        world.level.shutdown().await;
+
+        assert!(locked_try_lock_failed);
+        assert_eq!(
+            picked_over_porkchop,
+            Some(gold_ingot.get_entity().entity_id)
+        );
+        assert!(ignored_while_fighting.is_none());
+        Ok(())
+    }
+
+    fn place_guarded_containers(world: &Arc<World>) -> [BlockPos; 4] {
+        use crate::block::entities::{
+            BlockEntity, barrel::BarrelBlockEntity, chest::ChestBlockEntity,
+            shulker_box::ShulkerBoxBlockEntity,
+        };
+        use pumpkin_data::Block;
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_world::world::BlockFlags;
+
+        let barrel_pos = BlockPos::new(0, 64, 0);
+        let ender_pos = BlockPos::new(1, 64, 0);
+        let shulker_pos = BlockPos::new(2, 64, 0);
+        let chest_pos = BlockPos::new(3, 64, 0);
+        world.set_block_state(
+            &barrel_pos,
+            Block::BARREL.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.add_block_entity(Arc::new(BarrelBlockEntity::from_nbt(
+            &NbtCompound::new(),
+            barrel_pos,
+        )));
+        world.set_block_state(
+            &ender_pos,
+            Block::ENDER_CHEST.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.set_block_state(
+            &shulker_pos,
+            Block::SHULKER_BOX.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.add_block_entity(Arc::new(ShulkerBoxBlockEntity::from_nbt(
+            &NbtCompound::new(),
+            shulker_pos,
+        )));
+        world.set_block_state(
+            &chest_pos,
+            Block::CHEST.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.add_block_entity(Arc::new(ChestBlockEntity::from_nbt(
+            &NbtCompound::new(),
+            chest_pos,
+        )));
+        [barrel_pos, ender_pos, shulker_pos, chest_pos]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_inventory_open_does_not_award_stat_or_anger_piglins() -> TestResult {
+        use crate::block::{
+            BlockBehaviour, BlockHitResult, NormalUseArgs,
+            blocks::{
+                barrel::BarrelBlock, chests::ChestBlock, ender_chest::EnderChestBlock,
+                shulker_box::ShulkerBoxBlock,
+            },
+        };
+        use pumpkin_data::{Block, BlockDirection, statistic::CustomStatistic};
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::chunk::ChunkData;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let piglin = spawn_piglin(&world, 1.5)?;
+        let (player, _stream) = java_sound_recipient(&srv, &world, "ContainerOpener")?;
+        player.get_entity().pos.store(Vector3::new(0.5, 64.0, 0.5));
+        player.get_entity().refresh_dimensions();
+        let player_base: Arc<dyn EntityBase> = player.clone();
+        piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+            brain.set(
+                types::NEAREST_VISIBLE_LIVING_ENTITIES,
+                NearestVisibleLivingEntities::new(vec![player_base]),
+            );
+        });
+        PiglinAi::update_activity(&piglin);
+
+        let [barrel_pos, ender_pos, shulker_pos, chest_pos] = place_guarded_containers(&world);
+
+        let cancel = Arc::new(AtomicBool::new(true));
+        srv.plugin_manager.register_blocking(
+            Arc::new(CancelInventoryOpen {
+                cancel: Arc::clone(&cancel),
+            }),
+            EventPriority::Highest,
+            None,
+        );
+
+        let cursor = Vector3::new(0.5, 0.5, 1.0);
+        let hit = BlockHitResult {
+            face: &BlockDirection::South,
+            cursor_pos: &cursor,
+        };
+        let use_block = |behavior: &dyn BlockBehaviour, block: &'static Block, pos: &BlockPos| {
+            behavior.normal_use(NormalUseArgs {
+                server: &srv,
+                world: &world,
+                block,
+                position: pos,
+                player: &player,
+                hit: &hit,
+            });
+        };
+
+        use_block(&BarrelBlock, &Block::BARREL, &barrel_pos);
+        use_block(&EnderChestBlock, &Block::ENDER_CHEST, &ender_pos);
+        use_block(&ShulkerBoxBlock, &Block::SHULKER_BOX, &shulker_pos);
+        use_block(&ChestBlock, &Block::CHEST, &chest_pos);
+
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenBarrel), 0);
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenEnderchest), 0);
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenShulkerBox), 0);
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenChest), 0);
+        assert!(
+            piglin
+                .mob_entity
+                .with_brain(piglin.as_ref(), |b| b.get(types::ANGRY_AT).is_none())
+        );
+
+        cancel.store(false, Ordering::Relaxed);
+        use_block(&BarrelBlock, &Block::BARREL, &barrel_pos);
+        use_block(&EnderChestBlock, &Block::ENDER_CHEST, &ender_pos);
+        use_block(&ShulkerBoxBlock, &Block::SHULKER_BOX, &shulker_pos);
+        use_block(&ChestBlock, &Block::CHEST, &chest_pos);
+
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenBarrel), 1);
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenEnderchest), 1);
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenShulkerBox), 1);
+        assert_eq!(player.get_custom_stat(CustomStatistic::OpenChest), 1);
+        assert_eq!(
+            piglin
+                .mob_entity
+                .with_brain(piglin.as_ref(), |b| b.get(types::ANGRY_AT).copied()),
+            Some(player.get_entity().entity_uuid)
+        );
+
+        srv.shutdown().await;
         Ok(())
     }
 }
