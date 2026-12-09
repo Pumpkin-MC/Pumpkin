@@ -5,19 +5,21 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use crossbeam::queue::SegQueue;
+use pumpkin_data::block_properties::BLOCK_ENTITY_TYPES;
 use pumpkin_data::chunk::unquantize_coord;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::placed_feature::PlacedFeature as PlacedFeatureKey;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Mirror, Rotation};
+use pumpkin_data::{BlockStateId, Mirror, Rotation};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::HeightMap;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_util::random::RandomGenerator;
+use pumpkin_util::random::legacy_rand::LegacyRand;
 use pumpkin_util::random::worldgen_random::WorldgenRandom;
+use pumpkin_util::random::{RandomGenerator, RandomImpl, hash_block_pos};
 use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
@@ -74,6 +76,11 @@ const COLUMN_COUNT: usize = 16 * 16;
 const BLOCK_ENTRY_SIZE: usize = 8;
 /// `{ i8 dx, i8 dz, u16 state_id, i32 y }`
 const NEIGHBOR_ENTRY_SIZE: usize = 8;
+/// `pumpkin_block_swap`: two little-endian `u16`s.
+const BLOCK_SWAP_SIZE: usize = 4;
+/// `place_structure_nbt_ex` flags.
+const STRUCTURE_IGNORE_AIR: u32 = 1;
+const STRUCTURE_IGNORE_ENTITIES: u32 = 1 << 1;
 
 #[derive(Clone, Copy, Debug)]
 enum WorldgenPhase {
@@ -798,6 +805,54 @@ impl HostWorldgenChunkBuffer {
         Ok(())
     }
 
+    /// Sets the loot table of the container at `(x, y, z)`. The edit is pushed as a new entry,
+    /// which replaces the old one when the chunk loads and is dropped by a rollback.
+    fn set_block_entity_loot_table(
+        &mut self,
+        x: i32,
+        y: i32,
+        z: i32,
+        table: &str,
+        seed: i64,
+    ) -> Result<(), String> {
+        let Some(local_y) = local_y(self.center_chunk(), y).filter(|_| in_chunk(x) && in_chunk(z))
+        else {
+            return Err("block coordinates out of chunk bounds".to_string());
+        };
+        let (world_x, world_z) = (
+            chunk_pos::start_block_x(self.x) + x,
+            chunk_pos::start_block_z(self.z) + z,
+        );
+        let (proto, _) = self.center_chunk_mut();
+        let block = pumpkin_data::Block::from_state_id(proto.get_block_state_raw(x, local_y, z));
+        let Some(&block_entity) = BLOCK_ENTITY_TYPES.get(usize::from(block.block_entity_type))
+        else {
+            return Err("no block entity at these coordinates".to_string());
+        };
+        let mut nbt = proto
+            .pending_block_entities
+            .iter()
+            .rev()
+            .find(|nbt| {
+                nbt.get_int("x") == Some(world_x)
+                    && nbt.get_int("y") == Some(y)
+                    && nbt.get_int("z") == Some(world_z)
+            })
+            .cloned()
+            .unwrap_or_else(|| {
+                let mut nbt = NbtCompound::new();
+                nbt.put_string("id", format!("minecraft:{block_entity}"));
+                nbt.put_int("x", world_x);
+                nbt.put_int("y", y);
+                nbt.put_int("z", world_z);
+                nbt
+            });
+        nbt.put_string("LootTable", table.to_string());
+        nbt.put_long("LootTableSeed", seed);
+        proto.add_block_entity(nbt);
+        Ok(())
+    }
+
     fn spawn_initial_entity(
         &mut self,
         entity_type: &str,
@@ -882,25 +937,11 @@ impl HostWorldgenChunkBuffer {
         template: &StructureTemplate,
         rotation: Rotation,
         mirror: Mirror,
+        options: &TemplateOptions,
     ) -> u32 {
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
-        let offset = |pos: Vector3<i32>| {
-            // Reject positions outside the template before transforming them.
-            if !(0..template.size.x).contains(&pos.x)
-                || !(0..template.size.y).contains(&pos.y)
-                || !(0..template.size.z).contains(&pos.z)
-            {
-                return None;
-            }
-            let pos =
-                StructureTemplate::transform_block_pos(pos, mirror, rotation, Vector3::default());
-            Some((
-                dx.checked_add(pos.x)?,
-                y.checked_add(pos.y)?,
-                dz.checked_add(pos.z)?,
-            ))
-        };
+        let offset = |pos| template_offset((dx, y, dz), template, pos, rotation, mirror);
 
         let mut placed = 0u32;
         for block in &template.blocks {
@@ -910,12 +951,27 @@ impl HostWorldgenChunkBuffer {
             let Some(palette) = template.palette.get(block.state as usize) else {
                 continue;
             };
-            if palette.name == "minecraft:structure_void" {
+            if palette.name == "minecraft:structure_void"
+                || (options.ignore_air && palette.name == "minecraft:air")
+            {
                 continue;
             }
             let Some(block_state) = BlockStateResolver::resolve(palette, rotation, mirror) else {
                 continue;
             };
+            let swapped = options
+                .swaps
+                .iter()
+                .find(|&&(from, _)| from == block_state.id)
+                .map(|&(_, to)| pumpkin_data::BlockState::from_id(to));
+            let keeps_nbt = swapped.is_none_or(|to| {
+                pumpkin_data::Block::from_state_id(to.id)
+                    == pumpkin_data::Block::from_state_id(block_state.id)
+            });
+            let block_state = swapped.unwrap_or(block_state);
+            if !options.keeps_block(start_x + rel_x, target_y, start_z + rel_z) {
+                continue;
+            }
             if let Some((proto, snapshot)) =
                 self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
                 && local_y(proto, target_y).is_some()
@@ -923,7 +979,7 @@ impl HostWorldgenChunkBuffer {
                 let world_x = start_x + rel_x;
                 let world_z = start_z + rel_z;
                 snapshot.set_block_state(proto, world_x, target_y, world_z, block_state);
-                if let Some(be_nbt) = &block.nbt {
+                if let Some(be_nbt) = block.nbt.as_ref().filter(|_| keeps_nbt) {
                     let mut nbt = be_nbt.clone();
                     nbt.put_int("x", world_x);
                     nbt.put_int("y", target_y);
@@ -934,7 +990,23 @@ impl HostWorldgenChunkBuffer {
             }
         }
 
-        // `StructureTemplate.placeEntities`, with the 3x3 region as its bounding box.
+        if !options.ignore_entities {
+            self.place_template_entities((dx, y, dz), template, rotation, mirror);
+        }
+        placed
+    }
+
+    /// `StructureTemplate.placeEntities`, with the 3x3 region as its bounding box.
+    fn place_template_entities(
+        &mut self,
+        (dx, y, dz): (i32, i32, i32),
+        template: &StructureTemplate,
+        rotation: Rotation,
+        mirror: Mirror,
+    ) {
+        let start_x = chunk_pos::start_block_x(self.x);
+        let start_z = chunk_pos::start_block_z(self.z);
+        let offset = |pos| template_offset((dx, y, dz), template, pos, rotation, mirror);
         for entity in &template.entity_info_list {
             let Some((rel_x, block_y, rel_z)) = offset(entity.block_pos) else {
                 continue;
@@ -973,8 +1045,59 @@ impl HostWorldgenChunkBuffer {
             }
             proto.add_structure_entity(nbt);
         }
+    }
+}
 
-        placed
+/// Where the template position `pos` lands with the template's origin at `(dx, y, dz)`, or `None`
+/// when it lies outside the template or doesn't fit in an `i32`.
+fn template_offset(
+    (dx, y, dz): (i32, i32, i32),
+    template: &StructureTemplate,
+    pos: Vector3<i32>,
+    rotation: Rotation,
+    mirror: Mirror,
+) -> Option<(i32, i32, i32)> {
+    // Reject positions outside the template before transforming them.
+    if !(0..template.size.x).contains(&pos.x)
+        || !(0..template.size.y).contains(&pos.y)
+        || !(0..template.size.z).contains(&pos.z)
+    {
+        return None;
+    }
+    let pos = StructureTemplate::transform_block_pos(pos, mirror, rotation, Vector3::default());
+    Some((
+        dx.checked_add(pos.x)?,
+        y.checked_add(pos.y)?,
+        dz.checked_add(pos.z)?,
+    ))
+}
+
+/// How `place_structure_nbt_ex` changes a template placement.
+struct TemplateOptions {
+    ignore_air: bool,
+    ignore_entities: bool,
+    integrity: f32,
+    seed: u64,
+    swaps: Vec<(BlockStateId, BlockStateId)>,
+}
+
+impl Default for TemplateOptions {
+    fn default() -> Self {
+        Self {
+            ignore_air: false,
+            ignore_entities: false,
+            integrity: 1.0,
+            seed: 0,
+            swaps: Vec::new(),
+        }
+    }
+}
+
+impl TemplateOptions {
+    fn keeps_block(&self, x: i32, y: i32, z: i32) -> bool {
+        self.integrity >= 1.0
+            || LegacyRand::from_seed(self.seed ^ hash_block_pos(x, y, z) as u64).next_f32()
+                <= self.integrity
     }
 }
 
@@ -1814,13 +1937,118 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             let result = template.and_then(|template| {
                 buf.ok_or_else(|| "no chunk is being generated".to_string())
                     .map(|buf| {
-                        buf.place_structure_template((dx, y, dz), &template, rotation, mirror)
+                        buf.place_structure_template(
+                            (dx, y, dz),
+                            &template,
+                            rotation,
+                            mirror,
+                            &TemplateOptions::default(),
+                        )
                     })
             });
             status_or_error(mem, result, err_ptr, err_cap)
         },
     )?;
 
+    linker.func_wrap(
+        HOST_MODULE,
+        "place_structure_nbt_ex",
+        |mut caller: WorkerCaller<'_>,
+         dx: i32,
+         y: i32,
+         dz: i32,
+         nbt_ptr: u32,
+         nbt_len: u32,
+         rotation: i32,
+         mirror: i32,
+         flags: u32,
+         integrity: f32,
+         seed: i64,
+         swaps_ptr: u32,
+         swap_count: u32,
+         err_ptr: u32,
+         err_cap: u32|
+         -> wasmtime::Result<i32> {
+            let rotation = rotation_from_abi(rotation)?;
+            let mirror = mirror_from_abi(mirror)?;
+            if flags & !(STRUCTURE_IGNORE_AIR | STRUCTURE_IGNORE_ENTITIES) != 0 {
+                return Err(wasmtime::Error::msg(format!(
+                    "invalid place_structure_nbt_ex flags {flags:#x}"
+                )));
+            }
+            charge(&mut caller, nbt_len as usize + swap_count as usize)?;
+            let (mem, _) = memory_and_chunk(&mut caller)?;
+            let swaps = guest_bytes(mem, swaps_ptr, guest_len(swap_count, BLOCK_SWAP_SIZE)?)?
+                .as_chunks::<BLOCK_SWAP_SIZE>()
+                .0
+                .iter()
+                .map(|e| {
+                    Some((
+                        BlockStateId::new(u16::from_le_bytes([e[0], e[1]]))?,
+                        BlockStateId::new(u16::from_le_bytes([e[2], e[3]]))?,
+                    ))
+                })
+                .collect::<Option<Vec<_>>>()
+                .ok_or_else(|| wasmtime::Error::msg("invalid block state in structure swaps"))?;
+            let options = TemplateOptions {
+                ignore_air: flags & STRUCTURE_IGNORE_AIR != 0,
+                ignore_entities: flags & STRUCTURE_IGNORE_ENTITIES != 0,
+                integrity: if integrity.is_nan() {
+                    1.0
+                } else {
+                    integrity.clamp(0.0, 1.0)
+                },
+                seed: seed as u64,
+                swaps,
+            };
+            let (template, decompressed_bytes) =
+                parse_structure_template(guest_bytes(mem, nbt_ptr, nbt_len as usize)?);
+            // Charge decompressed bytes even if parsing failed so gzip bombs cannot bypass fuel.
+            charge(&mut caller, decompressed_bytes)?;
+            if let Ok(template) = &template {
+                charge(
+                    &mut caller,
+                    template.blocks.len() + template.entity_info_list.len(),
+                )?;
+            }
+            let (mem, buf) = memory_and_chunk(&mut caller)?;
+            let result = template.and_then(|template| {
+                buf.ok_or_else(|| "no chunk is being generated".to_string())
+                    .map(|buf| {
+                        buf.place_structure_template(
+                            (dx, y, dz),
+                            &template,
+                            rotation,
+                            mirror,
+                            &options,
+                        )
+                    })
+            });
+            status_or_error(mem, result, err_ptr, err_cap)
+        },
+    )?;
+    linker.func_wrap(
+        HOST_MODULE,
+        "set_block_entity_loot_table",
+        |mut caller: WorkerCaller<'_>,
+         x: i32,
+         y: i32,
+         z: i32,
+         table_ptr: u32,
+         table_len: u32,
+         seed: i64,
+         err_ptr: u32,
+         err_cap: u32|
+         -> wasmtime::Result<i32> {
+            let (mem, buf) = memory_and_chunk(&mut caller)?;
+            let table = guest_str(mem, table_ptr, table_len)?.to_string();
+            let result = buf
+                .ok_or_else(|| "no chunk is being generated".to_string())
+                .and_then(|buf| buf.set_block_entity_loot_table(x, y, z, &table, seed))
+                .map(|()| 0);
+            status_or_error(mem, result, err_ptr, err_cap)
+        },
+    )?;
     linker.func_wrap(
         HOST_MODULE,
         "has_neighbor_access",

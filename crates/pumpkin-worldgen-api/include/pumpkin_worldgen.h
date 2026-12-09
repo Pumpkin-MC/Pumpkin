@@ -109,6 +109,14 @@ typedef struct {
     float weirdness;
 } pumpkin_climate_point;
 
+typedef struct {
+    pumpkin_block_state_t from_state;
+    pumpkin_block_state_t to_state;
+} pumpkin_block_swap;
+
+#define PUMPKIN_STRUCTURE_IGNORE_AIR UINT32_C(1)
+#define PUMPKIN_STRUCTURE_IGNORE_ENTITIES (UINT32_C(1) << 1)
+
 /* 256 values indexed x * 16 + z. */
 typedef struct {
     int32_t y[256];
@@ -250,6 +258,20 @@ PUMPKIN_IMPORT(place_structure_nbt)
 int32_t pumpkin_place_structure_nbt(int32_t dx, int32_t y, int32_t dz, const uint8_t *nbt,
                                     size_t nbt_len, pumpkin_rotation rotation,
                                     pumpkin_mirror mirror, char *err, size_t err_cap);
+/* flags: PUMPKIN_STRUCTURE_*, unknown bits or invalid swap states trap. Each block is kept with
+ * chance integrity (0..1), rolled per position from seed. Swaps replace resolved states; a block
+ * swapped to another block loses the template's block entity. */
+PUMPKIN_IMPORT(place_structure_nbt_ex)
+int32_t pumpkin_place_structure_nbt_ex(int32_t dx, int32_t y, int32_t dz, const uint8_t *nbt,
+                                       size_t nbt_len, pumpkin_rotation rotation,
+                                       pumpkin_mirror mirror, uint32_t flags, float integrity,
+                                       uint64_t seed, const pumpkin_block_swap *swaps,
+                                       size_t swap_count, char *err, size_t err_cap);
+/* Fails when the block at (x, y, z) has no block entity. */
+PUMPKIN_IMPORT(set_block_entity_loot_table)
+int32_t pumpkin_set_block_entity_loot_table(uint8_t x, int32_t y, uint8_t z, const char *table,
+                                            size_t table_len, int64_t seed, char *err,
+                                            size_t err_cap);
 
 /* Neighbor access exists only during PUMPKIN_PHASE_FEATURES. */
 PUMPKIN_IMPORT(has_neighbor_access) bool pumpkin_has_neighbor_access(void);

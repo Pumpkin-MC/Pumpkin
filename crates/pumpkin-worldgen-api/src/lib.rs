@@ -198,6 +198,32 @@ pub mod sys {
             err: *mut u8,
             err_cap: usize,
         ) -> i32;
+        pub unsafe fn place_structure_nbt_ex(
+            dx: i32,
+            y: i32,
+            dz: i32,
+            nbt: *const u8,
+            nbt_len: usize,
+            rotation: i32,
+            mirror: i32,
+            flags: u32,
+            integrity: f32,
+            seed: i64,
+            swaps: *const super::BlockSwap,
+            swap_count: usize,
+            err: *mut u8,
+            err_cap: usize,
+        ) -> i32;
+        pub unsafe fn set_block_entity_loot_table(
+            x: u8,
+            y: i32,
+            z: u8,
+            table: *const u8,
+            table_len: usize,
+            seed: i64,
+            err: *mut u8,
+            err_cap: usize,
+        ) -> i32;
 
         pub safe fn has_neighbor_access() -> bool;
         pub safe fn get_neighbor_block(dx: i8, y: i32, dz: i8) -> super::BlockStateId;
@@ -258,6 +284,42 @@ pub struct ClimatePoint {
     pub erosion: f32,
     pub depth: f32,
     pub weirdness: f32,
+}
+
+/// Replaces `from` with `to` while a structure template is placed.
+#[repr(C)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlockSwap {
+    pub from: BlockStateId,
+    pub to: BlockStateId,
+}
+
+/// Extra settings for [`WorldgenChunkBuffer::place_structure_nbt_ex`].
+#[derive(Clone, Debug)]
+pub struct StructurePlacement<'a> {
+    pub rotation: BlockRotation,
+    pub mirror: BlockMirror,
+    /// Leaves the world's blocks where the template has air.
+    pub ignore_air: bool,
+    pub ignore_entities: bool,
+    /// Chance (`0.0..=1.0`) each block is placed, rolled per position from `seed`.
+    pub integrity: f32,
+    pub seed: u64,
+    pub swaps: &'a [BlockSwap],
+}
+
+impl Default for StructurePlacement<'_> {
+    fn default() -> Self {
+        Self {
+            rotation: BlockRotation::None,
+            mirror: BlockMirror::None,
+            ignore_air: false,
+            ignore_entities: false,
+            integrity: 1.0,
+            seed: 0,
+            swaps: &[],
+        }
+    }
 }
 
 /// A vanilla decoration step, in the order they run.
@@ -846,6 +908,66 @@ impl WorldgenChunkBuffer {
                 )
             }
         })
+    }
+
+    /// [`place_structure_nbt`](Self::place_structure_nbt) with the extra settings of
+    /// `placement`.
+    pub fn place_structure_nbt_ex(
+        &self,
+        (dx, y, dz): (i32, i32, i32),
+        nbt_bytes: &[u8],
+        placement: &StructurePlacement<'_>,
+    ) -> Result<u32, String> {
+        let flags = u32::from(placement.ignore_air) | u32::from(placement.ignore_entities) << 1;
+        with_error_buffer(|err, err_cap| {
+            // SAFETY: the host writes at most `err_cap` bytes into `err`.
+            unsafe {
+                sys::place_structure_nbt_ex(
+                    dx,
+                    y,
+                    dz,
+                    nbt_bytes.as_ptr(),
+                    nbt_bytes.len(),
+                    placement.rotation as i32,
+                    placement.mirror as i32,
+                    flags,
+                    placement.integrity,
+                    placement.seed as i64,
+                    placement.swaps.as_ptr(),
+                    placement.swaps.len(),
+                    err,
+                    err_cap,
+                )
+            }
+        })
+    }
+
+    /// Sets the loot table (e.g. `"minecraft:chests/simple_dungeon"`) of the container at
+    /// `(x, y, z)` in the center chunk.
+    pub fn set_block_entity_loot_table(
+        &self,
+        x: u8,
+        y: i32,
+        z: u8,
+        table: &str,
+        seed: i64,
+    ) -> Result<(), String> {
+        with_error_buffer(|err, err_cap| {
+            // SAFETY: the host writes at most `err_cap` bytes into `err`.
+            unsafe {
+                sys::set_block_entity_loot_table(
+                    x,
+                    y,
+                    z,
+                    table.as_ptr(),
+                    table.len(),
+                    seed,
+                    err,
+                    err_cap,
+                )
+            }
+        })
+        .map(drop)
     }
 }
 
