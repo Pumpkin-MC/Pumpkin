@@ -15,6 +15,8 @@ impl BedrockClient {
         packet: SPlayerAuthInput,
         server: &Arc<Server>,
     ) {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Movement);
         if player.living_entity.dead.load(Ordering::Relaxed)
             || player.living_entity.health.load() <= 0.0
         {
@@ -198,6 +200,8 @@ impl BedrockClient {
             && (position.z - target.z).abs() < TELEPORT_ERROR
         {
             *awaiting = None;
+            #[cfg(feature = "monitoring")]
+            player.observe_teleport_completion();
             drop(awaiting);
             // Bedrock sends no `PlayerLoaded` after a respawn, reaching the spawn stands in
             player.set_client_loaded(true);

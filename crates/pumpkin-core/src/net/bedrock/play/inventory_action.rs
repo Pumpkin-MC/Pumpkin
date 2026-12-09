@@ -30,6 +30,8 @@ impl BedrockClient {
 
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Interaction);
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
         let mut inventory_updated = false;
         let mut updates = Vec::new();

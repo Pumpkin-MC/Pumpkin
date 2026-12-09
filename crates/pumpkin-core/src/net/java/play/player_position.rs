@@ -9,6 +9,8 @@ impl JavaClient {
         server: &Arc<Server>,
         packet: &SPlayerPosition,
     ) {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Movement);
         if !player.has_client_loaded() {
             return;
         }
@@ -34,6 +36,8 @@ impl JavaClient {
         server: &Arc<Server>,
         packet: &SPlayerPositionRotation,
     ) {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::Movement);
         if !player.has_client_loaded() {
             return;
         }

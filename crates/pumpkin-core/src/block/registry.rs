@@ -710,6 +710,8 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        #[cfg(feature = "monitoring")]
+        let _timer = player.monitoring_timer(crate::monitoring::activity::Stage::BlockPlacement);
         let entity = &player.get_entity();
         let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
             .ok()

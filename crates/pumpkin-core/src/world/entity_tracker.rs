@@ -1347,6 +1347,12 @@ impl EntityTracker {
             .collect();
 
         if !moved_player_ids.is_empty() {
+            #[cfg(feature = "monitoring")]
+            let _activity_timer = world
+                .monitoring_activity
+                .get()
+                .map(|m| m.timer(crate::monitoring::activity::Stage::PlayerTracking));
+
             let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
                 .iter()
                 .copied()
