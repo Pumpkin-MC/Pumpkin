@@ -373,8 +373,10 @@ impl ClientPlatform {
 
     pub fn enqueue_spawn_packet(&self, entity: &Arc<dyn crate::entity::EntityBase>) {
         match self {
-            Self::Java(java) => entity.send_java_spawn_packet(java),
-            Self::Bedrock(bedrock) => entity.send_bedrock_spawn_packet(bedrock),
+            Self::Java(java) => {
+                entity.send_java_spawn_packets(java, &mut |data| java.try_enqueue_packet(data));
+            }
+            Self::Bedrock(bedrock) => bedrock.enqueue_spawn_packet(entity.as_ref()),
             Self::SimulatedPlayer(_) => {}
         }
     }

@@ -9,7 +9,7 @@ use crate::{
     net::{ClientPlatform, bedrock::BedrockClient, java::JavaClient},
     server::Server,
     world::{
-        World,
+        Explosion, World,
         portal::{NetherPortal, PortalProcessor, PortalType, SourcePortalInfo},
     },
 };
@@ -372,6 +372,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .get(&self.get_entity().world.load())
     }
 
+    /// Returns the entity-specific data sent when a Java client starts tracking it.
+    fn java_spawn_data(&self) -> VarInt {
+        self.get_entity().data.load(Ordering::Relaxed).into()
+    }
+
     fn get_eye_pos(&self) -> Vector3<f64> {
         self.get_entity().get_eye_pos()
     }
@@ -424,9 +429,18 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         true
     }
 
-    /// Whether the entity is immune from explosion knockback and damage
-    fn is_immune_to_explosion(&self) -> bool {
+    /// Whether this explosion skips both damage and knockback for the entity.
+    fn ignore_explosion(&self, _explosion: &Explosion<'_>, _world: &World) -> bool {
         false
+    }
+
+    fn push_from_explosion(&self, knockback: Vector3<f64>) {
+        self.get_entity().add_velocity(knockback);
+    }
+
+    /// Prevents stale motion from being shown after a chunk's saved entity becomes live.
+    fn clear_motion_on_chunk_load(&self) {
+        self.get_entity().velocity.store(Vector3::default());
     }
 
     fn get_gravity(&self) -> f64 {
@@ -715,6 +729,11 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Runs after this projectile was deflected, `by_attack` when a player hit it.
     fn on_deflection(&self, _by_attack: bool) {}
 
+    /// Returns the acceleration sent with Java motion updates for hurting projectiles.
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        None
+    }
+
     /// The horizontal direction a living entity hit by this projectile is pushed away from.
     /// `None` for anything that isn't a projectile.
     fn hurt_knockback_direction(&self, _hurt: &Entity) -> Option<(f64, f64)> {
@@ -921,7 +940,12 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         )
     }
 
-    fn send_bedrock_spawn_packet(&self, client: &BedrockClient) {
+    /// Emits the entity's Bedrock spawn packets through the caller's sender.
+    fn send_bedrock_spawn_packets(
+        &self,
+        client: &BedrockClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let entity = self.get_entity();
         let runtime_id = entity.entity_id as u64;
         let identifier = self
@@ -958,21 +982,23 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             passenger_of_block: None,
         };
         if let Ok(data) = client.serialize_packet(&packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
     }
 
-    fn send_java_spawn_packet(&self, client: &JavaClient) {
+    /// Emits the entity's Java spawn packets through the caller's sender.
+    fn send_java_spawn_packets(&self, client: &JavaClient, send: &mut dyn FnMut(bytes::Bytes)) {
         let entity = self.get_entity();
         let metadata = self.java_spawn_metadata(CURRENT_MC_VERSION);
-        let spawn_packet = entity.create_spawn_packet();
+        let mut spawn_packet = entity.create_spawn_packet();
+        spawn_packet.data = self.java_spawn_data();
         if let Ok(data) = client.serialize_packet(&spawn_packet) {
-            client.try_enqueue_packet(data);
+            send(data);
         }
         if let Some(meta) = metadata {
             let meta_packet = CSetEntityMetadata::new(entity.entity_id.into(), meta);
             if let Ok(meta_data) = client.serialize_packet(&meta_packet) {
-                client.try_enqueue_packet(meta_data);
+                send(meta_data);
             }
         }
         let holder = entity
@@ -985,7 +1011,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
                 true,
             );
             if let Ok(link_data) = client.serialize_packet(&link_packet) {
-                client.try_enqueue_packet(link_data);
+                send(link_data);
             }
         }
     }
@@ -1679,6 +1705,7 @@ pub struct Entity {
     pub removal_reason: AtomicCell<Option<RemovalReason>>,
     // The passengers that entity has
     pub passengers: std::sync::Mutex<Vec<Arc<dyn EntityBase>>>,
+    pub(crate) tracking_pairing_lock: std::sync::Mutex<()>,
     /// The vehicle that entity is in
     pub vehicle: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     /// The entity this entity is attached/leashed to (if any)
@@ -1983,6 +2010,7 @@ impl Entity {
             was_in_powder_snow: AtomicBool::new(false),
             removal_reason: AtomicCell::new(None),
             passengers: std::sync::Mutex::new(Vec::new()),
+            tracking_pairing_lock: std::sync::Mutex::new(()),
             vehicle: std::sync::Mutex::new(None),
             leashed_to: std::sync::Mutex::new(None),
             saved_leash_holder: std::sync::Mutex::new(None),

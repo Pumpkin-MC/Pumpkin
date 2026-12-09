@@ -71,6 +71,8 @@ pub enum OutgoingPacket {
         data: Bytes,
         completion: Option<Completion>,
     },
+    /// Packets that must stay consecutive on the wire, such as a Java bundle.
+    Batch(Vec<Bytes>),
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
 }
@@ -105,6 +107,13 @@ impl OutgoingPacket {
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
+            Self::Batch(batch) => {
+                *flush_request = flush_request.merge(FlushRequest::IfNotSuspended);
+                packets.extend(batch.into_iter().map(|data| FramePacket {
+                    data,
+                    completion: None,
+                }));
+            }
             Self::Data { data, completion } => {
                 *flush_request = flush_request.merge(match completion {
                     Some(Completion::Flushed(_)) => FlushRequest::Always,
@@ -317,7 +326,7 @@ fn drain_until_barrier(
     let mut disconnected = false;
     match first {
         OutgoingPacket::Flush => flush_request = FlushRequest::Always,
-        data @ OutgoingPacket::Data { .. } => {
+        data @ (OutgoingPacket::Data { .. } | OutgoingPacket::Batch(_)) => {
             data.ingest(&mut flush_request, &mut packets);
             loop {
                 match packet_receiver.try_recv() {

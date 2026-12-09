@@ -48,7 +48,11 @@ impl BrainTick<'_> {
     }
 
     pub fn set_pose(&mut self, pose: EntityPose) {
-        self.defer(move |mob| mob.get_entity().set_pose(pose));
+        self.defer(move |mob| {
+            if mob.get_mob_entity().living_entity.is_alive() {
+                mob.get_entity().set_pose(pose);
+            }
+        });
     }
 
     /// Runs the action outside the brain lock before the next Brain callback.
@@ -518,6 +522,7 @@ impl Brain {
             });
         }
         Self::apply_pending_memory_clear(&mut self.state, mob);
+        // An update can enqueue a follow-up that observes its committed state.
         if !self.state.effects.is_empty() {
             return Some(self.take_effects_at(cursor));
         }
@@ -1259,6 +1264,50 @@ mod tests {
         }
         origin.level.shutdown().await;
         destination.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn effect_queued_by_an_update_runs_before_the_next_behavior()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let (world, mob) = probe(&folder);
+        let observed = Arc::new(AtomicUsize::new(0));
+        let effect_observed = observed.clone();
+        let next_observed = observed.clone();
+        let mut brain = Brain::default();
+        brain.register_memory(types::PACIFIED.id());
+        brain.add_activity(ActivityData::with_priority_start(
+            Activity::Core,
+            0,
+            vec![
+                Box::new(OneShot::new("QueueEffect", Vec::new(), move |tick| {
+                    let observed = effect_observed.clone();
+                    tick.defer_with_update(
+                        |_| (),
+                        move |tick, ()| {
+                            tick.state.set(types::PACIFIED, true);
+                            tick.defer(move |mob| {
+                                assert!(
+                                    mob.get_mob_entity()
+                                        .brain_has_memory_value(types::PACIFIED.id())
+                                );
+                                observed.fetch_add(1, Ordering::Relaxed);
+                            });
+                        },
+                    );
+                    true
+                })),
+                Box::new(OneShot::new("ObserveEffect", Vec::new(), move |_| {
+                    assert_eq!(next_observed.load(Ordering::Relaxed), 1);
+                    true
+                })),
+            ],
+        ));
+        mob.0.set_brain(brain);
+        mob.0.tick_brain(&mob);
+        assert_eq!(observed.load(Ordering::Relaxed), 1);
+        world.level.shutdown().await;
         Ok(())
     }
 

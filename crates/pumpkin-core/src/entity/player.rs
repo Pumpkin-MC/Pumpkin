@@ -8465,7 +8465,11 @@ impl EntityBase for Player {
         f64::from(self.living_entity.entity.entity_type.eye_height)
     }
 
-    fn send_bedrock_spawn_packet(&self, client: &crate::net::bedrock::BedrockClient) {
+    fn send_bedrock_spawn_packets(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let (player_list, add_player) = self.bedrock_spawn_packets();
         let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
@@ -8492,13 +8496,13 @@ impl EntityBase for Player {
         .into_iter()
         .flatten()
         {
-            client.try_enqueue_packet(data);
+            send(data);
         }
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
             && !self.tab_list_listed.load(Ordering::Relaxed)
             && let Ok(data) = client.serialize_packet(&self.bedrock_tab_list_update())
         {
-            client.try_enqueue_packet(data);
+            send(data);
         }
     }
 
