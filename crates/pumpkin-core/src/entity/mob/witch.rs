@@ -35,6 +35,7 @@ use crate::entity::{
             ObtainRaidLeaderBannerGoal, PathfindToRaidGoal, Raider, RaiderCelebrationGoal,
             RaiderData, RaiderMoveThroughVillageGoal, is_raider,
         },
+        spawn::{EntitySpawnReason, SpawnGroupData},
     },
     projectile::splash_potion::SplashPotionEntity,
 };
@@ -451,6 +452,17 @@ impl Mob for WitchEntity {
 
     fn mob_read_nbt(&self, nbt: &pumpkin_nbt::compound::NbtCompound) {
         self.read_raider_nbt(nbt);
+    }
+
+    fn finalize_spawn(
+        &self,
+        world: &Arc<World>,
+        reason: EntitySpawnReason,
+        group_data: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        self.set_can_join_raid(reason != EntitySpawnReason::Natural);
+        self.finalize_patrol_spawn(reason);
+        self.default_finalize_spawn(world, group_data)
     }
 
     fn pre_damage(&self, _damage_type: DamageType, source: Option<&dyn EntityBase>) -> bool {
