@@ -6747,10 +6747,18 @@ impl Entity {
     }
 
     fn restore_player_passenger(&self, vehicle: Arc<dyn EntityBase>, player: Arc<Player>) {
+        // Pumpkin restores onto an already loaded boat, which another rider may have
+        // boarded since logout. Java instead loads the saved vehicle tree before attaching.
+        // Keep forced restoration for other vehicles.
+        let capacity = if self.entity_type.boat.is_some() {
+            vehicle.max_passengers()
+        } else {
+            usize::MAX
+        };
         self.attach_passenger(
             vehicle,
             player,
-            usize::MAX,
+            capacity,
             PassengerMount::Restoration,
             None,
             || true,
@@ -7233,6 +7241,7 @@ impl Entity {
                     player,
                     before_mount,
                     |_| position_is_current(),
+                    /* commit_legacy_destination */ false,
                     None,
                 )
                 .0
@@ -8241,12 +8250,20 @@ impl Entity {
                                     player,
                                     rider_position,
                                     still_current,
+                                    /* commit_legacy_destination */ true,
                                     self.entity_type
                                         .boat
                                         .is_some()
                                         .then_some(&sync_observers as &dyn Fn(_)),
                                 );
                                 committed_position = Some(destination);
+                                if !queued
+                                    && self.entity_type.boat.is_none()
+                                    && destination != dismount_pos
+                                {
+                                    // Legacy clients do not confirm the accepted replacement.
+                                    sync_observers(destination);
+                                }
                                 queued
                             }
                             ClientPlatform::Bedrock(client) => {

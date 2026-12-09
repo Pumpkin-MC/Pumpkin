@@ -35,7 +35,14 @@ use super::{
     vehicle_tests::{java_rider, vehicle_world},
 };
 use crate::{
-    entity::{Entity, EntityBase, player::Player, vehicle::boat::BoatEntity},
+    entity::{
+        Entity, EntityBase,
+        player::Player,
+        vehicle::{
+            boat::BoatEntity,
+            minecart::{AbstractMinecart, MinecartType},
+        },
+    },
     plugin::{
         BoxFuture, EventRwHandler, api::events::EventPriority, server::packet::PacketSentEvent,
     },
@@ -48,7 +55,7 @@ type TestResult<T = ()> = Result<T, Box<dyn std::error::Error>>;
 enum DismountPacket {
     Unlink,
     ObserverPosition(Vector3<f64>),
-    RiderPosition(i32),
+    RiderPosition(i32, Vector3<f64>),
     LegacyRiderPosition(Vector3<f64>),
     RiderSpawn(Vector3<f64>),
     RiderStep(i16),
@@ -89,7 +96,12 @@ async fn read_dismount_packets(
                     packets.push(DismountPacket::ObserverPosition(position));
                 }
                 id if id == PLAYER_POSITION.0 => {
-                    packets.push(DismountPacket::RiderPosition(data.get_var_int()?.0));
+                    let position = CPlayerPosition::read(&mut data, &CURRENT_MC_VERSION)?;
+                    assert!(data.is_empty());
+                    packets.push(DismountPacket::RiderPosition(
+                        position.teleport_id.0,
+                        position.position,
+                    ));
                 }
                 id if id == MOVE_ENTITY_POS.0 => {
                     let update = CUpdateEntityPos::read(&mut data, &CURRENT_MC_VERSION)?;
@@ -148,11 +160,7 @@ impl EventRwHandler<PacketSentEvent> for SupersedeExit {
     }
 }
 
-fn mount_raft(
-    world: &Arc<World>,
-    rider: &Arc<Player>,
-    observer: &Arc<Player>,
-) -> TestResult<Arc<BoatEntity>> {
+fn track_rider(world: &Arc<World>, rider: &Arc<Player>, observer: &Arc<Player>) -> TestResult {
     let chunk = Vector2::new(0, 0);
     for player in [rider, observer] {
         player.get_entity().set_pos(Vector3::new(6.5, 65.0, 7.5));
@@ -176,6 +184,15 @@ fn mount_raft(
         .ok_or("Missing rider tracker")?;
     assert!(tracker.is_seen_by(&observer.gameprofile.id));
 
+    Ok(())
+}
+
+fn mount_raft(
+    world: &Arc<World>,
+    rider: &Arc<Player>,
+    observer: &Arc<Player>,
+) -> TestResult<Arc<BoatEntity>> {
+    track_rider(world, rider, observer)?;
     let raft = Arc::new(BoatEntity::new(Entity::new(
         world.clone(),
         Vector3::new(6.5, 65.0, 6.5),
@@ -196,6 +213,7 @@ enum ExitScenario {
     Superseded,
     ReplacedPacket,
     LegacyReplacement,
+    LegacyMinecartReplacement,
     CancelledPacket,
     RejectedReplacement,
 }
@@ -260,6 +278,30 @@ impl EventRwHandler<PacketSentEvent> for OverrideExitPosition {
     }
 }
 
+fn mount_exit_vehicle(
+    world: &Arc<World>,
+    rider: &Arc<Player>,
+    observer: &Arc<Player>,
+    scenario: ExitScenario,
+) -> TestResult<Arc<dyn EntityBase>> {
+    if scenario != ExitScenario::LegacyMinecartReplacement {
+        return Ok(mount_raft(world, rider, observer)?);
+    }
+
+    track_rider(world, rider, observer)?;
+    let cart = Arc::new(AbstractMinecart::new(
+        world.clone(),
+        Vector3::new(6.5, 65.0, 6.5),
+        MinecartType::Rideable,
+    ));
+    assert!(world.spawn_entity(cart.clone()));
+    assert!(
+        cart.get_entity()
+            .add_passenger_forced(cart.clone(), rider.clone())
+    );
+    Ok(cart)
+}
+
 async fn player_dismount(scenario: ExitScenario) -> TestResult {
     let folder = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&folder).await?;
@@ -272,8 +314,12 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
             .ok_or("Expected Java client")?
             .set_player(player.clone());
     }
-    let raft = mount_raft(&world, &rider, &observer)?;
-    let hull = raft.get_entity();
+    let vehicle = mount_exit_vehicle(&world, &rider, &observer, scenario)?;
+    let hull = vehicle.get_entity();
+    let legacy = matches!(
+        scenario,
+        ExitScenario::LegacyReplacement | ExitScenario::LegacyMinecartReplacement
+    );
     let mut rider_decoder = TCPNetworkDecoder::new(rider_peer);
     let mut observer_decoder = TCPNetworkDecoder::new(observer_peer);
     let mounted_id = rider.teleport_id_count.load(Relaxed);
@@ -282,7 +328,7 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
     let late_viewer = (scenario == ExitScenario::ReplacedPacket)
         .then(|| java_rider(&server, &world, "LateObserver"))
         .transpose()?;
-    if scenario == ExitScenario::LegacyReplacement {
+    if legacy {
         rider
             .client
             .java()
@@ -321,10 +367,7 @@ async fn player_dismount(scenario: ExitScenario) -> TestResult {
     hull.remove_passenger(rider.entity_id());
     assert!(!rider.get_entity().has_vehicle());
     let position = rider.get_entity().pos.load();
-    if matches!(
-        scenario,
-        ExitScenario::ReplacedPacket | ExitScenario::LegacyReplacement
-    ) {
+    if legacy || scenario == ExitScenario::ReplacedPacket {
         assert_eq!(destination.get(), Some(&position));
     }
     check_late_viewer(late_viewer, &rider, hull, position).await?;
@@ -384,14 +427,18 @@ async fn check_rider_exit(
     expected_id: i32,
     position: Vector3<f64>,
 ) -> TestResult {
+    let legacy = matches!(
+        scenario,
+        ExitScenario::LegacyReplacement | ExitScenario::LegacyMinecartReplacement
+    );
     let rejected = scenario == ExitScenario::RejectedReplacement;
     let sent = !rejected && scenario != ExitScenario::CancelledPacket;
     let mut rider_packets = vec![DismountPacket::Unlink];
     if sent {
-        rider_packets.push(if scenario == ExitScenario::LegacyReplacement {
+        rider_packets.push(if legacy {
             DismountPacket::LegacyRiderPosition(position)
         } else {
-            DismountPacket::RiderPosition(expected_id)
+            DismountPacket::RiderPosition(expected_id, position)
         });
     }
     if rejected {
@@ -413,8 +460,7 @@ async fn check_rider_exit(
             .awaiting_teleport
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner),
-        (sent && scenario != ExitScenario::LegacyReplacement)
-            .then_some((expected_id.into(), position)),
+        (sent && !legacy).then_some((expected_id.into(), position)),
     );
     Ok(())
 }
@@ -438,6 +484,11 @@ async fn observers_receive_the_replacement_dismount_position_the_rider_will_conf
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_legacy_replacement_commits_without_waiting_for_confirmation() -> TestResult {
     player_dismount(ExitScenario::LegacyReplacement).await
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_legacy_minecart_replacement_commits_and_repairs_observers() -> TestResult {
+    player_dismount(ExitScenario::LegacyMinecartReplacement).await
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -563,6 +614,47 @@ async fn pairing_spawn_queued_during_a_dismount_gets_a_follow_up_position() -> T
             DismountPacket::ObserverPosition(position),
         ],
     );
+    world.level.shutdown().await;
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restoring_a_saved_ride_respects_the_chest_boats_seat_capacity() -> TestResult {
+    use pumpkin_nbt::compound::NbtCompound;
+
+    let folder = tempfile::tempdir()?;
+    let (server, world) = vehicle_world(&folder).await?;
+    let (occupant, _occupant_peer) = java_rider(&server, &world, "Occupant")?;
+    let (returning, _returning_peer) = java_rider(&server, &world, "ReturningRider")?;
+    let boat = Arc::new(BoatEntity::new(Entity::new(
+        world.clone(),
+        Vector3::new(6.5, 65.0, 6.5),
+        &EntityType::OAK_CHEST_BOAT,
+    )));
+    assert!(world.spawn_entity(boat.clone()));
+    let boat: Arc<dyn EntityBase> = boat;
+    let hull = boat.get_entity();
+    assert!(hull.add_passenger_forced(boat.clone(), occupant.clone()));
+    let mut root = NbtCompound::new();
+    root.put_uuid("Attach", hull.entity_uuid);
+    let mut saved = NbtCompound::new();
+    saved.put_compound("RootVehicle", root);
+    returning.read_custom_nbt(&saved);
+
+    returning.try_restore_vehicle(&boat);
+    assert!(!returning.get_entity().has_vehicle());
+    assert!(hull.has_passenger(occupant.entity_id()));
+    assert!(!hull.has_passenger(returning.entity_id()));
+
+    hull.remove_passenger(occupant.entity_id());
+    returning.try_restore_vehicle(&boat);
+    assert!(!returning.get_entity().has_vehicle());
+    assert!(!hull.has_passenger(returning.entity_id()));
+
+    returning.read_custom_nbt(&saved);
+    returning.try_restore_vehicle(&boat);
+    assert!(hull.has_passenger(returning.entity_id()));
+    assert!(returning.get_entity().has_vehicle());
     world.level.shutdown().await;
     Ok(())
 }

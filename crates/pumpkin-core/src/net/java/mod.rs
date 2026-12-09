@@ -924,6 +924,7 @@ impl JavaClient {
         player: &Player,
         before_teleport: Vector3<f64>,
         still_current: impl Fn(Vector3<f64>) -> bool,
+        commit_legacy_destination: bool,
         sync_observers: Option<&dyn Fn(Vector3<f64>)>,
     ) -> (bool, Vector3<f64>) {
         let original = packet.position;
@@ -998,6 +999,9 @@ impl JavaClient {
                             .riding_look_confirmation
                             .store(Some(packet.teleport_id));
                     }
+                } else if commit_legacy_destination && current != destination {
+                    player.get_entity().set_pos(destination);
+                    current = destination;
                 }
                 sent = true;
             }
