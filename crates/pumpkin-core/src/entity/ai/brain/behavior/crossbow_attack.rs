@@ -25,6 +25,15 @@ enum CrossbowState {
     ReadyToAttack,
 }
 
+enum ChargeStep {
+    Invalid,
+    Continue(ItemStack),
+    Completed {
+        updated: Option<(EquipmentSlot, ItemStack)>,
+        sound_stack: ItemStack,
+    },
+}
+
 pub struct CrossbowAttack {
     state: CrossbowState,
     attack_delay: i32,
@@ -64,6 +73,109 @@ impl CrossbowAttack {
             .item_use_time
             .load(std::sync::atomic::Ordering::Relaxed)
             > 0
+    }
+
+    fn tick_charging(&mut self, world: &crate::world::World, mob: &dyn Mob) {
+        let living = &mob.get_mob_entity().living_entity;
+        if !Self::is_using_item(mob) {
+            self.state = CrossbowState::Uncharged;
+            return;
+        }
+        let remaining = living
+            .item_use_time
+            .load(std::sync::atomic::Ordering::Relaxed);
+        let pull_time = CrossbowItem::USE_DURATION - remaining;
+        let slot = match *living
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+        {
+            Some(Hand::Left) => EquipmentSlot::OFF_HAND,
+            Some(Hand::Right) => EquipmentSlot::MAIN_HAND,
+            None => {
+                living.clear_active_hand();
+                self.state = CrossbowState::Uncharged;
+                if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                    crossbow_mob.set_charging_crossbow(false);
+                }
+                return;
+            }
+        };
+        let use_item = living
+            .item_in_use
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let Some(used) = use_item.filter(|item| !item.is_empty()) else {
+            living.clear_active_hand();
+            self.state = CrossbowState::Uncharged;
+            return;
+        };
+
+        // Read and update the live stack in the active slot instead of writing a stale
+        // `item_in_use` snapshot back over a replacement item (vanilla `releaseUsingItem`).
+        let step = {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut current = equipment.get(&slot);
+            if current.is_empty()
+                || current.item.id != used.item.id
+                || current.item.id != Item::CROSSBOW.id
+            {
+                ChargeStep::Invalid
+            } else if pull_time >= CrossbowItem::get_charge_duration(&current) {
+                let loaded = !CrossbowItem::is_charged(&current)
+                    && CrossbowItem::load_mob_default_projectiles(&mut current);
+                let sound_stack = current.clone();
+                if loaded {
+                    equipment.put(&slot, current.clone());
+                }
+                ChargeStep::Completed {
+                    updated: loaded.then_some((slot, current)),
+                    sound_stack,
+                }
+            } else {
+                ChargeStep::Continue(current)
+            }
+        };
+
+        let pos = mob.get_entity().pos.load();
+        match step {
+            ChargeStep::Invalid => {
+                living.clear_active_hand();
+                self.state = CrossbowState::Uncharged;
+                if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                    crossbow_mob.set_charging_crossbow(false);
+                }
+            }
+            ChargeStep::Continue(current) => {
+                // Vanilla plays these from `CrossbowItem.onUseTick`, which Pumpkin only runs
+                // for players.
+                CrossbowItem::play_charging_progress_sounds(world, &pos, &current, pull_time);
+                *living
+                    .item_in_use
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(current);
+            }
+            ChargeStep::Completed {
+                updated,
+                sound_stack,
+            } => {
+                CrossbowItem::play_charging_progress_sounds(world, &pos, &sound_stack, pull_time);
+                if let Some((slot, stack)) = updated {
+                    CrossbowItem::play_loading_end_sound(world, &pos, mob.sound_source());
+                    living.send_equipment_changes(&[(slot, stack)]);
+                }
+                living.clear_active_hand();
+                self.state = CrossbowState::Charged;
+                self.attack_delay = 20 + mob.get_random().random_range(0..20);
+                if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                    crossbow_mob.set_charging_crossbow(false);
+                }
+            }
+        }
     }
 }
 
@@ -114,54 +226,7 @@ impl Behavior for CrossbowAttack {
                     crossbow_mob.set_charging_crossbow(true);
                 }
             }
-            CrossbowState::Charging => {
-                if !Self::is_using_item(mob) {
-                    self.state = CrossbowState::Uncharged;
-                    return;
-                }
-                let remaining = living
-                    .item_use_time
-                    .load(std::sync::atomic::Ordering::Relaxed);
-                let pull_time = CrossbowItem::USE_DURATION - remaining;
-                let use_item = living
-                    .item_in_use
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .clone();
-                // Vanilla plays these from `CrossbowItem.onUseTick`, which Pumpkin only runs
-                // for players.
-                let pos = mob.get_entity().pos.load();
-                if let Some(stack) = &use_item {
-                    CrossbowItem::play_charging_progress_sounds(tick.world, &pos, stack, pull_time);
-                }
-                if let Some(mut stack) = use_item
-                    && pull_time >= CrossbowItem::get_charge_duration(&stack)
-                {
-                    if CrossbowItem::load_mob_default_projectiles(&mut stack) {
-                        CrossbowItem::play_loading_end_sound(tick.world, &pos, mob.sound_source());
-                        let slot = match *living
-                            .active_hand
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        {
-                            Some(Hand::Left) => EquipmentSlot::OFF_HAND,
-                            _ => EquipmentSlot::MAIN_HAND,
-                        };
-                        living
-                            .entity_equipment
-                            .lock()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                            .put(&slot, stack.clone());
-                        living.send_equipment_changes(&[(slot, stack)]);
-                    }
-                    living.clear_active_hand();
-                    self.state = CrossbowState::Charged;
-                    self.attack_delay = 20 + mob.get_random().random_range(0..20);
-                    if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
-                        crossbow_mob.set_charging_crossbow(false);
-                    }
-                }
-            }
+            CrossbowState::Charging => self.tick_charging(tick.world, mob),
             CrossbowState::Charged => {
                 self.attack_delay -= 1;
                 if self.attack_delay <= 0 {
@@ -192,5 +257,150 @@ impl Behavior for CrossbowAttack {
 
     fn debug_name(&self) -> &'static str {
         "CrossbowAttack"
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::borrow::Cow;
+    use std::sync::Arc;
+    use std::sync::atomic::Ordering;
+
+    use pumpkin_data::Enchantment;
+    use pumpkin_data::data_component::DataComponent;
+    use pumpkin_data::data_component_impl::{
+        ChargedProjectilesImpl, DataComponentImpl, EnchantmentsImpl,
+    };
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::entity::EntityType;
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_util::math::vector3::Vector3;
+    use pumpkin_world::chunk::ChunkData;
+
+    use super::*;
+    use crate::entity::Entity;
+    use crate::entity::ai::brain::BrainState;
+    use crate::entity::ai::brain::memory::NearestVisibleLivingEntities;
+    use crate::entity::ai::test_support::world_in_dimension;
+    use crate::entity::mob::piglin::PiglinEntity;
+    use crate::entity::passive::cow::CowEntity;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn charging_completion_preserves_replacement_crossbow_and_ignores_non_crossbow()
+    -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let piglin = PiglinEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIGLIN,
+        ));
+        let target: Arc<dyn crate::entity::EntityBase> = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+
+        let mut old_crossbow = ItemStack::new(1, &Item::CROSSBOW);
+        old_crossbow.set_damage(120);
+        piglin
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, old_crossbow);
+
+        let mut replacement = ItemStack::new(1, &Item::CROSSBOW);
+        replacement.patch.push((
+            DataComponent::Enchantments,
+            Some(
+                EnchantmentsImpl {
+                    enchantment: Cow::Owned(vec![
+                        (&Enchantment::MULTISHOT, 1),
+                        (&Enchantment::QUICK_CHARGE, 2),
+                    ]),
+                }
+                .to_dyn(),
+            ),
+        ));
+
+        let mut state = BrainState::default();
+        state.memories.register(types::LOOK_TARGET.id());
+        state.memories.register(types::ATTACK_TARGET.id());
+        state
+            .memories
+            .register(types::NEAREST_VISIBLE_LIVING_ENTITIES.id());
+        state.set(types::ATTACK_TARGET, Arc::clone(&target));
+        state.set(
+            types::NEAREST_VISIBLE_LIVING_ENTITIES,
+            NearestVisibleLivingEntities::new(vec![Arc::clone(&target)]),
+        );
+
+        let mut behavior = CrossbowAttack::default();
+        let mut tick = BrainTick {
+            state: &mut state,
+            world: &world,
+            mob: piglin.as_ref(),
+            time: 0,
+        };
+        assert!(behavior.check_extra_start_conditions(&mut tick));
+        behavior.tick(&mut tick);
+        assert!(CrossbowAttack::is_using_item(piglin.as_ref()));
+
+        // Swap the held crossbow mid-charge and finish past Quick Charge II duration (15 ticks).
+        piglin
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, replacement);
+        piglin
+            .mob_entity
+            .living_entity
+            .item_use_time
+            .store(CrossbowItem::USE_DURATION - 15, Ordering::Relaxed);
+        behavior.tick(&mut tick);
+
+        let finished = piglin.main_hand_item();
+        assert_eq!(finished.get_damage(), 0);
+        assert_eq!(finished.get_enchantment_level(&Enchantment::MULTISHOT), 1);
+        let charged = finished
+            .get_data_component::<ChargedProjectilesImpl>()
+            .ok_or("Replacement crossbow should be loaded")?;
+        assert_eq!(charged.projectiles.len(), 3);
+
+        // Replacing the charging main-hand crossbow with a sword must not overwrite the sword.
+        piglin.mob_entity.set_item_slot(
+            &EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::CROSSBOW),
+        );
+        piglin
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::OFF_HAND, ItemStack::new(1, &Item::CROSSBOW));
+        let mut restart_behavior = CrossbowAttack::default();
+        let mut tick2 = BrainTick {
+            state: &mut state,
+            world: &world,
+            mob: piglin.as_ref(),
+            time: 2,
+        };
+        restart_behavior.tick(&mut tick2);
+        piglin.mob_entity.set_item_slot(
+            &EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::GOLDEN_SWORD),
+        );
+        piglin
+            .mob_entity
+            .living_entity
+            .item_use_time
+            .store(CrossbowItem::USE_DURATION - 25, Ordering::Relaxed);
+        restart_behavior.tick(&mut tick2);
+
+        assert_eq!(piglin.main_hand_item().item.id, Item::GOLDEN_SWORD.id);
+        assert!(!CrossbowAttack::is_using_item(piglin.as_ref()));
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }
