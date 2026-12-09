@@ -128,6 +128,12 @@ PUMPKIN_IMPORT(rotate_block_state)
 int32_t pumpkin_rotate_block_state(pumpkin_block_state_t state_id, pumpkin_rotation rotation);
 PUMPKIN_IMPORT(mirror_block_state)
 int32_t pumpkin_mirror_block_state(pumpkin_block_state_t state_id, pumpkin_mirror mirror);
+/* Default states of every block in the tag, -1 for an unknown tag. Returns the full count. */
+PUMPKIN_IMPORT(get_tag_block_states)
+int32_t pumpkin_get_tag_block_states(const char *tag, size_t tag_len, pumpkin_block_state_t *out, size_t cap);
+/* Vanilla or plugin-registered biome, -1 when not found. */
+PUMPKIN_IMPORT(get_biome_id_by_name)
+int32_t pumpkin_get_biome_id_by_name(const char *name, size_t name_len);
 
 PUMPKIN_IMPORT(get_x) int32_t pumpkin_get_x(void);
 PUMPKIN_IMPORT(get_z) int32_t pumpkin_get_z(void);

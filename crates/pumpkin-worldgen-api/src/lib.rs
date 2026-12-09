@@ -82,6 +82,13 @@ pub mod sys {
         ) -> bool;
         pub safe fn rotate_block_state(state_id: super::BlockStateId, rotation: i32) -> i32;
         pub safe fn mirror_block_state(state_id: super::BlockStateId, mirror: i32) -> i32;
+        pub fn get_tag_block_states(
+            tag: *const u8,
+            tag_len: usize,
+            out: *mut super::BlockStateId,
+            cap: usize,
+        ) -> i32;
+        pub safe fn get_biome_id_by_name(name: *const u8, name_len: usize) -> i32;
 
         pub safe fn get_x() -> i32;
         pub safe fn get_z() -> i32;
@@ -372,6 +379,27 @@ pub fn rotate_block_state(state_id: BlockStateId, rotation: BlockRotation) -> Bl
 #[must_use]
 pub fn mirror_block_state(state_id: BlockStateId, mirror: BlockMirror) -> BlockStateId {
     optional_state(sys::mirror_block_state(state_id, mirror as i32)).unwrap_or(state_id)
+}
+
+/// The default state of every block in `tag` (e.g. `"#minecraft:logs"`), or `None` for an
+/// unknown tag.
+#[must_use]
+pub fn get_tag_block_states(tag: &str) -> Option<Vec<BlockStateId>> {
+    // SAFETY: a zero capacity writes nothing.
+    let len =
+        unsafe { sys::get_tag_block_states(tag.as_ptr(), tag.len(), core::ptr::null_mut(), 0) };
+    let mut states = vec![0; usize::try_from(len).ok()?];
+    // SAFETY: `states` has room for `states.len()` entries.
+    unsafe {
+        sys::get_tag_block_states(tag.as_ptr(), tag.len(), states.as_mut_ptr(), states.len())
+    };
+    Some(states)
+}
+
+/// The network ID of a vanilla (`"minecraft:plains"` or `"plains"`) or plugin-registered biome.
+#[must_use]
+pub fn get_biome_id_by_name(name: &str) -> Option<u8> {
+    u8::try_from(sys::get_biome_id_by_name(name.as_ptr(), name.len())).ok()
 }
 
 /// The 16x16 chunk column of the running generation stage.

@@ -298,6 +298,25 @@ fn is_block_in_tag(state_id: u32, tag: &str) -> bool {
         .unwrap_or(false)
 }
 
+/// The raw ID of a vanilla or runtime-registered biome.
+fn biome_id_by_name(name: &str) -> Option<u8> {
+    pumpkin_data::biome::Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
+        .map(|biome| biome.id)
+        .or_else(|| pumpkin_world::biome::custom::id(name))
+}
+
+/// The default states of every block in a block tag.
+fn tag_block_states(tag: &str) -> Option<Vec<u16>> {
+    let names = pumpkin_data::Block::get_tag_values(tag)?;
+    Some(
+        names
+            .iter()
+            .filter_map(|name| block_by_name(name))
+            .map(|block| block.default_state.id.as_u16())
+            .collect(),
+    )
+}
+
 /// The state of `state_id` after `transform`, or `-1` for an unknown state.
 fn transform_state(
     state_id: u32,
@@ -1095,6 +1114,35 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
                 state_id,
                 guest_str(mem, ptr, len)?,
             )))
+        },
+    )?;
+    linker.func_wrap(
+        HOST_MODULE,
+        "get_tag_block_states",
+        |mut caller: WorkerCaller<'_>,
+         tag_ptr: u32,
+         tag_len: u32,
+         out_ptr: u32,
+         out_cap: u32|
+         -> wasmtime::Result<i32> {
+            let (mem, _) = memory_and_chunk(&mut caller)?;
+            let Some(states) = tag_block_states(guest_str(mem, tag_ptr, tag_len)?) else {
+                return Ok(-1);
+            };
+            let write_len = states.len().min(out_cap as usize);
+            let out = guest_bytes_mut(mem, out_ptr, write_len * 2)?;
+            for (dst, state) in out.as_chunks_mut::<2>().0.iter_mut().zip(&states) {
+                *dst = state.to_le_bytes();
+            }
+            Ok(i32::try_from(states.len()).unwrap_or(i32::MAX))
+        },
+    )?;
+    linker.func_wrap(
+        HOST_MODULE,
+        "get_biome_id_by_name",
+        |mut caller: WorkerCaller<'_>, ptr: u32, len: u32| -> wasmtime::Result<i32> {
+            let (mem, _) = memory_and_chunk(&mut caller)?;
+            Ok(biome_id_by_name(guest_str(mem, ptr, len)?).map_or(-1, i32::from))
         },
     )?;
     linker.func_wrap(
