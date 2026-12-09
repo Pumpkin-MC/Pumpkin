@@ -303,8 +303,9 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
-    /// The world's scoreboard, used for tracking scores, objectives, and display information.
-    pub scoreboard: std::sync::Mutex<Scoreboard>,
+    /// The server's scoreboard. Every world shares it, as vanilla's `ServerLevel.getScoreboard`
+    /// returns the server's.
+    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
     pub worldborder: std::sync::Mutex<Worldborder>,
     /// The world's time, including counting ticks for weather, time cycles, and statistics.
@@ -507,7 +508,11 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
-            scoreboard: std::sync::Mutex::new(Scoreboard::default()),
+            // A world without a server, as in unit tests, has one of its own.
+            scoreboard: server
+                .upgrade()
+                .map(|server| server.scoreboard.clone())
+                .unwrap_or_default(),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
                 0.0,
@@ -3994,6 +3999,7 @@ impl World {
             ),
             &bedrock_player_list,
         );
+        server.send_no_collision_team(&player);
 
         // Vanilla `level.addNewPlayer`: in-range viewers get the spawn from the tracker.
         self.entity_tracker
@@ -4488,6 +4494,7 @@ impl World {
 
         // Sends initial scoreboard state
         player.send_scoreboard();
+        server.send_no_collision_team(player);
 
         let (spawn_block_pos, yaw, pitch) = {
             let level_info_lock = self.level_info.load();
@@ -5595,6 +5602,9 @@ impl World {
             self.entity_tracker
                 .add_entity(&(player.clone() as Arc<dyn EntityBase>), self);
             self.broadcast_simulated_player_tab_list_visibility(player);
+            if let Some(server) = self.server.upgrade() {
+                server.send_no_collision_team(player);
+            }
         }
         Ok(())
     }
