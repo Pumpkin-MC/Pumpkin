@@ -579,13 +579,68 @@ impl PathNavigation {
     }
 
     fn install_path(&mut self, mut path: Path, entity: &LivingEntity) {
-        let world = entity.entity.world.load();
-        path.world_change = Some((
-            world.uuid,
-            world.navigation_change_sequence.load(Ordering::Acquire),
-        ));
+        if path.world_change.is_none() {
+            let world = entity.entity.world.load();
+            path.world_change = Some((
+                world.uuid,
+                world.navigation_change_sequence.load(Ordering::Acquire),
+            ));
+        }
         self.target_pos = Some(path.get_target());
         self.path = Some(path);
+    }
+
+    /// Vanilla `PathNavigation.moveTo(Path, double)`: preserves current progress when
+    /// `new_path` has the same node sequence as the installed path.
+    fn move_to_path(
+        &mut self,
+        path: Option<Path>,
+        speed: f64,
+        entity: &LivingEntity,
+        mob_pos: Vector3<f64>,
+        trim: bool,
+    ) -> bool {
+        self.has_pending_path = false;
+        self.current_goal = None;
+        let Some(new_path) = path else {
+            self.path = None;
+            self.is_idle.store(true, Ordering::Relaxed);
+            return false;
+        };
+        if new_path.same_as(self.path.as_ref()) {
+            if let Some(existing) = &mut self.path {
+                // Keep a searched path's pre-scan sequence so concurrent block changes still
+                // invalidate it; stamp the current sequence for caller-built routes.
+                existing.world_change = new_path.world_change.or_else(|| {
+                    let world = entity.entity.world.load();
+                    Some((
+                        world.uuid,
+                        world.navigation_change_sequence.load(Ordering::Acquire),
+                    ))
+                });
+            }
+        } else {
+            self.install_path(new_path, entity);
+        }
+        if self.path.as_ref().is_none_or(Path::is_done) {
+            self.is_idle.store(true, Ordering::Relaxed);
+            return false;
+        }
+        if trim {
+            self.trim_path(entity);
+        }
+        if self.path.as_ref().map_or(0, Path::get_node_count) == 0 {
+            self.is_idle.store(true, Ordering::Relaxed);
+            return false;
+        }
+        self.speed_modifier = speed;
+        self.last_stuck_check = self.tick_count;
+        self.last_stuck_check_pos = mob_pos;
+        self.is_idle.store(
+            self.path.as_ref().is_none_or(Path::is_done),
+            Ordering::Relaxed,
+        );
+        true
     }
 
     fn ground_target(&self, entity: &LivingEntity) -> Option<NavigationTarget> {
@@ -1153,6 +1208,7 @@ impl PathNavigation {
 
                 if !on_ground && x_distance < reach && z_distance < reach && dy < -0.5 {
                     path.advance();
+                    self.is_idle.store(path.is_done(), Ordering::Relaxed);
                     return self.ground_target(entity);
                 }
 
@@ -1168,6 +1224,7 @@ impl PathNavigation {
 
                 if close_enough || corner_cut {
                     path.advance();
+                    self.is_idle.store(path.is_done(), Ordering::Relaxed);
                     return self.ground_target(entity);
                 }
             } else {
@@ -1297,39 +1354,9 @@ impl PathNavigationTrait for GroundPathNavigation {
     }
 
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
-        self.inner.has_pending_path = false;
-        self.inner.current_goal = None;
-        if let Some(new_path) = path {
-            self.inner.install_path(new_path, entity);
-            if self.is_done() {
-                return false;
-            }
-            self.inner.trim_path(entity);
-            if self
-                .inner
-                .path
-                .as_ref()
-                .map_or(0, path::Path::get_node_count)
-                == 0
-            {
-                return false;
-            }
-            self.inner.speed_modifier = speed;
-            let mob_pos = Vector3::new(
-                entity.entity.pos.load().x,
-                self.inner.get_surface_y(entity),
-                entity.entity.pos.load().z,
-            );
-            self.inner.last_stuck_check = self.inner.tick_count;
-            self.inner.last_stuck_check_pos = mob_pos;
-            self.inner.reset_stuck_timeout();
-            self.inner.is_idle.store(false, Ordering::Relaxed);
-            true
-        } else {
-            self.inner.path = None;
-            self.inner.is_idle.store(true, Ordering::Relaxed);
-            false
-        }
+        let pos = entity.entity.pos.load();
+        let mob_pos = Vector3::new(pos.x, self.inner.get_surface_y(entity), pos.z);
+        self.inner.move_to_path(path, speed, entity, mob_pos, true)
     }
 
     fn create_path(
@@ -1617,25 +1644,8 @@ impl PathNavigationTrait for FlyingPathNavigation {
     }
 
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
-        self.inner.has_pending_path = false;
-        self.inner.current_goal = None;
-        if let Some(new_path) = path {
-            self.inner.install_path(new_path, entity);
-            if self.is_done() {
-                return false;
-            }
-            self.inner.speed_modifier = speed;
-            let mob_pos = entity.entity.pos.load();
-            self.inner.last_stuck_check = self.inner.tick_count;
-            self.inner.last_stuck_check_pos = mob_pos;
-            self.inner.reset_stuck_timeout();
-            self.inner.is_idle.store(false, Ordering::Relaxed);
-            true
-        } else {
-            self.inner.path = None;
-            self.inner.is_idle.store(true, Ordering::Relaxed);
-            false
-        }
+        let mob_pos = entity.entity.pos.load();
+        self.inner.move_to_path(path, speed, entity, mob_pos, false)
     }
 
     fn create_path(
@@ -1892,6 +1902,7 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
         if can_update {
             self.inner.do_stuck_detection(mob_pos, entity);
         }
+        self.inner.is_idle.store(self.is_done(), Ordering::Relaxed);
         self.inner.target(entity)
     }
 
@@ -1927,29 +1938,13 @@ impl PathNavigationTrait for WaterBoundPathNavigation {
     }
 
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
-        self.inner.has_pending_path = false;
-        self.inner.current_goal = None;
-        if let Some(new_path) = path {
-            self.inner.install_path(new_path, entity);
-            if self.is_done() {
-                return false;
-            }
-            self.inner.speed_modifier = speed;
-            let mob_pos = Vector3::new(
-                entity.entity.pos.load().x,
-                entity.entity.pos.load().y + f64::from(entity.entity.height()) * 0.5,
-                entity.entity.pos.load().z,
-            );
-            self.inner.last_stuck_check = self.inner.tick_count;
-            self.inner.last_stuck_check_pos = mob_pos;
-            self.inner.reset_stuck_timeout();
-            self.inner.is_idle.store(false, Ordering::Relaxed);
-            true
-        } else {
-            self.inner.path = None;
-            self.inner.is_idle.store(true, Ordering::Relaxed);
-            false
-        }
+        let pos = entity.entity.pos.load();
+        let mob_pos = Vector3::new(
+            pos.x,
+            pos.y + f64::from(entity.entity.height()) * 0.5,
+            pos.z,
+        );
+        self.inner.move_to_path(path, speed, entity, mob_pos, false)
     }
 
     fn create_path(
@@ -2466,6 +2461,7 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
                     path.advance();
                 }
             }
+            self.inner.is_idle.store(self.is_done(), Ordering::Relaxed);
         } else {
             self.inner.tick_ground(entity)?;
         }
@@ -2504,29 +2500,13 @@ impl PathNavigationTrait for AmphibiousPathNavigation {
     }
 
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
-        self.inner.has_pending_path = false;
-        self.inner.current_goal = None;
-        if let Some(new_path) = path {
-            self.inner.install_path(new_path, entity);
-            if self.is_done() {
-                return false;
-            }
-            self.inner.speed_modifier = speed;
-            let mob_pos = Vector3::new(
-                entity.entity.pos.load().x,
-                entity.entity.pos.load().y + f64::from(entity.entity.height()) * 0.5,
-                entity.entity.pos.load().z,
-            );
-            self.inner.last_stuck_check = self.inner.tick_count;
-            self.inner.last_stuck_check_pos = mob_pos;
-            self.inner.reset_stuck_timeout();
-            self.inner.is_idle.store(false, Ordering::Relaxed);
-            true
-        } else {
-            self.inner.path = None;
-            self.inner.is_idle.store(true, Ordering::Relaxed);
-            false
-        }
+        let pos = entity.entity.pos.load();
+        let mob_pos = Vector3::new(
+            pos.x,
+            pos.y + f64::from(entity.entity.height()) * 0.5,
+            pos.z,
+        );
+        self.inner.move_to_path(path, speed, entity, mob_pos, false)
     }
 
     fn create_path(
@@ -3233,6 +3213,88 @@ mod tests {
         assert!(navigation.should_recompute_path(&living, BlockPos::new(4, 64, 0)));
         navigation.recompute_path(&living);
         assert!(!navigation.should_recompute_path(&living, BlockPos::new(3, 64, 0)));
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn move_to_path_preserves_progress_for_equivalent_node_coordinates() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let living = living(world.clone(), &EntityType::COW);
+        let mut navigation = GroundPathNavigation::new();
+        let target = BlockPos::new(2, 64, 0);
+        let initial = Path::new(
+            vec![
+                Node::new(BlockPos::new(0, 64, 0)),
+                Node::new(BlockPos::new(1, 64, 0)),
+                Node::new(target),
+            ],
+            target,
+            true,
+        );
+        assert!(navigation.move_to_path(Some(initial), 1.0, &living));
+        navigation
+            .get_path_mut()
+            .ok_or("missing installed path")?
+            .set_next_node_index(1);
+
+        let mut recomputed_nodes = vec![
+            Node::new(BlockPos::new(0, 64, 0)),
+            Node::new(BlockPos::new(1, 64, 0)),
+            Node::new(target),
+        ];
+        recomputed_nodes[1].g = 3.5;
+        recomputed_nodes[2].f = 9.0;
+        let recomputed = Path::new(recomputed_nodes, target, true);
+        assert!(navigation.move_to_path(Some(recomputed.clone()), 1.0, &living));
+        assert_eq!(
+            navigation.get_path().map(Path::get_next_node_index),
+            Some(1),
+            "equivalent route must preserve next_node_index"
+        );
+
+        navigation
+            .get_path_mut()
+            .ok_or("missing installed path")?
+            .set_next_node_index(3);
+        assert!(
+            !navigation.move_to_path(Some(recomputed), 1.0, &living),
+            "re-submitting an already-finished equivalent route must return false"
+        );
+        assert!(navigation.is_idle());
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn pathfinding_context_has_collision_detects_fence_top_extension() -> TestResult {
+        use pumpkin_data::Block;
+        use pumpkin_util::math::{boundingbox::BoundingBox, vector2::Vector2};
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        world.set_block_state(
+            &BlockPos::new(2, 64, 2),
+            Block::OAK_FENCE.default_state.id,
+            BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
+        );
+
+        let mut ctx = PathfindingContext::new(Vector3::new(1, 64, 2), world.clone());
+        // Mob bounding box hovering at y = 65.1..67.05 intersects the fence's 1.5-block collider
+        // (64.0..65.5) even though min_block_pos().y is 65.
+        let bb = BoundingBox::new(Vector3::new(2.2, 65.1, 2.2), Vector3::new(2.8, 67.05, 2.8));
+        assert!(
+            ctx.has_collision(&bb),
+            "fence collision extending into y+1 must be detected"
+        );
+
         world.level.shutdown().await;
         Ok(())
     }

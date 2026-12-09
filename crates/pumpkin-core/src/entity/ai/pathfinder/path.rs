@@ -146,13 +146,14 @@ impl Path {
 
     #[must_use]
     pub fn same_as_path(&self, other: &Self) -> bool {
+        // Vanilla Path.sameAs compares Node.equals, which checks block coordinates only.
         self.route.nodes.len() == other.route.nodes.len()
             && self
                 .route
                 .nodes
                 .iter()
                 .zip(&other.route.nodes)
-                .all(|(a, b)| a == b)
+                .all(|(a, b)| a.pos == b.pos)
     }
 
     /// Compares route identity and progress without scanning the nodes.
