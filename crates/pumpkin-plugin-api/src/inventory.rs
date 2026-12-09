@@ -7,7 +7,7 @@
 //!
 //! ## Inspecting and Modifying a Player's Inventory
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::{Player, ItemStack};
+//! use pumpkin_plugin_api::{Player, ItemStack};
 //!
 //! async fn equip_player(player: &Player) {
 //!     let inv = player.get_inventory();
@@ -21,7 +21,7 @@
 //!
 //! ## Interacting with Custom GUIs
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::gui::Gui;
+//! use pumpkin_plugin_api::gui::Gui;
 //!
 //! async fn setup_gui(gui: &Gui) {
 //!     let inv = gui.get_inventory().await;

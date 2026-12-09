@@ -22,7 +22,7 @@ updater = ["http"]
 crashlytics = ["http", "dep:ed25519-dalek", "dep:hex", "dep:sha2"]
 
 [dependencies]
-pumpkin-plugin-api-v0_2 = { workspace = true }
+pumpkin-plugin-api = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
 tracing = { workspace = true }

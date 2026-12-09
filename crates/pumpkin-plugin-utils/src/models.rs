@@ -36,8 +36,8 @@ pub struct PumpkinMetadata {
     pub wasm_signature_hex: Option<String>,
 }
 
-impl From<pumpkin_plugin_api_v0_2::MarketplaceMetadata> for PumpkinMetadata {
-    fn from(m: pumpkin_plugin_api_v0_2::MarketplaceMetadata) -> Self {
+impl From<pumpkin_plugin_api::MarketplaceMetadata> for PumpkinMetadata {
+    fn from(m: pumpkin_plugin_api::MarketplaceMetadata) -> Self {
         let (clean_issued_at, extracted_sig) = match m.issued_at.split_once('#') {
             Some((ts, sig)) if !sig.trim().is_empty() => {
                 (ts.to_string(), Some(sig.trim().to_string()))

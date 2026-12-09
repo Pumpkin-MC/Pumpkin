@@ -1,5 +1,5 @@
 [package]
-name = "pumpkin-plugin-api-v0_2"
+name = "pumpkin-plugin-api"
 version.workspace = true
 edition.workspace = true
 license = "MIT OR Apache-2.0"

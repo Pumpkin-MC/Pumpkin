@@ -1,4 +1,4 @@
-//! Custom entity AI goals for the async v0.2 world
+//! Custom entity AI goals
 //!
 //! The host drives a goal the way it drives a built-in one: it asks [`AiGoal::can_start`], runs
 //! [`AiGoal::start`] once, then calls [`AiGoal::tick`] and [`AiGoal::should_continue`] while the

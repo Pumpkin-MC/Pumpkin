@@ -54,7 +54,7 @@ fn fixture_path() -> &'static PathBuf {
             .args([
                 "build",
                 "--package",
-                "pumpkin-plugin-api-v0_2",
+                "pumpkin-plugin-api",
                 "--locked",
                 "--example",
                 "component_fixture",

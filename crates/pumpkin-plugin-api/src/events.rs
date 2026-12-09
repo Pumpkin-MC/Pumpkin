@@ -1,4 +1,4 @@
-//! Event handlers for the async v0.2 world
+//! Event handlers
 //!
 //! # How an event reaches your code
 //!

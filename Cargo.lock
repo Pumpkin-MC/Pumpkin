@@ -3258,7 +3258,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pumpkin-plugin-api-v0_2"
+name = "pumpkin-plugin-api"
 version = "0.2.2+26.3-26.63"
 dependencies = [
  "postcard",
@@ -3288,7 +3288,7 @@ version = "0.2.2+26.3-26.63"
 dependencies = [
  "ed25519-dalek",
  "hex",
- "pumpkin-plugin-api-v0_2",
+ "pumpkin-plugin-api",
  "reqwest",
  "rustls",
  "serde",

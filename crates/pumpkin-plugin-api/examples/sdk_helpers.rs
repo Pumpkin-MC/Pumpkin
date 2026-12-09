@@ -1,7 +1,7 @@
 //! A v0.2 plugin using the non-event SDK helpers.
 #![cfg(target_family = "wasm")]
 
-use pumpkin_plugin_api_v0_2::{
+use pumpkin_plugin_api::{
     Context, ItemStack, ItemStackExt, Plugin, PluginMetadata, Result, TextComponent,
     enchantment::EnchantmentBuilder, recipe::ShapedRecipeBuilder, register_plugin,
 };

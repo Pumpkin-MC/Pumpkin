@@ -1,4 +1,4 @@
-//! `GameTest` callback registration for the async v0.2 world
+//! `GameTest` callback registration
 //!
 //! The `GameTest` callbacks are the one place where the WIT mixes sync and async exports on
 //! purpose: the void, test and predicate callbacks are plain exports and only the async test body

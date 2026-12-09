@@ -9,7 +9,7 @@
 //!
 //! ## Defining and Registering a Custom Enchantment
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::{
+//! use pumpkin_plugin_api::{
 //!     enchantment::{AttributeModifierSlot, EnchantmentBuilder},
 //!     text::TextComponent,
 //!     Server,
@@ -32,7 +32,7 @@
 //!
 //! ## Applying Custom Enchantments to an [`ItemStack`](crate::ItemStack)
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::ItemStack;
+//! use pumpkin_plugin_api::ItemStack;
 //!
 //! async fn give_sword() -> ItemStack {
 //!     let sword = ItemStack::new("minecraft:diamond_sword", 1);

@@ -1,4 +1,4 @@
-//! Custom chunk generation for the async v0.2 world
+//! Custom chunk generation
 //!
 //! Register a [`ChunkGenerator`] to get an id, point a world at it, and the host calls
 //! `handle-generate-phase` once per phase and chunk

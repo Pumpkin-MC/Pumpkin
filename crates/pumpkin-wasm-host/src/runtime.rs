@@ -78,13 +78,11 @@ fn socket_policy_for_permissions(
 }
 
 /// Wasmtime only lets a host import call back into the guest of the store it is running on while
-/// concurrency support is off, and only runs async components and WASI 0.3 while it is on. Each API
-/// version gets the engine that suits its host imports: v0.1 imports call back into the guest,
-/// v0.2 imports are concurrent.
+/// concurrency support is off, and only runs async components and WASI 0.3 while it is on.
 pub struct PluginRuntime {
-    engine_v0_2: Engine,
+    engine: Engine,
     cache_dir: std::path::PathBuf,
-    linker_v0_2: wasmtime::component::Linker<PluginHostState>,
+    linker: wasmtime::component::Linker<PluginHostState>,
     legacy_sync_reentry: LegacySyncReentry,
     task_scheduler: Arc<TaskScheduler>,
     store_spawner: Arc<dyn RuntimeSpawner>,
@@ -102,15 +100,14 @@ impl PluginRuntime {
         path.pop();
         path.push("cache");
 
-        let engine_v0_2 = new_engine(&path, StoreMode::Concurrent)?;
+        let engine = new_engine(&path, StoreMode::Concurrent)?;
 
-        let linker_v0_2 =
-            setup_linker_v0_2(&engine_v0_2).map_err(PluginInitError::LinkerSetupFailed)?;
+        let linker = setup_linker_v0_2(&engine).map_err(PluginInitError::LinkerSetupFailed)?;
 
         Ok(Self {
-            engine_v0_2,
+            engine,
             cache_dir: path,
-            linker_v0_2,
+            linker,
             legacy_sync_reentry,
             task_scheduler,
             store_spawner,
@@ -119,7 +116,7 @@ impl PluginRuntime {
 
     const fn engine(&self, api_version: PluginApiVersion) -> &Engine {
         match api_version {
-            PluginApiVersion::V0_2 => &self.engine_v0_2,
+            PluginApiVersion::V0_2 => &self.engine,
         }
     }
 
@@ -151,7 +148,7 @@ impl PluginRuntime {
         let (plugin_instance, store, metadata) = match api_version {
             PluginApiVersion::V0_2 => {
                 let instance_pre = self
-                    .linker_v0_2
+                    .linker
                     .instantiate_pre(&component)
                     .map_err(PluginInitError::ApiMismatch)?;
 
@@ -212,7 +209,7 @@ impl PluginRuntime {
     }
 }
 
-/// Shared lightweight Wasmtime engine with concurrency support used purely to back concurrent v0.2
+/// Shared lightweight Wasmtime engine with concurrency support used purely to back
 /// `Store<PluginHostState>` for native WIT plugins.
 static NATIVE_CONCURRENT_ENGINE: std::sync::LazyLock<Result<Engine, String>> =
     std::sync::LazyLock::new(|| {
@@ -377,7 +374,7 @@ fn inspect_plugin(
     // WIT enforces semver. Will always be major.minor.patch
     // For early/unstable release: 0.major.minor
     let api_version = if version.starts_with("0.2.") {
-        v0_2_api_version(&version)?
+        PluginApiVersion::V0_2
     } else {
         return Err(PluginInitError::UnsupportedApiVersion(version));
     };
@@ -409,11 +406,6 @@ fn new_engine(cache_dir: &Path, mode: StoreMode) -> Result<Engine, PluginInitErr
     config.wasm_function_references(true);
 
     Engine::new(&config).map_err(PluginInitError::EngineCreationFailed)
-}
-
-#[allow(clippy::unnecessary_wraps)] // same signature as the build without the feature
-const fn v0_2_api_version(_version: &str) -> Result<PluginApiVersion, PluginInitError> {
-    Ok(PluginApiVersion::V0_2)
 }
 
 fn setup_linker_v0_2(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
@@ -862,13 +854,5 @@ mod tests {
         ] {
             assert!(!policy.allows(address, reason));
         }
-    }
-
-    #[test]
-    fn v0_2_plugins_are_accepted_with_the_feature() {
-        assert!(matches!(
-            super::v0_2_api_version("0.2.0"),
-            Ok(super::PluginApiVersion::V0_2)
-        ));
     }
 }

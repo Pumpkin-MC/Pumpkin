@@ -41,7 +41,7 @@
         },
         {
             "name": "Pumpkin Version",
-            "description": "The version of Pumpkin to install. Options: 'nightly', 'latest', or a specific release tag (e.g. 'v0.1.0').\r\nScope: installation",
+            "description": "The version of Pumpkin to install. Options: 'nightly', 'latest', or a specific release tag (e.g. 'pumpkin_plugin_api.0').\r\nScope: installation",
             "env_variable": "VERSION",
             "default_value": "nightly",
             "user_viewable": true,

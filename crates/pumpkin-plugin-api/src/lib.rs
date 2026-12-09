@@ -2,7 +2,6 @@
 //!
 //! Implement [`Plugin`] and export it with [`register_plugin!`]. Register handlers in
 //! [`Plugin::on_load`]; [`Plugin::new`] and [`Plugin::metadata`] stay synchronous.
-//! The separate `pumpkin-plugin-api` crate targets v0.1.
 //!
 //! Generated imports are available through [`host`]. Their signatures follow the WIT:
 //! await async calls. Constructors and event/task registration remain synchronous.
@@ -174,7 +173,7 @@ pub type Result<T, E = String> = core::result::Result<T, E>;
 
 pub use wit::exports::pumpkin::plugin::metadata::PluginMetadata;
 
-/// The entry point of a v0.2 plugin
+/// The entry point of a plugin
 ///
 /// Implement it on one type and hand that type to [`register_plugin!`]; the host creates it once
 /// and then drives it through [`on_load`](Self::on_load), the callbacks and [`on_unload`](Self::on_unload)
@@ -445,7 +444,7 @@ pub mod native_wit_rt {
     }
 }
 
-/// Registers a type as the plugin and exports the v0.2 world from the final component
+/// Registers a type as the plugin and exports the plugin world from the final component
 ///
 /// Call it once, at the top level of the plugin crate, with a type that implements [`Plugin`]
 ///

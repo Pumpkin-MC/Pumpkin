@@ -1,4 +1,4 @@
-//! Task scheduling for the async v0.2 world
+//! Task scheduling
 //!
 //! Registering and cancelling are synchronous host calls, so you can do them anywhere; the task
 //! body is an async callback that the host starts when the task fires, and it can await host

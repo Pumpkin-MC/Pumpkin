@@ -10,7 +10,7 @@
 //! # Quick Start
 //!
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::{Plugin, Context, register_plugin};
+//! use pumpkin_plugin_api::{Plugin, Context, register_plugin};
 //! use pumpkin_plugin_utils::{init, check_license_online, check_for_updates};
 //!
 //! struct MyPlugin;
@@ -129,7 +129,7 @@ pub fn get_runtime_environment() -> RuntimeEnvironment {
 ///
 /// Returns `LicenseError::UnsignedPlugin` if the plugin is not signed or marketplace metadata is missing.
 pub fn init(
-    context: &pumpkin_plugin_api_v0_2::Context,
+    context: &pumpkin_plugin_api::Context,
 ) -> Result<&'static PumpkinMetadata, LicenseError> {
     let data_folder = PathBuf::from(context.get_data_folder());
 

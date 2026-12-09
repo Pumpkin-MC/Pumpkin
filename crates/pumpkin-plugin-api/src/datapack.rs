@@ -7,7 +7,7 @@
 //!
 //! ## Listing Datapacks
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::Server;
+//! use pumpkin_plugin_api::Server;
 //!
 //! fn log_datapacks(server: &Server) {
 //!     let manager = server.get_datapack_manager();
@@ -19,7 +19,7 @@
 //!
 //! ## Enabling and Reloading Datapacks
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::{Server, datapack::EnablePosition};
+//! use pumpkin_plugin_api::{Server, datapack::EnablePosition};
 //!
 //! async fn enable_custom_pack(server: &Server) -> Result<(), String> {
 //!     let manager = server.get_datapack_manager();

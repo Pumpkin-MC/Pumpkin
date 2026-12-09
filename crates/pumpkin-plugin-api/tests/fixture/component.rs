@@ -3,7 +3,7 @@
 // The component exports only link on wasm, so on native targets this example is empty
 #![cfg(target_family = "wasm")]
 
-use pumpkin_plugin_api_v0_2::{
+use pumpkin_plugin_api::{
     Context, EventPriority, Plugin, PluginMetadata, Result, Server,
     ai::{AiGoal, register_ai_goal},
     commands::{CommandHandler, CommandSuggestionHandler},
@@ -112,14 +112,14 @@ impl Plugin for Fixture {
             name: "fixture".into(),
             version: "0.0.0".into(),
             authors: Vec::new(),
-            description: "pumpkin-plugin-api-v0_2 test fixture".into(),
+            description: "pumpkin-plugin-api test fixture".into(),
             dependencies: Vec::new(),
             permissions: Vec::new(),
         }
     }
 
     async fn on_load(&self, context: Context) -> Result<()> {
-        use pumpkin_plugin_api_v0_2::{
+        use pumpkin_plugin_api::{
             ItemStack, ItemStackExt, PlayerCooldownExt, PlayerEnderChestExt, TextComponent,
             enchantment::EnchantmentBuilder, recipe::ShapedRecipeBuilder,
         };
@@ -194,7 +194,7 @@ impl Plugin for Fixture {
         message: ipc::IpcMessage,
     ) -> Result<ipc::IpcMessage> {
         if sender == "helpers" {
-            use pumpkin_plugin_api_v0_2::{
+            use pumpkin_plugin_api::{
                 IntoBlockKey, IntoItemKey, ItemStack, ItemStackExt, PersistentDataHolder,
                 TextComponent, TransformationBuilder,
                 enchantment::EnchantmentBuilder,
@@ -278,7 +278,7 @@ fn check_cancelled_tasks() -> Result<()> {
     let task = schedule_delayed_task(20, move |_server| async move {
         drop(captured);
     });
-    pumpkin_plugin_api_v0_2::scheduler::cancel_task(task);
+    pumpkin_plugin_api::scheduler::cancel_task(task);
     if delayed.upgrade().is_some() {
         return Err("cancelled delayed task retains its closure".into());
     }
@@ -289,7 +289,7 @@ fn check_cancelled_tasks() -> Result<()> {
         let captured = Arc::clone(&captured);
         async move { drop(captured) }
     });
-    pumpkin_plugin_api_v0_2::scheduler::cancel_task(task);
+    pumpkin_plugin_api::scheduler::cancel_task(task);
     if repeating.upgrade().is_some() {
         return Err("cancelled repeating task retains its closure".into());
     }

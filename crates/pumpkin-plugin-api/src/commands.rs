@@ -1,4 +1,4 @@
-//! Command and suggestion handlers for the async v0.2 world
+//! Command and suggestion handlers
 //!
 //! # Building versus running
 //!

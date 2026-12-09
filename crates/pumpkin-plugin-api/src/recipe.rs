@@ -10,7 +10,7 @@
 //!
 //! ## Registering a Shaped Recipe
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::{
+//! use pumpkin_plugin_api::{
 //!     recipe::{Ingredient, RecipeCategory, ShapedRecipeBuilder},
 //!     ItemStack, Server,
 //! };
@@ -36,7 +36,7 @@
 //!
 //! ## Registering a Shapeless Recipe
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::{
+//! use pumpkin_plugin_api::{
 //!     recipe::{Ingredient, RecipeCategory, ShapelessRecipeBuilder},
 //!     ItemStack, Server,
 //! };
@@ -54,7 +54,7 @@
 //!
 //! ## Registering a Smelting / Cooking Recipe
 //! ```rust,ignore
-//! use pumpkin_plugin_api_v0_2::{
+//! use pumpkin_plugin_api::{
 //!     recipe::{CookingRecipeBuilder, RecipeCategory},
 //!     ItemStack, Server,
 //! };
