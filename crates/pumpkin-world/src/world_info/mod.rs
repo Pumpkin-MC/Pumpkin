@@ -614,7 +614,7 @@ impl LevelData {
             game_rules: GameRuleRegistry::default(),
             world_gen_settings: WorldGenSettings::new(seed),
             day_time: 0,
-            clear_weather_time: -1,
+            clear_weather_time: 0,
             raining: false,
             rain_time: 0,
             thundering: false,

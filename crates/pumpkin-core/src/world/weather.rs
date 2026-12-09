@@ -14,11 +14,13 @@ use pumpkin_protocol::java::client::play::{CGameEvent, GameEvent};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::level::{Level, canonical_dimension_folder};
 use pumpkin_world::world_info::{
-    LevelData,
-    data_files::{SavedWeatherPhase, read_weather, write_weather},
+    LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoError,
+    data_files::{SavedWeatherPhase, WeatherData as WeatherFile, write_weather},
 };
-use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::AtomicBool;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Arc, Mutex, MutexGuard};
 use tracing::error;
 
 const WEATHER_TRANSITION_SPEED: f32 = 0.01;
@@ -220,14 +222,18 @@ impl WeatherData {
         (raining, thundering)
     }
 
-    /// Copies the cycle into a `weather.dat`.
-    pub fn store_in_file(&self, file: &mut pumpkin_world::world_info::data_files::WeatherData) {
-        file.clear_weather_time = self.clear_weather_time;
-        file.raining = self.raining;
-        file.rain_time = self.rain_time;
-        file.thundering = self.thundering;
-        file.thunder_time = self.thunder_time;
-        file.custom_phases = self.saved_phases();
+    /// The cycle as its `weather.dat` holds it.
+    #[must_use]
+    pub fn to_file(&self) -> WeatherFile {
+        WeatherFile {
+            clear_weather_time: self.clear_weather_time,
+            raining: self.raining,
+            rain_time: self.rain_time,
+            thundering: self.thundering,
+            thunder_time: self.thunder_time,
+            data_version: MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+            custom_phases: self.saved_phases(),
+        }
     }
 
     fn saved_phases(&self) -> Vec<SavedWeatherPhase> {
@@ -257,7 +263,7 @@ impl WeatherData {
 
     /// A cycle read back from a `weather.dat`.
     #[must_use]
-    pub fn from_file(file: &pumpkin_world::world_info::data_files::WeatherData) -> Self {
+    pub fn from_file(file: &WeatherFile) -> Self {
         Self {
             clear_weather_time: file.clear_weather_time,
             raining: file.raining,
@@ -586,6 +592,54 @@ impl WeatherData {
     }
 }
 
+/// Held while a `weather.dat` is written. A save takes its snapshot only once it holds
+/// the lock, so a slower save can never put an older state over a newer one. Weather
+/// saves are small and rare, so all of them share it.
+static WEATHER_SAVE: Mutex<()> = Mutex::new(());
+
+pub fn lock_weather_save() -> MutexGuard<'static, ()> {
+    WEATHER_SAVE
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// Writes the current state of `data` to `folder`'s `weather.dat`.
+fn save_cycle(data: &Mutex<WeatherData>, folder: &Path) -> Result<(), WorldInfoError> {
+    let _save = lock_weather_save();
+    let file = data
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .to_file();
+    write_weather(folder, &file)
+}
+
+/// Whether a world has weather, and its `is_raining` and `is_thundering` as of the last
+/// weather tick, so those are read without a lock.
+pub struct WeatherFlags {
+    pub(super) enabled: bool,
+    pub(super) raining: AtomicBool,
+    pub(super) thundering: AtomicBool,
+}
+
+impl WeatherFlags {
+    pub(super) fn new(enabled: bool, weather: &Weather) -> Self {
+        let flags = Self {
+            enabled,
+            raining: AtomicBool::new(false),
+            thundering: AtomicBool::new(false),
+        };
+        flags.store(weather);
+        flags
+    }
+
+    fn store(&self, weather: &Weather) {
+        self.raining
+            .store(self.enabled && weather.is_raining(), Relaxed);
+        self.thundering
+            .store(self.enabled && weather.is_thundering(), Relaxed);
+    }
+}
+
 /// Where an own cycle is saved. Worlds of one name share a root folder, and the root's
 /// `weather.dat` is the shared cycle, so each dimension's folder holds its own.
 #[must_use]
@@ -751,7 +805,10 @@ impl World {
         }
         let tick = {
             let data = self.lock_weather_data();
-            self.lock_weather().tick(&data)
+            let mut weather = self.lock_weather();
+            let tick = weather.tick(&data);
+            self.weather_flags.store(&weather);
+            tick
         };
 
         if tick.rain_changed {
@@ -808,19 +865,28 @@ impl World {
         });
     }
 
-    /// Vanilla `PlayerList.sendLevelInfo`'s weather. The levels are sent when clear too,
-    /// since a client moving between worlds of one dimension keeps its old rain.
+    /// Vanilla `PlayerList.sendLevelInfo`'s weather. Without rain vanilla sends nothing, as
+    /// a new dimension's client level starts dry; a client moving between worlds of one
+    /// dimension keeps its level though, so it is told the sky is clear.
     pub fn send_weather_info(&self, player: &Player) {
         let weather = *self.lock_weather();
+        let raining = self.can_have_weather() && weather.is_raining();
         let (rain_je, rain_be) = rain_level_packets(weather.rain_level);
         let (thunder_je, thunder_be) = thunder_level_packets(weather.effective_thunder_level());
         match player.client.as_ref() {
             ClientPlatform::Java(_) => {
-                if self.can_have_weather() && weather.is_raining() {
+                if raining {
                     player.try_send_client_packet(&CGameEvent::new(GameEvent::BeginRaining, 0.0));
+                    player.try_send_client_packet(&rain_je);
+                    player.try_send_client_packet(&thunder_je);
+                } else {
+                    player
+                        .try_send_client_packet(&CGameEvent::new(GameEvent::RainLevelChange, 0.0));
+                    player.try_send_client_packet(&CGameEvent::new(
+                        GameEvent::ThunderLevelChange,
+                        0.0,
+                    ));
                 }
-                player.try_send_client_packet(&rain_je);
-                player.try_send_client_packet(&thunder_je);
             }
             ClientPlatform::SimulatedPlayer(_) => {}
             ClientPlatform::Bedrock(client) => {
@@ -833,19 +899,68 @@ impl World {
         }
     }
 
+    /// The cycle and folder of the `weather.dat` this world autosaves, if any: its own
+    /// cycle, or for the first world following the shared one, the server's.
+    fn weather_save_target(&self) -> Option<(SharedWeatherData, PathBuf)> {
+        match self.weather_cycle {
+            WeatherCycle::Own => Some((
+                self.weather_data.clone(),
+                own_weather_folder(&self.level, &self.dimension),
+            )),
+            WeatherCycle::Fixed { .. } => None,
+            WeatherCycle::Shared => {
+                let server = self.server.upgrade()?;
+                let first = server
+                    .worlds
+                    .load()
+                    .iter()
+                    .find(|world| Arc::ptr_eq(&world.weather_data, &server.weather_data))
+                    .is_some_and(|world| std::ptr::eq(world.as_ref(), self));
+                first.then(|| {
+                    (
+                        server.weather_data.clone(),
+                        server.basic_config.get_world_path(),
+                    )
+                })
+            }
+        }
+    }
+
+    /// Vanilla's autosave writes `weather.dat` too. The file is written off the tick thread.
+    pub(super) fn autosave_weather(&self) {
+        let Some((data, folder)) = self.weather_save_target() else {
+            return;
+        };
+        let name = self.get_world_name().to_owned();
+        let save = move || {
+            if let Err(e) = save_cycle(&data, &folder) {
+                error!("Failed to save the weather of {name}: {e}");
+            }
+        };
+        match self.level.rt_handle.get() {
+            Some(runtime) => drop(runtime.spawn_blocking(save)),
+            None => save(),
+        }
+    }
+
     /// Saves an own cycle with the world; shared cycles are saved with the server.
-    pub(super) fn save_own_weather(&self) {
+    pub(super) async fn save_own_weather(&self) {
         if self.weather_cycle != WeatherCycle::Own {
             return;
         }
+        let data = self.weather_data.clone();
         let folder = own_weather_folder(&self.level, &self.dimension);
-        let mut file = read_weather(&folder);
-        self.lock_weather_data().store_in_file(&mut file);
-        if let Err(e) = write_weather(&folder, &file) {
-            error!(
+        let result = tokio::task::spawn_blocking(move || save_cycle(&data, &folder)).await;
+        match result {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => error!(
                 "Failed to save the weather of {}: {e}",
                 self.get_world_name()
-            );
+            ),
+            Err(e) => error!(
+                "Failed to save the weather of {}: {e}",
+                self.get_world_name()
+            ),
         }
     }
 }
@@ -855,6 +970,7 @@ mod tests {
     use super::*;
     use crate::entity::ai::test_support::world;
     use pumpkin_data::game_rules::{GameRule, GameRuleValue};
+    use pumpkin_world::world_info::data_files::read_weather;
 
     #[test]
     fn clear_time_stops_the_weather() {
@@ -1020,8 +1136,7 @@ mod tests {
     fn phases_survive_a_save() {
         let mut data = blood_moon();
         data.set_phase("blood_moon", true, Some(77)).unwrap();
-        let mut file = pumpkin_world::world_info::data_files::WeatherData::default();
-        data.store_in_file(&mut file);
+        let file = data.to_file();
 
         let mut loaded = WeatherData::from_file(&file).with_profile(data.profile.clone());
         loaded.restore_phases(&file.custom_phases);
@@ -1073,6 +1188,60 @@ mod tests {
         assert!(!state.raining && !state.thundering);
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn raining_follows_the_levels() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        world.set_weather(WeatherCause::Command, 0, 1000, true, true);
+        // The lock-free flags agree with the levels after every tick, and like vanilla's
+        // `isRaining` and `isThundering` they wait for the levels to pass 0.2 and 0.9.
+        for tick in 1..=100 {
+            world.tick_weather();
+            let weather = *world.lock_weather();
+            assert_eq!(world.is_raining(), weather.is_raining(), "tick {tick}");
+            assert_eq!(
+                world.is_thundering(),
+                weather.is_thundering(),
+                "tick {tick}"
+            );
+            if tick < 15 {
+                assert!(!world.is_raining());
+            }
+        }
+        assert!(world.is_raining() && world.is_thundering());
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn saved_cycle_reads_back() -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let mut data = blood_moon();
+        data.set_weather_parameters(5, 300, true, false);
+        data.set_phase("blood_moon", true, Some(40))?;
+        save_cycle(&Mutex::new(data), folder.path())?;
+
+        let file = read_weather(folder.path());
+        assert_eq!(file.data_version, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+        assert_eq!(
+            (file.clear_weather_time, file.rain_time, file.thunder_time),
+            (5, 300, 300)
+        );
+        assert!(file.raining && !file.thundering);
+        assert_eq!(file.custom_phases[0].time, 40);
+        // The temporary file is renamed over `weather.dat`, so none is left behind.
+        let leftovers = std::fs::read_dir(folder.path().join("data").join("minecraft"))?
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .is_ok_and(|entry| entry.file_name() != "weather.dat")
+            })
+            .count();
+        assert_eq!(leftovers, 0);
         Ok(())
     }
 }

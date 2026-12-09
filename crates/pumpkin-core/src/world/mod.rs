@@ -328,7 +328,7 @@ pub struct World {
     /// The weather cycle, shared with every other world
     pub weather_data: weather::SharedWeatherData,
     pub weather_cycle: WeatherCycle,
-    weather_enabled: bool,
+    weather_flags: weather::WeatherFlags,
     /// Block Behaviour
     pub block_registry: Arc<BlockRegistry>,
     pub server: Weak<Server>,
@@ -471,6 +471,7 @@ impl World {
     }
 
     #[must_use]
+    #[expect(clippy::too_many_lines)]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -551,7 +552,7 @@ impl World {
             weather: std::sync::Mutex::new(weather),
             weather_data: weather_setup.data,
             weather_cycle: weather_setup.cycle,
-            weather_enabled,
+            weather_flags: weather::WeatherFlags::new(weather_enabled, &weather),
             block_registry,
             sea_level: generation_settings.sea_level,
             min_y: i32::from(generation_settings.shape.min_y),
@@ -872,7 +873,7 @@ impl World {
             error!("Failed to save POI: {e}");
         }
 
-        self.save_own_weather();
+        self.save_own_weather().await;
         self.level.shutdown().await;
     }
 
@@ -2509,7 +2510,7 @@ impl World {
                 let autosave = self.level.autosave_ticks as i64;
                 if autosave > 0 && level_time.world_age % autosave == 0 {
                     self.level.should_save.store(true, Relaxed);
-                    self.save_own_weather();
+                    self.autosave_weather();
                     self.level.level_channel.notify();
                 }
             }
@@ -3473,7 +3474,7 @@ impl World {
     /// Vanilla `Level.isRaining`.
     #[must_use]
     pub fn is_raining(&self) -> bool {
-        self.can_have_weather() && self.lock_weather().is_raining()
+        self.weather_flags.raining.load(Relaxed)
     }
 
     pub fn is_raining_at(&self, pos: &BlockPos) -> bool {
@@ -3554,12 +3555,12 @@ impl World {
     /// Vanilla `Level.isThundering`.
     #[must_use]
     pub fn is_thundering(&self) -> bool {
-        self.can_have_weather() && self.lock_weather().is_thundering()
+        self.weather_flags.thundering.load(Relaxed)
     }
 
     #[must_use]
     pub const fn can_have_weather(&self) -> bool {
-        self.weather_enabled
+        self.weather_flags.enabled
     }
 
     /// Thunder only counts while it rains, in a dimension that has weather.
@@ -8672,7 +8673,7 @@ impl World {
         if let Ok(mut portal_poi) = self.portal_poi.try_lock() {
             let _ = portal_poi.save_all();
         }
-        self.save_own_weather();
+        self.save_own_weather().await;
 
         {
             let custom_data = self

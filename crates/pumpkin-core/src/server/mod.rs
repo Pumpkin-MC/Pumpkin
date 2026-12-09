@@ -16,7 +16,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
-use crate::world::weather::{SharedWeatherData, WeatherData, WeatherSetup};
+use crate::world::weather::{SharedWeatherData, WeatherData, WeatherSetup, lock_weather_save};
 use crate::world::weather_profile::{
     DEFAULT_WEATHER_PROFILE, WeatherCycle, WeatherProfile, WeatherProfiles, WorldWeatherSettings,
 };
@@ -724,7 +724,7 @@ impl Server {
         Ok(())
     }
 
-    /// The level data with, which only the world keeps.
+    /// The level data with the weather cycle the worlds share, which only they keep.
     fn level_data_to_save(&self) -> LevelData {
         let mut level_data = (**self.level_info.load()).clone();
         self.weather_data
@@ -735,6 +735,8 @@ impl Server {
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
+        // Taken before the snapshot, so no autosave of the weather can write an older one later.
+        let _weather_save = lock_weather_save();
         let level_data = self.level_data_to_save();
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
@@ -1174,13 +1176,8 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.shutdown().await;
         }
-        let level_data = self.level_data_to_save();
         // then lets save the world info
-
-        if let Err(err) = self
-            .world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
-        {
+        if let Err(err) = self.save_world_info() {
             error!("Failed to save level.dat: {err}");
         }
         info!("Completed worlds");
