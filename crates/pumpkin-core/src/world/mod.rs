@@ -2334,6 +2334,7 @@ impl World {
                     &player_bodies,
                     flags,
                 )?;
+                islands.coalesce((rayon::current_num_threads() * 4).clamp(16, 128));
                 // Start the largest islands first when island count is small enough to matter.
                 if islands.len() <= 512 {
                     islands.sort_by_len_desc();

@@ -1439,6 +1439,29 @@ impl Islands {
             .unwrap_or(0)
     }
 
+    /// Packs consecutive islands into about `batches` groups of similar size. Islands are
+    /// independent, so a group can tick them back to back; thousands of one-entity islands
+    /// otherwise cost a Rayon task each.
+    pub fn coalesce(&mut self, batches: usize) {
+        if self.len() <= batches {
+            return;
+        }
+        let target = self.members.len().div_ceil(batches.max(1));
+        let mut offsets = Vec::with_capacity(batches + 2);
+        offsets.push(0);
+        let mut start = 0;
+        for &end in &self.offsets[1..] {
+            if end - start >= target {
+                offsets.push(end);
+                start = end;
+            }
+        }
+        if start != self.members.len() {
+            offsets.push(self.members.len());
+        }
+        self.offsets = offsets;
+    }
+
     /// Reorders islands largest-first (only worthwhile for small island counts).
     pub fn sort_by_len_desc(&mut self) {
         let n = self.len();
@@ -3044,6 +3067,35 @@ impl DisjointSets {
 mod tests {
     use super::*;
     use pumpkin_util::math::vector3::Vector3;
+
+    #[test]
+    fn coalesce_packs_whole_islands_into_bounded_groups() {
+        // 1000 one-entity islands plus one island of 300 entities at the end.
+        let mut offsets: Vec<usize> = (0..=1000).collect();
+        offsets.push(1300);
+        let mut islands = Islands {
+            offsets: offsets.clone(),
+            members: (0..1300).collect(),
+            #[cfg(debug_assertions)]
+            island_of: Arc::default(),
+        };
+        islands.coalesce(16);
+        assert!(islands.len() <= 17);
+        assert_eq!(islands.members, (0..1300).collect::<Vec<_>>());
+        assert_eq!(islands.offsets.first(), Some(&0));
+        assert_eq!(islands.offsets.last(), Some(&1300));
+        // Group boundaries are original island boundaries, so no island is split.
+        assert!(islands.offsets.iter().all(|o| offsets.contains(o)));
+
+        let mut few = Islands {
+            offsets: vec![0, 2, 5],
+            members: (0..5).collect(),
+            #[cfg(debug_assertions)]
+            island_of: Arc::default(),
+        };
+        few.coalesce(16);
+        assert_eq!(few.offsets, vec![0, 2, 5]);
+    }
 
     #[test]
     fn serial_schedule_retries_after_twenty_ticks_or_a_count_change() {
