@@ -5236,11 +5236,16 @@ impl World {
             return;
         }
         chunks_to_clean.retain(|pos| {
-            !(self.level.is_chunk_loaded(pos)
+            let retained = self.level.is_chunk_loaded(pos)
                 && centers.iter().any(|center| {
                     (pos.x - center.x).abs() <= raid::RAID_CHUNK_RADIUS
                         && (pos.y - center.y).abs() <= raid::RAID_CHUNK_RADIUS
-                }))
+                });
+            if retained {
+                // Flush block-entity state into the loaded chunk before tickets can release it.
+                self.save_block_entities(*pos);
+            }
+            !retained
         });
     }
 

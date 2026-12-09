@@ -154,11 +154,30 @@ impl LongDistancePatrolGoal {
     }
 }
 
+fn in_non_stopped_raid(mob: &dyn Mob) -> bool {
+    let Some(raider) = mob.as_raider() else {
+        return false;
+    };
+    let Some(raid_id) = raider.get_raider_data().raid_id.load() else {
+        return false;
+    };
+    let world = mob.get_entity().world.load();
+    world
+        .raids
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(raid_id)
+        .is_some_and(|raid| !raid.is_stopped())
+}
+
 impl Goal for LongDistancePatrolGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         let Some(patrol) = mob.as_patrolling_monster() else {
             return false;
         };
+        if in_non_stopped_raid(mob) {
+            return false;
+        }
         let world = mob.get_entity().world.load();
         let game_time = world
             .level_time
@@ -175,6 +194,9 @@ impl Goal for LongDistancePatrolGoal {
         let Some(patrol) = mob.as_patrolling_monster() else {
             return false;
         };
+        if in_non_stopped_raid(mob) {
+            return false;
+        }
         let target = mob.get_mob_entity().get_target().clone();
         patrol.is_patrolling() && target.is_none() && patrol.has_patrol_target()
     }
