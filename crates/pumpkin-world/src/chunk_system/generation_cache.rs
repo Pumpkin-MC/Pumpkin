@@ -451,6 +451,12 @@ impl GenerationCache for Cache {
         }
     }
 
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.light_level(pos, true)
+    }
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.light_level(pos, false)
+    }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_center_chunk().get_terrain_gen_biome_pos(x, y, z);
         let dx = (biome_pos.x >> 2) - self.x;
@@ -508,6 +514,51 @@ impl GenerationCache for Cache {
 }
 
 impl Cache {
+    /// Stored light at `pos`. Outside the cache or below the world reads 0. A missing
+    /// section reads open sky (15) for sky light and dark (0) for block light, matching
+    /// the light engine's `PROTO_MISSING` and the runtime cursor.
+    fn light_level(&self, pos: &BlockPos, sky: bool) -> u8 {
+        let dx = (pos.0.x >> 4) - self.x;
+        let dz = (pos.0.z >> 4) - self.z;
+        if dx < 0 || dz < 0 || dx >= self.size || dz >= self.size {
+            return 0;
+        }
+        let rel_y = pos.0.y - i32::from(self.bottom_y());
+        if rel_y < 0 {
+            return 0;
+        }
+        let section = (rel_y >> 4) as usize;
+        let (lx, ly, lz) = (
+            (pos.0.x & 15) as usize,
+            (rel_y & 15) as usize,
+            (pos.0.z & 15) as usize,
+        );
+        let missing = if sky { 15 } else { 0 };
+        let read = |sections: &[crate::chunk::format::LightContainer]| {
+            sections
+                .get(section)
+                .map_or(missing, |light| light.get(lx, ly, lz))
+        };
+        match &self.chunks[(dx * self.size + dz) as usize] {
+            Chunk::Level(chunk) => {
+                let light = chunk
+                    .light_engine
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                read(if sky {
+                    &light.sky_light
+                } else {
+                    &light.block_light
+                })
+            }
+            Chunk::Proto(chunk) => read(if sky {
+                &chunk.light.sky_light
+            } else {
+                &chunk.light.block_light
+            }),
+        }
+    }
+
     pub fn advance_all(
         &mut self,
         stage: StagedChunkEnum,

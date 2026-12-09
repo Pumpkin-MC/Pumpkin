@@ -69,6 +69,6 @@ pub enum PlayerActionType {
     StopFlying,
     ClientAckServerData,
     StartUsingItem,
-    InternalUpdate,
+    SwapOffhand,
     Count,
 }
