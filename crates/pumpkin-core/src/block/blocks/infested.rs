@@ -1,31 +1,59 @@
 use std::sync::Arc;
 
 use pumpkin_data::{
-    Block, BlockId, BlockState, BlockStateId, Enchantment, Rotation,
+    Block, BlockId, BlockState, BlockStateId, Rotation,
     block_properties::{Axis, PaleOakWoodLikeProperties},
-    entity::EntityType,
+    entity::{EntityStatus, EntityType},
+    item_stack::ItemStack,
+    tag,
 };
-use pumpkin_util::{GameMode, math::vector3::Vector3};
+use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
+use pumpkin_util::{Difficulty, math::position::BlockPos};
+use uuid::Uuid;
 
 use crate::{
-    block::{BlockBehaviour, BlockMetadata, BrokenArgs, OnPlaceArgs},
-    entity::Entity,
+    block::{BlockBehaviour, BlockMetadata, OnPlaceArgs},
+    entity::r#type::from_type,
+    world::World,
 };
 
 pub struct InfestedBlock;
 
+impl InfestedBlock {
+    pub(crate) const IDS: [BlockId; 7] = [
+        BlockId::INFESTED_STONE,
+        BlockId::INFESTED_COBBLESTONE,
+        BlockId::INFESTED_STONE_BRICKS,
+        BlockId::INFESTED_MOSSY_STONE_BRICKS,
+        BlockId::INFESTED_CRACKED_STONE_BRICKS,
+        BlockId::INFESTED_CHISELED_STONE_BRICKS,
+        BlockId::INFESTED_DEEPSLATE,
+    ];
+
+    pub(crate) fn spawn_after_break(world: &Arc<World>, pos: &BlockPos, tool: &ItemStack) {
+        let kind = &EntityType::SILVERFISH;
+        let info = world.level_info.load();
+        if !info.game_rules.block_drops
+            || (!kind.allowed_in_peaceful && info.difficulty == Difficulty::Peaceful)
+            || tool.has_enchantment_tag(&tag::Enchantment::MINECRAFT_PREVENTS_INFESTED_SPAWNS)
+        {
+            return;
+        }
+
+        let silverfish = from_type(kind, pos.to_f64(), world, Uuid::new_v4());
+        if world.spawn_entity(silverfish.clone()) {
+            world.broadcast_entity_event(
+                silverfish.get_entity(),
+                EntityStatus::SilverfishMergeAnim,
+                ActorEventID::SilverfishMergeAnimation,
+            );
+        }
+    }
+}
+
 impl BlockMetadata for InfestedBlock {
     fn ids() -> Box<[BlockId]> {
-        [
-            BlockId::INFESTED_STONE,
-            BlockId::INFESTED_COBBLESTONE,
-            BlockId::INFESTED_STONE_BRICKS,
-            BlockId::INFESTED_MOSSY_STONE_BRICKS,
-            BlockId::INFESTED_CRACKED_STONE_BRICKS,
-            BlockId::INFESTED_CHISELED_STONE_BRICKS,
-            BlockId::INFESTED_DEEPSLATE,
-        ]
-        .into()
+        Self::IDS.into()
     }
 }
 
@@ -62,28 +90,5 @@ impl BlockBehaviour for InfestedBlock {
         } else {
             BlockState::from_id(state_id)
         }
-    }
-
-    fn broken(&self, args: BrokenArgs<'_>) {
-        // TODO: ugly fix, use onStacksDropped
-        if args.player.gamemode.load() == GameMode::Creative
-            || !args.world.level_info.load().game_rules.block_drops
-            || args
-                .player
-                .inventory()
-                .held_item()
-                .get_enchantment_level(&Enchantment::SILK_TOUCH)
-                > 0
-        {
-            return;
-        }
-        let pos = Vector3::new(
-            f64::from(args.position.0.x) + 0.5,
-            f64::from(args.position.0.y),
-            f64::from(args.position.0.z) + 0.5,
-        );
-        let entity = Entity::new(args.world.clone(), pos, &EntityType::SILVERFISH);
-
-        args.world.spawn_entity(Arc::new(entity));
     }
 }
