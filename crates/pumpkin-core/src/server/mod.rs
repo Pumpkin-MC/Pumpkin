@@ -579,31 +579,52 @@ impl Server {
             }
         }
 
+        let has_sibling_dimension = self
+            .worlds
+            .load()
+            .iter()
+            .any(|w| w.get_world_name() == name);
         let world_path = self.basic_config.get_world_path().join(name);
         let registry = self.block_registry.clone();
         let l_info = self.level_info.clone();
         let weak = Arc::downgrade(self);
         let config = Arc::new(self.advanced_config.world.clone());
         let level_info = self.level_info.load();
+        let existing_settings =
+            pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path);
         let seed = if let Some(custom_seed) = seed {
-            let mut settings =
-                pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path)
-                    .unwrap_or_else(|| level_info.world_gen_settings.clone());
-            settings.seed = custom_seed;
-            if let Err(err) = pumpkin_world::world_info::data_files::write_world_gen_settings(
-                &world_path,
-                &settings,
-                level_info.data_version,
-            ) {
-                error!(
-                    "Failed to persist custom seed for world at {}: {err}",
+            if let Some(settings) = existing_settings {
+                if settings.seed != custom_seed {
+                    warn!(
+                        "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {}",
+                        world_path.display(),
+                        settings.seed
+                    );
+                }
+                settings.seed
+            } else if has_sibling_dimension {
+                warn!(
+                    "Ignoring custom seed {custom_seed} for world at {} because another dimension is already loaded",
                     world_path.display()
                 );
+                level_info.world_gen_settings.seed
+            } else {
+                let mut settings = level_info.world_gen_settings.clone();
+                settings.seed = custom_seed;
+                if let Err(err) = pumpkin_world::world_info::data_files::write_world_gen_settings(
+                    &world_path,
+                    &settings,
+                    level_info.data_version,
+                ) {
+                    error!(
+                        "Failed to persist custom seed for world at {}: {err}",
+                        world_path.display()
+                    );
+                }
+                custom_seed
             }
-            custom_seed
         } else {
-            pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path)
-                .map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
+            existing_settings.map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
         };
 
         let dimension = self

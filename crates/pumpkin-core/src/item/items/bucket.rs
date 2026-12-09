@@ -389,6 +389,10 @@ fn try_place_powder_snow(
     if !allow_player_bucket_empty(world, player, pos, item) {
         return None;
     }
+    let target_state = world.get_block_state(&target_pos);
+    if !target_state.is_air() && !target_state.is_liquid() && !target_state.replaceable() {
+        return None;
+    }
     if !target_state.is_air() && !target_state.is_liquid() {
         world.break_block(&target_pos, None, BlockFlags::NOTIFY_ALL);
     }
@@ -448,6 +452,17 @@ fn try_place_liquid(
     }
 
     if !allow_player_bucket_empty(world, player, pos, item) {
+        return None;
+    }
+
+    let (target_block, target_state) = world.get_block_and_state(&place_pos);
+    let can_waterlog_target = is_water
+        && target_block.is_waterloggable()
+        && !target_block.is_waterlogged(target_state.id);
+    let can_replace_target = target_state.is_air()
+        || target_state.is_liquid()
+        || can_be_replaced_by_fluid(target_block, target_state);
+    if !can_waterlog_target && !can_replace_target {
         return None;
     }
 

@@ -5,6 +5,7 @@ use crate::screen_handler::{
     InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty, offer_or_drop_stack,
 };
 use crate::slot::NormalSlot;
+use pumpkin_protocol::java::server::play::SlotActionType;
 
 use crate::inventory::Inventory;
 use crate::window_property::PropertyDelegate;
@@ -132,6 +133,16 @@ impl ScreenHandler for LecternScreenHandler {
             }
             _ => false,
         }
+    }
+
+    fn on_slot_click(
+        &mut self,
+        _slot_index: i32,
+        _button: i32,
+        _action_type: SlotActionType,
+        _player: &dyn InventoryPlayer,
+    ) {
+        // Lectern books can only be taken through TAKE_BOOK_BUTTON_ID, not slot clicks.
     }
 
     fn quick_move(&mut self, _player: &dyn InventoryPlayer, _slot_index: i32) -> ItemStack {
