@@ -5,7 +5,7 @@ use crate::block::entities::beehive::BeehiveBlockEntity;
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockMetadata, ExplodeArgs, GetComparatorOutputArgs,
-    GetStateForNeighborUpdateArgs, OnPlaceArgs, PlacedArgs, UseWithItemArgs,
+    GetStateForNeighborUpdateArgs, OnPlaceArgs, UseWithItemArgs,
 };
 use crate::entity::item::ItemEntity;
 use crate::entity::passive::bee::BeeEntity;
@@ -170,11 +170,6 @@ impl BeehiveBlock {
 }
 
 impl BlockBehaviour for BeehiveBlock {
-    fn placed(&self, args: PlacedArgs<'_>) {
-        args.world
-            .add_block_entity(Arc::new(BeehiveBlockEntity::new(*args.position)));
-    }
-
     fn on_place(&self, args: OnPlaceArgs<'_>) -> BlockStateId {
         let mut props = BeeNestLikeProperties::default(args.block);
         props.facing = args.player.get_entity().get_horizontal_facing().opposite();

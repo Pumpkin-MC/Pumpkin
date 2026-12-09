@@ -1155,7 +1155,11 @@ interface %world {
         get-block-entity-nbt: func(pos: block-pos) -> option<list<u8>>;
 
         /// Restores a block entity from raw NBT bytes at the given position.
-        /// The NBT must contain a valid "id" field (e.g. "minecraft:chest").
+        /// Set the block state before restoring its NBT. The "id" must match the block's entity type.
+        /// Stores the canonical entity id and the supplied position, replacing the record's coordinates.
+        /// Replaces plugin data from "PumpkinCustomData" or legacy "BukkitValues" and clears it if both are absent.
+        /// Notifies neighboring comparators while the installed entity still owns the position.
+        /// Returns an error, for example, if the block is incompatible or the expected owner changes before installation.
         set-block-entity-nbt: func(pos: block-pos, nbt-data: list<u8>) -> result<_, string>;
 
         /// Returns the name of this world (e.g. "world", "world_nether", "arena_1").
