@@ -1,0 +1,29 @@
+rule_files:
+  - tick-rules.yml
+
+evaluation_interval: 15s
+
+tests:
+  - interval: 15s
+    input_series:
+      - series: 'pumpkin_tick_duration_seconds_bucket{job="pumpkin",instance="a",le="+Inf"}'
+        values: '1 301 601 901 1202 1502 1802 2102'
+      - series: 'pumpkin_tick_duration_seconds_bucket{job="pumpkin",instance="a",le="5"}'
+        values: '0 300 600 900 1200 1500 1800 2100'
+    promql_expr_test:
+      # The first sample is 10 ms inside the range. The finite bucket starts at zero.
+      - expr: increase(pumpkin_tick_duration_overflow_total[60s]) > bool 0
+        eval_time: 59990ms
+        exp_samples:
+          - labels: '{job="pumpkin",instance="a"}'
+            value: 0
+      - expr: increase(pumpkin_tick_duration_overflow_total[60s]) > bool 0
+        eval_time: 75s
+        exp_samples:
+          - labels: '{job="pumpkin",instance="a"}'
+            value: 1
+      - expr: increase(pumpkin_tick_duration_overflow_total[60s]) > bool 0
+        eval_time: 105s
+        exp_samples:
+          - labels: '{job="pumpkin",instance="a"}'
+            value: 0
