@@ -20,6 +20,7 @@
 #define PUMPKIN_SQRT(x) __builtin_sqrt(x)
 #else
 #include <math.h>
+#include <string.h>
 #define PUMPKIN_FLOOR(x) floor(x)
 #define PUMPKIN_FABS(x) fabs(x)
 #define PUMPKIN_SQRT(x) sqrt(x)
@@ -141,18 +142,38 @@ static inline int pumpkin_isinf(double x) {
     return x > DBL_MAX || x < -DBL_MAX;
 }
 
+static inline uint64_t pumpkin__f64_to_bits(double x) {
+    uint64_t u;
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_memcpy(&u, &x, sizeof(u));
+#else
+    memcpy(&u, &x, sizeof(u));
+#endif
+    return u;
+}
+
+static inline double pumpkin__bits_to_f64(uint64_t u) {
+    double x;
+#if defined(__GNUC__) || defined(__clang__)
+    __builtin_memcpy(&x, &u, sizeof(x));
+#else
+    memcpy(&x, &u, sizeof(x));
+#endif
+    return x;
+}
+
 /* NaN-ignoring like fmin/fmax and Rust's f64::min/max, preserving signed zero. */
 static inline double pumpkin_fmin(double a, double b) {
     if (a != a) return b;
     if (b != b) return a;
-    if (a == 0.0 && b == 0.0) return (1.0 / a < 0.0) ? a : b;
+    if (a == 0.0 && b == 0.0) return (pumpkin__f64_to_bits(a) >> 63) ? a : b;
     return a < b ? a : b;
 }
 
 static inline double pumpkin_fmax(double a, double b) {
     if (a != a) return b;
     if (b != b) return a;
-    if (a == 0.0 && b == 0.0) return (1.0 / a > 0.0) ? a : b;
+    if (a == 0.0 && b == 0.0) return (pumpkin__f64_to_bits(a) >> 63) ? b : a;
     return a > b ? a : b;
 }
 

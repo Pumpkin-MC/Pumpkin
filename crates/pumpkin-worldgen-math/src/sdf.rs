@@ -127,8 +127,25 @@ fn segment_parameter(offset: Vec3, segment: Vec3) -> f64 {
         return 0.0;
     }
     let direction = Vec3::new(segment.x / scale, segment.y / scale, segment.z / scale);
-    let scaled_offset = Vec3::new(offset.x / scale, offset.y / scale, offset.z / scale);
-    (scaled_offset.dot(direction) / direction.dot(direction)).clamp(0.0, 1.0)
+    let offset_scale = offset.x.abs().max(offset.y.abs()).max(offset.z.abs());
+    if offset_scale == 0.0 {
+        return 0.0;
+    }
+    let scaled_offset = Vec3::new(
+        offset.x / offset_scale,
+        offset.y / offset_scale,
+        offset.z / offset_scale,
+    );
+    let proj = scaled_offset.dot(direction) / direction.dot(direction);
+    if proj <= 0.0 {
+        return 0.0;
+    }
+    let ratio = offset_scale / scale;
+    if ratio >= 1.0 / proj {
+        1.0
+    } else {
+        (ratio * proj).clamp(0.0, 1.0)
+    }
 }
 
 /// Signed distance to a capsule segment from `a` to `b` with `radius`.
@@ -352,6 +369,15 @@ mod tests {
             ) + 1.0)
                 .abs()
                 < 1e-12
+        );
+        // Tiny segment with normal perpendicular offset must not overflow offset / scale.
+        assert!(
+            sd_capsule(
+                Vec3::new(4.5, 9.5, 0.5),
+                Vec3::new(0.0, 0.5, 0.5),
+                Vec3::new(3e-308, 0.5, 0.5),
+                12.0
+            ) < 0.0
         );
     }
 }

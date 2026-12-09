@@ -110,6 +110,15 @@ fn main() -> io::Result<()> {
         line("sd_box", f64_bits(sd_box(p, b)))?;
     }
 
+    emit_edge_cases(&perlin, &mut line)?;
+    drop(line);
+    out.flush()
+}
+
+fn emit_edge_cases(
+    perlin: &Perlin,
+    line: &mut impl FnMut(&str, u64) -> io::Result<()>,
+) -> io::Result<()> {
     line("pos2_ref_pos", pos_hash_2d(42, 1, 1))?;
     line("pos2_ref_neg", pos_hash_2d(42, -1, -1))?;
     line("pos3_ref_pos", pos_hash_3d(42, 1, 3, 1))?;
@@ -148,8 +157,6 @@ fn main() -> io::Result<()> {
     )?;
     line(
         "fbm_zero_1025",
-        f64_bits(Fbm::new(&perlin, 1025).sample_2d(0.0, 0.0)),
-    )?;
-    drop(line);
-    out.flush()
+        f64_bits(Fbm::new(perlin, 1025).sample_2d(0.0, 0.0)),
+    )
 }
