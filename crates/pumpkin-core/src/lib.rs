@@ -62,7 +62,7 @@ pub mod logging;
 #[cfg(feature = "monitoring")]
 mod monitoring;
 #[cfg(feature = "monitoring")]
-pub use monitoring::memory::MonitoringAllocator;
+pub use monitoring::memory::{MonitoringAllocator, WasmLinearMemory};
 pub mod net;
 pub mod plugin;
 pub mod server;
