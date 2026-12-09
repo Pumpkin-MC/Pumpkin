@@ -1,6 +1,7 @@
 use pumpkin_data::chunk::Biome;
 use pumpkin_util::math::position::BlockPos;
-use rustc_hash::FxHashSet;
+use std::collections::HashSet;
+use std::hash::BuildHasher;
 
 use crate::biome::BiomeSupplier;
 use crate::generation::biome_coords;
@@ -17,60 +18,58 @@ use super::{VanillaGenerator, WorldGenerator};
 /// (staying within the dimension's build height). The first match wins, which
 /// approximates the nearest one just like vanilla.
 ///
-/// Returns the block position of the sample point plus the concrete biome
-/// found there.
+/// Returns the block position of the sample point plus the raw ID of the
+/// biome found there, which can be a runtime biome in plugin generated worlds.
 #[must_use]
-#[expect(clippy::implicit_hasher)]
-pub fn find_closest_biome_3d(
+pub fn find_closest_biome_3d<S: BuildHasher>(
     world_gen: &WorldGenerator,
     origin: BlockPos,
-    targets: &FxHashSet<u8>,
+    targets: &HashSet<u8, S>,
     horizontal_radius: i32,
     horizontal_step: i32,
     vertical_step: i32,
-) -> Option<(BlockPos, &'static Biome)> {
+) -> Option<(BlockPos, u8)> {
+    let search = |min_y: i32, max_y: i32, biome_at: &mut dyn FnMut(i32, i32, i32) -> Option<u8>| {
+        search_rings(
+            origin,
+            targets,
+            (horizontal_radius, horizontal_step),
+            &out_from_origin(origin.0.y, min_y, max_y, vertical_step),
+            biome_at,
+        )
+    };
+    // Plugin generators sample their biomes through the worker's biome query.
+    let custom = |generator: &dyn super::CustomChunkGenerator| {
+        let dimension = generator.dimension();
+        // `level.getMinY() + 1` to `level.getMaxY() + 1` in vanilla.
+        let min_y = dimension.min_y + 1;
+        search(min_y, dimension.min_y + dimension.height, &mut |x, y, z| {
+            generator.biome_id_at(x, y, z)
+        })
+    };
     match world_gen {
         WorldGenerator::Flat(flat) => {
             // Superflat worlds use a single fixed biome everywhere, matching
             // the resolution in `FlatGenerator::step_to_biomes`.
             let name = flat.biome.strip_prefix("minecraft:").unwrap_or(&flat.biome);
             let biome = Biome::from_name(name).unwrap_or(&Biome::PLAINS);
-            targets.contains(&biome.id).then_some((origin, biome))
+            targets.contains(&biome.id).then_some((origin, biome.id))
         }
-        WorldGenerator::Noise(generator) => find_in_noise_world(
-            generator,
-            origin,
-            targets,
-            horizontal_radius,
-            horizontal_step,
-            vertical_step,
-        ),
-        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => {
-            hybrid.vanilla.as_deref().and_then(|generator| {
-                find_in_noise_world(
-                    generator,
-                    origin,
-                    targets,
-                    horizontal_radius,
-                    horizontal_step,
-                    vertical_step,
-                )
-            })
-        }
-        // Plugin generators only expose biomes by generating a whole chunk, so
-        // there is no sampler to search against.
-        WorldGenerator::Custom(_) | WorldGenerator::Hybrid(_) => None,
+        WorldGenerator::Noise(generator) => find_in_noise_world(generator, targets, search),
+        WorldGenerator::Hybrid(hybrid) if hybrid.uses_vanilla_biomes_only() => hybrid
+            .vanilla
+            .as_deref()
+            .and_then(|generator| find_in_noise_world(generator, targets, search)),
+        WorldGenerator::Hybrid(hybrid) => hybrid.base.as_deref().and_then(custom),
+        WorldGenerator::Custom(generator) => custom(generator.as_ref()),
     }
 }
 
-fn find_in_noise_world(
+fn find_in_noise_world<S: BuildHasher>(
     generator: &VanillaGenerator,
-    origin: BlockPos,
-    targets: &FxHashSet<u8>,
-    horizontal_radius: i32,
-    horizontal_step: i32,
-    vertical_step: i32,
-) -> Option<(BlockPos, &'static Biome)> {
+    targets: &HashSet<u8, S>,
+    search: impl Fn(i32, i32, &mut dyn FnMut(i32, i32, i32) -> Option<u8>) -> Option<(BlockPos, u8)>,
+) -> Option<(BlockPos, u8)> {
     // Vanilla intersects the request with `BiomeSource#possibleBiomes` first,
     // so asking for a biome that cannot generate in this dimension returns
     // immediately instead of scanning the whole search radius.
@@ -82,31 +81,46 @@ fn find_in_noise_world(
     }
 
     let supplier = &generator.biome_supplier;
-
     let mut sampler = MultiNoiseSampler::generate(&generator.base_router.multi_noise);
 
     // `level.getMinY() + 1` to `level.getMaxY() + 1` in vanilla.
     let min_y = i32::from(generator.settings.shape.min_y) + 1;
     let max_y =
         i32::from(generator.settings.shape.min_y) + i32::from(generator.settings.shape.height);
-    let ys = out_from_origin(origin.0.y, min_y, max_y, vertical_step);
+    search(min_y, max_y, &mut |x, y, z| {
+        Some(
+            supplier
+                .biome(
+                    biome_coords::from_block(x),
+                    biome_coords::from_block(y),
+                    biome_coords::from_block(z),
+                    &mut sampler,
+                )
+                .id,
+        )
+    })
+}
 
-    let check_column = |x: i32, z: i32, sampler: &mut MultiNoiseSampler| {
-        let biome_x = biome_coords::from_block(x);
-        let biome_z = biome_coords::from_block(z);
-        for &y in &ys {
-            let biome = supplier.biome(biome_x, biome_coords::from_block(y), biome_z, sampler);
-            if targets.contains(&biome.id) {
-                return Some((BlockPos::new(x, y, z), biome));
-            }
-        }
-        None
+/// Probes the columns of square rings around `origin`, nearest ring first, at each of `ys`.
+fn search_rings<S: BuildHasher>(
+    origin: BlockPos,
+    targets: &HashSet<u8, S>,
+    (horizontal_radius, horizontal_step): (i32, i32),
+    ys: &[i32],
+    biome_at: &mut dyn FnMut(i32, i32, i32) -> Option<u8>,
+) -> Option<(BlockPos, u8)> {
+    let mut check_column = |x: i32, z: i32| {
+        ys.iter().find_map(|&y| {
+            biome_at(x, y, z)
+                .filter(|id| targets.contains(id))
+                .map(|id| (BlockPos::new(x, y, z), id))
+        })
     };
 
     let rings = horizontal_radius / horizontal_step;
     for radius in 0..=rings {
         if radius == 0 {
-            if let Some(found) = check_column(origin.0.x, origin.0.z, &mut sampler) {
+            if let Some(found) = check_column(origin.0.x, origin.0.z) {
                 return Some(found);
             }
             continue;
@@ -117,7 +131,7 @@ fn find_in_noise_world(
             for dz in [-radius, radius] {
                 let x = origin.0.x + dx * horizontal_step;
                 let z = origin.0.z + dz * horizontal_step;
-                if let Some(found) = check_column(x, z, &mut sampler) {
+                if let Some(found) = check_column(x, z) {
                     return Some(found);
                 }
             }
@@ -126,7 +140,7 @@ fn find_in_noise_world(
             for dx in [-radius, radius] {
                 let x = origin.0.x + dx * horizontal_step;
                 let z = origin.0.z + dz * horizontal_step;
-                if let Some(found) = check_column(x, z, &mut sampler) {
+                if let Some(found) = check_column(x, z) {
                     return Some(found);
                 }
             }
@@ -203,7 +217,7 @@ mod test {
             64,
         )
         .expect("a desert should be within range");
-        assert_eq!(biome.id, Biome::DESERT.id);
+        assert_eq!(biome, Biome::DESERT.id);
         assert_eq!(pos, BlockPos::new(-96, 4, 32));
     }
 
@@ -235,7 +249,7 @@ mod test {
 
         assert!(search(&Biome::DESERT).is_none());
         assert_eq!(
-            search(&Biome::THE_VOID).map(|(_, biome)| biome.id),
+            search(&Biome::THE_VOID).map(|(_, biome)| biome),
             Some(Biome::THE_VOID.id)
         );
     }
@@ -281,7 +295,7 @@ mod test {
             64,
         )
         .expect("the flat biome is everywhere");
-        assert_eq!(biome.id, Biome::PLAINS.id);
+        assert_eq!(biome, Biome::PLAINS.id);
         assert_eq!(pos, origin);
 
         assert!(

@@ -2501,6 +2501,22 @@ impl SyncWasmWorldgen {
             run_vanilla(cache, FeatureSteps::ALL);
         }
     }
+
+    /// The worker's answer for the biome at block `(x, y, z)`, ignoring unknown IDs.
+    fn query_biome_id(&self, x: i32, y: i32, z: i32) -> Result<Option<u8>, StructureQueryFailed> {
+        Ok(self
+            .query("structure_biome", WORKER_QUERY_FUEL_BUDGET, |worker| {
+                worker
+                    .exports
+                    .structure_biome
+                    .as_ref()
+                    .map(|biome| biome.call(&mut worker.store, (x, y, z)))
+                    .transpose()
+            })
+            .ok_or(StructureQueryFailed)?
+            .and_then(|id| u8::try_from(id).ok())
+            .filter(|&id| is_known_biome_id(id)))
+    }
 }
 
 impl CustomChunkGenerator for SyncWasmWorldgen {
@@ -2553,31 +2569,21 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
             .and_then(|y| i32::try_from(y).ok()))
     }
 
+    fn biome_id_at(&self, x: i32, y: i32, z: i32) -> Option<u8> {
+        self.query_biome_id(x, y, z).ok().flatten()
+    }
+
     fn structure_biome(
         &self,
         x: i32,
         y: i32,
         z: i32,
     ) -> Result<Option<&'static pumpkin_data::chunk::Biome>, StructureQueryFailed> {
-        Ok(self
-            .query("structure_biome", WORKER_QUERY_FUEL_BUDGET, |worker| {
-                worker
-                    .exports
-                    .structure_biome
-                    .as_ref()
-                    .map(|biome| biome.call(&mut worker.store, (x, y, z)))
-                    .transpose()
-            })
-            .ok_or(StructureQueryFailed)?
-            .and_then(|id| u8::try_from(id).ok())
-            .and_then(|id| {
-                pumpkin_data::biome::Biome::from_id(id).or_else(|| {
-                    // No vanilla structure lists a plugin biome or the void, so this keeps them
-                    // out instead of checking the vanilla biome there.
-                    pumpkin_world::biome::custom::name(id)
-                        .map(|_| &pumpkin_data::biome::Biome::THE_VOID)
-                })
-            }))
+        // No vanilla structure lists the void, which keeps them out of unbound plugin biomes.
+        Ok(self.query_biome_id(x, y, z)?.map(|id| {
+            pumpkin_world::biome::worldgen_biome(id)
+                .unwrap_or(&pumpkin_data::biome::Biome::THE_VOID)
+        }))
     }
 
     fn step_to_biomes(&self, chunk: &mut ProtoChunk) {

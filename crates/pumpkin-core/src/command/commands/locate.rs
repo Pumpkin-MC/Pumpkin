@@ -286,8 +286,7 @@ impl CommandExecutor for LocateBiomeExecutor {
         let searched = context.get_argument::<ResourceOrTag>(ARG_BIOME)?.clone();
 
         let targets: FxHashSet<u8> = match &searched {
-            ResourceOrTag::Resource(id) => Biome::from_name(id.path())
-                .map(|biome| biome.id)
+            ResourceOrTag::Resource(id) => pumpkin_world::biome::id_by_name(&id.to_string())
                 .into_iter()
                 .collect(),
             ResourceOrTag::Tag(id) => {
@@ -321,16 +320,24 @@ impl CommandExecutor for LocateBiomeExecutor {
             BIOME_SEARCH_VERTICAL_STEP,
         );
 
-        let Some((target, biome)) = found else {
+        let Some((target, biome_id)) = found else {
             return Err(not_found());
         };
+        let biome_name = Biome::from_id(biome_id).map_or_else(
+            || {
+                pumpkin_world::biome::custom::name(biome_id)
+                    .map(Into::into)
+                    .unwrap_or_default()
+            },
+            |biome| format!("minecraft:{}", biome.registry_id),
+        );
 
         let distance = absolute_distance(&origin, &target);
         send_success(
             context,
             translation::java::COMMANDS_LOCATE_BIOME_SUCCESS,
             translation::bedrock::COMMANDS_LOCATE_BIOME_SUCCESS,
-            result_name(&searched, &format!("minecraft:{}", biome.registry_id)),
+            result_name(&searched, &biome_name),
             &target,
             true,
             distance,
