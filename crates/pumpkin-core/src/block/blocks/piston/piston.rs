@@ -153,7 +153,7 @@ impl PistonBlock {
             if let Some(server) = world.server.upgrade() {
                 event = server.plugin_manager.fire_blocking(&server, event);
             }
-            if event.cancelled {
+            if event.cancelled || world.get_block_state_id(pos) != state.id {
                 return false;
             }
 
@@ -195,7 +195,8 @@ impl PistonBlock {
                 Vec::new()
             };
             // A retracting sticky piston finishes an extending `MOVING_PISTON` at `pull_pos`
-            // (with `last_progress >= 0.5`) before pulling it; include `pull_pos` in the preview.
+            // (with `last_progress >= 0.5`) before pulling it; preview with that restored state
+            // so slime/honey attachments are included without mutating the world pre-event.
             if affected.is_empty()
                 && world.get_block(&pull_pos) == &Block::MOVING_PISTON
                 && let Some(entity) = world.get_block_entity(&pull_pos)
@@ -212,7 +213,17 @@ impl PistonBlock {
                         || pushed_block == &Block::PISTON
                         || pushed_block == &Block::STICKY_PISTON)
                 {
-                    affected.push(pull_pos);
+                    let mut restored_preview = PistonHandler::new_with_override(
+                        world,
+                        *pos,
+                        dir,
+                        false,
+                        Some((pull_pos, pushed_block, pushed_state)),
+                    );
+                    if restored_preview.calculate_push() {
+                        affected.extend_from_slice(&restored_preview.moved_blocks);
+                        affected.extend_from_slice(&restored_preview.broken_blocks);
+                    }
                 }
             }
             affected
@@ -230,7 +241,7 @@ impl PistonBlock {
         if let Some(server) = world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
-        if event.cancelled {
+        if event.cancelled || world.get_block_state_id(pos) != state.id {
             return false;
         }
 

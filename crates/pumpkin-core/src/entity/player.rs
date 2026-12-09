@@ -569,6 +569,57 @@ fn bedrock_container_type(window_type: Option<WindowType>, block: Option<&'stati
     }
 }
 
+fn window_type_for_block(block: &'static Block) -> Option<WindowType> {
+    if block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES) {
+        return Some(WindowType::ShulkerBox);
+    }
+    if block.has_tag(&tag::Block::MINECRAFT_ANVIL) {
+        return Some(WindowType::Anvil);
+    }
+    if block == &Block::CHEST
+        || block == &Block::TRAPPED_CHEST
+        || block == &Block::BARREL
+        || block == &Block::ENDER_CHEST
+    {
+        return Some(WindowType::Generic9x3);
+    }
+    if block == &Block::CRAFTING_TABLE {
+        Some(WindowType::Crafting)
+    } else if block == &Block::FURNACE {
+        Some(WindowType::Furnace)
+    } else if block == &Block::BLAST_FURNACE {
+        Some(WindowType::BlastFurnace)
+    } else if block == &Block::SMOKER {
+        Some(WindowType::Smoker)
+    } else if block == &Block::ENCHANTING_TABLE {
+        Some(WindowType::Enchantment)
+    } else if block == &Block::BREWING_STAND {
+        Some(WindowType::BrewingStand)
+    } else if block == &Block::DISPENSER || block == &Block::DROPPER {
+        Some(WindowType::Generic3x3)
+    } else if block == &Block::HOPPER {
+        Some(WindowType::Hopper)
+    } else if block == &Block::BEACON {
+        Some(WindowType::Beacon)
+    } else if block == &Block::LECTERN {
+        Some(WindowType::Lectern)
+    } else if block == &Block::LOOM {
+        Some(WindowType::Loom)
+    } else if block == &Block::GRINDSTONE {
+        Some(WindowType::Grindstone)
+    } else if block == &Block::STONECUTTER {
+        Some(WindowType::Stonecutter)
+    } else if block == &Block::CARTOGRAPHY_TABLE {
+        Some(WindowType::CartographyTable)
+    } else if block == &Block::SMITHING_TABLE {
+        Some(WindowType::Smithing)
+    } else if block == &Block::CRAFTER {
+        Some(WindowType::Crafter3x3)
+    } else {
+        None
+    }
+}
+
 /// Represents a Minecraft player entity.
 ///
 /// A `Player` is a special type of entity that represents a human player connected to the server.
@@ -7240,6 +7291,25 @@ impl Player {
             self.close_handled_screen();
         }
 
+        let world = self.world();
+        if let Some(server) = world.server.upgrade()
+            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+        {
+            let window_type =
+                block_pos.and_then(|pos| window_type_for_block(world.get_block(&pos)));
+            let mut event =
+                crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
+                    world.clone(),
+                    player_arc,
+                    block_pos,
+                    window_type,
+                );
+            event = server.plugin_manager.fire_blocking(&server, event);
+            if event.cancelled {
+                return None;
+            }
+        }
+
         self.increment_screen_handler_sync_id();
 
         if let Some(screen_handler) = screen_handler_factory.create_screen_handler(
@@ -7256,27 +7326,6 @@ impl Player {
                     screen_handler_temp.window_type()?,
                 )
             };
-
-            let world = self.world();
-            if let Some(server) = world.server.upgrade()
-                && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
-            {
-                let mut event =
-                    crate::plugin::api::events::inventory::inventory_open::InventoryOpenEvent::new(
-                        world.clone(),
-                        player_arc,
-                        block_pos,
-                        Some(window_type),
-                    );
-                event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
-                    screen_handler
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .on_closed(self);
-                    return None;
-                }
-            }
 
             let java_packet =
                 COpenScreen::new(sync_id.into(), (window_type as i32).into(), &display_name);

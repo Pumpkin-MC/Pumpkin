@@ -947,15 +947,18 @@ impl<'a> Explosion<'a> {
         (!event.cancelled).then_some(event.affected_blocks)
     }
 
-    /// Runs the explosion, returning `None` if cancelled by a plugin's `EntityExplodeEvent`.
+    /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
     pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
-        // TODO vanilla passes the source entity with the event. `Explosion` has no source yet.
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
         // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
-        let blocks =
-            self.fire_entity_explode_event(world, self.get_blocks_to_destroy(world, &chunks))?;
+        let candidate_blocks = self.get_blocks_to_destroy(world, &chunks);
+        let blocks = if self.source.is_some() {
+            self.fire_entity_explode_event(world, candidate_blocks)?
+        } else {
+            self.fire_block_explode_event(world, candidate_blocks)?
+        };
 
         world.emit_game_event(
             pumpkin_data::game_event::GameEvent::Explode.name(),
@@ -982,10 +985,6 @@ impl<'a> Explosion<'a> {
                 blocks.len() as u32
             }
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
-                let Some(blocks) = self.fire_block_explode_event(world, blocks) else {
-                    return Some(0);
-                };
-
                 let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
                 let base_params = LootContextParameters {
                     explosion_radius: decay_drops.then_some(self.power),

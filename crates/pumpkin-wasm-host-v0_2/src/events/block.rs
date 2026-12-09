@@ -371,6 +371,13 @@ impl ToFromWasmEvent for BlockFromToEvent {
             cancelled: data.cancelled,
         }
     }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.world = consume_world(state, &data.target_world);
+        self.from_pos = from_wasm_block_position(data.from_pos);
+        self.to_pos = from_wasm_block_position(data.to_pos);
+        self.cancelled = data.cancelled;
+    }
 }
 
 impl ToFromWasmEvent for BlockFormEvent {
@@ -395,6 +402,12 @@ impl ToFromWasmEvent for BlockFormEvent {
             cancelled: data.cancelled,
         }
     }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.world = consume_world(state, &data.target_world);
+        self.block_pos = from_wasm_block_position(data.block_pos);
+        self.cancelled = data.cancelled;
+    }
 }
 
 impl ToFromWasmEvent for BlockFadeEvent {
@@ -418,6 +431,12 @@ impl ToFromWasmEvent for BlockFadeEvent {
             block: &pumpkin_data::Block::ICE,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.world = consume_world(state, &data.target_world);
+        self.block_pos = from_wasm_block_position(data.block_pos);
+        self.cancelled = data.cancelled;
     }
 }
 

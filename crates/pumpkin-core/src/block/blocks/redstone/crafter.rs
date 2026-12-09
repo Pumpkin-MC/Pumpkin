@@ -419,13 +419,16 @@ impl BlockBehaviour for CrafterBlock {
         } else if !powered && props.triggered {
             props.triggered = false;
             props.crafting = false;
-            args.world.set_block_state_if(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_LISTENERS,
-                |current| current == state_id,
-            );
-            if let Some(be) = args.world.get_block_entity(args.position)
+            if args
+                .world
+                .set_block_state_if(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                    |current| current == state_id,
+                )
+                .is_some()
+                && let Some(be) = args.world.get_block_entity(args.position)
                 && let Some(crafter) = be.as_any().downcast_ref::<CrafterBlockEntity>()
             {
                 crafter.set_triggered(false);
