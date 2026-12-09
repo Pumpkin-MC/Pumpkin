@@ -1,9 +1,6 @@
 use pumpkin_util::{
     HeightMap,
-    math::{
-        block_box::BlockBox,
-        vector3::{Axis, Vector3},
-    },
+    math::{block_box::BlockBox, vector3::Axis},
 };
 
 use crate::{
@@ -56,7 +53,11 @@ impl ShiftableStructurePiece {
 
         for z in bounding_box.min.z..=bounding_box.max.z {
             for x in bounding_box.min.x..=bounding_box.max.x {
-                if chunk_box.contains_pos(&Vector3::new(x, 64, z)) {
+                if x >= chunk_box.min.x
+                    && x <= chunk_box.max.x
+                    && z >= chunk_box.min.z
+                    && z <= chunk_box.max.z
+                {
                     let y = chunk.get_top_y(&HeightMap::MotionBlockingNoLeaves, x, z);
                     sum_y += y;
                     count += 1;
