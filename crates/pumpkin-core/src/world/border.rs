@@ -183,15 +183,33 @@ impl Worldborder {
 
     #[must_use]
     pub fn collision_shape_contains(&self, bounding_box: &BoundingBox) -> bool {
-        let half = self.new_diameter / 2.0;
-        let min_x = (self.center_x - half).floor();
-        let max_x = (self.center_x + half).ceil();
-        let min_z = (self.center_z - half).floor();
-        let max_z = (self.center_z + half).ceil();
+        let [min_x, max_x, min_z, max_z] = self.collision_limits();
         bounding_box.min.x >= min_x
             && bounding_box.max.x <= max_x
             && bounding_box.min.z >= min_z
             && bounding_box.max.z <= max_z
+    }
+
+    fn collision_limits(&self) -> [f64; 4] {
+        let half = self.new_diameter / 2.0;
+        [
+            (self.center_x - half).floor(),
+            (self.center_x + half).ceil(),
+            (self.center_z - half).floor(),
+            (self.center_z + half).ceil(),
+        ]
+    }
+
+    pub(super) fn collision_walls(&self) -> [BoundingBox; 4] {
+        let [min_x, max_x, min_z, max_z] = self.collision_limits();
+        let low = f64::NEG_INFINITY;
+        let high = f64::INFINITY;
+        [
+            BoundingBox::new_array([low, low, low], [min_x, high, high]),
+            BoundingBox::new_array([max_x, low, low], [high, high, high]),
+            BoundingBox::new_array([low, low, low], [high, high, min_z]),
+            BoundingBox::new_array([low, low, max_z], [high, high, high]),
+        ]
     }
 
     #[must_use]
@@ -291,6 +309,17 @@ mod tests {
         assert_eq!(border.clamp_block(100, 100), (4, 4));
         assert_eq!(border.clamp_block(-100, -100), (-5, -5));
         assert_eq!(border.clamp_block(2, -3), (2, -3));
+    }
+
+    #[test]
+    fn collision_walls_follow_the_configured_border_bounds() {
+        let border = Worldborder::new(25_000_000.0, -0.5, 20_000_000.0, 0, 5, 300);
+        let inside = BoundingBox::new_array([29_999_984.0, 64.0, 0.0], [29_999_986.0, 65.0, 1.0]);
+        let crossing = BoundingBox::new_array([34_999_999.0, 64.0, 0.0], [35_000_001.0, 65.0, 1.0]);
+        assert!(border.contains(29_999_985.0, 0.0));
+        assert!(border.collision_shape_contains(&inside));
+        assert!(!border.collision_shape_contains(&crossing));
+        assert_eq!(border.collision_walls()[1].min.x, 35_000_000.0);
     }
 
     #[test]

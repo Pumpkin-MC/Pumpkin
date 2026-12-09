@@ -47,6 +47,7 @@ pub mod spear;
 pub mod spyglass;
 pub mod swords;
 pub mod trident;
+mod vehicle_placement;
 pub mod wind_charge;
 pub mod writable_book;
 

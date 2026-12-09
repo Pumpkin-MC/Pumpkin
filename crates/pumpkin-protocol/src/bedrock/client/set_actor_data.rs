@@ -1,12 +1,16 @@
 // Last verified for v2169
 
-use std::{collections::HashMap, io::Write};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Write},
+};
 
 use crate::{
     codec::{var_int::VarInt, var_long::VarLong, var_uint::VarUInt, var_ulong::VarULong},
-    serial::PacketWrite,
+    serial::{PacketRead, PacketWrite},
 };
 use pumpkin_macros::packet;
+use pumpkin_nbt::{Nbt, deserializer::NbtReadHelperBedrock};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 use std::io::Error;
 
@@ -22,6 +26,121 @@ pub struct CSetActorData {
     pub synced_properties: PropertySyncData,
     /// The server tick at which this update occurred
     pub tick: VarULong,
+}
+
+impl CSetActorData {
+    /// Checks whether the metadata payload updates the given key for this actor.
+    ///
+    /// # Errors
+    /// Returns an error if a metadata entry needed for the check cannot be decoded.
+    pub fn updates_key(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<bool, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |_, _| Ok(()))
+            .map(|field| field.is_some())
+    }
+
+    /// Reads a signed 64-bit metadata field for the given actor.
+    ///
+    /// # Errors
+    /// Returns an error if a field needed for the search cannot be decoded or the
+    /// requested field has a different type.
+    pub fn long_field(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<Option<i64>, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |kind, input| {
+            if kind != 7 {
+                return Err(Error::other("Expected a signed long actor metadata field"));
+            }
+            VarLong::read(input).map(|value| value.0)
+        })
+    }
+
+    /// Reads a 32-bit floating-point metadata field for the given actor.
+    ///
+    /// # Errors
+    /// Returns an error if a field needed for the search cannot be decoded or the
+    /// requested field has a different type.
+    pub fn float_field(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+    ) -> Result<Option<f32>, Error> {
+        Self::find_field(payload, actor, protocol, target_key, |kind, input| {
+            if kind != 3 {
+                return Err(Error::other("Expected a float actor metadata field"));
+            }
+            f32::read(input)
+        })
+    }
+
+    fn find_field<T>(
+        payload: &[u8],
+        actor: VarULong,
+        protocol: u32,
+        target_key: u32,
+        read_field: impl FnOnce(u32, &mut Cursor<&[u8]>) -> Result<T, Error>,
+    ) -> Result<Option<T>, Error> {
+        const METADATA_DISCRIMINANT_PROTOCOL: u32 = 2168;
+
+        let mut input = Cursor::new(payload);
+        if VarULong::read(&mut input)?.0 != actor.0 {
+            return Ok(None);
+        }
+
+        let count = VarUInt::read(&mut input)?.0;
+        for _ in 0..count {
+            let key = VarUInt::read(&mut input)?.0;
+            let kind = VarUInt::read(&mut input)?.0;
+            // Bedrock 1.26.40 added a variant discriminant before the payload's type byte.
+            if protocol >= METADATA_DISCRIMINANT_PROTOCOL
+                && u32::from(u8::read(&mut input)?) != kind
+            {
+                return Err(Error::other("Inconsistent actor metadata type"));
+            }
+            if key == target_key {
+                return read_field(kind, &mut input).map(Some);
+            }
+            match kind {
+                0 => {
+                    u8::read(&mut input)?;
+                }
+                1 => {
+                    i16::read(&mut input)?;
+                }
+                2 => {
+                    VarInt::read(&mut input)?;
+                }
+                3 => {
+                    f32::read(&mut input)?;
+                }
+                4 => {
+                    String::read(&mut input)?;
+                }
+                5 => {
+                    Nbt::read(&mut NbtReadHelperBedrock::new(&mut input)).map_err(Error::other)?;
+                }
+                6 => {
+                    BlockPos::read(&mut input)?;
+                }
+                7 => {
+                    VarLong::read(&mut input)?;
+                }
+                8 => {
+                    Vector3::<f32>::read(&mut input)?;
+                }
+                _ => return Err(Error::other("Unknown actor metadata type")),
+            }
+        }
+        Ok(None)
+    }
 }
 
 /// A map of metadata property keys to their typed values.
@@ -457,7 +576,74 @@ pub mod entity_data_flag {
 
 #[cfg(test)]
 mod tests {
-    use super::{SyncedActorDataList, entity_data_key};
+    use super::{
+        CSetActorData, Error, MetadataValue, PacketWrite, PropertySyncData, SyncedActorDataList,
+        VarULong, entity_data_key,
+    };
+
+    #[test]
+    fn reads_fields_from_a_serialized_metadata_update() -> Result<(), Error> {
+        const PROTOCOL: u32 = 2225;
+        let actor = VarULong(300);
+        let long_fields = [
+            (entity_data_key::FLAGS, i64::MIN),
+            (entity_data_key::FLAGS_TWO, 1 << 20),
+        ];
+        let mut actor_data = SyncedActorDataList::new();
+        for (key, value) in long_fields {
+            actor_data.set(key, MetadataValue::Int64(value));
+        }
+        actor_data.set(entity_data_key::ROW_TIME_LEFT, MetadataValue::Float(1.5));
+        let mut payload = Vec::new();
+        CSetActorData {
+            target_runtime_id: actor,
+            actor_data,
+            synced_properties: PropertySyncData::default(),
+            tick: VarULong(42),
+        }
+        .write(&mut payload)?;
+
+        // Looking up both long fields exercises skipping an earlier entry in any map order.
+        for (key, value) in long_fields {
+            assert!(CSetActorData::updates_key(&payload, actor, PROTOCOL, key)?);
+            assert_eq!(
+                CSetActorData::long_field(&payload, actor, PROTOCOL, key)?,
+                Some(value)
+            );
+        }
+        let absent_key = entity_data_key::ROW_TIME_RIGHT;
+        assert!(!CSetActorData::updates_key(
+            &payload, actor, PROTOCOL, absent_key
+        )?);
+        assert_eq!(
+            CSetActorData::long_field(&payload, actor, PROTOCOL, absent_key)?,
+            None
+        );
+        let other_actor = VarULong(301);
+        let flags = entity_data_key::FLAGS;
+        assert!(!CSetActorData::updates_key(
+            &payload,
+            other_actor,
+            PROTOCOL,
+            flags
+        )?);
+        assert_eq!(
+            CSetActorData::long_field(&payload, other_actor, PROTOCOL, flags)?,
+            None
+        );
+        let float_key = entity_data_key::ROW_TIME_LEFT;
+        assert!(CSetActorData::updates_key(
+            &payload, actor, PROTOCOL, float_key
+        )?);
+        assert!(CSetActorData::long_field(&payload, actor, PROTOCOL, float_key).is_err());
+        assert_eq!(
+            CSetActorData::float_field(&payload, actor, PROTOCOL, float_key)?.map(f32::to_bits),
+            Some(1.5f32.to_bits())
+        );
+        assert!(CSetActorData::float_field(&payload, actor, PROTOCOL, absent_key)?.is_none());
+        assert!(CSetActorData::float_field(&payload, actor, PROTOCOL, flags).is_err());
+        Ok(())
+    }
 
     #[test]
     fn partial_metadata_does_not_reset_flags() {
@@ -470,7 +656,7 @@ mod tests {
 
     #[test]
     fn actor_flag_sets_correct_flags_key() {
-        use super::{MetadataValue, entity_data_flag};
+        use super::entity_data_flag;
         let mut metadata = SyncedActorDataList::new();
 
         metadata.set_actor_flag(entity_data_flag::BABY, true);

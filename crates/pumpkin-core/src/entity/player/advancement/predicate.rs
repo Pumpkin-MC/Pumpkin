@@ -725,22 +725,21 @@ impl EntityPredicate {
 
     /// The vehicle and passenger conditions of `started_riding`, including every term in `all_of`.
     #[must_use]
-    pub fn matches_riding(&self, vehicle_type: Option<&str>, passenger_type: Option<&str>) -> bool {
-        let matches = |types: Option<&TagOrIdMatcher>, actual: Option<&str>| {
-            types.is_none_or(|types| {
-                actual.is_some_and(|actual| types.matches(RegistryKey::EntityType, actual))
-            })
-        };
-        matches(self.vehicle_type.as_ref(), vehicle_type)
-            && matches(self.passenger_type.as_ref(), passenger_type)
-            && self
-                .all_of
+    pub fn matches_riding(&self, vehicle_type: Option<&str>, passenger_types: &[String]) -> bool {
+        self.vehicle_type.as_ref().is_none_or(|types| {
+            vehicle_type.is_some_and(|actual| types.matches(RegistryKey::EntityType, actual))
+        }) && self.passenger_type.as_ref().is_none_or(|types| {
+            passenger_types
                 .iter()
-                .all(|term| term.matches_riding(vehicle_type, passenger_type))
+                .any(|actual| types.matches(RegistryKey::EntityType, actual))
+        }) && self
+            .all_of
+            .iter()
+            .all(|term| term.matches_riding(vehicle_type, passenger_types))
             && self.any_of.as_ref().is_none_or(|terms| {
                 terms
                     .iter()
-                    .any(|term| term.matches_riding(vehicle_type, passenger_type))
+                    .any(|term| term.matches_riding(vehicle_type, passenger_types))
             })
     }
 

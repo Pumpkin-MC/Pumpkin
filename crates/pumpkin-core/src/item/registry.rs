@@ -33,6 +33,14 @@ impl ItemRegistry {
         }
     }
 
+    pub(crate) fn boat_item(&self, id: u16) -> Option<&crate::item::items::boat::BoatItem> {
+        self.get_pumpkin_item(id)?.as_any().downcast_ref()
+    }
+
+    pub(crate) fn uses_boat_placement(&self, id: u16) -> bool {
+        self.boat_item(id).is_some()
+    }
+
     pub fn on_use(&self, stack: &ItemStack, player: &Player, hand: Hand) {
         let (yaw, pitch) = player.rotation();
         self.on_use_with_rotation(stack, player, yaw, pitch, hand);
@@ -47,6 +55,10 @@ impl ItemRegistry {
         hand: Hand,
     ) {
         let item = stack.item;
+        if let Some(boat) = self.boat_item(item.id) {
+            boat.place_from_hand(stack, player, yaw, pitch, hand);
+            return;
+        }
         let cooldown = stack.get_use_cooldown();
         let cooldown_group = cooldown
             .and_then(|c| c.cooldown_group.clone())
