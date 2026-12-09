@@ -327,13 +327,6 @@ fn is_block_in_tag(state_id: u32, tag: &str) -> bool {
         .unwrap_or(false)
 }
 
-/// The raw ID of a vanilla or runtime-registered biome.
-fn biome_id_by_name(name: &str) -> Option<u8> {
-    pumpkin_data::biome::Biome::from_name(name.strip_prefix("minecraft:").unwrap_or(name))
-        .map(|biome| biome.id)
-        .or_else(|| pumpkin_world::biome::custom::id(name))
-}
-
 /// The default states of every block in a block tag.
 fn tag_block_states(tag: &str) -> Option<Vec<u16>> {
     let names = pumpkin_data::Block::get_tag_values(tag)?;
@@ -1226,7 +1219,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
         "get_biome_id_by_name",
         |mut caller: WorkerCaller<'_>, ptr: u32, len: u32| -> wasmtime::Result<i32> {
             let (mem, _) = memory_and_chunk(&mut caller)?;
-            Ok(biome_id_by_name(guest_str(mem, ptr, len)?).map_or(-1, i32::from))
+            Ok(pumpkin_world::biome::id_by_name(guest_str(mem, ptr, len)?).map_or(-1, i32::from))
         },
     )?;
     linker.func_wrap(

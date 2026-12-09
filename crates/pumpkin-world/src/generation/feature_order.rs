@@ -120,18 +120,17 @@ static END_BIOME_IDS: LazyLock<HashSet<u8>> =
     LazyLock::new(|| END_BIOMES.iter().map(|biome| biome.id).collect());
 
 pub fn select_features(biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeature)> {
-    if biome_ids.iter().any(|b| NETHER_BIOME_IDS.contains(b)) {
-        select_features_for_dimension(
-            biome_ids,
-            step,
-            &NETHER_BIOME_IDS,
-            &NETHER_FEATURES_PER_STEP,
-        )
-    } else if biome_ids.iter().any(|b| END_BIOME_IDS.contains(b)) {
-        select_features_for_dimension(biome_ids, step, &END_BIOME_IDS, &END_FEATURES_PER_STEP)
+    let biomes: Vec<&'static Biome> = biome_ids
+        .iter()
+        .filter_map(|&id| crate::biome::worldgen_biome(id))
+        .collect();
+    if biomes.iter().any(|b| NETHER_BIOME_IDS.contains(&b.id)) {
+        select_features_for_dimension(&biomes, step, &NETHER_BIOME_IDS, &NETHER_FEATURES_PER_STEP)
+    } else if biomes.iter().any(|b| END_BIOME_IDS.contains(&b.id)) {
+        select_features_for_dimension(&biomes, step, &END_BIOME_IDS, &END_FEATURES_PER_STEP)
     } else {
         select_features_for_dimension(
-            biome_ids,
+            &biomes,
             step,
             &OVERWORLD_BIOME_IDS,
             &OVERWORLD_FEATURES_PER_STEP,
@@ -140,19 +139,18 @@ pub fn select_features(biome_ids: &[u8], step: usize) -> Vec<(usize, PlacedFeatu
 }
 
 fn select_features_for_dimension(
-    biome_ids: &[u8],
+    biomes: &[&'static Biome],
     step: usize,
     allowed_biomes: &HashSet<u8>,
     features_per_step: &[Vec<PlacedFeature>],
 ) -> Vec<(usize, PlacedFeature)> {
     let mut selected = HashSet::new();
 
-    for biome_id in biome_ids {
-        if !allowed_biomes.contains(biome_id) {
+    for biome in biomes {
+        if !allowed_biomes.contains(&biome.id) {
             continue;
         }
-        if let Some(features) = Biome::from_id(*biome_id).and_then(|biome| biome.features.get(step))
-        {
+        if let Some(features) = biome.features.get(step) {
             selected.extend(features.iter().copied());
         }
     }
@@ -293,5 +291,19 @@ mod tests {
                 .enumerate()
                 .all(|(index, (feature_index, _))| index == *feature_index)
         );
+    }
+
+    #[test]
+    fn custom_biome_gets_the_features_it_is_bound_to() {
+        crate::biome::custom::register(238, "pumpkin_test:bound");
+        crate::biome::custom::register(239, "pumpkin_test:unbound");
+        crate::biome::custom::set_features_from(238, &Biome::CHERRY_GROVE);
+        for step in 0..OVERWORLD_FEATURES_PER_STEP.len() {
+            assert_eq!(
+                select_features(&[238], step),
+                select_features(&[Biome::CHERRY_GROVE.id], step)
+            );
+            assert!(select_features(&[239], step).is_empty());
+        }
     }
 }

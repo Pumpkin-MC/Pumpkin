@@ -450,7 +450,7 @@ impl GenerationCache for Cache {
         match &self.chunks[(dx * self.size + dz) as usize] {
             Chunk::Level(data) => {
                 // Could this happen?
-                Biome::from_id(
+                crate::biome::worldgen_biome(
                     data.section
                         .get_rough_biome_absolute_y(
                             (biome_coords::to_block(biome_pos.x) & 15) as usize,

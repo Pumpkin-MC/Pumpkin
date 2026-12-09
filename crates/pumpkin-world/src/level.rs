@@ -1546,7 +1546,7 @@ impl Level {
         if target != origin
             && let Some(neighbor) = self.read_chunk_sync(&target, Arc::clone)
         {
-            return Biome::from_id(
+            return crate::biome::worldgen_biome(
                 neighbor
                     .section
                     .get_noise_biome_quart(quart.x, quart.y, quart.z)?,
@@ -1556,7 +1556,7 @@ impl Level {
         // CachedChunkBiomeResolver extends the nearest edge for unloaded neighbors.
         let x = origin.x << 2;
         let z = origin.y << 2;
-        Biome::from_id(chunk.section.get_noise_biome_quart(
+        crate::biome::worldgen_biome(chunk.section.get_noise_biome_quart(
             quart.x.clamp(x, x + 3),
             quart.y,
             quart.z.clamp(z, z + 3),

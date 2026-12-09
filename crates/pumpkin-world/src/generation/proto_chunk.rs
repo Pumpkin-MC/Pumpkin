@@ -1369,7 +1369,7 @@ impl ProtoChunk {
     #[inline]
     #[must_use]
     pub fn get_biome(&self, x: i32, y: i32, z: i32) -> &'static Biome {
-        Biome::from_id(self.get_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
+        crate::biome::worldgen_biome(self.get_biome_id(x, y, z)).unwrap_or(&Biome::PLAINS)
     }
 
     #[inline]
