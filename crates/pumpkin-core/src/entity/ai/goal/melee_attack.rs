@@ -8,6 +8,7 @@ use crate::entity::predicate::EntityPredicate;
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
+use std::sync::atomic::Ordering;
 
 const COOLDOWN_BETWEEN_CAN_USE_CHECKS: i64 = 20;
 const FAILED_PATH_RECALC_PENALTY: i32 = 15;
@@ -198,10 +199,26 @@ impl Goal for MeleeAttackGoal {
 
     fn start(&mut self, mob: &dyn Mob) {
         let mob_entity = mob.get_mob_entity();
-        let path = self.path.take();
+        let mut path = self.path.take();
         let steered = mob_entity.steered();
         let owner = &steered.mob_entity().living_entity;
-        steered.navigator().move_to_path(path, self.speed, owner);
+        let mut navigator = steered.navigator();
+        let world = owner.entity.world.load();
+        let current_world_change = (
+            world.uuid,
+            world.navigation_change_sequence.load(Ordering::Acquire),
+        );
+        // GoalSelector drains navigation notifications after `can_start`, before `self.path` is
+        // installed, so recompute if a block changed between `can_start` and `start`.
+        if path
+            .as_ref()
+            .and_then(|cached| cached.world_change)
+            .is_some_and(|seen| seen != current_world_change)
+            && let Some(target) = mob_entity.get_target()
+        {
+            path = navigator.create_path(owner, target.get_entity().pos.load(), 0);
+        }
+        navigator.move_to_path(path, self.speed, owner);
         mob_entity.set_attacking(true);
         self.update_countdown_ticks = 0;
         self.cooldown = 0;
@@ -292,7 +309,6 @@ impl Goal for MeleeAttackGoal {
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
-    use std::sync::atomic::Ordering;
 
     use pumpkin_data::{Block, entity::EntityType};
     use pumpkin_util::math::{position::BlockPos, vector2::Vector2, vector3::Vector3};
@@ -477,6 +493,53 @@ mod tests {
             (19..=25).contains(&goal.update_countdown_ticks),
             "expected +15 tick failure backoff (19..=25), got {}",
             goal.update_countdown_ticks
+        );
+        drop(target);
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn melee_attack_recomputes_stale_cached_path_on_start() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        build_fence_deck(&world);
+        world
+            .level_time
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .world_age = 40;
+
+        let zombie = spawn_zombie(&world, Vector3::new(2.5, 64.0, 5.5));
+        let target = spawn_target(&world, Vector3::new(5.5, 64.0, 5.5));
+        zombie.set_mob_target(Some(target.clone()), TargetReason::ClosestEntity);
+
+        let mut goal = MeleeAttackGoal::new(1.0, false);
+        assert!(goal.can_start(zombie.as_ref()));
+
+        // Block the direct corridor after `can_start` and bump navigation_change_sequence as
+        // a world block change does before `start` installs the cached path.
+        set_block(&world, BlockPos::new(4, 64, 5), &Block::STONE);
+        set_block(&world, BlockPos::new(4, 65, 5), &Block::STONE);
+        world
+            .navigation_change_sequence
+            .fetch_add(1, Ordering::AcqRel);
+
+        goal.start(zombie.as_ref());
+        let crosses_wall = zombie
+            .mob_entity
+            .steered()
+            .navigator()
+            .get_path()
+            .is_some_and(|path| {
+                path.get_nodes()
+                    .iter()
+                    .any(|node| node.pos == BlockPos::new(4, 64, 5))
+            });
+        assert!(
+            !crosses_wall,
+            "start() must recompute cached path when blocks changed after can_start()"
         );
         drop(target);
 

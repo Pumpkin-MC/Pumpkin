@@ -2206,6 +2206,13 @@ impl PathNavigationTrait for WallClimberNavigation {
     }
 
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
+        if let Some(new_path) = &path {
+            if self.path_to_position.is_none() {
+                self.path_to_position = Some(new_path.get_target());
+            }
+        } else {
+            self.path_to_position = None;
+        }
         self.inner.move_to_path(path, speed, entity)
     }
 
@@ -3294,6 +3301,28 @@ mod tests {
             ctx.has_collision(&bb),
             "fence collision extending into y+1 must be detected"
         );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn wall_climber_move_to_path_restores_fallback_after_stop() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let living = living(world.clone(), &EntityType::SPIDER);
+        living.entity.on_ground.store(true, Ordering::Relaxed);
+        let mut navigation = WallClimberNavigation::new();
+        navigation.set_can_path_to_targets_below_surface(true);
+
+        let destination = BlockPos::new(5, 64, 5);
+        let cached = navigation.create_path(&living, destination.0.to_f64(), 0);
+        // Simulate a displaced MOVE goal calling stop() between can_start() and start().
+        navigation.stop();
+        assert_eq!(navigation.path_to_position, None);
+
+        assert!(navigation.move_to_path(cached, 1.0, &living));
+        assert_eq!(navigation.path_to_position, Some(destination));
 
         world.level.shutdown().await;
         Ok(())
