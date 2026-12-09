@@ -238,6 +238,9 @@ pub(crate) const fn to_wasm_bedrock_version(
         BedrockMinecraftVersion::V_1_26_60 => {
             pumpkin::plugin::player::BedrockMinecraftVersion::V12660
         }
+        BedrockMinecraftVersion::V_1_26_70 => {
+            pumpkin::plugin::player::BedrockMinecraftVersion::V12670
+        }
         BedrockMinecraftVersion::Unknown => {
             pumpkin::plugin::player::BedrockMinecraftVersion::Unknown
         }
