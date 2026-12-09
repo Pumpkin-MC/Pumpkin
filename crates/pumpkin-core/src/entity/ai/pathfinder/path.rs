@@ -10,6 +10,7 @@ pub struct Path {
     route: Arc<Route>,
     pub next_node_index: usize,
     pub(crate) world_change: Option<(Uuid, u64)>,
+    pub(crate) requested_target: Option<BlockPos>,
 }
 
 #[derive(Debug, Clone)]
@@ -39,6 +40,7 @@ impl Path {
             }),
             next_node_index: 0,
             world_change: None,
+            requested_target: None,
         }
     }
 

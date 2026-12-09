@@ -277,15 +277,12 @@ impl Goal for MeleeAttackGoal {
             } else if dist_sq > 256.0 {
                 self.update_countdown_ticks += 5;
             }
-            // Vanilla PathNavigation.moveTo(target, 0, speed): reach_range = 0 and preserve
-            // current path when create_path returns None.
             let moved = {
                 let steered = mob_entity.steered();
                 let owner = &steered.mob_entity().living_entity;
-                let mut navigator = steered.navigator();
-                navigator
-                    .create_path(owner, current_target_pos, 0)
-                    .is_some_and(|path| navigator.move_to_path(Some(path), self.speed, owner))
+                steered
+                    .navigator()
+                    .move_to_target(current_target_pos, self.speed, owner)
             };
             if !moved {
                 self.update_countdown_ticks += FAILED_PATH_RECALC_PENALTY;

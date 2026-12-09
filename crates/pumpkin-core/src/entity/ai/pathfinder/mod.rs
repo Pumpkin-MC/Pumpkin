@@ -410,6 +410,16 @@ pub trait PathNavigationTrait: Send + Sync {
     -> bool;
     fn move_to_pos(&mut self, pos: BlockPos, speed: f64, entity: &LivingEntity) -> bool;
     fn move_to_entity(&mut self, target: &LivingEntity, speed: f64, entity: &LivingEntity) -> bool;
+    /// Computes a path to `destination` with `reach_range = 0` and starts following it.
+    fn move_to_target(
+        &mut self,
+        destination: Vector3<f64>,
+        speed: f64,
+        entity: &LivingEntity,
+    ) -> bool {
+        self.create_path(entity, destination, 0)
+            .is_some_and(|path| self.move_to_path(Some(path), speed, entity))
+    }
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool;
     fn create_path(
         &mut self,
@@ -608,6 +618,7 @@ impl PathNavigation {
             return false;
         };
         if new_path.same_as(self.path.as_ref()) {
+            self.target_pos = Some(new_path.get_target());
             if let Some(existing) = &mut self.path {
                 // Keep a searched path's pre-scan sequence so concurrent block changes still
                 // invalidate it; stamp the current sequence for caller-built routes.
@@ -629,17 +640,14 @@ impl PathNavigation {
         if trim {
             self.trim_path(entity);
         }
-        if self.path.as_ref().map_or(0, Path::get_node_count) == 0 {
+        if self.path.as_ref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
             return false;
         }
         self.speed_modifier = speed;
         self.last_stuck_check = self.tick_count;
         self.last_stuck_check_pos = mob_pos;
-        self.is_idle.store(
-            self.path.as_ref().is_none_or(Path::is_done),
-            Ordering::Relaxed,
-        );
+        self.is_idle.store(false, Ordering::Relaxed);
         true
     }
 
@@ -2195,25 +2203,33 @@ impl PathNavigationTrait for WallClimberNavigation {
     }
 
     fn move_to_entity(&mut self, target: &LivingEntity, speed: f64, entity: &LivingEntity) -> bool {
-        self.path_to_position = Some(target.entity.block_pos.load());
-        let path = self.create_path(entity, target.entity.pos.load(), 0);
-        if path.is_some() {
-            self.move_to_path(path, speed, entity)
+        self.move_to_target(target.entity.pos.load(), speed, entity)
+    }
+
+    fn move_to_target(
+        &mut self,
+        destination: Vector3<f64>,
+        speed: f64,
+        entity: &LivingEntity,
+    ) -> bool {
+        if let Some(path) = self.create_path(entity, destination, 0) {
+            self.move_to_path(Some(path), speed, entity)
         } else {
+            self.path_to_position = Some(BlockPos::floored_v(destination));
             self.inner.inner.speed_modifier = speed;
             true
         }
     }
 
     fn move_to_path(&mut self, path: Option<Path>, speed: f64, entity: &LivingEntity) -> bool {
-        if let Some(new_path) = &path {
-            if self.path_to_position.is_none() {
-                self.path_to_position = Some(new_path.get_target());
-            }
-        } else {
-            self.path_to_position = None;
-        }
-        self.inner.move_to_path(path, speed, entity)
+        let fallback = path.as_ref().map(|new_path| {
+            new_path
+                .requested_target
+                .unwrap_or_else(|| new_path.get_target())
+        });
+        let moved = self.inner.move_to_path(path, speed, entity);
+        self.path_to_position = if moved { fallback } else { None };
+        moved
     }
 
     fn create_path(
@@ -2222,8 +2238,10 @@ impl PathNavigationTrait for WallClimberNavigation {
         destination: Vector3<f64>,
         reach_range: i32,
     ) -> Option<Path> {
-        self.path_to_position = Some(BlockPos::floored_v(destination));
-        self.inner.create_path(entity, destination, reach_range)
+        let requested = BlockPos::floored_v(destination);
+        let mut path = self.inner.create_path(entity, destination, reach_range)?;
+        path.requested_target = Some(requested);
+        Some(path)
     }
 
     fn create_path_with_max_length(
@@ -3310,19 +3328,56 @@ mod tests {
     async fn wall_climber_move_to_path_restores_fallback_after_stop() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+        for x in 0..=6 {
+            for z in 0..=6 {
+                chunk.set_block_absolute_y(x, 63, z, pumpkin_data::Block::STONE.default_state.id);
+            }
+        }
+        world
+            .level
+            .loaded_chunks
+            .insert(pumpkin_util::math::vector2::Vector2::new(0, 0), chunk);
         let living = living(world.clone(), &EntityType::SPIDER);
         living.entity.on_ground.store(true, Ordering::Relaxed);
         let mut navigation = WallClimberNavigation::new();
-        navigation.set_can_path_to_targets_below_surface(true);
 
-        let destination = BlockPos::new(5, 64, 5);
+        let destination = BlockPos::new(5, 70, 5);
         let cached = navigation.create_path(&living, destination.0.to_f64(), 0);
+        assert_eq!(navigation.path_to_position, None);
+        assert_eq!(
+            cached.as_ref().map(Path::get_target),
+            Some(BlockPos::new(5, 64, 5))
+        );
         // Simulate a displaced MOVE goal calling stop() between can_start() and start().
         navigation.stop();
         assert_eq!(navigation.path_to_position, None);
 
         assert!(navigation.move_to_path(cached, 1.0, &living));
         assert_eq!(navigation.path_to_position, Some(destination));
+
+        // A caller-built path replaces the previous fallback instead of retaining a stale target.
+        let replacement = BlockPos::new(2, 64, 2);
+        assert!(navigation.move_to_path(
+            Some(Path::new(vec![Node::new(replacement)], replacement, true)),
+            1.0,
+            &living,
+        ));
+        assert_eq!(navigation.path_to_position, Some(replacement));
+
+        // A rejected (empty) path must clear the fallback so is_done() becomes true.
+        assert!(!navigation.move_to_path(Some(Path::empty(destination)), 1.0, &living));
+        assert_eq!(navigation.path_to_position, None);
+        assert!(navigation.is_done());
+
+        assert!(!navigation.move_to_path(None, 1.0, &living));
+        assert_eq!(navigation.path_to_position, None);
+
+        // Wall-climber airborne fallback via move_to_target sets path_to_position and speed.
+        living.entity.on_ground.store(false, Ordering::Relaxed);
+        assert!(navigation.move_to_target(destination.0.to_f64(), 1.25, &living));
+        assert_eq!(navigation.path_to_position, Some(destination));
+        assert_eq!(navigation.get_speed_modifier(), 1.25);
 
         world.level.shutdown().await;
         Ok(())
