@@ -165,6 +165,14 @@ PUMPKIN_IMPORT(run_vanilla) bool pumpkin_run_vanilla(void);
  * run_vanilla's once per phase, and what it placed stays if the worker traps later. */
 PUMPKIN_IMPORT(run_vanilla_feature_steps)
 bool pumpkin_run_vanilla_feature_steps(uint32_t step_mask);
+/* Run the placed feature's placement modifiers instead of placing at the origin. */
+#define PUMPKIN_PLACE_FEATURE_WITH_MODIFIERS UINT32_C(1)
+/* Places a vanilla placed feature during PUMPKIN_PHASE_FEATURES with its origin at (dx, y, dz)
+ * from the chunk origin. Returns 1 if anything was placed, 0 if not, -1 for an unknown name.
+ * Unknown flag bits trap. */
+PUMPKIN_IMPORT(place_feature)
+int32_t pumpkin_place_feature(const char *name, size_t name_len, int32_t dx, int32_t y,
+                              int32_t dz, uint64_t seed, uint32_t flags);
 PUMPKIN_IMPORT(sample_vanilla_biome_id)
 int32_t pumpkin_sample_vanilla_biome_id(int32_t x, int32_t y, int32_t z);
 /* INT64_MIN without a vanilla generator. */

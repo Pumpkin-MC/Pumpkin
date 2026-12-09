@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use crossbeam::queue::SegQueue;
 use pumpkin_data::dimension::Dimension;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::placed_feature::PlacedFeature as PlacedFeatureKey;
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::{Mirror, Rotation};
 use pumpkin_nbt::compound::NbtCompound;
@@ -14,14 +15,20 @@ use pumpkin_nbt::tag::NbtTag;
 use pumpkin_util::HeightMap;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::RandomGenerator;
+use pumpkin_util::random::worldgen_random::WorldgenRandom;
 use pumpkin_world::ProtoChunk;
 use pumpkin_world::chunk_system::generation_cache::Cache;
 use pumpkin_world::chunk_system::{Chunk, StagedChunkEnum};
+use pumpkin_world::generation::feature::configured_features::CONFIGURED_FEATURES;
+use pumpkin_world::generation::feature::placed_features::{Feature, PLACED_FEATURES};
 use pumpkin_world::generation::generator::{
     CustomChunkGenerator, FeatureSteps, StructureQueryFailed, VanillaFeatures, VanillaGenerator,
 };
 use pumpkin_world::generation::positions::chunk_pos;
-use pumpkin_world::generation::proto_chunk::{VanillaFeatureEdits, WorldgenPhaseSnapshot};
+use pumpkin_world::generation::proto_chunk::{
+    GenerationCache, VanillaFeatureEdits, WorldgenPhaseSnapshot,
+};
 use pumpkin_world::generation::structure::template::{BlockStateResolver, StructureTemplate};
 use pumpkin_world::world::WorldPortalExt;
 use wasmtime::{
@@ -54,6 +61,11 @@ const HOST_FUEL_PER_UNIT: u64 = 16;
 const VANILLA_SAMPLE_UNITS: usize = 1024;
 
 const SECTION_VOLUME: usize = 16 * 16 * 16;
+/// Units one vanilla feature placement is charged as. Its real cost isn't known up front, so
+/// this is a flat estimate on the order of a section write.
+const FEATURE_PLACEMENT_UNITS: usize = SECTION_VOLUME;
+/// `place_feature` flag: run the placed feature's placement modifiers before placing it.
+const PLACE_FEATURE_WITH_MODIFIERS: u32 = 1;
 const COLUMN_COUNT: usize = 16 * 16;
 /// `{ u8 x, u8 z, u16 state_id, i32 y }`
 const BLOCK_ENTRY_SIZE: usize = 8;
@@ -104,7 +116,11 @@ fn mirror_from_abi(value: i32) -> wasmtime::Result<Mirror> {
 /// `features`) and the vanilla step for that phase.
 enum Target<'a> {
     Single(&'a mut ProtoChunk, Option<&'a dyn Fn(&mut ProtoChunk)>),
-    Region(&'a mut Cache, Option<&'a VanillaFeatures<'a>>),
+    Region(
+        &'a mut Cache,
+        &'a dyn WorldPortalExt,
+        Option<&'a VanillaFeatures<'a>>,
+    ),
 }
 
 enum TargetRef<'a> {
@@ -120,7 +136,11 @@ enum ErasedTarget {
         NonNull<ProtoChunk>,
         Option<NonNull<VanillaStep<ProtoChunk>>>,
     ),
-    Region(NonNull<Cache>, Option<NonNull<VanillaFeatures<'static>>>),
+    Region(
+        NonNull<Cache>,
+        NonNull<dyn WorldPortalExt>,
+        Option<NonNull<VanillaFeatures<'static>>>,
+    ),
 }
 
 /// The borrows of one `wg_generate_phase` call with their lifetimes erased, so they can sit in
@@ -156,8 +176,15 @@ impl ErasedBorrows {
                     }
                 }),
             ),
-            Target::Region(cache, run_vanilla) => ErasedTarget::Region(
+            Target::Region(cache, portal, run_vanilla) => ErasedTarget::Region(
                 NonNull::from(cache),
+                // SAFETY: only the trait object lifetime changes, see `ErasedBorrows`.
+                unsafe {
+                    std::mem::transmute::<
+                        NonNull<dyn WorldPortalExt + '_>,
+                        NonNull<dyn WorldPortalExt>,
+                    >(NonNull::from(portal))
+                },
                 run_vanilla.map(|f| {
                     // SAFETY: only the trait object lifetime changes, see `ErasedBorrows`.
                     unsafe {
@@ -180,7 +207,7 @@ impl ErasedBorrows {
         unsafe {
             match &self.target {
                 ErasedTarget::Single(chunk, _) => TargetRef::Single(chunk.as_ref()),
-                ErasedTarget::Region(cache, _) => TargetRef::Region(cache.as_ref()),
+                ErasedTarget::Region(cache, ..) => TargetRef::Region(cache.as_ref()),
             }
         }
     }
@@ -193,9 +220,11 @@ impl ErasedBorrows {
                 ErasedTarget::Single(chunk, run_vanilla) => {
                     Target::Single(chunk.as_mut(), run_vanilla.map(|f| &*f.as_ptr()))
                 }
-                ErasedTarget::Region(cache, run_vanilla) => {
-                    Target::Region(cache.as_mut(), run_vanilla.map(|f| &*f.as_ptr()))
-                }
+                ErasedTarget::Region(cache, portal, run_vanilla) => Target::Region(
+                    cache.as_mut(),
+                    portal.as_ref(),
+                    run_vanilla.map(|f| &*f.as_ptr()),
+                ),
             }
         }
     }
@@ -350,7 +379,7 @@ impl HostWorldgenChunkBuffer {
     fn center_chunk_mut(&mut self) -> (&mut ProtoChunk, &mut WorldgenPhaseSnapshot) {
         let (index, chunk) = match self.borrows.target_mut() {
             Target::Single(chunk, _) => (0, chunk),
-            Target::Region(cache, _) => {
+            Target::Region(cache, ..) => {
                 let mid = ((cache.size * cache.size) >> 1) as usize;
                 (mid, cache.chunks[mid].get_proto_chunk_mut())
             }
@@ -403,7 +432,7 @@ impl HostWorldgenChunkBuffer {
         let (index, chunk) = match self.borrows.target_mut() {
             Target::Single(chunk, _) if offset_cx == 0 && offset_cz == 0 => (0, chunk),
             Target::Single(..) => return None,
-            Target::Region(cache, _) => {
+            Target::Region(cache, ..) => {
                 let idx = Self::neighbor_index(cache, offset_cx, offset_cz)?;
                 let Chunk::Proto(chunk) = cache.chunks.get_mut(idx)? else {
                     return None;
@@ -422,6 +451,56 @@ impl HostWorldgenChunkBuffer {
         self.run_vanilla_steps(FeatureSteps::ALL)
     }
 
+    /// Places `key` with its origin at `(dx, y, dz)` from the center chunk's origin. Only works
+    /// during `features`. Writes into chunks that finished generating can't be undone, the same
+    /// as vanilla decoration.
+    fn place_feature(
+        &mut self,
+        key: PlacedFeatureKey,
+        (dx, y, dz): (i32, i32, i32),
+        seed: u64,
+        with_modifiers: bool,
+    ) -> bool {
+        let pos = BlockPos::new(
+            chunk_pos::start_block_x(self.x) + dx,
+            y,
+            chunk_pos::start_block_z(self.z) + dz,
+        );
+        let Target::Region(cache, portal, _) = self.borrows.target_mut() else {
+            return false;
+        };
+        let Some(placed) = PLACED_FEATURES.get(&key) else {
+            return false;
+        };
+        for (index, chunk) in cache.chunks.iter_mut().enumerate() {
+            if let Chunk::Proto(chunk) = chunk {
+                self.undo
+                    .entry(index)
+                    .or_insert_with(|| ChunkRollback {
+                        snapshot: WorldgenPhaseSnapshot::new(chunk),
+                        vanilla: None,
+                    })
+                    .snapshot
+                    .save_all_sections(chunk);
+            }
+        }
+        let (min_y, height) = {
+            let center = cache.get_center_chunk();
+            (center.generation_bottom_y(), center.generation_height())
+        };
+        let mut random = RandomGenerator::Worldgen(WorldgenRandom::from_seed(seed));
+        if with_modifiers {
+            return placed.generate(cache, portal, min_y, height, key, &mut random, pos);
+        }
+        let configured = match &placed.feature {
+            Feature::Named(name) => CONFIGURED_FEATURES.get(name),
+            Feature::Inlined(feature) => Some(feature.as_ref()),
+        };
+        configured.is_some_and(|feature| {
+            feature.generate(cache, portal, min_y, height, key, &mut random, pos)
+        })
+    }
+
     /// `steps` only applies during `features`; other phases have a single vanilla step.
     fn run_vanilla_steps(&mut self, steps: FeatureSteps) -> bool {
         if self.vanilla_ran {
@@ -435,7 +514,7 @@ impl HostWorldgenChunkBuffer {
                 }
                 run_vanilla(chunk);
             }
-            Target::Region(cache, Some(run_vanilla)) => {
+            Target::Region(cache, _, Some(run_vanilla)) => {
                 // Decoration can change shared structure state and already loaded chunks.
                 // Keep its writes if the guest traps, so it is never run a second time.
                 let checkpoints: Vec<_> = self
@@ -467,7 +546,7 @@ impl HostWorldgenChunkBuffer {
                     rollback.snapshot.restore(chunk, None);
                 }
             }
-            Target::Region(cache, _) => {
+            Target::Region(cache, ..) => {
                 for (index, rollback) in self.undo.drain() {
                     rollback
                         .snapshot
@@ -1208,6 +1287,38 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             })?;
             Ok(bool_abi(chunk_mut(&mut caller).is_some_and(|buf| {
                 matches!(buf.borrows.target(), TargetRef::Region(_)) && buf.run_vanilla_steps(steps)
+            })))
+        },
+    )?;
+    linker.func_wrap(
+        HOST_MODULE,
+        "place_feature",
+        |mut caller: WorkerCaller<'_>,
+         name_ptr: u32,
+         name_len: u32,
+         dx: i32,
+         y: i32,
+         dz: i32,
+         seed: i64,
+         flags: u32|
+         -> wasmtime::Result<i32> {
+            if flags & !PLACE_FEATURE_WITH_MODIFIERS != 0 {
+                return Err(wasmtime::Error::msg(format!(
+                    "invalid place_feature flags {flags:#x}"
+                )));
+            }
+            charge(&mut caller, FEATURE_PLACEMENT_UNITS)?;
+            let (mem, buf) = memory_and_chunk(&mut caller)?;
+            let Some(key) = PlacedFeatureKey::from_name(guest_str(mem, name_ptr, name_len)?) else {
+                return Ok(-1);
+            };
+            Ok(bool_abi(buf.is_some_and(|buf| {
+                buf.place_feature(
+                    key,
+                    (dx, y, dz),
+                    seed as u64,
+                    flags & PLACE_FEATURE_WITH_MODIFIERS != 0,
+                )
             })))
         },
     )?;
@@ -2009,6 +2120,7 @@ impl SyncWasmWorldgen {
     fn invoke_features(
         &self,
         cache: &mut Cache,
+        block_registry: &dyn WorldPortalExt,
         vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&VanillaFeatures<'_>>,
     ) {
@@ -2028,7 +2140,10 @@ impl SyncWasmWorldgen {
             min_y,
             height,
             dimension: self.dimension.minecraft_name,
-            borrows: ErasedBorrows::new(Target::Region(&mut *cache, run_vanilla), vanilla),
+            borrows: ErasedBorrows::new(
+                Target::Region(&mut *cache, block_registry, run_vanilla),
+                vanilla,
+            ),
             vanilla_ran: false,
             replay_vanilla_on_failure: false,
             undo: rustc_hash::FxHashMap::default(),
@@ -2187,11 +2302,11 @@ impl CustomChunkGenerator for SyncWasmWorldgen {
     fn step_to_features_with_vanilla(
         &self,
         cache: &mut Cache,
-        _block_registry: &dyn WorldPortalExt,
+        block_registry: &dyn WorldPortalExt,
         vanilla: Option<&VanillaGenerator>,
         run_vanilla: Option<&VanillaFeatures<'_>>,
     ) {
-        self.invoke_features(cache, vanilla, run_vanilla);
+        self.invoke_features(cache, block_registry, vanilla, run_vanilla);
         let mid = ((cache.size * cache.size) >> 1) as usize;
         cache.chunks[mid].get_proto_chunk_mut().stage = StagedChunkEnum::Features;
     }
@@ -2277,8 +2392,123 @@ mod tests {
               (then (drop (call $steps (global.get $mask)))))))
     "#;
 
+    /// Places `minecraft:ore_iron_middle` at (8, 64, 8) without its placement modifiers, then traps if
+    /// the config says so.
+    const PLACE_FEATURE_GUEST: &str = r#"
+        (module
+          (import "pumpkin" "place_feature"
+            (func $place (param i32 i32 i32 i32 i32 i64 i32) (result i32)))
+          (memory (export "memory") 1)
+          (data (i32.const 0) "minecraft:ore_iron_middle")
+          (global $trap (mut i32) (i32.const 0))
+          (func (export "wg_alloc") (param $size i32) (param $align i32) (result i32)
+            (i32.const 1024))
+          (func (export "wg_init") (param $seed i64) (param $ptr i32) (param $len i32)
+            (global.set $trap (i32.load8_u (local.get $ptr))))
+          (func (export "wg_generate_phase") (param $phase i32)
+            (if (i32.eq (local.get $phase) (i32.const 4))
+              (then
+                (if (i32.ne
+                      (call $place (i32.const 0) (i32.const 25) (i32.const 8) (i32.const 64)
+                        (i32.const 8) (i64.const 7) (i32.const 0))
+                      (i32.const 1))
+                  (then unreachable))
+                (if (global.get $trap) (then unreachable))))))
+    "#;
+
+    struct TestPortal;
+
+    impl WorldPortalExt for TestPortal {
+        fn can_place_at(
+            &self,
+            _block: &pumpkin_data::Block,
+            _state: &pumpkin_data::BlockState,
+            _block_accessor: &dyn pumpkin_world::world::BlockAccessor,
+            _block_pos: &BlockPos,
+        ) -> bool {
+            true
+        }
+
+        fn mirror(
+            &self,
+            block: &pumpkin_data::Block,
+            state_id: BlockStateId,
+            mirror: Mirror,
+        ) -> &'static pumpkin_data::BlockState {
+            block.mirror(state_id, mirror)
+        }
+
+        fn rotate(
+            &self,
+            block: &pumpkin_data::Block,
+            state_id: BlockStateId,
+            rotation: Rotation,
+        ) -> &'static pumpkin_data::BlockState {
+            block.rotate(state_id, rotation)
+        }
+
+        fn spawn_mobs_for_chunk_generation(
+            &self,
+            _cache: &mut dyn GenerationCache,
+            _biome: &'static pumpkin_data::chunk::Biome,
+            _chunk_x: i32,
+            _chunk_z: i32,
+        ) {
+        }
+    }
+
     fn stone() -> u16 {
         pumpkin_data::Block::STONE.default_state.id.as_u16()
+    }
+
+    /// A 3x3 region of stone-filled chunks generated by `worker`.
+    fn stone_region(worker: &Arc<SyncWasmWorldgen>) -> Cache {
+        let mut cache = Cache::new(-1, -1, 3);
+        let generator = WorldGenerator::Custom(worker.clone());
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let mut chunk = ProtoChunk::new(x, z, &generator);
+                for bx in 0..16 {
+                    for bz in 0..16 {
+                        for y in 48..80 {
+                            chunk.set_block_state(
+                                x * 16 + bx,
+                                y,
+                                z * 16 + bz,
+                                pumpkin_data::Block::STONE.default_state,
+                            );
+                        }
+                    }
+                }
+                chunk.prime_heightmaps();
+                chunk.snapshot_wg_heightmaps();
+                cache.chunks.push(Chunk::Proto(Box::new(chunk)));
+            }
+        }
+        cache
+    }
+
+    fn iron_ore_count(cache: &Cache) -> usize {
+        let iron = pumpkin_data::Block::IRON_ORE.default_state.id;
+        cache
+            .chunks
+            .iter()
+            .map(|chunk| {
+                let chunk = chunk.get_proto_chunk();
+                let mut count = 0;
+                for x in 0..16 {
+                    for z in 0..16 {
+                        for y in 48..80 {
+                            let Some(local_y) = local_y(chunk, y) else {
+                                continue;
+                            };
+                            count += usize::from(chunk.get_block_state_raw(x, local_y, z) == iron);
+                        }
+                    }
+                }
+                count
+            })
+            .sum()
     }
 
     fn worker() -> wasmtime::Result<Arc<SyncWasmWorldgen>> {
@@ -2488,8 +2718,27 @@ mod tests {
         }
         let runs = std::cell::RefCell::new(Vec::new());
         let vanilla = |_: &mut Cache, steps: FeatureSteps| runs.borrow_mut().push(steps);
-        worker.invoke_features(&mut cache, None, Some(&vanilla));
+        worker.invoke_features(&mut cache, &TestPortal, None, Some(&vanilla));
         Ok(runs.into_inner())
+    }
+
+    #[test]
+    fn placed_feature_is_undone_when_the_phase_traps() -> wasmtime::Result<()> {
+        let placed = |trap: u8| -> wasmtime::Result<usize> {
+            let worker = Arc::new(SyncWasmWorldgen::with_engine(
+                Engine::new(&SyncWasmWorldgen::engine_config())?,
+                PLACE_FEATURE_GUEST.as_bytes(),
+                Dimension::OVERWORLD,
+                0,
+                vec![trap],
+            )?);
+            let mut cache = stone_region(&worker);
+            worker.invoke_features(&mut cache, &TestPortal, None, None);
+            Ok(iron_ore_count(&cache))
+        };
+        assert!(placed(0)? > 0);
+        assert_eq!(placed(1)?, 0);
+        Ok(())
     }
 
     #[test]
@@ -2550,7 +2799,7 @@ mod tests {
             );
         };
 
-        worker.invoke_features(&mut cache, None, Some(&vanilla));
+        worker.invoke_features(&mut cache, &TestPortal, None, Some(&vanilla));
 
         let center = cache.chunks[4].get_proto_chunk();
         let neighbor = cache.chunks[7].get_proto_chunk();

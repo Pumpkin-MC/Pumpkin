@@ -98,6 +98,15 @@ pub mod sys {
         pub unsafe fn get_dimension(out: *mut u8, cap: usize) -> usize;
         pub safe fn run_vanilla() -> bool;
         pub safe fn run_vanilla_feature_steps(step_mask: u32) -> bool;
+        pub safe fn place_feature(
+            name: *const u8,
+            name_len: usize,
+            dx: i32,
+            y: i32,
+            dz: i32,
+            seed: i64,
+            flags: u32,
+        ) -> i32;
         pub safe fn sample_vanilla_biome_id(x: i32, y: i32, z: i32) -> i32;
         pub safe fn sample_vanilla_height(x: i32, z: i32) -> i64;
 
@@ -486,6 +495,35 @@ impl WorldgenChunkBuffer {
     pub fn run_vanilla_feature_steps(&self, steps: &[FeatureStep]) -> bool {
         let mask = steps.iter().fold(0, |mask, &step| mask | 1 << step as u32);
         sys::run_vanilla_feature_steps(mask)
+    }
+
+    /// Places the vanilla placed feature `name` (e.g. `"minecraft:ore_iron_middle"`) with its
+    /// origin at `(dx, y, dz)` from this chunk's origin, during the `features` phase. With
+    /// `with_modifiers` its placement modifiers (count, height range, biome filter and so on)
+    /// pick the positions; without them its configured feature is placed at the origin.
+    ///
+    /// Returns whether anything was placed, or `None` for an unknown name.
+    #[expect(
+        clippy::must_use_candidate,
+        reason = "callers usually place features for their effect"
+    )]
+    pub fn place_feature(
+        &self,
+        name: &str,
+        (dx, y, dz): (i32, i32, i32),
+        seed: u64,
+        with_modifiers: bool,
+    ) -> Option<bool> {
+        let placed = sys::place_feature(
+            name.as_ptr(),
+            name.len(),
+            dx,
+            y,
+            dz,
+            seed as i64,
+            u32::from(with_modifiers),
+        );
+        (placed >= 0).then_some(placed != 0)
     }
 
     /// Vanilla biome ID at world coordinates `(x, y, z)`, if a vanilla generator is attached.

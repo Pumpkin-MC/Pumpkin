@@ -312,11 +312,16 @@ impl WorldgenPhaseSnapshot {
         chunk.set_block_state(x, y, z, state);
     }
 
-    /// A delegated vanilla phase can edit any section and consumes the generation caches.
-    pub fn before_vanilla(&mut self, chunk: &ProtoChunk) {
+    /// Saves every section, for writes that don't go through [`Self::set_block_state`].
+    pub fn save_all_sections(&mut self, chunk: &ProtoChunk) {
         for index in 0..self.sections.len() {
             self.save_section(chunk, index);
         }
+    }
+
+    /// A delegated vanilla phase can edit any section and consumes the generation caches.
+    pub fn before_vanilla(&mut self, chunk: &ProtoChunk) {
+        self.save_all_sections(chunk);
         self.vanilla_cache = Some(VanillaPhaseCache {
             surface_height_cache: chunk.surface_height_cache.clone(),
             aquifer_sampler: chunk.aquifer_sampler.clone(),
@@ -2070,16 +2075,17 @@ impl ProtoChunk {
         population_seed: u64,
         world_seed: i64,
     ) {
-        static STRUCTURES_PER_STEP: LazyLock<[Vec<StructureKeys>; FeatureSteps::COUNT]> = LazyLock::new(|| {
-            let mut steps: [Vec<StructureKeys>; 11] = Default::default();
-            for name in StructureKeys::all_names() {
-                if let Some(key) = StructureKeys::from_name(name) {
-                    let s = Structure::get(&key);
-                    steps[s.step.ordinal()].push(key);
+        static STRUCTURES_PER_STEP: LazyLock<[Vec<StructureKeys>; FeatureSteps::COUNT]> =
+            LazyLock::new(|| {
+                let mut steps: [Vec<StructureKeys>; 11] = Default::default();
+                for name in StructureKeys::all_names() {
+                    if let Some(key) = StructureKeys::from_name(name) {
+                        let s = Structure::get(&key);
+                        steps[s.step.ordinal()].push(key);
+                    }
                 }
-            }
-            steps
-        });
+                steps
+            });
 
         let (center_x, center_z) = {
             let center_chunk = cache.get_center_chunk();
