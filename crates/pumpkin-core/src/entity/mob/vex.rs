@@ -39,6 +39,7 @@ use crate::plugin::api::events::entity::entity_target::TargetReason;
 use crate::world::World;
 
 const FLAG_IS_CHARGING: u8 = 1;
+const TICKS_PER_FLAP: i32 = 4;
 
 const VEX_HUNTS: &[Hunt] = &[Hunt::new(3, TargetMatch::Type(&EntityType::PLAYER), true)];
 
@@ -192,6 +193,20 @@ impl Mob for VexEntity {
 
     fn mob_init_data_tracker(&self) {
         self.set_charging(self.is_charging.load(Ordering::Relaxed));
+    }
+
+    fn mob_is_flapping(&self) -> bool {
+        self.mob_entity
+            .living_entity
+            .entity
+            .tick_count
+            .load(Ordering::Relaxed)
+            % TICKS_PER_FLAP
+            == 0
+    }
+
+    fn mob_is_affected_by_blocks(&self) -> bool {
+        !self.mob_entity.living_entity.entity.is_removed()
     }
 
     fn mob_tick(&self, caller: &dyn EntityBase) {
