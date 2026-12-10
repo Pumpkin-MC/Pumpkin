@@ -4821,18 +4821,26 @@ impl World {
             return;
         }
 
-        let block_count = explosion.explode(self);
+        let mut hit_players = FxHashMap::default();
+        let block_count = explosion.explode_with_player_knockback(self, Some(&mut hit_players));
         let particle = explosion.particle();
         let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
         for player in self.players.load().iter() {
-            if player.position().squared_distance_to_vec(&position) > 4096.0 {
+            let impulse = hit_players
+                .get(&player.entity_id())
+                .filter(|impulse| impulse.own_velocity_packets == player.own_velocity_packets())
+                .map(|impulse| impulse.vector);
+            if !explosion.is_in_packet_range(player.position()) {
+                if impulse.is_some() {
+                    player.send_own_velocity(player.get_entity().velocity.load());
+                }
                 continue;
             }
             player.try_send_client_packet(&CExplosion::new(
                 position,
                 power,
                 block_count as i32,
-                None,
+                impulse,
                 VarInt(particle as i32),
                 sound.clone(),
             ));

@@ -1,4 +1,5 @@
 mod embedded_stop;
+mod explosion_knockback;
 mod login_and_movement;
 mod peaceful_despawn;
 mod status_ping;
@@ -14,7 +15,7 @@ pub async fn run_bot_tests(
 ) -> Result<(), String> {
     status_ping::run_bot_status_ping_test(addr, summary_lines).await?;
 
-    let (bot1, bot2) =
+    let (mut bot1, bot2) =
         login_and_movement::run_login_and_movement_tests(server, addr, summary_lines).await?;
 
     // Use this isolated server to control the clock and difficulty without affecting
@@ -28,6 +29,8 @@ pub async fn run_bot_tests(
     peaceful_despawn::run_peaceful_despawn_test(server, &bot1, summary_lines)?;
     peaceful_despawn::run_mid_tick_difficulty_test(server, &bot1, summary_lines)?;
     peaceful_despawn::run_late_peaceful_wither_test(server, &bot1, summary_lines)?;
+
+    explosion_knockback::run_explosion_knockback_test(server, &mut bot1, summary_lines).await?;
 
     drop(bot1);
     drop(bot2);
