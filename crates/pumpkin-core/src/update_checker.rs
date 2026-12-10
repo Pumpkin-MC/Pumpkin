@@ -274,7 +274,7 @@ mod tests {
 
     #[tokio::test]
     async fn check_for_updates_http() {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
 
         let app = Router::new().route(
             "/repos/Pumpkin-MC/Pumpkin/releases/latest",
