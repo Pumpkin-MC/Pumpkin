@@ -5,6 +5,7 @@ use crate::data::VanillaData;
 use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
+use crate::entity::player::CustomScoreboard;
 use crate::entity::player::simulated_player::SimulatedPlayer;
 use crate::item::registry::ItemRegistry;
 use crate::net::authentication::fetch_mojang_public_keys;
@@ -16,6 +17,7 @@ use crate::plugin::server::server_broadcast::ServerBroadcastEvent;
 use crate::server::tick_rate_manager::ServerTickRateManager;
 use crate::world::WorldPortal;
 use crate::world::custom_bossbar::CustomBossbars;
+use crate::world::scoreboard::Scoreboard;
 use crate::{
     command::node::dispatcher::CommandDispatcher, entity::player::Player, world::World,
     world::map::MapManager,
@@ -129,6 +131,12 @@ pub struct Server {
     pub mojang_public_keys: ArcSwap<Vec<RsaPublicKey>>,
     /// The server's custom bossbars
     pub bossbars: std::sync::Mutex<CustomBossbars>,
+    /// The scoreboard of the whole server. Every world holds this one.
+    pub scoreboard: Arc<std::sync::Mutex<Scoreboard>>,
+    /// Scoreboard recipients, whichever world holds them. A player that changes worlds is in
+    /// neither world's list for a moment, and scoreboard packets must still reach it, as
+    /// vanilla sends them to every player of its `PlayerList`.
+    pub(crate) players: ArcSwap<Vec<Arc<Player>>>,
     /// Manages all maps on the server
     pub map_manager: MapManager,
     /// The default gamemode when a player joins the server (reset every restart)
@@ -370,6 +378,8 @@ impl Server {
             listing,
             branding: CachedBranding::new(),
             bossbars: std::sync::Mutex::new(CustomBossbars::new()),
+            scoreboard: Arc::default(),
+            players: ArcSwap::default(),
             map_manager: MapManager::new(),
             defaultgamemode,
             player_data_storage,
@@ -1085,15 +1095,78 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
+        self.forget_player(player);
     }
 
-    /// Adds player to `world` unless shutdown already closed admission.
-    fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
+    /// Adds the player to `world` unless shutdown already closed admission.
+    pub(crate) fn admit_player(&self, world: &World, player: &Arc<Player>) -> bool {
         let closed = self
             .admission_closed
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        !*closed && world.add_player(player).is_ok()
+        if *closed {
+            return false;
+        }
+        let admitted = world.add_player(player).is_ok();
+        if admitted && matches!(player.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
+            self.track_scoreboard_player(player);
+        }
+        admitted
+    }
+
+    pub(crate) fn has_scoreboard_recipient(&self, player: &Player) -> bool {
+        self.players
+            .load()
+            .iter()
+            .any(|other| std::ptr::eq(other.as_ref(), player))
+    }
+
+    /// Enqueues the first scoreboard snapshot once the client can receive play packets.
+    pub(crate) fn initialize_scoreboard(&self, player: &Arc<Player>) {
+        let shared = self
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let custom = player
+            .custom_scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if player.client.closed() || self.has_scoreboard_recipient(player) {
+            return;
+        }
+
+        match (player.client.as_ref(), custom.as_ref()) {
+            (ClientPlatform::Java(_), Some(CustomScoreboard::Java(board))) => {
+                board.send_to_player(player);
+            }
+            (ClientPlatform::Bedrock(_), Some(CustomScoreboard::Bedrock(board))) => {
+                board.send_to_player(player);
+            }
+            _ => shared.send_to_player(player),
+        }
+        // Subscribe before releasing either lock, so a change is in the snapshot or follows it.
+        self.track_scoreboard_player(player);
+    }
+
+    fn track_scoreboard_player(&self, player: &Arc<Player>) {
+        self.players.rcu(|players| {
+            let mut players = (**players).clone();
+            if !player.client.closed() {
+                players.push(player.clone());
+            }
+            players
+        });
+    }
+
+    /// Takes `player` out of the server's players.
+    fn forget_player(&self, player: &Player) {
+        self.players.rcu(|players| {
+            players
+                .iter()
+                .filter(|other| !std::ptr::eq(other.as_ref(), player))
+                .cloned()
+                .collect::<Vec<_>>()
+        });
     }
 
     /// Refuses all later joins. Returns once every join in progress is in a world
