@@ -1008,7 +1008,28 @@ impl Generator {
                     helper_name.to_string(),
                 )
             };
-            if !f.is_resource_method {
+            if f.is_resource_method {
+                let concurrent_guard = {
+                    let hint_expr = if sig.indirect_params {
+                        "unsafe { *(arg0 as *const i32) as u32 }"
+                    } else {
+                        "arg0 as u32"
+                    };
+                    format!(
+                        "let _concurrent_guard = ::pumpkin_native_wit::enter_concurrent_import::<{store_data}>(::core::option::Option::Some({hint_expr}), \"{import_label}\");\n"
+                    )
+                };
+                let _ = writeln!(
+                    out,
+                    "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::cast_ptr_alignment, clippy::ptr_as_ptr, dead_code, unused_variables, unused_mut)]\n\
+                     unsafe extern \"C\" fn {cb_name}({}){cabi_ret} {{\n\
+                     ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{\n\
+                     {concurrent_guard}{body}\n\
+                     }})).unwrap_or_else(|e| ::pumpkin_native_wit::ffi_panic_guard(e))\n\
+                     }}",
+                    cabi_params.join(", ")
+                );
+            } else {
                 let inner_params = if cabi_params.is_empty() {
                     "__plugin_id: u8".to_string()
                 } else {
@@ -1031,27 +1052,6 @@ impl Generator {
                      #[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::cast_ptr_alignment, clippy::ptr_as_ptr, dead_code, unused_variables, unused_mut)]\n\
                      unsafe extern \"C\" fn {cb_name}<const __PLUGIN_ID: u8>({}){cabi_ret} {{\n\
                      {cb_name}__inner({forward_args})\n\
-                     }}",
-                    cabi_params.join(", ")
-                );
-            } else {
-                let concurrent_guard = {
-                    let hint_expr = if sig.indirect_params {
-                        "unsafe { *(arg0 as *const i32) as u32 }"
-                    } else {
-                        "arg0 as u32"
-                    };
-                    format!(
-                        "let _concurrent_guard = ::pumpkin_native_wit::enter_concurrent_import::<{store_data}>(::core::option::Option::Some({hint_expr}), \"{import_label}\");\n"
-                    )
-                };
-                let _ = writeln!(
-                    out,
-                    "#[allow(clippy::all, clippy::pedantic, clippy::nursery, clippy::cargo, clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::undocumented_unsafe_blocks, clippy::cast_ptr_alignment, clippy::ptr_as_ptr, dead_code, unused_variables, unused_mut)]\n\
-                     unsafe extern \"C\" fn {cb_name}({}){cabi_ret} {{\n\
-                     ::std::panic::catch_unwind(::std::panic::AssertUnwindSafe(|| {{\n\
-                     {concurrent_guard}{body}\n\
-                     }})).unwrap_or_else(|e| ::pumpkin_native_wit::ffi_panic_guard(e))\n\
                      }}",
                     cabi_params.join(", ")
                 );
@@ -1299,7 +1299,6 @@ impl Generator {
         module: Option<&str>,
         func: &Function,
     ) {
-        let store_data = &self.opts.store_data;
         let is_wit_async = matches!(
             func.kind,
             FunctionKind::AsyncFreestanding
