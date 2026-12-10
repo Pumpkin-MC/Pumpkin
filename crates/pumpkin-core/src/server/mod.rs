@@ -27,9 +27,10 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
-use pumpkin_world::generation::generator::GeneratorInit;
+use pumpkin_world::generation::generator::{GeneratorInit, WorldGenerator};
 use pumpkin_world::level::Level;
 use pumpkin_world::world::WorldPortalExt;
+use pumpkin_world::world_info::data_files::read_world_gen_settings;
 use tracing::{debug, error, info, warn};
 
 use pumpkin_protocol::java::client::login::CEncryptionRequest;
@@ -39,6 +40,7 @@ use pumpkin_util::Difficulty;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+use pumpkin_util::world_seed::Seed;
 use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
@@ -50,6 +52,7 @@ use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
 use std::fs;
 use std::net::IpAddr;
+use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU32};
 use std::{future::Future, sync::atomic::Ordering, time::Duration};
@@ -113,6 +116,8 @@ pub struct Server {
     pub item_registry: Arc<ItemRegistry>,
     /// Manages multiple worlds within the server.
     pub worlds: ArcSwap<Vec<Arc<World>>>,
+    /// Held from the loaded-world check until the new world is published.
+    world_creation: std::sync::Mutex<()>,
     /// All the dimensions that exist on the server.
     pub dimensions: Vec<Dimension>,
     /// Assigns unique IDs to containers.
@@ -361,6 +366,7 @@ impl Server {
             enchantment_manager: Arc::new(enchantment::EnchantmentManager::new()),
             map_id: level_info.load().map_id.into(),
             worlds: ArcSwap::from_pointee(vec![]),
+            world_creation: std::sync::Mutex::default(),
             dimensions,
             command_dispatcher,
             block_registry: block_registry.clone(),
@@ -568,95 +574,184 @@ impl Server {
         dimension: Dimension,
         seed: Option<i64>,
     ) -> Arc<World> {
-        {
-            let worlds = self.worlds.load();
-            let world = worlds
-                .iter()
-                .find(|w| w.get_world_name() == name && w.dimension == dimension)
-                .cloned();
-            if let Some(world) = world {
+        let name = PathBuf::from(name);
+        let world = {
+            let _creating = self.lock_world_creation();
+            let Some(path) = world_storage_path(&self.basic_config.get_world_path(), &name) else {
+                return self.get_world_from_dimension(&dimension);
+            };
+            if let Some(world) = self.find_world(&path, &dimension) {
                 return world;
             }
-        }
+            let has_sibling_dimension = self
+                .worlds
+                .load()
+                .iter()
+                .any(|w| w.level.level_folder.root_folder == path);
+            let level_info = self.level_info.load();
+            let existing_settings = read_world_gen_settings(&path);
+            let seed = if let Some(custom_seed) = seed {
+                if let Some(settings) = existing_settings {
+                    if settings.seed != custom_seed {
+                        warn!(
+                            "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {}",
+                            path.display(),
+                            settings.seed
+                        );
+                    }
+                    settings.seed
+                } else if has_sibling_dimension
+                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some())
+                {
+                    warn!(
+                        "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                        path.display(),
+                        level_info.world_gen_settings.seed
+                    );
+                    level_info.world_gen_settings.seed
+                } else {
+                    let mut settings = level_info.world_gen_settings.clone();
+                    settings.seed = custom_seed;
+                    if let Err(err) =
+                        pumpkin_world::world_info::data_files::write_world_gen_settings(
+                            &path,
+                            &settings,
+                            level_info.data_version,
+                        )
+                    {
+                        error!(
+                            "Failed to persist custom seed for world at {}: {err}",
+                            path.display()
+                        );
+                    }
+                    custom_seed
+                }
+            } else {
+                existing_settings
+                    .map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
+            };
 
-        let has_sibling_dimension = self
-            .worlds
+            let dimension = self
+                .datapack_manager
+                .with_dimension_type_attributes(dimension);
+            let level =
+                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
+            self.publish_world(level, dimension)
+        };
+        self.fire_world_init(&world);
+        world
+    }
+
+    /// Creates a world with a worker using the saved generator and seed, if present.
+    ///
+    /// An explicit seed overrides the saved seed. A loaded world cannot be replaced.
+    pub fn create_world_with_generator(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed_override: Option<i64>,
+        build_generator: impl FnOnce(&WorldGenerator) -> Result<Arc<WorldGenerator>, String>,
+    ) -> Result<Arc<World>, String> {
+        let name = PathBuf::from(name);
+        let world = {
+            let _creating = self.lock_world_creation();
+            let path = world_storage_path(&self.basic_config.get_world_path(), &name)
+                .ok_or_else(|| format!("invalid world name '{}'", name.display()))?;
+            if self.find_world(&path, &dimension).is_some() {
+                return Err(format!("world '{}' is already loaded", name.display()));
+            }
+            let dimension = self
+                .datapack_manager
+                .with_dimension_type_attributes(dimension);
+            let saved = read_world_gen_settings(&path);
+            let seed = seed_override
+                .or_else(|| saved.as_ref().map(|settings| settings.seed))
+                .unwrap_or_else(|| self.level_info.load().world_gen_settings.seed);
+            let generator = saved
+                .as_ref()
+                .and_then(|settings| settings.dimensions.get(dimension.minecraft_name))
+                .map(|settings| &settings.generator);
+            let default_generator =
+                Level::configured_generator(Seed(seed as u64), dimension.clone(), generator);
+            let world_gen = build_generator(&default_generator)?;
+            let level = Level::from_root_folder_with_world_generator(
+                &self.advanced_config.world,
+                path,
+                world_gen,
+            );
+            self.publish_world(level, dimension)
+        };
+        self.fire_world_init(&world);
+        Ok(world)
+    }
+
+    fn lock_world_creation(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.world_creation
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn find_world(&self, path: &Path, dimension: &Dimension) -> Option<Arc<World>> {
+        self.worlds
             .load()
             .iter()
-            .any(|w| w.get_world_name() == name);
-        let world_path = self.basic_config.get_world_path().join(name);
+            .find(|w| w.dimension == *dimension && w.level.level_folder.root_folder == path)
+            .cloned()
+    }
+
+    /// Publishes a world under the creation lock. Fire `WorldInitEvent` after releasing it.
+    fn publish_world(self: &Arc<Self>, level: Arc<Level>, dimension: Dimension) -> Arc<World> {
         let registry = self.block_registry.clone();
         let l_info = self.level_info.clone();
         let weak = Arc::downgrade(self);
-        let config = Arc::new(self.advanced_config.world.clone());
-        let level_info = self.level_info.load();
-        let existing_settings =
-            pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path);
-        let seed = if let Some(custom_seed) = seed {
-            if let Some(settings) = existing_settings {
-                if settings.seed != custom_seed {
-                    warn!(
-                        "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {}",
-                        world_path.display(),
-                        settings.seed
-                    );
-                }
-                settings.seed
-            } else if has_sibling_dimension
-                || std::fs::read_dir(&world_path).is_ok_and(|mut entries| entries.next().is_some())
-            {
-                warn!(
-                    "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
-                    world_path.display(),
-                    level_info.world_gen_settings.seed
-                );
-                level_info.world_gen_settings.seed
-            } else {
-                let mut settings = level_info.world_gen_settings.clone();
-                settings.seed = custom_seed;
-                if let Err(err) = pumpkin_world::world_info::data_files::write_world_gen_settings(
-                    &world_path,
-                    &settings,
-                    level_info.data_version,
-                ) {
-                    error!(
-                        "Failed to persist custom seed for world at {}: {err}",
-                        world_path.display()
-                    );
-                }
-                custom_seed
-            }
-        } else {
-            existing_settings.map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
-        };
-
-        let dimension = self
-            .datapack_manager
-            .with_dimension_type_attributes(dimension);
-        let level =
-            pumpkin_world::dimension::into_level(dimension.clone(), &config, world_path, seed);
-        let world: World = World::load(level.clone(), l_info, dimension, registry, weak);
-        let world = Arc::new(world);
+        let world = Arc::new(World::load(level, l_info, dimension, registry, weak));
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
-        level.world_portal.store(Arc::new(Some(portal)));
+        world.level.world_portal.store(Arc::new(Some(portal)));
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
             new_worlds
         });
-        let event =
-            crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
-        self.plugin_manager.fire_blocking(self, event);
         world
     }
 
-    pub async fn unload_world(&self, name: &str) -> Result<(), String> {
+    fn fire_world_init(self: &Arc<Self>, world: &Arc<World>) {
+        let event =
+            crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
+        self.plugin_manager.fire_blocking(self, event);
+    }
+
+    /// Finds loaded worlds by storage path, dimension, or an unambiguous short name.
+    #[must_use]
+    pub fn get_world_by_name(&self, name: &str) -> Option<Arc<World>> {
         let worlds = self.worlds.load();
-        let world_to_unload = worlds
+        if let Some(path) = world_storage_path(&self.basic_config.get_world_path(), Path::new(name))
+            && let Some(world) = worlds
+                .iter()
+                .find(|world| world.level.level_folder.root_folder == path)
+        {
+            return Some(Arc::clone(world));
+        }
+        if let Some(world) = worlds
             .iter()
-            .find(|w| w.get_world_name() == name || w.dimension.minecraft_name == name)
-            .cloned()
+            .find(|world| world.dimension.minecraft_name == name)
+        {
+            return Some(Arc::clone(world));
+        }
+        let mut matching = worlds.iter().filter(|world| world.get_world_name() == name);
+        let first = matching.next()?;
+        matching
+            .all(|world| {
+                world.level.level_folder.root_folder == first.level.level_folder.root_folder
+            })
+            .then(|| Arc::clone(first))
+    }
+
+    pub async fn unload_world(&self, name: &str) -> Result<(), String> {
+        let world_to_unload = self
+            .get_world_by_name(name)
             .ok_or_else(|| format!("World '{name}' not found"))?;
+        let worlds = self.worlds.load();
 
         if let Some(first_world) = worlds.first()
             && Arc::ptr_eq(first_world, &world_to_unload)
@@ -1706,5 +1801,148 @@ impl Server {
                 plugin_name,
             );
         self.plugin_manager.fire(self, disable_event).await;
+    }
+}
+
+/// Resolves a portable world name below `root`. The primary world also accepts its own name.
+/// Returns `None` for empty or dot-only names (e.g. `""`, `"."`, `".."`).
+fn world_storage_path(root: &Path, name: &Path) -> Option<PathBuf> {
+    let folder = world_folder(name);
+    if folder.as_os_str().is_empty() {
+        return None;
+    }
+    if root
+        .file_name()
+        .is_some_and(|name| folder == Path::new(name))
+    {
+        Some(root.to_path_buf())
+    } else {
+        Some(root.join(folder))
+    }
+}
+
+/// `name` as a folder below the world path. `.` and `..` are resolved so every spelling of a
+/// folder gives the same path, and the result can't leave the world path.
+fn world_folder(name: &Path) -> PathBuf {
+    let mut folder = PathBuf::new();
+    for component in name.components() {
+        match component {
+            Component::Normal(part) => folder.push(part),
+            Component::ParentDir => {
+                folder.pop();
+            }
+            _ => {}
+        }
+    }
+    folder
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Path, world_folder};
+
+    #[tokio::test]
+    async fn worker_world_creation_uses_storage_identity_and_saved_generator()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support;
+        use pumpkin_data::{dimension::Dimension, noise_settings::NoiseSettings};
+        use pumpkin_util::world_seed::Seed;
+        use pumpkin_world::world_info::{
+            GeneratorSettings, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings,
+            data_files::write_world_gen_settings,
+        };
+        use std::sync::Arc;
+
+        let folder = tempfile::tempdir()?;
+        let server = test_support::server(&folder).await?;
+        let dimension = Dimension::OVERWORLD;
+        let seed = Seed(125);
+        let mut settings = WorldGenSettings::new(seed);
+        settings
+            .dimensions
+            .get_mut(dimension.minecraft_name)
+            .ok_or("missing saved Overworld generator")?
+            .generator
+            .settings = Some(GeneratorSettings::Reference(
+            "minecraft:floating_islands".into(),
+        ));
+        let nested_path = folder.path().join("maps/arena");
+        write_world_gen_settings(
+            &nested_path,
+            &settings,
+            MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        )?;
+
+        let (nested, top) = tokio::task::spawn_blocking({
+            let server = server.clone();
+            move || {
+                assert!(
+                    server
+                        .create_world_with_generator("bad".into(), dimension.clone(), None, |_| {
+                            Err("worker failed to compile".to_string())
+                        })
+                        .is_err()
+                );
+
+                let nested = server.create_world_with_generator(
+                    "maps/arena".into(),
+                    dimension.clone(),
+                    None,
+                    |generator| {
+                        let noise = generator.vanilla().ok_or("missing saved noise generator")?;
+                        assert_eq!(noise.settings, &NoiseSettings::FLOATING_ISLANDS);
+                        assert_eq!(generator.seed(), seed.0);
+                        Ok(Arc::new(
+                            pumpkin_world::generation::generator::WorldGenerator::Noise(
+                                noise.clone(),
+                            ),
+                        ))
+                    },
+                )?;
+                let top = server.create_world("./arena".into(), dimension.clone());
+                let same = server.create_world("maps/../maps/arena".into(), dimension);
+                assert!(Arc::ptr_eq(&same, &nested));
+                Ok::<_, String>((nested, top))
+            }
+        })
+        .await??;
+
+        assert_eq!(nested.level.level_folder.root_folder, nested_path);
+        assert_eq!(
+            top.level.level_folder.root_folder,
+            folder.path().join("arena")
+        );
+        assert_eq!(nested.level.seed.0, seed.0);
+        let found = server
+            .get_world_by_name("maps/arena")
+            .ok_or("missing nested world")?;
+        assert!(Arc::ptr_eq(&found, &nested));
+        let found = server
+            .get_world_by_name("arena")
+            .ok_or("missing top-level world")?;
+        assert!(Arc::ptr_eq(&found, &top));
+        assert!(!folder.path().join("bad").exists());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[test]
+    fn aliases_resolve_to_one_folder_inside_the_world_path() {
+        assert_eq!(
+            world_folder(Path::new("maps/../maps/arena")),
+            world_folder(Path::new("maps/arena"))
+        );
+        assert_eq!(
+            world_folder(Path::new("./maps//arena/")),
+            world_folder(Path::new("maps/arena"))
+        );
+        assert_eq!(
+            world_folder(Path::new("../../etc")),
+            world_folder(Path::new("etc"))
+        );
+        assert_eq!(
+            world_folder(Path::new("/abs/arena")),
+            world_folder(Path::new("abs/arena"))
+        );
     }
 }

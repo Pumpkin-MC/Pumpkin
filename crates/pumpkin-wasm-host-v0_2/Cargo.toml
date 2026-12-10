@@ -22,7 +22,10 @@ pumpkin-protocol = { workspace = true, features = ["default"] }
 pumpkin-util.workspace = true
 pumpkin-world.workspace = true
 bytes.workspace = true
+crossbeam.workspace = true
+flate2.workspace = true
 rand.workspace = true
+rustc-hash.workspace = true
 serde_json.workspace = true
 sysinfo.workspace = true
 time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
@@ -30,6 +33,9 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "ti
 tracing.workspace = true
 uuid.workspace = true
 wasmtime = { workspace = true }
+
+[dev-dependencies]
+wasmtime = { workspace = true, features = ["wat"] }
 
 [lints]
 workspace = true
