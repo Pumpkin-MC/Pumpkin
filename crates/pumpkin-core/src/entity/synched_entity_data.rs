@@ -108,6 +108,25 @@ impl SynchedEntityData {
         tracked: TrackedData,
         value: T,
     ) -> bool {
+        self.set_with_force(tracked, value, false)
+    }
+
+    /// Like [`Self::set`], but marks the value dirty even when it is unchanged, so it is sent
+    /// again. Vanilla `set(accessor, value, true)`.
+    pub fn set_forced<T: MetadataSerializer + Clone + Send + Sync + 'static>(
+        &self,
+        tracked: TrackedData,
+        value: T,
+    ) {
+        self.set_with_force(tracked, value, true);
+    }
+
+    fn set_with_force<T: MetadataSerializer + Clone + Send + Sync + 'static>(
+        &self,
+        tracked: TrackedData,
+        value: T,
+        force: bool,
+    ) -> bool {
         let holder = SerializerHolder { value };
         let new_canonical = holder.write_canonical(tracked.id, tracked.r#type);
 
@@ -116,7 +135,7 @@ impl SynchedEntityData {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(item) = items.get_mut(&tracked) {
-            if item.canonical_bytes == new_canonical {
+            if !force && item.canonical_bytes == new_canonical {
                 return false;
             }
             item.canonical_bytes = new_canonical;
@@ -263,6 +282,28 @@ mod test {
         assert!(
             data.get_non_default_values_for_version(&JavaMinecraftVersion::V_26_3)
                 .is_none()
+        );
+    }
+
+    /// Setting an unchanged value sends nothing, but a forced set sends it again, which is what
+    /// restarts a display's interpolation (vanilla `setTransformationInterpolationDelay`).
+    #[test]
+    fn a_forced_set_resends_an_unchanged_value() {
+        let data = SynchedEntityData::new();
+        data.define(PLAYER_MODE_CUSTOMISATION, 0u8);
+        data.set(PLAYER_MODE_CUSTOMISATION, 3u8);
+        data.clear_dirty();
+
+        assert!(!data.set(PLAYER_MODE_CUSTOMISATION, 3u8));
+        assert!(
+            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3)
+                .is_none()
+        );
+
+        data.set_forced(PLAYER_MODE_CUSTOMISATION, 3u8);
+        assert!(
+            data.pack_dirty_for_version(&JavaMinecraftVersion::V_26_3)
+                .is_some()
         );
     }
 }

@@ -351,6 +351,7 @@ pub trait FlowingFluid: Send + Sync {
         }
 
         let mut event = crate::plugin::api::events::block::block_from_to::BlockFromToEvent::new(
+            world.clone(),
             *pos,
             *pos,
             &pumpkin_data::Block::WATER,
