@@ -317,7 +317,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
 #[must_use]
 pub fn native_library(plugin: &WasmPlugin) -> Option<Arc<pumpkin_native_wit::libloading::Library>> {
     plugin
-        .instance::<pumpkin_wasm_host_v0_2::Plugin>()
+        .instance::<pumpkin_wasm_host::Plugin>()
         .native_library()
 }
 
