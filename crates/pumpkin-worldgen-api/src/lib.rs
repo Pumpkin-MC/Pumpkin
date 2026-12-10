@@ -523,8 +523,7 @@ impl WorldgenChunkBuffer {
     /// allocating. Returns how many states the host wrote; the rest of `out` is left untouched.
     pub fn read_section_into(&self, section_y: i32, out: &mut [u16; 4096]) -> usize {
         // SAFETY: `out` holds the 4096 values the host writes.
-        let count = unsafe { sys::get_section_blocks(section_y, out.as_mut_ptr()) };
-        usize::try_from(count).unwrap_or(0)
+        unsafe { sys::get_section_blocks(section_y, out.as_mut_ptr()) }
     }
 
     /// Writes a 16x16x16 section of 4096 state IDs ordered `local_y * 256 + z * 16 + x`.
