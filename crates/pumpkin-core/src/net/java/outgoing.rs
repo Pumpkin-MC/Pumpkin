@@ -238,11 +238,7 @@ impl OutgoingPacket {
                 completion,
                 chunk_batch,
             } => {
-                *flush_request = flush_request.merge(match completion {
-                    Some(Completion::Flushed(_)) => FlushRequest::Always,
-                    // off-tick sends flush at once -> mid-tick ones wait for `Flush`.
-                    Some(Completion::Framed(_)) | None => FlushRequest::IfNotSuspended,
-                });
+                *flush_request = flush_request.merge(FlushRequest::IfNotSuspended);
                 packets.push_back(FramePacket {
                     data,
                     reserved,
@@ -322,7 +318,7 @@ async fn transform_packet<W: AsyncWrite + Unpin>(
         biased;
         () = ctx.close_token.cancelled() => {
             // The close deadline still bounds the handler, but the completed prefix can flush now.
-            state.flush_pending(writer).await.ok()?;
+            state.flush_pending(writer, ctx).await.ok()?;
             transformed.await
         }
         result = &mut transformed => result,
@@ -465,7 +461,7 @@ enum FlushExit {
 /// drain on close / stop on socket error.
 macro_rules! flush_or_exit {
     ($state:expr, $writer:expr, $ctx:expr) => {
-        match $state.flush_and_stamp(&mut $writer, $ctx).await {
+        match $state.flush_until_close(&mut $writer, $ctx).await {
             Ok(()) => {}
             Err(FlushExit::Closing) => break,
             Err(FlushExit::Failed) => {
@@ -498,10 +494,17 @@ impl FlushState {
     async fn flush_pending<W: AsyncWrite + Unpin>(
         &mut self,
         writer: &mut TCPNetworkEncoder<W>,
+        ctx: &WriterCtx,
     ) -> Result<(), PacketEncodeError> {
         if self.unflushed {
-            writer.flush().await?;
+            if let Err(err) = writer.flush().await {
+                if !ctx.close_token.is_cancelled() {
+                    warn!("Failed to flush packets for client {}: {err}", ctx.id);
+                }
+                return Err(err);
+            }
             self.unflushed = false;
+            self.last_tcp_flush = Instant::now();
             for completion in self.on_flush.drain(..) {
                 let _ = completion.send(true);
             }
@@ -509,7 +512,7 @@ impl FlushState {
         Ok(())
     }
 
-    async fn flush_and_stamp<W: AsyncWrite + Unpin>(
+    async fn flush_until_close<W: AsyncWrite + Unpin>(
         &mut self,
         writer: &mut TCPNetworkEncoder<W>,
         ctx: &WriterCtx,
@@ -518,20 +521,12 @@ impl FlushState {
             return Ok(());
         }
         // Flush first: a `try_kick` racing this flush still gets out on a healthy socket.
-        let flushed = tokio::select! {
+        tokio::select! {
             biased;
-            res = self.flush_pending(writer) => res,
+            res = self.flush_pending(writer, ctx) => res.map_err(|_| FlushExit::Failed),
             // A stalled flush resumes in `drain_on_close` under the disconnect deadline.
-            () = ctx.close_token.cancelled() => return Err(FlushExit::Closing),
-        };
-        if let Err(err) = flushed {
-            if !ctx.close_token.is_cancelled() {
-                warn!("Failed to flush packets for client {}: {err}", ctx.id);
-            }
-            return Err(FlushExit::Failed);
+            () = ctx.close_token.cancelled() => Err(FlushExit::Closing),
         }
-        self.last_tcp_flush = Instant::now();
-        Ok(())
     }
 
     fn should_flush_now(
@@ -543,7 +538,10 @@ impl FlushState {
         let suspended = ctx.suspend_flushing.load(Ordering::Acquire);
         let fallback_due =
             self.unflushed && !suspended && self.last_tcp_flush.elapsed() >= TICK_FLUSH_INTERVAL;
-        flush_request.should_flush(suspended) || disconnected || fallback_due
+        !self.on_flush.is_empty()
+            || flush_request.should_flush(suspended)
+            || disconnected
+            || fallback_due
     }
 }
 
@@ -618,6 +616,9 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
         }
         if let Some(transform) = packet.transform.take() {
             writer = write_ready_frames(writer, &mut ready, state, ctx).await?;
+            if !state.on_flush.is_empty() {
+                state.flush_pending(&mut writer, ctx).await.ok()?;
+            }
             transform_packet(packet, transform, &mut ready, &mut writer, state, ctx).await?;
         } else {
             ready.push_back(packet);
@@ -796,7 +797,7 @@ async fn drain_on_close<W: AsyncWrite + Unpin + Send + 'static>(
         if !packets.is_empty() {
             writer = write_queued_frames(writer, packets, &mut state, ctx).await?;
         }
-        state.flush_pending(&mut writer).await.ok()
+        state.flush_pending(&mut writer, ctx).await.ok()
     })
     .await;
 }
@@ -1035,14 +1036,14 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn a_stalled_transform_leaves_the_completed_prefix_ready_to_flush() {
-        for close_while_stalled in [false, true] {
+        for (explicit_flush, close_while_stalled) in [(true, false), (false, false), (false, true)]
+        {
             let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
             let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
             let flushes = Arc::new(AtomicUsize::new(0));
             let close = CancellationToken::new();
             let in_transform = Arc::new(AtomicBool::new(false));
             let (framed_tx, mut framed_rx) = oneshot::channel();
-            let (flushed_tx, mut flushed_rx) = oneshot::channel();
             let (entered_tx, entered_rx) = oneshot::channel();
             let (release_tx, release_rx) = oneshot::channel();
 
@@ -1051,11 +1052,18 @@ mod tests {
                     .with_transform(Some(transform(Some(&[1]), &[&[5]]))),
             )
             .unwrap();
-            tx.send(OutgoingPacket::flushed(
-                Bytes::from_static(&[2]),
-                flushed_tx,
-            ))
-            .unwrap();
+            let mut flushed = if explicit_flush {
+                let (flushed_tx, flushed_rx) = oneshot::channel();
+                tx.send(OutgoingPacket::flushed(
+                    Bytes::from_static(&[2]),
+                    flushed_tx,
+                ))
+                .unwrap();
+                Some(flushed_rx)
+            } else {
+                tx.send(packet(2)).unwrap();
+                None
+            };
             tx.send(packet(3).with_transform(Some(Box::new(move |data| {
                 Box::pin(async move {
                     let _ = entered_tx.send(());
@@ -1078,7 +1086,7 @@ mod tests {
                     flushes: flushes.clone(),
                 })),
                 close.clone(),
-                Arc::new(AtomicBool::new(false)),
+                Arc::new(AtomicBool::new(true)),
                 Arc::new(AtomicUsize::new(4)),
                 0,
                 in_transform.clone(),
@@ -1087,21 +1095,18 @@ mod tests {
             entered_rx.await.unwrap();
             assert_eq!(framed_rx.try_recv(), Ok(true));
             assert!(in_transform.load(Ordering::Acquire));
-            assert_eq!(
-                flushed_rx.try_recv(),
-                Err(oneshot::error::TryRecvError::Empty)
-            );
-            assert!(writes.lock().unwrap().is_empty());
+            if let Some(flushed) = &mut flushed {
+                assert_eq!(flushed.try_recv(), Ok(true));
+                assert_eq!(writes.lock().unwrap().as_slice(), &[1, 1, 1, 5, 1, 2]);
+            } else {
+                assert!(writes.lock().unwrap().is_empty());
+            }
 
             if close_while_stalled {
                 close.cancel();
             } else {
                 release_tx.send(()).unwrap();
             }
-            assert_eq!(
-                tokio::time::timeout(Duration::from_millis(50), flushed_rx).await,
-                Ok(Ok(true))
-            );
             writer.await.unwrap();
             assert!(!in_transform.load(Ordering::Acquire));
 
@@ -1113,7 +1118,11 @@ mod tests {
             assert_eq!(writes.lock().unwrap().as_slice(), expected);
             assert_eq!(
                 flushes.load(Ordering::SeqCst),
-                if close_while_stalled { 1 } else { 2 }
+                if close_while_stalled {
+                    1
+                } else {
+                    2 + usize::from(explicit_flush)
+                }
             );
         }
     }

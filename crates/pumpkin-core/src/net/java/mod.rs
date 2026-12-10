@@ -1570,7 +1570,7 @@ mod tests {
     };
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
     use pumpkin_data::{dimension::Dimension, packet::clientbound::play::KEEP_ALIVE};
-    use pumpkin_protocol::java::client::play::CKeepAlive;
+    use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
     use tokio::{sync::Notify, time::timeout};
@@ -1600,6 +1600,61 @@ mod tests {
                 }
             })
         }
+    }
+
+    #[derive(Default)]
+    struct StallChunkBatchEnd {
+        entered: Notify,
+        resume: Notify,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for StallChunkBatchEnd {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CChunkBatchEnd::to_id(CURRENT_MC_VERSION) {
+                    self.entered.notify_one();
+                    self.resume.notified().await;
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn chunk_becomes_ready_while_its_batch_end_handler_is_stalled()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (player, _peer) = java_sound_recipient(&server, &world, "ChunkBatchTest")?;
+        let center = player.get_entity().chunk_pos.load();
+        world
+            .level
+            .loaded_chunks
+            .insert(center, ChunkData::empty_sync(center.x, center.y));
+        player.chunk_sender.lock().unwrap().enqueue_chunk(center);
+
+        let handler = Arc::new(StallChunkBatchEnd::default());
+        server
+            .plugin_manager
+            .register_blocking(handler.clone(), EventPriority::Normal, None);
+        player.tick(&server);
+
+        let deadline = Duration::from_secs(3);
+        timeout(deadline, handler.entered.notified()).await?;
+        let ready = timeout(deadline, async {
+            while !player.chunk_sender.lock().unwrap().is_chunk_ready(&center) {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            }
+        })
+        .await;
+        handler.resume.notify_one();
+        server.shutdown().await;
+        ready?;
+        Ok(())
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -1635,6 +1690,18 @@ mod tests {
 
         handler.resume.notify_one();
         wait_for_java_packets(&player, &mut peer).await?;
+        assert!(
+            client
+                .try_enqueue_raw_packet_direct(KEEP_ALIVE.0, &BLOCKING_KEEP_ALIVE_ID.to_be_bytes())
+        );
+        let mut decoder = TCPNetworkDecoder::new(&mut peer);
+        let packet = timeout(deadline, decoder.get_raw_packet()).await??;
+        assert_eq!(packet.id, KEEP_ALIVE.0);
+        assert_eq!(
+            packet.payload.as_ref(),
+            BLOCKING_KEEP_ALIVE_ID.to_be_bytes()
+        );
+
         timeout(deadline, world.send_center_chunk(&player)).await?;
         assert!(!player.chunk_sender.lock().unwrap().is_chunk_sent(&center));
 

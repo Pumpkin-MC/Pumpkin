@@ -1399,16 +1399,12 @@ impl Player {
         uuid: Uuid,
         deliveries: &[(Vector2<i32>, u64)],
         dropped: &[(Vector2<i32>, u64, DeliveryFailure)],
-        unsent_batch_state: Option<&Arc<()>>,
     ) -> Option<Arc<Self>> {
         let player = world.get_player_by_uuid(uuid)?;
         let mut sender = player
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(sender_state) = unsent_batch_state {
-            sender.release_unsent_batch(sender_state);
-        }
         let mut ready = sender.fail_delivery(dropped);
         ready.extend(sender.mark_delivered(deliveries));
         drop(sender);
@@ -3673,17 +3669,18 @@ impl Player {
                                     }
                                 }
                             }
-                            let unsent_batch_state = match commit.batch_end {
-                                Some(end) => end.wait_for_unsent().await,
-                                None => None,
-                            };
-                            let _ = Self::settle_chunk_delivery(
-                                &world,
-                                uuid,
-                                &deliveries,
-                                &dropped,
-                                unsent_batch_state.as_ref(),
-                            );
+                            let _ =
+                                Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped);
+                            if let Some(end) = commit.batch_end
+                                && let Some(sender_state) = end.wait_for_unsent().await
+                                && let Some(player) = world.get_player_by_uuid(uuid)
+                            {
+                                player
+                                    .chunk_sender
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                    .release_unsent_batch(&sender_state);
+                            }
                         });
                     }
                 }
@@ -3710,13 +3707,9 @@ impl Player {
                                 .into_iter()
                                 .map(|(pos, token)| (pos, token, outcome.failure(pos)))
                                 .collect();
-                            if let Some(player) = Self::settle_chunk_delivery(
-                                &world,
-                                uuid,
-                                &deliveries,
-                                &dropped,
-                                None,
-                            ) {
+                            if let Some(player) =
+                                Self::settle_chunk_delivery(&world, uuid, &deliveries, &dropped)
+                            {
                                 player.try_bedrock_spawn();
                             }
                         });
