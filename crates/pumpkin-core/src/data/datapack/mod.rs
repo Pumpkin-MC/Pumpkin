@@ -399,6 +399,14 @@ impl DatapackManager {
             .trade_registry
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_trade_registry;
+        for def in all_advancements.values_mut() {
+            def.criteria.shrink_to_fit();
+        }
+        all_advancements.shrink_to_fit();
+        all_predicates.shrink_to_fit();
+        all_item_modifiers.shrink_to_fit();
+        all_slot_sources.shrink_to_fit();
+        all_tags.shrink_to_fit();
         *self
             .advancements
             .write()

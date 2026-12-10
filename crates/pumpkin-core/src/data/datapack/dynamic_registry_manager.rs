@@ -15,16 +15,13 @@ pub struct DynamicRegistry {
 
 impl DynamicRegistry {
     #[must_use]
-    pub fn new(registry_id: String, entries: Vec<RegistryEntryData>) -> Self {
-        let mut id_to_index = HashMap::with_capacity(entries.len() * 2);
+    pub fn new(registry_id: String, mut entries: Vec<RegistryEntryData>) -> Self {
+        entries.shrink_to_fit();
+        let mut id_to_index = HashMap::with_capacity(entries.len());
         for (i, entry) in entries.iter().enumerate() {
             id_to_index.insert(entry.entry_id.clone(), i);
-            if let Some(stripped) = entry.entry_id.strip_prefix("minecraft:") {
-                id_to_index.insert(stripped.to_string(), i);
-            } else if !entry.entry_id.contains(':') {
-                id_to_index.insert(format!("minecraft:{}", entry.entry_id), i);
-            }
         }
+        id_to_index.shrink_to_fit();
         Self {
             registry_id,
             entries,
