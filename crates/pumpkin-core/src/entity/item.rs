@@ -756,6 +756,7 @@ impl EntityBase for ItemEntity {
 
         let damage = match world.plugin_event(|| {
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                world.clone(),
                 entity.entity_id,
                 damage_type,
                 amount,
