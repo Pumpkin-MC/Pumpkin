@@ -311,9 +311,7 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
 #[cfg(target_os = "windows")]
 #[must_use]
 pub fn native_library(plugin: &WasmPlugin) -> Option<Arc<pumpkin_native_wit::libloading::Library>> {
-    plugin
-        .instance::<pumpkin_wasm_host::Plugin>()
-        .native_library()
+    plugin.instance::<crate::Plugin>().native_library()
 }
 
 fn maybe_verify_wasm_plugin<T, F>(
