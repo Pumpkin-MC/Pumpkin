@@ -213,9 +213,16 @@ impl CleanupEvent for wit_event::BlockRedstoneEvent {
 
 impl CleanupEvent for wit_event::BlockBreakEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
         if let Some(res) = &self.player {
             cleanup_player(state, res);
         }
+    }
+}
+
+impl CleanupEvent for wit_event::BlockDestroyEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
     }
 }
 
@@ -411,7 +418,9 @@ impl CleanupEvent for wit_event::ChunkSendEvent {
 }
 
 impl CleanupEvent for wit_event::EntityDamageEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::EntityDeathEvent {
@@ -464,7 +473,9 @@ impl CleanupEvent for wit_event::EntityEnterLoveModeEvent {
 }
 
 impl CleanupEvent for wit_event::EntityExplodeEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::EntityMountEvent {
@@ -541,12 +552,14 @@ impl CleanupEvent for wit_event::PlayerBedLeaveEvent {
 
 impl CleanupEvent for wit_event::PlayerBucketEmptyEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
         cleanup_player(state, &self.player);
     }
 }
 
 impl CleanupEvent for wit_event::PlayerBucketFillEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
         cleanup_player(state, &self.player);
     }
 }
@@ -562,15 +575,21 @@ impl CleanupEvent for wit_event::BlockIgniteEvent {
 }
 
 impl CleanupEvent for wit_event::BlockFromToEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::BlockFormEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::BlockFadeEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::BlockDispenseEvent {
@@ -578,19 +597,27 @@ impl CleanupEvent for wit_event::BlockDispenseEvent {
 }
 
 impl CleanupEvent for wit_event::BlockExplodeEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::BlockPhysicsEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::BlockPistonExtendEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::BlockPistonRetractEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::NotePlayEvent {
@@ -599,12 +626,15 @@ impl CleanupEvent for wit_event::NotePlayEvent {
 
 impl CleanupEvent for wit_event::SignChangeEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
         cleanup_player(state, &self.player);
     }
 }
 
 impl CleanupEvent for wit_event::SpongeAbsorbEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::TntPrimeEvent {
@@ -691,6 +721,7 @@ impl CleanupEvent for wit_event::WorldSaveEvent {
 
 impl CleanupEvent for wit_event::InventoryOpenEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
         cleanup_player(state, &self.player);
     }
 }
@@ -750,7 +781,9 @@ impl CleanupEvent for wit_event::InventoryInteractEvent {
 }
 
 impl CleanupEvent for wit_event::InventoryMoveItemEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::InventoryPickupItemEvent {
@@ -858,15 +891,20 @@ impl CleanupEvent for wit_event::MapInitializeEvent {
 }
 
 impl CleanupEvent for wit_event::HangingBreakEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::HangingBreakByEntityEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::HangingPlaceEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
         if let Some(res) = &self.player {
             cleanup_player(state, res);
         }
@@ -1069,11 +1107,15 @@ impl CleanupEvent for wit_event::EntityChangeBlockEvent {
 }
 
 impl CleanupEvent for wit_event::EntityDamageByBlockEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::EntityDamageByEntityEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+    }
 }
 
 impl CleanupEvent for wit_event::EntityDropItemEvent {

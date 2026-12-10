@@ -221,6 +221,10 @@ interface server {
         /// If a world with the given name already exists, it will be returned.
         create-world: async func(name: string, dimension: dimension) -> %world;
 
+        /// Creates or loads a world by its name, dimension, and optional custom seed.
+        /// If a world with the given name already exists, it will be returned.
+        create-world-with-seed: async func(name: string, dimension: dimension, seed: option<s64>) -> %world;
+
         /// Unloads and saves a world by its name or dimension.
         /// Returns an error if the world cannot be found, is the primary/default world, or still has players inside.
         unload-world: async func(name: string) -> result<_, string>;

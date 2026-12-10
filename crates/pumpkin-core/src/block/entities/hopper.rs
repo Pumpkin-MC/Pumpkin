@@ -446,6 +446,7 @@ impl HopperBlockEntity {
                 }
                 if world.cancelled_by_plugin(|| {
                     InventoryMoveItemEvent::new(
+                        world.clone(),
                         *pos_up,
                         self.position,
                         item.item.registry_key.to_string(),
@@ -578,6 +579,7 @@ impl HopperBlockEntity {
             }
             if world.cancelled_by_plugin(|| {
                 InventoryMoveItemEvent::new(
+                    world.clone(),
                     self.position,
                     target_pos,
                     item.item.registry_key.to_string(),

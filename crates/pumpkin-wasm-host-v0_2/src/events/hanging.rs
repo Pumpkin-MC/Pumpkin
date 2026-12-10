@@ -13,8 +13,12 @@ use pumpkin_wasm_host_common::state::PluginHostState;
 impl ToFromWasmEvent for HangingBreakEvent {
     type Wit = HangingBreakEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.entity.get_entity().world.load_full())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             entity_id: self.entity.get_entity().entity_id,
             remover_entity_id: self.remover.as_ref().map(|r| r.get_entity().entity_id),
             cancelled: self.cancelled,
@@ -34,8 +38,12 @@ impl ToFromWasmEvent for HangingBreakEvent {
 impl ToFromWasmEvent for HangingBreakByEntityEvent {
     type Wit = HangingBreakByEntityEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.entity.get_entity().world.load_full())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             entity_id: self.entity.get_entity().entity_id,
             remover_entity_id: self.remover.get_entity().entity_id,
             cancelled: self.cancelled,
@@ -56,12 +64,16 @@ impl ToFromWasmEvent for HangingPlaceEvent {
     type Wit = HangingPlaceEventData;
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.entity.get_entity().world.load_full())
+            .expect("failed to add world resource");
         let player = self
             .player
             .as_ref()
             .map(|p| state.add(p.clone()).expect("failed to add player resource"));
 
         Self::Wit {
+            target_world,
             entity_id: self.entity.get_entity().entity_id,
             player,
             block_pos: to_wasm_block_position(self.block_pos),
