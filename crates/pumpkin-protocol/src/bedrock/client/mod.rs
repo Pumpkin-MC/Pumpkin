@@ -3,6 +3,7 @@
 pub mod add_actor;
 pub mod add_item_actor;
 pub mod add_player;
+pub mod automation_client_connect;
 pub mod available_commands;
 pub mod biome_definition_list;
 pub mod block_actor_data;
@@ -11,6 +12,7 @@ pub mod boss_event;
 pub mod change_dimension;
 pub mod chunk_radius_updated;
 pub mod client_cache_miss_response;
+pub mod command_output;
 pub mod common;
 pub mod container_open;
 pub mod container_set_data;

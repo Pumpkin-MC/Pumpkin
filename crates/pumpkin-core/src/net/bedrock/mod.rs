@@ -968,7 +968,7 @@ impl BedrockClient {
     }
 
     /// Reports whether the primary packet was queued, even if a hook queued extra packets.
-    pub(super) fn try_queue_packet_data(&self, packet_data: Bytes) -> bool {
+    pub(crate) fn try_queue_packet_data(&self, packet_data: Bytes) -> bool {
         self.try_enqueue_packet_data_inner(packet_data, true, true)
     }
 
