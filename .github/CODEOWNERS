@@ -72,13 +72,6 @@
 /docker-compose.yml                                                         @Snowiiii
 /egg-pumpkin.json                                                           @Snowiiii
 
-# --- Plugin API fixtures (keep below general tests and documentation rules) ---
-/crates/pumpkin-plugin-api-v0_2/tests/fixture/                              @Phoenixxo @quantumsegfault
-/crates/pumpkin-wasm-host/tests/plugin_api.rs                               @Phoenixxo @quantumsegfault
-/crates/pumpkin-wasm-host/tests/plugin_api/                                 @Phoenixxo @quantumsegfault
-/.github/scripts/plugin_api_coverage.py                                     @Phoenixxo @quantumsegfault
-/docs/PLUGIN_API_TESTING.md                                                 @Phoenixxo @quantumsegfault
-
 # --- Bedrock (keep below Networking and Plugins rules it refines) ---
 /assets/bedrock/                                                            @Pumpkin-MC/bedrock
 /assets/en_us_bedrock.lang                                                  @Pumpkin-MC/bedrock
