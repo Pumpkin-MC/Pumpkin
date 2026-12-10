@@ -1,10 +1,11 @@
 use pumpkin_data::{
-    Block, block_properties::OakTrapdoorLikeProperties, item::Item, item_stack::ItemStack,
+    Block, Enchantment, block_properties::OakTrapdoorLikeProperties, entity::EntityType,
+    item::Item, item_stack::ItemStack,
 };
 use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::{
     GameMode, Hand, PermissionLvl,
-    math::{position::BlockPos, vector3::Vector3},
+    math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
 };
 
 use crate::server::server_test_manager::server_world;
@@ -108,6 +109,58 @@ pub(super) async fn test_shulker_box_open_blocked(test: GameTestContext) -> Game
     )?;
     real_player.close_handled_screen();
     test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_mining_infested_stone_releases_silverfish(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 4, 5).await?;
+    let stone = BlockPos::new(2, 1, 2);
+    test.execute_command(&stone, "fill ~-2 ~-1 ~-2 ~2 ~2 ~2 oak_planks hollow")
+        .await?;
+    let miner = test
+        .spawn_simulated_player("Miner", Vector3::new(1.5, 1.0, 2.5), GameMode::Survival)
+        .await?;
+    miner.set_permission_level(PermissionLvl::Four)?;
+    let world = server_world(&test)?;
+    let player = world
+        .get_player_by_id(miner.entity_id())
+        .ok_or_else(|| test.fail("Miner is missing"))?;
+    let position = test.absolute_pos(&stone);
+
+    let pickaxe = ItemStack::new(1, &Item::IRON_PICKAXE);
+    let mut silk = pickaxe.clone();
+    silk.add_enchantment(&Enchantment::SILK_TOUCH, 1);
+    miner.set_held_item(Hand::Right, silk)?;
+    test.set_block_default(&stone, &Block::INFESTED_STONE)
+        .await?;
+    test.assert_true(player.break_block(&position), "Silk Touch mining failed")?;
+    test.assert_entity_not_present("minecraft:silverfish")
+        .await?;
+
+    miner.set_held_item(Hand::Right, pickaxe)?;
+    test.set_block_default(&stone, &Block::INFESTED_STONE)
+        .await?;
+    test.assert_true(player.break_block(&position), "Mining failed")?;
+    let released = world.get_entities_of_type_at_box(&BoundingBox::from_block(&position), |kind| {
+        kind == &EntityType::SILVERFISH
+    });
+    let [silverfish] = released.as_slice() else {
+        return Err(test.fail_at(&stone, "Expected exactly one silverfish at the mined block"));
+    };
+    let id = silverfish.get_entity().entity_id;
+    let initial_health = player.living_entity.health.load();
+    test.succeed_when(move |test| {
+        let player = player.clone();
+        async move {
+            test.assert_true(
+                player.living_entity.health.load() < initial_health
+                    && player.living_entity.get_last_hurt_by_mob_id() == Some(id),
+                "Expected the miner to take damage and remember the released silverfish as its attacker",
+            )
+        }
+    })?;
     Ok(())
 }
 

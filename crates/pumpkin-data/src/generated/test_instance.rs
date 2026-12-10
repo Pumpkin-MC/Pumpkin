@@ -366,6 +366,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:minecart_dismounts_beside_its_motion" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/minecart_dismounts_beside_its_motion.json"
         )),
+        "pumpkin:mining_infested_stone_releases_silverfish" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/mining_infested_stone_releases_silverfish.json"
+        )),
         "pumpkin:note_block_instrument_and_power" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/note_block_instrument_and_power.json"
         )),
@@ -853,6 +856,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:loot_entity_context_and_nested_tables",
         "pumpkin:minecart_carries_chest_boat_to_hopper",
         "pumpkin:minecart_dismounts_beside_its_motion",
+        "pumpkin:mining_infested_stone_releases_silverfish",
         "pumpkin:note_block_instrument_and_power",
         "pumpkin:note_block_instruments_bone_iron_soul_pumpkin",
         "pumpkin:note_block_instruments_clay_gold_wool_ice",
