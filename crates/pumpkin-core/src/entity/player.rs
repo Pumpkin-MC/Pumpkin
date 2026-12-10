@@ -6495,9 +6495,14 @@ impl Player {
             statistics::CustomStatistic::Drop,
             item_stack.item_count as i32,
         );
+        let world = self.world();
+        world.spawn_entity(self.create_dropped_item(&world, item_stack));
+    }
+
+    fn create_dropped_item(&self, world: &Arc<World>, item_stack: ItemStack) -> Arc<ItemEntity> {
         let item_pos = self.living_entity.entity.pos.load()
             + Vector3::new(0.0, self.living_entity.entity.get_eye_height() - 0.3, 0.0);
-        let entity = Entity::new(self.world(), item_pos, &EntityType::ITEM);
+        let entity = Entity::new(world.clone(), item_pos, &EntityType::ITEM);
 
         let pitch = f64::from(self.living_entity.entity.pitch.load()).to_radians();
         let yaw = f64::from(self.living_entity.entity.yaw.load()).to_radians();
@@ -6516,10 +6521,9 @@ impl Player {
         );
 
         // TODO: Merge stacks together
-        let item_entity = Arc::new(ItemEntity::new_with_velocity(
+        Arc::new(ItemEntity::new_with_velocity(
             entity, item_stack, velocity, 40,
-        ));
-        self.world().spawn_entity(item_entity);
+        ))
     }
 
     pub fn drop_held_item(&self, drop_stack: bool) {
@@ -7156,16 +7160,18 @@ impl Player {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
 
-        let window_type = {
+        let (window_type, close_drop) = {
             let mut handler = current_screen_handler
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let wt = handler.window_type();
             handler.on_closed(self);
-            wt
+            (wt, handler.take_close_drop())
         };
 
-        let world = self.living_entity.entity.world.load();
+        let world = self.world();
+        let close_drop =
+            (!close_drop.is_empty()).then(|| self.create_dropped_item(&world, close_drop));
         let server = world.server.upgrade();
         if let Some(server) = server
             && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
@@ -7195,6 +7201,9 @@ impl Player {
             self.player_screen_handler.clone();
         self.open_container_pos.store(None);
         self.bedrock_mount_screen.store(None);
+        if let Some(close_drop) = close_drop {
+            world.spawn_entity(close_drop);
+        }
     }
 
     pub fn on_screen_handler_opened<T: ScreenHandler + ?Sized>(

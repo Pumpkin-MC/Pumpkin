@@ -1,5 +1,6 @@
 use pumpkin_data::{
     Block, block_properties::OakTrapdoorLikeProperties, item::Item, item_stack::ItemStack,
+    statistic::StatisticCategory,
 };
 use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_util::{
@@ -108,5 +109,64 @@ pub(super) async fn test_shulker_box_open_blocked(test: GameTestContext) -> Game
     )?;
     real_player.close_handled_screen();
     test.succeed();
+    Ok(())
+}
+
+pub(super) async fn test_beacon_payment_on_removal(test: GameTestContext) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let beacon = BlockPos::new(3, 1, 2);
+    test.set_block_default(&beacon, &Block::BEACON).await?;
+
+    let player = test
+        .spawn_simulated_player(
+            "BeaconTester",
+            Vector3::new(1.5, 1.0, 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let real_player = server_world(&test)?
+        .get_player_by_name(player.name())
+        .ok_or_else(|| pumpkin_gametest::GameTestError::World("Missing simulated player".into()))?;
+    let absolute_beacon = test.absolute_pos(&beacon);
+    player.set_selected_hotbar_slot(0)?;
+    player.use_block(&absolute_beacon, Hand::Right)?;
+    test.assert_true(
+        real_player.open_container_pos.load() == Some(absolute_beacon),
+        "The beacon menu did not open",
+    )?;
+    player.set_held_item(Hand::Right, ItemStack::new(1, &Item::IRON_INGOT))?;
+    let moved = {
+        let handler = real_player
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        let mut handler = handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        handler.quick_move(real_player.as_ref(), 28)
+    };
+    test.assert_true(
+        moved.item == &Item::IRON_INGOT,
+        "Payment did not enter the menu",
+    )?;
+
+    test.set_block_default(&beacon, &Block::AIR).await?;
+    test.succeed_when(move |test| {
+        let player = real_player.clone();
+        async move {
+            test.assert_true(
+                player.open_container_pos.load().is_none(),
+                "Removing the beacon left its payment menu open",
+            )?;
+            test.assert_item_entity_count("minecraft:iron_ingot", &BlockPos::new(1, 2, 2), 2.0, 1)
+                .await?;
+            test.assert_true(
+                player.get_stat(StatisticCategory::Dropped, i32::from(Item::IRON_INGOT.id)) == 0,
+                "Returning the payment counted as a manual drop",
+            )
+        }
+    })?;
     Ok(())
 }
