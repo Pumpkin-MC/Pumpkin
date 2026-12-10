@@ -15,7 +15,6 @@ macro_rules! define_bindings {
             pumpkin_native_wit::bindgen!({
                 path: "../pumpkin-plugin-wit/v0.2",
                 world: "plugin",
-                concurrent: true,
                 store_data: crate::state::PluginHostState,
                 imports: { $($imports)* },
             });

@@ -1,4 +1,4 @@
-//! Concurrent (`StoreMode::Concurrent`) runtime bridge for native WIT plugins.
+//! Concurrent runtime bridge for native WIT plugins.
 //!
 //! Executes synchronous native exports on  Tokio's blocking pool while the Wasmtime `Store` stays
 //! inside `Store::run_concurrent`. Host imports from both export threads and arbitrary plugin

@@ -5,7 +5,7 @@ use wasmtime::{Cache, CacheConfig, Engine, component::Component, component::Link
 use wasmtime_wasi::{FsPerms, WasiCtxBuilder, sockets::SocketAddrUse};
 
 use crate::{
-    concurrent_store::{self, LegacySyncReentry, StoreMode},
+    concurrent_store::{self, LegacySyncReentry},
     plugin::{PluginInitError, WasmPlugin, scan_component_names},
     scheduler::TaskScheduler,
     signature,
@@ -100,7 +100,7 @@ impl PluginRuntime {
         path.pop();
         path.push("cache");
 
-        let engine = new_engine(&path, StoreMode::Concurrent)?;
+        let engine = new_engine(&path)?;
 
         let linker = setup_linker(&engine).map_err(PluginInitError::LinkerSetupFailed)?;
 
@@ -161,7 +161,6 @@ impl PluginRuntime {
             store,
             self.legacy_sync_reentry.clone(),
             Arc::clone(&self.store_spawner),
-            StoreMode::Concurrent,
         )
         .await
         .map_err(PluginInitError::InstantiationFailed)?;
@@ -245,14 +244,10 @@ pub async fn init_native_plugin<P: AsRef<Path>>(
         let (plugin, store) = crate::load_native_plugin(engine, path)?;
         let plugin = Arc::new(plugin);
 
-        let store = concurrent_store::start_legacy_store(
-            store,
-            legacy_sync_reentry.clone(),
-            store_spawner,
-            StoreMode::Concurrent,
-        )
-        .await
-        .map_err(PluginInitError::InstantiationFailed)?;
+        let store =
+            concurrent_store::start_legacy_store(store, legacy_sync_reentry.clone(), store_spawner)
+                .await
+                .map_err(PluginInitError::InstantiationFailed)?;
 
         plugin.attach_concurrent_store(Arc::new(StoreHandleConcurrentRunner(store.handle())));
 
@@ -356,14 +351,12 @@ fn plugin_api_version(wasm_bytes: &[u8]) -> Result<String, PluginInitError> {
     inspect_plugin(wasm_bytes).map(|(api_version, _)| api_version)
 }
 
-/// Builds the engine for one store mode, with the settings every plugin engine shares.
-fn new_engine(cache_dir: &Path, mode: StoreMode) -> Result<Engine, PluginInitError> {
+/// Builds the engine with component concurrency enabled.
+fn new_engine(cache_dir: &Path) -> Result<Engine, PluginInitError> {
     let mut config = wasmtime::Config::new();
     config.wasm_component_model(true);
-    if mode == StoreMode::Concurrent {
-        config.wasm_component_model_async(true);
-    }
-    config.concurrency_support(mode == StoreMode::Concurrent);
+    config.wasm_component_model_async(true);
+    config.concurrency_support(true);
 
     let mut cache_config = CacheConfig::new();
     cache_config.with_directory(cache_dir);

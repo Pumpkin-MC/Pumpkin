@@ -1095,7 +1095,7 @@ pub fn prepare_plugin(
 
 /// Loads a native (`cdylib`) WIT plugin library and allocates its backing Wasmtime `Store`.
 ///
-/// The caller must start the returned `Store` in `StoreMode::Concurrent`, attach a
+/// The caller must start the returned `Store`, attach a
 /// [`pumpkin_native_wit::ConcurrentStoreRunner`] via [`Plugin::attach_concurrent_store`], and then
 /// invoke [`Plugin::call_init_plugin`] and [`Plugin::call_get_metadata`].
 pub fn load_native_plugin(

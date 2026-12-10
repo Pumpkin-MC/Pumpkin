@@ -5,7 +5,7 @@ mod policy;
 mod spawn;
 
 pub use executor::{
-    LegacyGuestScope, LegacyStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle, StoreMode,
+    LegacyGuestScope, LegacyStore, StoreDataMut, StoreExecutor, StoreFuture, StoreHandle,
 };
 pub use lifecycle::{DriverError, DriverJoin, DriverState};
 pub use policy::{LegacySyncReentry, StorePolicy};
@@ -42,7 +42,7 @@ mod tests {
 
     use super::{
         DriverError, DriverState, LegacyStore, LegacySyncReentry, MAX_SYNC_REENTRY_DEPTH,
-        RuntimeSpawner, SpawnError, SpawnFuture, StoreMode,
+        RuntimeSpawner, SpawnError, SpawnFuture,
     };
 
     struct TestHostState;
@@ -126,28 +126,23 @@ mod tests {
     struct TestStore(Arc<LegacyStore<TestHostState>>);
 
     impl TestStore {
-        async fn new(store: Store<TestHostState>, mode: StoreMode) -> Self {
-            Self::with_policy(store, LegacySyncReentry::new(), mode).await
+        async fn new(store: Store<TestHostState>) -> Self {
+            Self::with_policy(store, LegacySyncReentry::new()).await
         }
 
-        async fn with_policy(
-            store: Store<TestHostState>,
-            policy: LegacySyncReentry,
-            mode: StoreMode,
-        ) -> Self {
+        async fn with_policy(store: Store<TestHostState>, policy: LegacySyncReentry) -> Self {
             let spawner = Arc::new(TestSpawner {
                 runtime: tokio::runtime::Handle::current(),
             });
-            Self::with_spawner(store, policy, spawner, mode).await
+            Self::with_spawner(store, policy, spawner).await
         }
 
         async fn with_spawner(
             store: Store<TestHostState>,
             policy: LegacySyncReentry,
             spawner: Arc<dyn RuntimeSpawner>,
-            mode: StoreMode,
         ) -> Self {
-            let executor = LegacyStore::start(store, policy, spawner, mode)
+            let executor = LegacyStore::start(store, policy, spawner)
                 .await
                 .expect("start test Store driver");
             Self(Arc::new(executor))
@@ -162,37 +157,29 @@ mod tests {
         }
     }
 
-    const MODES: [StoreMode; 1] = [StoreMode::Concurrent];
-
-    fn test_engine(mode: StoreMode) -> Engine {
+    fn test_engine() -> Engine {
         let mut config = Config::new();
         config.wasm_component_model(true);
-        if mode == StoreMode::Concurrent {
-            config.wasm_component_model_async(true);
-        }
-        config.concurrency_support(mode == StoreMode::Concurrent);
+        config.wasm_component_model_async(true);
+        config.concurrency_support(true);
         Engine::new(&config).expect("test engine")
     }
 
-    fn test_store(mode: StoreMode) -> Store<TestHostState> {
-        Store::new(&test_engine(mode), TestHostState)
+    fn test_store() -> Store<TestHostState> {
+        Store::new(&test_engine(), TestHostState)
     }
 
-    async fn legacy_store(
-        store: Store<TestHostState>,
-        policy: &LegacySyncReentry,
-        mode: StoreMode,
-    ) -> TestStore {
-        TestStore::with_policy(store, policy.clone(), mode).await
+    async fn legacy_store(store: Store<TestHostState>, policy: &LegacySyncReentry) -> TestStore {
+        TestStore::with_policy(store, policy.clone()).await
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn root_admission_lifecycle_scenario(mode: StoreMode) {
+    async fn root_admission_lifecycle_scenario() {
         let policy = LegacySyncReentry::new();
-        let holding_store = legacy_store(test_store(mode), &policy, mode).await;
-        let first_store = legacy_store(test_store(mode), &policy, mode).await;
-        let second_store = legacy_store(test_store(mode), &policy, mode).await;
-        let third_store = legacy_store(test_store(mode), &policy, mode).await;
+        let holding_store = legacy_store(test_store(), &policy).await;
+        let first_store = legacy_store(test_store(), &policy).await;
+        let second_store = legacy_store(test_store(), &policy).await;
+        let third_store = legacy_store(test_store(), &policy).await;
         let holding_started = Arc::new(Notify::new());
         let release_holding = Arc::new(Notify::new());
         let holding_completed = Arc::new(Notify::new());
@@ -309,14 +296,9 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn legacy_root_admission_is_fifo_and_cancellation_safe_across_domains() {
-        for mode in MODES {
-            timeout(
-                Duration::from_secs(10),
-                root_admission_lifecycle_scenario(mode),
-            )
+        timeout(Duration::from_secs(10), root_admission_lifecycle_scenario())
             .await
             .expect("root admission lifecycle scenario timed out");
-        }
     }
 
     fn host_call_component(async_functions: bool) -> Vec<u8> {
@@ -501,8 +483,8 @@ mod tests {
         component.finish()
     }
 
-    async fn shutdown_waits_for_in_flight_guest_call_and_rejects_new_work(mode: StoreMode) {
-        let store = TestStore::new(test_store(mode), mode).await;
+    async fn shutdown_waits_for_in_flight_guest_call_and_rejects_new_work() {
+        let store = TestStore::new(test_store()).await;
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
 
@@ -547,7 +529,7 @@ mod tests {
     }
 
     async fn shutdown_waits_for_background_component_call() {
-        let engine = test_engine(StoreMode::Concurrent);
+        let engine = test_engine();
         let component = Component::new(&engine, host_call_component(true)).expect("test component");
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -578,7 +560,7 @@ mod tests {
         let run = instance
             .get_typed_func::<(), ()>(&mut wasm_store, "run")
             .expect("run export");
-        let store = TestStore::new(wasm_store, StoreMode::Concurrent).await;
+        let store = TestStore::new(wasm_store).await;
 
         // Return from the setup call while the component call is still pending.
         store
@@ -606,14 +588,13 @@ mod tests {
         );
     }
 
-    async fn explicit_discard_drains_accepted_work(mode: StoreMode) {
+    async fn explicit_discard_drains_accepted_work() {
         let spawner = Arc::new(TestSpawner {
             runtime: tokio::runtime::Handle::current(),
         });
-        let executor =
-            LegacyStore::start(test_store(mode), LegacySyncReentry::new(), spawner, mode)
-                .await
-                .expect("start test Store driver");
+        let executor = LegacyStore::start(test_store(), LegacySyncReentry::new(), spawner)
+            .await
+            .expect("start test Store driver");
         let handle = executor.handle();
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -651,14 +632,13 @@ mod tests {
         assert_eq!(handle.state(), DriverState::Stopped);
     }
 
-    async fn owner_drop_drains_accepted_work(mode: StoreMode) {
+    async fn owner_drop_drains_accepted_work() {
         let spawner = Arc::new(TestSpawner {
             runtime: tokio::runtime::Handle::current(),
         });
-        let executor =
-            LegacyStore::start(test_store(mode), LegacySyncReentry::new(), spawner, mode)
-                .await
-                .expect("start test Store driver");
+        let executor = LegacyStore::start(test_store(), LegacySyncReentry::new(), spawner)
+            .await
+            .expect("start test Store driver");
         let handle = executor.handle();
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
@@ -700,12 +680,11 @@ mod tests {
         );
 
         let executor = LegacyStore::start(
-            test_store(mode),
+            test_store(),
             LegacySyncReentry::new(),
             Arc::new(TestSpawner {
                 runtime: tokio::runtime::Handle::current(),
             }),
-            mode,
         )
         .await
         .expect("start test Store driver");
@@ -764,12 +743,11 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn active_context_recursion_is_bounded_and_releases_admission() {
         timeout(Duration::from_secs(10), async {
-            let mode = StoreMode::Concurrent;
             for blocking in [false, true] {
                 {
                     let policy = LegacySyncReentry::new();
-                    let driver = legacy_store(test_store(mode), &policy, mode).await;
-                    let unrelated = legacy_store(test_store(mode), &policy, mode).await;
+                    let driver = legacy_store(test_store(), &policy).await;
+                    let unrelated = legacy_store(test_store(), &policy).await;
                     nested_active_context_call(driver.clone(), 2, blocking)
                         .await
                         .expect("bounded callbacks should complete");
@@ -801,23 +779,21 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_drains_accepted_work() {
         timeout(Duration::from_secs(10), async {
-            for mode in MODES {
-                shutdown_waits_for_in_flight_guest_call_and_rejects_new_work(mode).await;
-                explicit_discard_drains_accepted_work(mode).await;
-                owner_drop_drains_accepted_work(mode).await;
-            }
+            shutdown_waits_for_in_flight_guest_call_and_rejects_new_work().await;
+            explicit_discard_drains_accepted_work().await;
+            owner_drop_drains_accepted_work().await;
+
             shutdown_waits_for_background_component_call().await;
         })
         .await
         .expect("Store shutdown scenarios timed out");
     }
 
-    async fn startup_task_loss_is_reported(mode: StoreMode) {
+    async fn startup_task_loss_is_reported() {
         let started = LegacyStore::start(
-            test_store(mode),
+            test_store(),
             LegacySyncReentry::new(),
             Arc::new(DroppingSpawner),
-            mode,
         )
         .await;
         let Err(error) = started else {
@@ -826,16 +802,15 @@ mod tests {
         assert!(error.to_string().contains("ended without reporting"));
     }
 
-    async fn active_driver_task_loss_is_reported(mode: StoreMode) {
+    async fn active_driver_task_loss_is_reported() {
         let driver_abort = Arc::new(Mutex::new(None));
         let spawner = Arc::new(AbortRecordingSpawner {
             runtime: tokio::runtime::Handle::current(),
             driver_abort: Arc::clone(&driver_abort),
         });
-        let executor =
-            LegacyStore::start(test_store(mode), LegacySyncReentry::new(), spawner, mode)
-                .await
-                .expect("start test Store driver");
+        let executor = LegacyStore::start(test_store(), LegacySyncReentry::new(), spawner)
+            .await
+            .expect("start test Store driver");
         let handle = executor.handle();
         let started = Arc::new(Notify::new());
         let never_release = Arc::new(Notify::new());
@@ -880,8 +855,8 @@ mod tests {
         );
     }
 
-    async fn driver_panic_is_reported(mode: StoreMode) {
-        let store = TestStore::new(test_store(mode), mode).await;
+    async fn driver_panic_is_reported() {
+        let store = TestStore::new(test_store()).await;
         let handle = store.handle();
         let call_error = timeout(
             Duration::from_secs(2),
@@ -909,8 +884,8 @@ mod tests {
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn owned_resource_lifecycle_retires_store_on_trap(mode: StoreMode) {
-        let engine = test_engine(mode);
+    async fn owned_resource_lifecycle_retires_store_on_trap() {
+        let engine = test_engine();
         let component =
             Component::new(&engine, owned_resource_component()).expect("test component");
         let resource_drops = Arc::new(AtomicUsize::new(0));
@@ -962,7 +937,6 @@ mod tests {
             Arc::new(TestSpawner {
                 runtime: tokio::runtime::Handle::current(),
             }),
-            mode,
         )
         .await
         .expect("start test Store driver");
@@ -1087,19 +1061,17 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn terminal_failure_is_retained() {
-        for mode in MODES {
-            terminal_failure_scenario(mode).await;
-        }
+        terminal_failure_scenario().await;
     }
 
-    async fn terminal_failure_scenario(mode: StoreMode) {
-        startup_task_loss_is_reported(mode).await;
-        active_driver_task_loss_is_reported(mode).await;
-        driver_panic_is_reported(mode).await;
-        owned_resource_lifecycle_retires_store_on_trap(mode).await;
+    async fn terminal_failure_scenario() {
+        startup_task_loss_is_reported().await;
+        active_driver_task_loss_is_reported().await;
+        driver_panic_is_reported().await;
+        owned_resource_lifecycle_retires_store_on_trap().await;
         shutdown_does_not_hide_terminal_failure();
 
-        let store = TestStore::new(test_store(mode), mode).await;
+        let store = TestStore::new(test_store()).await;
         let handle = store.handle();
         let shutdown_error = store
             .shutdown(|_| {

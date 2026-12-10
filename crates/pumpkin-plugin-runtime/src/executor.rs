@@ -1,6 +1,6 @@
 use std::{
     any::Any,
-    collections::{HashMap, VecDeque},
+    collections::VecDeque,
     future::{Future, poll_fn},
     ops::Deref,
     panic::{AssertUnwindSafe, catch_unwind},
@@ -123,16 +123,6 @@ impl NativeExportPool {
             }
         }
     }
-}
-
-/// How a Store's guest calls are driven.
-///
-/// A Store takes its mode from the `Engine` it was created on, so both must agree.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum StoreMode {
-    /// Calls run as tasks in Wasmtime's concurrent event loop, on an engine with concurrency
-    /// support. Host imports reach the guest through the event loop instead of nesting calls.
-    Concurrent,
 }
 
 pub type StoreFuture<'a, R> = Pin<Box<dyn Future<Output = wasmtime::Result<R>> + Send + 'a>>;
@@ -259,11 +249,11 @@ where
     }
 }
 
-struct GuestStoreCall<T, F, R> {
+struct GuestStoreCall<F, R> {
     call: F,
     result: oneshot::Sender<wasmtime::Result<R>>,
     context: ReentryContext,
-    reentry: Arc<ReentryState<T>>,
+    reentry: Arc<ReentryState>,
     guest_call_failure: Arc<GuestCallFailure>,
     root_admission: Option<RootAdmissionGuard>,
 }
@@ -283,16 +273,20 @@ impl GuestCallFailure {
     }
 }
 
-impl<T, F, R> GuestStoreCall<T, F, R>
+impl<F, R> GuestStoreCall<F, R>
 where
-    T: Send + 'static,
-    F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
     R: Send + 'static,
 {
-    async fn execute<'a>(
+    async fn execute<'a, T>(
         self,
         make_scope: impl FnOnce(Arc<GuestCallFailure>) -> LegacyGuestScope<'a, T>,
-    ) -> wasmtime::Result<()> {
+    ) -> wasmtime::Result<()>
+    where
+        T: Send + 'static,
+        F: for<'scope> FnOnce(LegacyGuestScope<'scope, T>) -> StoreFuture<'scope, R>
+            + Send
+            + 'static,
+    {
         let Self {
             call,
             result,
@@ -323,7 +317,7 @@ where
     }
 }
 
-impl<T, F, R> GuestStoreJob<T> for GuestStoreCall<T, F, R>
+impl<T, F, R> GuestStoreJob<T> for GuestStoreCall<F, R>
 where
     T: Send + 'static,
     F: for<'a> FnOnce(LegacyGuestScope<'a, T>) -> StoreFuture<'a, R> + Send + 'static,
@@ -334,16 +328,12 @@ where
     }
 }
 
-enum LegacyGuestAccess<'a, T: 'static> {
-    Concurrent(&'a Accessor<T>),
-}
-
 /// Capability available while one synchronous legacy guest call is active.
 ///
 /// Store data may only be borrowed by a synchronous closure. The underlying
 /// Wasmtime Store context is never exposed outside this crate.
 pub struct LegacyGuestScope<'a, T: 'static> {
-    access: LegacyGuestAccess<'a, T>,
+    accessor: &'a Accessor<T>,
     guest_call_failure: Arc<GuestCallFailure>,
 }
 
@@ -356,25 +346,21 @@ where
         guest_call_failure: Arc<GuestCallFailure>,
     ) -> Self {
         Self {
-            access: LegacyGuestAccess::Concurrent(accessor),
+            accessor,
             guest_call_failure,
         }
     }
     #[cfg(test)]
     pub(crate) const fn accessor(&self) -> &'a Accessor<T> {
-        match &self.access {
-            LegacyGuestAccess::Concurrent(accessor) => accessor,
-        }
+        self.accessor
     }
 
     pub fn with<R>(&mut self, call: impl for<'store> FnOnce(StoreDataMut<'store, T>) -> R) -> R {
-        match &mut self.access {
-            LegacyGuestAccess::Concurrent(accessor) => accessor.with(|mut access| {
-                call(StoreDataMut {
-                    data: access.data_mut(),
-                })
-            }),
-        }
+        self.accessor.with(|mut access| {
+            call(StoreDataMut {
+                data: access.data_mut(),
+            })
+        })
     }
 
     pub async fn call<Params, Return>(
@@ -389,11 +375,7 @@ where
         if let Some(message) = self.guest_call_failure.message() {
             return Err(wasmtime::Error::msg(message));
         }
-        let result = match &mut self.access {
-            LegacyGuestAccess::Concurrent(accessor) => {
-                function.call_concurrent(&**accessor, params).await
-            }
-        };
+        let result = function.call_concurrent(self.accessor, params).await;
         if let Err(error) = &result {
             self.guest_call_failure.record(error);
         }
@@ -412,11 +394,9 @@ where
         Params: ComponentNamedList + Lower + 'static,
         Return: ComponentNamedList + Lift + 'static,
     {
-        let function = match &self.access {
-            LegacyGuestAccess::Concurrent(accessor) => {
-                accessor.with(|access| function.typed::<Params, Return>(access))?
-            }
-        };
+        let function = self
+            .accessor
+            .with(|access| function.typed::<Params, Return>(access))?;
         self.call(function, params).await
     }
 
@@ -433,31 +413,29 @@ where
         if let Some(message) = self.guest_call_failure.message() {
             return Err(wasmtime::Error::msg(message));
         }
-        let result = match &self.access {
-            LegacyGuestAccess::Concurrent(_) => {
-                let context = ReentryContext::current();
-                let (tx, rx) = oneshot::channel();
-                let job: NativeExportJob = Box::new(move || {
-                    let outcome = catch_unwind(AssertUnwindSafe(move || match context {
-                        Some(ctx) => sync_scope(ctx, call),
-                        None => call(),
-                    }))
-                    .unwrap_or_else(|payload| {
-                        Err(wasmtime::Error::msg(format!(
-                            "Native WIT guest export panicked: {}",
-                            panic_message(&*payload)
-                        )))
-                    });
-                    let _ = tx.send(outcome);
+        let result = {
+            let context = ReentryContext::current();
+            let (tx, rx) = oneshot::channel();
+            let job: NativeExportJob = Box::new(move || {
+                let outcome = catch_unwind(AssertUnwindSafe(move || match context {
+                    Some(ctx) => sync_scope(ctx, call),
+                    None => call(),
+                }))
+                .unwrap_or_else(|payload| {
+                    Err(wasmtime::Error::msg(format!(
+                        "Native WIT guest export panicked: {}",
+                        panic_message(&*payload)
+                    )))
                 });
-                match NativeExportPool::global().submit(job) {
-                    Ok(()) => rx.await.map_err(|error| {
-                        wasmtime::Error::msg(format!("Native WIT guest export failed: {error}"))
-                    })?,
-                    Err(error) => Err(wasmtime::Error::msg(format!(
-                        "Failed to schedule native WIT guest export: {error}"
-                    ))),
-                }
+                let _ = tx.send(outcome);
+            });
+            match NativeExportPool::global().submit(job) {
+                Ok(()) => rx.await.map_err(|error| {
+                    wasmtime::Error::msg(format!("Native WIT guest export failed: {error}"))
+                })?,
+                Err(error) => Err(wasmtime::Error::msg(format!(
+                    "Failed to schedule native WIT guest export: {error}"
+                ))),
             }
         };
         if let Err(error) = &result {
@@ -491,25 +469,15 @@ enum ControlMessage {
     Discarded,
 }
 
-type ReentrySender<T> = mpsc::Sender<Box<dyn GuestStoreJob<T>>>;
-
-struct ReentryScope<T> {
-    sender: ReentrySender<T>,
-}
-
-type ReentryScopes<T> = HashMap<(u64, u64), Vec<ReentryScope<T>>>;
-
-struct ReentryState<T> {
+struct ReentryState {
     next_scope_id: AtomicU64,
-    scopes: StdMutex<ReentryScopes<T>>,
     active_contexts: StdMutex<Vec<(u64, ReentryContext)>>,
 }
 
-impl<T> ReentryState<T> {
+impl ReentryState {
     fn new() -> Self {
         Self {
             next_scope_id: AtomicU64::new(0),
-            scopes: StdMutex::new(HashMap::new()),
             active_contexts: StdMutex::new(Vec::new()),
         }
     }
@@ -517,7 +485,7 @@ impl<T> ReentryState<T> {
     fn enter_active_context(
         self: &Arc<Self>,
         context: ReentryContext,
-    ) -> ActiveContextRegistration<T> {
+    ) -> ActiveContextRegistration {
         let id = self.next_scope_id.fetch_add(1, Ordering::Relaxed);
         self.active_contexts
             .lock()
@@ -559,25 +527,14 @@ impl<T> ReentryState<T> {
             contexts.remove(index);
         }
     }
-
-    fn sender_for(&self, context: ReentryContext) -> Option<ReentrySender<T>> {
-        let scopes = self
-            .scopes
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        scopes
-            .get(&(context.admission_id, context.chain_id))
-            .and_then(|scopes| scopes.last())
-            .map(|scope| scope.sender.clone())
-    }
 }
 
-struct ActiveContextRegistration<T> {
-    state: Arc<ReentryState<T>>,
+struct ActiveContextRegistration {
+    state: Arc<ReentryState>,
     id: u64,
 }
 
-impl<T> Drop for ActiveContextRegistration<T> {
+impl Drop for ActiveContextRegistration {
     fn drop(&mut self) {
         self.state.remove_active_context(self.id);
     }
@@ -590,9 +547,8 @@ struct StoreShared<T, P> {
     guest_call_failure: Arc<GuestCallFailure>,
     send_gate: Mutex<()>,
     lifecycle: Arc<Lifecycle>,
-    reentry: Arc<ReentryState<T>>,
+    reentry: Arc<ReentryState>,
     policy: P,
-    mode: StoreMode,
 }
 
 /// Cloneable submission and observation capability for one Wasmtime Store.
@@ -660,11 +616,6 @@ where
         F: for<'a> FnOnce(&'a Accessor<T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
-        if self.shared.mode != StoreMode::Concurrent {
-            return Err(wasmtime::Error::msg(
-                "run_with_accessor is only supported on concurrent Wasm plugin stores",
-            ));
-        }
         let (result, receiver) = oneshot::channel();
         self.shared
             .accessor_sender
@@ -682,11 +633,6 @@ where
         F: for<'a> FnOnce(&'a Accessor<T>) -> StoreFuture<'a, R> + Send + 'static,
         R: Send + 'static,
     {
-        if self.shared.mode != StoreMode::Concurrent {
-            return Err(wasmtime::Error::msg(
-                "run_with_accessor_blocking is only supported on concurrent Wasm plugin stores",
-            ));
-        }
         let (result, receiver) = std::sync::mpsc::sync_channel(1);
         self.shared
             .accessor_sender
@@ -771,7 +717,7 @@ where
             let admission = self.shared.policy.acquire_root().await?;
             (admission.context(), Some(admission))
         };
-        let mut job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
+        let job: Box<dyn GuestStoreJob<T>> = Box::new(GuestStoreCall {
             call,
             result,
             context,
@@ -779,19 +725,6 @@ where
             guest_call_failure: Arc::clone(&self.shared.guest_call_failure),
             root_admission,
         });
-
-        if let Some(context) = inherited_context
-            && let Some(sender) = self.shared.reentry.sender_for(context)
-        {
-            match sender.send(job).await {
-                Ok(()) => {
-                    return self
-                        .receive_result(receiver, "Wasm plugin guest call did not complete")
-                        .await;
-                }
-                Err(error) => job = error.0,
-            }
-        }
 
         let send_guard = self.shared.send_gate.lock().await;
         self.ensure_accepting("Wasm plugin store is shutting down")?;
@@ -809,10 +742,6 @@ where
     }
 
     /// Awaits host work in the active guest call's chain with the reentry depth incremented
-    ///
-    /// For [`StoreMode::Concurrent`] stores. A sequential store runs one guest call at a time, so
-    /// guest calls made from the awaited future would queue behind the active one; use
-    /// [`StoreHandle::pump_reentry`] there instead
     ///
     /// Host imports are polled by Wasmtime's own event loop, outside the guest call's task-local
     /// scope, so the context has to come from the Store's active-context registry
@@ -890,7 +819,6 @@ where
         store: Store<T>,
         policy: P,
         spawner: Arc<dyn RuntimeSpawner>,
-        mode: StoreMode,
     ) -> wasmtime::Result<Self> {
         let (sender, receiver) = mpsc::channel(STORE_QUEUE_CAPACITY);
         let (accessor_sender, accessor_receiver) = mpsc::unbounded_channel();
@@ -907,7 +835,6 @@ where
             lifecycle: Arc::clone(&lifecycle),
             reentry: Arc::new(ReentryState::new()),
             policy,
-            mode,
         });
         let (ready_sender, ready) = oneshot::channel();
         let policy_name = P::NAME;
@@ -921,7 +848,7 @@ where
         spawner
             .spawn(Box::pin(async move {
                 let mut task_guard = task_guard;
-                run_driver(
+                run_concurrent_driver(
                     store,
                     receiver,
                     accessor_receiver,
@@ -929,7 +856,6 @@ where
                     Arc::clone(&task_guard.lifecycle),
                     ready_sender,
                     policy_name,
-                    mode,
                 )
                 .await;
                 task_guard.disarm();
@@ -1113,38 +1039,6 @@ fn control_result(message: Option<&ControlMessage>) -> wasmtime::Result<()> {
         None => Err(wasmtime::Error::msg(
             "Wasm plugin store submission channel closed before shutdown",
         )),
-    }
-}
-
-#[expect(
-    clippy::too_many_arguments,
-    reason = "internal driver entrypoint forwards store channels and lifecycle handles"
-)]
-async fn run_driver<T>(
-    store: Store<T>,
-    receiver: mpsc::Receiver<StoreMessage<T>>,
-    accessor_receiver: mpsc::UnboundedReceiver<Box<dyn AccessorJob<T>>>,
-    control: mpsc::UnboundedReceiver<ControlMessage>,
-    lifecycle: Arc<Lifecycle>,
-    ready: oneshot::Sender<()>,
-    policy_name: &'static str,
-    mode: StoreMode,
-) where
-    T: Send + 'static,
-{
-    match mode {
-        StoreMode::Concurrent => {
-            run_concurrent_driver(
-                store,
-                receiver,
-                accessor_receiver,
-                control,
-                lifecycle,
-                ready,
-                policy_name,
-            )
-            .await;
-        }
     }
 }
 
@@ -1372,22 +1266,18 @@ mod tests {
     };
     use wasmtime::{Config, Engine, Store};
 
-    use super::{ControlMessage, DriverState, Lifecycle, StoreMode, run_driver};
+    use super::{ControlMessage, DriverState, Lifecycle, run_concurrent_driver};
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn submission_close_waits_for_owner_control() {
-        for mode in [StoreMode::Concurrent] {
-            submission_close_waits_for_owner_control_in(mode).await;
-        }
+        submission_close_waits_for_owner_control_in().await;
     }
 
-    async fn submission_close_waits_for_owner_control_in(mode: StoreMode) {
+    async fn submission_close_waits_for_owner_control_in() {
         let mut config = Config::new();
         config.wasm_component_model(true);
-        if mode == StoreMode::Concurrent {
-            config.wasm_component_model_async(true);
-        }
-        config.concurrency_support(mode == StoreMode::Concurrent);
+        config.wasm_component_model_async(true);
+        config.concurrency_support(true);
         let engine = Engine::new(&config).expect("test engine");
         let store = Store::new(&engine, ());
         let (sender, receiver) = mpsc::channel(1);
@@ -1395,7 +1285,7 @@ mod tests {
         let (control_sender, control_receiver) = mpsc::unbounded_channel();
         let lifecycle = Lifecycle::new();
         let (ready_sender, ready) = oneshot::channel();
-        let driver = tokio::spawn(run_driver(
+        let driver = tokio::spawn(run_concurrent_driver(
             store,
             receiver,
             accessor_receiver,
@@ -1403,7 +1293,6 @@ mod tests {
             Arc::clone(&lifecycle),
             ready_sender,
             "test",
-            mode,
         ));
 
         timeout(Duration::from_secs(10), async {
@@ -1459,14 +1348,10 @@ mod tests {
             let engine = Engine::new(&config).expect("test engine");
             let store = Store::new(&engine, ());
             let spawner = Arc::new(HandleSpawner(tokio::runtime::Handle::current()));
-            let executor = crate::StoreExecutor::start(
-                store,
-                crate::LegacySyncReentry::new(),
-                spawner,
-                StoreMode::Concurrent,
-            )
-            .await
-            .expect("start concurrent store");
+            let executor =
+                crate::StoreExecutor::start(store, crate::LegacySyncReentry::new(), spawner)
+                    .await
+                    .expect("start concurrent store");
             let handle = executor.handle();
 
             // Simulate a concurrent native export that blocks waiting on a host import which
