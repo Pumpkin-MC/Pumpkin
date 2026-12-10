@@ -23,6 +23,8 @@ pub mod dimension;
 pub mod generation;
 pub mod level;
 pub mod lighting;
+#[cfg(feature = "monitoring")]
+pub mod monitoring;
 pub mod poi;
 pub mod test_instance;
 pub mod tick;
