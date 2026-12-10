@@ -415,6 +415,7 @@ interface %world {
         get-pitch: func() -> f32;
         get-head-yaw: func() -> f32;
         /// The direction the body faces, which can lag behind the head and movement yaw.
+        /// The server does not track it for players, so it is not meaningful for them.
         get-body-yaw: func() -> f32;
 
         teleport: async func(pos: position, world-ref: %world);
