@@ -120,16 +120,22 @@ impl ToFromWasmEvent for BlockBreakEvent {
         })
     }
 
-    fn from_wasm_event(event: Event, state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_event(&event, state);
+        if let Event::BlockBreakEvent(data) = event {
+            self.block = from_wasm_block_name(&data.block);
+            self.block_position = from_wasm_block_position(data.block_pos);
+            self.exp = data.exp;
+            self.drop = data.should_drop;
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockBreakEvent(data) => Self {
-                player: data.player.map(|player| consume_player(state, &player)),
-                block: from_wasm_block_name(&data.block),
-                block_position: from_wasm_block_position(data.block_pos),
-                exp: data.exp,
-                drop: data.should_drop,
-                cancelled: data.cancelled,
-            },
+            Event::BlockBreakEvent(_) => {
+                panic!("Cannot construct BlockBreakEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -314,14 +320,19 @@ impl ToFromWasmEvent for BlockFromToEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::BlockFromToEvent(data) = event {
+            self.from_pos = from_wasm_block_position(data.from_pos);
+            self.to_pos = from_wasm_block_position(data.to_pos);
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockFromToEvent(data) => Self {
-                from_pos: from_wasm_block_position(data.from_pos),
-                to_pos: from_wasm_block_position(data.to_pos),
-                block: &pumpkin_data::Block::WATER,
-                cancelled: data.cancelled,
-            },
+            Event::BlockFromToEvent(_) => {
+                panic!("Cannot construct BlockFromToEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -335,13 +346,18 @@ impl ToFromWasmEvent for BlockFormEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::BlockFormEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockFormEvent(data) => Self {
-                block_pos: from_wasm_block_position(data.block_pos),
-                block: &pumpkin_data::Block::SNOW,
-                cancelled: data.cancelled,
-            },
+            Event::BlockFormEvent(_) => {
+                panic!("Cannot construct BlockFormEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -355,13 +371,18 @@ impl ToFromWasmEvent for BlockFadeEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::BlockFadeEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockFadeEvent(data) => Self {
-                block_pos: from_wasm_block_position(data.block_pos),
-                block: &pumpkin_data::Block::ICE,
-                cancelled: data.cancelled,
-            },
+            Event::BlockFadeEvent(_) => {
+                panic!("Cannot construct BlockFadeEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -397,13 +418,19 @@ impl ToFromWasmEvent for BlockExplodeEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::BlockExplodeEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.yield_rate = data.yield_rate;
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockExplodeEvent(data) => Self {
-                block_pos: from_wasm_block_position(data.block_pos),
-                yield_rate: data.yield_rate,
-                cancelled: data.cancelled,
-            },
+            Event::BlockExplodeEvent(_) => {
+                panic!("Cannot construct BlockExplodeEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -418,13 +445,19 @@ impl ToFromWasmEvent for BlockPhysicsEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::BlockPhysicsEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.changed_pos = from_wasm_block_position(data.changed_pos);
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockPhysicsEvent(data) => Self {
-                block_pos: from_wasm_block_position(data.block_pos),
-                changed_pos: from_wasm_block_position(data.changed_pos),
-                cancelled: data.cancelled,
-            },
+            Event::BlockPhysicsEvent(_) => {
+                panic!("Cannot construct BlockPhysicsEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -439,13 +472,19 @@ impl ToFromWasmEvent for BlockPistonExtendEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::BlockPistonExtendEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.direction = data.direction;
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockPistonExtendEvent(data) => Self {
-                block_pos: from_wasm_block_position(data.block_pos),
-                direction: data.direction,
-                cancelled: data.cancelled,
-            },
+            Event::BlockPistonExtendEvent(_) => {
+                panic!("Cannot construct BlockPistonExtendEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -460,13 +499,19 @@ impl ToFromWasmEvent for BlockPistonRetractEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::BlockPistonRetractEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.direction = data.direction;
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::BlockPistonRetractEvent(data) => Self {
-                block_pos: from_wasm_block_position(data.block_pos),
-                direction: data.direction,
-                cancelled: data.cancelled,
-            },
+            Event::BlockPistonRetractEvent(_) => {
+                panic!("Cannot construct BlockPistonRetractEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -508,14 +553,20 @@ impl ToFromWasmEvent for SignChangeEvent {
         })
     }
 
-    fn from_wasm_event(event: Event, state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_event(&event, state);
+        if let Event::SignChangeEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.lines = data.lines;
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::SignChangeEvent(data) => Self {
-                player: consume_player(state, &data.player),
-                block_pos: from_wasm_block_position(data.block_pos),
-                lines: data.lines,
-                cancelled: data.cancelled,
-            },
+            Event::SignChangeEvent(_) => {
+                panic!("Cannot construct SignChangeEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -529,12 +580,18 @@ impl ToFromWasmEvent for SpongeAbsorbEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::SpongeAbsorbEvent(data) = event {
+            self.block_pos = from_wasm_block_position(data.block_pos);
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::SpongeAbsorbEvent(data) => Self {
-                block_pos: from_wasm_block_position(data.block_pos),
-                cancelled: data.cancelled,
-            },
+            Event::SpongeAbsorbEvent(_) => {
+                panic!("Cannot construct SpongeAbsorbEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }

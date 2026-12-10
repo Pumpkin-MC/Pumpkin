@@ -48,7 +48,14 @@ impl JavaClient {
         ));
 
         let event = if hit.is_miss {
-            PlayerInteractEvent::new(player, InteractAction::RightClickAir, &Block::AIR, None)
+            PlayerInteractEvent::new(
+                player,
+                InteractAction::RightClickAir,
+                &Block::AIR,
+                None,
+                None,
+                hand,
+            )
         } else {
             let hit_pos = hit.block_pos;
             PlayerInteractEvent::new(
@@ -56,6 +63,8 @@ impl JavaClient {
                 InteractAction::RightClickBlock,
                 player.world().get_block(&hit_pos),
                 Some(hit_pos),
+                Some(hit.direction),
+                hand,
             )
         };
         let (item_for_use, stack_for_use) = (item_in_hand.item, item_in_hand.clone());

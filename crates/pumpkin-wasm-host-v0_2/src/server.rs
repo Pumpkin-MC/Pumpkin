@@ -735,14 +735,27 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
 
     async fn create_world(
         accessor: &Accessor<PluginHostState, Self>,
+        rep: Resource<Server>,
+        name: String,
+        dimension: Dimension,
+    ) -> wasmtime::Result<Resource<pumpkin::plugin::world::World>> {
+        Self::create_world_with_seed(accessor, rep, name, dimension, None).await
+    }
+
+    async fn create_world_with_seed(
+        accessor: &Accessor<PluginHostState, Self>,
         _rep: Resource<Server>,
         name: String,
         dimension: Dimension,
+        seed: Option<i64>,
     ) -> wasmtime::Result<Resource<pumpkin::plugin::world::World>> {
         let server = accessor.server()?;
 
         let internal_dim = to_internal_dimension(dimension);
-        let world = run_blocking(accessor, move || server.create_world(name, internal_dim)).await?;
+        let world = run_blocking(accessor, move || {
+            server.create_world_with_seed(name, internal_dim, seed)
+        })
+        .await?;
 
         accessor
             .add_res(world)

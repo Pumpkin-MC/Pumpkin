@@ -39,19 +39,28 @@ impl ToFromWasmEvent for InventoryOpenEvent {
     type Wit = InventoryOpenEventData;
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         let player = state
             .add(self.player.clone())
             .expect("failed to add player resource");
 
         Self::Wit {
+            target_world,
             player,
+            block_pos: self.block_pos.map(to_wasm_block_position),
+            window_type: self.window_type.map(crate::gui::to_wit_screen),
             cancelled: self.cancelled,
         }
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: crate::events::consume_world(state, &data.target_world),
             player: consume_player(state, &data.player),
+            block_pos: data.block_pos.map(from_wasm_block_position),
+            window_type: data.window_type.map(crate::gui::from_wit_screen),
             cancelled: data.cancelled,
         }
     }
@@ -310,8 +319,12 @@ impl ToFromWasmEvent for InventoryInteractEvent {
 impl ToFromWasmEvent for InventoryMoveItemEvent {
     type Wit = InventoryMoveItemEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             source_pos: to_wasm_block_position(self.source_pos),
             target_pos: to_wasm_block_position(self.target_pos),
             item_id: self.item_id.clone(),
@@ -320,8 +333,9 @@ impl ToFromWasmEvent for InventoryMoveItemEvent {
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: crate::events::consume_world(state, &data.target_world),
             source_pos: from_wasm_block_position(data.source_pos),
             target_pos: from_wasm_block_position(data.target_pos),
             item_id: data.item_id,

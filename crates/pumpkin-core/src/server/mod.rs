@@ -565,6 +565,15 @@ impl Server {
     }
 
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
+        self.create_world_with_seed(name, dimension, None)
+    }
+
+    pub fn create_world_with_seed(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed: Option<i64>,
+    ) -> Arc<World> {
         let name = PathBuf::from(name);
         let world = {
             let _creating = self.lock_world_creation();
@@ -574,15 +583,59 @@ impl Server {
             if let Some(world) = self.find_world(&path, &dimension) {
                 return world;
             }
+            let has_sibling_dimension = self
+                .worlds
+                .load()
+                .iter()
+                .any(|w| w.level.level_folder.root_folder == path);
+            let level_info = self.level_info.load();
+            let existing_settings = read_world_gen_settings(&path);
+            let seed = if let Some(custom_seed) = seed {
+                if let Some(settings) = existing_settings {
+                    if settings.seed != custom_seed {
+                        warn!(
+                            "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {}",
+                            path.display(),
+                            settings.seed
+                        );
+                    }
+                    settings.seed
+                } else if has_sibling_dimension
+                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_some())
+                {
+                    warn!(
+                        "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                        path.display(),
+                        level_info.world_gen_settings.seed
+                    );
+                    level_info.world_gen_settings.seed
+                } else {
+                    let mut settings = level_info.world_gen_settings.clone();
+                    settings.seed = custom_seed;
+                    if let Err(err) =
+                        pumpkin_world::world_info::data_files::write_world_gen_settings(
+                            &path,
+                            &settings,
+                            level_info.data_version,
+                        )
+                    {
+                        error!(
+                            "Failed to persist custom seed for world at {}: {err}",
+                            path.display()
+                        );
+                    }
+                    custom_seed
+                }
+            } else {
+                existing_settings
+                    .map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
+            };
+
             let dimension = self
                 .datapack_manager
                 .with_dimension_type_attributes(dimension);
-            let level = Level::from_root_folder(
-                &self.advanced_config.world,
-                path,
-                self.level_info.load().world_gen_settings.seed,
-                dimension.clone(),
-            );
+            let level =
+                Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
             self.publish_world(level, dimension)
         };
         self.fire_world_init(&world);
