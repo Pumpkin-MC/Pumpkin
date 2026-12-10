@@ -17,8 +17,8 @@ use crate::{
         text::TextComponent,
         uuid::Uuid,
         world::{
-            BlockPos as WitBlockPos, BoundingBox as WitBoundingBox, Entity, HostEntity,
-            LivingEntity as WitLivingEntity, Mob as WitMob,
+            BlockPos as WitBlockPos, BoundingBox as WitBoundingBox, Entity, EntityDimensions,
+            HostEntity, LivingEntity as WitLivingEntity, Mob as WitMob,
             RayTraceBlockResult as WitRayTraceBlockResult,
             RayTraceEntityResult as WitRayTraceEntityResult, RaycastResult as WitRaycastResult,
             World,
@@ -595,6 +595,32 @@ impl HostEntity for PluginHostState {
     fn get_height(&mut self, entity: Resource<Entity>) -> wasmtime::Result<f32> {
         let entity = self.get(&entity)?;
         Ok(entity.get_entity().entity_dimension.load().height)
+    }
+
+    fn set_fixed_dimensions(
+        &mut self,
+        entity: Resource<Entity>,
+        dimensions: Option<EntityDimensions>,
+    ) -> wasmtime::Result<()> {
+        // A NaN or negative size would drop the entity out of box queries.
+        if dimensions.as_ref().is_some_and(|d| {
+            !(d.width.is_finite() && d.height.is_finite() && d.eye_height.is_finite())
+                || d.width < 0.0
+                || d.height < 0.0
+        }) {
+            return Ok(());
+        }
+        let entity = self.get(&entity)?;
+        entity
+            .get_entity()
+            .set_fixed_dimensions(dimensions.map(|d| {
+                pumpkin_util::math::boundingbox::EntityDimensions::new(
+                    d.width,
+                    d.height,
+                    d.eye_height,
+                )
+            }));
+        Ok(())
     }
 
     fn set_rotation(
