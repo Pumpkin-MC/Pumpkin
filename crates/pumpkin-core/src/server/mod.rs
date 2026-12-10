@@ -507,6 +507,7 @@ impl Server {
             ));
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
+            world.attach_level_hooks();
             worlds_vec.push(world);
         }
 
@@ -639,6 +640,7 @@ impl Server {
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         level.world_portal.store(Arc::new(Some(portal)));
+        world.attach_level_hooks();
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
@@ -1171,20 +1173,26 @@ impl Server {
         }
     }
 
+    /// Broadcasts a message to all worlds.
+    ///
+    /// Returns the message and sender that plugins accepted, or [`None`] if a
+    /// plugin cancelled the broadcast through [`ServerBroadcastEvent`].
     pub fn broadcast_message(
         self: &Arc<Self>,
         message: &TextComponent,
         sender_name: &TextComponent,
         chat_type: u8,
         target_name: Option<&TextComponent>,
-    ) {
+    ) -> Option<(TextComponent, TextComponent)> {
         let mut event = ServerBroadcastEvent::new(message.clone(), sender_name.clone());
         event = self.plugin_manager.fire_blocking(self, event);
-        if !event.cancelled {
-            for world in self.worlds.load().iter() {
-                world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
-            }
+        if event.cancelled {
+            return None;
         }
+        for world in self.worlds.load().iter() {
+            world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
+        }
+        Some((event.message, event.sender))
     }
 
     pub fn broadcast_chat_message(

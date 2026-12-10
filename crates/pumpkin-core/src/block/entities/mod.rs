@@ -68,7 +68,6 @@ pub mod vault;
 pub use furnace_like_block_entity::ExperienceContainer;
 pub use pumpkin_inventory::PropertyDelegate;
 
-//TODO: We need a mark_dirty for chests
 pub trait BlockEntity: Any + Send + Sync {
     fn write_nbt(&self, nbt: &mut NbtCompound);
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
@@ -206,6 +205,33 @@ pub trait BlockEntity: Any + Send + Sync {
     fn to_experience_container(self: Arc<Self>) -> Option<Arc<dyn ExperienceContainer>> {
         None
     }
+}
+
+pub(crate) fn has_unsaved_changes(entity: &dyn BlockEntity, saved: &NbtCompound) -> bool {
+    if entity.is_dirty() {
+        return true;
+    }
+
+    // Compare timers only at save boundaries to keep timer-only ticks off the dirty flush path.
+    let entity = entity.as_any();
+    entity
+        .downcast_ref::<furnace::FurnaceBlockEntity>()
+        .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<blasting_furnace::BlastingFurnaceBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<smoker::SmokerBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<jukebox::JukeboxBlockEntity>()
+            .is_some_and(|jukebox| jukebox.playback_position_changed(saved))
+        || entity
+            .downcast_ref::<hopper::HopperBlockEntity>()
+            .is_some_and(|hopper| hopper.cooldown_changed(saved))
+        || entity
+            .downcast_ref::<mob_spawner::MobSpawnerBlockEntity>()
+            .is_some_and(|spawner| spawner.delay_changed(saved))
 }
 
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
