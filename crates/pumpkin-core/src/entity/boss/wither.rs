@@ -598,6 +598,10 @@ impl Mob for WitherEntity {
         false
     }
 
+    fn mob_can_use_portal(&self) -> bool {
+        false
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }

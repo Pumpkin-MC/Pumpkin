@@ -13,7 +13,7 @@ use crate::{
         BlockBreakEvent as BlockBreakEventData, BlockBrushEvent as BlockBrushEventData,
         BlockBurnEvent as BlockBurnEventData, BlockCanBuildEvent as BlockCanBuildEventData,
         BlockCookEvent as BlockCookEventData, BlockDamageAbortEvent as BlockDamageAbortEventData,
-        BlockDamageEvent as BlockDamageEventData,
+        BlockDamageEvent as BlockDamageEventData, BlockDestroyEvent as BlockDestroyEventData,
         BlockDispenseArmorEvent as BlockDispenseArmorEventData,
         BlockDispenseEvent as BlockDispenseEventData,
         BlockDispenseLootEvent as BlockDispenseLootEventData,
@@ -51,6 +51,7 @@ use pumpkin_core::plugin::block::{
     block_cook::BlockCookEvent,
     block_damage::BlockDamageEvent,
     block_damage_abort::BlockDamageAbortEvent,
+    block_destroy::BlockDestroyEvent,
     block_dispense::BlockDispenseEvent,
     block_dispense_armor::BlockDispenseArmorEvent,
     block_dispense_loot::BlockDispenseLootEvent,
@@ -122,6 +123,9 @@ impl ToFromWasmEvent for BlockBreakEvent {
     type Wit = BlockBreakEventData;
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         let player = self.player.as_ref().map(|player| {
             state
                 .add(player.clone())
@@ -129,6 +133,7 @@ impl ToFromWasmEvent for BlockBreakEvent {
         });
 
         Self::Wit {
+            target_world,
             player,
             block: to_wasm_block_name(self.block),
             block_pos: to_wasm_block_position(self.block_position),
@@ -140,11 +145,39 @@ impl ToFromWasmEvent for BlockBreakEvent {
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             player: data.player.map(|player| consume_player(state, &player)),
             block: from_wasm_block_name(&data.block),
             block_position: from_wasm_block_position(data.block_pos),
             exp: data.exp,
             drop: data.should_drop,
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+impl ToFromWasmEvent for BlockDestroyEvent {
+    type Wit = BlockDestroyEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
+        Self::Wit {
+            target_world,
+            block: to_wasm_block_name(self.block),
+            block_pos: to_wasm_block_position(self.block_pos),
+            should_drop: self.should_drop,
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            world: consume_world(state, &data.target_world),
+            block: from_wasm_block_name(&data.block),
+            block_pos: from_wasm_block_position(data.block_pos),
+            should_drop: data.should_drop,
             cancelled: data.cancelled,
         }
     }
@@ -317,59 +350,93 @@ impl ToFromWasmEvent for BlockIgniteEvent {
 impl ToFromWasmEvent for BlockFromToEvent {
     type Wit = BlockFromToEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             from_pos: to_wasm_block_position(self.from_pos),
             to_pos: to_wasm_block_position(self.to_pos),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             from_pos: from_wasm_block_position(data.from_pos),
             to_pos: from_wasm_block_position(data.to_pos),
             block: &pumpkin_data::Block::WATER,
             cancelled: data.cancelled,
         }
     }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.world = consume_world(state, &data.target_world);
+        self.from_pos = from_wasm_block_position(data.from_pos);
+        self.to_pos = from_wasm_block_position(data.to_pos);
+        self.cancelled = data.cancelled;
+    }
 }
 
 impl ToFromWasmEvent for BlockFormEvent {
     type Wit = BlockFormEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             block: &pumpkin_data::Block::SNOW,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.world = consume_world(state, &data.target_world);
+        self.block_pos = from_wasm_block_position(data.block_pos);
+        self.cancelled = data.cancelled;
     }
 }
 
 impl ToFromWasmEvent for BlockFadeEvent {
     type Wit = BlockFadeEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             block: &pumpkin_data::Block::ICE,
             cancelled: data.cancelled,
         }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        self.world = consume_world(state, &data.target_world);
+        self.block_pos = from_wasm_block_position(data.block_pos);
+        self.cancelled = data.cancelled;
     }
 }
 
@@ -396,18 +463,34 @@ impl ToFromWasmEvent for BlockDispenseEvent {
 impl ToFromWasmEvent for BlockExplodeEvent {
     type Wit = BlockExplodeEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             yield_rate: self.yield_rate,
+            affected_blocks: self
+                .affected_blocks
+                .iter()
+                .copied()
+                .map(to_wasm_block_position)
+                .collect(),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             yield_rate: data.yield_rate,
+            affected_blocks: data
+                .affected_blocks
+                .into_iter()
+                .map(from_wasm_block_position)
+                .collect(),
             cancelled: data.cancelled,
         }
     }
@@ -416,16 +499,21 @@ impl ToFromWasmEvent for BlockExplodeEvent {
 impl ToFromWasmEvent for BlockPhysicsEvent {
     type Wit = BlockPhysicsEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             changed_pos: to_wasm_block_position(self.changed_pos),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             changed_pos: from_wasm_block_position(data.changed_pos),
             cancelled: data.cancelled,
@@ -436,18 +524,34 @@ impl ToFromWasmEvent for BlockPhysicsEvent {
 impl ToFromWasmEvent for BlockPistonExtendEvent {
     type Wit = BlockPistonExtendEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             direction: self.direction.clone(),
+            blocks: self
+                .blocks
+                .iter()
+                .copied()
+                .map(to_wasm_block_position)
+                .collect(),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             direction: data.direction,
+            blocks: data
+                .blocks
+                .into_iter()
+                .map(from_wasm_block_position)
+                .collect(),
             cancelled: data.cancelled,
         }
     }
@@ -456,18 +560,34 @@ impl ToFromWasmEvent for BlockPistonExtendEvent {
 impl ToFromWasmEvent for BlockPistonRetractEvent {
     type Wit = BlockPistonRetractEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             direction: self.direction.clone(),
+            blocks: self
+                .blocks
+                .iter()
+                .copied()
+                .map(to_wasm_block_position)
+                .collect(),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             direction: data.direction,
+            blocks: data
+                .blocks
+                .into_iter()
+                .map(from_wasm_block_position)
+                .collect(),
             cancelled: data.cancelled,
         }
     }
@@ -499,22 +619,29 @@ impl ToFromWasmEvent for SignChangeEvent {
     type Wit = SignChangeEventData;
 
     fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         let player = state
             .add(self.player.clone())
             .expect("failed to add player resource");
         Self::Wit {
+            target_world,
             player,
             block_pos: to_wasm_block_position(self.block_pos),
             lines: self.lines.clone(),
+            is_front_text: self.is_front_text,
             cancelled: self.cancelled,
         }
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             player: consume_player(state, &data.player),
             block_pos: from_wasm_block_position(data.block_pos),
             lines: data.lines,
+            is_front_text: data.is_front_text,
             cancelled: data.cancelled,
         }
     }
@@ -523,15 +650,20 @@ impl ToFromWasmEvent for SignChangeEvent {
 impl ToFromWasmEvent for SpongeAbsorbEvent {
     type Wit = SpongeAbsorbEventData;
 
-    fn to_wasm_event(&self, _state: &mut PluginHostState) -> Self::Wit {
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
         Self::Wit {
+            target_world,
             block_pos: to_wasm_block_position(self.block_pos),
             cancelled: self.cancelled,
         }
     }
 
-    fn from_wasm_event(data: Self::Wit, _state: &mut PluginHostState) -> Self {
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
+            world: consume_world(state, &data.target_world),
             block_pos: from_wasm_block_position(data.block_pos),
             cancelled: data.cancelled,
         }

@@ -118,7 +118,7 @@ unused_async_trait_impl = "allow"
 assert_is_empty = "allow"
 
 [workspace.package]
-version = "0.2.2+26.3-26.63"
+version = "0.2.2+26.3-26.70"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0"
@@ -374,9 +374,9 @@ wasm-encoder = { version = "0.264", default-features = false, features = [
     "std",
 ] }
 webpki-root-certs = { version = "1.0.11", default-features = false }
-# ring-only: must match the provider the rest of the tree (wasmtime-wasi-http, rtc) uses
-rustls = { version = "0.23", default-features = false, features = [
-    "ring",
+# Install AWS-LC explicitly because dependencies can also enable the ring provider.
+rustls = { version = "0.23.48", default-features = false, features = [
+    "aws_lc_rs",
     "std",
     "tls12",
     "logging",
