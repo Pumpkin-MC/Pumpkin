@@ -252,6 +252,12 @@ event_kinds! {
         RaidSpawnWaveEvent => RaidSpawnWave, get_raid_spawn_wave, set_raid_spawn_wave;
         RaidTriggerEvent => RaidTrigger, get_raid_trigger, set_raid_trigger;
         LightningStrikeEvent => LightningStrike, get_lightning_strike, set_lightning_strike;
+        BlockDestroyEvent => BlockDestroy, get_block_destroy, set_block_destroy;
+        BlockPistonExtendEvent => BlockPistonExtend, get_block_piston_extend, set_block_piston_extend;
+        BlockPistonRetractEvent => BlockPistonRetract, get_block_piston_retract, set_block_piston_retract;
+        InventoryMoveItemEvent => InventoryMoveItem, get_inventory_move_item, set_inventory_move_item;
+        EntityDamageByBlockEvent => EntityDamageByBlock, get_entity_damage_by_block, set_entity_damage_by_block;
+        EntityDamageByEntityEvent => EntityDamageByEntity, get_entity_damage_by_entity, set_entity_damage_by_entity;
     }
     by_ref {
         JavaConnectionPacketReceivedEvent => JavaConnectionPacketReceived, get_java_connection_packet_received, set_java_connection_packet_received;
@@ -268,8 +274,6 @@ event_kinds! {
         EntityShootBowEvent => EntityShootBow, get_entity_shoot_bow, set_entity_shoot_bow;
         EntityTransformEvent => EntityTransform, get_entity_transform, set_entity_transform;
         BlockDispenseEvent => BlockDispense, get_block_dispense, set_block_dispense;
-        BlockPistonExtendEvent => BlockPistonExtend, get_block_piston_extend, set_block_piston_extend;
-        BlockPistonRetractEvent => BlockPistonRetract, get_block_piston_retract, set_block_piston_retract;
         NotePlayEvent => NotePlay, get_note_play, set_note_play;
         TntPrimeEvent => TntPrime, get_tnt_prime, set_tnt_prime;
         AsyncStructureGenerateEvent => AsyncStructureGenerate, get_async_structure_generate, set_async_structure_generate;
@@ -282,12 +286,9 @@ event_kinds! {
         FurnaceSmeltEvent => FurnaceSmelt, get_furnace_smelt, set_furnace_smelt;
         FurnaceBurnEvent => FurnaceBurn, get_furnace_burn, set_furnace_burn;
         FurnaceStartSmeltEvent => FurnaceStartSmelt, get_furnace_start_smelt, set_furnace_start_smelt;
-        InventoryMoveItemEvent => InventoryMoveItem, get_inventory_move_item, set_inventory_move_item;
         InventoryPickupItemEvent => InventoryPickupItem, get_inventory_pickup_item, set_inventory_pickup_item;
         EnderDragonChangePhaseEvent => EnderDragonChangePhase, get_ender_dragon_change_phase, set_ender_dragon_change_phase;
         EntityChangeBlockEvent => EntityChangeBlock, get_entity_change_block, set_entity_change_block;
-        EntityDamageByBlockEvent => EntityDamageByBlock, get_entity_damage_by_block, set_entity_damage_by_block;
-        EntityDamageByEntityEvent => EntityDamageByEntity, get_entity_damage_by_entity, set_entity_damage_by_entity;
         EntityDropItemEvent => EntityDropItem, get_entity_drop_item, set_entity_drop_item;
         EntityPlaceEvent => EntityPlace, get_entity_place, set_entity_place;
         EntityPoseChangeEvent => EntityPoseChange, get_entity_pose_change, set_entity_pose_change;

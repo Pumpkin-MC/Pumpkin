@@ -1,5 +1,8 @@
 use crate::{
-    events::{ToFromWasmEvent, consume_player, from_wasm_block_position, to_wasm_block_position},
+    events::{
+        ToFromWasmEvent, cleanup_event, consume_player, from_wasm_block_position,
+        to_wasm_block_position,
+    },
     pumpkin::plugin::event::{
         BrewEventData, BrewingStandFuelEventData, CraftItemEventData, Event, FurnaceBurnEventData,
         FurnaceExtractEventData, FurnaceSmeltEventData, FurnaceStartSmeltEventData,
@@ -37,12 +40,18 @@ impl ToFromWasmEvent for InventoryOpenEvent {
         })
     }
 
-    fn from_wasm_event(event: Event, state: &mut PluginHostState) -> Self {
+    fn apply_wasm_event(&mut self, event: Event, state: &mut PluginHostState) {
+        cleanup_event(&event, state);
+        if let Event::InventoryOpenEvent(data) = event {
+            self.cancelled = data.cancelled;
+        }
+    }
+
+    fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::InventoryOpenEvent(data) => Self {
-                player: consume_player(state, &data.player),
-                cancelled: data.cancelled,
-            },
+            Event::InventoryOpenEvent(_) => {
+                panic!("Cannot construct InventoryOpenEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -320,15 +329,21 @@ impl ToFromWasmEvent for InventoryMoveItemEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::InventoryMoveItemEvent(data) = event {
+            self.source_pos = from_wasm_block_position(data.source_pos);
+            self.target_pos = from_wasm_block_position(data.target_pos);
+            self.item_id = data.item_id;
+            self.item_amount = data.item_amount;
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::InventoryMoveItemEvent(data) => Self {
-                source_pos: from_wasm_block_position(data.source_pos),
-                target_pos: from_wasm_block_position(data.target_pos),
-                item_id: data.item_id,
-                item_amount: data.item_amount,
-                cancelled: data.cancelled,
-            },
+            Event::InventoryMoveItemEvent(_) => {
+                panic!("Cannot construct InventoryMoveItemEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
