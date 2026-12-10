@@ -236,6 +236,32 @@ impl HostLivingEntity for PluginHostState {
         Ok(())
     }
 
+    fn get_death_ticks(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<i32> {
+        let entity = self.get(&this)?;
+        Ok(entity.get_living_entity().map_or(0, |living| {
+            i32::from(living.death_time.load(std::sync::atomic::Ordering::Relaxed))
+        }))
+    }
+
+    fn set_death_ticks(
+        &mut self,
+        this: Resource<WitLivingEntity>,
+        ticks: i32,
+    ) -> wasmtime::Result<()> {
+        let entity = self.get(&this)?;
+        // A player's counter also times its removal for Bedrock viewers, so plugins leave it alone.
+        if entity.get_player().is_some() {
+            return Ok(());
+        }
+        if let Some(living) = entity.get_living_entity() {
+            living.death_time.store(
+                ticks.clamp(0, i32::from(u8::MAX)) as u8,
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+        Ok(())
+    }
+
     fn get_absorption(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<f32> {
         let entity = self.get(&this)?;
         Ok(entity
@@ -530,6 +556,13 @@ impl HostLivingEntity for PluginHostState {
             }
         }
         Ok(list)
+    }
+
+    fn is_jumping(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&this)?;
+        Ok(entity
+            .get_living_entity()
+            .is_some_and(|living| living.jumping.load(std::sync::atomic::Ordering::Relaxed)))
     }
 
     fn is_climbing(&mut self, this: Resource<WitLivingEntity>) -> wasmtime::Result<bool> {
