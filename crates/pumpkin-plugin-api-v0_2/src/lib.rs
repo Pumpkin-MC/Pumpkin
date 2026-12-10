@@ -316,10 +316,7 @@ pub mod runtime {
 
     pub fn init_plugin<P: Plugin>() {
         let _ = tracing::subscriber::set_global_default(crate::logging::WitSubscriber::new());
-        assert!(
-            PLUGIN.set(Arc::new(P::new())).is_ok(),
-            "init-plugin must only run once"
-        );
+        PLUGIN.get_or_init(|| Arc::new(P::new()));
     }
 
     #[must_use]
@@ -398,6 +395,53 @@ pub mod runtime {
         chunk: ChunkBuffer,
     ) {
         worldgen::dispatch(generator_id, phase, chunk).await;
+    }
+}
+
+/// Runtime glue used by [`register_plugin!`] on native (`cdylib`) targets to bridge
+/// `wit-bindgen`'s Rust-level `register_import_resolver` and `cabi_realloc` to the host loader
+#[cfg(not(target_family = "wasm"))]
+#[doc(hidden)]
+pub mod native_wit_rt {
+    use core::ptr::NonNull;
+
+    struct SendPtr(*mut ());
+
+    // SAFETY: The host passes a thread-safe context pointer (or null) alongside a `'static`
+    // resolver function pointer whose lifetime spans the loaded dynamic library.
+    unsafe impl Send for SendPtr {}
+    // SAFETY: Same as `Send`; the host resolver is required to be safe to invoke concurrently.
+    unsafe impl Sync for SendPtr {}
+
+    pub unsafe fn cabi_realloc(
+        old_ptr: *mut u8,
+        old_len: usize,
+        align: usize,
+        new_len: usize,
+    ) -> *mut u8 {
+        // SAFETY: forwards the host's allocation request unchanged to wit-bindgen's allocator.
+        unsafe { wit_bindgen::rt::cabi_realloc(old_ptr, old_len, align, new_len) }
+    }
+
+    pub unsafe fn set_import_resolver(
+        resolver: unsafe extern "C" fn(*mut (), *const u8, usize, *const u8, usize) -> *mut (),
+        ctx: *mut (),
+    ) {
+        let ctx = SendPtr(ctx);
+        // SAFETY: the resolver and context stay valid for the lifetime of the loaded library.
+        unsafe {
+            wit_bindgen::rt::register_import_resolver(move |module, name| {
+                let ctx = &ctx;
+                let ptr = resolver(
+                    ctx.0,
+                    module.as_ptr(),
+                    module.len(),
+                    name.as_ptr(),
+                    name.len(),
+                );
+                NonNull::new(ptr)
+            });
+        }
     }
 }
 
@@ -572,6 +616,32 @@ macro_rules! register_plugin {
             }
 
     $crate::wit::export!(PumpkinPluginComponent with_types_in $crate::wit);
+
+            #[cfg(not(target_family = "wasm"))]
+            #[unsafe(export_name = "__pumpkin_native_wit_cabi_realloc")]
+            pub unsafe extern "C" fn __pumpkin_native_wit_cabi_realloc(
+                old_ptr: *mut u8,
+                old_len: usize,
+                align: usize,
+                new_len: usize,
+            ) -> *mut u8 {
+                unsafe { $crate::native_wit_rt::cabi_realloc(old_ptr, old_len, align, new_len) }
+            }
+
+            #[cfg(not(target_family = "wasm"))]
+            #[unsafe(export_name = "__pumpkin_native_wit_set_import_resolver")]
+            pub unsafe extern "C" fn __pumpkin_native_wit_set_import_resolver(
+                resolver: unsafe extern "C" fn(
+                    *mut (),
+                    *const u8,
+                    usize,
+                    *const u8,
+                    usize,
+                ) -> *mut (),
+                ctx: *mut (),
+            ) {
+                unsafe { $crate::native_wit_rt::set_import_resolver(resolver, ctx) };
+            }
         };
     };
 }

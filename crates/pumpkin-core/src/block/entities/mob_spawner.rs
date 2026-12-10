@@ -13,6 +13,8 @@ use crate::{
     world::World,
 };
 
+const DELAY_TAG: &str = "Delay";
+
 #[derive(Clone, Copy)]
 pub(crate) struct SpawnerParams {
     pub delay: i32,
@@ -26,7 +28,7 @@ pub(crate) struct SpawnerParams {
 }
 
 pub(crate) fn write_spawner_params_nbt(params: &SpawnerParams, nbt: &mut NbtCompound) {
-    nbt.put_short("Delay", params.delay as i16);
+    nbt.put_short(DELAY_TAG, params.delay as i16);
     nbt.put_short("MinSpawnDelay", params.min_delay as i16);
     nbt.put_short("MaxSpawnDelay", params.max_delay as i16);
     nbt.put_short("SpawnCount", params.spawn_count as i16);
@@ -51,7 +53,7 @@ pub(crate) fn parse_spawner_nbt(nbt: &NbtCompound) -> SpawnerParams {
             .or_else(|| nbt.get_byte(name).map(i32::from))
     };
 
-    let delay = get_num("Delay").unwrap_or(MobSpawnerBlockEntity::DEFAULT_DELAY);
+    let delay = get_num(DELAY_TAG).unwrap_or(MobSpawnerBlockEntity::DEFAULT_DELAY);
     let min_delay =
         get_num("MinSpawnDelay").unwrap_or(MobSpawnerBlockEntity::DEFAULT_MIN_SPAWN_DELAY);
     let max_delay =
@@ -121,6 +123,16 @@ fn reset_spawner_delay<F: FnOnce()>(
     on_reset();
 }
 
+fn is_near_player(world: &World, position: BlockPos, required_player_range: i32) -> bool {
+    let center = position.to_centered_f64();
+    let max_player_dist_sq = f64::from(required_player_range).powi(2);
+    world.players.load().iter().any(|p| {
+        p.gamemode.load() != pumpkin_util::GameMode::Spectator
+            && p.living_entity.health.load() > 0.0
+            && p.get_entity().pos.load().squared_distance_to_vec(&center) < max_player_dist_sq
+    })
+}
+
 pub(crate) fn tick_spawner<F: FnOnce()>(
     world: &Arc<World>,
     position: BlockPos,
@@ -132,14 +144,9 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         return;
     };
 
-    let center = position.to_centered_f64();
-    let max_player_dist_sq = f64::from(params.required_player_range).powi(2);
-    let player_nearby =
-        world.players.load().iter().any(|p| {
-            p.get_entity().pos.load().squared_distance_to_vec(&center) <= max_player_dist_sq
-        });
-
-    if !player_nearby {
+    if !world.level_info.load().game_rules.spawner_blocks_work
+        || !is_near_player(world, position, params.required_player_range)
+    {
         return;
     }
 
@@ -152,21 +159,26 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
         return;
     }
 
-    let search_radius_horiz = f64::from(params.spawn_range * 2);
-    let search_radius_vert = 4.0;
+    let inflate = f64::from(params.spawn_range);
+    let search_box = pumpkin_util::math::boundingbox::BoundingBox::new(
+        Vector3::new(
+            f64::from(position.0.x) - inflate,
+            f64::from(position.0.y) - inflate,
+            f64::from(position.0.z) - inflate,
+        ),
+        Vector3::new(
+            f64::from(position.0.x + 1) + inflate,
+            f64::from(position.0.y + 1) + inflate,
+            f64::from(position.0.z + 1) + inflate,
+        ),
+    );
     let nearby_count = world
         .entities
         .load()
         .iter()
         .filter(|e| {
             let ent = e.get_entity();
-            if ent.entity_type.id != entity_type.id {
-                return false;
-            }
-            let pos = ent.pos.load();
-            (pos.x - center.x).abs() <= search_radius_horiz
-                && (pos.z - center.z).abs() <= search_radius_horiz
-                && (pos.y - center.y).abs() <= search_radius_vert
+            ent.entity_type.id == entity_type.id && ent.bounding_box.load().intersects(&search_box)
         })
         .count();
 
@@ -196,7 +208,7 @@ pub(crate) fn tick_spawner<F: FnOnce()>(
             spawn_pos.z,
         )) || !crate::entity::r#type::check_spawn_rules(
             entity_type,
-            world,
+            world.as_ref(),
             &BlockPos::floored_v(spawn_pos),
             world.is_thundering(),
             crate::entity::mob::spawn::EntitySpawnReason::Spawner,
@@ -257,6 +269,13 @@ impl MobSpawnerBlockEntity {
     pub const DEFAULT_SPAWN_RANGE: i32 = 4;
     pub const DEFAULT_MAX_NEARBY_ENTITIES: i32 = 6;
     pub const DEFAULT_REQUIRED_PLAYER_RANGE: i32 = 16;
+
+    pub(crate) fn delay_changed(&self, saved: &NbtCompound) -> bool {
+        i32::from(self.delay.load(Ordering::Relaxed) as i16)
+            != saved
+                .get_numeric_int(DELAY_TAG)
+                .unwrap_or(Self::DEFAULT_DELAY)
+    }
 
     #[must_use]
     pub const fn new(position: BlockPos, entity_type: Option<&'static EntityType>) -> Self {

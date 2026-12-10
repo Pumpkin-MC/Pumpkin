@@ -77,6 +77,8 @@ pub trait GenerationCache: HeightLimitView + BlockAccessor {
 
     fn get_block_state(&self, pos: &Vector3<i32>) -> BlockStateId;
     fn get_fluid_and_fluid_state(&self, position: &Vector3<i32>) -> (&'static Fluid, FluidState);
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8;
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8;
     fn set_block_state(&mut self, pos: &Vector3<i32>, block_state: &BlockState);
     fn add_block_entity(&mut self, pos: &Vector3<i32>, nbt: NbtCompound);
     fn top_motion_blocking_block_height_exclusive(&self, x: i32, z: i32) -> i32;
@@ -160,6 +162,7 @@ pub struct ProtoChunk {
     pub blending_data: Option<crate::generation::blender::blending_data::BlendingData>,
     pub pending_block_entities: Vec<NbtCompound>,
     pending_structure_entities: Vec<NbtCompound>,
+    pending_template_entities: Vec<(NbtCompound, bool)>,
     pub fluid_ticks: Vec<ScheduledTick<&'static Fluid>>,
     pub(crate) surface_height_cache: FxHashMap<u64, i32>,
     pub(crate) aquifer_sampler:
@@ -281,6 +284,7 @@ impl ProtoChunk {
             blending_data: None,
             pending_block_entities: Vec::new(),
             pending_structure_entities: Vec::new(),
+            pending_template_entities: Vec::new(),
             fluid_ticks: Vec::new(),
             surface_height_cache: FxHashMap::default(),
             aquifer_sampler: None,
@@ -485,8 +489,16 @@ impl ProtoChunk {
         self.pending_structure_entities.push(nbt);
     }
 
+    pub fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.pending_template_entities.push((nbt, finalize));
+    }
+
     pub fn take_pending_structure_entities(&mut self) -> Vec<NbtCompound> {
         std::mem::take(&mut self.pending_structure_entities)
+    }
+
+    pub fn take_pending_template_entities(&mut self) -> Vec<(NbtCompound, bool)> {
+        std::mem::take(&mut self.pending_template_entities)
     }
 
     pub fn schedule_fluid_tick(&mut self, x: i32, y: i32, z: i32, fluid: &'static Fluid) {
@@ -1169,13 +1181,17 @@ impl ProtoChunk {
         block_registry.spawn_mobs_for_chunk_generation(cache, biome, x, z);
 
         let center = cache.get_center_chunk_mut();
-        let entities = center
+        let piece_entities = center
             .take_pending_structure_entities()
             .into_iter()
-            .map(|nbt| {
+            .map(|nbt| (nbt, true));
+        let template_entities = center.take_pending_template_entities().into_iter();
+        let entities = piece_entities
+            .chain(template_entities)
+            .map(|(nbt, finalize)| {
                 let entity_biome = structure_entity_position(&nbt)
                     .map_or(biome, |(x, y, z)| center.get_terrain_gen_biome(x, y, z));
-                (nbt, entity_biome)
+                (nbt, entity_biome, finalize)
             })
             .collect();
         block_registry.spawn_structure_entities(entities);
@@ -1955,6 +1971,22 @@ impl ProtoChunk {
     }
 }
 
+impl ProtoChunk {
+    fn light_at(&self, sections: &[LightContainer], pos: &BlockPos) -> u8 {
+        if pos.0.x >> 4 != self.x || pos.0.z >> 4 != self.z || pos.0.y < self.bottom_y() as i32 {
+            return 0;
+        }
+        let section = ((pos.0.y - self.bottom_y() as i32) >> 4) as usize;
+        sections.get(section).map_or(0, |light| {
+            light.get(
+                (pos.0.x & 15) as usize,
+                (pos.0.y & 15) as usize,
+                (pos.0.z & 15) as usize,
+            )
+        })
+    }
+}
+
 impl BlockAccessor for ProtoChunk {
     fn get_block(&self, position: &BlockPos) -> &'static Block {
         self.get_block_state(&position.0).to_block()
@@ -1985,6 +2017,10 @@ impl BlockPlacer for ProtoChunk {
 
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.add_block_entity(nbt);
+    }
+
+    fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.add_template_entity(nbt, finalize);
     }
 
     fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {
@@ -2043,6 +2079,12 @@ impl GenerationCache for ProtoChunk {
     }
     fn is_air(&self, local_pos: &Vector3<i32>) -> bool {
         self.is_air(local_pos)
+    }
+    fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
+        self.light_at(&self.light.sky_light, pos)
+    }
+    fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
+        self.light_at(&self.light.block_light, pos)
     }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_terrain_gen_biome_pos(x, y, z);

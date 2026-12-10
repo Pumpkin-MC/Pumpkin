@@ -488,6 +488,7 @@ mod tests {
             z: chunk_pos.y,
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::default(),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(FxHashMap::default()),
             light_engine: Mutex::new(ChunkLight::default()),
             light_populated: AtomicBool::new(true),
@@ -497,6 +498,7 @@ mod tests {
             inhabited_time: AtomicU64::new(12345),
             custom_data: Mutex::new(NbtCompound::default()),
             preserved_tags: Mutex::new(NbtCompound::default()),
+            structure_spawn_bounds: std::sync::OnceLock::new(),
         };
         chunk.set_custom_data("test_ns", "flag", NbtTag::Int(99));
         // A root tag Pumpkin does not model, like vanilla's `carving_mask`.
