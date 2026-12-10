@@ -47,6 +47,10 @@ impl Ticker {
         // Single monotonic base, the schedule is plain nanosecond arithmetic.
         let base = Instant::now();
         let mut schedule = TickSchedule::new();
+        #[cfg(feature = "monitoring")]
+        let monitoring = server.monitoring();
+        #[cfg(feature = "monitoring")]
+        let mut previous_tick = None;
         server.game_test_driver.set_ticker_running(true);
 
         let park_thread = std::thread::current();
@@ -72,6 +76,8 @@ impl Ticker {
             let (updated, skipped) =
                 apply_overload_skip(schedule, tick_start_nanos, this_tick_nanos);
             schedule = updated;
+            #[cfg(feature = "monitoring")]
+            let scheduled_tick_nanos = schedule.next_tick_nanos;
             if let Some((behind_ms, ticks)) = skipped {
                 warn!(
                     "Can't keep up! Is the server overloaded? Running {behind_ms}ms or {ticks} ticks behind"
@@ -121,9 +127,29 @@ impl Ticker {
             }
 
             server.update_tick_times(tick_duration_nanos);
+            #[cfg(feature = "monitoring")]
+            if let Some(monitoring) = monitoring {
+                monitoring.tick.record(crate::monitoring::TickSample::new(
+                    tick_duration_nanos,
+                    tick_start_nanos,
+                    scheduled_tick_nanos,
+                    this_tick_nanos,
+                    previous_tick.as_ref(),
+                ));
+            }
 
             if server.stop_token.is_cancelled() {
                 break 'ticker;
+            }
+
+            #[cfg(feature = "monitoring")]
+            if monitoring.is_some() {
+                previous_tick = Some(crate::monitoring::PreviousTick {
+                    started_at: tick_start_nanos,
+                    wait_started_at: elapsed_nanos(base),
+                    deadline: schedule.next_tick_nanos,
+                    period: this_tick_nanos,
+                });
             }
 
             wait_until_next_tick(server, base, schedule.next_tick_nanos);

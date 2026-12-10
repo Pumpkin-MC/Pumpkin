@@ -216,6 +216,31 @@ pub struct AdvancedConfiguration {
     /// Update checker configuration.
     #[toml(default = Self::default().update_checker)]
     pub update_checker: UpdateCheckerConfig,
+    /// Prometheus monitoring configuration.
+    #[toml(default = Self::default().monitoring)]
+    pub monitoring: MonitoringConfig,
+}
+
+/// Configuration for Prometheus monitoring.
+#[derive(Deserialize, Serialize, toml_spanner::Toml)]
+#[serde(default)]
+#[toml(ignore_unknown_fields, recoverable)]
+pub struct MonitoringConfig {
+    /// The socket address serving `/metrics`.
+    #[toml(default = Self::default().address)]
+    pub address: String,
+    /// Number of captured ticks retained for the slow-tail averages.
+    #[toml(default = Self::default().tick_tail_window, with = crate::toml_adapters::serde_value)]
+    pub tick_tail_window: NonZero<u16>,
+}
+
+impl Default for MonitoringConfig {
+    fn default() -> Self {
+        Self {
+            address: "0.0.0.0:9090".into(),
+            tick_tail_window: NonZero::new(6000).unwrap_or(NonZero::<u16>::MIN),
+        }
+    }
 }
 
 /// Basic configuration for core server settings.
