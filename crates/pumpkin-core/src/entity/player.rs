@@ -12,7 +12,9 @@ use std::collections::{HashMap, VecDeque};
 use std::f64::consts::TAU;
 use std::num::NonZero;
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicI8, AtomicI32, AtomicU8, AtomicU32, Ordering};
+use std::sync::atomic::{
+    AtomicBool, AtomicI8, AtomicI32, AtomicI64, AtomicU8, AtomicU32, Ordering,
+};
 use std::sync::{Arc, Mutex, Weak};
 use std::time::{Duration, Instant};
 
@@ -714,6 +716,8 @@ pub struct Player {
     pub held_chunk_tickets: Mutex<Option<HeldChunkTickets>>,
     pub chunk_send_epoch: AtomicU32,
     pub has_played_before: AtomicBool,
+    pub first_played: AtomicI64,
+    pub last_played: AtomicI64,
     root_vehicle_uuid: AtomicCell<Option<Uuid>>,
     pub chat_session: Arc<Mutex<ChatSession>>,
     pub signature_cache: Mutex<MessageCache>,
@@ -1062,6 +1066,8 @@ impl Player {
             last_food_saturation: AtomicBool::new(true),
             subscribed_debug_sample: AtomicBool::new(false),
             has_played_before: AtomicBool::new(false),
+            first_played: AtomicI64::new(0),
+            last_played: AtomicI64::new(0),
             root_vehicle_uuid: AtomicCell::new(None),
             chat_session: Arc::new(Mutex::new(ChatSession::default())), // Placeholder value until the player actually sets their session id
             signature_cache: Mutex::new(MessageCache::default()),
@@ -7149,6 +7155,22 @@ impl Player {
         self.on_handled_screen_closed();
     }
 
+    /// The ID of the plugin GUI open on this player's screen, if one is open.
+    #[must_use]
+    pub fn open_plugin_gui_id(&self) -> Option<u64> {
+        let handler = self
+            .current_screen_handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        handler
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_any()
+            .downcast_ref::<crate::plugin::api::gui::PluginScreenHandler>()
+            .map(|handler| handler.inventory.id)
+    }
+
     pub fn on_handled_screen_closed(&self) {
         let current_screen_handler: Arc<std::sync::Mutex<dyn ScreenHandler>> = self
             .current_screen_handler
@@ -7616,16 +7638,21 @@ impl Player {
         if i32::from(sync_id) != packet.sync_id.0 {
             send_cancellable_blocking! {{
                 server;
-                InventoryClickEvent::new(
-                    self,
-                    window_type,
-                    click_type,
-                    slot,
-                    raw_slot,
-                    None,
-                    cursor_item,
-                    i32::from(hotbar_button),
-                );
+                // The click was for a screen that is no longer open
+                InventoryClickEvent {
+                    gui_id: None,
+                    block_pos: None,
+                    ..InventoryClickEvent::new(
+                        self,
+                        window_type,
+                        click_type,
+                        slot,
+                        raw_slot,
+                        None,
+                        cursor_item,
+                        i32::from(hotbar_button),
+                    )
+                };
                 'after: {}
                 'cancelled: {}
             }}
@@ -8711,6 +8738,15 @@ impl EntityBase for Player {
             "HasPlayedBefore",
             self.has_played_before.load(Ordering::Relaxed),
         );
+        let first_played = self.first_played.load(Ordering::Relaxed);
+        if first_played > 0 {
+            nbt.put_long("FirstPlayed", first_played);
+        }
+        let last_played = self.last_played.load(Ordering::Relaxed);
+        if last_played > 0 {
+            nbt.put_long("LastPlayed", last_played);
+        }
+        nbt.put_string("LastKnownName", self.gameprofile.name.clone());
 
         // Store food level, saturation, exhaustion, and tick timer
         self.hunger_manager.write_nbt(nbt);
@@ -8898,6 +8934,10 @@ impl EntityBase for Player {
             nbt.get_bool("HasPlayedBefore").unwrap_or(false),
             Ordering::Relaxed,
         );
+        self.first_played
+            .store(nbt.get_long("FirstPlayed").unwrap_or(0), Ordering::Relaxed);
+        self.last_played
+            .store(nbt.get_long("LastPlayed").unwrap_or(0), Ordering::Relaxed);
 
         self.hunger_manager.read_nbt_non_mut(nbt);
 

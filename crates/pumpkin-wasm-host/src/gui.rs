@@ -106,6 +106,15 @@ impl gui::HostGui for PluginHostState {
 }
 
 impl gui::HostGuiWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn get_id(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<Gui>,
+    ) -> wasmtime::Result<u64> {
+        let gui_handle = accessor.get_res(&res)?;
+        let gui = gui_handle.lock().await;
+        Ok(gui.inventory.id)
+    }
+
     async fn get_inventory(
         accessor: &Accessor<PluginHostState, Self>,
         res: Resource<Gui>,

@@ -35,21 +35,14 @@ macro_rules! impl_block_entity_for_chest {
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
                 };
 
-                // Only read saved items when there is no pending loot table.
-                let has_loot_table = chest
-                    .loot_table
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .is_some();
-                if !has_loot_table {
-                    pumpkin_inventory::sync_read_items_from_nbt(
-                        nbt,
-                        chest
-                            .items
-                            .get_mut()
-                            .unwrap_or_else(std::sync::PoisonError::into_inner),
-                    );
-                }
+                // Items next to a pending loot table were put in by a plugin before it unpacked
+                pumpkin_inventory::sync_read_items_from_nbt(
+                    nbt,
+                    chest
+                        .items
+                        .get_mut()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner),
+                );
 
                 chest
             }
@@ -66,11 +59,12 @@ macro_rules! impl_block_entity_for_chest {
                 };
 
                 if let Some(key) = loot_table_key {
-                    // Persist deferred loot: write the key and seed; skip items.
+                    // Persist deferred loot, plus any items a plugin put in before it unpacks
                     nbt.put_string("LootTable", key);
                     if self.loot_table_seed != 0 {
                         nbt.put_long("LootTableSeed", self.loot_table_seed);
                     }
+                    self.write_inventory_nbt(nbt, false);
                 } else {
                     // Loot has already been generated, so persist the actual items.
                     self.write_inventory_nbt(nbt, true);

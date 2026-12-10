@@ -5506,6 +5506,34 @@ impl World {
             .inspect(|_| entity_islands::check_reached(id))
     }
 
+    /// Returns the `Arc<World>` handle for `self` if registered on its server.
+    #[must_use]
+    pub fn as_arc(&self) -> Option<Arc<Self>> {
+        let server = self.server.upgrade()?;
+        server
+            .worlds
+            .load()
+            .iter()
+            .find(|w| std::ptr::eq(w.as_ref(), self))
+            .cloned()
+    }
+
+    /// Returns double chest pairing info if the block at `pos` is part of a connected double chest.
+    #[must_use]
+    pub fn get_double_chest(
+        &self,
+        pos: &BlockPos,
+    ) -> Option<crate::block::blocks::chests::DoubleChestInfo> {
+        crate::block::blocks::chests::double_chest_info(self, pos)
+    }
+
+    /// Returns the combined 54-slot inventory for a connected double chest, or the 27-slot
+    /// inventory for a single chest, without unpacking deferred loot tables.
+    #[must_use]
+    pub fn get_chest_inventory(&self, pos: &BlockPos) -> Option<Arc<dyn Inventory>> {
+        crate::block::blocks::chests::chest_inventory(self, pos)
+    }
+
     /// Fires the event built by `event`, or returns `None` without building it when no plugin listens.
     pub fn plugin_event<E: Payload + 'static>(&self, event: impl FnOnce() -> E) -> Option<E> {
         let server = self.server.upgrade()?;
@@ -9078,6 +9106,37 @@ impl World {
             crate::plugin::api::events::world::loot_generate::LootGenerateEvent::new(loot_table);
         if let Some(server) = self.server.upgrade() {
             server.plugin_manager.fire_blocking(&server, loot_event);
+        }
+    }
+
+    /// Lets plugins change or cancel generated loot; a cancel leaves no items.
+    pub fn edit_generated_loot(
+        &self,
+        position: Vector3<f64>,
+        loot_table: &str,
+        items: Vec<ItemStack>,
+    ) -> Vec<ItemStack> {
+        use crate::plugin::api::events::world::loot_generate::LootGenerateItemsEvent;
+        let Some(server) = self.server.upgrade() else {
+            return items;
+        };
+        if !server
+            .plugin_manager
+            .has_handlers::<LootGenerateItemsEvent>()
+        {
+            return items;
+        }
+        let Some(world) = self.as_arc() else {
+            return items;
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            LootGenerateItemsEvent::new(world, position, loot_table.to_string(), items),
+        );
+        if event.cancelled {
+            Vec::new()
+        } else {
+            event.items
         }
     }
 

@@ -5,7 +5,9 @@ use crate::block::blocks::weathering_copper;
 use crate::block::entities::BlockEntity;
 use crate::block::entities::chest::ChestBlockEntity;
 use pumpkin_data::BlockStateId;
-use pumpkin_data::block_properties::{ChestLikeProperties, ChestType, HorizontalFacing};
+use pumpkin_data::block_properties::{
+    BlockProperties, ChestLikeProperties, ChestType, HorizontalFacing,
+};
 use pumpkin_data::block_transformer::{get_unwaxed, get_waxed};
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::item_stack::ItemStack;
@@ -170,6 +172,56 @@ pub(crate) fn connected_half(
     Some(position.offset(direction.to_offset()))
 }
 
+/// Pairing metadata for a connected double chest.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DoubleChestInfo {
+    /// Position of the left half (`ChestType::Left`, slots 27-53 of the combined inventory).
+    pub left_pos: BlockPos,
+    /// Position of the right half (`ChestType::Right`, slots 0-26 of the combined inventory).
+    pub right_pos: BlockPos,
+    /// Position of the connected half opposite to the queried block position.
+    pub other_pos: BlockPos,
+    /// Horizontal direction the double chest faces.
+    pub facing: HorizontalFacing,
+}
+
+/// Returns double chest pairing info if `position` is part of a connected double chest.
+#[must_use]
+pub fn double_chest_info(world: &World, position: &BlockPos) -> Option<DoubleChestInfo> {
+    let state_id = world.get_block_state_id(position);
+    let block = Block::from_state_id(state_id);
+    if !ChestLikeProperties::handles_block_id(block.id) {
+        return None;
+    }
+    let props = ChestLikeProperties::from_state_id(state_id);
+    let other_pos = connected_half(world, block, position, props)?;
+    let (left_pos, right_pos) = match props.r#type {
+        ChestType::Left => (*position, other_pos),
+        ChestType::Right => (other_pos, *position),
+        ChestType::Single => return None,
+    };
+    Some(DoubleChestInfo {
+        left_pos,
+        right_pos,
+        other_pos,
+        facing: props.facing,
+    })
+}
+
+/// Returns the combined 54-slot inventory for a connected double chest, or the 27-slot inventory
+/// for a single chest or a pair whose other half has no block entity, without unpacking deferred
+/// loot tables.
+#[must_use]
+pub fn chest_inventory(world: &World, position: &BlockPos) -> Option<Arc<dyn Inventory>> {
+    let state_id = world.get_block_state_id(position);
+    let block = Block::from_state_id(state_id);
+    if !ChestLikeProperties::handles_block_id(block.id) {
+        return None;
+    }
+    let entity = world.get_block_entity(position)?;
+    combined_container(world, block, position, state_id, &entity, false)
+}
+
 /// Vanilla `CompoundContainer` order: the `RIGHT` half comes first.
 fn combine_halves(
     chest_type: ChestType,
@@ -208,7 +260,6 @@ impl Drop for LootEventDispatch {
 fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Option<&Player>) {
     // Fired before the loot lock -> a handler reading this chest would unpack it again.
     // A cancel still clears the key, the chest just stays empty.
-    // TODO let `LootGenerateEvent` carry the container, context and generated items so a plugin can edit the loot.
     // TODO concurrent first unpacks on different threads each fire the event, only the one that takes the
     // key decides. One event per unpack needs an "unpacking" loot state that other threads wait on.
     let chest = (std::ptr::from_ref(world) as usize, entity.get_position());
@@ -226,7 +277,9 @@ fn unpack_loot_table(world: &World, entity: &Arc<dyn BlockEntity>, player: Optio
         let items = if cancelled_key.as_deref() == Some(loot_key.as_str()) {
             Vec::new()
         } else {
-            generate_chest_loot(world, entity, player, &loot_key, seed)
+            let items = generate_chest_loot(world, entity, player, &loot_key, seed);
+            // The key is already taken, so a handler reading this chest can't unpack it again
+            world.edit_generated_loot(entity.get_position().to_centered_f64(), &loot_key, items)
         };
         unpacked = Some(loot_key);
         items
@@ -279,13 +332,29 @@ pub fn chest_container(
     state_id: BlockStateId,
     entity: &Arc<dyn BlockEntity>,
 ) -> Option<Arc<dyn Inventory>> {
-    unpack_loot_table(world, entity, None);
+    combined_container(world, block, position, state_id, entity, true)
+}
+
+/// Both halves of a double chest as one container; `unpack` fills pending loot tables first.
+fn combined_container(
+    world: &World,
+    block: &Block,
+    position: &BlockPos,
+    state_id: BlockStateId,
+    entity: &Arc<dyn BlockEntity>,
+    unpack: bool,
+) -> Option<Arc<dyn Inventory>> {
+    if unpack {
+        unpack_loot_table(world, entity, None);
+    }
     let this = entity.clone().get_container()?;
     let props = ChestLikeProperties::from_state_id(state_id);
     let other = connected_half(world, block, position, props)
         .and_then(|other_pos| world.get_block_entity(&other_pos))
         .and_then(|other| {
-            unpack_loot_table(world, &other, None);
+            if unpack {
+                unpack_loot_table(world, &other, None);
+            }
             other.get_container()
         });
     Some(match other {

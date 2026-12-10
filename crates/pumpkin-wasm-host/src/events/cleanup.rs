@@ -694,7 +694,12 @@ impl CleanupEvent for wit_event::GenericGameEvent {
 }
 
 impl CleanupEvent for wit_event::LootGenerateEvent {
-    fn cleanup_event(&self, _state: &mut PluginHostState) {}
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+        for item in &self.items {
+            cleanup_item_stack(state, item);
+        }
+    }
 }
 
 impl CleanupEvent for wit_event::PortalCreateEvent {

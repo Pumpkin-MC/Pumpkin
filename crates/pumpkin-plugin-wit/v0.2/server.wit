@@ -163,6 +163,18 @@ interface server {
         name: string,
     }
 
+    /// Metadata for a player who may be online or offline.
+    record offline-player {
+        uuid: uuid,
+        name: option<string>,
+        is-online: bool,
+        has-played-before: bool,
+        /// Unix timestamp in milliseconds when the player first joined (0 if unknown).
+        first-played: u64,
+        /// Unix timestamp in milliseconds when the player was last seen (0 if unknown).
+        last-played: u64,
+    }
+
     variant command-sender {
         console,
         player(player),
@@ -205,6 +217,12 @@ interface server {
 
         /// Searches for a player by their UUID string.
         get-player-by-uuid: func(id: uuid) -> option<player>;
+
+        /// Looks up online or offline player metadata by UUID.
+        get-offline-player-by-uuid: async func(id: uuid) -> option<offline-player>;
+
+        /// Looks up online or offline player metadata by username (case-insensitive).
+        get-offline-player-by-name: async func(name: string) -> option<offline-player>;
 
         /// Returns a list of all worlds on this server.
         get-all-worlds: func() -> list<%world>;

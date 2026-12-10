@@ -52,6 +52,11 @@ impl ServerPlayerData {
             .on_closed(player.as_ref());
         player.on_handled_screen_closed();
 
+        let now_ms = now_unix_ms();
+        player
+            .last_played
+            .store(now_ms, std::sync::atomic::Ordering::Relaxed);
+
         self.extract_data_and_save_player(player)
     }
 
@@ -105,6 +110,7 @@ impl ServerPlayerData {
     /// Useful for server shutdown or backup operations.
     pub fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
         let mut total_players = 0;
+        let now_ms = now_unix_ms();
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
@@ -114,6 +120,9 @@ impl ServerPlayerData {
                 .iter()
                 .filter(|player| player.client.should_persist_player_data())
             {
+                player
+                    .last_played
+                    .store(now_ms, std::sync::atomic::Ordering::Relaxed);
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
             }
@@ -160,6 +169,40 @@ impl ServerPlayerData {
         }
     }
 
+    /// Sets `first_played` from the `.dat` file's creation time when the saved data has no
+    /// `FirstPlayed`, as files written before it was stored lack it.
+    pub fn restore_legacy_first_played(&self, player: &crate::entity::player::Player) {
+        if player
+            .first_played
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+        {
+            return;
+        }
+        if let Some((created, _)) = self.file_timestamps(&player.gameprofile.id)
+            && created > 0
+        {
+            player.first_played.store(
+                i64::try_from(created).unwrap_or(i64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Returns `(created_ms, modified_ms)` Unix timestamps for a player's `.dat` file if it exists.
+    #[must_use]
+    pub fn file_timestamps(&self, uuid: &uuid::Uuid) -> Option<(u64, u64)> {
+        let meta = std::fs::metadata(self.storage.get_player_data_path(uuid)).ok()?;
+        let to_ms = |time: std::io::Result<std::time::SystemTime>| -> u64 {
+            time.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        };
+        let modified = to_ms(meta.modified());
+        let created = to_ms(meta.created());
+        Some((if created > 0 { created } else { modified }, modified))
+    }
+
     /// Extracts and saves data from a player.
     ///
     /// This function extracts NBT data from a player and saves it to disk.
@@ -183,6 +226,12 @@ impl ServerPlayerData {
         self.storage.save_player_data(&uuid, nbt)?;
         Ok(())
     }
+}
+
+pub(crate) fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
 }
 
 #[cfg(test)]

@@ -108,6 +108,33 @@ impl ItemStackInterfaceHost for PluginHostState {
     }
 }
 
+const MAX_SERIALIZED_ITEM_BYTES: usize = 2 * 1024 * 1024;
+
+/// Decodes the bytes `serialize-bytes` produces. The reader ends a compound at EOF as if it were
+/// END, so a trailing byte that is no tag ID makes a missing END fail, and the root must end
+/// right before it.
+fn decode_item_bytes(data: &[u8]) -> Result<pumpkin_data::item_stack::ItemStack, String> {
+    if data.len() > MAX_SERIALIZED_ITEM_BYTES {
+        return Err(format!(
+            "Serialized item stack exceeds maximum size of {MAX_SERIALIZED_ITEM_BYTES} bytes"
+        ));
+    }
+    let mut guarded = Vec::with_capacity(data.len() + 1);
+    guarded.extend_from_slice(data);
+    guarded.push(u8::MAX);
+    let mut cursor = std::io::Cursor::new(&guarded[..]);
+    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+        pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+    );
+    let nbt = pumpkin_nbt::Nbt::read_unnamed(&mut reader)
+        .map_err(|e| format!("Invalid item stack NBT: {e}"))?;
+    if usize::try_from(cursor.position()).ok() != Some(data.len()) {
+        return Err("Invalid item stack NBT: trailing data".to_string());
+    }
+    pumpkin_data::item_stack::ItemStack::read_item_stack(&nbt.root_tag)
+        .ok_or_else(|| "Invalid item stack NBT structure".to_string())
+}
+
 impl HostItemStack for PluginHostState {
     fn new(
         &mut self,
@@ -135,6 +162,20 @@ impl HostItemStack for PluginHostState {
             return Ok(None);
         };
         Ok(Some(self.add(Arc::new(Mutex::new(stack)))?))
+    }
+
+    fn deserialize_bytes(
+        &mut self,
+        data: Vec<u8>,
+    ) -> wasmtime::Result<Result<Resource<ItemStackHandle>, String>> {
+        if data.is_empty() {
+            let stack = pumpkin_data::item_stack::ItemStack::EMPTY.clone();
+            return Ok(Ok(self.add(Arc::new(Mutex::new(stack)))?));
+        }
+        match decode_item_bytes(&data) {
+            Ok(stack) => Ok(Ok(self.add(Arc::new(Mutex::new(stack)))?)),
+            Err(error) => Ok(Err(error)),
+        }
     }
 
     fn drop(&mut self, rep: Resource<ItemStackHandle>) -> wasmtime::Result<()> {
@@ -990,6 +1031,28 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
         Ok(Ok(Some(to_wit_nbt_tree(NbtTag::Compound(compound)))))
     }
 
+    async fn serialize_bytes(
+        accessor: &Accessor<PluginHostState, Self>,
+        res: Resource<ItemStackHandle>,
+    ) -> wasmtime::Result<Result<Vec<u8>, String>> {
+        let stack = accessor.get_res(&res)?;
+        let stack = stack.lock().await;
+        if stack.is_empty() {
+            return Ok(Ok(Vec::new()));
+        }
+        let Some(compound) = stack.to_nbt() else {
+            return Ok(Err(
+                "Failed to serialize non-empty item stack to NBT".to_string()
+            ));
+        };
+        let bytes = match pumpkin_nbt::Nbt::from(compound).try_write_unnamed() {
+            Ok(bytes) => bytes,
+            Err(e) => return Ok(Err(format!("Failed to serialize item stack: {e}"))),
+        };
+        // Bytes that `deserialize-bytes` would refuse (size, array limits) are an error now
+        Ok(decode_item_bytes(&bytes).map(|_| bytes))
+    }
+
     async fn get_raw_custom_data(
         accessor: &Accessor<PluginHostState, Self>,
         res: Resource<ItemStackHandle>,
@@ -1021,5 +1084,80 @@ impl HostItemStackWithStore<PluginHostState> for HasSelf<PluginHostState> {
             compound,
         ));
         Ok(Ok(()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pumpkin_data::item::Item;
+    use pumpkin_data::item_stack::ItemStack;
+
+    #[test]
+    fn serialize_and_deserialize_bytes_round_trip_and_rejects_malformed() {
+        let mut state = PluginHostState::new();
+
+        // Empty stack round-trip
+        let empty_res = HostItemStack::deserialize_bytes(&mut state, Vec::new())
+            .expect("host call")
+            .expect("empty bytes deserialize");
+        let empty_stack = state
+            .get(&empty_res)
+            .expect("get empty")
+            .blocking_lock()
+            .clone();
+        assert!(empty_stack.is_empty());
+        HostItemStack::drop(&mut state, empty_res).expect("drop empty");
+
+        // Component-rich stack round-trip
+        let mut stack = ItemStack::new(3, &Item::DIAMOND_SWORD);
+        stack.set_damage(42);
+        stack.set_custom_data("smp", "price", NbtTag::Int(500));
+        let compound = stack.to_nbt().expect("non-empty stack to_nbt");
+        let bytes = pumpkin_nbt::Nbt::from(compound).write_unnamed().to_vec();
+        assert!(!bytes.is_empty());
+
+        let restored_res = HostItemStack::deserialize_bytes(&mut state, bytes)
+            .expect("host call")
+            .expect("valid bytes deserialize");
+        let restored = state
+            .get(&restored_res)
+            .expect("get restored")
+            .blocking_lock()
+            .clone();
+        assert_eq!(restored.item.id, Item::DIAMOND_SWORD.id);
+        assert_eq!(restored.item_count, 3);
+        assert_eq!(restored.get_damage(), 42);
+        assert_eq!(
+            restored.get_custom_data("smp", "price"),
+            Some(NbtTag::Int(500))
+        );
+        HostItemStack::drop(&mut state, restored_res).expect("drop restored");
+
+        // Malformed NBT returns Err instead of trapping
+        let bad = HostItemStack::deserialize_bytes(&mut state, vec![0xFF, 0x00, 0x01])
+            .expect("host call");
+        assert!(bad.is_err());
+
+        // A root compound without its END byte is refused, not read as a stone
+        let unterminated = b"\x0a\x08\x00\x02id\x00\x0fminecraft:stone".to_vec();
+        let mut terminated = unterminated.clone();
+        terminated.push(0);
+        let res = HostItemStack::deserialize_bytes(&mut state, terminated)
+            .expect("host call")
+            .expect("terminated bytes deserialize");
+        HostItemStack::drop(&mut state, res).expect("drop terminated");
+        let bad = HostItemStack::deserialize_bytes(&mut state, unterminated).expect("host call");
+        assert!(bad.is_err());
+        // Bytes after the root END are refused, even when re-encoding the root changes its length
+        let trailing = b"\x0a\x08\x00\x02id\x00\x0fminecraft:stone\x08\x00\x01x\x00\x04\xf0\x9f\x98\x80\x00\xaa\xbb".to_vec();
+        let bad = HostItemStack::deserialize_bytes(&mut state, trailing).expect("host call");
+        assert!(bad.is_err());
+
+        // Oversized payload returns Err
+        let huge =
+            HostItemStack::deserialize_bytes(&mut state, vec![0u8; MAX_SERIALIZED_ITEM_BYTES + 1])
+                .expect("host call");
+        assert!(huge.is_err());
     }
 }

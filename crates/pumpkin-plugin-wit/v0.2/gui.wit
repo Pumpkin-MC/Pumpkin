@@ -7,6 +7,8 @@ interface gui {
 
     resource gui {
         constructor(%type: screen, title: text-component);
+        /// Returns the unique identifier assigned to this GUI.
+        get-id: async func() -> u64;
         /// Returns the underlying inventory handle for this GUI.
         get-inventory: async func() -> inventory;
         set-item: async func(slot: u32, item: item-stack);

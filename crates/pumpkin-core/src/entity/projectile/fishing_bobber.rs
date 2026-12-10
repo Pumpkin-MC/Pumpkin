@@ -99,17 +99,19 @@ impl FishingBobberEntity {
                 luck,
                 ..Default::default()
             };
+            let loot_key = "minecraft:gameplay/fishing";
             let handle = world
                 .server
                 .upgrade()
-                .and_then(|s| {
-                    s.datapack_manager
-                        .get_loot_table("minecraft:gameplay/fishing")
-                })
+                .and_then(|s| s.datapack_manager.get_loot_table(loot_key))
                 .unwrap_or(LootTableHandle::Static(
                     &pumpkin_data::loot_table::GAMEPLAY_FISHING,
                 ));
-            let items = generate_loot_from_handle(&handle, 0, &params);
+            let items = world.edit_generated_loot(
+                bobber_pos,
+                loot_key,
+                generate_loot_from_handle(&handle, 0, &params),
+            );
             let delta = player_pos - bobber_pos;
             let vy = delta.y * 0.1 + delta.length().sqrt() * 0.08;
 

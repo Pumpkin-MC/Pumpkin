@@ -124,6 +124,20 @@ impl UserCache {
         Some(entry)
     }
 
+    /// Looks up a cached entry by username without mutating MRU state or evicting expired entries.
+    #[must_use]
+    pub fn peek_by_name(&self, name: &str) -> Option<UserCacheEntry> {
+        self.profiles_by_name
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    /// Looks up a cached entry by UUID without mutating MRU state.
+    #[must_use]
+    pub fn peek_by_uuid(&self, uuid: Uuid) -> Option<UserCacheEntry> {
+        self.profiles_by_uuid.get(&uuid).cloned()
+    }
+
     fn add_internal(&mut self, uuid: Uuid, name: String) -> UserCacheEntry {
         let expiration_date = one_month_from_now();
         let entry = UserCacheEntry {

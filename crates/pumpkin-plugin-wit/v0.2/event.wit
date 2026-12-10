@@ -225,6 +225,8 @@ interface event {
     record inventory-click-event {
         player: player,
         window-type: option<screen>,
+        gui-id: option<u64>,
+        block-pos: option<block-pos>,
         click-type: click-type,
         slot: s16,
         raw-slot: s16,
@@ -236,7 +238,9 @@ interface event {
 
     record inventory-close-event {
         player: player,
-        window-type: option<screen>
+        window-type: option<screen>,
+        gui-id: option<u64>,
+        block-pos: option<block-pos>
     }
 
     record block-redstone-event {
@@ -1781,7 +1785,10 @@ interface event {
     }
 
     record loot-generate-event {
+        target-world: %world,
+        position: position,
         loot-table: string,
+        items: list<item-stack>,
         cancelled: bool
     }
 
