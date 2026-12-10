@@ -225,9 +225,10 @@ interface server {
         /// If a world with the given name already exists, it will be returned.
         create-world-with-seed: async func(name: string, dimension: dimension, seed: option<s64>) -> %world;
 
-        /// Creates or loads a world with its own weather handling.
+        /// Creates or loads a world with its own weather handling and an optional custom seed.
+        /// The seed only counts for a world that does not exist yet, like in `create-world-with-seed`.
         /// Returns an error for an unknown weather profile.
-        create-world-with-weather: async func(name: string, dimension: dimension, weather: world-weather-settings) -> result<%world, string>;
+        create-world-with-weather: async func(name: string, dimension: dimension, seed: option<s64>, weather: world-weather-settings) -> result<%world, string>;
 
         /// Registers a weather profile from JSON, replacing one with the same id.
         /// Profiles are also loaded from `weather_profiles/<id>.json` in the world folder at startup.

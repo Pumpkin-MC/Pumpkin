@@ -719,13 +719,14 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
         _rep: Resource<Server>,
         name: String,
         dimension: Dimension,
+        seed: Option<i64>,
         weather: WorldWeatherSettings,
     ) -> wasmtime::Result<Result<Resource<pumpkin::plugin::world::World>, String>> {
         let server = accessor.server()?;
         let internal_dim = internal_dimension(dimension);
         let settings = internal_weather_settings(weather);
         let created = run_blocking(accessor, move || {
-            server.create_world_with_weather(name, internal_dim, &settings)
+            server.create_world_with_weather(name, internal_dim, seed, &settings)
         })
         .await?;
         match created {

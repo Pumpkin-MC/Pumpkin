@@ -611,12 +611,14 @@ impl Server {
         )
     }
 
-    /// Creates or loads a world with its own weather handling. An already loaded world of
+    /// Creates or loads a world with its own weather handling and an optional custom seed,
+    /// which only counts for a world that does not exist yet. An already loaded world of
     /// that name and dimension is returned as it is.
     pub fn create_world_with_weather(
         self: &Arc<Self>,
         name: String,
         dimension: Dimension,
+        seed: Option<i64>,
         weather: &WorldWeatherSettings,
     ) -> Result<Arc<World>, String> {
         let profile = match &weather.profile {
@@ -632,7 +634,7 @@ impl Server {
             ),
             None => None,
         };
-        Ok(self.spawn_world(name, dimension, None, weather, profile))
+        Ok(self.spawn_world(name, dimension, seed, weather, profile))
     }
 
     fn spawn_world(
