@@ -2404,6 +2404,10 @@ impl World {
     }
 
     pub fn register_block_change(&self, position: BlockPos, block_state_id: BlockStateId) {
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = self.level.monitoring.get() {
+            metrics.count(pumpkin_world::monitoring::Event::BlockUpdates, 1);
+        }
         self.unsent_block_changes
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -2414,6 +2418,13 @@ impl World {
     ///
     /// Call [`flush_block_updates`](Self::flush_block_updates) afterward to send the packets.
     pub fn queue_block_updates(&self, changes: &[(BlockPos, BlockStateId)]) {
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = self.level.monitoring.get() {
+            metrics.count(
+                pumpkin_world::monitoring::Event::BlockUpdates,
+                changes.len(),
+            );
+        }
         let mut guard = self
             .unsent_block_changes
             .lock()
@@ -2632,6 +2643,12 @@ impl World {
                 .weather
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
+            #[cfg(feature = "monitoring")]
+            let _timer = self
+                .level
+                .monitoring
+                .get()
+                .map(|m| m.start(pumpkin_world::monitoring::Work::Weather));
             weather.tick_weather(self);
             self.can_have_weather()
                 && weather.should_advance_cycle(self)
@@ -2677,6 +2694,19 @@ impl World {
             .clone();
         let tick_data = self.level.get_tick_data(&active_chunks, random_tick_speed);
 
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = self.level.monitoring.get() {
+            metrics.count(
+                pumpkin_world::monitoring::Event::BlockTicks,
+                tick_data.block_ticks.len(),
+            );
+        }
+        #[cfg(feature = "monitoring")]
+        let block_timer = self
+            .level
+            .monitoring
+            .get()
+            .map(|m| m.start(pumpkin_world::monitoring::Work::BlockTick));
         // 1. Parallel Block Ticks via Rayon
         let world = self.clone();
         tick_data
@@ -2697,6 +2727,14 @@ impl World {
                 }
             });
 
+        #[cfg(feature = "monitoring")]
+        drop(block_timer);
+        #[cfg(feature = "monitoring")]
+        let fluid_timer = self
+            .level
+            .monitoring
+            .get()
+            .map(|m| m.start(pumpkin_world::monitoring::Work::FluidTick));
         // 2. Parallel Fluid Ticks via Rayon
         let world = self.clone();
         tick_data
@@ -2713,6 +2751,14 @@ impl World {
                 }
             });
 
+        #[cfg(feature = "monitoring")]
+        drop(fluid_timer);
+        #[cfg(feature = "monitoring")]
+        let random_timer = self
+            .level
+            .monitoring
+            .get()
+            .map(|m| m.start(pumpkin_world::monitoring::Work::RandomTick));
         // 3. Parallel Random Ticks via Rayon
         let world = self.clone();
         tick_data
@@ -2753,6 +2799,8 @@ impl World {
                 }
             });
 
+        #[cfg(feature = "monitoring")]
+        drop(random_timer);
         // 4. Calculate Spawn List (Sequential setup)
         let spawn_state = self.spawn_state.load();
         let (spawn_mobs, spawn_monsters, peaceful) = {
@@ -3003,6 +3051,12 @@ impl World {
         bounding_box: BoundingBox,
         entity: &dyn EntityBase,
     ) -> (Vec<BoundingBox>, Vec<(usize, BlockPos)>) {
+        #[cfg(feature = "monitoring")]
+        let _timer = self
+            .level
+            .monitoring
+            .get()
+            .map(|m| m.start(pumpkin_world::monitoring::Work::Collision));
         let mut collisions = Vec::new();
 
         let mut positions = Vec::new();
@@ -3138,6 +3192,12 @@ impl World {
 
     /// Vanilla `CollisionGetter.noBlockCollision` for `bounding_box`.
     pub fn no_block_collision(&self, bounding_box: BoundingBox) -> bool {
+        #[cfg(feature = "monitoring")]
+        let _timer = self
+            .level
+            .monitoring
+            .get()
+            .map(|m| m.start(pumpkin_world::monitoring::Work::Collision));
         // Vanilla scans one block past the box so shapes that overhang their block are found.
         let min = bounding_box
             .min_block_pos()
@@ -3208,6 +3268,12 @@ impl World {
     }
 
     pub fn no_border_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
+        #[cfg(feature = "monitoring")]
+        let _timer = self
+            .level
+            .monitoring
+            .get()
+            .map(|m| m.start(pumpkin_world::monitoring::Work::Border));
         let border = self
             .worldborder
             .lock()
@@ -4933,6 +4999,12 @@ impl World {
     }
 
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
+        #[cfg(feature = "monitoring")]
+        let _timer = self
+            .level
+            .monitoring
+            .get()
+            .map(|m| m.start(pumpkin_world::monitoring::Work::Explosion));
         let position = explosion.center();
         let power = explosion.power();
         let Some(block_count) = explosion.explode_inner(self) else {
@@ -7633,6 +7705,10 @@ impl World {
         source_block: &Block,
         include_fluid: bool,
     ) {
+        #[cfg(feature = "monitoring")]
+        if let Some(metrics) = self.level.monitoring.get() {
+            metrics.count(pumpkin_world::monitoring::Event::NeighborUpdates, 1);
+        }
         let (block, fluid) = if include_fluid {
             let (block, fluid) = self.get_block_and_fluid(position);
             (block, Some(fluid))

@@ -142,6 +142,12 @@ fn get_strong_power(
 }
 
 pub fn block_receives_redstone_power(world: &World, pos: &BlockPos) -> bool {
+    #[cfg(feature = "monitoring")]
+    let _timer = world
+        .level
+        .monitoring
+        .get()
+        .map(|m| m.start(pumpkin_world::monitoring::Work::Redstone));
     for facing in BlockDirection::all() {
         let neighbor_pos = pos.offset(facing.to_offset());
         let (block, state) = world.get_block_and_state(&neighbor_pos);
