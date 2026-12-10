@@ -361,9 +361,9 @@ where
         }
     }
     #[cfg(test)]
-    pub(crate) const fn accessor(&self) -> Option<&'a Accessor<T>> {
+    pub(crate) const fn accessor(&self) -> &'a Accessor<T> {
         match &self.access {
-            LegacyGuestAccess::Concurrent(accessor) => Some(*accessor),
+            LegacyGuestAccess::Concurrent(accessor) => accessor,
         }
     }
 

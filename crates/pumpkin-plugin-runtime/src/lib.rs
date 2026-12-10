@@ -583,7 +583,7 @@ mod tests {
         // Return from the setup call while the component call is still pending.
         store
             .call_guest(move |scope| {
-                let accessor = scope.accessor().expect("concurrent store scope");
+                let accessor = scope.accessor();
                 let task =
                     accessor.spawn(async move |accessor| run.call_concurrent(accessor, ()).await);
                 Box::pin(async move { task.map(drop) })
