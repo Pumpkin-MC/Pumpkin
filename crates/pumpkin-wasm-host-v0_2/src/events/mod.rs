@@ -281,6 +281,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         set_block_burn
     );
     impl_event_getter_setter!(
+        pumpkin_core::plugin::events::block::BlockDestroyEvent,
+        get_block_destroy,
+        set_block_destroy
+    );
+    impl_event_getter_setter!(
         pumpkin_core::plugin::events::block::BlockCanBuildEvent,
         get_block_can_build,
         set_block_can_build

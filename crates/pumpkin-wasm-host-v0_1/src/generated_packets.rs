@@ -3279,6 +3279,8 @@ pub fn serialize_bedrock_packet(packet: &BClientboundPacket) -> Option<Bytes> {
                 client_throttle_enabled: data.client_throttle_enabled.try_into().unwrap(),
                 client_throttle_threshold: data.client_throttle_threshold.try_into().unwrap(),
                 client_throttle_scalar: data.client_throttle_scalar.try_into().unwrap(),
+                sctp_recovery_profile:
+                    pumpkin_protocol::bedrock::client::CNetworkSettings::SCTP_RECOVERY_PROFILE_FAST,
             };
             let mut buf = Vec::new();
             pumpkin_core::net::bedrock::BedrockClient::write_raw_packet(&p, &mut buf).unwrap();

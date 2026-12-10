@@ -31,9 +31,8 @@ impl HttpClient {
     /// Creates a new HTTP client with the specified User-Agent header.
     #[must_use]
     pub fn new(user_agent: &str) -> Self {
-        // reqwest is built with `rustls-no-provider`; install the ring provider (the
-        // one the rest of the workspace uses) before any client is constructed.
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        // reqwest uses `rustls-no-provider`, so install AWS-LC before creating clients.
+        let _ = rustls::crypto::aws_lc_rs::default_provider().install_default();
         let builder = reqwest::blocking::Client::builder().user_agent(user_agent);
         #[cfg(target_os = "android")]
         let builder = {
