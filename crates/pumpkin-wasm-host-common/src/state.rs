@@ -1,5 +1,6 @@
 use std::{
     future::Future,
+    path::PathBuf,
     sync::{Arc, Weak},
 };
 
@@ -133,6 +134,7 @@ pub struct PluginHostState {
     pub server: Option<Arc<Server>>,
     pub permissions: Vec<String>,
     pub name: Option<String>,
+    pub plugin_file: Option<PathBuf>,
     pub marketplace_metadata: Option<crate::signature::PumpkinMetadata>,
     /// Host filesystem data folder path for native WIT plugins (which do not run inside a WASI preopen).
     pub native_data_folder: Option<String>,
@@ -161,6 +163,7 @@ impl PluginHostState {
             server: None,
             permissions: Vec::new(),
             name: None,
+            plugin_file: None,
             marketplace_metadata: None,
             native_data_folder: None,
         }

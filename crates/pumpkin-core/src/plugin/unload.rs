@@ -418,7 +418,10 @@ impl PluginManager {
                 .await
             {
                 Ok(Ok(())) => {}
-                Ok(Err(e)) => warn!("Plugin {name} failed to unload cleanly: {e}"),
+                Ok(Err(e)) => warn!(
+                    "{}",
+                    loader.format_lifecycle_error(&metadata, "failed during on_unload", &e)
+                ),
                 Err(_) => error!("Plugin {name} panicked in on_unload"),
             }
             // on_unload can register again, that must not outlive the library

@@ -865,7 +865,9 @@ pub fn load_native_plugin(
     engine: &Engine,
     path: &Path,
 ) -> Result<(Plugin, Store<PluginHostState>), PluginInitError> {
-    let store = Store::new(engine, PluginHostState::new());
+    let mut state = PluginHostState::new();
+    state.plugin_file = Some(path.to_owned());
+    let store = Store::new(engine, state);
     // SAFETY: Native WIT shared libraries are explicitly placed in the server's `plugins/`
     // directory by the server operator and validated against the host WIT world metadata.
     let plugin = unsafe { bindings::native::Plugin::new(path) }
@@ -875,10 +877,13 @@ pub fn load_native_plugin(
 
 pub async fn init_plugin(
     engine: &Engine,
+    plugin_file: &std::path::Path,
     plugin_pre: PluginPre<PluginHostState>,
     legacy_sync_reentry: &LegacySyncReentry,
 ) -> Result<(Plugin, Store<PluginHostState>, PluginMetadata), PluginInitError> {
-    let mut store = Store::new(engine, PluginHostState::new());
+    let mut state = PluginHostState::new();
+    state.plugin_file = Some(plugin_file.to_owned());
+    let mut store = Store::new(engine, state);
     store.limiter(|state| &mut state.limits);
     let plugin = legacy_sync_reentry
         .scope_bootstrap(plugin_pre.instantiate_async(&mut store))

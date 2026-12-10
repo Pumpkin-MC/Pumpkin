@@ -24,6 +24,7 @@ use tracing::{error, info, warn};
 
 pub mod api;
 pub mod cache;
+pub mod error;
 pub mod loader;
 /// Constants for plugin permissions.
 ///
@@ -588,7 +589,7 @@ struct LoadedPlugin {
 pub enum ManagerError {
     #[error("Plugin not found: {0}")]
     PluginNotFound(String),
-    #[error("Loader error: {0}")]
+    #[error(transparent)]
     LoaderError(#[from] LoaderError),
     #[error("IO error: {0}")]
     IoError(#[from] std::io::Error),
@@ -1143,7 +1144,10 @@ impl PluginManager {
                     };
                     state_notify.notify_waiters();
                     if !held {
-                        error!("Failed to initialize plugin {plugin_name}: {error_msg}");
+                        error!(
+                            "{}",
+                            loader_clone.format_lifecycle_error(&metadata, "could not initialize", &e)
+                        );
                         return Err(e);
                     }
                     let _unloading = UnloadGuard {
@@ -1165,13 +1169,25 @@ impl PluginManager {
                     let mut unloading =
                         UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
                     unloading.push((manager_id, token));
-                    let _ = UNLOADING_PLUGINS
+                    let cleanup = UNLOADING_PLUGINS
                         .scope(
                             unloading,
                             AssertUnwindSafe(async { instance.on_unload(context.clone()).await })
                                 .catch_unwind(),
                         )
                         .await;
+                    match cleanup {
+                        Ok(Err(error)) => warn!(
+                            "{}",
+                            loader_clone.format_lifecycle_error(
+                                &metadata,
+                                "failed during initialization cleanup",
+                                &error,
+                            )
+                        ),
+                        Err(_) => error!("Plugin {plugin_name} panicked during initialization cleanup"),
+                        Ok(Ok(())) => {}
+                    }
                     // on_unload can register again, that must not outlive the library
                     registrations.extend(self_ref_clone.take_registrations(&plugin_name).await);
                     // Last sweep: the plugin's own tasks can't register past it
@@ -1195,8 +1211,8 @@ impl PluginManager {
                     };
 
                     // Library still in use: stays leaked, the name is free again anyway
-                    if let Some(data) = loader_data {
-                        release_library(
+                    if let Some(data) = loader_data
+                        && let Err(error) = release_library(
                             &plugin_name,
                             registrations,
                             None,
@@ -1206,7 +1222,18 @@ impl PluginManager {
                             children_unloading,
                         )
                         .await
-                        .ok();
+                    {
+                        warn!(
+                            "{}",
+                            error::message(
+                                &format!(
+                                    "Could not release loader data for plugin \"{}\".",
+                                    error::inline(&plugin_name)
+                                ),
+                                &error::causes(&error, None),
+                                error.help(),
+                            )
+                        );
                     }
 
                     // Same states-then-plugins section as the reservation, so a new load of
@@ -1243,11 +1270,17 @@ impl PluginManager {
 
                     // Unloaded during on_unload
                     if !owned {
-                        error!("Failed to initialize plugin {plugin_name}: {error_msg}");
+                        error!(
+                            "{}",
+                            loader_clone.format_lifecycle_error(&metadata, "could not initialize", &e)
+                        );
                         return Err(e);
                     }
 
-                    error!("Failed to initialize plugin {plugin_name}: {error_msg}");
+                    error!(
+                        "{}",
+                        loader_clone.format_lifecycle_error(&metadata, "could not initialize", &e)
+                    );
                     Err(e)
                 }
             }
@@ -1359,7 +1392,7 @@ impl PluginManager {
                             loader_found = true;
                         }
                         Err(err) => {
-                            error!("Failed to load plugin from {:?}: {}", path, err);
+                            loader.report_load_error(&path, &err);
                             self.mark_load_failed(&path, &err);
                             loader_found = true;
                         }
@@ -1641,7 +1674,7 @@ impl PluginManager {
                 let (instance, metadata, loader_data) = match loader.load(path).await {
                     Ok(loaded) => loaded,
                     Err(err) => {
-                        error!("Failed to load plugin from {:?}: {}", path, err);
+                        loader.report_load_error(path, &err);
                         self.mark_load_failed(path, &err);
                         return Err(err.into());
                     }

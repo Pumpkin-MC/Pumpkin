@@ -1748,6 +1748,10 @@ pub(super) fn consume_world(
 impl DynEventHandler for WasmPluginEventHandler {
     fn handle_dyn<'a>(&'a self, server: &'a Arc<Server>, event: QueuedEvent) -> BoxFuture<'a, ()> {
         Box::pin(async move {
+            if self.plugin.report_stopped("event dispatch") {
+                return;
+            }
+
             let server = Arc::clone(server);
             let handler_id = self.handler_id;
             let plugin = Arc::clone(&self.plugin);
@@ -1778,7 +1782,8 @@ impl DynEventHandler for WasmPluginEventHandler {
                 })
                 .await;
             if let Err(error) = result {
-                tracing::error!(handler_id, %error, "Wasm event dispatch failed");
+                self.plugin
+                    .report_failure(&format!("event handler {handler_id}"), &error);
             }
         })
     }
