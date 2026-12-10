@@ -145,13 +145,17 @@ pub fn update_position(player: &Arc<Player>) {
             .chunk_sender
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut unloaded = Vec::new();
         for pos in &unloading_chunks {
-            sender.unload_chunk(&player.client, *pos);
+            if sender.unload_chunk(&player.client, *pos) {
+                unloaded.push(*pos);
+            }
         }
         for pos in &loading_chunks {
             sender.enqueue_chunk(*pos);
         }
-    }
+        sender.queue_notice(&world, false, unloaded);
+    };
     player.watched_section.store(new_cylindrical);
 
     // Make sure the watched section and the chunk watcher updates are async atomic. We want to

@@ -19,6 +19,7 @@ use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 use pumpkin_world::level::{Level, SyncChunk};
 
 use crate::net::ClientPlatform;
+use crate::world::World;
 
 const MIN_CHUNKS_PER_TICK: f32 = 0.01;
 const MAX_CHUNKS_PER_TICK: f32 = 64.0;
@@ -56,6 +57,8 @@ pub enum DeliveryFailure {
 #[derive(Default)]
 pub struct ChunkSendOutcome {
     pub sent: Vec<Vector2<i32>>,
+    /// Counted as sent, but a `PacketSentEvent` handler dropped the chunk packet with no replacement.
+    pub withheld: Vec<Vector2<i32>>,
     pub failed: Vec<(Vector2<i32>, DeliveryFailure)>,
 }
 
@@ -105,6 +108,44 @@ impl EncodedChunk {
     }
 }
 
+/// A Bedrock batch committed by `commit_bedrock_batch`, as `send_chunks` checks and records it.
+pub struct BedrockDispatch<'a> {
+    pub epoch: u32,
+    /// Delivery token of each position in the batch.
+    pub tokens: &'a [(Vector2<i32>, u64)],
+    /// Runs under the sender lock once the packets are queued.
+    pub commit: &'a mut (dyn FnMut(&mut ChunkSender, &ChunkSendOutcome) + Send),
+}
+
+impl BedrockDispatch<'_> {
+    /// Whether this dispatch of `pos` still waits to be queued, i.e. was not unloaded meanwhile.
+    #[must_use]
+    pub fn is_pending(&self, sender: &ChunkSender, pos: Vector2<i32>) -> bool {
+        let Some(awaiting) = sender.awaiting_delivery.get(&pos) else {
+            return false;
+        };
+        self.tokens.iter().any(|&(p, token)| {
+            p == pos && (awaiting.token == token || awaiting.earlier.contains(&token))
+        })
+    }
+}
+
+/// Chunks the client started or stopped holding, for `PlayerChunkLoadEvent`/`PlayerChunkUnloadEvent`.
+pub struct ChunkNotice {
+    pub world: Arc<World>,
+    pub loaded: bool,
+    pub chunks: Vec<Vector2<i32>>,
+}
+
+impl std::fmt::Debug for ChunkNotice {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ChunkNotice")
+            .field("loaded", &self.loaded)
+            .field("chunks", &self.chunks)
+            .finish_non_exhaustive()
+    }
+}
+
 /// A committed Bedrock dispatch whose packet is still being encoded.
 #[derive(Debug)]
 struct AwaitingDelivery {
@@ -121,6 +162,10 @@ pub struct ChunkSender {
     sent_chunks: FxHashSet<Vector2<i32>>,
     /// Committed Bedrock chunks whose packets are still being encoded.
     awaiting_delivery: FxHashMap<Vector2<i32>, AwaitingDelivery>,
+    /// Sent chunks whose packet a plugin dropped, so the client does not hold them.
+    withheld: FxHashSet<Vector2<i32>>,
+    /// Load and unload notices in the order the sender recorded them, fired by the player tick.
+    notices: Vec<ChunkNotice>,
     /// Failed Bedrock encode attempts per chunk.
     encode_failures: FxHashMap<Vector2<i32>, u8>,
     /// Chunks cancelled by `ChunkSend`, by the tick they become pending again.
@@ -145,6 +190,8 @@ impl ChunkSender {
             pending_chunks: FxHashSet::default(),
             sent_chunks: FxHashSet::default(),
             awaiting_delivery: FxHashMap::default(),
+            withheld: FxHashSet::default(),
+            notices: Vec::new(),
             encode_failures: FxHashMap::default(),
             parked_chunks: FxHashMap::default(),
             park_queue: VecDeque::new(),
@@ -157,15 +204,34 @@ impl ChunkSender {
         }
     }
 
-    pub fn reset(&mut self) {
+    /// Clears all state and returns the chunks the client held.
+    pub fn reset(&mut self) -> Vec<Vector2<i32>> {
         self.pending_chunks.clear();
+        let held: Vec<Vector2<i32>> = self
+            .sent_chunks
+            .iter()
+            .copied()
+            .filter(|&pos| self.client_holds(pos))
+            .collect();
         self.sent_chunks.clear();
         self.awaiting_delivery.clear();
+        self.withheld.clear();
         self.encode_failures.clear();
         self.parked_chunks.clear();
         self.park_queue.clear();
         self.in_flight_batches = 0;
         self.send_quota = 0.0;
+        held
+    }
+
+    /// A Bedrock chunk still encoding only counts once an earlier copy reached the client.
+    fn client_holds(&self, pos: Vector2<i32>) -> bool {
+        self.sent_chunks.contains(&pos)
+            && !self.withheld.contains(&pos)
+            && self
+                .awaiting_delivery
+                .get(&pos)
+                .is_none_or(|awaiting| awaiting.held_before)
     }
 
     #[must_use]
@@ -179,22 +245,105 @@ impl ChunkSender {
         self.sent_chunks.contains(pos) && !self.awaiting_delivery.contains_key(pos)
     }
 
+    /// Queues a load or unload notice if a plugin listens for it.
+    pub fn queue_notice(&mut self, world: &Arc<World>, loaded: bool, chunks: Vec<Vector2<i32>>) {
+        use crate::plugin::player::player_chunk::{PlayerChunkLoadEvent, PlayerChunkUnloadEvent};
+        if chunks.is_empty() {
+            return;
+        }
+        let listening = world.server.upgrade().is_some_and(|server| {
+            if loaded {
+                server.plugin_manager.has_handlers::<PlayerChunkLoadEvent>()
+            } else {
+                server
+                    .plugin_manager
+                    .has_handlers::<PlayerChunkUnloadEvent>()
+            }
+        });
+        if listening {
+            self.notices.push(ChunkNotice {
+                world: world.clone(),
+                loaded,
+                chunks,
+            });
+        }
+    }
+
+    #[must_use]
+    pub const fn has_notices(&self) -> bool {
+        !self.notices.is_empty()
+    }
+
+    pub fn take_notices(&mut self) -> Vec<ChunkNotice> {
+        std::mem::take(&mut self.notices)
+    }
+
+    /// Records how a Bedrock dispatch went, under the lock its packets were queued with so a
+    /// concurrent unload sees the result. Returns the positions that became ready and the
+    /// positions whose chunk packet reached the client queue.
+    pub fn commit_delivery(
+        &mut self,
+        deliveries: &[(Vector2<i32>, u64)],
+        outcome: &ChunkSendOutcome,
+    ) -> (Vec<Vector2<i32>>, Vec<Vector2<i32>>) {
+        let (sent, dropped): (Vec<_>, Vec<_>) = deliveries
+            .iter()
+            .partition(|(pos, _)| outcome.sent.contains(pos));
+        let dropped: Vec<_> = dropped
+            .into_iter()
+            .map(|(pos, token)| (pos, token, outcome.failure(pos)))
+            .collect();
+        // A dropped resend leaves the client its earlier copy
+        let kept_copy: Vec<Vector2<i32>> = outcome
+            .withheld
+            .iter()
+            .copied()
+            .filter(|pos| {
+                self.awaiting_delivery
+                    .get(pos)
+                    .is_some_and(|awaiting| awaiting.held_before)
+            })
+            .collect();
+        let mut ready = self.fail_delivery(&dropped);
+        let mut queued = Vec::new();
+        ready.extend(self.mark_delivered(&sent, &mut queued));
+        queued.retain(|pos| {
+            if outcome.withheld.contains(pos) {
+                if !kept_copy.contains(pos) {
+                    self.withheld.insert(*pos);
+                }
+                false
+            } else {
+                self.withheld.remove(pos);
+                true
+            }
+        });
+        (ready, queued)
+    }
+
     /// Bedrock chunks become ready once `send_chunks` has queued them. Returns the
     /// positions that became ready: a position re-enqueued since its dispatch holds a
-    /// newer token and stays not ready until that dispatch completes.
-    pub fn mark_delivered(&mut self, deliveries: &[(Vector2<i32>, u64)]) -> Vec<Vector2<i32>> {
+    /// newer token and stays not ready until that dispatch completes. Every position this
+    /// dispatch queued, superseded dispatches included, is pushed to `queued`.
+    pub fn mark_delivered(
+        &mut self,
+        deliveries: &[(Vector2<i32>, u64)],
+        queued: &mut Vec<Vector2<i32>>,
+    ) -> Vec<Vector2<i32>> {
         let mut delivered = Vec::with_capacity(deliveries.len());
         for &(pos, token) in deliveries {
             let Some(awaiting) = self.awaiting_delivery.get_mut(&pos) else {
                 continue;
             };
             if awaiting.token == token {
+                queued.push(pos);
                 self.awaiting_delivery.remove(&pos);
                 self.encode_failures.remove(&pos);
                 delivered.push(pos);
             } else if let Some(i) = awaiting.earlier.iter().position(|&t| t == token) {
                 // A superseded dispatch queued the chunk, so the client holds a copy now
                 awaiting.earlier.swap_remove(i);
+                queued.push(pos);
                 awaiting.held_before = true;
             }
         }
@@ -319,6 +468,7 @@ impl ChunkSender {
         self.parked_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
+        self.withheld.remove(&pos);
         self.sent_chunks.insert(pos);
     }
 
@@ -349,17 +499,25 @@ impl ChunkSender {
         self.pending_chunks.insert(pos);
     }
 
-    pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) {
+    /// Returns whether the client held the chunk and, on Java, was told to drop it.
+    pub fn unload_chunk(&mut self, client: &ClientPlatform, pos: Vector2<i32>) -> bool {
+        let held = self.client_holds(pos);
         self.pending_chunks.remove(&pos);
         self.awaiting_delivery.remove(&pos);
         self.encode_failures.remove(&pos);
         self.parked_chunks.remove(&pos);
-        if self.sent_chunks.remove(&pos)
+        self.withheld.remove(&pos);
+        let was_sent = self.sent_chunks.remove(&pos);
+        if was_sent
             && let ClientPlatform::Java(java_client) = client
             && !java_client.is_closed()
+            && !java_client.try_send_packet(&CUnloadChunk::new(pos.x, pos.y))
         {
-            java_client.try_send_packet(&CUnloadChunk::new(pos.x, pos.y));
+            // A cancelled unload packet leaves the chunk on the client until a reset
+            self.sent_chunks.insert(pos);
+            return false;
         }
+        held
     }
 
     fn collect_sorted_candidates(
@@ -669,7 +827,7 @@ impl ChunkSender {
                     previous.earlier.push(previous.token);
                     (previous.held_before, previous.earlier)
                 }
-                None => (self.sent_chunks.contains(&candidate.position), Vec::new()),
+                None => (self.client_holds(candidate.position), Vec::new()),
             };
             self.sent_chunks.insert(candidate.position);
             self.awaiting_delivery.insert(
@@ -775,13 +933,19 @@ mod tests {
 
         let first_dispatch = first.commit_bedrock_batch(&batch, 0);
         assert!(!first.is_chunk_ready(&position));
-        first.mark_delivered(&[(position, first_dispatch[0].delivery_token)]);
+        first.mark_delivered(
+            &[(position, first_dispatch[0].delivery_token)],
+            &mut Vec::new(),
+        );
         assert!(first.is_chunk_ready(&position));
         assert!(!second.is_chunk_ready(&position));
 
         let second_dispatch = second.commit_bedrock_batch(&batch, 0);
         assert!(!second.is_chunk_ready(&position));
-        second.mark_delivered(&[(position, second_dispatch[0].delivery_token)]);
+        second.mark_delivered(
+            &[(position, second_dispatch[0].delivery_token)],
+            &mut Vec::new(),
+        );
         assert!(second.is_chunk_ready(&position));
 
         // Re-queueing a held chunk keeps it tracked.
@@ -805,7 +969,8 @@ mod tests {
         sender.commit_bedrock_batch(&batch_for(position, 1), 1);
         assert!(!sender.is_chunk_ready(&position));
 
-        let delivered = sender.mark_delivered(&[(position, stale[0].delivery_token)]);
+        let delivered =
+            sender.mark_delivered(&[(position, stale[0].delivery_token)], &mut Vec::new());
 
         assert!(delivered.is_empty());
         assert!(!sender.is_chunk_ready(&position));
@@ -827,13 +992,34 @@ mod tests {
         assert!(!sender.is_chunk_ready(&position));
 
         // First task finishes last: its token is superseded, nothing clears.
-        let delivered = sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        let delivered =
+            sender.mark_delivered(&[(position, first[0].delivery_token)], &mut Vec::new());
         assert!(delivered.is_empty());
         assert!(!sender.is_chunk_ready(&position));
 
-        let delivered = sender.mark_delivered(&[(position, second[0].delivery_token)]);
+        let delivered =
+            sender.mark_delivered(&[(position, second[0].delivery_token)], &mut Vec::new());
         assert_eq!(delivered, vec![position]);
         assert!(sender.is_chunk_ready(&position));
+    }
+
+    #[test]
+    fn dropped_chunk_packet_is_not_held() {
+        let position = Vector2::new(5, -1);
+        let mut sender = ChunkSender::new();
+
+        sender.enqueue_chunk(position);
+        let dispatched = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
+        // A PacketSentEvent handler dropped the chunk packet without a replacement
+        let outcome = ChunkSendOutcome {
+            sent: vec![position],
+            withheld: vec![position],
+            ..ChunkSendOutcome::default()
+        };
+        let (_, queued) =
+            sender.commit_delivery(&[(position, dispatched[0].delivery_token)], &outcome);
+        assert!(queued.is_empty());
+        assert!(sender.reset().is_empty());
     }
 
     #[test]
@@ -848,7 +1034,7 @@ mod tests {
         assert_eq!(sender.ready_chunks_count(), 0);
         assert!(!sender.is_chunk_ready(&position));
 
-        sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        sender.mark_delivered(&[(position, first[0].delivery_token)], &mut Vec::new());
         assert_eq!(sender.ready_chunks_count(), 1);
     }
 
@@ -983,7 +1169,7 @@ mod tests {
 
         sender.enqueue_chunk(position);
         let first = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
-        sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        sender.mark_delivered(&[(position, first[0].delivery_token)], &mut Vec::new());
 
         sender.enqueue_chunk(position);
         let resend = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
@@ -1017,7 +1203,8 @@ mod tests {
         assert!(sender.is_chunk_sent(&position));
 
         // The earlier dispatch then queues the chunk
-        let delivered = sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        let delivered =
+            sender.mark_delivered(&[(position, first[0].delivery_token)], &mut Vec::new());
         assert_eq!(delivered, vec![position]);
         assert!(sender.is_chunk_ready(&position));
     }
@@ -1032,7 +1219,7 @@ mod tests {
         sender.enqueue_chunk(position);
         let second = sender.commit_bedrock_batch(&batch_for(position, 0), 0);
 
-        sender.mark_delivered(&[(position, first[0].delivery_token)]);
+        sender.mark_delivered(&[(position, first[0].delivery_token)], &mut Vec::new());
         sender.fail_delivery(&[(
             position,
             second[0].delivery_token,

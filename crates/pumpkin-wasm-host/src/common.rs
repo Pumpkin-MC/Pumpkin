@@ -51,6 +51,18 @@ pub fn to_wit_nbt_tree(tag: NbtTag) -> WitNbtTree {
     WitNbtTree { root, tags }
 }
 
+/// Most entries one batched host call accepts; plugins split larger edits into several calls.
+const MAX_BATCH_LEN: usize = 65_536;
+
+pub(crate) fn check_batch_len(len: usize) -> wasmtime::Result<()> {
+    if len > MAX_BATCH_LEN {
+        return Err(wasmtime::Error::msg(format!(
+            "batch of {len} entries exceeds the limit of {MAX_BATCH_LEN}"
+        )));
+    }
+    Ok(())
+}
+
 const MAX_WIT_NBT_NODES: usize = 65_536;
 const MAX_WIT_NBT_DEPTH: usize = 512;
 

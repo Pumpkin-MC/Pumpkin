@@ -96,6 +96,16 @@ impl Context {
         *self.sealed.write().unwrap_or_else(PoisonError::into_inner) = true;
     }
 
+    /// Adds a chunk ticket owned by this plugin. Refused once sealed: the seal is checked under the
+    /// ticket lock, so unload's last ticket sweep always comes after an admitted add.
+    pub(crate) fn add_chunk_ticket(
+        &self,
+        world: &Arc<crate::world::World>,
+        pos: pumpkin_util::math::vector2::Vector2<i32>,
+    ) -> bool {
+        world.add_plugin_chunk_ticket(&self.metadata.name, pos, || !self.is_sealed())
+    }
+
     fn is_sealed(&self) -> bool {
         *self.sealed.read().unwrap_or_else(PoisonError::into_inner)
     }

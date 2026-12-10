@@ -67,6 +67,13 @@ pub const PLUGIN_API_VERSION: u32 = 11;
 
 const PLUGIN_DIR: &str = "./plugins";
 
+/// Plugin chunk tickets are kept per world under the plugin's name.
+fn release_plugin_chunk_tickets(server: &Server, name: &str) {
+    for world in server.worlds.load().iter() {
+        world.remove_all_plugin_chunk_tickets(name);
+    }
+}
+
 /// Access to an event whose handler can continue running after its caller stops waiting.
 pub struct QueuedEvent(QueuedEventInner);
 
@@ -1178,6 +1185,7 @@ impl PluginManager {
                     context.seal();
                     context.unregister_commands();
                     context.unregister_permissions();
+                    release_plugin_chunk_tickets(&context.server, &plugin_name);
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);
@@ -1867,6 +1875,24 @@ impl PluginManager {
     /// Get the current state of a plugin
     pub async fn get_plugin_state(&self, plugin_name: &str) -> Option<PluginState> {
         self.plugin_states.read().await.get(plugin_name).cloned()
+    }
+
+    /// Adds a chunk ticket for the named plugin; refused while it is not loaded or is unloading.
+    /// Returns `true` if the plugin did not already hold a ticket for `pos`.
+    pub fn add_plugin_chunk_ticket(
+        &self,
+        name: &str,
+        world: &Arc<crate::world::World>,
+        pos: pumpkin_util::math::vector2::Vector2<i32>,
+    ) -> bool {
+        let context = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .find(|p| p.metadata.name == name && !p.context.is_closed())
+            .map(|p| p.context.clone());
+        context.is_some_and(|context| context.add_chunk_ticket(world, pos))
     }
 
     /// Checks if plugin active

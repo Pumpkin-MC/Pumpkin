@@ -1535,6 +1535,20 @@ impl CleanupEvent for wit_event::PlayerInputEvent {
     }
 }
 
+impl CleanupEvent for wit_event::PlayerChunkLoadEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+        cleanup_player(state, &self.player);
+    }
+}
+
+impl CleanupEvent for wit_event::PlayerChunkUnloadEvent {
+    fn cleanup_event(&self, state: &mut PluginHostState) {
+        cleanup_world(state, &self.target_world);
+        cleanup_player(state, &self.player);
+    }
+}
+
 impl CleanupEvent for wit_event::PlayerInteractAtEntityEvent {
     fn cleanup_event(&self, state: &mut PluginHostState) {
         cleanup_player(state, &self.player);

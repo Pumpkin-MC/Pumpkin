@@ -1,5 +1,5 @@
-use super::AccessorExt;
-use crate::pumpkin::plugin::display::HostItemDisplayEntityWithStore;
+use super::{AccessorExt, run_blocking};
+use crate::pumpkin::plugin::display::{HostItemDisplayEntityWithStore, HostWithStore};
 
 use std::sync::Arc;
 use wasmtime::component::{Accessor, HasSelf, Resource};
@@ -10,15 +10,16 @@ use crate::state::PluginHostState;
 use crate::{
     pumpkin::plugin::{
         display::{
-            BillboardMode, BlockDisplayEntity, DisplayEntity, DisplayTransformation, Host,
-            HostBlockDisplayEntity, HostDisplayEntity, HostInteractionEntity,
-            HostItemDisplayEntity, HostTextDisplayEntity, InteractionEntity, ItemDisplayEntity,
-            ItemDisplayMode, Quaternionf, TextAlignment, TextDisplayEntity, Vector3f,
+            BillboardMode, BlockDisplayEntity, DisplayEntity, DisplayMoveUpdate,
+            DisplayTransformation, Host, HostBlockDisplayEntity, HostDisplayEntity,
+            HostInteractionEntity, HostItemDisplayEntity, HostTextDisplayEntity, InteractionEntity,
+            ItemDisplayEntity, ItemDisplayMode, Quaternionf, TextAlignment, TextDisplayEntity,
+            Vector3f,
         },
         item_stack::ItemStack as WitHostItemStack,
         text::TextComponent,
         uuid::Uuid,
-        world::Entity,
+        world::{Entity, World},
     },
     uuid::UuidExt,
 };
@@ -28,6 +29,78 @@ use pumpkin_core::entity::decoration::display::{
 };
 
 impl Host for PluginHostState {}
+
+impl HostWithStore<PluginHostState> for HasSelf<PluginHostState> {
+    async fn batch_update_displays(
+        accessor: &Accessor<PluginHostState, Self>,
+        world_ref: Resource<World>,
+        updates: Vec<DisplayMoveUpdate>,
+    ) -> wasmtime::Result<u32> {
+        crate::common::check_batch_len(updates.len())?;
+        let world = accessor
+            .with(|mut host| Ok::<_, wasmtime::Error>(host.get().get(&world_ref)?.clone()))?;
+        run_blocking(accessor, move || {
+            let mut updated = 0u32;
+            for update in updates {
+                let Some(entity) = world.get_entity_by_id(update.entity_id) else {
+                    continue;
+                };
+                let Some(display) = get_display_entity(entity.as_ref()) else {
+                    continue;
+                };
+
+                if let Some((x, y, z)) = update.position {
+                    entity.teleport(
+                        Vector3::new(x, y, z),
+                        update.yaw,
+                        update.pitch,
+                        world.clone(),
+                    );
+                } else if update.yaw.is_some() || update.pitch.is_some() {
+                    let base = entity.get_entity();
+                    let yaw = update.yaw.unwrap_or_else(|| base.yaw.load());
+                    let pitch = update.pitch.unwrap_or_else(|| base.pitch.load());
+                    base.set_rotation(yaw, pitch);
+                }
+
+                if let Some(t) = update.transformation {
+                    display.set_translation(Vector3::new(
+                        t.translation.x,
+                        t.translation.y,
+                        t.translation.z,
+                    ));
+                    display.set_scale(Vector3::new(t.scale.x, t.scale.y, t.scale.z));
+                    display.set_left_rotation([
+                        t.left_rotation.x,
+                        t.left_rotation.y,
+                        t.left_rotation.z,
+                        t.left_rotation.w,
+                    ]);
+                    display.set_right_rotation([
+                        t.right_rotation.x,
+                        t.right_rotation.y,
+                        t.right_rotation.z,
+                        t.right_rotation.w,
+                    ]);
+                }
+
+                if let Some(duration) = update.interpolation_duration {
+                    display.set_interpolation_duration(duration);
+                }
+                if let Some(start) = update.interpolation_start {
+                    display.set_interpolation_start_delta_ticks(start);
+                }
+                if let Some(teleport_duration) = update.teleport_duration {
+                    display.set_teleport_duration(teleport_duration);
+                }
+
+                updated = updated.saturating_add(1);
+            }
+            updated
+        })
+        .await
+    }
+}
 
 const fn map_billboard_mode(mode: u8) -> BillboardMode {
     match mode {

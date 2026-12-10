@@ -1745,6 +1745,8 @@ pub struct Entity {
     pub bedrock_flags_two: std::sync::atomic::AtomicI64,
     /// If true, the entity bypasses physics, collisions, and block effects (e.g. spectator, markers, display entities)
     pub no_physics: AtomicBool,
+    /// Whether this entity should be persisted to chunk storage on unload/save.
+    pub persistent: AtomicBool,
     /// Vanilla `firstTick`: true until the first base tick has run.
     pub first_tick: AtomicBool,
     pub synched_data: synched_entity_data::SynchedEntityData,
@@ -2025,6 +2027,7 @@ impl Entity {
             has_no_gravity: AtomicBool::new(false),
             scoreboard_tags: std::sync::Mutex::new(HashSet::new()),
             no_physics: AtomicBool::new(false),
+            persistent: AtomicBool::new(true),
             first_tick: AtomicBool::new(true),
             synched_data: synched_entity_data::SynchedEntityData::new(),
             movement_multiplier: AtomicCell::new(Vector3::default()),
@@ -5227,6 +5230,8 @@ impl Entity {
         let new_base = new_entity.get_entity();
         new_base.apply_teleport_transform(position, yaw, pitch);
         new_base.last_pos.store(position);
+        // Not part of the NBT snapshot the replacement was built from
+        new_base.set_persistent(self.is_persistent());
         match new_entity.get_mob() {
             Some(mob) => mob.mob_init_data_tracker(),
             None => new_entity.init_data_tracker(),
@@ -5293,6 +5298,15 @@ impl Entity {
 
     pub fn is_alive(&self) -> bool {
         !self.is_removed()
+    }
+
+    #[must_use]
+    pub fn is_persistent(&self) -> bool {
+        self.persistent.load(Ordering::Relaxed)
+    }
+
+    pub fn set_persistent(&self, persistent: bool) {
+        self.persistent.store(persistent, Ordering::Relaxed);
     }
 
     #[must_use]

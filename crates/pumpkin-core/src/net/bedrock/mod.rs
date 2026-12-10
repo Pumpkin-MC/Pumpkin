@@ -78,7 +78,7 @@ use crate::{
     net::{
         ClientPlatform, DisconnectReason, MAX_PENDING_BYTES, PacketHandlerResult,
         PacketRateLimiter,
-        chunk_sender::{ChunkSendOutcome, DeliveryFailure},
+        chunk_sender::{BedrockDispatch, ChunkSendOutcome, ChunkSender, DeliveryFailure},
         decrement_pending_bytes,
     },
     plugin::{
@@ -590,9 +590,14 @@ impl BedrockClient {
     }
 
     /// Queues the chunks and reports which were sent and why the others were not.
-    /// With an `epoch`, chunks are dropped if the player's chunk epoch moved on (world change)
-    /// while they were being encoded.
-    pub async fn send_chunks(&self, chunks: &[SyncChunk], epoch: Option<u32>) -> ChunkSendOutcome {
+    /// With a `dispatch`, chunks are dropped if the player's chunk epoch moved on (world change)
+    /// or their dispatch was unloaded while they were being encoded, and its `commit` runs under
+    /// the sender lock the packets were queued with. It does not run when nothing reached that point.
+    pub async fn send_chunks(
+        &self,
+        chunks: &[SyncChunk],
+        mut dispatch: Option<BedrockDispatch<'_>>,
+    ) -> ChunkSendOutcome {
         let mut outcome = ChunkSendOutcome::default();
         let player = self.player.load_full();
         let Some(player) = player.as_ref() else {
@@ -668,20 +673,12 @@ impl BedrockClient {
 
         // Checked and queued under the sender lock: a world change resets the sender under it
         // before queueing `CChangeDimension`, so no old-world chunk can land behind that packet
-        let _sender = epoch.map(|_| {
+        let mut sender = dispatch.as_ref().map(|_| {
             player
                 .chunk_sender
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
         });
-        if epoch.is_some_and(|epoch| player.chunk_send_epoch.load(Ordering::Relaxed) != epoch) {
-            outcome.failed.extend(
-                valid_positions
-                    .into_iter()
-                    .map(|pos| (pos, DeliveryFailure::Deferred)),
-            );
-            return outcome;
-        }
 
         if !new_blobs.is_empty() {
             let mut cache = self
@@ -693,7 +690,19 @@ impl BedrockClient {
             }
         }
 
-        self.queue_translated_chunks(translated_chunks, &mut outcome);
+        match (sender.as_deref_mut(), dispatch.as_mut()) {
+            (Some(sender), Some(dispatch)) => {
+                let stale = player.chunk_send_epoch.load(Ordering::Relaxed) != dispatch.epoch;
+                self.queue_dispatched_chunks(
+                    translated_chunks,
+                    sender,
+                    dispatch,
+                    stale,
+                    &mut outcome,
+                );
+            }
+            _ => self.queue_translated_chunks(translated_chunks, &mut outcome),
+        }
         outcome
     }
 
@@ -714,6 +723,27 @@ impl BedrockClient {
         translated_chunks
     }
 
+    /// Queues a committed dispatch's chunks and records the result under the same sender lock.
+    fn queue_dispatched_chunks(
+        &self,
+        mut translated_chunks: Vec<(Vector2<i32>, Option<TranslatedPacket>)>,
+        sender: &mut ChunkSender,
+        dispatch: &mut BedrockDispatch<'_>,
+        stale: bool,
+        outcome: &mut ChunkSendOutcome,
+    ) {
+        // A chunk of the old world (`stale`) or one unloaded while it was encoding must not
+        // reach the client
+        translated_chunks.retain(|&(pos, _)| {
+            !stale && dispatch.is_pending(sender, pos) || {
+                outcome.failed.push((pos, DeliveryFailure::Deferred));
+                false
+            }
+        });
+        self.queue_translated_chunks(translated_chunks, outcome);
+        (dispatch.commit)(sender, outcome);
+    }
+
     fn queue_translated_chunks(
         &self,
         translated_chunks: Vec<(Vector2<i32>, Option<TranslatedPacket>)>,
@@ -724,7 +754,12 @@ impl BedrockClient {
                 Some((Some(packet), extras)) => Some(self.queue_translated_packet(packet, extras)),
                 // Cancelled by a PacketSentEvent handler: queue any replacement packets and mark
                 // sent so the chunk sender does not endlessly retry an intentionally replaced chunk.
-                Some((None, extras)) => Some(self.queue_extra_packets(extras)),
+                Some((None, extras)) => {
+                    if extras.is_empty() {
+                        outcome.withheld.push(pos);
+                    }
+                    Some(self.queue_extra_packets(extras))
+                }
                 None => None,
             };
             match queued {

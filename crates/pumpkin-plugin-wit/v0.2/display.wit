@@ -1,5 +1,6 @@
 interface display {
-    use %world.{entity};
+    use common.{position};
+    use %world.{%world, entity};
     use text.{text-component};
     use item-stack.{item-stack};
     use uuid.{uuid};
@@ -168,4 +169,21 @@ interface display {
         get-last-attacker: func() -> option<uuid>;
         get-last-interaction: func() -> option<uuid>;
     }
+
+    /// Batched movement and transformation update for a display entity.
+    record display-move-update {
+        entity-id: s32,
+        position: option<position>,
+        yaw: option<f32>,
+        pitch: option<f32>,
+        transformation: option<display-transformation>,
+        interpolation-duration: option<s32>,
+        interpolation-start: option<s32>,
+        teleport-duration: option<s32>,
+    }
+
+    /// Applies batched updates to display entities in a world in a single host call.
+    /// Takes at most 65536 entries; split larger edits into several calls.
+    /// Returns the number of updates applied; updates for missing or non-display entities are skipped.
+    batch-update-displays: async func(world-ref: borrow<%world>, updates: list<display-move-update>) -> u32;
 }

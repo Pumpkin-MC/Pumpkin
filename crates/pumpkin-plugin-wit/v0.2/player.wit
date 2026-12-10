@@ -968,6 +968,12 @@ interface player {
         send-block-change: func(pos: block-pos, block-id: u16);
         /// Resets a temporary fake block change by resending the actual world block at that position.
         reset-block-change: func(pos: block-pos);
+        /// Sends multiple client-side fake block changes grouped by chunk section.
+        /// Takes at most 65536 entries; split larger edits into several calls.
+        send-multi-block-change: func(changes: list<tuple<block-pos, u16>>);
+        /// Resets multiple client-side fake block changes back to the real world state.
+        /// Takes at most 65536 entries; split larger edits into several calls.
+        reset-multi-block-change: func(positions: list<block-pos>);
 
         /// Sends a hurt / damage-tilt animation to the player's client (causes screen shake in the given yaw direction).
         send-hurt-animation: func(yaw: f32);
@@ -1038,6 +1044,8 @@ interface player {
         teleport: async func (position: position, yaw: option<f32>, pitch: option<f32>, %world: %world);
         /// Teleports the player to another world at a specific position.
         teleport-world: async func (world-ref: %world, position: position, yaw: option<f32>, pitch: option<f32>);
+        /// Teleports the player by a relative position and rotation offset while preserving client velocity.
+        teleport-relative: async func(delta: position, dyaw: f32, dpitch: f32);
         /// Forces the player to respawn.
         respawn: async func ();
 
@@ -1303,6 +1311,13 @@ interface player {
         can-see: func(other: player) -> bool;
         /// Checks if this player can see another specified player.
         can-see-player: func(other: player) -> bool;
+
+        /// Hides an arbitrary entity from this player's view.
+        hide-entity: async func(target: borrow<entity>);
+        /// Shows a previously hidden entity to this player.
+        show-entity: async func(target: borrow<entity>);
+        /// Checks if this player can see the specified entity.
+        can-see-entity: func(target: borrow<entity>) -> bool;
 
         /// Sets the tab list ping / latency indicator in milliseconds.
         set-tab-list-ping: func(latency-ms: s32);
@@ -1587,4 +1602,7 @@ interface player {
 
     /// Returns a list of all players in a specific world.
     get-world-players: func(world-ref: %world) -> list<player>;
+
+    /// Returns a list of all players currently tracking the specified entity.
+    get-tracking-players: func(target: borrow<entity>) -> list<player>;
 }

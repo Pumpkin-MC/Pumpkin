@@ -1134,6 +1134,21 @@ impl pumpkin::plugin::player::Host for PluginHostState {
 
         Ok(players)
     }
+
+    fn get_tracking_players(
+        &mut self,
+        target: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<Vec<Resource<pumpkin::plugin::player::Player>>> {
+        let entity = self.get(&target)?.clone();
+        let base = entity.get_entity();
+        let world = base.world.load();
+        let trackers = world.entity_tracker.get_tracked_by(base.entity_id);
+        let mut players = Vec::with_capacity(trackers.len());
+        for player in trackers {
+            players.push(self.add(player)?);
+        }
+        Ok(players)
+    }
 }
 use crate::events::from_wasm_hand;
 use pumpkin_inventory::Clearable;
@@ -1585,6 +1600,41 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         player.reset_block_change(pumpkin_util::math::position::BlockPos(
             pumpkin_util::math::vector3::Vector3::new(pos.x, pos.y, pos.z),
         ));
+        Ok(())
+    }
+
+    fn send_multi_block_change(
+        &mut self,
+        player: Resource<Player>,
+        changes: Vec<(pumpkin::plugin::common::BlockPos, u16)>,
+    ) -> wasmtime::Result<()> {
+        crate::common::check_batch_len(changes.len())?;
+        let player = self.get(&player)?;
+        let internal_changes: Vec<(pumpkin_util::math::position::BlockPos, u16)> = changes
+            .into_iter()
+            .map(|(pos, state_id)| {
+                (
+                    pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z),
+                    state_id,
+                )
+            })
+            .collect();
+        player.send_multi_block_change(&internal_changes);
+        Ok(())
+    }
+
+    fn reset_multi_block_change(
+        &mut self,
+        player: Resource<Player>,
+        positions: Vec<pumpkin::plugin::common::BlockPos>,
+    ) -> wasmtime::Result<()> {
+        crate::common::check_batch_len(positions.len())?;
+        let player = self.get(&player)?;
+        let internal_positions: Vec<pumpkin_util::math::position::BlockPos> = positions
+            .into_iter()
+            .map(|pos| pumpkin_util::math::position::BlockPos::new(pos.x, pos.y, pos.z))
+            .collect();
+        player.reset_multi_block_change(&internal_positions);
         Ok(())
     }
 
@@ -2234,6 +2284,16 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         let other = self.take(other)?;
         let player = self.get(&player)?;
         Ok(player.can_see(&other.gameprofile.id))
+    }
+
+    fn can_see_entity(
+        &mut self,
+        player: Resource<Player>,
+        target: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<bool> {
+        let player = self.get(&player)?;
+        let target = self.get(&target)?;
+        Ok(player.can_see(&target.get_entity().entity_uuid))
     }
 
     fn set_tab_list_ping(
@@ -3656,6 +3716,52 @@ impl pumpkin::plugin::player::HostPlayerWithStore<PluginHostState> for HasSelf<P
 
         run_blocking(accessor, move || {
             player.teleport(position, yaw, pitch, world);
+        })
+        .await
+    }
+
+    async fn teleport_relative(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        delta: pumpkin::plugin::common::Position,
+        dyaw: f32,
+        dpitch: f32,
+    ) -> wasmtime::Result<()> {
+        let player =
+            accessor.with(|mut host| Ok::<_, wasmtime::Error>(host.get().get(&player)?.clone()))?;
+        let delta = pumpkin_util::math::vector3::Vector3::new(delta.0, delta.1, delta.2);
+        run_blocking(accessor, move || {
+            player.teleport_relative(delta, dyaw, dpitch);
+        })
+        .await
+    }
+
+    async fn hide_entity(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        target: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<()> {
+        let (player, target) = accessor.with(|mut host| {
+            let state = host.get();
+            Ok::<_, wasmtime::Error>((state.get(&player)?.clone(), state.get(&target)?.clone()))
+        })?;
+        run_blocking(accessor, move || {
+            player.hide_entity(&target);
+        })
+        .await
+    }
+
+    async fn show_entity(
+        accessor: &Accessor<PluginHostState, Self>,
+        player: Resource<Player>,
+        target: Resource<pumpkin::plugin::world::Entity>,
+    ) -> wasmtime::Result<()> {
+        let (player, target) = accessor.with(|mut host| {
+            let state = host.get();
+            Ok::<_, wasmtime::Error>((state.get(&player)?.clone(), state.get(&target)?.clone()))
+        })?;
+        run_blocking(accessor, move || {
+            player.show_entity(&target);
         })
         .await
     }

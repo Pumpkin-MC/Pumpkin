@@ -1486,6 +1486,16 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         set_player_input
     );
     impl_event_getter_setter!(
+        pumpkin_core::plugin::events::player::PlayerChunkLoadEvent,
+        get_player_chunk_load,
+        set_player_chunk_load
+    );
+    impl_event_getter_setter!(
+        pumpkin_core::plugin::events::player::PlayerChunkUnloadEvent,
+        get_player_chunk_unload,
+        set_player_chunk_unload
+    );
+    impl_event_getter_setter!(
         pumpkin_core::plugin::events::player::PlayerInteractAtEntityEvent,
         get_player_interact_at_entity,
         set_player_interact_at_entity
