@@ -475,7 +475,7 @@ struct ReentryState {
 }
 
 impl ReentryState {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             next_scope_id: AtomicU64::new(0),
             active_contexts: StdMutex::new(Vec::new()),
