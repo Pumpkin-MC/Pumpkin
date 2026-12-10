@@ -31,6 +31,7 @@ use std::sync::{RwLock, RwLockReadGuard, RwLockWriteGuard};
 
 /// Vanilla `Hopper.SUCK_AABB`: from the hopper's bowl up to the top of the block above.
 const SUCK_AABB: BoundingBox = BoundingBox::new_array([0.0, 11.0 / 16.0, 0.0], [1.0, 2.0, 1.0]);
+const TRANSFER_COOLDOWN_TAG: &str = "TransferCooldown";
 
 pub struct HopperBlockEntity {
     pub position: BlockPos,
@@ -67,7 +68,7 @@ fn hopper_properties(block: BlockId, state_id: BlockStateId) -> Option<HopperLik
 impl BlockEntity for HopperBlockEntity {
     fn write_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put(
-            "TransferCooldown",
+            TRANSFER_COOLDOWN_TAG,
             NbtTag::Int(self.cooldown_time.load(Ordering::Relaxed)),
         );
         self.write_inventory_nbt(nbt, true);
@@ -84,7 +85,7 @@ impl BlockEntity for HopperBlockEntity {
             dirty: AtomicBool::new(false),
             comparator_dirty: AtomicBool::new(false),
             cooldown_time: AtomicI32::from(
-                nbt.get_numeric_int("TransferCooldown")
+                nbt.get_numeric_int(TRANSFER_COOLDOWN_TAG)
                     .unwrap_or(Self::NO_COOLDOWN_TIME),
             ),
             ticked_game_time: AtomicI64::new(0),
@@ -209,6 +210,13 @@ impl HopperBlockEntity {
     pub const MOVE_ITEM_SPEED: i32 = 8;
     /// Vanilla `HopperBlockEntity.NO_COOLDOWN_TIME`.
     const NO_COOLDOWN_TIME: i32 = -1;
+
+    pub(crate) fn cooldown_changed(&self, saved: &NbtCompound) -> bool {
+        self.cooldown_time.load(Ordering::Relaxed)
+            != saved
+                .get_numeric_int(TRANSFER_COOLDOWN_TAG)
+                .unwrap_or(Self::NO_COOLDOWN_TIME)
+    }
 
     #[must_use]
     pub fn new(position: BlockPos) -> Self {
@@ -446,6 +454,7 @@ impl HopperBlockEntity {
                 }
                 if world.cancelled_by_plugin(|| {
                     InventoryMoveItemEvent::new(
+                        world.clone(),
                         *pos_up,
                         self.position,
                         item.item.registry_key.to_string(),
@@ -578,6 +587,7 @@ impl HopperBlockEntity {
             }
             if world.cancelled_by_plugin(|| {
                 InventoryMoveItemEvent::new(
+                    world.clone(),
                     self.position,
                     target_pos,
                     item.item.registry_key.to_string(),

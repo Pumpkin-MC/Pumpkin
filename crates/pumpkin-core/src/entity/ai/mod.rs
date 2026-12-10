@@ -108,7 +108,7 @@ pub(crate) mod test_support {
     }
 
     pub fn world_in_dimension(folder: &tempfile::TempDir, dimension: Dimension) -> Arc<World> {
-        Arc::new(World::load(
+        let world = Arc::new(World::load(
             Level::from_root_folder(
                 &LevelConfig::default(),
                 folder.path().to_path_buf(),
@@ -120,6 +120,8 @@ pub(crate) mod test_support {
             default_registry(),
             crate::world::weather::WeatherSetup::default(),
             Weak::new(),
-        ))
+        ));
+        world.attach_level_hooks();
+        world
     }
 }

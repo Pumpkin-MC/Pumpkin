@@ -54,7 +54,7 @@ pub fn post_return_field(canonical_name: &str) -> String {
     format!("__post_return_{}", export_symbol(canonical_name))
 }
 
-/// Fully qualified `package/world` name, e.g. `pumpkin:plugin@0.1.0/plugin`.
+/// Fully qualified `package/world` name, e.g. `pumpkin:plugin@0.2.0/plugin`.
 pub fn world_wit_name(resolve: &Resolve, world: WorldId) -> String {
     let world = &resolve.worlds[world];
     let package = world
