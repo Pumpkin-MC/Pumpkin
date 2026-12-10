@@ -3174,6 +3174,7 @@ impl World {
         if self.should_freeze_at(biome, &below_pos) {
             let allow = self.server.upgrade().is_none_or(|server| {
                 let mut event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+                    self.clone(),
                     below_pos,
                     &Block::ICE,
                 );
@@ -3215,6 +3216,7 @@ impl World {
                 let allow = self.server.upgrade().is_none_or(|server| {
                     let mut event =
                         crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+                            self.clone(),
                             top_pos,
                             &Block::SNOW,
                         );
@@ -4811,21 +4813,9 @@ impl World {
     pub fn run_explosion(self: &Arc<Self>, explosion: &Explosion<'_>) {
         let position = explosion.center();
         let power = explosion.power();
-        let mut event = crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
-            explosion
-                .source()
-                .map_or(0, |source| source.get_entity().entity_id),
-            position,
-            power,
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        let Some(block_count) = explosion.explode_inner(self) else {
             return;
-        }
-
-        let block_count = explosion.explode(self);
+        };
         let particle = explosion.particle();
         let sound = IdOr::<SoundEvent>::Id(explosion.sound() as u16);
         for player in self.players.load().iter() {
@@ -6593,6 +6583,7 @@ impl World {
         }
 
         let mut event = BlockBreakEvent::new(
+            self.clone(),
             cause.cloned(),
             broken_block,
             *position,
@@ -7527,6 +7518,7 @@ impl World {
         };
 
         let mut event = crate::plugin::api::events::block::block_physics::BlockPhysicsEvent::new(
+            self.clone(),
             *position,
             *source_position,
         );
@@ -7746,7 +7738,27 @@ impl World {
 
         if new_state_id != block_state_id {
             if is_air(new_state_id) {
-                self.break_block(block_pos, None, flags | BlockFlags::NOTIFY_ALL);
+                let mut break_flags = flags | BlockFlags::NOTIFY_ALL;
+                if let Some(server) = self.server.upgrade() {
+                    let event = server.plugin_manager.fire_blocking(
+                        &server,
+                        crate::plugin::api::events::block::block_destroy::BlockDestroyEvent::new(
+                            self.clone(),
+                            block,
+                            *block_pos,
+                            !break_flags.contains(BlockFlags::SKIP_DROPS),
+                        ),
+                    );
+                    if event.cancelled {
+                        return;
+                    }
+                    if event.should_drop {
+                        break_flags.remove(BlockFlags::SKIP_DROPS);
+                    } else {
+                        break_flags.insert(BlockFlags::SKIP_DROPS);
+                    }
+                }
+                self.break_block_if_state(block_pos, block_state_id, break_flags);
             } else {
                 self.set_block_state(block_pos, new_state_id, flags);
             }
