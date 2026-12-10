@@ -1171,20 +1171,26 @@ impl Server {
         }
     }
 
+    /// Broadcasts a message to all worlds.
+    ///
+    /// Returns the message and sender that plugins accepted, or [`None`] if a
+    /// plugin cancelled the broadcast through [`ServerBroadcastEvent`].
     pub fn broadcast_message(
         self: &Arc<Self>,
         message: &TextComponent,
         sender_name: &TextComponent,
         chat_type: u8,
         target_name: Option<&TextComponent>,
-    ) {
+    ) -> Option<(TextComponent, TextComponent)> {
         let mut event = ServerBroadcastEvent::new(message.clone(), sender_name.clone());
         event = self.plugin_manager.fire_blocking(self, event);
-        if !event.cancelled {
-            for world in self.worlds.load().iter() {
-                world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
-            }
+        if event.cancelled {
+            return None;
         }
+        for world in self.worlds.load().iter() {
+            world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
+        }
+        Some((event.message, event.sender))
     }
 
     pub fn broadcast_chat_message(
