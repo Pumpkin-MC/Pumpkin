@@ -3307,17 +3307,6 @@ version = "0.2.2+26.3-26.70"
 dependencies = [
  "postcard",
  "serde_json",
- "tracing",
- "tracing-serde-structured",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "pumpkin-plugin-api-v0_2"
-version = "0.2.2+26.3-26.70"
-dependencies = [
- "postcard",
- "serde_json",
  "tokio",
  "tracing",
  "tracing-serde-structured",
@@ -3411,79 +3400,12 @@ dependencies = [
 name = "pumpkin-wasm-host"
 version = "0.2.2+26.3-26.70"
 dependencies = [
- "pumpkin-core",
- "pumpkin-native-wit",
- "pumpkin-plugin-runtime",
- "pumpkin-wasm-host-common",
- "pumpkin-wasm-host-v0_1",
- "pumpkin-wasm-host-v0_2",
- "tempfile",
- "tokio",
- "tracing",
- "wasm-encoder 0.264.0",
- "wasmtime",
- "wasmtime-wasi",
- "wasmtime-wasi-http",
-]
-
-[[package]]
-name = "pumpkin-wasm-host-common"
-version = "0.2.2+26.3-26.70"
-dependencies = [
+ "bytes",
  "ed25519-dalek",
  "hex",
  "hyper",
  "postcard",
  "pumpkin-auth",
- "pumpkin-core",
- "pumpkin-data",
- "pumpkin-inventory",
- "pumpkin-plugin-runtime",
- "pumpkin-util",
- "pumpkin-world",
- "serde",
- "serde_json",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "tracing-serde-structured",
- "wasm-encoder 0.264.0",
- "wasmparser 0.264.0",
- "wasmtime",
- "wasmtime-wasi",
- "wasmtime-wasi-http",
-]
-
-[[package]]
-name = "pumpkin-wasm-host-v0_1"
-version = "0.2.2+26.3-26.70"
-dependencies = [
- "bytes",
- "pumpkin-config",
- "pumpkin-core",
- "pumpkin-data",
- "pumpkin-inventory",
- "pumpkin-macros",
- "pumpkin-nbt",
- "pumpkin-protocol",
- "pumpkin-util",
- "pumpkin-wasm-host-common",
- "pumpkin-world",
- "rand 0.10.3",
- "serde_json",
- "sysinfo",
- "time",
- "tokio",
- "tracing",
- "uuid",
- "wasmtime",
-]
-
-[[package]]
-name = "pumpkin-wasm-host-v0_2"
-version = "0.2.2+26.3-26.70"
-dependencies = [
- "bytes",
  "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
@@ -3491,18 +3413,26 @@ dependencies = [
  "pumpkin-macros",
  "pumpkin-native-wit",
  "pumpkin-nbt",
+ "pumpkin-plugin-runtime",
  "pumpkin-protocol",
  "pumpkin-util",
- "pumpkin-wasm-host-common",
  "pumpkin-world",
  "rand 0.10.3",
+ "serde",
  "serde_json",
  "sysinfo",
+ "tempfile",
+ "thiserror 2.0.21",
  "time",
  "tokio",
  "tracing",
+ "tracing-serde-structured",
  "uuid",
+ "wasm-encoder 0.264.0",
+ "wasmparser 0.264.0",
  "wasmtime",
+ "wasmtime-wasi",
+ "wasmtime-wasi-http",
 ]
 
 [[package]]
