@@ -1,0 +1,5 @@
+[[profile.default.overrides]]
+platform = { host = 'cfg(target_os = "macos")' }
+filter = 'package(pumpkin-wasm-host) and binary(plugin_api)'
+# macOS can delay capture-pipe closure under load: https://github.com/nextest-rs/nextest/issues/3704
+leak-timeout = { period = "1s", result = "fail" }

@@ -15,12 +15,6 @@ serde_json.workspace = true
 # DO NOT BUILD FOR WASM / HOST ONLY
 [target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
 tokio = { workspace = true, features = ["macros", "rt", "sync"] }
-wasmtime = { workspace = true }
-
-[[example]]
-name = "component_fixture"
-path = "tests/fixture/component.rs"
-crate-type = ["cdylib"]
 
 [lints]
 workspace = true
