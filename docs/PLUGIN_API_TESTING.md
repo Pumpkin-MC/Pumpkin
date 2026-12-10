@@ -59,11 +59,6 @@ cargo nextest run --locked -p pumpkin-wasm-host --test plugin_api event::block::
 
 Add `--success-output immediate` to show captured output from passing tests.
 
-On macOS, the fixture binary allows one second for captured output pipes to close.
-This accommodates a [reported nextest issue under load](https://github.com/nextest-rs/nextest/issues/3704).
-Handles still open after that period fail the test. This setting does not limit
-parallel execution.
-
 The standard Rust test harness is also supported:
 
 ```sh
