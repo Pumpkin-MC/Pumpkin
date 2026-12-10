@@ -207,6 +207,27 @@ pub trait BlockEntity: Any + Send + Sync {
     }
 }
 
+pub(crate) fn has_unsaved_changes(entity: &dyn BlockEntity, saved: &NbtCompound) -> bool {
+    if entity.is_dirty() {
+        return true;
+    }
+
+    // Compare timers only at save boundaries to keep timer-only ticks off the dirty flush path.
+    let entity = entity.as_any();
+    entity
+        .downcast_ref::<furnace::FurnaceBlockEntity>()
+        .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<blasting_furnace::BlastingFurnaceBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<smoker::SmokerBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<jukebox::JukeboxBlockEntity>()
+            .is_some_and(|jukebox| jukebox.playback_position_changed(saved))
+}
+
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
 #[derive(Default)]
 pub struct ContainerMetadata {
