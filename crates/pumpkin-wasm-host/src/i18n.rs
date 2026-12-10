@@ -1,6 +1,6 @@
 use crate::pumpkin::plugin::{common::Locale as WitLocale, i18n::Host};
+use crate::state::PluginHostState;
 use pumpkin_util::translation::{Locale as UtilLocale, add_translation_file, get_translation};
-use pumpkin_wasm_host_common::state::PluginHostState;
 use std::str::FromStr;
 
 impl Host for PluginHostState {

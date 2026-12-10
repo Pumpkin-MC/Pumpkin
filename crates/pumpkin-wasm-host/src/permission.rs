@@ -3,7 +3,7 @@ use crate::pumpkin::{
     self,
     plugin::permission::{Permission, PermissionChild, PermissionDefault},
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 
 impl pumpkin::plugin::permission::Host for PluginHostState {}
 

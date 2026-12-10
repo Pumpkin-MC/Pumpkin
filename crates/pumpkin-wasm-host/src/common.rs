@@ -1,10 +1,10 @@
 use crate::pumpkin;
+use crate::state::PluginHostState;
 pub use pumpkin::plugin::common::{
     NbtEntry as WitNbtEntry, NbtTag as WitNbtTag, NbtTree as WitNbtTree,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl pumpkin::plugin::common::Host for PluginHostState {}
 

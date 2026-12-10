@@ -2,9 +2,9 @@ use crate::pumpkin::plugin::advancement::{
     AdvancementDisplay as WitAdvancementDisplay, AdvancementInfo as WitAdvancementInfo,
     FrameType as WitFrameType,
 };
+use crate::state::PluginHostState;
 use pumpkin_data::Advancement;
 use pumpkin_data::advancement_data::FrameType;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 #[must_use]
 pub fn find_advancement(id: &str) -> Option<&'static Advancement> {

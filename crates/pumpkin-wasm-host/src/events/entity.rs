@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+use crate::state::PluginHostState;
 use crate::{
     events::{
         CleanupEvent, ToFromWasmEvent, consume_player, consume_text_component, consume_world,
@@ -138,7 +139,6 @@ use pumpkin_core::plugin::entity::{
     villager_reputation_change::VillagerReputationChangeEvent,
     warden_anger_change::WardenAngerChangeEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl ToFromWasmEvent for EntityDamageEvent {
     type Wit = EntityDamageEventData;

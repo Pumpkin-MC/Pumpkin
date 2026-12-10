@@ -6,6 +6,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use pumpkin_util::math::vector3::Vector3;
 
+use crate::state::PluginHostState;
 use crate::{
     pumpkin::plugin::{
         display::{
@@ -25,7 +26,6 @@ use pumpkin_core::entity::decoration::display::{
     BlockDisplayEntity as InternalBlockDisplayEntity, DisplayEntity as InternalDisplayEntity,
     ItemDisplayEntity as InternalItemDisplayEntity, TextDisplayEntity as InternalTextDisplayEntity,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl Host for PluginHostState {}
 

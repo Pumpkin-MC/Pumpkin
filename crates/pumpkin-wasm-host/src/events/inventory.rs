@@ -1,3 +1,4 @@
+use crate::state::PluginHostState;
 use crate::{
     events::{ToFromWasmEvent, consume_player, from_wasm_block_position, to_wasm_block_position},
     pumpkin::plugin::event::{
@@ -33,7 +34,6 @@ use pumpkin_core::plugin::inventory::{
     prepare_item_craft::PrepareItemCraftEvent, prepare_smithing::PrepareSmithingEvent,
     smith_item::SmithItemEvent, trade_select::TradeSelectEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl ToFromWasmEvent for InventoryOpenEvent {
     type Wit = InventoryOpenEventData;

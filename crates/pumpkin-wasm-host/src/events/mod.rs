@@ -10,13 +10,13 @@ use pumpkin_util::{
 use wasmtime::component::Resource;
 
 use crate::pumpkin::{self, plugin::event::Event as WasmEvent};
+use crate::{plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::{
     entity::player::Player,
     plugin::{BoxFuture, DynEventHandler, EventPriority, Payload, QueuedEvent},
     server::Server,
     world::World,
 };
-use pumpkin_wasm_host_common::{plugin::WasmPlugin, state::PluginHostState};
 
 pub mod block;
 pub mod cleanup;

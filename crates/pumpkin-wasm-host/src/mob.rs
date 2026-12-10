@@ -7,6 +7,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use pumpkin_util::math::vector3::Vector3;
 
+use crate::{plugin::WasmPlugin, state::PluginHostState};
 use crate::{
     pumpkin::plugin::{
         common::Position,
@@ -28,7 +29,6 @@ use pumpkin_core::entity::ai::goal::Goal;
 use pumpkin_core::entity::mob::Mob as InternalMob;
 use pumpkin_core::entity::passive::tamable::TamableAnimal;
 use pumpkin_core::server::Server;
-use pumpkin_wasm_host_common::{plugin::WasmPlugin, state::PluginHostState};
 
 #[must_use]
 pub const fn from_wit_path_node_type(

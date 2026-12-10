@@ -2,6 +2,7 @@ use pumpkin_data::BlockStateId;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+use crate::state::PluginHostState;
 use crate::{
     events::{
         CleanupEvent, ToFromWasmEvent, consume_player, consume_world, from_wasm_block_name,
@@ -86,7 +87,6 @@ use pumpkin_core::plugin::block::{
     tnt_prime::TNTPrimeEvent,
     vault_display_item::VaultDisplayItemEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl ToFromWasmEvent for BlockRedstoneEvent {
     type Wit = BlockRedstoneEventData;

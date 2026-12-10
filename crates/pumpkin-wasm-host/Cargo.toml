@@ -12,7 +12,6 @@ doctest = false
 [dependencies]
 pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true
-pumpkin-wasm-host-common.workspace = true
 pumpkin-plugin-runtime.workspace = true
 tokio = { workspace = true, features = [
     "macros",
@@ -39,6 +38,16 @@ serde_json.workspace = true
 sysinfo.workspace = true
 time = { workspace = true, features = ["parsing", "macros", "local-offset"] }
 uuid.workspace = true
+wasmparser.workspace = true
+pumpkin-auth.workspace = true
+ed25519-dalek.workspace = true
+hex.workspace = true
+hyper = { workspace = true }
+postcard = { workspace = true }
+serde.workspace = true
+thiserror.workspace = true
+tracing-serde-structured = { workspace = true }
+wasm-encoder.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

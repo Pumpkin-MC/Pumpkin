@@ -14,7 +14,7 @@ use crate::pumpkin::plugin::item_stack::{
     ItemAttributeModifier as WitItemAttributeModifier, ItemStack as ItemStackHandle,
 };
 use crate::pumpkin::plugin::text::TextComponent as WitTextComponent;
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 use std::sync::Arc;
 use tokio::sync::Mutex;
 use wasmtime::component::{Accessor, HasSelf, Resource};

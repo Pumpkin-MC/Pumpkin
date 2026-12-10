@@ -1,6 +1,7 @@
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use super::{AccessorExt, run_blocking};
+use crate::state::{PluginHostState, WasmCommand, WasmCommandNode};
 use crate::{
     commands::executor::{WasmCommandExecutor, WasmCommandSuggestionProvider},
     pumpkin::{
@@ -41,7 +42,6 @@ use pumpkin_core::command::{
         time::TimeArgumentType,
     },
 };
-use pumpkin_wasm_host_common::state::{PluginHostState, WasmCommand, WasmCommandNode};
 
 pub mod executor;
 
@@ -54,7 +54,7 @@ impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
         consumed_args: Resource<ConsumedArgs>,
         key: String,
     ) -> wasmtime::Result<Arg> {
-        use pumpkin_wasm_host_common::args::OwnedArg;
+        use crate::args::OwnedArg;
 
         let resource = self.get(&consumed_args)?;
 
@@ -73,7 +73,7 @@ impl pumpkin::plugin::command::HostConsumedArgs for PluginHostState {
             OwnedArg::BlockPredicate(s) => Arg::BlockPredicate(s),
             OwnedArg::Time(t) => Arg::Time(t),
             OwnedArg::Num(n) => {
-                use pumpkin_wasm_host_common::args::{NotInBounds, Number};
+                use crate::args::{NotInBounds, Number};
                 let convert_num = |n: Number| match n {
                     Number::F64(v) => pumpkin::plugin::command::Number::Float64(v),
                     Number::F32(v) => pumpkin::plugin::command::Number::Float32(v),

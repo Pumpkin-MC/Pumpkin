@@ -4,10 +4,10 @@ use crate::pumpkin::plugin::enchantments::{
     EnchantmentManager as WitEnchantmentManager, HostEnchantmentManager,
     HostEnchantmentManagerWithStore,
 };
+use crate::state::PluginHostState;
 use pumpkin_core::server::enchantment::CustomEnchantmentEntry;
 use pumpkin_data::enchantment::{AttributeModifierSlot, Enchantment};
 use pumpkin_util::text::TextComponent;
-use pumpkin_wasm_host_common::state::PluginHostState;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 impl HostEnchantmentManager for PluginHostState {

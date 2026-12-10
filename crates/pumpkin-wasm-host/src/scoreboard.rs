@@ -10,10 +10,10 @@ use crate::pumpkin::{
         TeamSettings,
     },
 };
+use crate::state::{PluginHostState, ScoreboardProvider};
 use pumpkin_core::world::scoreboard::{ScoreboardObjective, ScoreboardScore, Team};
 use pumpkin_protocol::NumberFormat;
 use pumpkin_protocol::codec::var_int::VarInt;
-use pumpkin_wasm_host_common::state::{PluginHostState, ScoreboardProvider};
 
 fn map_number_format(
     nf: Option<scoreboard::NumberFormat>,

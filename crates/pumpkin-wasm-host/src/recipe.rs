@@ -7,12 +7,12 @@ use crate::pumpkin::plugin::recipe::{
     RecipeManager as WitRecipeManager, ShapedRecipe as WitShapedRecipe,
     ShapelessRecipe as WitShapelessRecipe,
 };
+use crate::state::PluginHostState;
 use pumpkin_data::recipes::RecipeCategoryTypes;
 use pumpkin_protocol::codec::recipe::{
     DynamicRecipe, OwnedCookingRecipe, OwnedCookingRecipeType, OwnedCraftingRecipe,
     OwnedRecipeIngredient, OwnedRecipeResult,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 impl RecipeHost for PluginHostState {}

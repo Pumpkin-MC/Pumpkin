@@ -10,9 +10,9 @@ use crate::pumpkin::plugin::{
     item_stack::ItemStack as WitHostItemStack,
     screens::Screen as WitScreen,
 };
+use crate::state::PluginHostState;
 use pumpkin_core::plugin::api::gui::{PluginGui, PluginInventory};
 use pumpkin_data::screen::WindowType;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 #[must_use]
 pub const fn to_wit_screen(window_type: WindowType) -> WitScreen {
@@ -115,9 +115,7 @@ impl gui::HostGuiWithStore<PluginHostState> for HasSelf<PluginHostState> {
             let gui = gui_handle.lock().await;
             gui.inventory.clone()
         };
-        accessor.add_res(pumpkin_wasm_host_common::state::InventoryProvider::Generic(
-            inv,
-        ))
+        accessor.add_res(crate::state::InventoryProvider::Generic(inv))
     }
 
     async fn set_item(

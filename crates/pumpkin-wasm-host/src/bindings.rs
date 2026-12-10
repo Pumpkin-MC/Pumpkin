@@ -16,7 +16,7 @@ macro_rules! define_v0_2_bindings {
                 path: "../pumpkin-plugin-wit/v0.2",
                 world: "plugin",
                 concurrent: true,
-                store_data: pumpkin_wasm_host_common::state::PluginHostState,
+                store_data: crate::state::PluginHostState,
                 imports: { $($imports)* },
             });
         }

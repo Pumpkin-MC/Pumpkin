@@ -49,11 +49,11 @@ use crate::pumpkin::{
         item_stack::ItemStack as WitHostItemStack,
     },
 };
+use crate::state::PluginHostState;
+use crate::state::{self, FromResource};
 use pumpkin_core::block::entities::BlockEntity as InternalBlockEntity;
 use pumpkin_core::block::entities::furnace_like_block_entity::CookingBlockEntityBase;
 use pumpkin_core::block::entities::sign::{DyeColor as InternalDyeColor, Text as InternalText};
-use pumpkin_wasm_host_common::state::PluginHostState;
-use pumpkin_wasm_host_common::state::{self, FromResource};
 
 impl pumpkin::plugin::block_entity::Host for PluginHostState {}
 
@@ -279,9 +279,7 @@ impl HostContainerBlockEntity for PluginHostState {
         res: Resource<ContainerBlockEntity>,
     ) -> wasmtime::Result<Resource<crate::pumpkin::plugin::inventory::Inventory>> {
         let inventory = self.get(&res)?.inventory.clone();
-        self.add(pumpkin_wasm_host_common::state::InventoryProvider::Generic(
-            inventory,
-        ))
+        self.add(crate::state::InventoryProvider::Generic(inventory))
     }
 
     fn get_size(&mut self, res: Resource<ContainerBlockEntity>) -> wasmtime::Result<u32> {

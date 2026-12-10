@@ -13,11 +13,11 @@ use crate::pumpkin::plugin::{
     },
     item_stack::ItemStack as WitHostItemStack,
 };
+use crate::state::{InventoryProvider, PluginHostState};
 use pumpkin_inventory::player::player_inventory::PlayerInventory;
 use pumpkin_inventory::{Clearable, Inventory};
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::{CSetContainerSlot, CSetPlayerInventory};
-use pumpkin_wasm_host_common::state::{InventoryProvider, PluginHostState};
 
 const fn from_wasm_hand(hand: WitHand) -> pumpkin_util::Hand {
     match hand {

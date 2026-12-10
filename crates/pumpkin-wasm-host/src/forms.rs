@@ -1,8 +1,8 @@
 use crate::pumpkin::plugin::forms::{
     CustomForm, CustomFormElement, Host, ImageType, ModalForm, SimpleForm,
 };
+use crate::state::PluginHostState;
 use pumpkin_util::translation::Locale;
-use pumpkin_wasm_host_common::state::PluginHostState;
 use serde_json::{Value, json};
 use wasmtime::component::Resource;
 

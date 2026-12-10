@@ -3,6 +3,7 @@ use std::sync::Arc;
 use tokio::sync::Mutex;
 use wasmtime::component::Resource;
 
+use crate::state::PluginHostState;
 use crate::{
     events::{ToFromWasmEvent, consume_player},
     item_stack::{from_wit_enchantment, to_wit_enchantment},
@@ -15,7 +16,6 @@ use crate::{
 use pumpkin_core::plugin::enchantment::{
     enchant_item::EnchantItemEvent, prepare_item_enchant::PrepareItemEnchantEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 fn consume_item_stack(
     state: &mut PluginHostState,

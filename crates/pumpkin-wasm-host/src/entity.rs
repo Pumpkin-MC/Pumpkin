@@ -7,6 +7,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use pumpkin_util::math::vector3::Vector3;
 
+use crate::state::PluginHostState;
 use crate::{
     events::to_wasm_position,
     pumpkin::plugin::{
@@ -27,7 +28,6 @@ use crate::{
     world::to_wasm_block_direction,
 };
 use pumpkin_data::entity::EntityPose as InternalEntityPose;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl Host for PluginHostState {}
 impl entity_types::Host for PluginHostState {}

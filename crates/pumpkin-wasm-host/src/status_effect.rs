@@ -1,5 +1,5 @@
 use crate::pumpkin::plugin::status_effect;
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 
 impl status_effect::Host for PluginHostState {}
 

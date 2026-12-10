@@ -10,6 +10,7 @@ use wasmtime::component::{Accessor, HasSelf, Resource};
 
 use crate::pumpkin::plugin::forms::Form;
 use crate::pumpkin::plugin::java_dialogs::Dialog;
+use crate::state::PluginHostState;
 use crate::{
     events::{from_wasm_game_mode, from_wasm_position, to_wasm_game_mode, to_wasm_position},
     living_entity::from_wit_damage_type,
@@ -44,7 +45,6 @@ use pumpkin_protocol::bedrock::client::modal_form_request::CModalFormRequest;
 use pumpkin_protocol::java::client::dialog::DialogNBT;
 use pumpkin_util::permission::PermissionLvl;
 use pumpkin_util::translation::Locale;
-use pumpkin_wasm_host_common::state::PluginHostState;
 use std::str::FromStr;
 
 use pumpkin_protocol::bedrock::client::set_actor_data::{
@@ -1154,11 +1154,9 @@ impl pumpkin::plugin::player::HostPlayer for PluginHostState {
         &mut self,
         player: Resource<Player>,
     ) -> wasmtime::Result<Resource<crate::pumpkin::plugin::inventory::Inventory>> {
-        self.add(
-            pumpkin_wasm_host_common::state::InventoryProvider::PlayerEnderChest(
-                self.get(&player)?.clone(),
-            ),
-        )
+        self.add(crate::state::InventoryProvider::PlayerEnderChest(
+            self.get(&player)?.clone(),
+        ))
     }
 
     fn get_inventory_item(
@@ -4099,9 +4097,7 @@ impl pumpkin::plugin::player::HostJavaPlayer for PluginHostState {
         player: Resource<pumpkin::plugin::player::JavaPlayer>,
     ) -> wasmtime::Result<Resource<pumpkin::plugin::scoreboard::Scoreboard>> {
         let player = self.get(&player)?.clone();
-        self.add(pumpkin_wasm_host_common::state::ScoreboardProvider::Player(
-            player,
-        ))
+        self.add(crate::state::ScoreboardProvider::Player(player))
     }
 
     fn reset_scoreboard(

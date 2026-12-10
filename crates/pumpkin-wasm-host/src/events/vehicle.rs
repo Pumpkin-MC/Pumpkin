@@ -1,3 +1,4 @@
+use crate::state::PluginHostState;
 use crate::{
     events::{CleanupEvent, ToFromWasmEvent, from_wasm_block_position, to_wasm_block_position},
     pumpkin::plugin::event::{
@@ -18,7 +19,6 @@ use pumpkin_core::plugin::vehicle::{
     vehicle_move::VehicleMoveEvent, vehicle_update::VehicleUpdateEvent,
 };
 use pumpkin_util::math::vector3::Vector3;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl ToFromWasmEvent for VehicleBlockCollisionEvent {
     type Wit = VehicleBlockCollisionEventData;

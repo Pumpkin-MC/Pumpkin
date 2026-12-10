@@ -5,9 +5,9 @@ use crate::pumpkin::plugin::boss_bar::{
     self, BossBar, BossBarColor as WitColor, BossBarDivision as WitDivision,
     BossBarMetadata as WitMetadata,
 };
+use crate::state::PluginHostState;
 use pumpkin_core::server::Server;
 use pumpkin_core::world::bossbar::{Bossbar, BossbarColor, BossbarDivisions, BossbarFlags};
-use pumpkin_wasm_host_common::state::PluginHostState;
 use std::sync::{Arc, Mutex, Weak};
 use uuid::Uuid;
 use wasmtime::component::{Accessor, HasSelf, Resource};

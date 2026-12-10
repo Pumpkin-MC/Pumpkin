@@ -6,7 +6,7 @@ use crate::pumpkin::{
     self,
     plugin::text::{ArgbColor, NamedColor, RgbColor, TextComponent},
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 
 use pumpkin_util::text::{
     TextComponent as InternalTextComponent,

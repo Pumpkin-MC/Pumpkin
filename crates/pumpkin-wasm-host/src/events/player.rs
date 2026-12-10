@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+use crate::state::PluginHostState;
 use crate::{
     events::{
         CleanupEvent, ToFromWasmEvent, consume_player, consume_text_component, consume_world,
@@ -167,7 +168,6 @@ use pumpkin_core::plugin::player::{
     player_unregister_channel::PlayerUnregisterChannelEvent,
     player_velocity::PlayerVelocityEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 const fn to_wasm_fish_state(state: PlayerFishState) -> WasmPlayerFishState {
     match state {

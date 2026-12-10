@@ -6,7 +6,7 @@ use crate::pumpkin::plugin::gametest::{
     LookDuration, MoveToOptions, NavigationResult, Player, RegistrationBuilder, SculkSpreader,
     SimulatedPlayer, Test, TestCallbackId, Vector2, Vector3, VoidCallbackId,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 use wasmtime::component::Resource;
 
 impl gametest::Host for PluginHostState {

@@ -1,6 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
+use crate::state::PluginHostState;
 use crate::{
     events::WasmPluginEventHandler,
     pumpkin::{
@@ -15,7 +16,6 @@ use crate::{
     },
 };
 use pumpkin_core::plugin::{Context, DynEventHandler, Payload};
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl pumpkin::plugin::context::Host for PluginHostState {}
 

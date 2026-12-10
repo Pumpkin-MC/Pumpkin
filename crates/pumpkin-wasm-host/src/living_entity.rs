@@ -21,7 +21,7 @@ use crate::pumpkin::plugin::{
         LivingEntity as WitLivingEntity, Mob as WitMob,
     },
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 
 #[must_use]
 pub const fn from_wit_attribute(attr: Attribute) -> &'static pumpkin_data::attributes::Attributes {

@@ -1,5 +1,6 @@
 use std::sync::Arc;
 
+use crate::state::PluginHostState;
 use crate::{
     events::{
         CleanupEvent, ToFromWasmEvent, consume_world, from_wasm_block_position,
@@ -16,7 +17,6 @@ use pumpkin_core::plugin::world::{
     chunk_load::ChunkLoad, chunk_save::ChunkSave, chunk_send::ChunkSend,
     spawn_change::SpawnChangeEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl ToFromWasmEvent for SpawnChangeEvent {
     type Wit = SpawnChangeEventData;

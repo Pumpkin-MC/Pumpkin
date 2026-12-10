@@ -22,7 +22,6 @@ members = [
     "crates/pumpkin-protocol",
     "crates/pumpkin-util",
     "crates/pumpkin-wasm-host",
-    "crates/pumpkin-wasm-host-common",
     "crates/pumpkin-world",
     "tools/pumpkin-codegen",
     "tools/pumpkin-fuzzer",
@@ -146,9 +145,6 @@ codegen-units = 16
 [profile.release.package.pumpkin-wasm-host]
 codegen-units = 16
 
-[profile.release.package.pumpkin-wasm-host-common]
-codegen-units = 16
-
 [profile.bench]
 debug = true
 
@@ -255,7 +251,6 @@ pumpkin-plugin-runtime = { path = "crates/pumpkin-plugin-runtime", default-featu
 pumpkin-protocol = { path = "crates/pumpkin-protocol", default-features = false }
 pumpkin-util = { path = "crates/pumpkin-util", default-features = false }
 pumpkin-wasm-host = { path = "crates/pumpkin-wasm-host", default-features = false }
-pumpkin-wasm-host-common = { path = "crates/pumpkin-wasm-host-common", default-features = false }
 pumpkin-world = { path = "crates/pumpkin-world", default-features = false }
 quote = { version = "1.0", default-features = false, features = ["proc-macro"] }
 rand = { version = "0.10.3", default-features = false, features = [

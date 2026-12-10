@@ -6,6 +6,7 @@ use pumpkin_util::text::{
 };
 
 use crate::pumpkin::plugin::command::{CommandError as CommandErrorWit, SuggestionRequest};
+use crate::{args::build_consumed_args_from_context, plugin::WasmPlugin, state::PluginHostState};
 use pumpkin_core::{
     command::{
         context::command_context::CommandContext,
@@ -17,9 +18,6 @@ use pumpkin_core::{
         },
     },
     server::Server,
-};
-use pumpkin_wasm_host_common::{
-    args::build_consumed_args_from_context, plugin::WasmPlugin, state::PluginHostState,
 };
 
 fn map_command_result(

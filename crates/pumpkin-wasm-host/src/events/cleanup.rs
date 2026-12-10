@@ -2,7 +2,7 @@ use crate::pumpkin::plugin::{
     entity::Entity, event as wit_event, item_stack::ItemStack, player::Player, server::Server,
     text::TextComponent, world::World,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 use wasmtime::component::Resource;
 
 fn cleanup_player(state: &mut PluginHostState, player: &Resource<Player>) {

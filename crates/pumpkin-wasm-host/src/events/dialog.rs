@@ -6,6 +6,7 @@ use pumpkin_protocol::java::client::dialog::{
 use std::sync::Arc;
 use tokio::sync::Mutex;
 
+use crate::state::PluginHostState;
 use crate::{
     events::{ToFromWasmEvent, consume_player},
     player::text_component_from_resource,
@@ -25,7 +26,6 @@ use crate::{
 use pumpkin_core::plugin::api::events::dialog::{
     DialogClearEvent, DialogClickActionEvent, DialogShowEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 #[allow(clippy::too_many_lines)]
 pub(crate) fn protocol_dialog_from_wasm(

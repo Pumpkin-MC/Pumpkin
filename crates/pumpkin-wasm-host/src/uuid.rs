@@ -1,5 +1,5 @@
 use crate::pumpkin::plugin::uuid::{Host, Uuid};
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 
 impl Host for PluginHostState {
     fn generate(&mut self) -> wasmtime::Result<Uuid> {

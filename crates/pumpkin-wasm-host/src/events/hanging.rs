@@ -1,3 +1,4 @@
+use crate::state::PluginHostState;
 use crate::{
     events::{CleanupEvent, ToFromWasmEvent, to_wasm_block_position},
     pumpkin::plugin::event::{
@@ -9,7 +10,6 @@ use pumpkin_core::plugin::hanging::{
     hanging_break::HangingBreakEvent, hanging_break_by_entity::HangingBreakByEntityEvent,
     hanging_place::HangingPlaceEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 impl ToFromWasmEvent for HangingBreakEvent {
     type Wit = HangingBreakEventData;
 

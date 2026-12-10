@@ -9,19 +9,19 @@ use std::{any::Any, path::Path, sync::Arc};
 use runtime::PluginRuntime;
 use tracing::warn;
 
+use crate::{
+    concurrent_store::{LegacyGuestScope, LegacySyncReentry, TokioSpawner},
+    plugin::{PluginInitError, WasmPlugin},
+    scheduler::TaskScheduler,
+    signature::is_wasm_signed,
+    state::{FromResource, PluginHostState},
+};
 use pumpkin_core::{
     plugin::{
         Context, Plugin as CorePlugin, PluginFuture, PluginMetadata,
         loader::{LoaderError, PluginLoadFuture, PluginLoader, PluginUnloadFuture},
     },
     server::Server,
-};
-use pumpkin_wasm_host_common::{
-    concurrent_store::{LegacyGuestScope, LegacySyncReentry, TokioSpawner},
-    plugin::{PluginInitError, WasmPlugin},
-    scheduler::TaskScheduler,
-    signature::is_wasm_signed,
-    state::{FromResource, PluginHostState},
 };
 
 use crate::bindings::PluginPre;
@@ -31,11 +31,13 @@ use wasmtime::component::{Accessor, HasSelf, InstancePre, Linker, Resource};
 use wasmtime::{Engine, Store};
 
 pub mod advancement;
+pub mod args;
 mod bindings;
 pub mod block_entity;
 pub mod boss_bar;
 pub mod commands;
 pub mod common;
+pub mod concurrent_store;
 pub mod context;
 pub mod datapack;
 pub mod display;
@@ -56,11 +58,14 @@ pub mod logging;
 pub mod mob;
 pub mod permission;
 pub mod player;
+pub mod plugin;
 pub mod recipe;
 mod runtime;
 pub mod scheduler;
 pub mod scoreboard;
 pub mod server;
+pub mod signature;
+pub mod state;
 pub mod status_effect;
 pub mod text;
 pub mod uuid;
@@ -636,7 +641,7 @@ impl Plugin {
 
 fn active_plugin(
     accessor: &Accessor<PluginHostState, HasSelf<PluginHostState>>,
-) -> wasmtime::Result<std::sync::Arc<pumpkin_wasm_host_common::plugin::WasmPlugin>> {
+) -> wasmtime::Result<std::sync::Arc<crate::plugin::WasmPlugin>> {
     accessor.with(|mut host| {
         host.get()
             .plugin
@@ -761,6 +766,13 @@ impl<T: ?Sized> RwLockIgnorePoison<T> for std::sync::RwLock<T> {
 
 mod resource_with {
     use super::pumpkin::plugin;
+    use crate::{
+        args::OwnedArg,
+        state::{
+            ChunkBuffer, FromResource, InventoryProvider, ScoreboardProvider, WasmCommand,
+            WasmCommandNode,
+        },
+    };
     use pumpkin_core::{
         command::CommandSender,
         entity::{EntityBase, player::Player},
@@ -769,13 +781,6 @@ mod resource_with {
         world::World,
     };
     use pumpkin_util::text::TextComponent;
-    use pumpkin_wasm_host_common::{
-        args::OwnedArg,
-        state::{
-            ChunkBuffer, FromResource, InventoryProvider, ScoreboardProvider, WasmCommand,
-            WasmCommandNode,
-        },
-    };
     use std::collections::HashMap;
     use std::sync::{Arc, Weak};
     use tokio::sync::Mutex;
@@ -860,8 +865,8 @@ mod resource_with {
     #[allow(clippy::wildcard_imports)]
     mod block_entities {
         use super::super::pumpkin::plugin;
+        use crate::state::{ContainerBlockEntity, FromResource};
         use pumpkin_core::block::entities::*;
-        use pumpkin_wasm_host_common::state::{ContainerBlockEntity, FromResource};
         use std::sync::Arc;
 
         impl FromResource for plugin::block_entity::BlockEntity {

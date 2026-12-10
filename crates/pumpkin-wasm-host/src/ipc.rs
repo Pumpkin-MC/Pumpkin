@@ -4,7 +4,7 @@ use crate::pumpkin::{
     self,
     plugin::ipc::{IpcMessage, PluginId},
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
+use crate::state::PluginHostState;
 use wasmtime::component::{Accessor, HasSelf};
 
 impl pumpkin::plugin::ipc::Host for PluginHostState {}

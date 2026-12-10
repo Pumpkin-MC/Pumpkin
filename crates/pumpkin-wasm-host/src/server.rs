@@ -15,6 +15,7 @@ use pumpkin_core::command::CommandSender;
 
 use super::permission::to_wit_permission;
 use super::player::{from_wit_permission_level, parse_ban_expiry, to_wit_permission_level};
+use crate::state::PluginHostState;
 use crate::{
     pumpkin::{
         self,
@@ -34,7 +35,6 @@ use crate::{
 };
 use pumpkin_core::data::SaveJSONConfiguration;
 use pumpkin_core::plugin::permissions;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl pumpkin::plugin::server::Host for PluginHostState {}
 

@@ -1,3 +1,4 @@
+use crate::state::PluginHostState;
 use crate::{
     events::{CleanupEvent, ToFromWasmEvent, consume_text_component},
     generated_packets,
@@ -41,7 +42,6 @@ use pumpkin_core::plugin::server::{
     tab_complete::TabCompleteEvent,
 };
 use pumpkin_protocol::ConnectionState as ProtoConnectionState;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl ToFromWasmEvent for PacketReceivedEvent {
     type Wit = PacketReceivedEventData;

@@ -25,6 +25,8 @@ use crate::pumpkin::plugin::world::{
     WorldSpawnLocation as WitWorldSpawnLocation,
 };
 use crate::pumpkin::{self, plugin::world::World};
+use crate::state::ChunkBuffer;
+use crate::state::PluginHostState;
 use pumpkin_core::block::entities::banner::BannerBlockEntity as InternalBannerBlockEntity;
 use pumpkin_core::block::entities::barrel::BarrelBlockEntity as InternalBarrelBlockEntity;
 use pumpkin_core::block::entities::beacon::BeaconBlockEntity as InternalBeaconBlockEntity;
@@ -78,8 +80,6 @@ use pumpkin_core::block::entities::trial_spawner::TrialSpawnerBlockEntity as Int
 use pumpkin_core::block::entities::vault::VaultBlockEntity as InternalVaultBlockEntity;
 use pumpkin_core::world::explosion::ExplosionInteraction;
 use pumpkin_data::game_rules::{GameRule, GameRuleValue};
-use pumpkin_wasm_host_common::state::ChunkBuffer;
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 pub(crate) fn from_wit_game_rule(rule: WitGameRule) -> GameRule {
     // SAFETY: WIT GameRule and pumpkin_data::game_rules::GameRule have identical variant order
@@ -993,9 +993,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         world: Resource<World>,
     ) -> wasmtime::Result<Resource<pumpkin::plugin::scoreboard::Scoreboard>> {
         let world_provider = self.get(&world)?.clone();
-        self.add(pumpkin_wasm_host_common::state::ScoreboardProvider::World(
-            world_provider,
-        ))
+        self.add(crate::state::ScoreboardProvider::World(world_provider))
     }
 
     fn play_sound(
@@ -2990,7 +2988,7 @@ impl Drop for ProtoChunkRestore<'_> {
 #[derive(Clone)]
 pub struct WasmChunkGenerator {
     pub generator_id: u32,
-    pub plugin: Arc<pumpkin_wasm_host_common::plugin::WasmPlugin>,
+    pub plugin: Arc<crate::plugin::WasmPlugin>,
     pub dimension: pumpkin_data::dimension::Dimension,
     pub seed: u64,
     pub server: Arc<pumpkin_core::server::Server>,
@@ -3015,7 +3013,7 @@ impl WasmChunkGenerator {
             target: proto_chunk,
             source: Arc::clone(&shared_proto_chunk),
         };
-        let chunk_buffer = pumpkin_wasm_host_common::state::ChunkBuffer {
+        let chunk_buffer = crate::state::ChunkBuffer {
             x,
             z,
             min_y,

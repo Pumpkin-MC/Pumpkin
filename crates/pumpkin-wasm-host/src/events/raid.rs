@@ -1,3 +1,4 @@
+use crate::state::PluginHostState;
 use crate::{
     events::{CleanupEvent, ToFromWasmEvent, from_wasm_block_position, to_wasm_block_position},
     pumpkin::plugin::event::{
@@ -9,7 +10,6 @@ use pumpkin_core::plugin::raid::{
     raid_finish::RaidFinishEvent, raid_spawn_wave::RaidSpawnWaveEvent, raid_stop::RaidStopEvent,
     raid_trigger::RaidTriggerEvent,
 };
-use pumpkin_wasm_host_common::state::PluginHostState;
 
 impl ToFromWasmEvent for RaidFinishEvent {
     type Wit = RaidFinishEventData;

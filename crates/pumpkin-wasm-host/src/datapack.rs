@@ -4,9 +4,9 @@ use crate::pumpkin::plugin::datapack::{
     EnablePosition as WitEnablePosition, Host as DatapackHost, HostDatapackManager,
     HostDatapackManagerWithStore,
 };
+use crate::state::PluginHostState;
 use crate::{AccessorExt, RequireServer};
 use pumpkin_core::data::datapack::DatapackManager;
-use pumpkin_wasm_host_common::state::PluginHostState;
 use wasmtime::component::{Accessor, HasSelf, Resource};
 
 impl DatapackHost for PluginHostState {}
