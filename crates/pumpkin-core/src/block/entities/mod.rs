@@ -226,6 +226,12 @@ pub(crate) fn has_unsaved_changes(entity: &dyn BlockEntity, saved: &NbtCompound)
         || entity
             .downcast_ref::<jukebox::JukeboxBlockEntity>()
             .is_some_and(|jukebox| jukebox.playback_position_changed(saved))
+        || entity
+            .downcast_ref::<hopper::HopperBlockEntity>()
+            .is_some_and(|hopper| hopper.cooldown_changed(saved))
+        || entity
+            .downcast_ref::<mob_spawner::MobSpawnerBlockEntity>()
+            .is_some_and(|spawner| spawner.delay_changed(saved))
 }
 
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
