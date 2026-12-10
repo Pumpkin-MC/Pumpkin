@@ -1010,12 +1010,10 @@ impl<'a> Explosion<'a> {
                         continue;
                     }
                     let pumpkin_block = world.block_registry.get_pumpkin_block(block.id);
-
                     // TODO vanilla `onExplosionHit`: blocks drop XP (`spawnAfterBreak`) when the indirect source is a player.
-                    if pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion()) {
-                        if infested {
-                            InfestedBlock::spawn_after_break(world, pos, ItemStack::EMPTY);
-                        }
+                    let drop_items =
+                        pumpkin_block.is_none_or(|s| s.should_drop_items_on_explosion());
+                    if drop_items {
                         let params = LootContextParameters {
                             block_state: Some(state),
                             // Vanilla `ORIGIN` is `Vec3.atCenterOf(pos)`.
@@ -1026,14 +1024,9 @@ impl<'a> Explosion<'a> {
                             add_or_append_stack(&mut drops, stack, *pos);
                         }
                     }
-
                     if infested {
-                        world.on_block_state_set(
-                            pos,
-                            state.id,
-                            BlockStateId::AIR,
-                            BlockFlags::NOTIFY_ALL,
-                        );
+                        // The silverfish may appear only after the removal notified neighbours.
+                        world.remove_infested_block(pos, state.id, drop_items);
                     } else {
                         world.set_block_state(pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
                     }

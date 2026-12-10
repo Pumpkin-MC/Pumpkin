@@ -6618,6 +6618,20 @@ impl World {
         };
 
         let tool = cause.map(|player| player.inventory().held_item());
+        // Vanilla `InfestedBlock.spawnAfterBreak` runs from `playerDestroy`, after the removal
+        // already notified the neighbours. Spawning before that fires `EntitySpawnEvent` while
+        // the position holds air but no notification has gone out yet, so a handler that claims
+        // the position makes `on_block_state_set` skip the removal's neighbour updates.
+        let infested_tool: Option<&ItemStack> =
+            if infested && !flags.contains(BlockFlags::SKIP_DROPS) {
+                match (cause, &tool) {
+                    (None, _) => Some(ItemStack::EMPTY),
+                    (Some(player), Some(tool)) if !player.is_creative() => Some(tool),
+                    _ => None,
+                }
+            } else {
+                None
+            };
         if !flags.contains(BlockFlags::SKIP_DROPS) {
             let params = crate::world::loot::LootContextParameters {
                 world: Some(self),
@@ -6628,9 +6642,6 @@ impl World {
                 ..Default::default()
             };
             crate::block::drop_loot(self, broken_block, position, true, &params);
-            if infested && cause.is_none() {
-                InfestedBlock::spawn_after_break(self, position, ItemStack::EMPTY);
-            }
         }
 
         let block_entity = cause
@@ -6641,11 +6652,7 @@ impl World {
                     .map(|entity| (player, entity))
             });
         let (broken_state_id, new_state_id) = self.finish_block_removal(position, flags, committed);
-        if infested
-            && !flags.contains(BlockFlags::SKIP_DROPS)
-            && cause.is_some_and(|player| !player.is_creative())
-            && let Some(tool) = &tool
-        {
+        if let Some(tool) = infested_tool {
             InfestedBlock::spawn_after_break(self, position, tool);
         }
         if let Some((player, entity)) = block_entity
@@ -6656,6 +6663,25 @@ impl World {
         self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
 
         Some(broken_state_id)
+    }
+
+    /// Removes an infested block for an explosion, releasing its silverfish only once the
+    /// removal has notified the neighbours (`BlockBehaviour.onExplosionHit` order).
+    pub(crate) fn remove_infested_block(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        expected: BlockStateId,
+        spawn_silverfish: bool,
+    ) {
+        self.on_block_state_set(
+            position,
+            expected,
+            BlockStateId::AIR,
+            BlockFlags::NOTIFY_ALL,
+        );
+        if spawn_silverfish {
+            InfestedBlock::spawn_after_break(self, position, ItemStack::EMPTY);
+        }
     }
 
     /// Claim the block before loot or spawn events can reenter its removal.
@@ -6790,8 +6816,12 @@ impl World {
             || tool
                 .as_ref()
                 .is_none_or(|stack| stack.is_correct_for_drops(broken_block));
+        let claims_drops = !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest;
+        // Copied first: the loot context below takes `tool`.
+        let spawn_tool = (infested && claims_drops)
+            .then(|| tool.clone().unwrap_or_else(|| ItemStack::EMPTY.clone()));
 
-        if !flags.contains(BlockFlags::SKIP_DROPS) && can_harvest {
+        if claims_drops {
             let params = crate::world::loot::LootContextParameters {
                 world: Some(self),
                 tool: tool.filter(|item| !item.is_empty()),
@@ -6800,17 +6830,15 @@ impl World {
                 ..Default::default()
             };
             crate::block::drop_loot(self, broken_block, position, true, &params);
-            if infested {
-                InfestedBlock::spawn_after_break(
-                    self,
-                    position,
-                    params.tool.as_ref().unwrap_or(ItemStack::EMPTY),
-                );
-            }
         }
 
         flags.insert(BlockFlags::SKIP_DROPS);
         let (broken_state_id, new_state_id) = self.finish_block_removal(position, flags, committed);
+        // Same ordering as the player path and vanilla `spawnAfterBreak`: only after the
+        // removal notified its neighbours may the silverfish appear.
+        if infested && let Some(spawn_tool) = spawn_tool {
+            InfestedBlock::spawn_after_break(self, position, &spawn_tool);
+        }
         let broken_block = Block::from_state_id(broken_state_id);
         if trigger_effect
             && !broken_block.is_air()
