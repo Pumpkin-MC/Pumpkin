@@ -110,14 +110,20 @@ impl ToFromWasmEvent for EntityDamageEvent {
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::EntityDamageEvent(data) = event {
+            self.entity_id = data.entity_id;
+            self.damage = data.damage;
+            self.damage_type = from_wit_damage_type(data.damage_type);
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDamageEvent(data) => Self {
-                entity_id: data.entity_id,
-                damage: data.damage,
-                damage_type: from_wit_damage_type(data.damage_type),
-                cancelled: data.cancelled,
-            },
+            Event::EntityDamageEvent(_) => {
+                panic!("Cannot construct EntityDamageEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -389,18 +395,24 @@ impl ToFromWasmEvent
         })
     }
 
+    fn apply_wasm_event(&mut self, event: Event, _state: &mut PluginHostState) {
+        if let Event::EntityExplodeEvent(data) = event {
+            self.entity_id = data.entity_id;
+            self.position = pumpkin_util::math::vector3::Vector3::new(
+                data.position.0,
+                data.position.1,
+                data.position.2,
+            );
+            self.yield_rate = data.yield_rate;
+            self.cancelled = data.cancelled;
+        }
+    }
+
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityExplodeEvent(data) => Self {
-                entity_id: data.entity_id,
-                position: pumpkin_util::math::vector3::Vector3::new(
-                    data.position.0,
-                    data.position.1,
-                    data.position.2,
-                ),
-                yield_rate: data.yield_rate,
-                cancelled: data.cancelled,
-            },
+            Event::EntityExplodeEvent(_) => {
+                panic!("Cannot construct EntityExplodeEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -813,13 +825,9 @@ impl ToFromWasmEvent for EntityDamageByBlockEvent {
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDamageByBlockEvent(data) => Self {
-                entity_id: data.entity_id,
-                damager_pos: data.damager_pos.map(from_wasm_block_position),
-                damage: data.damage,
-                cause: data.cause,
-                cancelled: data.cancelled,
-            },
+            Event::EntityDamageByBlockEvent(_) => {
+                panic!("Cannot construct EntityDamageByBlockEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }
@@ -846,13 +854,9 @@ impl ToFromWasmEvent for EntityDamageByEntityEvent {
 
     fn from_wasm_event(event: Event, _state: &mut PluginHostState) -> Self {
         match event {
-            Event::EntityDamageByEntityEvent(data) => Self {
-                entity_id: data.entity_id,
-                damager_id: data.damager_id,
-                damage: data.damage,
-                cause: data.cause,
-                cancelled: data.cancelled,
-            },
+            Event::EntityDamageByEntityEvent(_) => {
+                panic!("Cannot construct EntityDamageByEntityEvent from WASM")
+            }
             _ => panic!("unexpected event type"),
         }
     }

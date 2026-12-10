@@ -249,7 +249,7 @@ impl HostEntity for PluginHostState {
     ) -> wasmtime::Result<()> {
         let text = self.take(name)?;
         let entity_base = self.get(&entity)?;
-        entity_base.get_entity().set_custom_name(text);
+        entity_base.set_custom_name(text);
         Ok(())
     }
 

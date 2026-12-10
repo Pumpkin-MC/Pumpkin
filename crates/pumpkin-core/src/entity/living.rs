@@ -2048,8 +2048,9 @@ impl LivingEntity {
     fn tick_movement(&self, caller: &dyn EntityBase) {
         if let Some(mob) = caller.get_mob() {
             mob.before_mob_ai_step();
-            // Bright light speeds up a monster's random despawn.
-            if mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5 {
+            if mob.as_raider().is_some()
+                || (mob.is_monster_class() && mob.get_light_level_dependent_magic_value() > 0.5)
+            {
                 self.no_action_time.fetch_add(2, Relaxed);
             }
         }
@@ -3082,6 +3083,9 @@ impl LivingEntity {
                 .get(slot)
                 .copied()
                 .unwrap_or(DEFAULT_EQUIPMENT_DROP_CHANCE);
+            if chance <= 0.0 {
+                continue;
+            }
             // A chance above 1.0 marks a guaranteed, undamaged drop.
             let preserved = chance > 1.0;
             // Vanilla approximation: EnchantmentHelper.processEquipmentDropChance
@@ -3502,7 +3506,8 @@ impl LivingEntity {
         }
 
         let player_pos = self.entity.pos.load();
-        let angle_rad = position.map_or(std::f64::consts::PI, |pos| {
+        let source_pos = position.or_else(|| source.map(|src| src.get_entity().pos.load()));
+        let angle_rad = source_pos.map_or(std::f64::consts::PI, |pos| {
             let look_vec = Vector3::rotation_vector(0.0, f64::from(self.entity.head_yaw.load()));
             let mut to_source = pos - player_pos;
             to_source.y = 0.0;
@@ -3631,6 +3636,9 @@ impl LivingEntity {
                         world.play_sound_event(disabled_sound, SoundCategory::Players, &player_pos);
                     }
                     world.play_bedrock_level_sound("item.shield.break", &player_pos, 0);
+                }
+                if let Some(attacker_mob) = direct_attacker.get_mob() {
+                    attacker_mob.blocked_by_item(caller);
                 }
             }
         }
@@ -4026,6 +4034,10 @@ impl LivingEntity {
         drop(hidden_effects);
         self.entity
             .set_glowing_from_effect(active_effects.contains_key(&StatusEffect::GLOWING));
+        self.entity
+            .set_invisible(active_effects.contains_key(&StatusEffect::INVISIBILITY));
+        drop(active_effects);
+        self.sync_effect_particles();
     }
 
     pub fn read_living_nbt_non_mut(&self, nbt: &NbtCompound) {
@@ -4246,13 +4258,15 @@ impl LivingEntity {
         // Like vanilla, negative damage is still a hit, just of zero.
         amount = amount.max(0.0);
 
+        let event_world = self.entity.world.load_full();
         let mut damage_event =
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                event_world.clone(),
                 self.entity.entity_id,
                 damage_type,
                 amount,
             );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
+        if let Some(server) = event_world.server.upgrade() {
             damage_event = server.plugin_manager.fire_blocking(&server, damage_event);
         }
         if damage_event.cancelled {
@@ -4261,15 +4275,22 @@ impl LivingEntity {
         amount = damage_event.damage;
 
         if let Some(damager) = source.or(cause) {
+            let shooter_uuid = cause
+                .filter(|c| {
+                    source.is_some_and(|s| s.get_entity().entity_id != c.get_entity().entity_id)
+                })
+                .map(|c| c.get_entity().entity_uuid);
             let mut by_entity_event =
                 crate::plugin::api::events::entity::entity_damage_by_entity::EntityDamageByEntityEvent {
+                    world: event_world.clone(),
                     entity_id: self.entity.entity_id,
                     damager_id: damager.get_entity().entity_id,
+                    shooter_uuid,
                     damage: amount,
                     cause: format!("{damage_type:?}"),
                     cancelled: false,
                 };
-            if let Some(server) = self.entity.world.load().server.upgrade() {
+            if let Some(server) = event_world.server.upgrade() {
                 by_entity_event = server
                     .plugin_manager
                     .fire_blocking(&server, by_entity_event);
@@ -4297,13 +4318,14 @@ impl LivingEntity {
             });
             let mut by_block_event =
                 crate::plugin::api::events::entity::entity_damage_by_block::EntityDamageByBlockEvent {
+                    world: event_world.clone(),
                     entity_id: self.entity.entity_id,
                     damager_pos,
                     damage: amount,
                     cause: format!("{damage_type:?}"),
                     cancelled: false,
                 };
-            if let Some(server) = self.entity.world.load().server.upgrade() {
+            if let Some(server) = event_world.server.upgrade() {
                 by_block_event = server.plugin_manager.fire_blocking(&server, by_block_event);
             }
             if by_block_event.cancelled {
@@ -4834,7 +4856,7 @@ impl EntityBase for LivingEntity {
         );
 
         // Notify the block under the entity each tick if a supporting block position is found
-        if self.entity.is_affected_by_blocks()
+        if caller.is_affected_by_blocks()
             && let Some(supporting) = supporting_pos
         {
             let world = self.entity.world.load_full();

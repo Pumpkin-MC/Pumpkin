@@ -11,6 +11,7 @@ use crate::block::{
 use crate::world::World;
 use pumpkin_data::block_properties::LecternLikeProperties;
 use pumpkin_data::game_event::GameEvent;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
 use pumpkin_data::world::WorldEvent;
@@ -60,6 +61,30 @@ impl LecternController for LecternPageController {
         entity.page.store(page as usize, Ordering::Relaxed);
         entity.mark_dirty();
         LecternBlock::pulse(&self.world, &self.position);
+    }
+
+    fn on_take_book(&self, player: &dyn InventoryPlayer, book: &ItemStack) -> bool {
+        let Some(player) = player
+            .as_any()
+            .downcast_ref::<crate::entity::player::Player>()
+        else {
+            return true;
+        };
+        let Some(server) = self.world.server.upgrade() else {
+            return true;
+        };
+        let Some(player_arc) = self.world.get_player_by_uuid(player.gameprofile.id) else {
+            return true;
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::player::player_take_lectern_book::PlayerTakeLecternBookEvent::new(
+                player_arc,
+                self.position,
+                book.clone(),
+            ),
+        );
+        !event.cancelled
     }
 
     fn on_book_taken(&self) {
