@@ -2455,7 +2455,7 @@ impl World {
     }
 
     pub fn tick_environment(self: &Arc<Self>) {
-        let (is_night, time_of_day) = {
+        let time_of_day = {
             let mut level_time = self
                 .level_time
                 .lock()
@@ -2499,7 +2499,7 @@ impl World {
                     self.level.level_channel.notify();
                 }
             }
-            (level_time.is_night(), level_time.time_of_day)
+            level_time.time_of_day
         };
 
         let should_reset_weather = {
@@ -2513,7 +2513,7 @@ impl World {
                 && (weather.raining || weather.thundering)
         };
 
-        if self.should_skip_night() && is_night {
+        if self.should_skip_night() {
             let level_time = {
                 let mut guard = self
                     .level_time

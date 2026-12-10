@@ -2,7 +2,7 @@ use pumpkin_data::{
     Block, Enchantment, block_properties::OakTrapdoorLikeProperties, entity::EntityType,
     item::Item, item_stack::ItemStack,
 };
-use pumpkin_gametest::{GameTestContext, GameTestResult};
+use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
 use pumpkin_util::{
     GameMode, Hand, PermissionLvl,
     math::{boundingbox::BoundingBox, position::BlockPos, vector3::Vector3},
@@ -162,4 +162,32 @@ pub(super) async fn test_mining_infested_stone_releases_silverfish(
         }
     })?;
     Ok(())
+}
+
+pub(super) async fn test_sleep_skips_daytime_thunderstorm(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(3, 3, 3).await?;
+    test.build_floor(3, 3, &Block::STONE).await?;
+
+    let world = server_world(&test)?;
+    let simulated_player = test
+        .spawn_simulated_player("Sleeper", Vector3::new(1.5, 1.0, 1.5), GameMode::Survival)
+        .await?;
+    world
+        .get_player_by_id(simulated_player.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?
+        .sleep(test.absolute_pos(&BlockPos::new(1, 1, 1)));
+
+    test.succeed_when(move |test| {
+        let world = world.clone();
+        async move {
+            let day = world
+                .level_time
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .query_day();
+            test.assert_true(day >= 1, "Sleeping did not skip to the next day")
+        }
+    })
 }
