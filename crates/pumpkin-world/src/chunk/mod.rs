@@ -1049,6 +1049,8 @@ pub enum ChunkParsingError {
     FailedReadStatus(pumpkin_nbt::Error),
     #[error("The chunk isn't generated yet")]
     ChunkNotGenerated,
+    #[error("Custom biome {0} is not registered")]
+    MissingCustomBiome(Box<str>),
     #[error("Error deserializing chunk: {0}")]
     ErrorDeserializingChunk(String),
 }
@@ -1057,6 +1059,8 @@ pub enum ChunkParsingError {
 pub enum ChunkSerializingError {
     #[error("Error serializing chunk: {0}")]
     ErrorSerializingChunk(pumpkin_nbt::Error),
+    #[error("The name of biome raw ID {0} is too long for Pump")]
+    BiomeNameTooLong(u8),
 }
 
 #[cfg(test)]

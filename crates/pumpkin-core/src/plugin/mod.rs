@@ -1161,6 +1161,7 @@ impl PluginManager {
                     let mut registrations = self_ref_clone.take_registrations(&plugin_name).await;
                     context.unregister_commands();
                     context.unregister_permissions();
+                    context.unregister_worldgen_overlays();
                     // Unloading too: an owner unload its on_unload waits on gives up right away
                     let mut unloading =
                         UNLOADING_PLUGINS.try_with(Clone::clone).unwrap_or_default();
@@ -1178,6 +1179,7 @@ impl PluginManager {
                     context.seal();
                     context.unregister_commands();
                     context.unregister_permissions();
+                    context.unregister_worldgen_overlays();
                     self_ref_clone.pin_owner(&context, owner.as_deref());
                     // The instance's code lives in the library, so drop it before unloading
                     drop(instance);
@@ -1933,6 +1935,21 @@ impl PluginManager {
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         plugins.iter().any(|p| p.metadata.name == name)
+    }
+
+    /// Returns the live `Context` for `name` if it is loaded and not past its unload's last
+    /// cleanup sweep. Holding the returned `Context` lets callers check `is_sealed()` on that
+    /// exact plugin instance even if the plugin unloads and reloads while async work runs.
+    #[must_use]
+    pub fn active_plugin_context(&self, name: &str) -> Option<Arc<Context>> {
+        let plugins = self
+            .plugins
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        plugins
+            .iter()
+            .find(|p| p.metadata.name == name && !p.context.is_sealed())
+            .map(|p| Arc::clone(&p.context))
     }
 
     /// Get list of loaded plugins

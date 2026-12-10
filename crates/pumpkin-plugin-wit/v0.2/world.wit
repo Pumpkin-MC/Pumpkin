@@ -1167,6 +1167,30 @@ interface %world {
         /// Sets a custom chunk generator for this world using a registered generator ID.
         set-chunk-generator: func(generator-id: u32);
 
+        /// Sets a dedicated synchronous worldgen worker module with per-phase vanilla/custom routing.
+        /// It replaces the world's base generator and keeps its overlays.
+        /// Chunks that are already generated keep their terrain. Chunks still generating run their
+        /// remaining phases on the new worker, on top of what earlier phases wrote. Prefer
+        /// `server.create-world-with-worker` for new worlds.
+        set-worldgen-worker: async func(wasm-bytes: list<u8>, config: list<u8>, phases: generator-phases) -> result<_, string>;
+
+        /// Adds a worldgen worker as an overlay and returns its ID.
+        /// The world's base generator still decides every phase, including vanilla ones. Overlays
+        /// run after it in the phases they pick, lowest `priority` first, ties in the order added.
+        /// Their `run-vanilla` always returns false. Fails on flat worlds.
+        /// Vanilla structures are placed on the base generator's terrain and biomes, not on what
+        /// overlays change. Chunks that are already generated don't get the overlay. Overlays are removed when the
+        /// plugin that added them unloads.
+        add-worldgen-worker: async func(
+            priority: s32,
+            wasm-bytes: list<u8>,
+            config: list<u8>,
+            phases: overlay-phases,
+        ) -> result<u32, string>;
+
+        /// Removes an overlay this plugin added with `add-worldgen-worker`.
+        remove-worldgen-worker: async func(id: u32) -> result<_, string>;
+
         /// Sets a namespaced custom data value on this world.
         set-custom-data: func(namespace: string, key: string, value: nbt-tree);
         /// Returns a namespaced custom data value from this world, if set.
@@ -1210,6 +1234,36 @@ interface %world {
 
         /// Spawns an experience orb entity with an explicit UUID, XP value, position, and rotation.
         spawn-experience-orb-with-uuid: async func(pos: position, amount: u32, id: uuid, yaw: f32, pitch: f32) -> option<entity>;
+    }
+
+    /// Controls how a chunk generation stage is executed.
+    enum phase-mode {
+        /// Run vanilla generation directly without invoking the worker.
+        vanilla,
+        /// Delegate to the worker, which may optionally call `chunk.run-vanilla()`.
+        custom,
+        /// Skip this stage completely.
+        skip,
+    }
+
+    /// Phases a worldgen overlay runs in, after the world's base generator.
+    flags overlay-phases {
+        biomes,
+        noise,
+        surface,
+        carvers,
+        features,
+    }
+
+    /// Per-stage routing configuration for a hybrid chunk generator.
+    record generator-phases {
+        biomes: phase-mode,
+        noise: phase-mode,
+        surface: phase-mode,
+        carvers: phase-mode,
+        features: phase-mode,
+        /// Whether vanilla structure placement runs for this world.
+        vanilla-structures: bool,
     }
 
     /// Generation phase for custom chunk generation.

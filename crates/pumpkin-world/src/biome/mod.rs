@@ -6,6 +6,7 @@ use std::sync::LazyLock;
 use pumpkin_data::chunk::{Biome, BiomeTree, NETHER_BIOME_SOURCE, OVERWORLD_BIOME_SOURCE};
 
 use crate::generation::noise::router::multi_noise_sampler::MultiNoiseSampler;
+pub mod custom;
 pub mod end;
 pub mod multi_noise;
 pub mod position_finder;
@@ -433,7 +434,7 @@ mod test {
             include_json!("../../../../assets/tests/biome_no_blend_no_beard_0.json");
 
         let seed = 0;
-        let world_gen = WorldGenerator::Noise(Box::new(VanillaGenerator::new(
+        let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
             Seed(seed as u64),
             Dimension::OVERWORLD,
         )));
@@ -498,8 +499,10 @@ mod test {
         use pumpkin_util::world_seed::Seed;
 
         let fill = |dimension: Dimension, chunk_x: i32, chunk_z: i32| -> Vec<u8> {
-            let world_gen =
-                WorldGenerator::Noise(Box::new(VanillaGenerator::new(Seed(0), dimension)));
+            let world_gen = WorldGenerator::Noise(std::sync::Arc::new(VanillaGenerator::new(
+                Seed(0),
+                dimension,
+            )));
             let WorldGenerator::Noise(generator) = &world_gen else {
                 unreachable!()
             };
