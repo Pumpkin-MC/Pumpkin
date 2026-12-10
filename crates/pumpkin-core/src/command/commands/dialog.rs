@@ -45,7 +45,7 @@ impl CommandExecutor for DialogClearExecutor {
 }
 
 static REGISTRY_ERROR: LiteralCommandErrorType = LiteralCommandErrorType::new(
-    "Registry-defined dialogs are not yet supported. Please specify the dialog inline using SNBT.",
+    "Unknown dialog. Use an inline SNBT dialog or a registered dialog id.",
 );
 
 struct DialogShowExecutor;
@@ -74,7 +74,46 @@ impl CommandExecutor for DialogShowExecutor {
 
                 Ok(count as i32)
             }
-            DialogArg::Id(_id) => Err(REGISTRY_ERROR.create_without_context()),
+            DialogArg::Id(id) => {
+                let Some(server) = context.source.server.as_ref() else {
+                    return Err(REGISTRY_ERROR.create_without_context());
+                };
+                let entry_id = id.to_string();
+                let root = if let Some(data) = server
+                    .datapack_manager
+                    .get_dynamic_registry_entry_data("minecraft:dialog", &entry_id)
+                {
+                    let mut cursor = std::io::Cursor::new(&data[..]);
+                    let mut reader = pumpkin_nbt::deserializer::NbtReadHelperJava::new(
+                        pumpkin_nbt::deserializer::NbtStreamReader(&mut cursor),
+                    );
+                    let Ok(nbt) = pumpkin_nbt::Nbt::read_unnamed(&mut reader) else {
+                        return Err(REGISTRY_ERROR.create_without_context());
+                    };
+                    nbt.root_tag
+                } else {
+                    return Err(REGISTRY_ERROR.create_without_context());
+                };
+                let count = targets.len();
+                let dialog_nbt = DialogNBT::from_nbt(&root);
+                let packet = CPlayShowDialog::new(IdOr::Value(dialog_nbt));
+
+                for player in &targets {
+                    player.try_send_client_packet(&packet);
+                }
+
+                let msg = if count == 1 {
+                    TextComponent::text(format!(
+                        "Showed dialog {entry_id} to {}",
+                        targets[0].gameprofile.name
+                    ))
+                } else {
+                    TextComponent::text(format!("Showed dialog {entry_id} to {count} players"))
+                };
+                context.source.send_feedback(msg, true);
+
+                Ok(count as i32)
+            }
         }
     }
 }

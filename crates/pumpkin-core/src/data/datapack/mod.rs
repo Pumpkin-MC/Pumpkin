@@ -519,17 +519,128 @@ impl DatapackManager {
     }
 
     #[must_use]
-    pub fn get_tags_for_category(&self, category: &str) -> HashMap<String, Vec<String>> {
+    pub fn get_tags_for_category(
+        &self,
+        category: &str,
+    ) -> HashMap<String, tag_loader::DynamicTagEntry> {
         let guard = self
             .tags
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        guard.get(category).map_or_else(HashMap::new, |cat_map| {
-            cat_map
+        guard.get(category).map_or_else(HashMap::new, Clone::clone)
+    }
+
+    /// Collects datapack tags for network-synced registries, resolving entry
+    /// ids and `#tag` references to raw registry ids so they can be merged into
+    /// the `update_tags` packet (e.g. `minecraft:quick_actions` dialog tags).
+    ///
+    /// `registries` must be the exact registry snapshot sent to the client, so
+    /// raw ids match what the client received.
+    #[must_use]
+    pub fn collect_dynamic_network_tags(
+        &self,
+        registries: &[pumpkin_data::registry::Registry],
+    ) -> pumpkin_protocol::java::client::play::DynamicTags {
+        use pumpkin_data::tag::RegistryKey;
+        use pumpkin_protocol::java::client::play::{DynamicTag, DynamicTagCategory, DynamicTags};
+
+        fn same_id(left: &str, right: &str) -> bool {
+            left == right
+                || left.strip_prefix("minecraft:") == Some(right)
+                || right.strip_prefix("minecraft:") == Some(left)
+        }
+
+        fn find_registry<'a>(
+            registries: &'a [pumpkin_data::registry::Registry],
+            registry_id: &str,
+        ) -> Option<&'a pumpkin_data::registry::Registry> {
+            registries.iter().find(|registry| {
+                same_id(&registry.registry_id, registry_id)
+                    || format!("minecraft:{}", registry.registry_id) == registry_id
+            })
+        }
+
+        fn raw_id(
+            registry: Option<&pumpkin_data::registry::Registry>,
+            entry_id: &str,
+        ) -> Option<u16> {
+            let registry = registry?;
+            let index = registry
+                .registry_entries
                 .iter()
-                .map(|(k, v)| (k.clone(), v.values.clone()))
-                .collect()
-        })
+                .position(|entry| same_id(&entry.entry_id, entry_id))?;
+            u16::try_from(index).ok()
+        }
+
+        fn push_unique(ids: &mut Vec<u16>, id: u16) {
+            if !ids.contains(&id) {
+                ids.push(id);
+            }
+        }
+
+        fn resolve_tag(
+            key: RegistryKey,
+            tag_name: &str,
+            tags: &HashMap<String, tag_loader::DynamicTagEntry>,
+            registry: Option<&pumpkin_data::registry::Registry>,
+            visiting: &mut Vec<String>,
+            ids: &mut Vec<u16>,
+        ) {
+            let name = if tag_name.contains(':') {
+                tag_name.to_string()
+            } else {
+                format!("minecraft:{tag_name}")
+            };
+            if visiting.contains(&name) {
+                return;
+            }
+            visiting.push(name.clone());
+            if let Some(entry) = tags.get(&name) {
+                for value in &entry.values {
+                    if let Some(reference) = value.strip_prefix('#') {
+                        resolve_tag(key, reference, tags, registry, visiting, ids);
+                    } else if let Some(id) = raw_id(registry, value) {
+                        push_unique(ids, id);
+                    }
+                }
+            } else if let Some(static_ids) = pumpkin_data::tag::get_tag_ids(key, &name) {
+                // A datapack tag may reference a static vanilla tag.
+                for id in static_ids {
+                    push_unique(ids, *id);
+                }
+            }
+            visiting.pop();
+        }
+
+        let mut categories = Vec::new();
+        for key in RegistryKey::NETWORK_KEYS {
+            let category_name = key.identifier_string();
+            let tags = self.get_tags_for_category(category_name);
+            if tags.is_empty() {
+                continue;
+            }
+            let registry_id = format!("minecraft:{category_name}");
+            let registry = find_registry(registries, &registry_id);
+            let mut entries = Vec::new();
+            for (tag_id, entry) in &tags {
+                let mut ids = Vec::new();
+                resolve_tag(*key, tag_id, &tags, registry, &mut Vec::new(), &mut ids);
+                if !ids.is_empty() || entry.replace {
+                    entries.push(DynamicTag {
+                        name: tag_id.clone(),
+                        ids,
+                        replace: entry.replace,
+                    });
+                }
+            }
+            if !entries.is_empty() {
+                categories.push(DynamicTagCategory {
+                    key: *key,
+                    tags: entries,
+                });
+            }
+        }
+        DynamicTags { categories }
     }
 
     pub fn get_advancement(
