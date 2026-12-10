@@ -315,17 +315,17 @@ pub(crate) fn to_wit_block_state(
 
 // --- Trapping Helpers ---
 pub trait WorldHostStateExt {
-    fn get_wit_biome_v0_2(
+    fn get_wit_biome(
         biome: &pumpkin_data::biome::Biome,
     ) -> wasmtime::Result<pumpkin::plugin::biomes::Biome>;
-    fn get_wit_block_entity_v0_2(
+    fn get_wit_block_entity(
         &mut self,
         block_entity: Arc<dyn pumpkin_core::block::entities::BlockEntity>,
     ) -> wasmtime::Result<Option<BlockEntityType>>;
 }
 
 impl WorldHostStateExt for PluginHostState {
-    fn get_wit_biome_v0_2(
+    fn get_wit_biome(
         biome: &pumpkin_data::biome::Biome,
     ) -> wasmtime::Result<pumpkin::plugin::biomes::Biome> {
         to_wit_biome(biome)
@@ -335,7 +335,7 @@ impl WorldHostStateExt for PluginHostState {
         unused_assignments,
         reason = "the tail of the macro output will put the Arc back into the `be` variable"
     )]
-    fn get_wit_block_entity_v0_2(
+    fn get_wit_block_entity(
         &mut self,
         block_entity: Arc<dyn pumpkin_core::block::entities::BlockEntity>,
     ) -> wasmtime::Result<Option<BlockEntityType>> {
@@ -1198,7 +1198,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
         let biome = world_ref.get_biome(&internal_pos);
 
-        Self::get_wit_biome_v0_2(biome)
+        Self::get_wit_biome(biome)
     }
 
     fn set_biome(
@@ -1407,7 +1407,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
         let block_entity = world_provider.get_block_entity(&internal_pos);
 
-        block_entity.map_or_else(|| Ok(None), |be| self.get_wit_block_entity_v0_2(be))
+        block_entity.map_or_else(|| Ok(None), |be| self.get_wit_block_entity(be))
     }
 
     fn get_block_entity_nbt(
@@ -2402,7 +2402,7 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         let biome = pumpkin_data::biome::Biome::from_id(id)
             .unwrap_or(&pumpkin_data::biome::Biome::THE_VOID);
 
-        Self::get_wit_biome_v0_2(biome)
+        Self::get_wit_biome(biome)
     }
 
     fn set_biome(
@@ -2440,7 +2440,7 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
             BlockPos::new(chunk_data.x * 16 + pos.x, pos.y, chunk_data.z * 16 + pos.z);
         let block_entity = world.get_block_entity(&absolute_pos);
 
-        block_entity.map_or_else(|| Ok(None), |be| self.get_wit_block_entity_v0_2(be))
+        block_entity.map_or_else(|| Ok(None), |be| self.get_wit_block_entity(be))
     }
 
     fn get_top_block_y(

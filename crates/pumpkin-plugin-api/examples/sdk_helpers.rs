@@ -1,4 +1,4 @@
-//! A v0.2 plugin using the non-event SDK helpers.
+//! A plugin using the non-event SDK helpers.
 #![cfg(target_family = "wasm")]
 
 use pumpkin_plugin_api::{
@@ -18,7 +18,7 @@ impl Plugin for Example {
             name: "sdk-helpers".into(),
             version: "0.1.0".into(),
             authors: Vec::new(),
-            description: "Registers a recipe and enchantment using the v0.2 SDK".into(),
+            description: "Registers a recipe and enchantment using the SDK".into(),
             dependencies: Vec::new(),
             permissions: Vec::new(),
         }

@@ -294,7 +294,7 @@ impl PluginLoader for WasmPluginLoader {
     }
 }
 
-/// A v0.2 plugin instance backed either by a Wasmtime component or a native (`cdylib`) WIT library.
+/// A plugin instance backed either by a Wasmtime component or a native (`cdylib`) WIT library.
 pub enum Plugin {
     Wasm(Box<bindings::Plugin>),
     Native(Arc<bindings::native::Plugin>),
@@ -1094,7 +1094,7 @@ pub fn prepare_plugin(
     PluginPre::new(instance_pre.clone())
 }
 
-/// Loads a native (`cdylib`) WIT v0.2 plugin library and allocates its backing Wasmtime `Store`.
+/// Loads a native (`cdylib`) WIT plugin library and allocates its backing Wasmtime `Store`.
 ///
 /// The caller must start the returned `Store` in `StoreMode::Concurrent`, attach a
 /// [`pumpkin_native_wit::ConcurrentStoreRunner`] via [`Plugin::attach_concurrent_store`], and then

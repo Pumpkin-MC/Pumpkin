@@ -244,7 +244,7 @@ impl Context {
 /// The handler, and everything its struct owns, is released; a dispatch already running keeps its
 /// own handle and finishes
 ///
-/// The v0.2 WIT has no `unregister-event`, so the host is not told: it keeps dispatching to the
+/// The WIT has no `unregister-event`, so the host is not told: it keeps dispatching to the
 /// id until the plugin unloads, and each of those calls now does nothing. For a blocking handler
 /// that is a round trip with no effect
 pub fn unregister_event_handler(handler_id: u32) -> bool {

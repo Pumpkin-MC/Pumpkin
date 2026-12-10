@@ -215,15 +215,10 @@ fn is_wasi_p3_import(name: &str) -> bool {
             .is_some_and(|(_, version)| version.starts_with("0.3."))
 }
 
-#[derive(Copy, Clone)]
-pub enum PluginApiVersion {
-    V0_2,
-}
-
 pub struct WasmPlugin {
     /// The guest exports of the plugin, as generated for `api_version`.
     pub plugin_instance: Arc<dyn Any + Send + Sync>,
-    pub api_version: PluginApiVersion,
+    pub api_version: String,
     pub binding_language: Option<String>,
     pub store: LegacyStore,
     pub task_scheduler: Arc<TaskScheduler>,

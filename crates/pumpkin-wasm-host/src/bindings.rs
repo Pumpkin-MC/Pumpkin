@@ -1,6 +1,6 @@
 #![allow(clippy::empty_enums)]
 
-macro_rules! define_v0_2_bindings {
+macro_rules! define_bindings {
     (
         imports: { $($imports:tt)* },
     ) => {
@@ -23,7 +23,7 @@ macro_rules! define_v0_2_bindings {
     };
 }
 
-define_v0_2_bindings! {
+define_bindings! {
     imports: {
         "pumpkin:plugin/command@0.2.0.[method]command-sender.has-permission": async | store | trappable,
         "pumpkin:plugin/context@0.2.0.[method]context.register-command": async | store | trappable,

@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, Weak, atomic::Ordering as AtomicOrdering};
 
 use crate::plugin::WasmPlugin;
 use crate::pumpkin::plugin::scheduler;
-use crate::{plugin::PluginApiVersion, state::PluginHostState};
+use crate::state::PluginHostState;
 use pumpkin_core::server::Server;
 use std::collections::{BinaryHeap, HashSet};
 
@@ -228,30 +228,25 @@ fn run_task(server: &Arc<Server>, task: &ScheduledTask) {
 
     server.spawn_task(async move {
         let plugin_instance = plugin.plugin_instance.clone();
-        let api_version = plugin.api_version;
         if let Err(error) = plugin
             .store
             .call_guest(move |mut guest| {
                 Box::pin(async move {
-                    match api_version {
-                        PluginApiVersion::V0_2 => {
-                            let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
-                            let (server_resource, server_rep) = guest.with(|mut store| {
-                                let resource = store.data_mut().add(server_clone)?;
-                                let rep = resource.rep();
-                                Ok::<_, wasmtime::Error>((resource, rep))
-                            })?;
-                            let result = instance
-                                .call_handle_task(&mut guest, handler_id, server_resource)
-                                .await;
-                            guest.with(|mut store| {
-                                let _ = store.data_mut().resource_table.delete::<Arc<Server>>(
-                                    wasmtime::component::Resource::new_own(server_rep),
-                                );
-                            });
-                            result
-                        }
-                    }
+                    let instance = guest_exports::<crate::Plugin>(&plugin_instance)?;
+                    let (server_resource, server_rep) = guest.with(|mut store| {
+                        let resource = store.data_mut().add(server_clone)?;
+                        let rep = resource.rep();
+                        Ok::<_, wasmtime::Error>((resource, rep))
+                    })?;
+                    let result = instance
+                        .call_handle_task(&mut guest, handler_id, server_resource)
+                        .await;
+                    guest.with(|mut store| {
+                        let _ = store.data_mut().resource_table.delete::<Arc<Server>>(
+                            wasmtime::component::Resource::new_own(server_rep),
+                        );
+                    });
+                    result
                 })
             })
             .await

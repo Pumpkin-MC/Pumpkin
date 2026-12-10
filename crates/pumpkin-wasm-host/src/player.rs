@@ -4731,15 +4731,17 @@ impl pumpkin::plugin::player::HostBedrockPlayerWithStore<PluginHostState>
             let locale_str = player.config.load().locale.clone();
             let locale = Locale::from_str(&locale_str).unwrap_or(Locale::EnUs);
 
-            let form_json =
-                match form {
-                    Form::Simple(simple) => accessor
-                        .with(|mut host| host.get().serialize_simple_form_v0_2(simple, locale)),
-                    Form::Modal(modal) => accessor
-                        .with(|mut host| host.get().serialize_modal_form_v0_2(modal, locale)),
-                    Form::Custom(custom) => accessor
-                        .with(|mut host| host.get().serialize_custom_form_v0_2(custom, locale)),
-                };
+            let form_json = match form {
+                Form::Simple(simple) => {
+                    accessor.with(|mut host| host.get().serialize_simple_form(simple, locale))
+                }
+                Form::Modal(modal) => {
+                    accessor.with(|mut host| host.get().serialize_modal_form(modal, locale))
+                }
+                Form::Custom(custom) => {
+                    accessor.with(|mut host| host.get().serialize_custom_form(custom, locale))
+                }
+            };
 
             client
                 .send_packet(&CModalFormRequest {
