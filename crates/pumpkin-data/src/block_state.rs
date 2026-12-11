@@ -33,7 +33,7 @@ pub struct BlockState {
     pub outline_shapes: &'static [u16],
     /// How much light is subtracted as it passes through this block (0 for transparent, 15 for opaque).
     pub opacity: u8,
-    /// Index into [`SOUND_TYPES`], see [`Self::get_sound_type`].
+    /// Index into [`SOUND_TYPES`], or `u8::MAX` for a silent state. See [`Self::get_sound_type`].
     pub sound_type: u8,
     /// The ID of the block entity associated with this state.
     /// Set to `u16::MAX` if the block does not hold NBT data.
@@ -46,18 +46,31 @@ pub struct BlockState {
 #[repr(transparent)]
 pub struct BlockStateId(u16);
 
-/// Vanilla `SoundType`: the sounds a block makes when broken, stepped on, placed, hit or fallen on.
+/// Vanilla `BlockSoundSet`: the sounds a block makes when broken, stepped on, placed, hit or fallen on.
 #[derive(Debug)]
 pub struct SoundType {
-    /// The vanilla `SoundType` constant name, e.g. `WOOD`.
+    /// The `block_sound_set` registry id, e.g. `minecraft:wood`. Empty for [`Self::EMPTY`].
     pub name: &'static str,
     pub volume: f32,
     pub pitch: f32,
-    pub break_sound: Sound,
-    pub step_sound: Sound,
-    pub place_sound: Sound,
-    pub hit_sound: Sound,
-    pub fall_sound: Sound,
+    pub break_sound: Option<Sound>,
+    pub step_sound: Option<Sound>,
+    pub place_sound: Option<Sound>,
+    pub hit_sound: Option<Sound>,
+    pub fall_sound: Option<Sound>,
+}
+
+impl SoundType {
+    pub const EMPTY: Self = Self {
+        name: "",
+        volume: 1.0,
+        pitch: 1.0,
+        break_sound: None,
+        step_sound: None,
+        place_sound: None,
+        hit_sound: None,
+        fall_sound: None,
+    };
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -169,11 +182,6 @@ impl BlockState {
         self.state_flags & HAS_ANALOG_OUTPUT_SIGNAL != 0
     }
 
-    #[must_use]
-    pub const fn use_shape_for_light_occlusion(&self) -> bool {
-        self.state_flags & USE_SHAPE_FOR_LIGHT_OCCLUSION != 0
-    }
-
     ///`isFaceSturdy()` in Java!
     #[must_use]
     pub const fn is_side_solid(&self, side: BlockDirection) -> bool {
@@ -216,6 +224,12 @@ impl BlockState {
         }
     }
 
+    /// Vanilla `BlockState.useShapeForLightOcclusion`.
+    #[must_use]
+    pub const fn use_shape_for_light_occlusion(&self) -> bool {
+        self.state_flags & USE_SHAPE_FOR_LIGHT_OCCLUSION != 0
+    }
+
     #[must_use]
     pub const fn is_waterlogged(&self) -> bool {
         self.state_flags & IS_WATERLOGGED != 0
@@ -234,7 +248,9 @@ impl BlockState {
 
     #[must_use]
     pub fn get_sound_type(&self) -> &'static SoundType {
-        &SOUND_TYPES[self.sound_type as usize]
+        SOUND_TYPES
+            .get(self.sound_type as usize)
+            .unwrap_or(&SoundType::EMPTY)
     }
 
     pub fn get_block_collision_shapes(&self) -> impl Iterator<Item = BoundingBox> + '_ {

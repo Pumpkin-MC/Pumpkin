@@ -79,7 +79,7 @@ impl BlockBehaviour for LeavesBlock {
         let distance_from_neighbor =
             get_distance_at(neighbor_block, args.neighbor_state_id).saturating_add(1);
 
-        if distance_from_neighbor != 1 || current_props.distance != distance_from_neighbor {
+        if current_props.distance != distance_from_neighbor {
             args.world
                 .schedule_block_tick(args.block, *args.position, 1, TickPriority::Normal);
         }

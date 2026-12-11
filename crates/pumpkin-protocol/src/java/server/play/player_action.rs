@@ -64,30 +64,67 @@ impl crate::ClientPacket for SPlayerAction {
     }
 }
 
-/// 26.3 added change destroy direction as action 1, shifting every later action by one. We keep
-/// the older numbering internally and give the new action the id after the last one.
-fn status_from_version(status: VarInt, version: JavaMinecraftVersion) -> VarInt {
-    if version < JavaMinecraftVersion::V_26_3 || status.0 < 1 {
-        return status;
-    }
-    if status.0 == 1 {
-        VarInt(Status::ChangeDestroyDirection as i32)
+/// `ServerboundPlayerActionPacket.Action` in wire order. We keep the older numbering internally
+/// and give newer actions the ids after it.
+fn wire_order(version: JavaMinecraftVersion) -> &'static [Status] {
+    const V26_4: &[Status] = &[
+        Status::StartedDigging,
+        Status::ChangeDestroyDirection,
+        Status::CancelledDigging,
+        Status::FinishedDigging,
+        Status::DropItemStack,
+        Status::DropItem,
+        Status::ReleaseItemInUse,
+        Status::CancelUseItem,
+        Status::SwapItem,
+        Status::SpearJab,
+    ];
+    const V26_3: &[Status] = &[
+        Status::StartedDigging,
+        Status::ChangeDestroyDirection,
+        Status::CancelledDigging,
+        Status::FinishedDigging,
+        Status::DropItemStack,
+        Status::DropItem,
+        Status::ReleaseItemInUse,
+        Status::SwapItem,
+        Status::SpearJab,
+    ];
+    const OLDER: &[Status] = &[
+        Status::StartedDigging,
+        Status::CancelledDigging,
+        Status::FinishedDigging,
+        Status::DropItemStack,
+        Status::DropItem,
+        Status::ReleaseItemInUse,
+        Status::SwapItem,
+        Status::SpearJab,
+    ];
+    if version >= JavaMinecraftVersion::V_26_4 {
+        V26_4
+    } else if version >= JavaMinecraftVersion::V_26_3 {
+        V26_3
     } else {
-        VarInt(status.0 - 1)
+        OLDER
     }
+}
+
+/// An id the order doesn't know is passed on unchanged and rejected by `Status::try_from`.
+fn status_from_version(status: VarInt, version: JavaMinecraftVersion) -> VarInt {
+    usize::try_from(status.0)
+        .ok()
+        .and_then(|index| wire_order(version).get(index))
+        .map_or(VarInt(i32::MAX), |status| VarInt(*status as i32))
 }
 
 fn status_to_version(status: VarInt, version: JavaMinecraftVersion) -> VarInt {
-    if version < JavaMinecraftVersion::V_26_3 || status.0 < 1 {
-        return status;
-    }
-    if status.0 == Status::ChangeDestroyDirection as i32 {
-        VarInt(1)
-    } else {
-        VarInt(status.0 + 1)
-    }
+    wire_order(version)
+        .iter()
+        .position(|candidate| *candidate as i32 == status.0)
+        .map_or(status, |index| VarInt(index as i32))
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[expect(clippy::doc_markdown)]
 pub enum Status {
     /// Sent when the player starts digging a block. If the block was insta-mined or the player is in creative mode, the client will not send `Status` = `FinishedDigging``, and will assume the server completed the destruction. To detect this, it is necessary to calculate the block destruction speed server-side.
@@ -109,6 +146,8 @@ pub enum Status {
     SpearJab,
     /// Sent since 26.3 when the player keeps mining but looks at another face of the block.
     ChangeDestroyDirection,
+    /// Sent since 26.4 when the player stops using an item without releasing it.
+    CancelUseItem,
 }
 
 pub struct InvalidStatus;
@@ -127,6 +166,7 @@ impl TryFrom<i32> for Status {
             6 => Ok(Self::SwapItem),
             7 => Ok(Self::SpearJab),
             8 => Ok(Self::ChangeDestroyDirection),
+            9 => Ok(Self::CancelUseItem),
             _ => Err(InvalidStatus),
         }
     }

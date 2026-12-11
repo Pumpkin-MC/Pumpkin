@@ -1,5 +1,6 @@
 use crate::entity::EntityBase;
 use crate::entity::projectile_deflection::{ProjectileDeflection, default_deflection};
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::sound::Sound;
 use std::sync::{Arc, Weak};
 
@@ -56,13 +57,17 @@ impl Mob for BreezeEntity {
         caller: &dyn EntityBase,
         fall_distance: f64,
         damage_modifier: f32,
+        damage_type: DamageType,
     ) -> bool {
         if fall_distance > 3.0 {
             caller.play_entity_sound(Sound::EntityBreezeLand, 1.0, 1.0);
         }
-        self.mob_entity
-            .living_entity
-            .cause_fall_damage(caller, fall_distance, damage_modifier)
+        self.mob_entity.living_entity.cause_fall_damage(
+            caller,
+            fall_distance,
+            damage_modifier,
+            damage_type,
+        )
     }
 
     fn get_mob_entity(&self) -> &MobEntity {

@@ -2,14 +2,14 @@ use std::sync::Arc;
 
 use pumpkin_data::block_properties::BrownMushroomBlockLikeProperties;
 use pumpkin_data::tag::Taggable;
-use pumpkin_data::{Block, BlockId, BlockState, BlockStateId, tag};
+use pumpkin_data::{Block, BlockDirection, BlockId, BlockStateId, tag};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 use rand::RngExt;
 
 use crate::block::{
     BlockBehaviour, BlockMetadata, BonemealArgs, CanPlaceAtArgs, GetStateForNeighborUpdateArgs,
-    RandomTickArgs, blocks::plant::PlantBlockBase,
+    RandomTickArgs, blocks::plant::PlantBlockBase, can_support_center,
 };
 use crate::plugin::api::events::world::structure_grow::{StructureGrowEvent, TreeType};
 use crate::world::World;
@@ -31,25 +31,21 @@ fn mushroom_tree_height(rng: &mut impl rand::Rng) -> i32 {
 }
 
 impl MushroomPlantBlock {
-    #[must_use]
-    pub const fn may_place_on(state: &BlockState) -> bool {
-        state.is_solid_render()
+    pub fn can_survive(block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+        can_support_center(block_accessor, &pos.down(), BlockDirection::Up)
     }
 
-    pub fn can_survive(
-        block_accessor: &dyn BlockAccessor,
-        world: Option<&World>,
-        pos: &BlockPos,
-    ) -> bool {
-        let below_pos = pos.down();
-        let below_block = block_accessor.get_block(&below_pos);
-        if below_block.has_tag(&tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT) {
+    fn can_spread_to(world: &World, pos: &BlockPos) -> bool {
+        if !world.get_block_state(pos).is_air() {
+            return false;
+        }
+        if world
+            .get_block(&pos.down())
+            .has_tag(&tag::Block::MINECRAFT_OVERRIDES_MUSHROOM_LIGHT_REQUIREMENT)
+        {
             return true;
         }
-
-        let is_dark_enough = world.is_none_or(|world| world.get_raw_brightness(pos, 0) < 13);
-
-        is_dark_enough && Self::may_place_on(block_accessor.get_block_state(&below_pos))
+        world.get_raw_brightness(pos, 0) < 13 && Self::can_survive(world, pos)
     }
 
     pub fn grow_mushroom(world: &Arc<World>, pos: &BlockPos, block: &Block) -> bool {
@@ -223,14 +219,14 @@ fn place_huge_red_mushroom(world: &Arc<World>, pos: &BlockPos, tree_height: i32)
 
 impl BlockBehaviour for MushroomPlantBlock {
     fn can_place_at(&self, args: CanPlaceAtArgs<'_>) -> bool {
-        Self::can_survive(args.block_accessor, args.world, args.position)
+        Self::can_survive(args.block_accessor, args.position)
     }
 
     fn get_state_for_neighbor_update(
         &self,
         args: GetStateForNeighborUpdateArgs<'_>,
     ) -> BlockStateId {
-        if !Self::can_survive(args.world, Some(args.world), args.position) {
+        if !Self::can_survive(args.world, args.position) {
             return Block::AIR.default_state.id;
         }
         args.state_id
@@ -268,10 +264,7 @@ impl BlockBehaviour for MushroomPlantBlock {
         );
 
         for _ in 0..4 {
-            if world.is_loaded(&offset)
-                && world.get_block_state(&offset).is_air()
-                && Self::can_survive(world.as_ref(), Some(world.as_ref()), &offset)
-            {
+            if world.is_loaded(&offset) && Self::can_spread_to(world, &offset) {
                 current_pos = offset;
             }
             offset = current_pos.add(
@@ -281,10 +274,7 @@ impl BlockBehaviour for MushroomPlantBlock {
             );
         }
 
-        if world.is_loaded(&offset)
-            && world.get_block_state(&offset).is_air()
-            && Self::can_survive(world.as_ref(), Some(world.as_ref()), &offset)
-        {
+        if world.is_loaded(&offset) && Self::can_spread_to(world, &offset) {
             world.set_block_state(&offset, state_id, BlockFlags::NOTIFY_LISTENERS);
         }
     }
@@ -311,11 +301,10 @@ impl BlockBehaviour for MushroomPlantBlock {
 
 impl PlantBlockBase for MushroomPlantBlock {
     fn can_plant_on_top(&self, block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
-        let state = block_accessor.get_block_state(pos);
-        Self::may_place_on(state)
+        can_support_center(block_accessor, pos, BlockDirection::Up)
     }
 
     fn can_place_at(&self, block_accessor: &dyn BlockAccessor, block_pos: &BlockPos) -> bool {
-        Self::can_survive(block_accessor, None, block_pos)
+        Self::can_survive(block_accessor, block_pos)
     }
 }
