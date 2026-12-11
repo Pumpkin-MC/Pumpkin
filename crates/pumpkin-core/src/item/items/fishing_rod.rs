@@ -18,9 +18,21 @@ use pumpkin_util::math::vector3::Vector3;
 pub struct FishingRodItem;
 
 impl FishingRodItem {
+    fn hand_equipment_slot(hand: Hand) -> EquipmentSlot {
+        if hand == Hand::Left {
+            EquipmentSlot::OFF_HAND
+        } else {
+            EquipmentSlot::MAIN_HAND
+        }
+    }
+
     fn cast(item: &Item, player: &Player, yaw: f32, pitch: f32, hand: Hand) -> bool {
         let world = player.world();
-        let rod = player.inventory().get_stack_in_hand(hand);
+        let equipment_slot = Self::hand_equipment_slot(hand);
+        let Some(slot_index) = player.inventory().equipment_slot_index(&equipment_slot) else {
+            return false;
+        };
+        let rod = player.inventory().get_slot(slot_index);
         let time_reduction =
             (crate::enchantment::helper::EnchantmentHelper::modify_fishing_time_reduction(
                 &rod, 0.0,
@@ -59,20 +71,17 @@ impl FishingRodItem {
             }
         }
 
+        let current_rod = player.inventory().get_slot(slot_index);
         if !Arc::ptr_eq(&world, &player.world())
             || player.position() != player_pos
             || player.fishing_bobber.load(Ordering::Relaxed) != -1
+            || player.inventory().equipment_slot_index(&equipment_slot) != Some(slot_index)
+            || current_rod.is_empty()
+            || current_rod.item != item
+            || !current_rod.are_items_and_components_equal(&rod)
         {
             return false;
         }
-
-        world.play_sound_fine(
-            Sound::EntityFishingBobberThrow,
-            SoundCategory::Neutral,
-            &player_pos,
-            0.5,
-            0.4 / (rand::random::<f32>() * 0.4 + 0.8),
-        );
 
         let dir = Vector3::new(
             f64::from(-y_sin),
@@ -88,12 +97,20 @@ impl FishingRodItem {
         );
         bobber.entity.velocity.store(velocity);
 
-        player
-            .fishing_bobber
-            .store(bobber.entity.entity_id, Ordering::Relaxed);
-
+        let bobber_id = bobber.entity.entity_id;
         let bobber_arc: Arc<FishingBobberEntity> = Arc::new(bobber);
-        world.spawn_entity(bobber_arc);
+        if !world.spawn_entity(bobber_arc) {
+            return false;
+        }
+
+        player.fishing_bobber.store(bobber_id, Ordering::Relaxed);
+        world.play_sound_fine(
+            Sound::EntityFishingBobberThrow,
+            SoundCategory::Neutral,
+            &player_pos,
+            0.5,
+            0.4 / (rand::random::<f32>() * 0.4 + 0.8),
+        );
 
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);
         true
@@ -101,7 +118,12 @@ impl FishingRodItem {
 
     fn reel_in(player: &Player, bobber_id: i32, hand: Hand) -> bool {
         let world = player.world();
-        let rod = player.inventory().get_stack_in_hand(hand);
+        let equipment_slot = Self::hand_equipment_slot(hand);
+        let slot_index = player.inventory().equipment_slot_index(&equipment_slot);
+        let rod = slot_index.map_or_else(
+            || player.inventory().get_stack_in_hand(hand),
+            |index| player.inventory().get_slot(index),
+        );
         let mut dmg = 0;
         if let Some(bobber_base) = world.get_entity_by_id(bobber_id) {
             if let Some(bobber) = bobber_base.cast_any().downcast_ref::<FishingBobberEntity>() {
@@ -114,22 +136,29 @@ impl FishingRodItem {
         }
         player.fishing_bobber.store(-1, Ordering::Relaxed);
 
-        if dmg > 0 {
-            let slot = if hand == Hand::Left {
-                EquipmentSlot::OFF_HAND
-            } else {
-                EquipmentSlot::MAIN_HAND
-            };
-            player.damage_item_in_slot(&slot, dmg);
+        if dmg > 0
+            && let Some(slot_index) = slot_index
+            && !rod.is_empty()
+            && player
+                .inventory()
+                .get_slot(slot_index)
+                .are_items_and_components_equal(&rod)
+        {
+            let active_slot = (player.inventory().equipment_slot_index(&equipment_slot)
+                == Some(slot_index))
+            .then_some(&equipment_slot);
+            player.damage_item_in_inventory_slot(slot_index, active_slot, dmg);
         }
 
-        world.play_sound_fine(
-            Sound::EntityFishingBobberRetrieve,
-            SoundCategory::Neutral,
-            &player.position(),
-            1.0,
-            0.4 / (rand::random::<f32>() * 0.4 + 0.8),
-        );
+        if Arc::ptr_eq(&world, &player.world()) {
+            world.play_sound_fine(
+                Sound::EntityFishingBobberRetrieve,
+                SoundCategory::Neutral,
+                &player.position(),
+                1.0,
+                0.4 / (rand::random::<f32>() * 0.4 + 0.8),
+            );
+        }
         true
     }
 }

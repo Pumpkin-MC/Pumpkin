@@ -39,6 +39,7 @@ impl FishingBobberEntity {
     const WATER_INERTIA: f64 = 0.8;
     const AIR_INERTIA: f64 = 0.92;
     const GRAVITY: f64 = 0.03;
+    const MAX_SPLIT_EXPERIENCE: u32 = 2477 * 16;
 
     pub fn new(entity: Entity, owner: &Player) -> Self {
         Self::new_with_rod(entity, owner, 0, Hand::Right)
@@ -107,6 +108,16 @@ impl FishingBobberEntity {
             ) && event.cancelled
             {
                 return None;
+            }
+
+            let bobber_world = self.entity.world.load();
+            let player_world = player.world();
+            let hooked_world = hooked_entity.world.load();
+            if !Arc::ptr_eq(&world, &bobber_world)
+                || !Arc::ptr_eq(&bobber_world, &player_world)
+                || !Arc::ptr_eq(&bobber_world, &hooked_world)
+            {
+                return Some(0);
             }
 
             let player_pos = player.get_entity().pos.load();
@@ -267,11 +278,13 @@ impl FishingBobberEntity {
         }
 
         if exp_to_drop > 0 {
-            ExperienceOrbEntity::spawn(
-                &world,
-                player_pos.add_raw(0.0, 0.5, 0.5),
-                exp_to_drop as u32,
-            );
+            let xp_pos = player_pos.add_raw(0.0, 0.5, 0.5);
+            let amount = exp_to_drop as u32;
+            if amount <= Self::MAX_SPLIT_EXPERIENCE {
+                ExperienceOrbEntity::spawn(&world, xp_pos, amount);
+            } else {
+                ExperienceOrbEntity::spawn_single(&world, xp_pos, amount);
+            }
         }
 
         Some(1)

@@ -2171,7 +2171,15 @@ impl Player {
         let Some(slot_index) = self.inventory.equipment_slot_index(slot) else {
             return false;
         };
+        self.damage_item_in_inventory_slot(slot_index, Some(slot), amount)
+    }
 
+    pub fn damage_item_in_inventory_slot(
+        &self,
+        slot_index: usize,
+        equipment_slot: Option<&EquipmentSlot>,
+        amount: i32,
+    ) -> bool {
         let mut stack = self.inventory.get_slot(slot_index);
         let original_item = stack.item;
         let break_sound = stack
@@ -2198,11 +2206,13 @@ impl Player {
                         &self.living_entity.entity.pos.load(),
                     );
                 }
-                self.world().send_entity_status(
-                    &self.living_entity.entity,
-                    super::equipment_break_status(slot),
-                    ActorEventID::None,
-                );
+                if let Some(slot) = equipment_slot {
+                    self.world().send_entity_status(
+                        &self.living_entity.entity,
+                        super::equipment_break_status(slot),
+                        ActorEventID::None,
+                    );
+                }
             }
 
             self.try_send_slot_set_packet(&CSetPlayerInventory::new(
@@ -2211,8 +2221,10 @@ impl Player {
             ));
             self.sync_inventory_to_client();
 
-            self.living_entity
-                .send_equipment_changes(&[(slot.clone(), updated_stack)]);
+            if let Some(slot) = equipment_slot {
+                self.living_entity
+                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
+            }
 
             return true;
         }
