@@ -2,12 +2,14 @@ use std::sync::atomic::Ordering;
 use std::sync::{Arc, Weak};
 
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::tag::Taggable;
 use pumpkin_data::{damage::DamageType, sound::Sound};
 
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::living::LivingEntity;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -94,9 +96,35 @@ impl CustomSound for GuardianEntity {
     }
 }
 
+pub fn guardian_walk_target_value(
+    level: &dyn SpawnRuleLevel,
+    pos: &pumpkin_util::math::position::BlockPos,
+) -> f32 {
+    if level
+        .get_fluid(pos)
+        .has_tag(&pumpkin_data::tag::Fluid::MINECRAFT_WATER)
+    {
+        10.0 + level.get_pathfinding_cost_from_light_levels(pos)
+    } else {
+        crate::entity::mob::monster_walk_target_value(level, pos)
+    }
+}
+
 impl Mob for GuardianEntity {
+    fn get_walk_target_value_in(
+        &self,
+        pos: &pumpkin_util::math::position::BlockPos,
+        level: &dyn SpawnRuleLevel,
+    ) -> f32 {
+        guardian_walk_target_value(level, pos)
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
+    }
+
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn on_damage(&self, _damage_type: DamageType, source: Option<&dyn EntityBase>) {

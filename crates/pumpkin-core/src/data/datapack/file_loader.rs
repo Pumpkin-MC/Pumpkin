@@ -99,11 +99,15 @@ where
         .filter_map(|path| {
             let rel_path = resource_path(base_dir, path, extension)?;
             let entry_id = format!("{namespace}:{rel_path}");
-            let content = fs::read_to_string(path)
-                .inspect_err(|error| {
-                    tracing::warn!("Failed to read datapack file {}: {error}", path.display());
-                })
-                .ok()?;
+            let content = if extension.eq_ignore_ascii_case("json") {
+                super::read_json_file(path)
+            } else {
+                fs::read_to_string(path)
+            }
+            .inspect_err(|error| {
+                tracing::warn!("Failed to read datapack file {}: {error}", path.display());
+            })
+            .ok()?;
             let value = parse(&entry_id, path, &content)?;
             Some((entry_id, rel_path, value))
         })

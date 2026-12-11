@@ -274,11 +274,11 @@ pub fn json_to_registry_nbt_bytes(val: &Value) -> Box<[u8]> {
     }
 }
 
-fn load_registry_dir(namespace: &str, dir: &Path) -> Vec<RegistryEntryData> {
+fn load_registry_dir(namespace: &str, dir: &Path) -> Vec<(RegistryEntryData, Value)> {
     let files = collect_files(dir, "json");
     load_files_parallel(namespace, dir, &files, "json", |_id, path, content| {
         match serde_json::from_str::<Value>(content) {
-            Ok(val) => Some(json_to_registry_nbt_bytes(&val)),
+            Ok(val) => Some((json_to_registry_nbt_bytes(&val), val)),
             Err(error) => {
                 warn!("Failed to parse registry entry {}: {error}", path.display());
                 None
@@ -286,9 +286,14 @@ fn load_registry_dir(namespace: &str, dir: &Path) -> Vec<RegistryEntryData> {
         }
     })
     .into_iter()
-    .map(|(entry_id, _, bytes)| RegistryEntryData {
-        entry_id,
-        data: Some(bytes),
+    .map(|(entry_id, _, (bytes, json))| {
+        (
+            RegistryEntryData {
+                entry_id,
+                data: Some(bytes),
+            },
+            json,
+        )
     })
     .collect()
 }
@@ -356,13 +361,14 @@ fn registry_directories(namespace: &Path, prefix: &Path, dirs: &mut BTreeSet<Pat
 }
 
 /// Scans a namespace directory for any dynamic registry subfolders and loads their JSON definitions.
-pub fn load_dynamic_registries_from_ns<
+pub(crate) fn load_dynamic_registries_from_ns<
     S1: std::hash::BuildHasher + Default,
     S2: std::hash::BuildHasher,
 >(
     namespace: &str,
     ns_path: &Path,
     registries: &mut HashMap<String, HashMap<String, RegistryEntryData, S1>, S2>,
+    mut dimension_definitions: Option<&mut HashMap<String, Value>>,
 ) -> usize {
     let mut dirs = BTreeSet::new();
     registry_directories(ns_path, Path::new(""), &mut dirs);
@@ -410,6 +416,7 @@ pub fn load_dynamic_registries_from_ns<
         .collect();
     let mut total_loaded = 0;
     for (id, paths) in jobs {
+        let is_dimension = id == "minecraft:dimension";
         let registry = registries.entry(id).or_default();
         let before = registry.len();
         for path in paths {
@@ -422,11 +429,12 @@ pub fn load_dynamic_registries_from_ns<
             } else {
                 entries.clone()
             };
-            registry.extend(
-                entries
-                    .into_iter()
-                    .map(|entry| (entry.entry_id.clone(), entry)),
-            );
+            for (entry, json) in entries {
+                if is_dimension && let Some(definitions) = dimension_definitions.as_deref_mut() {
+                    definitions.insert(entry.entry_id.clone(), json);
+                }
+                registry.insert(entry.entry_id.clone(), entry);
+            }
         }
         total_loaded += registry.len() - before;
     }
@@ -513,7 +521,7 @@ mod tests {
         }
         let mut registries: HashMap<_, HashMap<_, _>> = HashMap::new();
         assert_eq!(
-            load_dynamic_registries_from_ns("pack", dir.path(), &mut registries),
+            load_dynamic_registries_from_ns("pack", dir.path(), &mut registries, None),
             2
         );
         for (registry, value) in [

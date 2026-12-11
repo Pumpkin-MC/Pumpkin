@@ -340,12 +340,14 @@ impl EntityBase for ExperienceOrbEntity {
             return false;
         }
 
+        let event_world = self.entity.world.load_full();
         let mut event = crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+            event_world.clone(),
             self.entity.entity_id,
             damage_type,
             amount,
         );
-        if let Some(server) = self.entity.world.load().server.upgrade() {
+        if let Some(server) = event_world.server.upgrade() {
             event = server.plugin_manager.fire_blocking(&server, event);
         }
         if event.cancelled {
@@ -388,7 +390,7 @@ impl EntityBase for ExperienceOrbEntity {
         if can_pickup {
             player.living_entity.pickup(&self.entity, 1);
             self.entity.remove();
-            let amount = self.amount as i32;
+            let amount = i32::try_from(self.amount).unwrap_or(i32::MAX);
             let remaining = player.apply_mending_from_xp(amount);
             if remaining > 0 {
                 player.add_experience_points(remaining);

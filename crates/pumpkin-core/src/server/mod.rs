@@ -2,6 +2,7 @@ use crate::block::registry::BlockRegistry;
 use crate::command::commands::default_dispatcher;
 use crate::command::commands::defaultgamemode::DefaultGamemode;
 use crate::data::VanillaData;
+use crate::data::datapack::DatapackManager;
 use crate::data::player_server::ServerPlayerData;
 use crate::entity::NBTStorage;
 use crate::entity::player::simulated_player::SimulatedPlayer;
@@ -26,7 +27,7 @@ use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig}
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
-use pumpkin_world::dimension::into_level;
+use pumpkin_world::level::Level;
 use pumpkin_world::world::WorldPortalExt;
 use tracing::{debug, error, info, warn};
 
@@ -40,7 +41,9 @@ use pumpkin_util::text::TextComponent;
 use pumpkin_world::world_info::anvil::{
     AnvilLevelInfo, LEVEL_DAT_BACKUP_FILE_NAME, LEVEL_DAT_FILE_NAME,
 };
-use pumpkin_world::world_info::{LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter};
+use pumpkin_world::world_info::{
+    DataPacks, LevelData, WorldInfoError, WorldInfoReader, WorldInfoWriter,
+};
 use rand::seq::IndexedRandom;
 use rayon::prelude::*;
 use rsa::PublicKey as RsaPublicKey;
@@ -186,9 +189,11 @@ fn load_level_info(
     world_path: &std::path::Path,
     seed: pumpkin_util::world_seed::Seed,
     hardcore: bool,
+    initial_packs: DataPacks,
 ) -> Result<LevelData, WorldInfoError> {
     let level_info = match AnvilLevelInfo.read_world_info(world_path) {
-        Ok(level_info) => {
+        Ok(mut level_info) => {
+            DatapackManager::configure_world_packs(world_path, &mut level_info, false);
             let dat_path = world_path.join(LEVEL_DAT_FILE_NAME);
             if dat_path.exists() {
                 let backup_path = world_path.join(LEVEL_DAT_BACKUP_FILE_NAME);
@@ -215,6 +220,8 @@ fn load_level_info(
                 default_data.difficulty = Difficulty::Hard;
                 default_data.difficulty_locked = true;
             }
+            default_data.data_packs = initial_packs;
+            DatapackManager::configure_world_packs(world_path, &mut default_data, true);
             AnvilLevelInfo.write_world_info(&default_data, world_path)?;
             default_data
         }
@@ -273,9 +280,18 @@ impl Server {
 
         let seed = basic_config.seed;
         let hardcore = basic_config.hardcore;
+        let initial_packs = DataPacks {
+            enabled: basic_config.initial_enabled_packs.clone(),
+            disabled: basic_config.initial_disabled_packs.clone(),
+        };
         let level_path = world_path.clone();
         let (level_info, registries) = tokio::join!(
-            tokio::task::spawn_blocking(move || load_level_info(&level_path, seed, hardcore)),
+            tokio::task::spawn_blocking(move || load_level_info(
+                &level_path,
+                seed,
+                hardcore,
+                initial_packs
+            )),
             tokio::task::spawn_blocking(|| {
                 rayon::join(crate::data::datapack::DatapackManager::new, || {
                     rayon::join(
@@ -474,17 +490,28 @@ impl Server {
             });
         }
 
-        let enabled_packs = server.level_info.load().data_packs.enabled.clone();
+        let level_data = server.level_info.load_full();
+        let enabled_packs = level_data.data_packs.enabled.clone();
         let datapacks = server.datapack_manager.clone();
         let recipes = server.recipe_manager.clone();
         let datapack_path = world_path.clone();
-        if let Err(error) = tokio::task::spawn_blocking(move || {
-            datapacks.load_all(&datapack_path, &enabled_packs, &recipes);
+        let dimension_definitions = tokio::task::spawn_blocking(move || {
+            let mut definitions = std::collections::HashMap::new();
+            datapacks.load_all_with_dimensions(
+                &datapack_path,
+                &enabled_packs,
+                &recipes,
+                Some(&mut definitions),
+            );
+            definitions
         })
         .await
-        {
-            return Err(std::io::Error::other(error).into());
-        }
+        .map_err(std::io::Error::other)?;
+        let dimensions = DatapackManager::resolve_dimensions(
+            level_data.world_gen_settings.dimensions.clone(),
+            dimension_definitions,
+            &server.dimensions,
+        )?;
 
         let mut initialized_levels = Vec::with_capacity(server.dimensions.len());
         let world_tasks = server.dimensions.iter().map(|dim| {
@@ -495,6 +522,9 @@ impl Server {
             let dim = server
                 .datapack_manager
                 .with_dimension_type_attributes(dim.clone());
+            let generator = dimensions
+                .get(dim.minecraft_name)
+                .map(|definition| definition.generator.clone());
             let block_registry = block_registry.clone();
             tokio::task::spawn_blocking(move || {
                 info!(
@@ -503,8 +533,13 @@ impl Server {
                         .color_named(NamedColor::DarkGreen)
                         .to_pretty_console()
                 );
-                let level =
-                    into_level(dim.clone(), &server.advanced_config.world, level_path, seed);
+                let level = Level::from_root_folder_with_generator(
+                    &server.advanced_config.world,
+                    level_path,
+                    seed,
+                    dim.clone(),
+                    generator.as_ref(),
+                );
                 let _ = initialized.set(level.clone());
                 let world = Arc::new(World::load(
                     level.clone(),
@@ -515,6 +550,7 @@ impl Server {
                 ));
                 let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
                 level.world_portal.store(Arc::new(Some(portal)));
+                world.attach_level_hooks();
                 world
             })
         });
@@ -546,6 +582,9 @@ impl Server {
             return Err(std::io::Error::other(error).into());
         }
 
+        // TODO: Refactor startup to share the resolved Overworld generator with these callbacks
+        // while keeping world publication after them. Until then, Nether and End callbacks can
+        // see the saved generator's flatness when a datapack overrides the Overworld.
         for world in &worlds_vec {
             let mut world_init_event =
                 crate::plugin::api::events::world::world_init::WorldInitEvent::new(world.clone());
@@ -592,6 +631,15 @@ impl Server {
     }
 
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
+        self.create_world_with_seed(name, dimension, None)
+    }
+
+    pub fn create_world_with_seed(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed: Option<i64>,
+    ) -> Arc<World> {
         {
             let worlds = self.worlds.load();
             let world = worlds
@@ -603,12 +651,56 @@ impl Server {
             }
         }
 
+        let has_sibling_dimension = self
+            .worlds
+            .load()
+            .iter()
+            .any(|w| w.get_world_name() == name);
         let world_path = self.basic_config.get_world_path().join(name);
         let registry = self.block_registry.clone();
         let l_info = self.level_info.clone();
         let weak = Arc::downgrade(self);
         let config = Arc::new(self.advanced_config.world.clone());
-        let seed = self.level_info.load().world_gen_settings.seed;
+        let level_info = self.level_info.load();
+        let existing_settings =
+            pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path);
+        let seed = if let Some(custom_seed) = seed {
+            if let Some(settings) = existing_settings {
+                if settings.seed != custom_seed {
+                    warn!(
+                        "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {}",
+                        world_path.display(),
+                        settings.seed
+                    );
+                }
+                settings.seed
+            } else if has_sibling_dimension
+                || std::fs::read_dir(&world_path).is_ok_and(|mut entries| entries.next().is_some())
+            {
+                warn!(
+                    "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                    world_path.display(),
+                    level_info.world_gen_settings.seed
+                );
+                level_info.world_gen_settings.seed
+            } else {
+                let mut settings = level_info.world_gen_settings.clone();
+                settings.seed = custom_seed;
+                if let Err(err) = pumpkin_world::world_info::data_files::write_world_gen_settings(
+                    &world_path,
+                    &settings,
+                    level_info.data_version,
+                ) {
+                    error!(
+                        "Failed to persist custom seed for world at {}: {err}",
+                        world_path.display()
+                    );
+                }
+                custom_seed
+            }
+        } else {
+            existing_settings.map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
+        };
 
         let dimension = self
             .datapack_manager
@@ -619,6 +711,7 @@ impl Server {
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         level.world_portal.store(Arc::new(Some(portal)));
+        world.attach_level_hooks();
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
@@ -706,12 +799,12 @@ impl Server {
 
     #[must_use]
     pub fn get_enabled_features(&self) -> Vec<&'static str> {
-        self.datapack_manager.get_enabled_features(self)
+        DatapackManager::get_enabled_features(self)
     }
 
     #[must_use]
     pub fn is_feature_enabled(&self, feature: &str) -> bool {
-        self.datapack_manager.is_feature_enabled(self, feature)
+        DatapackManager::is_feature_enabled(self, feature)
     }
 
     pub async fn save_all(&self) -> Result<(), String> {
@@ -1151,20 +1244,26 @@ impl Server {
         }
     }
 
+    /// Broadcasts a message to all worlds.
+    ///
+    /// Returns the message and sender that plugins accepted, or [`None`] if a
+    /// plugin cancelled the broadcast through [`ServerBroadcastEvent`].
     pub fn broadcast_message(
         self: &Arc<Self>,
         message: &TextComponent,
         sender_name: &TextComponent,
         chat_type: u8,
         target_name: Option<&TextComponent>,
-    ) {
+    ) -> Option<(TextComponent, TextComponent)> {
         let mut event = ServerBroadcastEvent::new(message.clone(), sender_name.clone());
         event = self.plugin_manager.fire_blocking(self, event);
-        if !event.cancelled {
-            for world in self.worlds.load().iter() {
-                world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
-            }
+        if event.cancelled {
+            return None;
         }
+        for world in self.worlds.load().iter() {
+            world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
+        }
+        Some((event.message, event.sender))
     }
 
     pub fn broadcast_chat_message(

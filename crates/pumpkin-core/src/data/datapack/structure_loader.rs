@@ -108,7 +108,7 @@ pub(super) fn prepare_template_pools_from_dir(
         .filter_map(|path| {
             let pool_name = resource_path_without_extension(template_pool_dir, path)?;
             let resource_id = format!("{namespace}:{pool_name}");
-            match fs::read_to_string(path) {
+            match super::read_json_file(path) {
                 Ok(json_content) => {
                     match parse_dynamic_template_pool(&resource_id, &json_content) {
                         Ok(pool) => Some((resource_id, pool)),
@@ -154,7 +154,7 @@ pub(super) fn prepare_processor_lists_from_dir(
         .filter_map(|path| {
             let list_name = resource_path_without_extension(processor_list_dir, path)?;
             let resource_id = format!("{namespace}:{list_name}");
-            match fs::read_to_string(path) {
+            match super::read_json_file(path) {
                 Ok(json_content) => match parse_dynamic_processor_list(&json_content) {
                     Ok(processors) => Some((resource_id, processors)),
                     Err(e) => {
@@ -211,9 +211,14 @@ mod tests {
             ]
         }"#;
         fs::write(template_pool_dir.join("test_pool.json"), pool_json).unwrap();
+        fs::write(
+            template_pool_dir.join("bom_pool.json"),
+            format!("\u{feff}{pool_json}"),
+        )
+        .unwrap();
 
         let pools_loaded = load_template_pools_from_dir("test_ns", &template_pool_dir);
-        assert_eq!(pools_loaded, 1);
+        assert_eq!(pools_loaded, 2);
 
         let discovered =
             pumpkin_world::generation::structure::structures::jigsaw::TemplatePool::discover(

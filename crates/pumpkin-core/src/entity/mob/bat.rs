@@ -16,7 +16,7 @@ use rand::RngExt;
 
 use crate::entity::ai::target_predicate::TargetPredicate;
 use crate::entity::custom_sound::CustomSound;
-use crate::entity::mob::spawn::EntitySpawnReason;
+use crate::entity::mob::spawn::{EntitySpawnReason, SpawnRuleLevel};
 use crate::entity::mob::{Mob, MobEntity};
 use crate::entity::{Entity, EntityBase};
 use crate::world::World;
@@ -44,11 +44,16 @@ impl BatEntity {
     #[must_use]
     pub fn check_bat_spawn_rules(
         entity_type: &'static EntityType,
-        world: &World,
+        world: &dyn SpawnRuleLevel,
         pos: &BlockPos,
         reason: EntitySpawnReason,
     ) -> bool {
-        if pos.0.y >= world.get_heightmap_height(ChunkHeightmapType::WorldSurface, pos.0.x, pos.0.z)
+        if pos.0.y
+            >= world.world().get_heightmap_height(
+                ChunkHeightmapType::WorldSurface,
+                pos.0.x,
+                pos.0.z,
+            )
         {
             return false;
         }
@@ -383,7 +388,7 @@ mod tests {
         bat.mob_entity
             .living_entity
             .fall(bat.as_ref(), -10.0, false);
-        let fall_distance = bat.mob_entity.living_entity.fall_distance.load();
+        let fall_distance = bat.mob_entity.living_entity.entity.fall_distance.load();
         world.level.shutdown().await;
         assert_eq!(normal, 0);
         assert_eq!(weighted, 0);
