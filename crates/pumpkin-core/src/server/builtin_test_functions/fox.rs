@@ -18,7 +18,9 @@ use crate::entity::ageable::AgeableMob;
 use crate::entity::mob::Mob;
 use crate::entity::passive::fox::FoxEntity;
 use crate::entity::player::Player;
+use crate::entity::projectile::ThrownItemEntity;
 use crate::entity::projectile::arrow::ArrowEntity;
+use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEntity};
 use crate::entity::{Entity, EntityBase};
 use crate::server::server_test_manager::server_world;
 
@@ -55,11 +57,7 @@ async fn spawn_survival_player(
         .await?
         .entity_id();
     server_world(test)?
-        .players
-        .load_full()
-        .iter()
-        .find(|p| p.entity_id() == player_id)
-        .cloned()
+        .get_player_by_id(player_id)
         .ok_or_else(|| GameTestError::World("Simulated player not in world".to_string()))
 }
 
@@ -292,9 +290,11 @@ pub(super) async fn test_fox_trust_and_breeding_inheritance(
     Ok(())
 }
 
-/// A skeleton only ever hurts the player with arrows, and the fox defends them all the same.
-pub(super) async fn test_fox_defends_trusted_player_from_arrow(
+/// The skeleton never melees, so only its projectile can make it the fox's target.
+async fn assert_fox_defends_trusted_player_from_projectile(
     test: GameTestContext,
+    projectile: impl FnOnce(Entity, &Entity, Vector3<f64>) -> Arc<dyn EntityBase>,
+    projectile_type: &'static EntityType,
 ) -> GameTestResult<()> {
     test.set_dimensions(9, 5, 5).await?;
     test.build_floor(9, 5, &Block::STONE).await?;
@@ -322,14 +322,14 @@ pub(super) async fn test_fox_defends_trusted_player_from_arrow(
         .get_entity_by_id(skeleton_id)
         .ok_or_else(|| GameTestError::World("Spawned skeleton is missing".to_string()))?;
 
-    let arrow_pos = test.absolute_vec(Vector3::new(4.5, 2.2, 2.5));
-    let flight = test.absolute_vec(Vector3::new(1.5, 2.2, 2.5)) - arrow_pos;
-    let arrow = ArrowEntity::new(
-        Entity::new(world.clone(), arrow_pos, &EntityType::ARROW),
-        Some(skeleton.get_entity()),
+    let start = test.absolute_vec(Vector3::new(4.5, 2.2, 2.5));
+    let flight = test.absolute_vec(Vector3::new(1.5, 2.2, 2.5)) - start;
+    let projectile = projectile(
+        Entity::new(world.clone(), start, projectile_type),
+        skeleton.get_entity(),
+        flight,
     );
-    arrow.set_velocity(flight.x, flight.y, flight.z, 1.6, 0.0);
-    test.assert_true(world.spawn_entity(Arc::new(arrow)), "Could not spawn arrow")?;
+    test.assert_true(world.spawn_entity(projectile), "Could not spawn projectile")?;
 
     test.succeed_when(move |test| {
         let fox = fox.clone();
@@ -344,4 +344,34 @@ pub(super) async fn test_fox_defends_trusted_player_from_arrow(
     })?;
 
     Ok(())
+}
+
+pub(super) async fn test_fox_defends_trusted_player_from_arrow(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    assert_fox_defends_trusted_player_from_projectile(
+        test,
+        |entity, owner, flight| {
+            let arrow = ArrowEntity::new(entity, Some(owner));
+            arrow.set_velocity(flight.x, flight.y, flight.z, 1.6, 0.0);
+            Arc::new(arrow)
+        },
+        &EntityType::ARROW,
+    )
+    .await
+}
+
+pub(super) async fn test_fox_defends_trusted_player_from_wind_charge(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    assert_fox_defends_trusted_player_from_projectile(
+        test,
+        |entity, owner, flight| {
+            let wind_charge = ThrownItemEntity::owned(entity, owner, WIND_CHARGE_GRAVITY);
+            wind_charge.set_velocity(flight.x, flight.y, flight.z, 1.5, 0.0);
+            Arc::new(WindChargeEntity::new_normal(wind_charge))
+        },
+        &EntityType::WIND_CHARGE,
+    )
+    .await
 }
