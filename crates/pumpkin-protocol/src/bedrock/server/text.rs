@@ -4,18 +4,29 @@ use crate::{
 };
 use pumpkin_macros::packet;
 use std::borrow::Cow;
-use std::io::{Error, ErrorKind, Read, Write};
+use std::io::{Error, Read, Write};
 
+/// Transmits in-game chat messages, system alerts, popups, and raw JSON text between client and server.
 #[derive(Debug)]
 #[packet(9)]
 pub struct SText<'a> {
+    /// Whether translation is requested for localization strings in the message.
     pub needs_translation: bool,
+    /// Formatting category and presentation target of the text.
     pub r#type: TextPacketType,
+    /// Sender username (included in chat, whisper, and announcement packets).
     pub source_name: Cow<'a, str>,
+    /// Primary text content or translation key.
     pub message: Cow<'a, str>,
+    /// Localization substitution arguments for translation or popup texts.
     pub parameters: Vec<Cow<'a, str>>,
+    /// Queues jukebox popups behind the current one when true (written for `Translation`, `Popup`, and `JukeboxPopup`).
+    pub queue: bool,
+    /// Sender Xbox Live User ID (XUID).
     pub xuid: Cow<'a, str>,
+    /// Platform-specific chat identifier (e.g. Nintendo Switch chat isolation).
     pub platform_chat_id: Cow<'a, str>,
+    /// Optional profanity-filtered message for clients with filtering enabled.
     pub filtered_message: Option<Cow<'a, str>>,
 }
 
@@ -59,6 +70,7 @@ impl SText<'static> {
                 message
             }),
             parameters: Vec::new(),
+            queue: false,
             xuid: Cow::Owned(xuid),
             platform_chat_id: Cow::Borrowed(""),
             filtered_message: filtered_message.map(Cow::Owned),
@@ -73,6 +85,7 @@ impl SText<'static> {
             source_name: Cow::Borrowed(""),
             message: Cow::Owned(message),
             parameters: parameters.into_iter().map(Cow::Owned).collect(),
+            queue: false,
             xuid: Cow::Borrowed(""),
             platform_chat_id: Cow::Borrowed(""),
             filtered_message: None,
@@ -91,6 +104,7 @@ impl SText<'static> {
                 message
             }),
             parameters: Vec::new(),
+            queue: false,
             xuid: Cow::Borrowed(""),
             platform_chat_id: Cow::Borrowed(""),
             filtered_message: None,
@@ -105,6 +119,7 @@ impl SText<'static> {
             source_name: Cow::Borrowed(""),
             message: Cow::Owned(message),
             parameters: Vec::new(),
+            queue: false,
             xuid: Cow::Borrowed(""),
             platform_chat_id: Cow::Borrowed(""),
             filtered_message: None,
@@ -121,6 +136,7 @@ impl<'a> PacketReadSlice<'a> for SText<'a> {
         let mut source_name = "";
         let message;
         let mut parameters: Vec<Cow<'a, str>> = Vec::new();
+        let mut queue = false;
 
         match r#type {
             TextPacketType::Chat | TextPacketType::Whisper | TextPacketType::Announcement => {
@@ -141,6 +157,7 @@ impl<'a> PacketReadSlice<'a> for SText<'a> {
                 for _ in 0..count {
                     parameters.push(Cow::Borrowed(read_str_slice(buf)?));
                 }
+                queue = bool::read_slice(buf)?;
             }
         }
 
@@ -157,6 +174,7 @@ impl<'a> PacketReadSlice<'a> for SText<'a> {
             source_name: Cow::Borrowed(source_name),
             message: Cow::Borrowed(message),
             parameters,
+            queue,
             xuid: Cow::Borrowed(xuid),
             platform_chat_id: Cow::Borrowed(platform_chat_id),
             filtered_message,
@@ -174,6 +192,7 @@ impl PacketRead for SText<'static> {
         #[expect(unused)]
         let mut message = String::new();
         let mut parameters = Vec::new();
+        let mut queue = false;
 
         match r#type {
             TextPacketType::Chat | TextPacketType::Whisper | TextPacketType::Announcement => {
@@ -194,6 +213,7 @@ impl PacketRead for SText<'static> {
                 for _ in 0..count {
                     parameters.push(Cow::Owned(String::read(reader)?));
                 }
+                queue = bool::read(reader)?;
             }
         }
 
@@ -210,6 +230,7 @@ impl PacketRead for SText<'static> {
             source_name: Cow::Owned(source_name),
             message: Cow::Owned(message),
             parameters,
+            queue,
             xuid: Cow::Owned(xuid),
             platform_chat_id: Cow::Owned(platform_chat_id),
             filtered_message,
@@ -245,6 +266,7 @@ impl PacketWrite for SText<'_> {
                 for param in &self.parameters {
                     param.as_ref().write(writer)?;
                 }
+                self.queue.write(writer)?;
             }
         }
 
@@ -262,65 +284,62 @@ impl PacketWrite for SText<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Formatting type and destination UI layer for Bedrock text packets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PacketRead, PacketReadSlice, PacketWrite)]
 #[repr(u8)]
 pub enum TextPacketType {
+    /// Unformatted raw text message.
     Raw = 0,
+    /// Standard player chat message.
     Chat = 1,
+    /// Translatable localization key with arguments.
     Translation = 2,
+    /// Brief popup message displayed above the action bar.
     Popup = 3,
+    /// Jukebox disc track notification popup.
     JukeboxPopup = 4,
+    /// Small tip text displayed above the hotbar.
     Tip = 5,
+    /// Server system notification message.
     System = 6,
+    /// Private whisper message directed to a specific player.
     Whisper = 7,
+    /// Global server announcement message.
     Announcement = 8,
+    /// Formatted JSON whisper message.
     JsonWhisper = 9,
+    /// Formatted raw JSON message.
     Json = 10,
+    /// Formatted JSON announcement.
     JsonAnnouncement = 11,
 }
 
-impl PacketWrite for TextPacketType {
-    fn write<W: Write>(&self, writer: &mut W) -> Result<(), Error> {
-        (*self as u8).write(writer)
-    }
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl PacketRead for TextPacketType {
-    fn read<R: Read>(reader: &mut R) -> Result<Self, Error> {
-        match u8::read(reader)? {
-            0 => Ok(Self::Raw),
-            1 => Ok(Self::Chat),
-            2 => Ok(Self::Translation),
-            3 => Ok(Self::Popup),
-            4 => Ok(Self::JukeboxPopup),
-            5 => Ok(Self::Tip),
-            6 => Ok(Self::System),
-            7 => Ok(Self::Whisper),
-            8 => Ok(Self::Announcement),
-            9 => Ok(Self::JsonWhisper),
-            10 => Ok(Self::Json),
-            11 => Ok(Self::JsonAnnouncement),
-            _ => Err(Error::new(ErrorKind::InvalidData, "Unknown Text Type")),
-        }
-    }
-}
+    #[test]
+    fn translation_text_roundtrip_includes_queue_flag() {
+        let mut packet =
+            SText::translation("chat.type.text".into(), vec!["Steve".into(), "hi".into()]);
+        packet.queue = true;
 
-impl<'a> PacketReadSlice<'a> for TextPacketType {
-    fn read_slice(buf: &mut &'a [u8]) -> Result<Self, Error> {
-        match u8::read_slice(buf)? {
-            0 => Ok(Self::Raw),
-            1 => Ok(Self::Chat),
-            2 => Ok(Self::Translation),
-            3 => Ok(Self::Popup),
-            4 => Ok(Self::JukeboxPopup),
-            5 => Ok(Self::Tip),
-            6 => Ok(Self::System),
-            7 => Ok(Self::Whisper),
-            8 => Ok(Self::Announcement),
-            9 => Ok(Self::JsonWhisper),
-            10 => Ok(Self::Json),
-            11 => Ok(Self::JsonAnnouncement),
-            _ => Err(Error::new(ErrorKind::InvalidData, "Unknown Text Type")),
-        }
+        let mut encoded = Vec::new();
+        packet.write(&mut encoded).expect("encode text packet");
+
+        let decoded = SText::read(&mut encoded.as_slice()).expect("decode text packet");
+        assert!(decoded.needs_translation);
+        assert_eq!(decoded.r#type, TextPacketType::Translation);
+        assert_eq!(decoded.message, "chat.type.text");
+        assert_eq!(
+            decoded.parameters,
+            vec![Cow::Borrowed("Steve"), Cow::Borrowed("hi")]
+        );
+        assert!(decoded.queue);
+
+        let mut slice = encoded.as_slice();
+        let decoded_slice = SText::read_slice(&mut slice).expect("decode slice");
+        assert!(decoded_slice.queue);
+        assert!(slice.is_empty());
     }
 }

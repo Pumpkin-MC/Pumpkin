@@ -113,7 +113,7 @@ pub enum ProfileAction {
 }
 
 /// Represents the six possible block-facing directions in a 3D world.
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BlockDirection {
     /// Points downward along the Y axis; often used for blocks attached to the ceiling.
     Down = 0,
@@ -279,6 +279,15 @@ impl Hand {
             0 => Ok(Self::Right),
             1 => Ok(Self::Left),
             _ => Err(InvalidHand),
+        }
+    }
+
+    /// The `hand` value of a play packet, the inverse of [`Self::from_packet_id`].
+    #[must_use]
+    pub const fn packet_id(self) -> u8 {
+        match self {
+            Self::Right => 0,
+            Self::Left => 1,
         }
     }
 }

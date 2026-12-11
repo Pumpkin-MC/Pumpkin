@@ -1,5 +1,5 @@
 use std::{
-    fs::File,
+    fs::{self, File},
     io::ErrorKind,
     path::Path,
     time::{SystemTime, UNIX_EPOCH},
@@ -18,8 +18,8 @@ use crate::world_info::{
     DataPacks, MAXIMUM_SUPPORTED_LEVEL_VERSION, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
     MINIMUM_SUPPORTED_LEVEL_VERSION, MINIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldVersion,
     data_files::{
-        minecraft_data_dir, read_game_rules, read_wandering_trader, read_weather,
-        read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
+        find_overworld_data_file, minecraft_data_dir, read_game_rules, read_wandering_trader,
+        read_weather, read_world_clocks, read_world_gen_settings, write_custom_boss_events_stub,
         write_game_rules, write_random_sequences_stub, write_scheduled_events_stub,
         write_scoreboard_stub, write_stopwatches_stub, write_wandering_trader, write_weather,
         write_world_clocks, write_world_gen_settings,
@@ -240,6 +240,11 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(data_packs) = data.get_compound("DataPacks") {
         level_data.data_packs = data_packs_from_nbt(data_packs);
     }
+    if let Some(features) = data.get_list("enabled_features") {
+        level_data.enabled_features = strings_from_nbt(features);
+    } else {
+        level_data.enabled_features_missing = true;
+    }
     if let Some(data_version) = data.get_int("DataVersion") {
         level_data.data_version = data_version;
     }
@@ -285,6 +290,12 @@ fn level_data_from_nbt(data: &NbtCompound, seed: i64) -> LevelData {
     if let Some(clear_weather_time) = data.get_int("clearWeatherTime") {
         level_data.clear_weather_time = clear_weather_time;
     }
+    if let Some(spawn_delay) = data.get_int("WanderingTraderSpawnDelay") {
+        level_data.wandering_trader_spawn_delay = spawn_delay;
+    }
+    if let Some(spawn_chance) = data.get_int("WanderingTraderSpawnChance") {
+        level_data.wandering_trader_spawn_chance = spawn_chance;
+    }
 
     level_data
 }
@@ -301,6 +312,7 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_double("BorderWarningBlocks", info.border_warning_blocks);
     data.put_double("BorderWarningTime", info.border_warning_time);
     data.put_compound("DataPacks", data_packs_to_nbt(&info.data_packs));
+    data.put_list("enabled_features", strings_to_nbt(&info.enabled_features));
     data.put_int("DataVersion", info.data_version);
 
     // 26.2 difficulty_settings
@@ -359,10 +371,24 @@ fn existing_level_dat_root(path: &Path) -> Result<NbtCompound, WorldInfoError> {
 }
 
 impl WorldInfoReader for AnvilLevelInfo {
+    /// Loads level metadata and overlays separate settings files, including Paper overworld data.
+    ///
+    /// Existing root gamerule and weather files take precedence over their Paper copies.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable or malformed level metadata, unsupported versions,
+    /// or a missing world seed. Optional settings readers retain their defaulting behavior.
     fn read_world_info(&self, level_folder: &Path) -> Result<LevelData, WorldInfoError> {
         let path = level_folder.join(LEVEL_DAT_FILE_NAME);
 
-        let root = read_gzip_compound_tag(File::open(path)?)
+        let file = match File::open(path) {
+            Ok(file) => file,
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                return Err(WorldInfoError::InfoNotFound);
+            }
+            Err(error) => return Err(error.into()),
+        };
+        let root = read_gzip_compound_tag(file)
             .map_err(|e| WorldInfoError::DeserializationError(e.to_string()))?;
         let Some(data) = root.get_compound(LEVEL_DATA_TAG) else {
             error!("The level.dat file has no {LEVEL_DATA_TAG} compound and is therefore corrupt");
@@ -383,10 +409,7 @@ impl WorldInfoReader for AnvilLevelInfo {
         }
 
         // game_rules.dat – prefer the new file; fall back to level.dat values
-        if minecraft_data_dir(level_folder)
-            .join("game_rules.dat")
-            .exists()
-        {
+        if find_overworld_data_file(level_folder, "game_rules.dat").is_some() {
             level_data.game_rules = read_game_rules(level_folder);
         }
 
@@ -401,12 +424,15 @@ impl WorldInfoReader for AnvilLevelInfo {
         }
 
         // weather.dat
-        if minecraft_data_dir(level_folder)
-            .join("weather.dat")
-            .exists()
-        {
+        if find_overworld_data_file(level_folder, "weather.dat").is_some() {
             let weather = read_weather(level_folder);
             level_data.clear_weather_time = weather.clear_weather_time;
+        }
+
+        if find_overworld_data_file(level_folder, "wandering_trader.dat").is_some() {
+            let wandering_trader = read_wandering_trader(level_folder);
+            level_data.wandering_trader_spawn_delay = wandering_trader.spawn_delay;
+            level_data.wandering_trader_spawn_chance = wandering_trader.spawn_chance;
         }
 
         Ok(level_data)
@@ -419,6 +445,8 @@ impl WorldInfoWriter for AnvilLevelInfo {
         info: &LevelData,
         level_folder: &Path,
     ) -> Result<(), WorldInfoError> {
+        fs::create_dir_all(level_folder)?;
+
         let start = SystemTime::now();
         let since_the_epoch = start.duration_since(UNIX_EPOCH).unwrap_or_default();
         let mut level_data = info.clone();
@@ -442,16 +470,16 @@ impl WorldInfoWriter for AnvilLevelInfo {
             .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
 
         if path.exists() {
-            let _ = std::fs::copy(&path, &path_old);
+            fs::copy(&path, &path_old)?;
         }
-        let _ = std::fs::rename(&path_new, &path);
+        fs::rename(&path_new, &path)?;
 
         let data_version = level_data.data_version;
 
         // ── Write data/minecraft/*.dat files ─────────────────────────────────
 
         // game_rules.dat
-        if let Err(e) = write_game_rules(level_folder, &info.game_rules, data_version) {
+        if let Err(e) = write_game_rules(level_folder, info, data_version) {
             error!("Failed to write game_rules.dat: {e}");
         }
 
@@ -485,8 +513,10 @@ impl WorldInfoWriter for AnvilLevelInfo {
             error!("Failed to write weather.dat: {e}");
         }
 
-        // wandering_trader.dat (stub / load-save)
+        // wandering_trader.dat
         let mut wandering_trader = read_wandering_trader(level_folder);
+        wandering_trader.spawn_delay = info.wandering_trader_spawn_delay;
+        wandering_trader.spawn_chance = info.wandering_trader_spawn_chance;
         wandering_trader.data_version = data_version;
         if let Err(e) = write_wandering_trader(level_folder, &wandering_trader) {
             error!("Failed to write wandering_trader.dat: {e}");
@@ -540,6 +570,7 @@ mod test {
     use pumpkin_util::{Difficulty, world_seed::Seed};
     use std::{
         fs::{self, File},
+        io::ErrorKind,
         path::Path,
         sync::LazyLock,
     };
@@ -551,7 +582,9 @@ mod test {
             DataPacks, LevelData, MAXIMUM_SUPPORTED_LEVEL_VERSION,
             MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, MINIMUM_SUPPORTED_LEVEL_VERSION,
             MINIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError, WorldVersion,
-            data_files::{minecraft_data_dir, read_world_gen_settings, write_world_gen_settings},
+            data_files::{
+                self, minecraft_data_dir, read_world_gen_settings, write_world_gen_settings,
+            },
         },
     };
 
@@ -603,6 +636,150 @@ mod test {
         read_gzip_compound_tag(file).unwrap()
     }
 
+    /// Builds a disposable world with non-default Paper settings and no competing root copies.
+    ///
+    /// Constructs the imported NBT independently of the settings writers under test.
+    /// Propagates temporary-directory, world-writing, and fixture I/O errors.
+    fn paper_settings_fixture() -> Result<TempDir, Box<dyn std::error::Error>> {
+        let directory = TempDir::new()?;
+        AnvilLevelInfo.write_world_info(&LevelData::default(Seed(3367)), directory.path())?;
+        let paper_data = directory
+            .path()
+            .join("dimensions/minecraft/overworld/data/minecraft");
+        fs::create_dir_all(&paper_data)?;
+
+        let mut rules = NbtCompound::new();
+        rules.put_bool("minecraft:keep_inventory", true);
+        rules.put_int("minecraft:random_tick_speed", 19);
+        let mut weather = NbtCompound::new();
+        weather.put_int("clear_weather_time", 4321);
+        weather.put_int("rain_time", 5001);
+        weather.put_int("thunder_time", 6001);
+        weather.put_bool("raining", true);
+        weather.put_bool("thundering", true);
+        let mut trader = NbtCompound::new();
+        trader.put_int("spawn_delay", 1234);
+        trader.put_int("spawn_chance", 65);
+
+        for (name, data) in [
+            ("game_rules.dat", rules),
+            ("weather.dat", weather),
+            ("wandering_trader.dat", trader),
+        ] {
+            let mut root = NbtCompound::new();
+            root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+            root.put_compound("data", data);
+            write_gzip_compound_tag(root, File::create(paper_data.join(name))?)?;
+            fs::remove_file(minecraft_data_dir(directory.path()).join(name))?;
+        }
+        Ok(directory)
+    }
+
+    /// Checks that imported settings survive a save and reload without altering Paper's files.
+    #[test]
+    fn paper_overworld_settings_survive_load_and_save() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = paper_settings_fixture()?;
+        let paper_data = directory
+            .path()
+            .join("dimensions/minecraft/overworld/data/minecraft");
+        let mut originals = Vec::new();
+        for name in ["game_rules.dat", "weather.dat", "wandering_trader.dat"] {
+            let path = paper_data.join(name);
+            originals.push((path.clone(), fs::read(path)?));
+        }
+
+        let loaded = AnvilLevelInfo.read_world_info(directory.path())?;
+        assert!(loaded.game_rules.keep_inventory);
+        assert_eq!(loaded.game_rules.random_tick_speed, 19);
+        assert_eq!(loaded.clear_weather_time, 4321);
+        let weather = data_files::read_weather(directory.path());
+        assert_eq!((weather.rain_time, weather.thunder_time), (5001, 6001));
+        assert!(weather.raining && weather.thundering);
+        let trader = data_files::read_wandering_trader(directory.path());
+        assert_eq!((trader.spawn_delay, trader.spawn_chance), (1234, 65));
+
+        AnvilLevelInfo.write_world_info(&loaded, directory.path())?;
+        let reloaded = AnvilLevelInfo.read_world_info(directory.path())?;
+        assert_eq!(reloaded.game_rules, loaded.game_rules);
+        assert_eq!(reloaded.clear_weather_time, 4321);
+        assert_eq!(data_files::read_weather(directory.path()), weather);
+        assert_eq!(data_files::read_wandering_trader(directory.path()), trader);
+        for (path, original) in originals {
+            assert_eq!(fs::read(path)?, original);
+        }
+        Ok(())
+    }
+
+    /// Checks that conflicting root settings remain authoritative across repeated saves.
+    #[test]
+    fn root_settings_take_precedence_over_paper() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = paper_settings_fixture()?;
+        let rules = GameRuleRegistry {
+            keep_inventory: false,
+            random_tick_speed: 7,
+            ..GameRuleRegistry::default()
+        };
+        let weather = data_files::WeatherData {
+            clear_weather_time: 27,
+            rain_time: 28,
+            ..data_files::WeatherData::default()
+        };
+        let trader = data_files::WanderingTraderData {
+            spawn_delay: 73,
+            spawn_chance: 35,
+            ..data_files::WanderingTraderData::default()
+        };
+        let mut level = LevelData::default(Seed(0));
+        level.game_rules = rules.clone();
+        data_files::write_game_rules(
+            directory.path(),
+            &level,
+            MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
+        )?;
+        data_files::write_weather(directory.path(), &weather)?;
+        data_files::write_wandering_trader(directory.path(), &trader)?;
+
+        for _ in 0..2 {
+            let loaded = AnvilLevelInfo.read_world_info(directory.path())?;
+            assert_eq!(loaded.game_rules, rules);
+            assert_eq!(loaded.clear_weather_time, 27);
+            let actual_weather = data_files::read_weather(directory.path());
+            assert_eq!(actual_weather.rain_time, 28);
+            assert!(!actual_weather.raining && !actual_weather.thundering);
+            let actual_trader = data_files::read_wandering_trader(directory.path());
+            assert_eq!(
+                (actual_trader.spawn_delay, actual_trader.spawn_chance),
+                (73, 35)
+            );
+            AnvilLevelInfo.write_world_info(&loaded, directory.path())?;
+        }
+        Ok(())
+    }
+
+    /// Checks that saving preserves imported scheduled events without creating a root stub.
+    #[test]
+    fn paper_scheduled_events_are_not_shadowed_on_save() -> Result<(), Box<dyn std::error::Error>> {
+        let directory = paper_settings_fixture()?;
+        let path = directory
+            .path()
+            .join("dimensions/minecraft/overworld/data/minecraft/scheduled_events.dat");
+        let mut data = NbtCompound::new();
+        data.put_list("events", Vec::new());
+        let mut root = NbtCompound::new();
+        root.put_int("DataVersion", MAXIMUM_SUPPORTED_WORLD_DATA_VERSION);
+        root.put_compound("data", data);
+        write_gzip_compound_tag(root, File::create(&path)?)?;
+        let original = fs::read(&path)?;
+        let root_path = minecraft_data_dir(directory.path()).join("scheduled_events.dat");
+        fs::remove_file(&root_path)?;
+
+        let loaded = AnvilLevelInfo.read_world_info(directory.path())?;
+        AnvilLevelInfo.write_world_info(&loaded, directory.path())?;
+        assert!(!root_path.exists());
+        assert_eq!(fs::read(path)?, original);
+        Ok(())
+    }
+
     #[test]
     fn preserve_level_dat_seed() {
         let seed = 1337;
@@ -618,6 +795,44 @@ mod test {
         let data = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
 
         assert_eq!(data.world_gen_settings.seed, seed);
+    }
+
+    #[test]
+    fn creates_missing_world_directory_when_writing() {
+        let temp_dir = TempDir::new().unwrap();
+        let level_folder = temp_dir.path().join("world");
+
+        AnvilLevelInfo
+            .write_world_info(&LevelData::default(Seed(42)), &level_folder)
+            .unwrap();
+
+        assert!(level_folder.join(LEVEL_DAT_FILE_NAME).is_file());
+        assert!(!level_folder.join("level.dat_new").exists());
+    }
+
+    #[test]
+    fn reports_missing_level_dat_as_info_not_found() {
+        let temp_dir = TempDir::new().unwrap();
+
+        let error = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap_err();
+
+        assert!(matches!(error, WorldInfoError::InfoNotFound));
+    }
+
+    #[test]
+    fn reports_writer_io_errors_as_io_errors() {
+        let temp_dir = TempDir::new().unwrap();
+        let level_folder = temp_dir.path().join("world");
+        File::create(&level_folder).unwrap();
+
+        let error = AnvilLevelInfo
+            .write_world_info(&LevelData::default(Seed(42)), &level_folder)
+            .unwrap_err();
+
+        let WorldInfoError::IoError(error) = error else {
+            panic!("expected writer I/O error");
+        };
+        assert_eq!(error.kind(), ErrorKind::AlreadyExists);
     }
 
     #[test]
@@ -780,6 +995,9 @@ mod test {
         original.border_center_x = 8.0;
         original.day_time = 12_345;
         original.map_id = 3;
+        original
+            .enabled_features
+            .push("minecraft:minecart_improvements".to_string());
 
         AnvilLevelInfo
             .write_world_info(&original, temp_dir.path())
@@ -848,6 +1066,8 @@ mod test {
             border_warning_blocks: 5.0,
             border_warning_time: 15.0,
             clear_weather_time: 0,
+            wandering_trader_spawn_delay: 24_000,
+            wandering_trader_spawn_chance: 25,
             data_packs: DataPacks {
                 disabled: vec![
                     "minecart_improvements".to_string(),
@@ -856,6 +1076,8 @@ mod test {
                 ],
                 enabled: vec!["vanilla".to_string()],
             },
+            enabled_features: vec!["minecraft:vanilla".to_string()],
+            enabled_features_missing: false,
             data_version: 4189,
             day_time: 1727,
             difficulty: Difficulty::Normal,
@@ -936,11 +1158,11 @@ mod test {
     }
 
     #[test]
-    fn spawn_and_difficulty_format_26_2() {
+    fn spawn_and_difficulty_format_26_3() {
         let temp_dir = TempDir::new().unwrap();
 
         let mut data_comp = NbtCompound::new();
-        data_comp.put_int("DataVersion", 4903);
+        data_comp.put_int("DataVersion", 5023);
         data_comp.put_int("version", 19133);
         data_comp.put_string("LevelName", "26.2 Test".to_string());
         data_comp.put_long("LastPlayed", 123456789);
@@ -985,7 +1207,7 @@ mod test {
                 dimension_type: "minecraft:overworld".to_string(),
             },
         );
-        write_world_gen_settings(temp_dir.path(), &wgs, 4903).unwrap();
+        write_world_gen_settings(temp_dir.path(), &wgs, 5023).unwrap();
 
         let loaded = AnvilLevelInfo.read_world_info(temp_dir.path()).unwrap();
         assert_eq!(loaded.spawn_x, 42);
@@ -1010,10 +1232,10 @@ mod test {
     }
 
     #[test]
-    fn all_26_2_minecraft_data_files_written_and_read() {
+    fn all_26_3_minecraft_data_files_written_and_read() {
         let temp_dir = TempDir::new().unwrap();
         let mut level_data = LEVEL_DAT.data.clone();
-        level_data.data_version = 4903;
+        level_data.data_version = 5023;
         level_data.day_time = 24000;
         level_data.clear_weather_time = 100;
         level_data.world_gen_settings = WorldGenSettings::new(Seed(9999));

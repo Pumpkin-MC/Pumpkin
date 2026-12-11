@@ -80,24 +80,6 @@ pub fn create_generic_3x3(
     )
 }
 
-/// Creates a crafter container (9 slots, 3x3 layout).
-pub fn create_crafter_3x3(
-    sync_id: u8,
-    player_inventory: &Arc<PlayerInventory>,
-    inventory: Arc<dyn Inventory>,
-    player: &dyn InventoryPlayer,
-) -> GenericContainerScreenHandler {
-    GenericContainerScreenHandler::new(
-        WindowType::Crafter3x3,
-        sync_id,
-        player_inventory,
-        inventory,
-        3,
-        3,
-        player.is_spectator(),
-    )
-}
-
 /// Creates a hopper container (5 slots).
 ///
 /// Hoppers have a single row of 5 slots.
@@ -131,6 +113,7 @@ pub struct GenericContainerScreenHandler {
     pub columns: u8,
     /// Whether the opener is in spectator mode.
     pub is_spectator: bool,
+    viewer_registered: bool,
     /// Core screen handler behavior (slots, sync ID, listeners).
     behaviour: ScreenHandlerBehaviour,
 }
@@ -160,6 +143,7 @@ impl GenericContainerScreenHandler {
             rows,
             columns,
             is_spectator,
+            viewer_registered: !is_spectator,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(screen_type)),
         };
 
@@ -206,7 +190,7 @@ impl ScreenHandler for GenericContainerScreenHandler {
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
-        if !self.is_spectator && !player.is_spectator() {
+        if std::mem::take(&mut self.viewer_registered) {
             self.inventory.on_close();
         }
     }

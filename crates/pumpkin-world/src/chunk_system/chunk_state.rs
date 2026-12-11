@@ -5,6 +5,7 @@ use crate::chunk::{
 use crate::generation::biome_coords;
 use crate::tick::scheduler::ChunkTickScheduler;
 use pumpkin_config::lighting::LightingEngineConfig;
+use pumpkin_data::BlockStateId;
 use pumpkin_data::dimension::Dimension;
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -70,9 +71,7 @@ impl From<ChunkStatus> for StagedChunkEnum {
             ChunkStatus::StructureStarts => Self::StructureStart,
             ChunkStatus::StructureReferences => Self::StructureReferences,
             ChunkStatus::Biomes => Self::Biomes,
-            ChunkStatus::Noise => Self::Noise,
-            ChunkStatus::Surface => Self::Surface,
-            ChunkStatus::Carvers => Self::Carvers,
+            ChunkStatus::Terrain => Self::Noise,
             ChunkStatus::Features => Self::Features,
             ChunkStatus::InitializeLight | ChunkStatus::Light => Self::Lighting,
             ChunkStatus::Spawn => Self::Spawn,
@@ -89,9 +88,9 @@ impl From<StagedChunkEnum> for ChunkStatus {
             StagedChunkEnum::StructureStart => Self::StructureStarts,
             StagedChunkEnum::StructureReferences => Self::StructureReferences,
             StagedChunkEnum::Biomes => Self::Biomes,
-            StagedChunkEnum::Noise => Self::Noise,
-            StagedChunkEnum::Surface => Self::Surface,
-            StagedChunkEnum::Carvers => Self::Carvers,
+            StagedChunkEnum::Noise | StagedChunkEnum::Surface | StagedChunkEnum::Carvers => {
+                Self::Terrain
+            }
             StagedChunkEnum::Features => Self::Features,
             StagedChunkEnum::Lighting => Self::Light,
             StagedChunkEnum::Spawn => Self::Spawn,
@@ -198,6 +197,18 @@ impl Chunk {
             Self::Level(_) => StagedChunkEnum::Full as u8,
         }
     }
+    /// Whether this chunk already holds light. Such light is authoritative and must not be
+    /// recomputed from a bare descent, which cannot see what reached it horizontally.
+    #[must_use]
+    pub fn is_lit(&self) -> bool {
+        match self {
+            Self::Proto(chunk) => chunk.stage >= StagedChunkEnum::Lighting,
+            Self::Level(chunk) => chunk
+                .light_populated
+                .load(std::sync::atomic::Ordering::Relaxed),
+        }
+    }
+
     pub fn get_proto_chunk_mut(&mut self) -> &mut ProtoChunk {
         match self {
             Self::Level(_) => panic!("chunk isn't a ProtoChunk"),
@@ -217,6 +228,9 @@ impl Chunk {
         let biome_min_y = biome_coords::from_block(dimension.min_y);
         let block_sections = (0..total_sections)
             .map(|section_index| {
+                if section_index * BlockPalette::VOLUME >= proto_chunk.flat_block_map.len() {
+                    return BlockPalette::Homogeneous(BlockStateId::AIR);
+                }
                 BlockPalette::from_fn(|x, y, z| {
                     let y = section_index * BlockPalette::SIZE + y;
                     proto_chunk.get_block_state_raw(x as i32, y as i32, z as i32)
@@ -279,6 +293,7 @@ impl Chunk {
                 z: 0,
                 block_ticks: ChunkTickScheduler::default(),
                 fluid_ticks: ChunkTickScheduler::default(),
+                block_entity_snapshot_revision: AtomicU64::new(0),
                 pending_block_entities: Mutex::default(),
                 light_engine: Mutex::new(ChunkLight::default()),
                 light_populated: AtomicBool::new(false),
@@ -287,6 +302,9 @@ impl Chunk {
                 dirty: AtomicBool::new(false),
                 inhabited_time: AtomicU64::new(0),
                 custom_data: Mutex::new(NbtCompound::new()),
+                sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
+                preserved_tags: Mutex::new(NbtCompound::new()),
+                structure_spawn_bounds: std::sync::OnceLock::new(),
             })),
         ) {
             Self::Proto(proto) => proto,
@@ -319,6 +337,36 @@ impl Chunk {
             }
         }
 
+        let structure_spawn_bounds = if proto_chunk.stage >= StagedChunkEnum::StructureReferences {
+            let bounds = crate::chunk::ChunkStructureBounds::from_collectors(
+                proto_chunk.x,
+                proto_chunk.z,
+                proto_chunk
+                    .structure_starts
+                    .iter()
+                    .map(|(k, inst)| {
+                        let col = match inst {
+                            crate::generation::structure::structures::StructureInstance::Start(
+                                pos,
+                            ) => pos.collector.as_ref(),
+                            crate::generation::structure::structures::StructureInstance::Reference(
+                                col,
+                            ) => col.as_ref(),
+                        };
+                        (*k, col)
+                    })
+                    .chain(
+                        proto_chunk
+                            .structure_references
+                            .iter()
+                            .map(|(k, col)| (*k, col.as_ref())),
+                    ),
+            );
+            std::sync::OnceLock::from(bounds)
+        } else {
+            std::sync::OnceLock::new()
+        };
+
         let chunk = ChunkData {
             light_engine: Mutex::new(light_data),
             light_populated: AtomicBool::new(is_lit),
@@ -329,12 +377,25 @@ impl Chunk {
             dirty: AtomicBool::new(true),
             block_ticks: ChunkTickScheduler::default(),
             fluid_ticks: ChunkTickScheduler::from_iter(proto_chunk.fluid_ticks),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: Mutex::new(pending_block_entities),
             status: proto_chunk.stage.into(),
             blending_data: proto_chunk.blending_data,
             inhabited_time: AtomicU64::new(0),
-            custom_data: Mutex::new(NbtCompound::new()),
+            // Carried over, not dropped. A full chunk with uniform lighting is demoted to a
+            // proto chunk and rebuilt through here; starting from an empty compound would
+            // erase every plugin's stored data and the unmodeled vanilla tags on that round trip.
+            custom_data: Mutex::new(proto_chunk.custom_data),
+            sky_light_height_cache: std::sync::atomic::AtomicU32::new(proto_chunk.sky_light_height),
+            preserved_tags: Mutex::new(proto_chunk.preserved_tags),
+            structure_spawn_bounds,
         };
+
+        // Worldgen already computed the cut -> persist it right away so the
+        // level chunk need not re-derive it on the first sky light access.
+        if proto_chunk.sky_light_height != 0 {
+            crate::lighting::SkyLightHeightMigration::ensure_persisted(&chunk);
+        }
 
         *self = Self::Level(Arc::new(chunk));
     }

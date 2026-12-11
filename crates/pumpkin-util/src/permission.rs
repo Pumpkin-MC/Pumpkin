@@ -127,6 +127,15 @@ impl PermissionRegistry {
         self.permissions.get(node)
     }
 
+    /// Returns a copy of every registered permission, in no particular order.
+    #[must_use]
+    pub fn get_permissions(&self) -> Vec<Permission> {
+        self.permissions
+            .iter()
+            .map(|entry| entry.value().clone())
+            .collect()
+    }
+
     /// Overrides the default behaviour of an already-registered permission.
     ///
     /// Used to apply per-command permission overrides from the server
@@ -159,6 +168,16 @@ impl PermissionRegistry {
     #[must_use]
     pub fn has_permission(&self, node: &str) -> bool {
         self.permissions.contains_key(node)
+    }
+
+    /// Removes every permission node in a namespace, e.g. a plugin's own nodes on unload.
+    ///
+    /// Lets a plugin re-register the same nodes on reload instead of hitting
+    /// "already registered".
+    pub fn unregister_namespace(&self, namespace: &str) {
+        let prefix = format!("{namespace}:");
+        self.permissions
+            .retain(|node, _| !node.starts_with(&prefix));
     }
 }
 
@@ -256,6 +275,11 @@ impl PermissionManager {
     /// Registers a new permission node in the global registry or panics if already registered.
     pub fn register_permission_or_panic(&self, permission: Permission) {
         self.registry.register_permission_or_panic(permission);
+    }
+
+    /// Removes every permission node in a namespace, e.g. a plugin's own nodes on unload.
+    pub fn unregister_namespace(&self, namespace: &str) {
+        self.registry.unregister_namespace(namespace);
     }
 
     /// Retrieves a permission node by its name from the registry.

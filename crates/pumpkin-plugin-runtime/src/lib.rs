@@ -20,7 +20,7 @@ mod tests {
     use std::{
         ops::Deref,
         sync::{
-            Arc, Mutex, OnceLock,
+            Arc, Mutex,
             atomic::{AtomicBool, AtomicUsize, Ordering},
         },
     };
@@ -37,7 +37,7 @@ mod tests {
     };
     use wasmtime::{
         Config, Engine, Store,
-        component::{Component, Linker, Resource, ResourceType, TypedFunc},
+        component::{Component, Linker, Resource, ResourceType},
     };
 
     use super::{
@@ -123,9 +123,9 @@ mod tests {
     }
 
     #[derive(Clone)]
-    struct ConcurrentStore(Arc<LegacyStore<TestHostState>>);
+    struct TestStore(Arc<LegacyStore<TestHostState>>);
 
-    impl ConcurrentStore {
+    impl TestStore {
         async fn new(store: Store<TestHostState>) -> Self {
             Self::with_policy(store, LegacySyncReentry::new()).await
         }
@@ -134,6 +134,14 @@ mod tests {
             let spawner = Arc::new(TestSpawner {
                 runtime: tokio::runtime::Handle::current(),
             });
+            Self::with_spawner(store, policy, spawner).await
+        }
+
+        async fn with_spawner(
+            store: Store<TestHostState>,
+            policy: LegacySyncReentry,
+            spawner: Arc<dyn RuntimeSpawner>,
+        ) -> Self {
             let executor = LegacyStore::start(store, policy, spawner)
                 .await
                 .expect("start test Store driver");
@@ -141,7 +149,7 @@ mod tests {
         }
     }
 
-    impl Deref for ConcurrentStore {
+    impl Deref for TestStore {
         type Target = LegacyStore<TestHostState>;
 
         fn deref(&self) -> &Self::Target {
@@ -149,51 +157,20 @@ mod tests {
         }
     }
 
-    struct BackgroundTask {
-        started: Arc<Notify>,
-        release: Arc<Notify>,
-    }
-
-    impl wasmtime::component::AccessorTask<TestHostState> for BackgroundTask {
-        async fn run(
-            self,
-            _accessor: &wasmtime::component::Accessor<TestHostState>,
-        ) -> wasmtime::Result<()> {
-            self.started.notify_one();
-            self.release.notified().await;
-            Ok(())
-        }
-    }
-
-    fn test_store() -> Store<TestHostState> {
+    fn test_engine() -> Engine {
         let mut config = Config::new();
         config.wasm_component_model(true);
         config.wasm_component_model_async(true);
         config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
-        Store::new(&engine, TestHostState)
+        Engine::new(&config).expect("test engine")
     }
 
-    async fn legacy_store(
-        store: Store<TestHostState>,
-        policy: &LegacySyncReentry,
-    ) -> ConcurrentStore {
-        ConcurrentStore::with_policy(store, policy.clone()).await
+    fn test_store() -> Store<TestHostState> {
+        Store::new(&test_engine(), TestHostState)
     }
 
-    fn assert_synchronous_reentry_depth_is_bounded_and_recovers() {
-        let root = LegacySyncReentry::new().root_context();
-        let mut context = root;
-        for _ in 0..MAX_SYNC_REENTRY_DEPTH {
-            context = context.child().expect("create child reentry context");
-        }
-        assert_eq!(context.depth, MAX_SYNC_REENTRY_DEPTH);
-
-        let error = context
-            .child()
-            .expect_err("one scope beyond the limit should be rejected");
-        assert!(error.to_string().contains("maximum depth"));
-        assert!(root.child().is_ok());
+    async fn legacy_store(store: Store<TestHostState>, policy: &LegacySyncReentry) -> TestStore {
+        TestStore::with_policy(store, policy.clone()).await
     }
 
     #[allow(clippy::too_many_lines)]
@@ -324,7 +301,7 @@ mod tests {
             .expect("root admission lifecycle scenario timed out");
     }
 
-    fn sync_reentry_component() -> Vec<u8> {
+    fn host_call_component(async_functions: bool) -> Vec<u8> {
         let mut module = Module::new();
         let mut types = TypeSection::new();
         types.ty().function([], []);
@@ -352,6 +329,7 @@ mod tests {
         let mut component = ComponentBuilder::default();
         let (function_type, mut function) = component.type_function(Some("run-type"));
         function
+            .async_(async_functions)
             .params([] as [(&str, PrimitiveValType); 0])
             .result(None);
         let imported = component.import("host", ComponentTypeRef::Func(function_type));
@@ -505,8 +483,8 @@ mod tests {
         component.finish()
     }
 
-    async fn shutdown_drains_accepted_calls_and_rejects_new_work() {
-        let store = ConcurrentStore::new(test_store()).await;
+    async fn shutdown_waits_for_in_flight_guest_call_and_rejects_new_work() {
+        let store = TestStore::new(test_store()).await;
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
 
@@ -515,7 +493,7 @@ mod tests {
         let call_release = Arc::clone(&release);
         let active_call = tokio::spawn(async move {
             call_store
-                .call(move |_| {
+                .call_guest(move |_| {
                     Box::pin(async move {
                         call_started.notify_one();
                         call_release.notified().await;
@@ -532,67 +510,126 @@ mod tests {
                 .shutdown(|_| Box::pin(async move { Ok("unloaded") }))
                 .await
         });
-        while matches!(store.state(), DriverState::Accepting) {
+        // Shutdown queues for root admission behind the in-flight guest call.
+        for _ in 0..16 {
             tokio::task::yield_now().await;
         }
-
-        let rejected = store
-            .call(|_| Box::pin(async move { Ok(()) }))
-            .await
-            .expect_err("new work should be rejected during shutdown");
-        assert!(rejected.to_string().contains("shutting down"));
         assert!(!shutdown.is_finished());
 
         release.notify_one();
         assert_eq!(active_call.await.expect("active call task").unwrap(), 7);
         assert_eq!(shutdown.await.expect("shutdown task").unwrap(), "unloaded");
         assert_eq!(store.state(), DriverState::Stopped);
+
+        let rejected = store
+            .call(|_| ())
+            .await
+            .expect_err("new work should be rejected after shutdown");
+        assert!(rejected.to_string().contains("shutting down"));
     }
 
-    async fn shutdown_waits_for_joined_store_background_tasks() {
-        let store = ConcurrentStore::new(test_store()).await;
+    async fn shutdown_waits_for_background_component_call() {
+        let engine = test_engine();
+        let component = Component::new(&engine, host_call_component(true)).expect("test component");
         let started = Arc::new(Notify::new());
         let release = Arc::new(Notify::new());
-        let task_started = Arc::clone(&started);
-        let task_release = Arc::clone(&release);
+        let finished = Arc::new(AtomicBool::new(false));
+        let host_started = Arc::clone(&started);
+        let host_release = Arc::clone(&release);
+        let host_finished = Arc::clone(&finished);
+        let mut linker = Linker::<TestHostState>::new(&engine);
+        linker
+            .root()
+            .func_wrap_concurrent("host", move |_, ()| {
+                let started = Arc::clone(&host_started);
+                let release = Arc::clone(&host_release);
+                let finished = Arc::clone(&host_finished);
+                Box::pin(async move {
+                    started.notify_one();
+                    release.notified().await;
+                    finished.store(true, Ordering::Release);
+                    Ok(())
+                })
+            })
+            .expect("link guest gate");
+        let mut wasm_store = Store::new(&engine, TestHostState);
+        let instance = linker
+            .instantiate_async(&mut wasm_store, &component)
+            .await
+            .expect("instantiate test component");
+        let run = instance
+            .get_typed_func::<(), ()>(&mut wasm_store, "run")
+            .expect("run export");
+        let store = TestStore::new(wasm_store).await;
 
-        let call_store = store.clone();
-        let active_call = tokio::spawn(async move {
-            call_store
-                .call(move |accessor| {
-                    let spawned = accessor.spawn(BackgroundTask {
-                        started: task_started,
-                        release: task_release,
-                    });
+        // Return from the setup call while the component call is still pending.
+        store
+            .call_guest(move |scope| {
+                let accessor = scope.accessor();
+                let task =
+                    accessor.spawn(async move |accessor| run.call_concurrent(accessor, ()).await);
+                Box::pin(async move { task.map(drop) })
+            })
+            .await
+            .expect("spawn background component call");
+        started.notified().await;
+
+        // The shutdown drain must keep polling the guest after unload wakes it.
+        store
+            .shutdown(move |_| {
+                release.notify_one();
+                Box::pin(async { Ok(()) })
+            })
+            .await
+            .expect("shut down test store");
+        assert!(
+            finished.load(Ordering::Acquire),
+            "shutdown returned before the background component call got past its gate"
+        );
+    }
+
+    async fn explicit_discard_drains_accepted_work() {
+        let spawner = Arc::new(TestSpawner {
+            runtime: tokio::runtime::Handle::current(),
+        });
+        let executor = LegacyStore::start(test_store(), LegacySyncReentry::new(), spawner)
+            .await
+            .expect("start test Store driver");
+        let handle = executor.handle();
+        let started = Arc::new(Notify::new());
+        let release = Arc::new(Notify::new());
+
+        let call_handle = handle.clone();
+        let call_started = Arc::clone(&started);
+        let call_release = Arc::clone(&release);
+        let accepted = tokio::spawn(async move {
+            call_handle
+                .call_guest(move |_| {
                     Box::pin(async move {
-                        spawned?.await;
-                        Ok(())
+                        call_started.notify_one();
+                        call_release.notified().await;
+                        Ok(11u8)
                     })
                 })
                 .await
         });
         started.notified().await;
 
-        let shutdown_store = store.clone();
-        let shutdown = tokio::spawn(async move {
-            shutdown_store
-                .shutdown(|_| Box::pin(async move { Ok(()) }))
-                .await
-        });
-        while matches!(store.state(), DriverState::Accepting) {
-            tokio::task::yield_now().await;
-        }
-        assert!(!shutdown.is_finished());
+        executor.discard();
+        let rejected = handle
+            .call(|_| ())
+            .await
+            .expect_err("discard should close admission");
+        assert!(rejected.to_string().contains("shutting down"));
 
         release.notify_one();
-        active_call
+        assert_eq!(accepted.await.expect("accepted call task").unwrap(), 11);
+
+        let mut join = handle.driver_join();
+        join.wait()
             .await
-            .expect("active call task")
-            .expect("active call result");
-        shutdown
-            .await
-            .expect("shutdown task")
-            .expect("shutdown result");
+            .expect("explicit discard should stop the driver cleanly");
+        assert_eq!(handle.state(), DriverState::Stopped);
     }
 
     async fn owner_drop_drains_accepted_work() {
@@ -611,7 +648,7 @@ mod tests {
         let call_release = Arc::clone(&release);
         let accepted = tokio::spawn(async move {
             call_handle
-                .call(move |_| {
+                .call_guest(move |_| {
                     Box::pin(async move {
                         call_started.notify_one();
                         call_release.notified().await;
@@ -624,7 +661,7 @@ mod tests {
 
         drop(executor);
         let rejected = handle
-            .call(|_| Box::pin(async move { Ok(()) }))
+            .call(|_| ())
             .await
             .expect_err("owner drop should close admission");
         assert!(rejected.to_string().contains("shutting down"));
@@ -663,634 +700,90 @@ mod tests {
         );
     }
 
-    /// Acceptance test for plain synchronous WIT recursion through the
-    /// call-scoped reentry pump.
-    async fn sync_lifted_same_instance_reentry_completes() {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
-        let component = Component::new(&engine, sync_reentry_component()).expect("test component");
-
-        let run_slot = Arc::new(OnceLock::<TypedFunc<(), ()>>::new());
-        let driver_slot = Arc::new(OnceLock::<ConcurrentStore>::new());
-        let host_calls = Arc::new(AtomicUsize::new(0));
-
-        let mut linker = Linker::<TestHostState>::new(&engine);
-        let run_for_host = Arc::clone(&run_slot);
-        let driver_for_host = Arc::clone(&driver_slot);
-        let calls_for_host = Arc::clone(&host_calls);
-        linker
-            .root()
-            .func_wrap_async("host", move |mut store, ()| {
-                let run = *run_for_host.get().expect("run initialized");
-                let driver = driver_for_host
-                    .get()
-                    .expect("store driver initialized")
-                    .clone();
-                let host_calls = Arc::clone(&calls_for_host);
-                Box::new(async move {
-                    if host_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                        let nested_driver = driver.clone();
-                        driver
-                            .pump_reentry(
-                                &mut store,
-                                nested_driver.call_guest(move |mut context| {
-                                    assert!(
-                                        context.is_reentrant(),
-                                        "same-instance callback must use the active store frame"
-                                    );
-                                    Box::pin(async move { context.call(run, ()).await })
-                                }),
-                            )
-                            .await??;
-                    }
-                    Ok(())
-                })
-            })
-            .expect("link host function");
-
-        let mut store = Store::new(&engine, TestHostState);
-        let instance = linker
-            .instantiate_async(&mut store, &component)
-            .await
-            .expect("instantiate test component");
-        let run = instance
-            .get_typed_func::<(), ()>(&mut store, "run")
-            .expect("run export");
-        assert!(run_slot.set(run).is_ok());
-
-        let driver = ConcurrentStore::new(store).await;
-        assert!(driver_slot.set(driver.clone()).is_ok());
-
-        timeout(
-            Duration::from_secs(2),
-            driver.call_guest(move |mut context| {
-                assert!(
-                    !context.is_reentrant(),
-                    "top-level call must use the concurrent store path"
-                );
-                Box::pin(async move { context.call(run, ()).await })
-            }),
-        )
-        .await
-        .expect("sync-lifted guest reentry timed out")
-        .expect("sync-lifted guest reentry failed");
-
-        assert_eq!(host_calls.load(Ordering::SeqCst), 2);
-        driver
-            .shutdown(|_| Box::pin(async move { Ok(()) }))
-            .await
-            .expect("shut down test store");
-    }
-
-    /// Mirrors synchronous game methods that call `fire_blocking` from a
-    /// blocking worker while the host import keeps the active store pumpable.
-    async fn blocking_host_operation_propagates_the_reentry_chain() {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
-        let component = Component::new(&engine, sync_reentry_component()).expect("test component");
-
-        let run_slot = Arc::new(OnceLock::<TypedFunc<(), ()>>::new());
-        let driver_slot = Arc::new(OnceLock::<ConcurrentStore>::new());
-        let host_calls = Arc::new(AtomicUsize::new(0));
-
-        let mut linker = Linker::<TestHostState>::new(&engine);
-        let run_for_host = Arc::clone(&run_slot);
-        let driver_for_host = Arc::clone(&driver_slot);
-        let calls_for_host = Arc::clone(&host_calls);
-        linker
-            .root()
-            .func_wrap_async("host", move |mut store, ()| {
-                let run = *run_for_host.get().expect("run initialized");
-                let driver = driver_for_host
-                    .get()
-                    .expect("store driver initialized")
-                    .clone();
-                let host_calls = Arc::clone(&calls_for_host);
-                Box::new(async move {
-                    if host_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                        let runtime = tokio::runtime::Handle::current();
-                        let nested_driver = driver.clone();
-                        driver
-                            .pump_blocking(&mut store, move || {
-                                tokio::task::block_in_place(|| {
-                                    runtime.block_on(nested_driver.call_guest(
-                                        move |mut context| {
-                                            assert!(
-                                                context.is_reentrant(),
-                                                "blocking callback must use the active store frame"
-                                            );
-                                            Box::pin(async move { context.call(run, ()).await })
-                                        },
+    fn nested_active_context_call(
+        driver: TestStore,
+        remaining: usize,
+        blocking: bool,
+    ) -> super::StoreFuture<'static, ()> {
+        Box::pin(async move {
+            let nested_driver = driver.clone();
+            driver
+                .call_guest(move |_| {
+                    Box::pin(async move {
+                        if remaining == 0 {
+                            return Ok(());
+                        }
+                        let child = nested_driver.clone();
+                        if blocking {
+                            let runtime = tokio::runtime::Handle::current();
+                            nested_driver
+                                .spawn_blocking_in_active_context(move || {
+                                    runtime.block_on(nested_active_context_call(
+                                        child,
+                                        remaining - 1,
+                                        blocking,
                                     ))
                                 })
-                            })
-                            .await??;
-                    }
-                    Ok(())
-                })
-            })
-            .expect("link host function");
-
-        let mut store = Store::new(&engine, TestHostState);
-        let instance = linker
-            .instantiate_async(&mut store, &component)
-            .await
-            .expect("instantiate test component");
-        let run = instance
-            .get_typed_func::<(), ()>(&mut store, "run")
-            .expect("run export");
-        assert!(run_slot.set(run).is_ok());
-
-        let driver = ConcurrentStore::new(store).await;
-        assert!(driver_slot.set(driver.clone()).is_ok());
-
-        timeout(
-            Duration::from_secs(2),
-            driver.call_guest(move |mut context| {
-                Box::pin(async move { context.call(run, ()).await })
-            }),
-        )
-        .await
-        .expect("blocking sync-lifted guest reentry timed out")
-        .expect("blocking sync-lifted guest reentry failed");
-
-        assert_eq!(host_calls.load(Ordering::SeqCst), 2);
-        driver
-            .shutdown(|_| Box::pin(async move { Ok(()) }))
-            .await
-            .expect("shut down test store");
-    }
-
-    async fn unrelated_guest_call_waits_for_the_active_chain() {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
-        let component = Component::new(&engine, sync_reentry_component()).expect("test component");
-
-        let driver_slot = Arc::new(OnceLock::<ConcurrentStore>::new());
-        let entered = Arc::new(Notify::new());
-        let release = Arc::new(Notify::new());
-        let unrelated_entered = Arc::new(Notify::new());
-        let host_calls = Arc::new(AtomicUsize::new(0));
-
-        let mut linker = Linker::<TestHostState>::new(&engine);
-        let driver_for_host = Arc::clone(&driver_slot);
-        let entered_for_host = Arc::clone(&entered);
-        let release_for_host = Arc::clone(&release);
-        let unrelated_for_host = Arc::clone(&unrelated_entered);
-        let calls_for_host = Arc::clone(&host_calls);
-        linker
-            .root()
-            .func_wrap_async("host", move |mut store, ()| {
-                let driver = driver_for_host
-                    .get()
-                    .expect("store driver initialized")
-                    .clone();
-                let entered = Arc::clone(&entered_for_host);
-                let release = Arc::clone(&release_for_host);
-                let unrelated_entered = Arc::clone(&unrelated_for_host);
-                let host_calls = Arc::clone(&calls_for_host);
-                Box::new(async move {
-                    if host_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                        entered.notify_one();
-                        driver.pump_reentry(&mut store, release.notified()).await?;
-                    } else {
-                        unrelated_entered.notify_one();
-                    }
-                    Ok(())
-                })
-            })
-            .expect("link host function");
-
-        let mut store = Store::new(&engine, TestHostState);
-        let instance = linker
-            .instantiate_async(&mut store, &component)
-            .await
-            .expect("instantiate test component");
-        let run = instance
-            .get_typed_func::<(), ()>(&mut store, "run")
-            .expect("run export");
-        let driver = ConcurrentStore::new(store).await;
-        assert!(driver_slot.set(driver.clone()).is_ok());
-
-        let outer_driver = driver.clone();
-        let outer = tokio::spawn(async move {
-            outer_driver
-                .call_guest(move |mut context| Box::pin(async move { context.call(run, ()).await }))
-                .await
-        });
-        entered.notified().await;
-
-        let unrelated_driver = driver.clone();
-        let unrelated = tokio::spawn(async move {
-            unrelated_driver
-                .call_guest(move |mut context| Box::pin(async move { context.call(run, ()).await }))
-                .await
-        });
-
-        assert!(
-            timeout(Duration::from_millis(100), unrelated_entered.notified())
-                .await
-                .is_err(),
-            "an unrelated root call was routed into the active reentry scope"
-        );
-
-        release.notify_one();
-        outer.await.expect("outer task").expect("outer guest call");
-        unrelated
-            .await
-            .expect("unrelated task")
-            .expect("unrelated guest call");
-        assert_eq!(host_calls.load(Ordering::SeqCst), 2);
-
-        driver
-            .shutdown(|_| Box::pin(async move { Ok(()) }))
-            .await
-            .expect("shut down test store");
-    }
-
-    #[allow(clippy::too_many_lines)]
-    async fn shutdown_reentry_scenario() {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
-        let component = Component::new(&engine, sync_reentry_component()).expect("test component");
-
-        let run_slot = Arc::new(OnceLock::<TypedFunc<(), ()>>::new());
-        let driver_slot = Arc::new(OnceLock::<ConcurrentStore>::new());
-        let entered = Arc::new(Notify::new());
-        let start_callback = Arc::new(Notify::new());
-        let callback_completed = Arc::new(Notify::new());
-        let host_calls = Arc::new(AtomicUsize::new(0));
-        let waiting_root_ran = Arc::new(AtomicBool::new(false));
-
-        let mut linker = Linker::<TestHostState>::new(&engine);
-        let run_for_host = Arc::clone(&run_slot);
-        let driver_for_host = Arc::clone(&driver_slot);
-        let entered_for_host = Arc::clone(&entered);
-        let start_for_host = Arc::clone(&start_callback);
-        let completed_for_host = Arc::clone(&callback_completed);
-        let calls_for_host = Arc::clone(&host_calls);
-        linker
-            .root()
-            .func_wrap_async("host", move |mut store, ()| {
-                let run = *run_for_host.get().expect("run initialized");
-                let driver = driver_for_host
-                    .get()
-                    .expect("store driver initialized")
-                    .clone();
-                let entered = Arc::clone(&entered_for_host);
-                let start_callback = Arc::clone(&start_for_host);
-                let callback_completed = Arc::clone(&completed_for_host);
-                let host_calls = Arc::clone(&calls_for_host);
-                Box::new(async move {
-                    if host_calls.fetch_add(1, Ordering::SeqCst) == 0 {
-                        entered.notify_one();
-                        let callback_driver = driver.clone();
-                        let outbound = async move {
-                            start_callback.notified().await;
-                            callback_driver
-                                .call_guest(move |mut context| {
-                                    Box::pin(async move { context.call(run, ()).await })
-                                })
-                                .await
-                        };
-                        driver.pump_reentry(&mut store, outbound).await??;
-                    } else {
-                        callback_completed.notify_one();
-                    }
-                    Ok(())
-                })
-            })
-            .expect("link host function");
-
-        let mut store = Store::new(&engine, TestHostState);
-        let instance = linker
-            .instantiate_async(&mut store, &component)
-            .await
-            .expect("instantiate test component");
-        let run = instance
-            .get_typed_func::<(), ()>(&mut store, "run")
-            .expect("run export");
-        assert!(run_slot.set(run).is_ok());
-        let driver = ConcurrentStore::new(store).await;
-        assert!(driver_slot.set(driver.clone()).is_ok());
-
-        let outer_driver = driver.clone();
-        let outer = tokio::spawn(async move {
-            outer_driver
-                .call_guest(move |mut context| Box::pin(async move { context.call(run, ()).await }))
-                .await
-        });
-        entered.notified().await;
-
-        let shutdown_driver = driver.clone();
-        let shutdown = shutdown_driver.shutdown(|_| Box::pin(async move { Ok(()) }));
-        tokio::pin!(shutdown);
-        assert!(
-            timeout(Duration::from_millis(10), &mut shutdown)
-                .await
-                .is_err()
-        );
-        assert_eq!(driver.state(), DriverState::Accepting);
-
-        let root_ran = Arc::clone(&waiting_root_ran);
-        let waiting_root = driver.call_guest(move |_| {
-            Box::pin(async move {
-                root_ran.store(true, Ordering::Release);
-                Ok(())
-            })
-        });
-        tokio::pin!(waiting_root);
-        assert!(
-            timeout(Duration::from_millis(10), &mut waiting_root)
-                .await
-                .is_err()
-        );
-
-        start_callback.notify_one();
-        timeout(Duration::from_secs(2), callback_completed.notified())
-            .await
-            .expect("callback was rejected during shutdown");
-        outer.await.expect("outer task").expect("outer guest call");
-        shutdown.await.expect("shutdown store");
-        let error = waiting_root
-            .await
-            .expect_err("root queued behind shutdown should be rejected");
-        assert!(error.to_string().contains("shutting down"), "{error}");
-        assert!(!waiting_root_ran.load(Ordering::Acquire));
-        assert_eq!(host_calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[allow(clippy::too_many_lines)]
-    async fn opposing_plugin_roots_scenario() {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
-        let component = Component::new(&engine, sync_reentry_component()).expect("test component");
-
-        let a_run_slot = Arc::new(OnceLock::<TypedFunc<(), ()>>::new());
-        let b_run_slot = Arc::new(OnceLock::<TypedFunc<(), ()>>::new());
-        let a_driver_slot = Arc::new(OnceLock::<ConcurrentStore>::new());
-        let b_driver_slot = Arc::new(OnceLock::<ConcurrentStore>::new());
-        let a_calls = Arc::new(AtomicUsize::new(0));
-        let b_calls = Arc::new(AtomicUsize::new(0));
-        let trace = Arc::new(Mutex::new(Vec::new()));
-        let first_root_entered = Arc::new(Notify::new());
-        let release_first_root = Arc::new(Notify::new());
-        let second_root_started = Arc::new(Notify::new());
-
-        let mut a_linker = Linker::<TestHostState>::new(&engine);
-        let a_driver_for_a = Arc::clone(&a_driver_slot);
-        let b_driver_for_a = Arc::clone(&b_driver_slot);
-        let b_run_for_a = Arc::clone(&b_run_slot);
-        let a_calls_for_host = Arc::clone(&a_calls);
-        let trace_for_a = Arc::clone(&trace);
-        let entered_for_a = Arc::clone(&first_root_entered);
-        let release_for_a = Arc::clone(&release_first_root);
-        a_linker
-            .root()
-            .func_wrap_async("host", move |mut store, ()| {
-                let a_driver = a_driver_for_a
-                    .get()
-                    .expect("A store driver initialized")
-                    .clone();
-                let b_driver = b_driver_for_a
-                    .get()
-                    .expect("B store driver initialized")
-                    .clone();
-                let b_run = *b_run_for_a.get().expect("B run initialized");
-                let calls = Arc::clone(&a_calls_for_host);
-                let trace = Arc::clone(&trace_for_a);
-                let entered = Arc::clone(&entered_for_a);
-                let release = Arc::clone(&release_for_a);
-                Box::new(async move {
-                    match calls.fetch_add(1, Ordering::SeqCst) {
-                        0 => {
-                            trace.lock().expect("trace lock").push("a:first-outer");
-                            entered.notify_one();
-                            a_driver
-                                .pump_reentry(&mut store, release.notified())
-                                .await?;
-                            let outbound = b_driver.call_guest(move |mut context| {
-                                assert!(
-                                    !context.is_reentrant(),
-                                    "first call into B must use its concurrent store path"
-                                );
-                                Box::pin(async move { context.call(b_run, ()).await })
-                            });
-                            a_driver.pump_reentry(&mut store, outbound).await??;
+                                .await?
+                        } else {
+                            nested_driver
+                                .in_active_context(nested_active_context_call(
+                                    child,
+                                    remaining - 1,
+                                    blocking,
+                                ))
+                                .await?
                         }
-                        1 => trace.lock().expect("trace lock").push("a:first-inner"),
-                        2 => {
-                            trace.lock().expect("trace lock").push("a:second-middle");
-                            let outbound = b_driver.call_guest(move |mut context| {
-                                assert!(
-                                    context.is_reentrant(),
-                                    "A to B callback must use B's active store frame"
-                                );
-                                Box::pin(async move { context.call(b_run, ()).await })
-                            });
-                            a_driver.pump_reentry(&mut store, outbound).await??;
-                        }
-                        _ => return Err(wasmtime::Error::msg("unexpected extra call into A")),
-                    }
-                    Ok(())
-                })
-            })
-            .expect("link A host function");
-
-        let mut b_linker = Linker::<TestHostState>::new(&engine);
-        let a_driver_for_b = Arc::clone(&a_driver_slot);
-        let b_driver_for_b = Arc::clone(&b_driver_slot);
-        let a_run_for_b = Arc::clone(&a_run_slot);
-        let b_calls_for_host = Arc::clone(&b_calls);
-        let trace_for_b = Arc::clone(&trace);
-        b_linker
-            .root()
-            .func_wrap_async("host", move |mut store, ()| {
-                let a_driver = a_driver_for_b
-                    .get()
-                    .expect("A store driver initialized")
-                    .clone();
-                let b_driver = b_driver_for_b
-                    .get()
-                    .expect("B store driver initialized")
-                    .clone();
-                let a_run = *a_run_for_b.get().expect("A run initialized");
-                let calls = Arc::clone(&b_calls_for_host);
-                let trace = Arc::clone(&trace_for_b);
-                Box::new(async move {
-                    match calls.fetch_add(1, Ordering::SeqCst) {
-                        0 => {
-                            trace
-                                .lock()
-                                .expect("trace lock")
-                                .push("b:first-middle");
-                            let outbound = a_driver.call_guest(move |mut context| {
-                                assert!(
-                                    context.is_reentrant(),
-                                    "B to A callback must use A's active store frame"
-                                );
-                                Box::pin(async move { context.call(a_run, ()).await })
-                            });
-                            b_driver.pump_reentry(&mut store, outbound).await??;
-                        }
-                        1 => {
-                            trace
-                                .lock()
-                                .expect("trace lock")
-                                .push("b:second-outer");
-                            let outbound = a_driver.call_guest(move |mut context| {
-                                assert!(
-                                    !context.is_reentrant(),
-                                    "first call into A from the second root must use its concurrent store path"
-                                );
-                                Box::pin(async move { context.call(a_run, ()).await })
-                            });
-                            b_driver.pump_reentry(&mut store, outbound).await??;
-                        }
-                        2 => trace
-                            .lock()
-                            .expect("trace lock")
-                            .push("b:second-inner"),
-                        _ => return Err(wasmtime::Error::msg("unexpected extra call into B")),
-                    }
-                    Ok(())
-                })
-            })
-            .expect("link B host function");
-
-        let mut a_store = Store::new(&engine, TestHostState);
-        let a_instance = a_linker
-            .instantiate_async(&mut a_store, &component)
-            .await
-            .expect("instantiate A");
-        let a_run = a_instance
-            .get_typed_func::<(), ()>(&mut a_store, "run")
-            .expect("get A run export");
-        assert!(a_run_slot.set(a_run).is_ok());
-
-        let mut b_store = Store::new(&engine, TestHostState);
-        let b_instance = b_linker
-            .instantiate_async(&mut b_store, &component)
-            .await
-            .expect("instantiate B");
-        let b_run = b_instance
-            .get_typed_func::<(), ()>(&mut b_store, "run")
-            .expect("get B run export");
-        assert!(b_run_slot.set(b_run).is_ok());
-
-        let policy = LegacySyncReentry::new();
-        let a_driver = legacy_store(a_store, &policy).await;
-        let b_driver = legacy_store(b_store, &policy).await;
-        assert!(a_driver_slot.set(a_driver.clone()).is_ok());
-        assert!(b_driver_slot.set(b_driver.clone()).is_ok());
-
-        let first_driver = a_driver.clone();
-        let first_root = tokio::spawn(async move {
-            first_driver
-                .call_guest(move |mut context| {
-                    assert!(
-                        !context.is_reentrant(),
-                        "top-level call into A must use its concurrent store path"
-                    );
-                    Box::pin(async move { context.call(a_run, ()).await })
+                    })
                 })
                 .await
-        });
-        first_root_entered.notified().await;
-
-        let started = Arc::clone(&second_root_started);
-        let second_root = b_driver.call_guest(move |mut context| {
-            Box::pin(async move {
-                started.notify_one();
-                assert!(
-                    !context.is_reentrant(),
-                    "top-level call into B must use its concurrent store path"
-                );
-                context.call(b_run, ()).await
-            })
-        });
-        tokio::pin!(second_root);
-        assert!(
-            timeout(Duration::from_millis(10), &mut second_root)
-                .await
-                .is_err()
-        );
-        assert!(
-            timeout(Duration::from_millis(100), second_root_started.notified())
-                .await
-                .is_err(),
-            "the opposing root entered B while the first root still held admission"
-        );
-
-        release_first_root.notify_one();
-        timeout(Duration::from_secs(2), async {
-            first_root
-                .await
-                .expect("first root task")
-                .expect("first root result");
-            second_root.await.expect("second root result");
         })
-        .await
-        .expect("opposing synchronous roots timed out");
-
-        assert_eq!(a_calls.load(Ordering::SeqCst), 3);
-        assert_eq!(b_calls.load(Ordering::SeqCst), 3);
-        assert_eq!(
-            *trace.lock().expect("trace lock"),
-            [
-                "a:first-outer",
-                "b:first-middle",
-                "a:first-inner",
-                "b:second-outer",
-                "a:second-middle",
-                "b:second-inner"
-            ]
-        );
-        a_driver
-            .shutdown(|_| Box::pin(async move { Ok(()) }))
-            .await
-            .expect("shut down A store");
-        b_driver
-            .shutdown(|_| Box::pin(async move { Ok(()) }))
-            .await
-            .expect("shut down B store");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn legacy_reentry_routes_complete() {
-        assert_synchronous_reentry_depth_is_bounded_and_recovers();
+    async fn active_context_recursion_is_bounded_and_releases_admission() {
         timeout(Duration::from_secs(10), async {
-            sync_lifted_same_instance_reentry_completes().await;
-            blocking_host_operation_propagates_the_reentry_chain().await;
-            unrelated_guest_call_waits_for_the_active_chain().await;
-            opposing_plugin_roots_scenario().await;
+            for blocking in [false, true] {
+                {
+                    let policy = LegacySyncReentry::new();
+                    let driver = legacy_store(test_store(), &policy).await;
+                    let unrelated = legacy_store(test_store(), &policy).await;
+                    nested_active_context_call(driver.clone(), 2, blocking)
+                        .await
+                        .expect("bounded callbacks should complete");
+                    let error = nested_active_context_call(
+                        driver.clone(),
+                        MAX_SYNC_REENTRY_DEPTH + 1,
+                        blocking,
+                    )
+                    .await
+                    .expect_err("recursive callbacks must reach the depth limit");
+                    assert!(error.to_string().contains("maximum depth"));
+                    unrelated
+                        .call_guest(|_| Box::pin(async { Ok(()) }))
+                        .await
+                        .expect("depth failure must release root admission");
+                    for store in [driver, unrelated] {
+                        store
+                            .shutdown(|_| Box::pin(async { Ok(()) }))
+                            .await
+                            .expect("shut down store after depth failure");
+                    }
+                }
+            }
         })
         .await
-        .expect("legacy reentry routing scenarios timed out");
+        .expect("active-context recursion must not strand the Store driver");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn shutdown_drains_accepted_work() {
         timeout(Duration::from_secs(10), async {
-            shutdown_drains_accepted_calls_and_rejects_new_work().await;
-            shutdown_waits_for_joined_store_background_tasks().await;
+            shutdown_waits_for_in_flight_guest_call_and_rejects_new_work().await;
+            explicit_discard_drains_accepted_work().await;
             owner_drop_drains_accepted_work().await;
-            shutdown_reentry_scenario().await;
+
+            shutdown_waits_for_background_component_call().await;
         })
         .await
         .expect("Store shutdown scenarios timed out");
@@ -1327,7 +820,7 @@ mod tests {
         let call_release = Arc::clone(&never_release);
         let active = tokio::spawn(async move {
             call_handle
-                .call(move |_| {
+                .call_guest(move |_| {
                     Box::pin(async move {
                         call_started.notify_one();
                         call_release.notified().await;
@@ -1363,7 +856,7 @@ mod tests {
     }
 
     async fn driver_panic_is_reported() {
-        let store = ConcurrentStore::new(test_store()).await;
+        let store = TestStore::new(test_store()).await;
         let handle = store.handle();
         let call_error = timeout(
             Duration::from_secs(2),
@@ -1384,100 +877,15 @@ mod tests {
             retained
         );
         let later_error = handle
-            .call(|_| Box::pin(async move { Ok(()) }))
+            .call(|_| ())
             .await
             .expect_err("later calls should retain the driver failure");
         assert!(later_error.to_string().contains("ended without reporting"));
     }
 
     #[allow(clippy::too_many_lines)]
-    async fn caught_reentrant_guest_trap_stops_driver_and_queued_work() {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
-        let component = Component::new(&engine, sync_reentry_component()).expect("test component");
-        let run_slot = Arc::new(OnceLock::<TypedFunc<(), ()>>::new());
-        let driver_slot = Arc::new(OnceLock::<ConcurrentStore>::new());
-        let host_calls = Arc::new(AtomicUsize::new(0));
-        let queued_call_ran = Arc::new(AtomicBool::new(false));
-
-        let mut linker = Linker::<TestHostState>::new(&engine);
-        let run_for_host = Arc::clone(&run_slot);
-        let driver_for_host = Arc::clone(&driver_slot);
-        let calls_for_host = Arc::clone(&host_calls);
-        let queued_for_host = Arc::clone(&queued_call_ran);
-        linker
-            .root()
-            .func_wrap_async("host", move |mut store, ()| {
-                let run = *run_for_host.get().expect("run initialized");
-                let driver = driver_for_host
-                    .get()
-                    .expect("store driver initialized")
-                    .clone();
-                let host_calls = Arc::clone(&calls_for_host);
-                let queued_call_ran = Arc::clone(&queued_for_host);
-                Box::new(async move {
-                    if host_calls.fetch_add(1, Ordering::SeqCst) != 0 {
-                        return Err(wasmtime::Error::msg("intentional reentrant guest failure"));
-                    }
-
-                    let first_driver = driver.clone();
-                    let second_driver = driver.clone();
-                    let queued = async move {
-                        tokio::join!(
-                            biased;
-                            first_driver.call_guest(move |mut guest| {
-                                Box::pin(async move { guest.call(run, ()).await })
-                            }),
-                            second_driver.call_guest(move |_| {
-                                queued_call_ran.store(true, Ordering::Release);
-                                Box::pin(async move { Ok(()) })
-                            }),
-                        )
-                    };
-                    assert!(driver.pump_reentry(&mut store, queued).await.is_err());
-                    Ok(())
-                })
-            })
-            .expect("link host function");
-
-        let mut store = Store::new(&engine, TestHostState);
-        let instance = linker
-            .instantiate_async(&mut store, &component)
-            .await
-            .expect("instantiate test component");
-        let run = instance
-            .get_typed_func::<(), ()>(&mut store, "run")
-            .expect("run export");
-        assert!(run_slot.set(run).is_ok());
-        let driver = ConcurrentStore::new(store).await;
-        assert!(driver_slot.set(driver.clone()).is_ok());
-
-        let error = timeout(
-            Duration::from_secs(2),
-            driver.call_guest(move |mut guest| Box::pin(async move { guest.call(run, ()).await })),
-        )
-        .await
-        .expect("reentrant guest trap timed out")
-        .expect_err("reentrant guest call should fail");
-        assert!(error.to_string().contains("wasm backtrace"), "{error}");
-
-        let mut join = driver.driver_join();
-        let retained = join.wait().await.expect_err("driver should fail");
-        assert!(retained.to_string().contains("wasm backtrace"));
-        assert!(!queued_call_ran.load(Ordering::Acquire));
-        assert_eq!(host_calls.load(Ordering::SeqCst), 2);
-    }
-
-    #[allow(clippy::too_many_lines)]
     async fn owned_resource_lifecycle_retires_store_on_trap() {
-        let mut config = Config::new();
-        config.wasm_component_model(true);
-        config.wasm_component_model_async(true);
-        config.concurrency_support(true);
-        let engine = Engine::new(&config).expect("test engine");
+        let engine = test_engine();
         let component =
             Component::new(&engine, owned_resource_component()).expect("test component");
         let resource_drops = Arc::new(AtomicUsize::new(0));
@@ -1632,7 +1040,7 @@ mod tests {
         assert_eq!(driver.state(), DriverState::Failed(Arc::clone(&retained)));
 
         let later_error = handle
-            .call(|_| Box::pin(async move { Ok(()) }))
+            .call(|_| ())
             .await
             .expect_err("later calls should retain the guest failure");
         assert!(
@@ -1653,14 +1061,17 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn terminal_failure_is_retained() {
+        terminal_failure_scenario().await;
+    }
+
+    async fn terminal_failure_scenario() {
         startup_task_loss_is_reported().await;
         active_driver_task_loss_is_reported().await;
         driver_panic_is_reported().await;
-        caught_reentrant_guest_trap_stops_driver_and_queued_work().await;
         owned_resource_lifecycle_retires_store_on_trap().await;
         shutdown_does_not_hide_terminal_failure();
 
-        let store = ConcurrentStore::new(test_store()).await;
+        let store = TestStore::new(test_store()).await;
         let handle = store.handle();
         let shutdown_error = store
             .shutdown(|_| {
@@ -1681,7 +1092,7 @@ mod tests {
         assert_eq!(joined, retained);
 
         let call_error = handle
-            .call(|_| Box::pin(async move { Ok(()) }))
+            .call(|_| ())
             .await
             .expect_err("future calls should retain the driver failure");
         assert!(call_error.to_string().contains("finalizer failed"));

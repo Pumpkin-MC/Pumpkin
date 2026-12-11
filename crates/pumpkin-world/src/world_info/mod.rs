@@ -2,17 +2,18 @@ use std::collections::HashMap;
 use std::path::Path;
 
 use crate::CURRENT_MC_VERSION;
-use pumpkin_data::game_rules::GameRuleRegistry;
+use pumpkin_data::game_rules::{GameRule, GameRuleRegistry};
 use pumpkin_util::{Difficulty, serde_enum_as_integer, world_seed::Seed};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+use tracing::warn;
 
 pub mod anvil;
 pub mod data_files;
 
 // Constraint: disk biome palette serialization changed in 1.21.5
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 4435; // 1.21.9
-pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 4903; // 26.2
+pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 5023; // 26.3
 
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9
 pub const MAXIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19133; // 1.21.9
@@ -51,6 +52,11 @@ pub struct LevelData {
     pub border_warning_time: f64,
     #[serde(default = "default_data_packs")]
     pub data_packs: DataPacks,
+    #[serde(rename = "enabled_features", default = "default_enabled_features")]
+    pub enabled_features: Vec<String>,
+    /// Set when `level.dat` had no `enabled_features` e.g. older  Pumpkin versions
+    #[serde(skip)]
+    pub enabled_features_missing: bool,
     pub data_version: i32,
     #[serde(with = "serde_enum_as_integer", default = "default_difficulty")]
     pub difficulty: Difficulty,
@@ -96,6 +102,20 @@ pub struct LevelData {
     /// Persisted to `data/minecraft/weather.dat`.
     #[serde(rename = "clearWeatherTime", skip_serializing, default)]
     pub clear_weather_time: i32,
+
+    /// Persisted to `data/minecraft/wandering_trader.dat`.
+    #[serde(
+        rename = "WanderingTraderSpawnDelay",
+        skip_serializing,
+        default = "data_files::default_wandering_trader_delay"
+    )]
+    pub wandering_trader_spawn_delay: i32,
+    #[serde(
+        rename = "WanderingTraderSpawnChance",
+        skip_serializing,
+        default = "data_files::default_wandering_trader_chance"
+    )]
+    pub wandering_trader_spawn_chance: i32,
 }
 
 const DEFAULT_BORDER_DAMAGE_PER_BLOCK: f64 = 0.2;
@@ -106,7 +126,8 @@ const DEFAULT_BORDER_WARNING_TIME: f64 = 15.0;
 const DEFAULT_DIFFICULTY: Difficulty = Difficulty::Normal;
 const DEFAULT_LEVEL_NAME: &str = "world";
 const DEFAULT_SPAWN_Y: i32 = 200;
-const DEFAULT_ENABLED_DATA_PACK: &str = "vanilla";
+/// Vanilla `BuiltInPackSource.VANILLA_ID`.
+pub const DEFAULT_ENABLED_DATA_PACK: &str = "vanilla";
 const DEFAULT_WORLD_VERSION_SERIES: &str = "main";
 
 const fn default_border_damage_per_block() -> f64 {
@@ -126,6 +147,25 @@ const fn default_border_warning_time() -> f64 {
 }
 fn default_enabled_data_packs() -> Vec<String> {
     vec![DEFAULT_ENABLED_DATA_PACK.to_string()]
+}
+/// Vanilla `FeatureFlags`.
+pub mod feature_flags {
+    pub const VANILLA: &str = "minecraft:vanilla";
+    pub const TRADE_REBALANCE: &str = "minecraft:trade_rebalance";
+    pub const REDSTONE_EXPERIMENTS: &str = "minecraft:redstone_experiments";
+    pub const MINECART_IMPROVEMENTS: &str = "minecraft:minecart_improvements";
+    /// `REGISTRY.allFlags()`.
+    pub const ALL: [&str; 4] = [
+        VANILLA,
+        TRADE_REBALANCE,
+        REDSTONE_EXPERIMENTS,
+        MINECART_IMPROVEMENTS,
+    ];
+}
+
+/// Vanilla `FeatureFlags.DEFAULT_FLAGS`.
+fn default_enabled_features() -> Vec<String> {
+    vec![feature_flags::VANILLA.to_string()]
 }
 fn default_data_packs() -> DataPacks {
     DataPacks {
@@ -202,7 +242,13 @@ impl GeneratorSettings {
             Self::Reference(preset_name) => {
                 FlatLevelGeneratorPreset::from_name(preset_name).map(|p| p.settings)
             }
-            Self::Compound(val) => serde_json::from_value(val.clone()).ok(),
+            Self::Compound(val) => match serde_json::from_value(val.clone()) {
+                Ok(settings) => Some(settings),
+                Err(error) => {
+                    warn!("failed to parse flat generator settings: {error}");
+                    None
+                }
+            },
         }
     }
 }
@@ -233,25 +279,24 @@ pub struct WorldPreset {
 
 impl WorldPreset {
     pub const NORMAL_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/world_preset/normal.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/world_preset/normal.json"
     );
     pub const AMPLIFIED_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/world_preset/amplified.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/world_preset/amplified.json"
     );
     pub const LARGE_BIOMES_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/world_preset/large_biomes.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/world_preset/large_biomes.json"
     );
-    pub const FLAT_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/world_preset/flat.json"
-    );
+    pub const FLAT_RAW: &'static str =
+        include_str!("../../../../assets/datapack/data/minecraft/worldgen/world_preset/flat.json");
     pub const FLAT_ALL_DIMENSIONS_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/world_preset/flat_all_dimensions.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/world_preset/flat_all_dimensions.json"
     );
     pub const SINGLE_BIOME_SURFACE_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/world_preset/single_biome_surface.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/world_preset/single_biome_surface.json"
     );
     pub const DEBUG_ALL_BLOCK_STATES_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/world_preset/debug_all_block_states.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/world_preset/debug_all_block_states.json"
     );
 
     #[must_use]
@@ -302,14 +347,34 @@ const fn default_layer_height() -> i32 {
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct FlatPresetSettings {
     pub biome: String,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_bool_from_byte")]
     pub features: bool,
-    #[serde(default)]
+    #[serde(default, deserialize_with = "deserialize_bool_from_byte")]
     pub lakes: bool,
     #[serde(default)]
     pub layers: Vec<FlatPresetLayer>,
     #[serde(default)]
     pub structure_overrides: Option<StructureOverrides>,
+}
+
+/// Vanilla has no boolean type in NBT, so it writes booleans as bytes (0 or 1),
+/// and the NBT to JSON conversion turns them into numbers. Accept both forms.
+fn deserialize_bool_from_byte<'de, D>(deserializer: D) -> Result<bool, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum BoolOrNumber {
+        Bool(bool),
+        Number(i64),
+    }
+
+    match BoolOrNumber::deserialize(deserializer)? {
+        BoolOrNumber::Bool(value) => Ok(value),
+        // Vanilla treats any nonzero number as true.
+        BoolOrNumber::Number(value) => Ok(value != 0),
+    }
 }
 
 impl FlatPresetSettings {
@@ -340,31 +405,31 @@ pub struct FlatLevelGeneratorPreset {
 
 impl FlatLevelGeneratorPreset {
     pub const BOTTOMLESS_PIT_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/bottomless_pit.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/bottomless_pit.json"
     );
     pub const CLASSIC_FLAT_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/classic_flat.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/classic_flat.json"
     );
     pub const DESERT_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/desert.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/desert.json"
     );
     pub const OVERWORLD_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/overworld.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/overworld.json"
     );
     pub const REDSTONE_READY_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/redstone_ready.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/redstone_ready.json"
     );
     pub const SNOWY_KINGDOM_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/snowy_kingdom.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/snowy_kingdom.json"
     );
     pub const THE_VOID_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/the_void.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/the_void.json"
     );
     pub const TUNNELERS_DREAM_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/tunnelers_dream.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/tunnelers_dream.json"
     );
     pub const WATER_WORLD_RAW: &'static str = include_str!(
-        "../../../../assets/datapacks/26_2/data/minecraft/worldgen/flat_level_generator_preset/water_world.json"
+        "../../../../assets/datapack/data/minecraft/worldgen/flat_level_generator_preset/water_world.json"
     );
 
     #[must_use]
@@ -512,6 +577,8 @@ impl LevelData {
             border_warning_blocks: DEFAULT_BORDER_WARNING_BLOCKS,
             border_warning_time: DEFAULT_BORDER_WARNING_TIME,
             data_packs: default_data_packs(),
+            enabled_features: default_enabled_features(),
+            enabled_features_missing: false,
             data_version: MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
             difficulty: DEFAULT_DIFFICULTY,
             difficulty_locked: false,
@@ -530,6 +597,8 @@ impl LevelData {
             world_gen_settings: WorldGenSettings::new(seed),
             day_time: 0,
             clear_weather_time: -1,
+            wandering_trader_spawn_delay: data_files::DEFAULT_WANDERING_TRADER_SPAWN_DELAY,
+            wandering_trader_spawn_chance: data_files::DEFAULT_WANDERING_TRADER_SPAWN_CHANCE,
         }
     }
 
@@ -558,12 +627,32 @@ impl LevelData {
         self.spawn_x = x;
         self.spawn_z = z;
     }
+
+    /// Vanilla `FeatureFlagSet.contains` on `WorldDataConfiguration.enabledFeatures`.
+    #[must_use]
+    pub fn is_feature_enabled(&self, feature: &str) -> bool {
+        self.enabled_features
+            .iter()
+            .any(|enabled| enabled == feature)
+    }
+
+    /// Vanilla `GameRule.isEnabled`: rules whose features are off don't exist in this world.
+    #[must_use]
+    pub fn is_game_rule_enabled(&self, rule: &GameRule) -> bool {
+        // TODO: extract `GameRule.requiredFeatures` instead of naming the one rule that has any.
+        match rule {
+            GameRule::MaxMinecartSpeed => {
+                self.is_feature_enabled(feature_flags::MINECART_IMPROVEMENTS)
+            }
+            _ => true,
+        }
+    }
 }
 
 #[derive(Error, Debug)]
 pub enum WorldInfoError {
-    #[error("Io error: {0}")]
-    IoError(std::io::ErrorKind),
+    #[error("I/O error: {0}")]
+    IoError(#[from] std::io::Error),
     #[error("Info not found!")]
     InfoNotFound,
     #[error("Deserialization error: {0}")]
@@ -578,15 +667,6 @@ pub enum WorldInfoError {
     UnsupportedDataVersion(i32),
     #[error("Unsupported world level version: {0}")]
     UnsupportedLevelVersion(i32),
-}
-
-impl From<std::io::Error> for WorldInfoError {
-    fn from(value: std::io::Error) -> Self {
-        match value.kind() {
-            std::io::ErrorKind::NotFound => Self::InfoNotFound,
-            value => Self::IoError(value),
-        }
-    }
 }
 
 #[cfg(test)]
@@ -670,6 +750,72 @@ mod tests {
         assert_eq!(flat_settings.biome, "minecraft:plains");
         assert_eq!(flat_settings.layers.len(), 3);
         assert_eq!(flat_settings.to_flat_layers().len(), 3);
+    }
+
+    #[test]
+    fn flat_settings_accept_byte_booleans() {
+        let settings: FlatPresetSettings = serde_json::from_value(serde_json::json!({
+            "biome": "minecraft:the_void",
+            "features": 0,
+            "lakes": 1,
+            "layers": [{"block": "minecraft:air", "height": 1}]
+        }))
+        .unwrap();
+        assert!(!settings.features);
+        assert!(settings.lakes);
+        assert_eq!(settings.to_flat_layers().len(), 1);
+    }
+
+    #[test]
+    fn flat_settings_treat_nonzero_numbers_as_true() {
+        let settings: FlatPresetSettings = serde_json::from_value(serde_json::json!({
+            "biome": "minecraft:plains",
+            "features": 2,
+            "lakes": -1,
+            "layers": []
+        }))
+        .unwrap();
+        assert!(settings.features);
+        assert!(settings.lakes);
+    }
+
+    #[test]
+    fn flat_settings_from_nbt_bytes() {
+        use crate::world_info::data_files::nbt_tag_to_json;
+        use pumpkin_nbt::compound::NbtCompound;
+        use pumpkin_nbt::tag::NbtTag;
+
+        // What the game writes for a superflat preset: booleans as NBT bytes.
+        let mut settings = NbtCompound::new();
+        settings.put_string("biome", "minecraft:the_void".to_string());
+        settings.put_byte("features", 0);
+        settings.put_byte("lakes", 1);
+        let mut layer = NbtCompound::new();
+        layer.put_string("block", "minecraft:air".to_string());
+        layer.put_int("height", 1);
+        settings.put_list("layers", vec![NbtTag::Compound(layer)]);
+
+        let value = nbt_tag_to_json(&NbtTag::Compound(settings));
+        assert_eq!(value["features"], serde_json::json!(0));
+
+        let parsed: FlatPresetSettings = serde_json::from_value(value).unwrap();
+        assert!(!parsed.features);
+        assert!(parsed.lakes);
+        assert_eq!(parsed.biome, "minecraft:the_void");
+        assert_eq!(parsed.to_flat_layers().len(), 1);
+    }
+
+    #[test]
+    fn flat_settings_accept_booleans() {
+        let settings: FlatPresetSettings = serde_json::from_value(serde_json::json!({
+            "biome": "minecraft:plains",
+            "features": true,
+            "lakes": false,
+            "layers": []
+        }))
+        .unwrap();
+        assert!(settings.features);
+        assert!(!settings.lakes);
     }
 
     #[test]

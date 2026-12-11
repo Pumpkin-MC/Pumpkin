@@ -106,19 +106,56 @@ pub struct SpawnOverrideStruct {
     pub spawns: Vec<SpawnEntryStruct>,
 }
 
-#[derive(Deserialize, Clone)]
+#[derive(Clone)]
 pub struct SpawnEntryStruct {
-    #[serde(rename = "type")]
     pub entity_type: String,
-    #[serde(default = "default_spawn_count", rename = "minCount")]
-    pub min_count: u32,
-    #[serde(default = "default_spawn_count", rename = "maxCount")]
-    pub max_count: u32,
-    pub weight: u32,
+    pub min_count: i32,
+    pub max_count: i32,
+    pub weight: i32,
 }
 
-fn default_spawn_count() -> u32 {
-    1
+impl<'de> Deserialize<'de> for SpawnEntryStruct {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        struct Raw {
+            #[serde(rename = "type")]
+            entity_type: String,
+            #[serde(default, alias = "minCount")]
+            min_count: Option<i32>,
+            #[serde(default, alias = "maxCount")]
+            max_count: Option<i32>,
+            #[serde(default)]
+            count: Option<serde_json::Value>,
+            weight: i32,
+        }
+
+        let raw = Raw::deserialize(deserializer)?;
+        let (min_count, max_count) = match raw.count {
+            Some(serde_json::Value::Number(n)) => {
+                let value = n.as_i64().unwrap_or(1) as i32;
+                (value, value)
+            }
+            Some(serde_json::Value::Object(object)) => {
+                let min = object
+                    .get("min_inclusive")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(1) as i32;
+                let max = object
+                    .get("max_inclusive")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(i64::from(min)) as i32;
+                (min, max)
+            }
+            _ => (raw.min_count.unwrap_or(1), raw.max_count.unwrap_or(1)),
+        };
+
+        Ok(Self {
+            entity_type: raw.entity_type,
+            min_count,
+            max_count,
+            weight: raw.weight,
+        })
+    }
 }
 
 /// Deserialized structure entry specifying its valid biomes and generation step.
@@ -402,6 +439,7 @@ impl ToTokens for StructureStruct {
             .spawn_overrides
             .iter()
             .map(|(category, so)| {
+                let category_ident = format_ident!("{}", category.to_uppercase());
                 let bbox = match so.bounding_box.as_str() {
                     "piece" => quote!(BoundingBoxType::Piece),
                     _ => quote!(BoundingBoxType::Full),
@@ -414,8 +452,8 @@ impl ToTokens for StructureStruct {
                         let min = entry.min_count;
                         let max = entry.max_count;
                         let weight = entry.weight;
-                        quote!(SpawnEntry {
-                            entity_type: #et,
+                        quote!(crate::biome::Spawner {
+                            r#type: #et,
                             min_count: #min,
                             max_count: #max,
                             weight: #weight,
@@ -423,7 +461,7 @@ impl ToTokens for StructureStruct {
                     })
                     .collect();
                 quote!(SpawnOverride {
-                    category: #category,
+                    category: &crate::entity::MobCategory::#category_ident,
                     bounding_box: #bbox,
                     spawns: &[#(#spawns),*],
                 })
@@ -560,6 +598,9 @@ fn value_to_y_offset(v: &serde_json::Value) -> TokenStream {
     } else if let Some(bt) = v.get("below_top") {
         let val = bt.as_i64().unwrap_or(0) as i8;
         quote!(YOffset::BelowTop(BelowTop { below_top: #val }))
+    } else if let Some(sl) = v.get("relative_to_sea_level") {
+        let val = sl.as_i64().unwrap_or(0) as i16;
+        quote!(YOffset::RelativeToSeaLevel(RelativeToSeaLevel { relative_to_sea_level: #val }))
     } else if let Some(val) = v.as_i64() {
         let val = val as i16;
         quote!(YOffset::Absolute(Absolute { absolute: #val }))
@@ -640,6 +681,30 @@ fn structure_key_to_token(key: &str) -> TokenStream {
         "ancient_city" => quote!(StructureKeys::AncientCity),
         "trail_ruins" => quote!(StructureKeys::TrailRuins),
         "trial_chambers" => quote!(StructureKeys::TrialChambers),
+        "abandoned_camp_bamboo_jungle" => quote!(StructureKeys::AbandonedCampBambooJungle),
+        "abandoned_camp_birch_forest" => quote!(StructureKeys::AbandonedCampBirchForest),
+        "abandoned_camp_cherry_grove" => quote!(StructureKeys::AbandonedCampCherryGrove),
+        "abandoned_camp_dappled_forest" => quote!(StructureKeys::AbandonedCampDappledForest),
+        "abandoned_camp_flower_forest" => quote!(StructureKeys::AbandonedCampFlowerForest),
+        "abandoned_camp_forest" => quote!(StructureKeys::AbandonedCampForest),
+        "abandoned_camp_meadow" => quote!(StructureKeys::AbandonedCampMeadow),
+        "abandoned_camp_old_growth_birch_forest" => {
+            quote!(StructureKeys::AbandonedCampOldGrowthBirchForest)
+        }
+        "abandoned_camp_old_growth_pine_taiga" => {
+            quote!(StructureKeys::AbandonedCampOldGrowthPineTaiga)
+        }
+        "abandoned_camp_old_growth_spruce_taiga" => {
+            quote!(StructureKeys::AbandonedCampOldGrowthSpruceTaiga)
+        }
+        "abandoned_camp_pale_garden" => quote!(StructureKeys::AbandonedCampPaleGarden),
+        "abandoned_camp_savanna" => quote!(StructureKeys::AbandonedCampSavanna),
+        "abandoned_camp_snowy_taiga" => quote!(StructureKeys::AbandonedCampSnowyTaiga),
+        "abandoned_camp_sparse_jungle" => quote!(StructureKeys::AbandonedCampSparseJungle),
+        "abandoned_camp_swamp" => quote!(StructureKeys::AbandonedCampSwamp),
+        "abandoned_camp_taiga" => quote!(StructureKeys::AbandonedCampTaiga),
+        "abandoned_camp_windswept_forest" => quote!(StructureKeys::AbandonedCampWindsweptForest),
+        "abandoned_camp_wooded_badlands" => quote!(StructureKeys::AbandonedCampWoodedBadlands),
         _ => panic!("Unknown structure key: {stripped}"),
     }
 }
@@ -679,10 +744,10 @@ fn generation_step_to_token(step: &str) -> TokenStream {
     }
 }
 
-/// Reads structure and structure_set files from 26.2 datapack and emits the complete structures `TokenStream`.
+/// Reads structure and structure_set files from 26.3 datapack and emits the complete structures `TokenStream`.
 pub fn build() -> TokenStream {
     let structures_dir =
-        std::path::Path::new("../../assets/datapacks/26_2/data/minecraft/worldgen/structure");
+        std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/structure");
     let mut structures_json: BTreeMap<String, StructureStruct> = BTreeMap::new();
     let mut s_entries: Vec<_> = fs::read_dir(structures_dir)
         .expect("Missing worldgen/structure directory")
@@ -700,7 +765,7 @@ pub fn build() -> TokenStream {
     }
 
     let structure_sets_dir =
-        std::path::Path::new("../../assets/datapacks/26_2/data/minecraft/worldgen/structure_set");
+        std::path::Path::new("../../assets/datapack/data/minecraft/worldgen/structure_set");
     let mut structure_sets_json: BTreeMap<String, StructureSetStruct> = BTreeMap::new();
     let mut ss_entries: Vec<_> = fs::read_dir(structure_sets_dir)
         .expect("Missing worldgen/structure_set directory")
@@ -783,7 +848,7 @@ pub fn build() -> TokenStream {
             RandomGenerator, RandomImpl, get_carver_seed, get_region_seed,
             legacy_rand::LegacyRand, xoroshiro128::Xoroshiro,
         };
-        use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, YOffset};
+        use pumpkin_util::y_offset::{AboveBottom, Absolute, BelowTop, RelativeToSeaLevel, YOffset};
 
         #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
         pub enum StructureKeys {
@@ -821,6 +886,24 @@ pub fn build() -> TokenStream {
             AncientCity,
             TrailRuins,
             TrialChambers,
+            AbandonedCampBambooJungle,
+            AbandonedCampBirchForest,
+            AbandonedCampCherryGrove,
+            AbandonedCampDappledForest,
+            AbandonedCampFlowerForest,
+            AbandonedCampForest,
+            AbandonedCampMeadow,
+            AbandonedCampOldGrowthBirchForest,
+            AbandonedCampOldGrowthPineTaiga,
+            AbandonedCampOldGrowthSpruceTaiga,
+            AbandonedCampPaleGarden,
+            AbandonedCampSavanna,
+            AbandonedCampSnowyTaiga,
+            AbandonedCampSparseJungle,
+            AbandonedCampSwamp,
+            AbandonedCampTaiga,
+            AbandonedCampWindsweptForest,
+            AbandonedCampWoodedBadlands,
         }
 
         impl StructureKeys {
@@ -949,19 +1032,11 @@ pub fn build() -> TokenStream {
             Full,
         }
 
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-        pub struct SpawnEntry {
-            pub entity_type: &'static str,
-            pub min_count: u32,
-            pub max_count: u32,
-            pub weight: u32,
-        }
-
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug)]
         pub struct SpawnOverride {
-            pub category: &'static str,
+            pub category: &'static crate::entity::MobCategory,
             pub bounding_box: BoundingBoxType,
-            pub spawns: &'static [SpawnEntry],
+            pub spawns: &'static [crate::biome::Spawner],
         }
 
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
