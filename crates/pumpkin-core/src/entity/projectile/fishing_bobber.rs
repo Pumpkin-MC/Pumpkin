@@ -7,6 +7,7 @@ use crate::entity::item::ItemEntity;
 use crate::entity::projectile::{
     ProjectileHit, get_hit_result_on_move_vector, hit_target_or_deflect_self,
 };
+use crate::plugin::player::fish::{PlayerFishEvent, PlayerFishState};
 use crate::world::loot::{LootContextParameters, LootTableHandle, generate_loot_from_handle};
 use crate::{
     entity::{Entity, EntityBase, living::LivingEntity, player::Player},
@@ -18,6 +19,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tag::Taggable;
 use pumpkin_protocol::bedrock::server::ActorEventID;
+use pumpkin_util::Hand;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::clip::ClipBlock;
 use rand::RngExt;
@@ -25,6 +27,7 @@ use rand::RngExt;
 pub struct FishingBobberEntity {
     pub entity: Entity,
     pub owner: ProjectileOwner,
+    pub hand: Hand,
     pub hooked_entity_id: AtomicI32,
     pub in_ground: AtomicBool,
     pub has_hit: AtomicBool,
@@ -38,10 +41,10 @@ impl FishingBobberEntity {
     const GRAVITY: f64 = 0.03;
 
     pub fn new(entity: Entity, owner: &Player) -> Self {
-        Self::new_with_rod(entity, owner, 0)
+        Self::new_with_rod(entity, owner, 0, Hand::Right)
     }
 
-    pub fn new_with_rod(entity: Entity, owner: &Player, time_reduction: i32) -> Self {
+    pub fn new_with_rod(entity: Entity, owner: &Player, time_reduction: i32, hand: Hand) -> Self {
         let mut owner_pos = owner.living_entity.entity.pos.load();
         owner_pos.y += owner.living_entity.entity.get_eye_height() - 0.1;
         entity.set_pos(owner_pos);
@@ -51,6 +54,7 @@ impl FishingBobberEntity {
         Self {
             entity,
             owner: ProjectileOwner::new(Some(&owner.living_entity.entity)),
+            hand,
             hooked_entity_id: AtomicI32::new(0),
             in_ground: AtomicBool::new(false),
             has_hit: AtomicBool::new(false),
@@ -59,14 +63,52 @@ impl FishingBobberEntity {
         }
     }
 
-    pub fn reel_in(&self, player: &Player, rod: &ItemStack) -> i32 {
+    fn fire_fish_event(
+        &self,
+        player: Option<Arc<Player>>,
+        caught_uuid: Option<uuid::Uuid>,
+        caught_type: String,
+        state: PlayerFishState,
+        hand: Hand,
+        exp_to_drop: i32,
+    ) -> Option<PlayerFishEvent> {
+        let player = player?;
         let world = self.entity.world.load();
+        let server = world.server.upgrade()?;
+        let event = PlayerFishEvent::new(
+            player,
+            caught_uuid,
+            self.entity.entity_uuid,
+            caught_type,
+            state,
+            hand,
+            exp_to_drop,
+        );
+        Some(server.plugin_manager.fire_blocking(&server, event))
+    }
+
+    pub fn reel_in(&self, player: &Player, rod: &ItemStack, hand: Hand) -> Option<i32> {
+        let world = self.entity.world.load();
+        let player_arc = world.get_player_by_uuid(player.gameprofile.id);
         let hooked_id = self.hooked_entity_id.load(Ordering::Relaxed);
         let mut dmg = 0;
 
         if hooked_id != 0
             && let Some(hooked) = world.get_entity_by_id(hooked_id)
         {
+            let hooked_entity = hooked.get_entity();
+            if let Some(event) = self.fire_fish_event(
+                player_arc,
+                Some(hooked_entity.entity_uuid),
+                hooked_entity.entity_type.resource_name.to_string(),
+                PlayerFishState::CaughtEntity,
+                hand,
+                0,
+            ) && event.cancelled
+            {
+                return None;
+            }
+
             let player_pos = player.get_entity().pos.load();
             let bobber_pos = self.entity.pos.load();
             let delta = player_pos - bobber_pos;
@@ -74,83 +116,165 @@ impl FishingBobberEntity {
                 delta
                     .multiply(0.1, 0.1, 0.1)
                     .add_raw(0.0, delta.length().sqrt() * 0.08, 0.0);
-            hooked.get_entity().add_velocity(motion);
+            hooked_entity.add_velocity(motion);
             world.send_entity_status(
                 &self.entity,
                 EntityStatus::FishingRodReelIn,
                 ActorEventID::FishhookHookTime,
             );
-            dmg = if hooked.get_entity().entity_type == &EntityType::ITEM {
+            dmg = if hooked_entity.entity_type == &EntityType::ITEM {
                 3
             } else {
                 5
             };
         } else if self.bite_countdown.load(Ordering::Relaxed) > 0 {
-            let luck =
-                crate::enchantment::helper::EnchantmentHelper::modify_fishing_luck_bonus(rod, 0.0)
-                    + player.living_entity.get_attribute_value(&Attributes::LUCK) as f32;
-            let bobber_pos = self.entity.pos.load();
-            let player_pos = player.get_entity().pos.load();
-            let params = LootContextParameters {
-                position: Some(bobber_pos),
-                tool: Some(rod.clone()),
-                this_entity: Some(self),
-                world: Some(&world),
-                luck,
-                ..Default::default()
-            };
-            let handle = world
-                .server
-                .upgrade()
-                .and_then(|s| {
-                    s.datapack_manager
-                        .get_loot_table("minecraft:gameplay/fishing")
-                })
-                .unwrap_or(LootTableHandle::Static(
-                    &pumpkin_data::loot_table::GAMEPLAY_FISHING,
-                ));
-            let items = generate_loot_from_handle(&handle, 0, &params);
-            let delta = player_pos - bobber_pos;
-            let vy = delta.y * 0.1 + delta.length().sqrt() * 0.08;
-
-            for item_stack in items {
-                if item_stack.is_empty() {
-                    continue;
-                }
-                if item_stack
-                    .item
-                    .has_tag(&pumpkin_data::tag::Item::MINECRAFT_FISHES)
-                {
-                    player.increment_stat(
-                        pumpkin_data::statistic::StatisticCategory::Custom,
-                        pumpkin_data::statistic::CustomStatistic::FishCaught as i32,
-                        1,
-                    );
-                }
-                player.trigger_advancement(
-                    crate::entity::player::advancement::trigger::AdvancementTrigger::FishedItem {
-                        item_id: format!("minecraft:{}", item_stack.item.registry_key),
-                    },
-                );
-                let item_entity = ItemEntity::new_with_velocity(
-                    Entity::new(world.clone(), bobber_pos, &EntityType::ITEM),
-                    item_stack,
-                    Vector3::new(delta.x * 0.1, vy, delta.z * 0.1),
-                    0,
-                );
-                world.spawn_entity(Arc::new(item_entity));
+            dmg = self.reel_in_caught_fish(player, player_arc, rod, hand)?;
+        } else if self.in_ground.load(Ordering::Relaxed) {
+            if let Some(event) = self.fire_fish_event(
+                player_arc,
+                None,
+                String::new(),
+                PlayerFishState::InGround,
+                hand,
+                0,
+            ) && event.cancelled
+            {
+                return None;
             }
-
-            let xp_amount = rand::rng().random_range(1..=6);
-            ExperienceOrbEntity::spawn(&world, player_pos.add_raw(0.0, 0.5, 0.5), xp_amount);
-            dmg = 1;
+            dmg = 2;
+        } else if self.entity.touching_water.load(Ordering::Relaxed) {
+            if let Some(event) = self.fire_fish_event(
+                player_arc,
+                None,
+                String::new(),
+                PlayerFishState::FailedAttempt,
+                hand,
+                0,
+            ) && event.cancelled
+            {
+                return None;
+            }
+        } else if let Some(event) = self.fire_fish_event(
+            player_arc,
+            None,
+            String::new(),
+            PlayerFishState::ReelIn,
+            hand,
+            0,
+        ) && event.cancelled
+        {
+            return None;
         }
 
         if self.in_ground.load(Ordering::Relaxed) {
             dmg = dmg.max(2);
         }
 
-        dmg
+        Some(dmg)
+    }
+
+    fn reel_in_caught_fish(
+        &self,
+        player: &Player,
+        player_arc: Option<Arc<Player>>,
+        rod: &ItemStack,
+        hand: Hand,
+    ) -> Option<i32> {
+        let world = self.entity.world.load();
+        let luck =
+            crate::enchantment::helper::EnchantmentHelper::modify_fishing_luck_bonus(rod, 0.0)
+                + player.living_entity.get_attribute_value(&Attributes::LUCK) as f32;
+        let bobber_pos = self.entity.pos.load();
+        let player_pos = player.get_entity().pos.load();
+        let params = LootContextParameters {
+            position: Some(bobber_pos),
+            tool: Some(rod.clone()),
+            this_entity: Some(self),
+            world: Some(&world),
+            luck,
+            ..Default::default()
+        };
+        let handle = world
+            .server
+            .upgrade()
+            .and_then(|s| {
+                s.datapack_manager
+                    .get_loot_table("minecraft:gameplay/fishing")
+            })
+            .unwrap_or(LootTableHandle::Static(
+                &pumpkin_data::loot_table::GAMEPLAY_FISHING,
+            ));
+        let items = generate_loot_from_handle(&handle, 0, &params);
+        let delta = player_pos - bobber_pos;
+        let vy = delta.y * 0.1 + delta.length().sqrt() * 0.08;
+
+        let mut prepared_items = Vec::new();
+        for item_stack in items {
+            if item_stack.is_empty() {
+                continue;
+            }
+            let item_entity = ItemEntity::new_with_velocity(
+                Entity::new(world.clone(), bobber_pos, &EntityType::ITEM),
+                item_stack.clone(),
+                Vector3::new(delta.x * 0.1, vy, delta.z * 0.1),
+                0,
+            );
+            prepared_items.push((item_stack, item_entity));
+        }
+
+        let (caught_uuid, caught_type) =
+            prepared_items
+                .first()
+                .map_or((None, String::new()), |(item_stack, item_entity)| {
+                    (
+                        Some(item_entity.get_entity().entity_uuid),
+                        item_stack.item.registry_key.to_string(),
+                    )
+                });
+
+        let mut exp_to_drop = rand::rng().random_range(1..=6);
+        if let Some(event) = self.fire_fish_event(
+            player_arc,
+            caught_uuid,
+            caught_type,
+            PlayerFishState::CaughtFish,
+            hand,
+            exp_to_drop,
+        ) {
+            if event.cancelled {
+                return None;
+            }
+            exp_to_drop = event.exp_to_drop;
+        }
+
+        for (item_stack, item_entity) in prepared_items {
+            if item_stack
+                .item
+                .has_tag(&pumpkin_data::tag::Item::MINECRAFT_FISHES)
+            {
+                player.increment_stat(
+                    pumpkin_data::statistic::StatisticCategory::Custom,
+                    pumpkin_data::statistic::CustomStatistic::FishCaught as i32,
+                    1,
+                );
+            }
+            player.trigger_advancement(
+                crate::entity::player::advancement::trigger::AdvancementTrigger::FishedItem {
+                    item_id: format!("minecraft:{}", item_stack.item.registry_key),
+                },
+            );
+            world.spawn_entity(Arc::new(item_entity));
+        }
+
+        if exp_to_drop > 0 {
+            ExperienceOrbEntity::spawn(
+                &world,
+                player_pos.add_raw(0.0, 0.5, 0.5),
+                exp_to_drop as u32,
+            );
+        }
+
+        Some(1)
     }
 
     pub fn process_tick(&self, caller: &dyn EntityBase, server: &Server) {
@@ -201,15 +325,27 @@ impl FishingBobberEntity {
                     self.wait_countdown.store(wait - 1, Ordering::Relaxed);
                 } else {
                     // Start bite
-                    self.bite_countdown.store(40, Ordering::Relaxed);
                     self.wait_countdown
                         .store(rand::random::<i32>().abs() % 600 + 100, Ordering::Relaxed);
 
-                    world.play_sound(
-                        Sound::EntityFishingBobberSplash,
-                        SoundCategory::Neutral,
-                        &entity.pos.load(),
-                    );
+                    if let Some(event) = self.fire_fish_event(
+                        self.owner.get_player(&world),
+                        None,
+                        String::new(),
+                        PlayerFishState::Bite,
+                        self.hand,
+                        0,
+                    ) && event.cancelled
+                    {
+                        // Cancelled by plugin; keep waiting for the next bite.
+                    } else {
+                        self.bite_countdown.store(40, Ordering::Relaxed);
+                        world.play_sound(
+                            Sound::EntityFishingBobberSplash,
+                            SoundCategory::Neutral,
+                            &entity.pos.load(),
+                        );
+                    }
                 }
             }
         } else {
