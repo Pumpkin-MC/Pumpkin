@@ -134,6 +134,9 @@ impl PumpFile {
         if !run.is_empty() {
             write_all_at(file, &run, run_start)?;
         }
+        if sync {
+            sync_file(file)?;
+        }
 
         let old_offsets = std::mem::replace(&mut self.offsets, offsets);
         let old_lengths = std::mem::replace(&mut self.lengths, lengths);
