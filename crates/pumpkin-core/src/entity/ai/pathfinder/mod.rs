@@ -661,6 +661,11 @@ impl PathNavigation {
         let Some(mut new_path) = path else {
             self.path = None;
             self.is_idle.store(true, Ordering::Relaxed);
+            entity
+                .entity
+                .world
+                .load()
+                .sync_navigating_mob(entity.entity.entity_id, None);
             return false;
         };
         if new_path.same_as(self.path.as_ref())
@@ -671,6 +676,11 @@ impl PathNavigation {
         self.install_path(new_path, entity);
         if self.path.as_ref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
+            entity
+                .entity
+                .world
+                .load()
+                .sync_navigating_mob(entity.entity.entity_id, None);
             return false;
         }
         if trim {
@@ -678,12 +688,32 @@ impl PathNavigation {
         }
         if self.path.as_ref().is_none_or(Path::is_done) {
             self.is_idle.store(true, Ordering::Relaxed);
+            entity
+                .entity
+                .world
+                .load()
+                .sync_navigating_mob(entity.entity.entity_id, None);
             return false;
         }
         self.speed_modifier = speed;
         self.last_stuck_check = self.tick_count;
         self.last_stuck_check_pos = mob_pos;
         self.is_idle.store(false, Ordering::Relaxed);
+        let bounds = self.path.as_ref().and_then(|active| {
+            let end = active.get_end_node()?;
+            let pos = entity.entity.pos.load();
+            let end_pos = end.pos.0.to_f64();
+            let middle = (end_pos + pos) * 0.5;
+            let node_span = (active.get_node_count() - active.get_next_node_index()) as f64;
+            let half_span = (end_pos - pos).length() * 0.5;
+            let radius = node_span.max(half_span) + 2.0;
+            Some([middle.x, middle.y, middle.z, radius * radius])
+        });
+        entity
+            .entity
+            .world
+            .load()
+            .sync_navigating_mob(entity.entity.entity_id, bounds);
         true
     }
 

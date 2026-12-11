@@ -218,16 +218,6 @@ fn bedrock_chest_block_actor(state_id: BlockStateId, position: BlockPos) -> Opti
     crate::block::entities::chest_like_block_entity::build_chest_actor(position, state_id, None)
 }
 
-struct WatchedSectionsGuard<'a>(&'a World);
-
-impl Drop for WatchedSectionsGuard<'_> {
-    fn drop(&mut self) {
-        self.0
-            .watched_sections_active
-            .store(false, Ordering::Release);
-    }
-}
-
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     let base = entity.get_entity();
     base.tick_count.fetch_add(1, Relaxed);
@@ -433,13 +423,6 @@ pub struct World {
     /// Per-`EntityType::id` counts of live entities in this world so target/avoid/pickup queries
     /// can skip spatial scans when the queried type is absent.
     entity_type_counts: Box<[std::sync::atomic::AtomicUsize]>,
-    /// Lock-free snapshot of non-simulated players' watched sections and bedrock presence
-    /// active during parallel tick phases so workers never contend on `AtomicCell<Cylindrical>`.
-    watched_sections_active: std::sync::atomic::AtomicBool,
-    watched_sections_snapshot: ArcSwap<(
-        Vec<pumpkin_world::cylindrical_chunk_iterator::Cylindrical>,
-        bool,
-    )>,
     /// Entities spawned by ticking entities, with their sequential order.
     tick_spawns: std::sync::Mutex<Vec<(u64, i32)>>,
     active_chunk_tracker: std::sync::Mutex<ActiveChunkTracker>,
@@ -551,6 +534,10 @@ impl World {
     }
 
     #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "initializes all World subsystems and caches"
+    )]
     pub fn load(
         level: Arc<Level>,
         level_info: Arc<ArcSwap<LevelData>>,
@@ -667,8 +654,6 @@ impl World {
                 .map(|_| std::sync::atomic::AtomicUsize::new(0))
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            watched_sections_active: std::sync::atomic::AtomicBool::new(false),
-            watched_sections_snapshot: ArcSwap::from_pointee((Vec::new(), false)),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
             active_chunk_tracker: std::sync::Mutex::new(ActiveChunkTracker::default()),
             pending_forced_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
@@ -2713,15 +2698,38 @@ impl World {
         if nav_mobs.is_empty() {
             return;
         }
-        let sequence = self
-            .navigation_change_sequence
-            .fetch_add(1, Ordering::AcqRel)
-            + 1;
-        let entities = self.entities.load_full();
-        for entity in entities.iter() {
-            if let Some(mob) = entity.get_mob() {
+        let px = f64::from(position.0.x) + 0.5;
+        let py = f64::from(position.0.y) + 0.5;
+        let pz = f64::from(position.0.z) + 0.5;
+        let mut ticking: Option<bool> = None;
+        let mut sequence = None;
+        for (bounds, weak_entity) in nav_mobs.iter() {
+            let dx = px - bounds[0];
+            let dy = py - bounds[1];
+            let dz = pz - bounds[2];
+            if dx * dx + dy * dy + dz * dz >= bounds[3] {
+                continue;
+            }
+            let is_ticking = *ticking.get_or_insert_with(|| {
+                let active = self
+                    .active_chunks
+                    .read()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                active.contains(&position.chunk_position())
+            });
+            if !is_ticking {
+                return;
+            }
+            if let Some(entity) = weak_entity.upgrade()
+                && let Some(mob) = entity.get_mob()
+            {
+                let seq = *sequence.get_or_insert_with(|| {
+                    self.navigation_change_sequence
+                        .fetch_add(1, Ordering::AcqRel)
+                        + 1
+                });
                 mob.get_mob_entity()
-                    .on_navigation_block_changed(*position, self.uuid, sequence);
+                    .on_navigation_block_changed(*position, self.uuid, seq);
             }
         }
     }
@@ -3396,6 +3404,10 @@ impl World {
     }
 
     // For adjusting movement
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single-chunk fast path and multi-chunk fallback"
+    )]
     pub fn get_block_collisions(
         &self,
         bounding_box: BoundingBox,
