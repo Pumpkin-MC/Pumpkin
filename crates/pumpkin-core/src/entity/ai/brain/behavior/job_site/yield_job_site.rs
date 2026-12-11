@@ -111,13 +111,15 @@ pub fn create(speed_modifier: f32) -> OneShot {
 }
 
 fn nearby_wants_jobsite(poi_type: PoiType, nearby: &VillagerEntity, poi_pos: BlockPos) -> bool {
-    let (has_potential_job_site, job_site) = nearby.mob_entity.with_brain(nearby, |brain| {
-        (
-            brain.has_memory_value(types::POTENTIAL_JOB_SITE.id()),
-            brain.get(types::JOB_SITE).copied(),
-        )
-    });
-    if has_potential_job_site {
+    if nearby
+        .mob_entity
+        .has_potential_job_site
+        .load(std::sync::atomic::Ordering::Acquire)
+    {
+        return false;
+    }
+    let job_site = nearby.mob_entity.cached_job_site.load();
+    if job_site.is_some_and(|job_site| job_site.pos != poi_pos) {
         return false;
     }
     let profession = nearby
@@ -128,10 +130,7 @@ fn nearby_wants_jobsite(poi_type: PoiType, nearby: &VillagerEntity, poi_pos: Blo
     if !profession.held_job_site().contains(&poi_type) {
         return false;
     }
-    job_site.map_or_else(
-        || can_reach_pos(nearby, poi_pos, poi_type),
-        |job_site| job_site.pos == poi_pos,
-    )
+    job_site.is_some() || can_reach_pos(nearby, poi_pos, poi_type)
 }
 
 fn can_reach_pos(nearby: &VillagerEntity, poi_pos: BlockPos, poi_type: PoiType) -> bool {

@@ -75,11 +75,10 @@ impl CommandExecutor for SummonExecutor {
         );
         let entities = self_and_passengers(&entity);
 
-        if world.entities.load().iter().any(|existing| {
-            entities
-                .iter()
-                .any(|e| e.get_entity().entity_uuid == existing.get_entity().entity_uuid)
-        }) {
+        if entities
+            .iter()
+            .any(|e| world.entities.contains_uuid(e.get_entity().entity_uuid))
+        {
             return Err(ERROR_DUPLICATE_UUID.create_without_context());
         }
 
@@ -93,8 +92,10 @@ impl CommandExecutor for SummonExecutor {
                 None,
             );
         }
-        for entity in entities {
-            world.spawn_entity(entity);
+        for (idx, entity) in entities.into_iter().enumerate() {
+            if !world.spawn_entity(entity) && idx == 0 {
+                return Err(ERROR_DUPLICATE_UUID.create_without_context());
+            }
         }
 
         context.source.send_feedback(

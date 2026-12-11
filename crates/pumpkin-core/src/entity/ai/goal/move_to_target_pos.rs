@@ -3,7 +3,10 @@ use super::{Controls, Goal, to_goal_ticks};
 use crate::entity::ai::pathfinder::NavigatorGoal;
 use crate::entity::{ai::goal::ParentHandle, mob::Mob};
 use crate::world::World;
+use pumpkin_data::{Block, BlockId};
+use pumpkin_util::math::get_section_cord;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
@@ -59,9 +62,22 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
     }
 
     pub fn find_target_pos(&mut self, mob: &dyn Mob) -> bool {
+        if self.range <= 0 || self.lowest_y > self.max_y_difference {
+            return false;
+        }
         let block_pos = mob.get_entity().block_pos.load();
         let mut block_pos_mut = BlockPos::new(0, 0, 0);
         let world = mob.get_entity().world.load_full();
+        let Some(move_to_target_pos) = self.move_to_target_pos.get() else {
+            return false;
+        };
+
+        if let Some(target_block_id) = move_to_target_pos.target_block_id()
+            && target_block_id != Block::AIR.id
+            && !self.search_box_contains_block(&world, block_pos, target_block_id)
+        {
+            return false;
+        }
 
         let mut k = self.lowest_y;
         while k <= self.max_y_difference {
@@ -73,17 +89,11 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
                         block_pos_mut.0.x = block_pos.0.x + m;
                         block_pos_mut.0.y = block_pos.0.y + k - 1;
                         block_pos_mut.0.z = block_pos.0.z + n;
-                        let can_target =
-                            self.move_to_target_pos
-                                .get()
-                                .is_some_and(|move_to_target_pos| {
-                                    move_to_target_pos.is_target_pos(&world, block_pos_mut)
-                                });
 
                         if mob
                             .get_mob_entity()
                             .is_in_position_target_range_pos(&block_pos_mut)
-                            && can_target
+                            && move_to_target_pos.is_target_pos(&world, block_pos_mut)
                         {
                             self.target_pos = block_pos_mut;
                             return true;
@@ -97,6 +107,57 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
             k = if k > 0 { -k } else { 1 - k };
         }
 
+        false
+    }
+
+    fn search_box_contains_block(
+        &self,
+        world: &World,
+        origin: BlockPos,
+        target_block_id: BlockId,
+    ) -> bool {
+        let max_r = (self.range - 1).max(0);
+        let min_x = origin.0.x - max_r;
+        let max_x = origin.0.x + max_r;
+        let min_z = origin.0.z - max_r;
+        let max_z = origin.0.z + max_r;
+        let min_k = self.lowest_y.min(-self.max_y_difference);
+        let max_k = self.max_y_difference.max(self.lowest_y);
+        let min_sy = get_section_cord(origin.0.y + min_k - 1);
+        let max_sy = get_section_cord(origin.0.y + max_k - 1);
+
+        for cx in get_section_cord(min_x)..=get_section_cord(max_x) {
+            for cz in get_section_cord(min_z)..=get_section_cord(max_z) {
+                let found = world
+                    .level
+                    .read_chunk_sync(&Vector2::new(cx, cz), |chunk| {
+                        let min_chunk_sy = get_section_cord(chunk.section.min_y);
+                        let blocks = chunk
+                            .section
+                            .block_sections
+                            .read()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner);
+                        for sy in min_sy..=max_sy {
+                            let Ok(index) = usize::try_from(sy - min_chunk_sy) else {
+                                continue;
+                            };
+                            let Some(palette) = blocks.get(index) else {
+                                continue;
+                            };
+                            if palette.contains_matching(|state| {
+                                Block::from_state_id(state).id == target_block_id
+                            }) {
+                                return true;
+                            }
+                        }
+                        false
+                    })
+                    .unwrap_or(false);
+                if found {
+                    return true;
+                }
+            }
+        }
         false
     }
 
@@ -133,6 +194,13 @@ impl<M: MoveToTargetPos> MoveToTargetPosGoal<M> {
 // Contains overridable functions
 pub trait MoveToTargetPos: Send + Sync {
     fn is_target_pos(&self, world: &World, block_pos: BlockPos) -> bool;
+
+    /// Optional single required block id for `is_target_pos` so `find_target_pos`
+    /// can skip the block-by-block spiral scan when no overlapping section palette
+    /// contains that block.
+    fn target_block_id(&self) -> Option<BlockId> {
+        None
+    }
 
     fn get_move_to_target(&self, target_pos: BlockPos) -> BlockPos {
         target_pos.up()

@@ -35,6 +35,16 @@ impl PathfindingContext {
     }
 
     #[must_use]
+    pub fn without_cache(mob_position: Vector3<i32>, world: Arc<World>) -> Self {
+        Self {
+            path_type_cache: None,
+            mob_position,
+            world,
+            collision_cache: FxHashMap::default(),
+        }
+    }
+
+    #[must_use]
     pub fn with_cache(mob_position: Vector3<i32>, world: Arc<World>, cache: PathTypeCache) -> Self {
         Self {
             path_type_cache: Some(cache),

@@ -89,25 +89,40 @@ impl TargetMatch {
         let player = self
             .matches(&EntityType::PLAYER)
             .then(|| {
-                let players = if area.players_anywhere {
-                    world.players.load_full().to_vec()
+                if area.players_anywhere {
+                    let players = world.players.load();
+                    players
+                        .iter()
+                        .filter(|player| {
+                            let accepted = accept(player.as_ref());
+                            if accepted {
+                                entity_islands::check_reached(player.entity_id());
+                            }
+                            accepted
+                        })
+                        .min_by(|a, b| dist(a.as_ref()).total_cmp(&dist(b.as_ref())))
+                        .map(|player| player.clone() as Arc<dyn EntityBase>)
                 } else {
-                    world.get_players_at_box(&area.area)
-                };
-                players
-                    .into_iter()
-                    .filter(|player| {
-                        let accepted = accept(player.as_ref());
-                        if accepted && area.players_anywhere {
-                            entity_islands::check_reached(player.entity_id());
-                        }
-                        accepted
-                    })
-                    .min_by(|a, b| dist(a.as_ref()).total_cmp(&dist(b.as_ref())))
-                    .map(|player| player as Arc<dyn EntityBase>)
+                    world
+                        .get_players_at_box(&area.area)
+                        .into_iter()
+                        .filter(|player| accept(player.as_ref()))
+                        .min_by(|a, b| dist(a.as_ref()).total_cmp(&dist(b.as_ref())))
+                        .map(|player| player as Arc<dyn EntityBase>)
+                }
             })
             .flatten();
         if self.is_player() {
+            return player;
+        }
+        let has_matching_non_player = match self {
+            Self::Type(t) => world.entity_type_count(t) > 0,
+            Self::AnyOf(types) => types
+                .iter()
+                .any(|t| *t != &EntityType::PLAYER && world.entity_type_count(t) > 0),
+            _ => true,
+        };
+        if !has_matching_non_player {
             return player;
         }
         // The spatial index keeps list order, so ties go to the first like vanilla.

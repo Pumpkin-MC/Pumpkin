@@ -34,14 +34,7 @@ pub fn create() -> OneShot {
             let Some(pos) = tick.state.get(types::JOB_SITE).copied() else {
                 return false;
             };
-            let poi_type = {
-                let mut pois = tick
-                    .world
-                    .portal_poi
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                pois.get_type(&pos.pos)
-            };
+            let poi_type = tick.world.poi_get_type(&pos.pos);
             let Some(poi_type) = poi_type else {
                 return true;
             };
@@ -70,6 +63,9 @@ pub fn create() -> OneShot {
                     .cloned()
                     .collect::<Vec<_>>()
             };
+            if competitors.is_empty() {
+                return true;
+            }
             let Some(mut winner) = tick.world.get_entity_by_id(tick.mob.get_entity().entity_id)
             else {
                 return true;
@@ -113,18 +109,15 @@ fn erase_job_site(entity: &Arc<dyn EntityBase>, tick: &mut BrainTick<'_>) {
 }
 
 fn competes_for_same_jobsite(pos: GlobalPos, poi_type: PoiType, nearby: &VillagerEntity) -> bool {
-    let job_site = nearby
-        .mob_entity
-        .with_brain(nearby, |brain| brain.get(types::JOB_SITE).copied());
-    let Some(job_site) = job_site else {
+    if nearby.mob_entity.cached_job_site.load() != Some(pos) {
         return false;
-    };
+    }
     let profession = nearby
         .villager_data
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .profession_enum();
-    job_site == pos && has_matching_profession(poi_type, profession)
+    has_matching_profession(poi_type, profession)
 }
 
 fn has_matching_profession(poi_type: PoiType, profession: VillagerProfession) -> bool {

@@ -101,7 +101,7 @@ fn load_context_providers_recursive(
     for entry in entries.flatten() {
         let path = entry.path();
 
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_context_providers_recursive(namespace, base_dir, &path, registry);
         } else if path
             .extension()

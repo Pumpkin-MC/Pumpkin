@@ -418,24 +418,56 @@ impl WalkNodeEvaluator {
     }
 }
 
+thread_local! {
+    static WALK_PATH_TYPES_SCRATCH: std::cell::RefCell<Option<FxHashMap<Vector3<i32>, PathType>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+fn take_walk_path_types_scratch() -> FxHashMap<Vector3<i32>, PathType> {
+    let mut map = WALK_PATH_TYPES_SCRATCH
+        .with(|cell| cell.borrow_mut().take())
+        .unwrap_or_default();
+    map.clear();
+    map
+}
+
+fn return_walk_path_types_scratch(mut map: FxHashMap<Vector3<i32>, PathType>) {
+    if map.capacity() == 0 {
+        return;
+    }
+    map.clear();
+    let _ = WALK_PATH_TYPES_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = Some(map);
+        }
+    });
+}
+
 impl NodeEvaluator for WalkNodeEvaluator {
     fn prepare(&mut self, context: PathfindingContext, mob_data: MobData) {
-        self.base.nodes.clear();
+        if self.base.nodes.capacity() == 0 {
+            self.base.nodes =
+                crate::entity::ai::pathfinder::node_evaluator::take_eval_nodes_scratch();
+        } else {
+            self.base.nodes.clear();
+        }
         self.base.entity_width = mob_data.get_bb_width();
         self.base.entity_height = mob_data.get_bb_height();
         self.base.entity_depth = mob_data.get_bb_width();
 
         self.base.context = Some(context);
         self.base.mob_data = Some(mob_data);
-        self.path_types_cache.clear();
+        if self.path_types_cache.capacity() == 0 {
+            self.path_types_cache = take_walk_path_types_scratch();
+        } else {
+            self.path_types_cache.clear();
+        }
         self.reusable_neighbors = [None, None, None, None];
     }
 
     fn done(&mut self) {
-        self.base.context = None;
-        self.base.mob_data = None;
-        self.base.nodes.clear();
-        self.path_types_cache.clear();
+        self.base.reset();
+        return_walk_path_types_scratch(std::mem::take(&mut self.path_types_cache));
         self.reusable_neighbors = [None, None, None, None];
     }
 

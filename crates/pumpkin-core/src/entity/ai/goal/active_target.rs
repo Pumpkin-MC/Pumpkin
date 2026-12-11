@@ -318,4 +318,32 @@ impl Goal for ActiveTargetGoal {
     fn controls(&self) -> Controls {
         self.track_target_goal.controls()
     }
+
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<super::GoalReach> {
+        if self.condition == TargetCondition::AngryAt {
+            return None;
+        }
+        let range = (mob
+            .get_mob_entity()
+            .living_entity
+            .get_attribute_value(&Attributes::FOLLOW_RANGE)
+            * self.track_target_goal.follow_range_scale)
+            .max(0.0);
+        let mut reach = super::GoalReach::default();
+        if matches!(
+            self.target_type,
+            TargetMatch::Type(ty) if ty == &pumpkin_data::entity::EntityType::PLAYER
+        ) {
+            if range <= 0.0 {
+                return None;
+            }
+            reach.players = range.max(2.0);
+        } else {
+            reach.entities = range;
+        }
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            reach.links.push(target.get_entity().entity_id);
+        }
+        Some(reach)
+    }
 }

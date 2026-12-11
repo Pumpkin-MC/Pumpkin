@@ -19,6 +19,15 @@ impl Sensor for NearestItemSensor {
     }
 
     fn do_tick(&mut self, tick: &mut BrainTick<'_>) {
+        if tick
+            .world
+            .entity_type_count(&pumpkin_data::entity::EntityType::ITEM)
+            == 0
+        {
+            tick.state
+                .set_optional(types::NEAREST_VISIBLE_WANTED_ITEM, None);
+            return;
+        }
         let entity = tick.mob.get_entity();
         let position = entity.pos.load();
         let mut items: Vec<_> = tick
