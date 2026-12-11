@@ -6713,25 +6713,8 @@ impl World {
             flags.remove(BlockFlags::SKIP_DROPS);
         }
 
-        let mut event = BlockBreakEvent::new(
-            self.clone(),
-            cause.cloned(),
-            broken_block,
-            *position,
-            0,
-            !flags.contains(BlockFlags::SKIP_DROPS),
-        );
-        if let Some(server) = self.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
-        }
-        if event.cancelled {
+        if !self.fire_block_break_event(position, broken_block, cause, &mut flags) {
             return None;
-        }
-
-        if event.drop {
-            flags.remove(BlockFlags::SKIP_DROPS);
-        } else {
-            flags.insert(BlockFlags::SKIP_DROPS);
         }
 
         let broken_block_state =
@@ -6771,21 +6754,8 @@ impl World {
                 self.get_block_entity(position)
                     .map(|entity| (player, entity))
             });
-        let (broken_state_id, new_state_id) = if let Some((previous, replacement)) = committed {
-            (
-                self.on_block_state_set(position, previous, replacement, flags),
-                replacement,
-            )
-        } else {
-            // Level.destroyBlock: the fluid's legacy block, air when empty.
-            let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
-                .1
-                .block_state_id;
-            (
-                self.set_block_state(position, replacement, flags),
-                replacement,
-            )
-        };
+        let (broken_state_id, new_state_id) =
+            self.replace_broken_block_state(position, flags, committed);
         if let Some((player, entity)) = block_entity
             && let Some(tool) = tool
         {
@@ -6802,6 +6772,57 @@ impl World {
         }
 
         Some(broken_state_id)
+    }
+
+    fn replace_broken_block_state(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        flags: BlockFlags,
+        committed: Option<(BlockStateId, BlockStateId)>,
+    ) -> (BlockStateId, BlockStateId) {
+        if let Some((previous, replacement)) = committed {
+            return (
+                self.on_block_state_set(position, previous, replacement, flags),
+                replacement,
+            );
+        }
+        // Level.destroyBlock: the fluid's legacy block, air when empty.
+        let replacement = Fluid::fluid_state_of(self.get_block_state_id(position))
+            .1
+            .block_state_id;
+        (
+            self.set_block_state(position, replacement, flags),
+            replacement,
+        )
+    }
+
+    fn fire_block_break_event(
+        self: &Arc<Self>,
+        position: &BlockPos,
+        broken_block: &'static Block,
+        cause: Option<&Arc<Player>>,
+        flags: &mut BlockFlags,
+    ) -> bool {
+        let mut event = BlockBreakEvent::new(
+            self.clone(),
+            cause.cloned(),
+            broken_block,
+            *position,
+            0,
+            !flags.contains(BlockFlags::SKIP_DROPS),
+        );
+        if let Some(server) = self.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if event.cancelled {
+            return false;
+        }
+        if event.drop {
+            flags.remove(BlockFlags::SKIP_DROPS);
+        } else {
+            flags.insert(BlockFlags::SKIP_DROPS);
+        }
+        true
     }
 
     fn destroy_particles_event(block: &Block) -> WorldEvent {

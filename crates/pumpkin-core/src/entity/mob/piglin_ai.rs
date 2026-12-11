@@ -2408,16 +2408,61 @@ mod tests {
         [barrel_pos, ender_pos, shulker_pos, chest_pos]
     }
 
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancelled_inventory_open_does_not_award_stat_or_anger_piglins() -> TestResult {
+    struct GuardedContainerCase {
+        behavior: &'static dyn crate::block::BlockBehaviour,
+        block: &'static pumpkin_data::Block,
+        pos: BlockPos,
+        stat: pumpkin_data::statistic::CustomStatistic,
+        label: &'static str,
+    }
+
+    fn guarded_container_cases(positions: [BlockPos; 4]) -> [GuardedContainerCase; 4] {
         use crate::block::{
-            BlockBehaviour, BlockHitResult, NormalUseArgs,
+            BlockBehaviour,
             blocks::{
                 barrel::BarrelBlock, chests::ChestBlock, ender_chest::EnderChestBlock,
                 shulker_box::ShulkerBoxBlock,
             },
         };
-        use pumpkin_data::{Block, BlockDirection, statistic::CustomStatistic};
+        use pumpkin_data::{Block, statistic::CustomStatistic};
+
+        let [barrel_pos, ender_pos, shulker_pos, chest_pos] = positions;
+        [
+            GuardedContainerCase {
+                behavior: &BarrelBlock as &dyn BlockBehaviour,
+                block: &Block::BARREL,
+                pos: barrel_pos,
+                stat: CustomStatistic::OpenBarrel,
+                label: "barrel",
+            },
+            GuardedContainerCase {
+                behavior: &EnderChestBlock as &dyn BlockBehaviour,
+                block: &Block::ENDER_CHEST,
+                pos: ender_pos,
+                stat: CustomStatistic::OpenEnderchest,
+                label: "ender chest",
+            },
+            GuardedContainerCase {
+                behavior: &ShulkerBoxBlock as &dyn BlockBehaviour,
+                block: &Block::SHULKER_BOX,
+                pos: shulker_pos,
+                stat: CustomStatistic::OpenShulkerBox,
+                label: "shulker box",
+            },
+            GuardedContainerCase {
+                behavior: &ChestBlock as &dyn BlockBehaviour,
+                block: &Block::CHEST,
+                pos: chest_pos,
+                stat: CustomStatistic::OpenChest,
+                label: "chest",
+            },
+        ]
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn cancelled_inventory_open_does_not_award_stat_or_anger_piglins() -> TestResult {
+        use crate::block::{BlockBehaviour, BlockHitResult, NormalUseArgs};
+        use pumpkin_data::{Block, BlockDirection};
         use pumpkin_util::math::vector2::Vector2;
         use pumpkin_world::chunk::ChunkData;
         use std::sync::atomic::{AtomicBool, Ordering};
@@ -2443,7 +2488,7 @@ mod tests {
         });
         PiglinAi::update_activity(&piglin);
 
-        let [barrel_pos, ender_pos, shulker_pos, chest_pos] = place_guarded_containers(&world);
+        let containers = guarded_container_cases(place_guarded_containers(&world));
 
         let cancel = Arc::new(AtomicBool::new(true));
         srv.plugin_manager.register_blocking(
@@ -2470,15 +2515,15 @@ mod tests {
             });
         };
 
-        use_block(&BarrelBlock, &Block::BARREL, &barrel_pos);
-        use_block(&EnderChestBlock, &Block::ENDER_CHEST, &ender_pos);
-        use_block(&ShulkerBoxBlock, &Block::SHULKER_BOX, &shulker_pos);
-        use_block(&ChestBlock, &Block::CHEST, &chest_pos);
-
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenBarrel), 0);
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenEnderchest), 0);
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenShulkerBox), 0);
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenChest), 0);
+        for case in &containers {
+            use_block(case.behavior, case.block, &case.pos);
+            assert_eq!(
+                player.get_custom_stat(case.stat),
+                0,
+                "{} cancelled stat",
+                case.label
+            );
+        }
         assert!(
             piglin
                 .mob_entity
@@ -2487,53 +2532,22 @@ mod tests {
 
         cancel.store(false, Ordering::Relaxed);
         let player_uuid = Some(player.get_entity().entity_uuid);
-        let assert_angers_on_open = |behavior: &dyn BlockBehaviour,
-                                     block: &'static Block,
-                                     pos: &BlockPos,
-                                     stat: CustomStatistic,
-                                     label: &str| {
+        for case in &containers {
             piglin.mob_entity.with_brain(piglin.as_ref(), |b| {
                 b.erase(types::ANGRY_AT.id());
             });
             PiglinAi::update_activity(&piglin);
-            use_block(behavior, block, pos);
-            assert_eq!(player.get_custom_stat(stat), 1, "{label} stat");
+            use_block(case.behavior, case.block, &case.pos);
+            assert_eq!(player.get_custom_stat(case.stat), 1, "{} stat", case.label);
             assert_eq!(
                 piglin
                     .mob_entity
                     .with_brain(piglin.as_ref(), |b| b.get(types::ANGRY_AT).copied()),
                 player_uuid,
-                "{label} anger"
+                "{} anger",
+                case.label
             );
-        };
-        assert_angers_on_open(
-            &BarrelBlock,
-            &Block::BARREL,
-            &barrel_pos,
-            CustomStatistic::OpenBarrel,
-            "barrel",
-        );
-        assert_angers_on_open(
-            &EnderChestBlock,
-            &Block::ENDER_CHEST,
-            &ender_pos,
-            CustomStatistic::OpenEnderchest,
-            "ender chest",
-        );
-        assert_angers_on_open(
-            &ShulkerBoxBlock,
-            &Block::SHULKER_BOX,
-            &shulker_pos,
-            CustomStatistic::OpenShulkerBox,
-            "shulker box",
-        );
-        assert_angers_on_open(
-            &ChestBlock,
-            &Block::CHEST,
-            &chest_pos,
-            CustomStatistic::OpenChest,
-            "chest",
-        );
+        }
 
         srv.shutdown().await;
         Ok(())
@@ -2610,38 +2624,46 @@ mod tests {
         Ok(())
     }
 
+    struct TargetOverrideHook {
+        redirect_to_id: i32,
+        cancel_forgot: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl EventRwHandler<crate::plugin::api::events::entity::entity_target::EntityTargetEvent>
+        for TargetOverrideHook
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut crate::plugin::api::events::entity::entity_target::EntityTargetEvent,
+        ) -> BoxFuture<'a, ()> {
+            use crate::plugin::api::events::entity::entity_target::TargetReason;
+            Box::pin(async move {
+                if event.reason == TargetReason::ForgotTarget {
+                    if self
+                        .cancel_forgot
+                        .load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        event.cancelled = true;
+                    }
+                } else if event.target_id.is_some() {
+                    event.target_id = Some(self.redirect_to_id);
+                }
+            })
+        }
+    }
+
+    fn stored_target_id(piglin: &PiglinEntity) -> Option<i32> {
+        piglin
+            .mob_entity
+            .stored_target()
+            .map(|t| t.get_entity().entity_id)
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn plugin_target_override_and_cancelled_zombified_clear_survive_fight_ticks() -> TestResult
     {
-        use crate::entity::mob::hoglin::HoglinEntity;
-        use crate::entity::mob::zoglin::ZoglinEntity;
-        use crate::plugin::api::events::entity::entity_target::{EntityTargetEvent, TargetReason};
-
-        struct TargetHook {
-            redirect_to_id: i32,
-            cancel_forgot: Arc<std::sync::atomic::AtomicBool>,
-        }
-
-        impl EventRwHandler<EntityTargetEvent> for TargetHook {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut EntityTargetEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    if event.reason == TargetReason::ForgotTarget {
-                        if self
-                            .cancel_forgot
-                            .load(std::sync::atomic::Ordering::Relaxed)
-                        {
-                            event.cancelled = true;
-                        }
-                    } else if event.target_id.is_some() {
-                        event.target_id = Some(self.redirect_to_id);
-                    }
-                })
-            }
-        }
+        use crate::entity::mob::{hoglin::HoglinEntity, zoglin::ZoglinEntity};
 
         let folder = tempfile::tempdir()?;
         let srv = server(&folder).await?;
@@ -2656,13 +2678,14 @@ mod tests {
             &EntityType::HOGLIN,
         ));
         assert!(world.spawn_entity(hoglin.clone()));
+        let hoglin_id = hoglin.get_entity().entity_id;
         let player_base: Arc<dyn EntityBase> = player.clone();
         let hoglin_base: Arc<dyn EntityBase> = hoglin.clone();
 
         let cancel_forgot = Arc::new(std::sync::atomic::AtomicBool::new(true));
         srv.plugin_manager.register_blocking(
-            Arc::new(TargetHook {
-                redirect_to_id: hoglin.get_entity().entity_id,
+            Arc::new(TargetOverrideHook {
+                redirect_to_id: hoglin_id,
                 cancel_forgot: Arc::clone(&cancel_forgot),
             }),
             EventPriority::Highest,
@@ -2682,24 +2705,12 @@ mod tests {
         PiglinAi::update_activity(&piglin);
         piglin.mob_entity.tick_brain(piglin.as_ref());
         PiglinAi::update_activity(&piglin);
-        assert_eq!(
-            piglin
-                .mob_entity
-                .stored_target()
-                .map(|t| t.get_entity().entity_id),
-            Some(hoglin.get_entity().entity_id)
-        );
+        assert_eq!(stored_target_id(&piglin), Some(hoglin_id));
 
         // Next Fight tick keeps the plugin-redirected target even though the unarmored player
         // remains the AI selector's top choice.
         piglin.mob_entity.tick_brain(piglin.as_ref());
-        assert_eq!(
-            piglin
-                .mob_entity
-                .stored_target()
-                .map(|t| t.get_entity().entity_id),
-            Some(hoglin.get_entity().entity_id)
-        );
+        assert_eq!(stored_target_id(&piglin), Some(hoglin_id));
 
         // Approaching zombified mob proposes ForgotTarget, which stays kept while cancelled.
         let zombified_base: Arc<dyn EntityBase> = ZoglinEntity::new(Entity::new(
@@ -2712,88 +2723,67 @@ mod tests {
             brain.set(types::NEAREST_VISIBLE_ZOMBIFIED, zombified_base);
         });
         piglin.mob_entity.tick_brain(piglin.as_ref());
-        assert_eq!(
-            piglin
-                .mob_entity
-                .stored_target()
-                .map(|t| t.get_entity().entity_id),
-            Some(hoglin.get_entity().entity_id)
-        );
+        assert_eq!(stored_target_id(&piglin), Some(hoglin_id));
 
         cancel_forgot.store(false, std::sync::atomic::Ordering::Relaxed);
         piglin.mob_entity.tick_brain(piglin.as_ref());
-        assert!(piglin.mob_entity.stored_target().is_none());
+        assert!(stored_target_id(&piglin).is_none());
 
         srv.shutdown().await;
         Ok(())
     }
 
+    struct MountCounter(Arc<std::sync::atomic::AtomicUsize>);
+
+    impl EventRwHandler<crate::plugin::api::events::entity::entity_mount::EntityMountEvent>
+        for MountCounter
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            _event: &'a mut crate::plugin::api::events::entity::entity_mount::EntityMountEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            })
+        }
+    }
+
+    struct ReplaceBeforeCommit {
+        world: Arc<World>,
+        cleared_early: Arc<std::sync::atomic::AtomicBool>,
+    }
+
+    impl EventRwHandler<crate::plugin::api::events::block::block_break::BlockBreakEvent>
+        for ReplaceBeforeCommit
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut crate::plugin::api::events::block::block_break::BlockBreakEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                self.world.set_block_state(
+                    &event.block_position,
+                    pumpkin_data::Block::AIR.default_state.id,
+                    pumpkin_world::world::BlockFlags::empty(),
+                );
+                self.cleared_early
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            })
+        }
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn hurt_baby_piglin_skips_mount_events_and_stale_concurrent_break_stays_calm()
-    -> TestResult {
-        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-
-        use crate::plugin::api::events::{
-            block::block_break::BlockBreakEvent, entity::entity_mount::EntityMountEvent,
-        };
-        use pumpkin_data::Block;
-        use pumpkin_util::math::vector2::Vector2;
-        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
-
-        struct MountCounter(Arc<AtomicUsize>);
-        impl EventRwHandler<EntityMountEvent> for MountCounter {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                _event: &'a mut EntityMountEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    self.0.fetch_add(1, Ordering::Relaxed);
-                })
-            }
-        }
-
-        struct ReplaceBeforeCommit {
-            world: Arc<World>,
-            cleared_early: Arc<AtomicBool>,
-        }
-        impl EventRwHandler<BlockBreakEvent> for ReplaceBeforeCommit {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut BlockBreakEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    self.world.set_block_state(
-                        &event.block_position,
-                        Block::AIR.default_state.id,
-                        BlockFlags::empty(),
-                    );
-                    self.cleared_early.store(true, Ordering::Relaxed);
-                })
-            }
-        }
+    async fn hurt_baby_piglin_skips_mount_events() -> TestResult {
+        use std::sync::atomic::{AtomicUsize, Ordering};
 
         let folder = tempfile::tempdir()?;
         let srv = server(&folder).await?;
         let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
-        world
-            .level
-            .loaded_chunks
-            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
-
         let mount_events = Arc::new(AtomicUsize::new(0));
-        let cleared_early = Arc::new(AtomicBool::new(false));
         srv.plugin_manager.register_blocking(
             Arc::new(MountCounter(Arc::clone(&mount_events))),
-            EventPriority::Highest,
-            None,
-        );
-        srv.plugin_manager.register_blocking(
-            Arc::new(ReplaceBeforeCommit {
-                world: Arc::clone(&world),
-                cleared_early: Arc::clone(&cleared_early),
-            }),
             EventPriority::Highest,
             None,
         );
@@ -2811,6 +2801,7 @@ mod tests {
             });
         PiglinAi::update_activity(&baby_piglin);
         baby_piglin.mob_entity.tick_brain(baby_piglin.as_ref());
+
         assert_eq!(mount_events.load(Ordering::Relaxed), 0);
         assert!(!baby_piglin.get_entity().has_vehicle());
         assert!(
@@ -2818,6 +2809,36 @@ mod tests {
                 .mob_entity
                 .with_brain(baby_piglin.as_ref(), |b| !b
                     .has_memory_value(types::RIDE_TARGET.id()))
+        );
+
+        srv.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_concurrent_break_keeps_piglins_calm() -> TestResult {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let cleared_early = Arc::new(AtomicBool::new(false));
+        srv.plugin_manager.register_blocking(
+            Arc::new(ReplaceBeforeCommit {
+                world: Arc::clone(&world),
+                cleared_early: Arc::clone(&cleared_early),
+            }),
+            EventPriority::Highest,
+            None,
         );
 
         let idle_piglin = spawn_piglin(&world, 2.5)?;
@@ -2834,6 +2855,7 @@ mod tests {
             BlockFlags::empty(),
         );
         world.break_block(&gold_pos, Some(&player), BlockFlags::SKIP_DROPS);
+
         assert!(cleared_early.load(Ordering::Relaxed));
         assert!(
             idle_piglin

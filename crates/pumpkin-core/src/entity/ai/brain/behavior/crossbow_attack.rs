@@ -419,6 +419,34 @@ mod tests {
         Ok(())
     }
 
+    fn tick_and_flush(
+        behavior: &mut CrossbowAttack,
+        state: &mut BrainState,
+        world: &Arc<crate::world::World>,
+        piglin: &PiglinEntity,
+        time: i64,
+    ) {
+        let mut tick = BrainTick {
+            state,
+            world,
+            mob: piglin,
+            time,
+        };
+        behavior.tick(&mut tick);
+        for effect in state.effects.drain(..) {
+            let _ = effect(piglin);
+        }
+    }
+
+    fn spawned_arrows(world: &crate::world::World) -> usize {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
+            .count()
+    }
+
     #[tokio::test]
     async fn uncharged_replacement_recharges_while_interrupted_charged_crossbow_still_fires()
     -> TestResult {
@@ -457,63 +485,26 @@ mod tests {
         );
 
         let mut behavior = CrossbowAttack::default();
-        let charge_to_ready = |behavior: &mut CrossbowAttack, state: &mut BrainState, time: i64| {
-            let mut tick = BrainTick {
-                state,
-                world: &world,
-                mob: piglin.as_ref(),
-                time,
-            };
-            behavior.tick(&mut tick);
-            piglin
-                .mob_entity
-                .living_entity
-                .item_use_time
-                .store(CrossbowItem::USE_DURATION - 25, Ordering::Relaxed);
-            behavior.tick(&mut tick);
-        };
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 0);
+        piglin
+            .mob_entity
+            .living_entity
+            .item_use_time
+            .store(CrossbowItem::USE_DURATION - 25, Ordering::Relaxed);
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 0);
 
-        charge_to_ready(&mut behavior, &mut state, 0);
         // Replace with an uncharged crossbow just as delay reaches ReadyToAttack.
         behavior.attack_delay = 1;
-        let mut t1 = BrainTick {
-            state: &mut state,
-            world: &world,
-            mob: piglin.as_ref(),
-            time: 1,
-        };
-        behavior.tick(&mut t1);
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 1);
         piglin.mob_entity.set_item_slot(
             &EquipmentSlot::MAIN_HAND,
             ItemStack::new(1, &Item::CROSSBOW),
         );
-        let mut t2 = BrainTick {
-            state: &mut state,
-            world: &world,
-            mob: piglin.as_ref(),
-            time: 2,
-        };
-        behavior.tick(&mut t2);
-        for effect in state.effects.drain(..) {
-            let _ = effect(piglin.as_ref());
-        }
-        assert_eq!(
-            world
-                .entities
-                .load()
-                .iter()
-                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
-                .count(),
-            0
-        );
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 2);
+        assert_eq!(spawned_arrows(&world), 0);
+
         // Next tick starts charging the uncharged replacement instead of shooting.
-        let mut t3 = BrainTick {
-            state: &mut state,
-            world: &world,
-            mob: piglin.as_ref(),
-            time: 3,
-        };
-        behavior.tick(&mut t3);
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 3);
         assert!(CrossbowAttack::is_using_item(piglin.as_ref()));
 
         // Completing charge, stopping (`interrupted`), and resuming with a charged crossbow fires.
@@ -522,29 +513,18 @@ mod tests {
             .living_entity
             .item_use_time
             .store(CrossbowItem::USE_DURATION - 25, Ordering::Relaxed);
-        let mut t4 = BrainTick {
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 4);
+        let mut stop_tick = BrainTick {
             state: &mut state,
             world: &world,
             mob: piglin.as_ref(),
             time: 4,
         };
-        behavior.tick(&mut t4);
-        behavior.stop(&mut t4, false);
+        behavior.stop(&mut stop_tick, false);
         behavior.attack_delay = 1;
-        behavior.tick(&mut t4);
-        behavior.tick(&mut t4);
-        for effect in state.effects.drain(..) {
-            let _ = effect(piglin.as_ref());
-        }
-        assert_eq!(
-            world
-                .entities
-                .load()
-                .iter()
-                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
-                .count(),
-            1
-        );
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 4);
+        tick_and_flush(&mut behavior, &mut state, &world, &piglin, 4);
+        assert_eq!(spawned_arrows(&world), 1);
 
         world.level.shutdown().await;
         Ok(())

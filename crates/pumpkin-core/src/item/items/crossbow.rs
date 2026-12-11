@@ -246,6 +246,51 @@ impl CrossbowItem {
         Some((slot, stack, charged_projectiles))
     }
 
+    fn clear_charged_projectiles_if_unchanged(
+        living: &crate::entity::living::LivingEntity,
+        slot: &EquipmentSlot,
+        weapon: &mut ItemStack,
+    ) -> bool {
+        if weapon
+            .get_data_component::<ChargedProjectilesImpl>()
+            .is_none()
+        {
+            return true;
+        }
+        let cleared = {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = equipment.get(slot);
+            if current.is_empty() || !current.are_items_and_components_equal(weapon) {
+                false
+            } else {
+                Self::clear_charged_projectiles(weapon);
+                equipment.put(slot, weapon.clone());
+                true
+            }
+        };
+        if cleared {
+            living.send_equipment_changes(&[(slot.clone(), weapon.clone())]);
+        }
+        cleared
+    }
+
+    fn fire_mob_crossbow_shoot_event(world: &Arc<crate::world::World>, entity_id: i32) -> bool {
+        let Some(server) = world.server.upgrade() else {
+            return true;
+        };
+        let mut event =
+            crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
+                entity_id,
+                "minecraft:crossbow".to_string(),
+                1.0,
+            );
+        event = server.plugin_manager.fire_blocking(&server, event);
+        !event.cancelled
+    }
+
     /// Fires a mob's crossbow toward `target`, matching vanilla `CrossbowItem.performShooting`
     /// and `CrossbowAttackMob.performCrossbowAttack`.
     pub fn perform_mob_crossbow_attack(mob: &dyn Mob, target: &dyn EntityBase, power: f32) {
@@ -259,41 +304,12 @@ impl CrossbowItem {
         else {
             return;
         };
-        if let Some(server) = world.server.upgrade() {
-            let mut event =
-                crate::plugin::api::events::entity::entity_shoot_bow::EntityShootBowEvent::new(
-                    entity.entity_id,
-                    "minecraft:crossbow".to_string(),
-                    1.0,
-                );
-            event = server.plugin_manager.fire_blocking(&server, event);
-            if event.cancelled {
-                return;
-            }
+        if !Self::fire_mob_crossbow_shoot_event(&world, entity.entity_id) {
+            return;
         }
 
-        if weapon
-            .get_data_component::<ChargedProjectilesImpl>()
-            .is_some()
-        {
-            let cleared = {
-                let mut equipment = living
-                    .entity_equipment
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let current = equipment.get(&slot);
-                if current.is_empty() || !current.are_items_and_components_equal(&weapon) {
-                    false
-                } else {
-                    Self::clear_charged_projectiles(&mut weapon);
-                    equipment.put(&slot, weapon.clone());
-                    true
-                }
-            };
-            if !cleared {
-                return;
-            }
-            living.send_equipment_changes(&[(slot.clone(), weapon.clone())]);
+        if !Self::clear_charged_projectiles_if_unchanged(living, &slot, &mut weapon) {
+            return;
         }
 
         let target_entity = target.get_entity();
@@ -686,46 +702,55 @@ mod tests {
         Ok(())
     }
 
+    struct SpawnHook {
+        mode: Arc<std::sync::atomic::AtomicU8>,
+        shooter: Arc<PiglinEntity>,
+    }
+
+    impl
+        crate::plugin::EventRwHandler<
+            crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        > for SpawnHook
+    {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<crate::server::Server>,
+            event: &'a mut crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent,
+        ) -> crate::plugin::BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.entity_type != EntityType::ARROW.id.to_string() {
+                    return;
+                }
+                match self.mode.load(std::sync::atomic::Ordering::Relaxed) {
+                    1 => event.cancelled = true,
+                    2 => {
+                        self.shooter.mob_entity.set_item_slot(
+                            &EquipmentSlot::MAIN_HAND,
+                            ItemStack::new(1, &Item::GOLDEN_SWORD),
+                        );
+                    }
+                    _ => {}
+                }
+            })
+        }
+    }
+
+    fn arrow_count(world: &Arc<crate::world::World>) -> usize {
+        world
+            .entities
+            .load()
+            .iter()
+            .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
+            .count()
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn mob_crossbow_attack_skips_wear_on_cancelled_spawn_and_aborts_on_weapon_swap()
     -> TestResult {
         use std::sync::atomic::{AtomicU8, Ordering};
 
         use crate::entity::ai::test_support::server;
-        use crate::plugin::{
-            BoxFuture, EventRwHandler,
-            api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
-        };
-        use crate::server::Server;
-
-        struct SpawnHook {
-            mode: Arc<AtomicU8>,
-            shooter: Arc<PiglinEntity>,
-        }
-
-        impl EventRwHandler<EntitySpawnEvent> for SpawnHook {
-            fn handle<'a>(
-                &'a self,
-                _server: &'a Arc<Server>,
-                event: &'a mut EntitySpawnEvent,
-            ) -> BoxFuture<'a, ()> {
-                Box::pin(async move {
-                    if event.entity_type != EntityType::ARROW.id.to_string() {
-                        return;
-                    }
-                    match self.mode.load(Ordering::Relaxed) {
-                        1 => event.cancelled = true,
-                        2 => {
-                            self.shooter.mob_entity.set_item_slot(
-                                &EquipmentSlot::MAIN_HAND,
-                                ItemStack::new(1, &Item::GOLDEN_SWORD),
-                            );
-                        }
-                        _ => {}
-                    }
-                })
-            }
-        }
+        use crate::plugin::api::events::EventPriority;
 
         let folder = tempfile::tempdir()?;
         let srv = server(&folder).await?;
@@ -774,15 +799,7 @@ mod tests {
 
         CrossbowItem::perform_mob_crossbow_attack(shooter.as_ref(), target.as_ref(), 1.6);
         assert_eq!(shooter.main_hand_item().get_damage(), 0);
-        assert_eq!(
-            world
-                .entities
-                .load()
-                .iter()
-                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
-                .count(),
-            0
-        );
+        assert_eq!(arrow_count(&world), 0);
 
         mode.store(2, Ordering::Relaxed);
         shooter
@@ -791,15 +808,7 @@ mod tests {
         CrossbowItem::perform_mob_crossbow_attack(shooter.as_ref(), target.as_ref(), 1.6);
         assert_eq!(shooter.main_hand_item().item.id, Item::GOLDEN_SWORD.id);
         assert_eq!(shooter.main_hand_item().get_damage(), 0);
-        assert_eq!(
-            world
-                .entities
-                .load()
-                .iter()
-                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
-                .count(),
-            1
-        );
+        assert_eq!(arrow_count(&world), 1);
 
         srv.shutdown().await;
         Ok(())
