@@ -1931,19 +1931,21 @@ impl Mob for VillagerEntity {
         !self.is_trading.load(Ordering::Relaxed) && !self.is_sleeping()
     }
 
-    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+    fn audited_brain_reach(&self) -> Option<Option<crate::entity::ai::goal::GoalReach>> {
         let range = self
             .mob_entity
             .living_entity
             .get_attribute_value(&Attributes::FOLLOW_RANGE)
             .max(48.0);
-        Some(crate::entity::ai::goal::GoalReach {
+        let links = self.mob_entity.brain_target_links()?;
+        Some(Some(crate::entity::ai::goal::GoalReach {
             entities: range,
             players: range,
             speed: 1.0,
             changes_blocks: true,
-            links: self.mob_entity.brain_target_links(),
-        })
+            links,
+            ..Default::default()
+        }))
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {

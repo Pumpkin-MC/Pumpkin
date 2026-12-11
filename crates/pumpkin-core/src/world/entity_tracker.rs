@@ -1577,24 +1577,27 @@ impl EntityTracker {
         }
 
         tracked_entities.par_iter().for_each(|tracked| {
-            if tracked.entity.get_player().is_none() {
-                if !all_snapshots.is_empty() {
-                    let new_pos =
-                        chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
-                    let old_pos = tracked.last_section_pos.load();
-                    let section_changed = old_pos != new_pos;
-                    let sub_section_moved =
-                        tracked.pos_dirty.load(Relaxed) && tracked.pos_dirty.swap(false, Relaxed);
-                    if section_changed || sub_section_moved {
-                        let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
-                        tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
-                        if section_changed {
-                            tracked.last_section_pos.store(new_pos);
-                        }
-                    } else if !moved_snapshots.is_empty() {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
+            if tracked.entity.get_player().is_none() && !all_snapshots.is_empty() {
+                let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
+                let old_pos = tracked.last_section_pos.load();
+                let section_changed = old_pos != new_pos;
+                let sub_section_moved =
+                    tracked.pos_dirty.load(Relaxed) && tracked.pos_dirty.swap(false, Relaxed);
+                if section_changed || sub_section_moved {
+                    let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                    tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                    if section_changed {
+                        tracked.last_section_pos.store(new_pos);
                     }
+                } else if !moved_snapshots.is_empty() {
+                    tracked.update_players_from_snapshots(&moved_snapshots, false);
                 }
+            }
+        });
+        // Only after every visibility update: a movement packet can run event handlers that
+        // remove an entity, which must not be paired again by a later visibility check.
+        tracked_entities.par_iter().for_each(|tracked| {
+            if tracked.entity.get_player().is_none() {
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
                 tracked.entity.get_entity().send_dirty_entity_data();

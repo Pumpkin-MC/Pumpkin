@@ -72,6 +72,9 @@ impl Goal for DestroyEggGoal {
                 .move_to_target_pos_goal
                 .speed,
             changes_blocks: running,
+            // `StepAndDestroyBlockGoal` stomps by setting vertical velocity to -0.3, and can
+            // start and stomp within one tick.
+            vertical_impulse: 0.3,
             ..Default::default()
         })
     }

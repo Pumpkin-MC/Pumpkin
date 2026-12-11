@@ -882,13 +882,17 @@ impl MobEntity {
         result
     }
 
-    pub(crate) fn brain_target_links(&self) -> Vec<i32> {
+    /// Entities the brain may touch this tick, or `None` while the brain is busy elsewhere
+    /// (for example being saved), when they cannot be known.
+    pub(crate) fn brain_target_links(&self) -> Option<Vec<i32>> {
         use crate::entity::ai::brain::memory::types;
-        let Ok(slot) = self.brain.try_lock() else {
-            return Vec::new();
+        let slot = match self.brain.try_lock() {
+            Ok(slot) => slot,
+            Err(std::sync::TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => return None,
         };
         let Some(brain) = slot.as_ref() else {
-            return Vec::new();
+            return Some(Vec::new());
         };
         let mut links = Vec::new();
         if let Some(tracker) = brain.get(types::LOOK_TARGET)
@@ -910,7 +914,7 @@ impl MobEntity {
         if let Some(nearby) = brain.get(types::NEAREST_LIVING_ENTITIES) {
             links.extend(nearby.iter().map(|entity| entity.get_entity().entity_id));
         }
-        links
+        Some(links)
     }
 
     /// Installs an already built brain, such as one restored from saved memories.
@@ -1729,7 +1733,7 @@ impl MobEntity {
         let mut goals = GoalReach::default();
         GoalSelector::tick_reach(&self.goals_selector, mob, &mut goals)?;
         GoalSelector::tick_reach(&self.target_selector, mob, &mut goals)?;
-        if let Some(brain_reach) = mob.audited_brain_reach() {
+        if let Some(brain_reach) = mob.audited_brain_reach()? {
             goals.add(brain_reach);
         }
 
@@ -1766,7 +1770,7 @@ impl MobEntity {
         let velocity = entity.velocity.load();
         let spawns = mob.audited_spawn_distance();
         let horizontal = velocity.x.hypot(velocity.z) + acceleration + fluid_push + spawns;
-        let vertical = velocity.y.abs()
+        let vertical = velocity.y.abs().max(goals.vertical_impulse)
             + living.get_jump_velocity(1.0)
             + living.get_attribute_value(&Attributes::GRAVITY)
             + SURFACE_UPWARD_ACCELERATION
@@ -1850,8 +1854,9 @@ pub trait Mob: EntityBase + Send + Sync {
     }
 
     /// Extra tick reach from a species' brain sensors and behaviors (merged with goal reach).
-    fn audited_brain_reach(&self) -> Option<GoalReach> {
-        None
+    /// `None` means the reach is unknown this tick, so the mob ticks conservatively.
+    fn audited_brain_reach(&self) -> Option<Option<GoalReach>> {
+        Some(None)
     }
 
     /// How far outside its box the species' tick code spawns entities this tick.

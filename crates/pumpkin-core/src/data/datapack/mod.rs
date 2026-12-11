@@ -2309,16 +2309,19 @@ fn entry_is_dir(entry: &fs::DirEntry) -> bool {
     }
 }
 
-/// The names of the directories directly inside `dir`, or `None` if listing failed.
+/// The names of the directories directly inside `dir`, or `None` if listing failed at any
+/// entry, so callers fall back to probing paths instead of trusting an incomplete set.
 fn child_dirs(dir: &Path) -> Option<HashSet<String>> {
-    let entries = fs::read_dir(dir).ok()?;
-    Some(
-        entries
-            .flatten()
-            .filter(entry_is_dir)
-            .filter_map(|entry| entry.file_name().into_string().ok())
-            .collect(),
-    )
+    let mut dirs = HashSet::new();
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        if entry_is_dir(&entry)
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            dirs.insert(name);
+        }
+    }
+    Some(dirs)
 }
 
 #[must_use]

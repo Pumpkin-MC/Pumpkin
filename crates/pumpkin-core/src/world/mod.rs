@@ -2187,9 +2187,12 @@ impl World {
                 .read()
                 .unwrap_or_else(std::sync::PoisonError::into_inner),
         );
-        let active_loaded_chunks: Arc<rustc_hash::FxHashSet<Vector2<i32>>> = if active_chunks
-            .iter()
-            .all(|chunk| self.level.is_chunk_loaded(chunk))
+        // Probe each active chunk once only when that is cheaper than probing per entity.
+        let prefilter = entity_count >= active_chunks.len();
+        let active_loaded_chunks: Arc<rustc_hash::FxHashSet<Vector2<i32>>> = if !prefilter
+            || active_chunks
+                .iter()
+                .all(|chunk| self.level.is_chunk_loaded(chunk))
         {
             Arc::clone(&active_chunks)
         } else {
@@ -2210,7 +2213,9 @@ impl World {
             entities_to_tick.par_iter().partition_map(|entity| {
                 let base = entity.get_entity();
                 let entity_chunk = base.chunk_pos.load();
-                if active_loaded_chunks.contains(&entity_chunk) {
+                if active_loaded_chunks.contains(&entity_chunk)
+                    && (prefilter || self.level.is_chunk_loaded(&entity_chunk))
+                {
                     rayon::iter::Either::Left((entity, entity_chunk))
                 } else {
                     rayon::iter::Either::Right((base.entity_id, base.bounding_box.load()))
@@ -2222,7 +2227,9 @@ impl World {
             for entity in entities_to_tick.iter() {
                 let base = entity.get_entity();
                 let entity_chunk = base.chunk_pos.load();
-                if active_loaded_chunks.contains(&entity_chunk) {
+                if active_loaded_chunks.contains(&entity_chunk)
+                    && (prefilter || self.level.is_chunk_loaded(&entity_chunk))
+                {
                     tickable.push((entity, entity_chunk));
                 } else {
                     idle.push((base.entity_id, base.bounding_box.load()));
@@ -3381,7 +3388,12 @@ impl World {
         let max_cx = max.0.x >> 4;
         let min_cz = min.0.z >> 4;
         let max_cz = max.0.z >> 4;
-        if min_cx != max_cx || min_cz != max_cz {
+        // Outside the build limits point reads see air; let callers take that per-block path.
+        if min_cx != max_cx
+            || min_cz != max_cz
+            || !self.is_in_build_limit(min)
+            || !self.is_in_build_limit(max)
+        {
             return Some(None);
         }
 

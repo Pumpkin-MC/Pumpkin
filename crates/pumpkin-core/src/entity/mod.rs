@@ -6380,13 +6380,7 @@ impl Entity {
             return false;
         }
 
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
-        passenger_entity
-            .has_vehicle_flag
-            .store(true, Ordering::Release);
+        passenger_entity.set_vehicle_ref(Arc::downgrade(&vehicle));
 
         if let Some(player) = passenger.get_player() {
             let other_passenger_type = passengers
@@ -6511,13 +6505,7 @@ impl Entity {
                 .get_entity()
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
-        *passenger_entity
-            .vehicle
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::downgrade(&vehicle));
-        passenger_entity
-            .has_vehicle_flag
-            .store(true, Ordering::Release);
+        passenger_entity.set_vehicle_ref(Arc::downgrade(&vehicle));
         let mut passengers = self
             .passengers
             .lock()
@@ -6555,6 +6543,36 @@ impl Entity {
         }
     }
 
+    /// Points this entity at `vehicle`, updating the lock-free flag under the same lock so a
+    /// concurrent dismount cannot leave the two out of step.
+    fn set_vehicle_ref(&self, vehicle: Weak<dyn EntityBase>) {
+        let mut slot = self
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *slot = Some(vehicle);
+        self.has_vehicle_flag.store(true, Ordering::Release);
+    }
+
+    /// Clears the vehicle pointer and flag, but only while they still refer to `vehicle_id`:
+    /// a rider remounted elsewhere in the meantime keeps its new vehicle.
+    fn clear_vehicle_ref(&self, vehicle_id: i32) -> Option<Weak<dyn EntityBase>> {
+        let mut slot = self
+            .vehicle
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let points_here = slot.as_ref().is_none_or(|vehicle| {
+            vehicle
+                .upgrade()
+                .is_none_or(|vehicle| vehicle.get_entity().entity_id == vehicle_id)
+        });
+        if !points_here {
+            return None;
+        }
+        self.has_vehicle_flag.store(false, Ordering::Release);
+        slot.take()
+    }
+
     pub(crate) fn remove_passenger_on_disconnect(&self, passenger_id: i32) {
         let mut passengers = self
             .passengers
@@ -6567,15 +6585,7 @@ impl Entity {
                 let passenger = passengers.remove(index);
                 self.has_passengers_flag
                     .store(!passengers.is_empty(), Ordering::Release);
-                *passenger
-                    .get_entity()
-                    .vehicle
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                passenger
-                    .get_entity()
-                    .has_vehicle_flag
-                    .store(false, Ordering::Release);
+                passenger.get_entity().clear_vehicle_ref(self.entity_id);
                 passenger
             });
         let is_last_passenger = passengers.is_empty();
@@ -6652,16 +6662,7 @@ impl Entity {
                 .position(|p| p.get_entity().entity_id == passenger_id)
                 .map(|idx| {
                     let passenger = passengers.remove(idx);
-                    let vehicle = passenger
-                        .get_entity()
-                        .vehicle
-                        .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner)
-                        .take();
-                    passenger
-                        .get_entity()
-                        .has_vehicle_flag
-                        .store(false, Ordering::Release);
+                    let vehicle = passenger.get_entity().clear_vehicle_ref(self.entity_id);
                     (passenger, vehicle)
                 });
             let is_last_passenger = passengers.is_empty();
