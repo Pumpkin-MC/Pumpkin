@@ -104,8 +104,8 @@ pub enum PoolElementKind {
     Empty,
     Single {
         template: String,
-        /// Resolved template, loaded once when the pool element is created.
-        resolved_template: Option<Arc<StructureTemplate>>,
+        /// The template, parsed on first use so registering a pool does not parse its NBT.
+        resolved_template: OnceLock<Arc<StructureTemplate>>,
         processors: ProcessorListRef,
         legacy: bool,
     },
@@ -193,6 +193,19 @@ impl From<RawProjection> for JigsawProjection {
     }
 }
 
+/// The pool element's template, parsed and kept on first use. A template that is not
+/// registered yet is looked up again next time.
+fn resolve_template(
+    template: &str,
+    resolved: &OnceLock<Arc<StructureTemplate>>,
+) -> Option<Arc<StructureTemplate>> {
+    if let Some(template) = resolved.get() {
+        return Some(Arc::clone(template));
+    }
+    let loaded = crate::generation::structure::template::get_template(template)?;
+    Some(Arc::clone(resolved.get_or_init(|| loaded)))
+}
+
 impl RawPoolElement {
     fn single(
         location: String,
@@ -207,11 +220,10 @@ impl RawPoolElement {
                 ProcessorListRef::Empty
             }
         };
-        let resolved_template = crate::generation::structure::template::get_template(&location);
         (
             PoolElementKind::Single {
                 template: location,
-                resolved_template,
+                resolved_template: OnceLock::new(),
                 processors,
                 legacy,
             },
@@ -269,9 +281,7 @@ impl PoolElement {
                     template,
                     resolved_template,
                     ..
-                } => resolved_template
-                    .clone()
-                    .or_else(|| crate::generation::structure::template::get_template(template)),
+                } => resolve_template(template, resolved_template),
                 PoolElementKind::List(elements) => elements.iter().find_map(find),
                 PoolElementKind::Empty | PoolElementKind::Feature(_) => None,
             }
@@ -295,10 +305,7 @@ impl PoolElement {
                     processors,
                     legacy,
                 } => {
-                    let st = resolved_template.as_ref().map_or_else(
-                        || crate::generation::structure::template::get_template(template),
-                        |structure_template| Some(Arc::clone(structure_template)),
-                    );
+                    let st = resolve_template(template, resolved_template);
                     if let Some(structure_template) = st {
                         consumer(template, processors, *legacy, structure_template);
                     }
@@ -338,12 +345,12 @@ impl PoolElementKind {
                 template,
                 resolved_template,
                 ..
-            } => resolved_template.as_ref().map_or_else(
+            } => resolved_template.get().map_or_else(
                 || {
                     pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                         .map_or_else(
                             || {
-                                crate::generation::structure::template::get_template(template)
+                                resolve_template(template, resolved_template)
                                     .map(|t| t.size.y)
                             },
                             |meta| Some(meta.size[1]),
@@ -365,12 +372,12 @@ impl PoolElementKind {
                 resolved_template,
                 ..
             } => {
-                let size = resolved_template.as_ref().map_or_else(
+                let size = resolved_template.get().map_or_else(
                     || {
                         pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                             .map_or_else(
                                 || {
-                                    crate::generation::structure::template::get_template(template)
+                                    resolve_template(template, resolved_template)
                                         .map(|t| t.size)
                                 },
                                 |meta| Some(Vector3::new(meta.size[0], meta.size[1], meta.size[2])),
@@ -430,11 +437,7 @@ impl PoolElementKind {
                     pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                 {
                     meta.jigsaws.iter().map(JigsawBlock::from).collect()
-                } else if let Some(template) = resolved_template {
-                    template.jigsaw_blocks().to_vec()
-                } else if let Some(template) =
-                    crate::generation::structure::template::get_template(template)
-                {
+                } else if let Some(template) = resolve_template(template, resolved_template) {
                     template.jigsaw_blocks().to_vec()
                 } else {
                     return Vec::new();
@@ -616,7 +619,7 @@ impl TemplatePool {
                 };
                 PoolElementKind::Single {
                     template: (*location).to_string(),
-                    resolved_template: None,
+                    resolved_template: OnceLock::new(),
                     processors: proc_ref,
                     legacy: *legacy,
                 }
