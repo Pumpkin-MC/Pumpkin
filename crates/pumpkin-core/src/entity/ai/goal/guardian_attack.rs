@@ -1,0 +1,142 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
+
+use pumpkin_data::damage::DamageType;
+use pumpkin_data::entity::{EntityStatus, EntityType};
+use pumpkin_protocol::bedrock::server::ActorEventID;
+use pumpkin_util::Difficulty;
+
+use super::{Controls, Goal};
+use crate::entity::EntityBase;
+use crate::entity::mob::{Mob, guardian::GuardianState};
+
+const ATTACK_TIME: i32 = 80;
+const ELDER_ATTACK_TIME: i32 = 60;
+/// Ticks of aiming before the beam locks on and shows.
+const WARMUP_TICKS: i32 = 10;
+const MIN_TARGET_DISTANCE_SQ: f64 = 9.0;
+
+/// Vanilla `Guardian.GuardianAttackGoal`.
+pub struct GuardianAttackGoal {
+    state: Arc<GuardianState>,
+    attack_time: i32,
+}
+
+impl GuardianAttackGoal {
+    #[must_use]
+    pub const fn new(state: Arc<GuardianState>) -> Self {
+        Self {
+            state,
+            attack_time: 0,
+        }
+    }
+
+    fn look_at(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
+        mob.get_mob_entity()
+            .look_control
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .look_at_entity_with_range(target, 90.0, 90.0);
+    }
+
+    fn hit(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
+        let entity = mob.get_entity();
+        let mut magic_damage = 1.0;
+        if entity.world.load().level_info.load().difficulty == Difficulty::Hard {
+            magic_damage += 2.0;
+        }
+        if entity.entity_type == &EntityType::ELDER_GUARDIAN {
+            magic_damage += 2.0;
+        }
+        let attacker: &dyn EntityBase = mob;
+        target.damage_with_context(
+            target.as_ref(),
+            magic_damage,
+            DamageType::INDIRECT_MAGIC,
+            None,
+            Some(attacker),
+            Some(attacker),
+        );
+        mob.get_mob_entity().try_attack(attacker, target.as_ref());
+    }
+}
+
+impl Goal for GuardianAttackGoal {
+    fn can_start(&mut self, mob: &dyn Mob) -> bool {
+        mob.get_mob_entity()
+            .get_target()
+            .is_some_and(|target| target.get_entity().is_alive())
+    }
+
+    fn should_continue(&mut self, mob: &dyn Mob) -> bool {
+        let entity = mob.get_entity();
+        mob.get_mob_entity().get_target().is_some_and(|target| {
+            target.get_entity().is_alive()
+                && (entity.entity_type == &EntityType::ELDER_GUARDIAN
+                    || entity
+                        .pos
+                        .load()
+                        .squared_distance_to_vec(&target.get_entity().pos.load())
+                        > MIN_TARGET_DISTANCE_SQ)
+        })
+    }
+
+    fn start(&mut self, mob: &dyn Mob) {
+        self.attack_time = -WARMUP_TICKS;
+        let mob_entity = mob.get_mob_entity();
+        mob_entity.steered().navigator().stop();
+        if let Some(target) = mob_entity.get_target() {
+            Self::look_at(mob, &target);
+        }
+        mob.get_entity().velocity_dirty.store(true, Relaxed);
+    }
+
+    fn stop(&mut self, mob: &dyn Mob) {
+        self.state.set_attack_target(mob.get_entity(), 0);
+        mob.get_mob_entity().set_target(None);
+        self.state.stroll_trigger.store(true, Relaxed);
+    }
+
+    fn should_run_every_tick(&self) -> bool {
+        true
+    }
+
+    fn tick(&mut self, mob: &dyn Mob) {
+        let mob_entity = mob.get_mob_entity();
+        let Some(target) = mob_entity.get_target() else {
+            return;
+        };
+        mob_entity.steered().navigator().stop();
+        Self::look_at(mob, &target);
+        if !mob.has_line_of_sight(target.get_entity()) {
+            mob_entity.set_target(None);
+            return;
+        }
+
+        self.attack_time += 1;
+        let entity = mob.get_entity();
+        let duration = if entity.entity_type == &EntityType::ELDER_GUARDIAN {
+            ELDER_ATTACK_TIME
+        } else {
+            ATTACK_TIME
+        };
+        if self.attack_time == 0 {
+            self.state
+                .set_attack_target(entity, target.get_entity().entity_id);
+            if !entity.is_silent() {
+                entity.world.load().send_entity_status(
+                    entity,
+                    EntityStatus::GuardianAttackSound,
+                    ActorEventID::None,
+                );
+            }
+        } else if self.attack_time >= duration {
+            Self::hit(mob, &target);
+            mob_entity.set_target(None);
+        }
+    }
+
+    fn controls(&self) -> Controls {
+        Controls::MOVE | Controls::LOOK
+    }
+}
