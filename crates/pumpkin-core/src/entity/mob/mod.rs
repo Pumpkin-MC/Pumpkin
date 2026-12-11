@@ -906,14 +906,14 @@ impl MobEntity {
 
     /// Installs an already built brain, such as one restored from saved memories.
     pub fn set_brain(&self, brain: Brain) {
-        {
-            let mut slot = self
-                .brain
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            self.sync_brain_caches(&brain);
-            *slot = Some(brain);
-        }
+        let mut slot = self
+            .brain
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.sync_brain_caches(&brain);
+        *slot = Some(brain);
+        // Release the lock before clearing memories, which re-locks the brain.
+        drop(slot);
         self.process_brain_memory_clear();
     }
 

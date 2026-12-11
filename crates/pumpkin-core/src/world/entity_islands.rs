@@ -1174,9 +1174,7 @@ fn resolve_pushables_parallel(
                         )?;
                         PUSH_SPEED * count as f64
                     };
-                    let threatened = if !has_threats {
-                        false
-                    } else {
+                    let threatened = if has_threats {
                         let probe = grown_body(audited, pushes + probe_pad);
                         if envelope.is_none_or(|env| !contains(&env, &probe)) {
                             return Some(None);
@@ -1193,6 +1191,8 @@ fn resolve_pushables_parallel(
                             budget.spend(local_threats.len())?;
                             local_threats.iter().any(|b| overlaps(&probe, b))
                         }
+                    } else {
+                        false
                     };
                     let extra = pushes + if threatened { knockback_reach } else { 0.0 };
                     let body = grown_body(audited, extra);
