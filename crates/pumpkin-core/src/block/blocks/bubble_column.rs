@@ -297,7 +297,7 @@ mod tests {
             r#falling: Falling::False,
             r#level: Level::L1,
         }
-        .to_state_id(&Fluid::FLOWING_WATER)
+        .to_state_id(&Fluid::WATER)
     }
 
     #[test]

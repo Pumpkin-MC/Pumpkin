@@ -378,7 +378,7 @@ impl Mob for StriderEntity {
                 .set_rotation(yaw, entity.pitch.load() * 0.5);
             self.get_entity().body_yaw.store(yaw);
             self.get_entity().head_yaw.store(yaw);
-            self.steering.tick_boost();
+            self.steering.tick_boost(self.get_entity());
         }
     }
 
@@ -531,12 +531,14 @@ impl Mob for StriderEntity {
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
         self.write_ageable_nbt(nbt);
+        self.steering.save(nbt);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.read_ageable_nbt(nbt);
         self.mob_entity
             .read_legacy_saddle(nbt.get_bool("Saddle") == Some(true));
+        self.steering.load(self.get_entity(), nbt);
     }
 
     fn get_mob_entity(&self) -> &MobEntity {

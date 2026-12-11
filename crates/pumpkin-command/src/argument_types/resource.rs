@@ -185,50 +185,9 @@ impl<S: crate::source::CommandSource> ArgumentType<S> for ResourceArgument {
                 .filter_and_suggest_iter(enchantments)
                 .build()
         } else if self.0 == MOB_EFFECT_REGISTRY {
-            let effects = [
-                &pumpkin_data::effect::StatusEffect::ABSORPTION,
-                &pumpkin_data::effect::StatusEffect::BAD_OMEN,
-                &pumpkin_data::effect::StatusEffect::BLINDNESS,
-                &pumpkin_data::effect::StatusEffect::BREATH_OF_THE_NAUTILUS,
-                &pumpkin_data::effect::StatusEffect::CONDUIT_POWER,
-                &pumpkin_data::effect::StatusEffect::DARKNESS,
-                &pumpkin_data::effect::StatusEffect::DOLPHINS_GRACE,
-                &pumpkin_data::effect::StatusEffect::FIRE_RESISTANCE,
-                &pumpkin_data::effect::StatusEffect::GLOWING,
-                &pumpkin_data::effect::StatusEffect::HASTE,
-                &pumpkin_data::effect::StatusEffect::HEALTH_BOOST,
-                &pumpkin_data::effect::StatusEffect::HERO_OF_THE_VILLAGE,
-                &pumpkin_data::effect::StatusEffect::HUNGER,
-                &pumpkin_data::effect::StatusEffect::INFESTED,
-                &pumpkin_data::effect::StatusEffect::INSTANT_DAMAGE,
-                &pumpkin_data::effect::StatusEffect::INSTANT_HEALTH,
-                &pumpkin_data::effect::StatusEffect::INVISIBILITY,
-                &pumpkin_data::effect::StatusEffect::JUMP_BOOST,
-                &pumpkin_data::effect::StatusEffect::LEVITATION,
-                &pumpkin_data::effect::StatusEffect::LUCK,
-                &pumpkin_data::effect::StatusEffect::MINING_FATIGUE,
-                &pumpkin_data::effect::StatusEffect::NAUSEA,
-                &pumpkin_data::effect::StatusEffect::NIGHT_VISION,
-                &pumpkin_data::effect::StatusEffect::OOZING,
-                &pumpkin_data::effect::StatusEffect::POISON,
-                &pumpkin_data::effect::StatusEffect::RAID_OMEN,
-                &pumpkin_data::effect::StatusEffect::REGENERATION,
-                &pumpkin_data::effect::StatusEffect::RESISTANCE,
-                &pumpkin_data::effect::StatusEffect::SATURATION,
-                &pumpkin_data::effect::StatusEffect::SLOW_FALLING,
-                &pumpkin_data::effect::StatusEffect::SLOWNESS,
-                &pumpkin_data::effect::StatusEffect::SPEED,
-                &pumpkin_data::effect::StatusEffect::STRENGTH,
-                &pumpkin_data::effect::StatusEffect::TRIAL_OMEN,
-                &pumpkin_data::effect::StatusEffect::UNLUCK,
-                &pumpkin_data::effect::StatusEffect::WATER_BREATHING,
-                &pumpkin_data::effect::StatusEffect::WEAKNESS,
-                &pumpkin_data::effect::StatusEffect::WEAVING,
-                &pumpkin_data::effect::StatusEffect::WIND_CHARGED,
-                &pumpkin_data::effect::StatusEffect::WITHER,
-            ]
-            .iter()
-            .map(|e| e.minecraft_name.to_string());
+            let effects = pumpkin_data::effect::StatusEffect::ALL
+                .iter()
+                .map(|e| e.minecraft_name.to_string());
             suggestions_builder.filter_and_suggest_iter(effects).build()
         } else if self.0 == DAMAGE_TYPE_REGISTRY {
             let types = DAMAGE_TYPES

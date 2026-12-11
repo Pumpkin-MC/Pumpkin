@@ -42,6 +42,7 @@ pub const fn to_wit_screen(window_type: WindowType) -> WitScreen {
         WindowType::Smoker => WitScreen::Smoker,
         WindowType::CartographyTable => WitScreen::CartographyTable,
         WindowType::Stonecutter => WitScreen::Stonecutter,
+        WindowType::Jukebox => WitScreen::Jukebox,
     }
 }
 
@@ -73,6 +74,7 @@ pub const fn from_wit_screen(screen: WitScreen) -> WindowType {
         WitScreen::Smoker => WindowType::Smoker,
         WitScreen::CartographyTable => WindowType::CartographyTable,
         WitScreen::Stonecutter => WindowType::Stonecutter,
+        WitScreen::Jukebox => WindowType::Jukebox,
     }
 }
 

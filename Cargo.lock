@@ -1756,6 +1756,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
 
 [[package]]
+name = "hkdf"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+dependencies = [
+ "hmac 0.13.0",
+]
+
+[[package]]
 name = "hmac"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2998,7 +3007,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "clap",
  "console-subscriber",
@@ -3020,7 +3029,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-api-macros"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "proc-macro-error2",
  "proc-macro2",
@@ -3030,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-auth"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "base64 0.23.1",
  "crypto-bigint",
@@ -3050,7 +3059,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-codecs"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "serde_json",
  "tracing",
@@ -3058,7 +3067,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-codegen"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -3081,7 +3090,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-command"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "pumpkin-codecs",
  "pumpkin-data",
@@ -3096,7 +3105,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-config"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "pumpkin-util",
  "rand 0.10.3",
@@ -3110,7 +3119,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-core"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "aes 0.9.4",
  "arc-swap",
@@ -3122,10 +3131,12 @@ dependencies = [
  "colored",
  "crossbeam",
  "dashmap",
+ "data-encoding",
  "ed25519-dalek",
  "flate2",
  "futures",
  "hex",
+ "hkdf",
  "hmac 0.13.0",
  "indexmap",
  "libc",
@@ -3167,12 +3178,13 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webrtc",
+ "x25519-dalek",
  "xxhash-rust",
 ]
 
 [[package]]
 name = "pumpkin-data"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "crc32c",
  "criterion",
@@ -3191,7 +3203,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-fuzzer"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "clap",
  "colored",
@@ -3201,7 +3213,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-gametest"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "async-trait",
  "pumpkin-data",
@@ -3217,7 +3229,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-headless-client-bot"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "bytes",
  "pumpkin-config",
@@ -3236,7 +3248,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-inventory"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "pumpkin-data",
  "pumpkin-nbt",
@@ -3250,7 +3262,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-macros"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "heck",
  "proc-macro-error2",
@@ -3261,7 +3273,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-native-wit"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "libloading",
  "object",
@@ -3275,7 +3287,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-native-wit-macro"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "anyhow",
  "heck",
@@ -3289,7 +3301,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-nbt"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "bytes",
  "criterion",
@@ -3303,7 +3315,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-api"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "postcard",
  "serde_json",
@@ -3316,7 +3328,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-runtime"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -3328,7 +3340,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-utils"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -3346,7 +3358,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-protocol"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
@@ -3367,7 +3379,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-scheduler"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -3377,7 +3389,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-util"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "bytes",
  "colored",
@@ -3398,7 +3410,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-wasm-host"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "bytes",
  "ed25519-dalek",
@@ -3437,7 +3449,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-world"
-version = "0.2.2+26.3-26.70"
+version = "0.2.2+26.4-26.70"
 dependencies = [
  "arc-swap",
  "bitflags 2.13.2",
@@ -6054,6 +6066,16 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek",
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "x509-parser"

@@ -316,7 +316,7 @@ macro_rules! build_branches {
                 has_clock: $has_clock,
             }))
             .then(
-                argument("time", TimeArgumentType::any()).executes(ActionExecutor {
+                argument("time", TimeArgumentType::new(0)).executes(ActionExecutor {
                     action: Action::Set(None),
                     has_clock: $has_clock,
                 }),

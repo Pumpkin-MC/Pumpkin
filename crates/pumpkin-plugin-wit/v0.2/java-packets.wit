@@ -86,9 +86,19 @@ interface java-packets {
     key: string,
     payload: option<list<u8>>,
   }
-  record s-encryption-response {
+  /// Generated; extracted from variant arm. See `s-encryption-response.rsa` for details.
+  record s-encryption-response-rsa {
     shared-secret: list<u8>,
     verify-token: list<u8>,
+  }
+  /// Generated; extracted from variant arm. See `s-encryption-response.key-exchange` for details.
+  record s-encryption-response-key-exchange {
+    client-key: list<u8>,
+    signature: list<u8>,
+  }
+  variant s-encryption-response {
+    rsa(s-encryption-response-rsa),
+    key-exchange(s-encryption-response-key-exchange),
   }
   record login-s-login-start {
     name: string,
@@ -332,6 +342,8 @@ interface java-packets {
     spear-jab,
     /// Sent since 26.3 when the player keeps mining but looks at another face of the block.
     change-destroy-direction,
+    /// Sent since 26.4 when the player stops using an item without releasing it.
+    cancel-use-item,
   }
   record s-player-command {
     entity-id: s32,
@@ -536,8 +548,7 @@ interface java-packets {
   enum test-instance-block-status {
     cleared,
     running,
-    success,
-    failed,
+    finished,
   }
   record s-update-sign {
     location: tuple<s32, s32, s32>,
@@ -637,6 +648,9 @@ interface java-packets {
     /// WARNING: Could not fully translate type `& 'a [pumpkin_data :: tag :: RegistryKey]` to WIT
     tags: list<inexpressible-host-type>,
   }
+  record login-c-apply-options {
+    options: u8,
+  }
   /// Sent by the server to retrieve a previously stored cookie from the client.
   /// 
   /// This occurs during the login phase, allowing the server to identify
@@ -651,10 +665,12 @@ interface java-packets {
   /// verification token, allowing the client to generate a shared secret
   /// for secure communication.
   record c-encryption-request {
+    /// The per-connection salt mixed into the session key derivation.
+    salt: s64,
     /// The server's ID string. In modern Minecraft, this is usually
     /// an empty string unless the server is using legacy authentication.
     server-id: string,
-    /// The server's DER-encoded RSA public key.
+    /// The server's DER-encoded public key.
     public-key: list<u8>,
     /// A random bitstring used to verify that the client can correctly
     /// encrypt data with the server's public key.
@@ -687,6 +703,8 @@ interface java-packets {
     strict-error-handling: bool,
     /// Added in 26.2
     session-id: uuid,
+    /// Added in 26.4
+    options: u8,
   }
   /// Sent by the server to initiate a custom plugin messaging exchange during login.
   /// 
@@ -733,6 +751,10 @@ interface java-packets {
   record c-action-bar {
     /// The text component to be displayed.
     action-bar: string,
+  }
+  record c-add-entity-motion {
+    entity-id: s32,
+    impulse: string,
   }
   record c-add-resource-pack {
     uuid: uuid,
@@ -1025,6 +1047,14 @@ interface java-packets {
   record argument-type-entity {
     %flags: u8,
   }
+  /// Generated; extracted from variant arm. See `argument-type.vec3` for details.
+  record argument-type-vec3 {
+    center-correct: bool,
+  }
+  /// Generated; extracted from variant arm. See `argument-type.vec2` for details.
+  record argument-type-vec2 {
+    center-correct: bool,
+  }
   /// Generated; extracted from variant arm. See `argument-type.score-holder` for details.
   record argument-type-score-holder {
     %flags: u8,
@@ -1032,6 +1062,7 @@ interface java-packets {
   /// Generated; extracted from variant arm. See `argument-type.time` for details.
   record argument-type-time {
     min: s32,
+    max: s32,
   }
   /// Generated; extracted from variant arm. See `argument-type.resource-or-tag` for details.
   record argument-type-resource-or-tag {
@@ -1049,6 +1080,34 @@ interface java-packets {
   record argument-type-resource-key {
     identifier: string,
   }
+  /// Generated; extracted from variant arm. See `argument-type.resource-selector` for details.
+  record argument-type-resource-selector {
+    identifier: string,
+  }
+  /// Generated; extracted from variant arm. See `argument-type.loot-table` for details.
+  record argument-type-loot-table {
+    context: s32,
+  }
+  /// Generated; extracted from variant arm. See `argument-type.loot-predicate` for details.
+  record argument-type-loot-predicate {
+    context: s32,
+  }
+  /// Generated; extracted from variant arm. See `argument-type.loot-modifier` for details.
+  record argument-type-loot-modifier {
+    context: s32,
+  }
+  /// Generated; extracted from variant arm. See `argument-type.context-float-provider` for details.
+  record argument-type-context-float-provider {
+    context: s32,
+  }
+  /// Generated; extracted from variant arm. See `argument-type.context-int-provider` for details.
+  record argument-type-context-int-provider {
+    context: s32,
+  }
+  /// Generated; extracted from variant arm. See `argument-type.slot-source` for details.
+  record argument-type-slot-source {
+    context: s32,
+  }
   variant argument-type {
     %bool,
     float(argument-type-float),
@@ -1060,8 +1119,8 @@ interface java-packets {
     game-profile,
     block-pos,
     column-pos,
-    vec3,
-    vec2,
+    vec3(argument-type-vec3),
+    vec2(argument-type-vec2),
     block-state,
     block-predicate,
     item-stack,
@@ -1093,21 +1152,22 @@ interface java-packets {
     float-range,
     dimension,
     gamemode,
+    /// `i32::MIN` and `i32::MAX` mean no bound.
     time(argument-type-time),
     resource-or-tag(argument-type-resource-or-tag),
     resource-or-tag-key(argument-type-resource-or-tag-key),
     %resource(argument-type-resource),
     resource-key(argument-type-resource-key),
-    resource-selector,
+    resource-selector(argument-type-resource-selector),
     template-mirror,
     template-rotation,
     heightmap,
-    loot-table,
-    loot-predicate,
-    loot-modifier,
-    context-float-provider,
-    context-int-provider,
-    slot-source,
+    loot-table(argument-type-loot-table),
+    loot-predicate(argument-type-loot-predicate),
+    loot-modifier(argument-type-loot-modifier),
+    context-float-provider(argument-type-context-float-provider),
+    context-int-provider(argument-type-context-int-provider),
+    slot-source(argument-type-slot-source),
     dialog,
     feature,
     swing-animation,
@@ -1291,6 +1351,8 @@ interface java-packets {
     yaw: f32,
     /// The absolute pitch (vertical rotation) in degrees.
     pitch: f32,
+    /// The absolute head yaw in degrees.
+    head-yaw: f32,
     /// Whether the entity is currently touching the ground.
     on-ground: bool,
   }
@@ -1401,6 +1463,11 @@ interface java-packets {
     color: s32,
     label: string,
     duration-ms: s32,
+  }
+  /// Highlights the block targeted by `/test pos` with its structure-relative position.
+  record c-game-test-relative-pos {
+    absolute-pos: tuple<s32, s32, s32>,
+    relative-pos: tuple<s32, s32, s32>,
   }
   /// Rotates an entity's head to a specific yaw.
   /// 
@@ -1577,6 +1644,7 @@ interface java-packets {
     is-regular-villager: bool,
     can-restock: bool,
   }
+  /// Vanilla `NewMinecartBehavior.MinecartStep`.
   record minecart-step {
     position: tuple<f64, f64, f64>,
     movement: tuple<f64, f64, f64>,
@@ -2141,9 +2209,8 @@ interface java-packets {
     on-ground: bool,
   }
   record c-test-instance-block-status {
-    pos: tuple<s32, s32, s32>,
-    status: s32,
-    message: option<string>,
+    status: string,
+    size: option<list<s32>>,
   }
   record c-ticking-state {
     tick-rate: f32,
@@ -2356,6 +2423,7 @@ interface java-packets {
     /// Acknowledgement to the `CLoginSuccess` packet sent by the server.
     login-s-login-acknowledged,
     login-s-login-start(login-s-login-start),
+    login-s-options-applied,
     login-s-login-plugin-response(login-s-login-plugin-response),
     s-attack(s-attack),
     s-block-entity-tag-query(s-block-entity-tag-query),
@@ -2469,6 +2537,7 @@ interface java-packets {
     config-c-store-cookie(config-c-store-cookie),
     config-c-transfer(config-c-transfer),
     config-c-update-tags(config-c-update-tags),
+    login-c-apply-options(login-c-apply-options),
     /// Sent by the server to retrieve a previously stored cookie from the client.
     /// 
     /// This occurs during the login phase, allowing the server to identify
@@ -2500,6 +2569,7 @@ interface java-packets {
     /// non-critical status information like "Now entering: Wilderness" or
     /// mana/stamina counters.
     c-action-bar(c-action-bar),
+    c-add-entity-motion(c-add-entity-motion),
     c-add-resource-pack(c-add-resource-pack),
     c-award-stats(c-award-stats),
     /// Updates the visual "breaking" progress of a block for all clients.
@@ -2669,6 +2739,8 @@ interface java-packets {
     c-game-event(c-game-event),
     c-game-rule-values(c-game-rule-values),
     c-game-test-highlight-pos(c-game-test-highlight-pos),
+    /// Highlights the block targeted by `/test pos` with its structure-relative position.
+    c-game-test-relative-pos(c-game-test-relative-pos),
     /// Rotates an entity's head to a specific yaw.
     /// 
     /// In Minecraft, an entity's "body yaw" and "head yaw" are separate.
