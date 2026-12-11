@@ -4,7 +4,7 @@ use crate::{
 };
 use pumpkin_data::packet::clientbound::play::TEST_INSTANCE_BLOCK_STATUS;
 use pumpkin_macros::java_packet;
-use pumpkin_util::{text::TextComponent, version::JavaMinecraftVersion};
+use pumpkin_util::text::TextComponent;
 
 #[java_packet(TEST_INSTANCE_BLOCK_STATUS)]
 pub struct CTestInstanceBlockStatus {
@@ -20,12 +20,8 @@ impl CTestInstanceBlockStatus {
 }
 
 impl ClientPacket for CTestInstanceBlockStatus {
-    fn write_packet_data(
-        &self,
-        mut write: impl std::io::Write,
-        version: &JavaMinecraftVersion,
-    ) -> Result<(), WritingError> {
-        write.write_component(&self.status, version)?;
+    fn write_packet_data(&self, mut write: impl std::io::Write) -> Result<(), WritingError> {
+        write.write_component(&self.status)?;
         write.write_bool(self.size.is_some())?;
         if let Some([x, y, z]) = self.size {
             write.write_var_int(&VarInt(x))?;
@@ -37,8 +33,8 @@ impl ClientPacket for CTestInstanceBlockStatus {
 }
 
 impl<'a> ServerPacket<'a> for CTestInstanceBlockStatus {
-    fn read(bytebuf: &mut &'a [u8], version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
-        let status = bytebuf.get_component(version)?;
+    fn read(bytebuf: &mut &'a [u8]) -> Result<Self, ReadingError> {
+        let status = bytebuf.get_component()?;
         let size = if bytebuf.get_bool()? {
             Some([
                 bytebuf.get_var_int()?.0,
@@ -60,12 +56,11 @@ mod tests {
     fn status_packet_uses_component_then_optional_varint_size()
     -> Result<(), Box<dyn std::error::Error>> {
         let packet = CTestInstanceBlockStatus::new(TextComponent::text("ready"), Some([1, 2, 3]));
-        let version = JavaMinecraftVersion::V_26_3;
         let mut bytes = Vec::new();
-        packet.write_packet_data(&mut bytes, &version)?;
+        packet.write_packet_data(&mut bytes)?;
         assert!(bytes.ends_with(&[1, 1, 2, 3]));
 
-        let decoded = CTestInstanceBlockStatus::read(&mut bytes.as_slice(), &version)?;
+        let decoded = CTestInstanceBlockStatus::read(&mut bytes.as_slice())?;
         assert_eq!(decoded.status, packet.status);
         assert_eq!(decoded.size, packet.size);
         Ok(())

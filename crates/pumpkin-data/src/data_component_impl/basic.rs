@@ -123,9 +123,7 @@ impl CustomNameImpl {
 }
 impl DataComponentImpl for CustomNameImpl {
     fn write_data(&self) -> NbtTag {
-        self.name
-            .clone()
-            .to_nbt_tag_for_version(&pumpkin_util::version::JavaMinecraftVersion::V_26_2)
+        self.name.to_nbt_tag()
     }
     fn get_hash(&self) -> i32 {
         get_str_hash(self.name.clone().get_text().as_str()) as i32
@@ -218,16 +216,7 @@ impl LoreImpl {
 }
 impl DataComponentImpl for LoreImpl {
     fn write_data(&self) -> NbtTag {
-        NbtTag::List(
-            self.lines
-                .iter()
-                .map(|line| {
-                    line.to_nbt_tag_for_version(
-                        &pumpkin_util::version::JavaMinecraftVersion::V_26_2,
-                    )
-                })
-                .collect(),
-        )
+        NbtTag::List(self.lines.iter().map(TextComponent::to_nbt_tag).collect())
     }
     default_impl!(Lore);
 }

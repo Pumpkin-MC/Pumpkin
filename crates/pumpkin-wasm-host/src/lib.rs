@@ -228,6 +228,10 @@ impl PluginLoader for NativeWitPluginLoader {
         scheduler::tick(&self.task_scheduler, server);
     }
 
+    fn in_plugin_call(&self) -> bool {
+        pumpkin_plugin_runtime::in_plugin_call()
+    }
+
     fn binding_language(&self, data: &(dyn Any + Send + Sync)) -> Option<String> {
         data.downcast_ref::<NativeWitLoaderData>()
             .map(|loader_data| loader_data.language.clone())
@@ -286,6 +290,10 @@ impl PluginLoader for WasmPluginLoader {
 
     fn on_tick(&self, server: &Arc<Server>) {
         scheduler::tick(&self.task_scheduler, server);
+    }
+
+    fn in_plugin_call(&self) -> bool {
+        pumpkin_plugin_runtime::in_plugin_call()
     }
 
     fn binding_language(&self, data: &(dyn Any + Send + Sync)) -> Option<String> {
@@ -1168,7 +1176,6 @@ mod tests {
     use pumpkin_protocol::VarInt;
     use pumpkin_protocol::java::client::play::CSetBlockDestroyStage as ProtocolCSetBlockDestroyStage;
     use pumpkin_util::math::position::BlockPos;
-    use pumpkin_util::version::JavaMinecraftVersion;
 
     #[test]
     fn serializes_destroy_stage() {
@@ -1179,7 +1186,7 @@ mod tests {
                 destroy_stage,
             });
 
-            let bytes = serialize_java_packet(&packet, JavaMinecraftVersion::V_26_3);
+            let bytes = serialize_java_packet(&packet);
             assert_eq!(
                 bytes.as_ref().and_then(|bytes| bytes.last()),
                 Some(&(destroy_stage as u8))
