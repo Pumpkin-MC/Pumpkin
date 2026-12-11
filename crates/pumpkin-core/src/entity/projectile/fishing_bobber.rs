@@ -196,7 +196,6 @@ impl FishingBobberEntity {
             crate::enchantment::helper::EnchantmentHelper::modify_fishing_luck_bonus(rod, 0.0)
                 + player.living_entity.get_attribute_value(&Attributes::LUCK) as f32;
         let bobber_pos = self.entity.pos.load();
-        let player_pos = player.get_entity().pos.load();
         let params = LootContextParameters {
             position: Some(bobber_pos),
             tool: Some(rod.clone()),
@@ -216,8 +215,6 @@ impl FishingBobberEntity {
                 &pumpkin_data::loot_table::GAMEPLAY_FISHING,
             ));
         let items = generate_loot_from_handle(&handle, 0, &params);
-        let delta = player_pos - bobber_pos;
-        let vy = delta.y * 0.1 + delta.length().sqrt() * 0.08;
 
         let mut prepared_items = Vec::new();
         for item_stack in items {
@@ -227,7 +224,7 @@ impl FishingBobberEntity {
             let item_entity = ItemEntity::new_with_velocity(
                 Entity::new(world.clone(), bobber_pos, &EntityType::ITEM),
                 item_stack.clone(),
-                Vector3::new(delta.x * 0.1, vy, delta.z * 0.1),
+                Vector3::default(),
                 0,
             );
             prepared_items.push((item_stack, item_entity));
@@ -264,7 +261,13 @@ impl FishingBobberEntity {
             return Some(0);
         }
 
+        let player_pos = player.get_entity().pos.load();
+        let delta = player_pos - bobber_pos;
+        let vy = delta.y * 0.1 + delta.length().sqrt() * 0.08;
+        let item_velocity = Vector3::new(delta.x * 0.1, vy, delta.z * 0.1);
+
         for (item_stack, item_entity) in prepared_items {
+            item_entity.get_entity().velocity.store(item_velocity);
             if item_stack
                 .item
                 .has_tag(&pumpkin_data::tag::Item::MINECRAFT_FISHES)
@@ -296,11 +299,24 @@ impl FishingBobberEntity {
         Some(1)
     }
 
+    fn clear_owner_bobber(&self) {
+        let world = self.entity.world.load();
+        if let Some(owner) = self.owner.get_player(&world) {
+            let _ = owner.fishing_bobber.compare_exchange(
+                self.entity.entity_id,
+                -1,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            );
+        }
+    }
+
     pub fn process_tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = self.get_entity();
         // The base tick updates fluid state and stores the last position before the move.
         entity.tick(caller, server);
         if entity.is_removed() {
+            self.clear_owner_bobber();
             return;
         }
         let world = entity.world.load();
@@ -481,11 +497,38 @@ impl EntityBase for FishingBobberEntity {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::entity::ai::test_support::server;
+    use crate::entity::ai::test_support::{java_sound_recipient, server};
+    use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
     use pumpkin_data::Block;
+    use pumpkin_data::item::Item;
     use pumpkin_util::math::vector2::Vector2;
+    use std::sync::Mutex;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    struct MovePlayerOnCatch {
+        target_pos: Vector3<f64>,
+        seen_uuid: Mutex<Option<uuid::Uuid>>,
+    }
+
+    impl EventRwHandler<PlayerFishEvent> for MovePlayerOnCatch {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PlayerFishEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.state == PlayerFishState::CaughtFish {
+                    *self
+                        .seen_uuid
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner) = event.caught_uuid;
+                    event.exp_to_drop = 3;
+                    event.player.get_entity().set_pos(self.target_pos);
+                }
+            })
+        }
+    }
 
     #[tokio::test]
     async fn tick_updates_water_state_buoyancy_and_wait_countdown() -> TestResult {
@@ -516,6 +559,131 @@ mod tests {
         assert!(bobber.entity.touching_water.load(Ordering::Relaxed));
         assert!(bobber.entity.velocity.load().y > 0.0);
         assert_eq!(bobber.wait_countdown.load(Ordering::Relaxed), 9);
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn caught_fish_reloads_player_pos_and_preserves_item_uuid() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.worlds.load()[0].clone();
+        let (player, _peer) = java_sound_recipient(&server, &world, "fisher")?;
+        player.get_entity().set_pos(Vector3::new(0.0, 64.0, 0.0));
+
+        let bobber_pos = Vector3::new(10.0, 64.0, 0.0);
+        let moved_pos = Vector3::new(30.0, 74.0, 20.0);
+        let listener = Arc::new(MovePlayerOnCatch {
+            target_pos: moved_pos,
+            seen_uuid: Mutex::new(None),
+        });
+        server
+            .plugin_manager
+            .register_blocking(listener.clone(), EventPriority::Normal, None);
+
+        let bobber = FishingBobberEntity {
+            entity: Entity::new(world.clone(), bobber_pos, &EntityType::FISHING_BOBBER),
+            owner: ProjectileOwner::new(Some(player.get_entity())),
+            hand: Hand::Right,
+            hooked_entity_id: AtomicI32::new(0),
+            in_ground: AtomicBool::new(false),
+            has_hit: AtomicBool::new(false),
+            wait_countdown: AtomicI32::new(0),
+            bite_countdown: AtomicI32::new(20),
+        };
+
+        let rod = ItemStack::new(1, &Item::FISHING_ROD);
+        assert_eq!(bobber.reel_in(&player, &rod, Hand::Right), Some(1));
+
+        let seen_uuid = *listener
+            .seen_uuid
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let entities = world.entities.load();
+        let item = entities
+            .iter()
+            .find(|entity| entity.get_entity().entity_type == &EntityType::ITEM)
+            .ok_or("expected caught item entity")?;
+        let orb = entities
+            .iter()
+            .find(|entity| entity.get_entity().entity_type == &EntityType::EXPERIENCE_ORB)
+            .ok_or("expected fishing experience orb")?;
+
+        assert_eq!(Some(item.get_entity().entity_uuid), seen_uuid);
+        let expected_vel = Vector3::new(2.0, 1.0 + 30.0f64.sqrt() * 0.08, 2.0);
+        let actual_vel = item.get_entity().velocity.load();
+        assert!((actual_vel.x - expected_vel.x).abs() < 1e-9);
+        assert!((actual_vel.y - expected_vel.y).abs() < 1e-9);
+        assert!((actual_vel.z - expected_vel.z).abs() < 1e-9);
+        assert_eq!(
+            orb.get_entity().pos.load(),
+            moved_pos.add_raw(0.0, 0.5, 0.5)
+        );
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn removed_bobber_tick_clears_matching_owner_bobber_only() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.worlds.load()[0].clone();
+        let (player, _peer) = java_sound_recipient(&server, &world, "void_fisher")?;
+        let void_y = f64::from(world.dimension.min_y) - 65.0;
+
+        let bobber = Arc::new(FishingBobberEntity {
+            entity: Entity::new(
+                world.clone(),
+                Vector3::new(0.5, void_y, 0.5),
+                &EntityType::FISHING_BOBBER,
+            ),
+            owner: ProjectileOwner::new(Some(player.get_entity())),
+            hand: Hand::Right,
+            hooked_entity_id: AtomicI32::new(0),
+            in_ground: AtomicBool::new(false),
+            has_hit: AtomicBool::new(false),
+            wait_countdown: AtomicI32::new(10),
+            bite_countdown: AtomicI32::new(0),
+        });
+        assert!(world.spawn_entity(bobber.clone()));
+        player
+            .fishing_bobber
+            .store(bobber.entity.entity_id, Ordering::Relaxed);
+
+        bobber.tick(bobber.as_ref(), &server);
+
+        assert!(bobber.entity.is_removed());
+        assert_eq!(player.fishing_bobber.load(Ordering::Relaxed), -1);
+
+        let stale_bobber = Arc::new(FishingBobberEntity {
+            entity: Entity::new(
+                world.clone(),
+                Vector3::new(0.5, void_y, 0.5),
+                &EntityType::FISHING_BOBBER,
+            ),
+            owner: ProjectileOwner::new(Some(player.get_entity())),
+            hand: Hand::Right,
+            hooked_entity_id: AtomicI32::new(0),
+            in_ground: AtomicBool::new(false),
+            has_hit: AtomicBool::new(false),
+            wait_countdown: AtomicI32::new(10),
+            bite_countdown: AtomicI32::new(0),
+        });
+        assert!(world.spawn_entity(stale_bobber.clone()));
+        let active_bobber_id = stale_bobber.entity.entity_id + 100;
+        player
+            .fishing_bobber
+            .store(active_bobber_id, Ordering::Relaxed);
+
+        stale_bobber.tick(stale_bobber.as_ref(), &server);
+
+        assert!(stale_bobber.entity.is_removed());
+        assert_eq!(
+            player.fishing_bobber.load(Ordering::Relaxed),
+            active_bobber_id
+        );
 
         world.level.shutdown().await;
         Ok(())
