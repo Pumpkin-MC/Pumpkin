@@ -46,9 +46,15 @@ impl EntityEquipment {
     /// # Returns
     /// The previously equipped item, or an empty stack if the slot was empty.
     pub fn put(&mut self, slot: &EquipmentSlot, stack: ItemStack) -> ItemStack {
-        self.equipment
-            .insert(slot.clone(), stack)
-            .unwrap_or_else(|| ItemStack::EMPTY.clone())
+        if stack.is_empty() {
+            self.equipment
+                .remove(slot)
+                .unwrap_or_else(|| ItemStack::EMPTY.clone())
+        } else {
+            self.equipment
+                .insert(slot.clone(), stack)
+                .unwrap_or_else(|| ItemStack::EMPTY.clone())
+        }
     }
 
     /// Gets the item in a slot.
@@ -71,6 +77,7 @@ impl EntityEquipment {
     /// Clears all equipped items.
     pub fn clear(&mut self) {
         self.equipment.clear();
+        self.equipment.shrink_to_fit();
     }
 
     // TODO: tick - Equipment updates, durability damage, etc.
