@@ -16,6 +16,7 @@ use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
 use crate::entity::EntityBase;
+use crate::entity::living::INFINITE_DURATION;
 
 const DESCRIPTION: &str = "Adds or removes the status effects of players and other entities.";
 const PERMISSION: &str = "minecraft:command.effect";
@@ -59,9 +60,13 @@ impl CommandExecutor for GiveExecutor {
         let effect = ResourceArgument::get_mob_effect(context, "effect")?;
 
         let duration_ticks = match self.duration {
+            Duration::Default if effect.instantaneous => 1,
             Duration::Default => 30 * 20,
+            Duration::Specified if effect.instantaneous => {
+                IntegerArgumentType::get(context, "seconds")?
+            }
             Duration::Specified => IntegerArgumentType::get(context, "seconds")? * 20,
-            Duration::Infinite => -1,
+            Duration::Infinite => INFINITE_DURATION,
         };
 
         let amplifier = if self.has_amplifier {
@@ -85,31 +90,19 @@ impl CommandExecutor for GiveExecutor {
                 continue;
             };
 
-            let should_skip = living
-                .get_effect(effect)
-                .is_some_and(|existing| existing.amplifier >= amplifier);
+            let new_effect = Effect {
+                effect_type: effect,
+                duration: duration_ticks,
+                amplifier,
+                ambient: false,
+                show_particles: !hide_particles,
+                show_icon: !hide_particles,
+                blend: false,
+            };
 
-            if !should_skip {
-                let new_effect = Effect {
-                    effect_type: effect,
-                    duration: duration_ticks,
-                    amplifier,
-                    ambient: false,
-                    show_particles: !hide_particles,
-                    show_icon: true,
-                    blend: false,
-                };
-
-                let applied = if let Some(player) = target.get_player() {
-                    player.add_effect(new_effect)
-                } else {
-                    living.add_effect(new_effect)
-                };
-
-                if applied {
-                    last_target = Some(target.as_ref());
-                    successes += 1;
-                }
+            if living.add_effect_with_source(new_effect, context.source.entity.as_deref()) {
+                last_target = Some(target.as_ref());
+                successes += 1;
             }
         }
 
@@ -128,7 +121,11 @@ impl CommandExecutor for GiveExecutor {
                 TextComponent::translate_cross(
                     translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
                     translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_SINGLE,
-                    [translation_name, last_target.unwrap().get_display_name()],
+                    [
+                        translation_name,
+                        last_target.unwrap().get_display_name(),
+                        TextComponent::text((duration_ticks / 20).to_string()),
+                    ],
                 ),
                 true,
             );
@@ -137,7 +134,11 @@ impl CommandExecutor for GiveExecutor {
                 TextComponent::translate_cross(
                     translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
                     translation::java::COMMANDS_EFFECT_GIVE_SUCCESS_MULTIPLE,
-                    [translation_name, TextComponent::text(successes.to_string())],
+                    [
+                        translation_name,
+                        TextComponent::text(successes.to_string()),
+                        TextComponent::text((duration_ticks / 20).to_string()),
+                    ],
                 ),
                 true,
             );
@@ -280,7 +281,7 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         PermissionDefault::Op(PermissionLvl::Two),
     ));
 
-    let seconds_node = argument("seconds", IntegerArgumentType::new(0, 1_000_000))
+    let seconds_node = argument("seconds", IntegerArgumentType::new(1, 1_000_000))
         .executes(GiveExecutor {
             duration: Duration::Specified,
             has_amplifier: false,

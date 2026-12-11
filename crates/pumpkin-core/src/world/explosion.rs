@@ -889,20 +889,85 @@ impl<'a> Explosion<'a> {
 
     /// Vanilla `ServerExplosion.explode`: returns the count of affected positions, also for `Keep`.
     pub fn explode(&self, world: &Arc<World>) -> u32 {
-        // TODO vanilla passes the source entity with the event. `Explosion` has no source yet.
-        world.emit_game_event(
-            pumpkin_data::game_event::GameEvent::Explode.name(),
-            self.pos,
+        self.explode_inner(world).unwrap_or(0)
+    }
+
+    fn fire_entity_explode_event(
+        &self,
+        world: &Arc<World>,
+        blocks: Vec<BlockPos>,
+    ) -> Option<Vec<BlockPos>> {
+        let Some(source) = self.source else {
+            return Some(blocks);
+        };
+        let Some(server) = world.server.upgrade() else {
+            return Some(blocks);
+        };
+        let yield_rate = if self.power > 0.0 {
+            1.0 / self.power
+        } else {
+            1.0
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
+                world.clone(),
+                source.get_entity().entity_id,
+                self.pos,
+                yield_rate,
+                blocks,
+            ),
         );
+        (!event.cancelled).then_some(event.affected_blocks)
+    }
+
+    fn fire_block_explode_event(
+        &self,
+        world: &Arc<World>,
+        blocks: Vec<BlockPos>,
+    ) -> Option<Vec<BlockPos>> {
+        let Some(server) = world.server.upgrade() else {
+            return Some(blocks);
+        };
+        let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
+        let yield_rate = if self.power > 0.0 {
+            1.0 / self.power
+        } else {
+            1.0
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
+                world.clone(),
+                center_pos,
+                yield_rate,
+                blocks,
+            ),
+        );
+        (!event.cancelled).then_some(event.affected_blocks)
+    }
+
+    /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
+    pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
         // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
-        let blocks = self.get_blocks_to_destroy(world, &chunks);
+        let candidate_blocks = self.get_blocks_to_destroy(world, &chunks);
+        let blocks = if self.source.is_some() {
+            self.fire_entity_explode_event(world, candidate_blocks)?
+        } else {
+            self.fire_block_explode_event(world, candidate_blocks)?
+        };
+
+        world.emit_game_event(
+            pumpkin_data::game_event::GameEvent::Explode.name(),
+            self.pos,
+        );
         self.damage_entities(world, &chunks);
         drop(chunks);
 
-        match self.block_interaction {
+        let count = match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
             BlockInteraction::TriggerBlock => {
                 for pos in &blocks {
@@ -920,20 +985,6 @@ impl<'a> Explosion<'a> {
                 blocks.len() as u32
             }
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
-                let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
-                let yield_rate = if self.power > 0.0 {
-                    1.0 / self.power
-                } else {
-                    1.0
-                };
-                if world.cancelled_by_plugin(|| {
-                    crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
-                        center_pos, yield_rate,
-                    )
-                }) {
-                    return 0;
-                }
-
                 let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
                 let base_params = LootContextParameters {
                     explosion_radius: decay_drops.then_some(self.power),
@@ -985,7 +1036,8 @@ impl<'a> Explosion<'a> {
                 // TODO: fire
                 blocks.len() as u32
             }
-        }
+        };
+        Some(count)
     }
 }
 

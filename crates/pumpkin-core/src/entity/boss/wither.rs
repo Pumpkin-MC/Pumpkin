@@ -401,12 +401,6 @@ impl WitherEntity {
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
 
-        if world.level_info.load().difficulty == Difficulty::Peaceful {
-            self.remove_all_bossbar(&world);
-            entity.remove();
-            return false;
-        }
-
         if !entity.is_alive() || self.mob_entity.living_entity.health.load() <= 0.0 {
             self.remove_all_bossbar(&world);
             return false;
@@ -438,7 +432,7 @@ impl WitherEntity {
                 );
 
                 if !entity.silent.load(Ordering::Relaxed) {
-                    world.sync_world_event(
+                    world.sync_global_world_event(
                         WorldEvent::SoundWitherBossSpawn,
                         entity.block_pos.load(),
                         0,
@@ -601,6 +595,10 @@ impl Mob for WitherEntity {
     }
 
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
+        false
+    }
+
+    fn mob_can_use_portal(&self) -> bool {
         false
     }
 

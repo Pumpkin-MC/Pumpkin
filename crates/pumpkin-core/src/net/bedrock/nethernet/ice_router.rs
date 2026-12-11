@@ -11,7 +11,8 @@ use tokio_util::sync::CancellationToken;
 use tracing::trace;
 
 use super::discovery::{
-    Packet as DiscoveryPacket, decode_packet, encode_discovery_response, encode_message,
+    Packet as DiscoveryPacket, decode_packet, encode_acknowledgement, encode_discovery_response,
+    encode_message, encode_reliable_message,
 };
 use super::ice_socket::IceSocket;
 use crate::server::Server;
@@ -223,7 +224,28 @@ async fn handle_unroutable(
                 let _ = public.send_to(&response, remote).await;
             }
         }
-        DiscoveryPacket::Message { .. } => {}
+        DiscoveryPacket::Reliable {
+            sender_id,
+            recipient_id,
+            nonce,
+            sequence,
+            data,
+        } if recipient_id == server_guid => {
+            if let Ok(ack) = encode_acknowledgement(server_guid, sender_id, nonce, sequence) {
+                let _ = public.send_to(&ack, remote).await;
+            }
+            if data.eq_ignore_ascii_case("ping") {
+                trace!(%remote, sender_id, "Received reliable NetherNet Ping signal on ICE UDP socket");
+                if let Ok(response) =
+                    encode_reliable_message(server_guid, sender_id, nonce, sequence, "Pong")
+                {
+                    let _ = public.send_to(&response, remote).await;
+                }
+            }
+        }
+        DiscoveryPacket::Message { .. }
+        | DiscoveryPacket::Reliable { .. }
+        | DiscoveryPacket::Acknowledgement { .. } => {}
     }
 }
 

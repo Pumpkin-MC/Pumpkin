@@ -1,32 +1,30 @@
 use std::sync::{
-    Arc, Mutex,
-    atomic::{AtomicBool, AtomicI32, AtomicU8, Ordering},
+    Arc,
+    atomic::{AtomicU8, Ordering},
 };
 use uuid::Uuid;
 
 use pumpkin_data::{
     BlockState,
+    damage::DamageType,
     data_component::DataComponent,
     data_component_impl::{DataComponentImpl, EquipmentSlot, ZombieNautilusVariantImpl},
-    item::Item,
     item_stack::ItemStack,
     sound::Sound,
-    tag::{self, Taggable},
     tracked_data,
     zombie_nautilus_variant::ZombieNautilusVariant,
 };
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
+use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::{
     entity::{
         Entity, EntityBase,
         ageable::{AgeableData, AgeableMob},
-        ai::{
-            goal::tempt::TemptGoal,
-            pathfinder::{Navigator, node::PathType},
-        },
+        ai::brain::{Brain, memory::PackedMemories},
         custom_sound::CustomSound,
         mob::{
             Mob, MobEntity,
@@ -35,8 +33,12 @@ use crate::{
         passive::{
             animal::Animal,
             nautilus::{
-                interact_abstract_nautilus, nautilus_can_use_slot, nautilus_equip_sound,
-                tick_abstract_nautilus,
+                AbstractNautilusData, ai, check_nautilus_restriction, consume_nautilus_food,
+                handle_nautilus_start_jump, init_abstract_nautilus_mob, interact_abstract_nautilus,
+                nautilus_can_use_slot, nautilus_equip_sound, nautilus_is_aggravated,
+                nautilus_is_food, nautilus_is_mob_controlled, nautilus_requires_custom_persistence,
+                on_nautilus_damaged, open_nautilus_inventory_screen, set_nautilus_dashing,
+                tick_abstract_nautilus, travel_in_water_abstract_nautilus,
             },
             tamable::{TamableAnimal, TamableData},
         },
@@ -47,58 +49,35 @@ use crate::{
 
 pub struct ZombieNautilusEntity {
     pub mob_entity: MobEntity,
-    pub ageable_data: AgeableData,
-    pub tamable_data: TamableData,
-    pub is_dashing: AtomicBool,
-    pub dash_cooldown: AtomicI32,
-    pub inventory: Mutex<Vec<ItemStack>>,
+    data: AbstractNautilusData,
     pub variant: AtomicU8,
 }
 
 impl ZombieNautilusEntity {
     #[must_use]
     pub fn new(entity: Entity) -> Arc<Self> {
-        let mut mob_entity = MobEntity::new(entity);
-        let navigator = mob_entity
-            .navigator
-            .get_mut()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        *navigator = Navigator::water_bound(false);
-        navigator.set_pathfinding_malus(PathType::Water, 0.0);
-
+        let mob_entity = init_abstract_nautilus_mob(MobEntity::new(entity));
         let nautilus = Arc::new(Self {
             mob_entity,
-            ageable_data: AgeableData::default(),
-            tamable_data: TamableData::default(),
-            is_dashing: AtomicBool::new(false),
-            dash_cooldown: AtomicI32::new(0),
-            inventory: Mutex::new(vec![ItemStack::new(0, &Item::AIR); 9]),
+            data: AbstractNautilusData::default(),
             variant: AtomicU8::new(ZombieNautilusVariant::default().id()),
         });
-
-        nautilus.mob_entity.goals_selector.add_goal(
-            1,
-            Box::new(TemptGoal::with_tag(
-                0.9,
-                &tag::Item::MINECRAFT_NAUTILUS_FOOD,
-                false,
-            )),
-        );
-
+        nautilus.mob_entity.with_brain(nautilus.as_ref(), |_| {});
         nautilus
     }
 
     #[must_use]
     pub fn is_dashing(&self) -> bool {
-        self.is_dashing.load(Ordering::Relaxed)
+        self.data.is_dashing.load(Ordering::Relaxed)
     }
 
     pub fn set_dashing(&self, dashing: bool) {
-        self.is_dashing.store(dashing, Ordering::Relaxed);
-        self.mob_entity
-            .living_entity
-            .entity
-            .set_synced_data(tracked_data::zombie_nautilus::DASH, dashing);
+        set_nautilus_dashing(
+            self.get_entity(),
+            &self.data,
+            tracked_data::zombie_nautilus::DASH,
+            dashing,
+        );
     }
 
     pub fn set_variant(&self, variant: ZombieNautilusVariant) {
@@ -139,21 +118,11 @@ impl ZombieNautilusEntity {
             Sound::EntityZombieNautilusDashReadyLand
         }
     }
-
-    fn is_mob_controlled(&self) -> bool {
-        self.mob_entity
-            .first_passenger()
-            .is_some_and(|passenger| passenger.get_mob().is_some())
-    }
-
-    fn is_aggravated(&self) -> bool {
-        self.mob_entity.get_target().is_some()
-    }
 }
 
 impl AgeableMob for ZombieNautilusEntity {
     fn get_ageable_data(&self) -> &AgeableData {
-        &self.ageable_data
+        &self.data.ageable_data
     }
 
     fn can_be_a_baby(&self) -> bool {
@@ -171,13 +140,11 @@ impl Animal for ZombieNautilusEntity {
     }
 
     fn is_food(&self, item_stack: &ItemStack) -> bool {
-        if self.is_tame() {
-            item_stack.item.has_tag(&tag::Item::MINECRAFT_NAUTILUS_FOOD)
-        } else {
-            item_stack
-                .item
-                .has_tag(&tag::Item::MINECRAFT_NAUTILUS_TAMING_ITEMS)
-        }
+        nautilus_is_food(self, item_stack)
+    }
+
+    fn use_player_item(&self, player: &Arc<Player>, item_stack: &mut ItemStack) {
+        consume_nautilus_food(player, item_stack);
     }
 
     fn can_mate(&self, _partner: &dyn EntityBase) -> bool {
@@ -187,7 +154,7 @@ impl Animal for ZombieNautilusEntity {
 
 impl TamableAnimal for ZombieNautilusEntity {
     fn get_tamable_data(&self) -> &TamableData {
-        &self.tamable_data
+        &self.data.tamable_data
     }
 }
 
@@ -230,24 +197,42 @@ impl Mob for ZombieNautilusEntity {
         &self.mob_entity
     }
 
+    fn make_brain(&self, packed: &PackedMemories) -> Brain {
+        ai::make_zombie_nautilus_brain(self, packed)
+    }
+
+    fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
+        self.mob_entity.tick_brain(self);
+        ai::update_activity(self);
+        check_nautilus_restriction(self);
+    }
+
     fn sun_protection_slot(&self) -> EquipmentSlot {
         EquipmentSlot::BODY
+    }
+
+    fn get_walk_target_value_in(&self, _pos: &BlockPos, _level: &dyn SpawnRuleLevel) -> f32 {
+        0.0
     }
 
     fn mob_is_pushed_by_fluids(&self) -> bool {
         false
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
+    fn travel_in_water(&self, caller: &dyn EntityBase, _gravity: f64, _falling: bool) {
+        travel_in_water_abstract_nautilus(self, caller);
+    }
+
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
     }
 
     fn can_be_leashed(&self) -> bool {
-        !self.is_aggravated() && !self.is_mob_controlled()
+        !nautilus_is_aggravated(self) && !nautilus_is_mob_controlled(self)
     }
 
     fn requires_custom_persistence(&self) -> bool {
-        self.get_entity().has_vehicle() || self.is_tame()
+        nautilus_requires_custom_persistence(self)
     }
 
     fn remove_when_far_away(&self, _distance_sq: f64) -> bool {
@@ -264,6 +249,25 @@ impl Mob for ZombieNautilusEntity {
 
     fn mob_controlling_passenger(&self) -> Option<Arc<dyn EntityBase>> {
         self.saddled_controlling_passenger(None)
+    }
+
+    fn mob_can_jump(&self) -> bool {
+        self.is_saddled()
+    }
+
+    fn mob_handle_start_jump(&self, _jump_scale: i32) {
+        handle_nautilus_start_jump(
+            self,
+            &self.data.dash_cooldown,
+            self.get_dash_sound(),
+            |dashing| {
+                self.set_dashing(dashing);
+            },
+        );
+    }
+
+    fn mob_open_custom_inventory_screen(&self, player: &Arc<Player>) -> bool {
+        open_nautilus_inventory_screen(self, &self.data.inventory, player)
     }
 
     fn can_dispenser_equip_into_slot(&self, slot: &EquipmentSlot) -> bool {
@@ -294,6 +298,16 @@ impl Mob for ZombieNautilusEntity {
 
     fn mob_play_step_sound(&self, _pos: &BlockPos, _state: &BlockState) {}
 
+    fn on_damage_with_context(
+        &self,
+        _damage_type: DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        on_nautilus_damaged(self, source, cause);
+        true
+    }
+
     fn mob_init_data_tracker(&self) {
         let entity = self.get_entity();
         entity.set_synced_data(tracked_data::zombie_nautilus::DASH, self.is_dashing());
@@ -311,6 +325,7 @@ impl Mob for ZombieNautilusEntity {
     ) -> Option<SpawnGroupData> {
         let biome = world.get_biome(&self.get_entity().block_pos.load());
         self.set_variant(ZombieNautilusVariant::select_for_biome(biome.registry_id));
+        ai::init_memories(self);
         self.finalize_spawn_super(group_data)
     }
 
@@ -340,18 +355,12 @@ impl Mob for ZombieNautilusEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        self.write_tamable_nbt(nbt);
-        nbt.put_int("DashCooldown", self.dash_cooldown.load(Ordering::Relaxed));
         nbt.put_string("variant", self.variant_name());
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
         self.mob_entity
             .read_legacy_saddle(nbt.get_bool("Saddled") == Some(true));
-        self.read_tamable_nbt(nbt);
-        if let Some(dash) = nbt.get_int("DashCooldown") {
-            self.dash_cooldown.store(dash, Ordering::Relaxed);
-        }
         if let Some(variant_str) = nbt.get_string("variant") {
             self.mob_set_variant_name(variant_str);
         }
@@ -359,8 +368,8 @@ impl Mob for ZombieNautilusEntity {
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
         tick_abstract_nautilus(
-            &self.mob_entity,
-            &self.dash_cooldown,
+            self,
+            &self.data.dash_cooldown,
             self.is_dashing(),
             |dashing| self.set_dashing(dashing),
             || self.get_dash_ready_sound(),
@@ -371,7 +380,7 @@ impl Mob for ZombieNautilusEntity {
         &self,
         _player: &Arc<Player>,
         _item_stack: &mut ItemStack,
-        _hand: pumpkin_util::Hand,
+        _hand: Hand,
     ) -> Option<bool> {
         self.mob_entity
             .persistence_required
@@ -386,7 +395,7 @@ impl Mob for ZombieNautilusEntity {
             item_stack,
             self.is_tame(),
             |owner| self.tame(owner),
-            || Sound::EntityZombieNautilusEat,
+            |player| self.mob_open_custom_inventory_screen(player),
         )
     }
 }
@@ -410,7 +419,6 @@ mod tests {
             &EntityType::ZOMBIE_NAUTILUS,
         ));
 
-        assert!(nautilus.sun_protection_slot() == EquipmentSlot::BODY);
         assert!(nautilus.burns_in_daylight());
         assert!(!nautilus.can_be_a_baby());
 
@@ -426,6 +434,39 @@ mod tests {
         EntityBase::write_nbt(nautilus.as_ref(), &mut written);
         assert_eq!(written.get_string("variant"), Some("minecraft:warm"));
         assert!(written.get("Age").is_none());
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn zombie_nautilus_enters_fight_activity_with_attack_target() -> TestResult {
+        use crate::entity::ai::brain::memory::types;
+        use crate::entity::passive::cow::CowEntity;
+        use pumpkin_data::environment_attribute::Activity;
+
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        let nautilus = ZombieNautilusEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.0, 60.0, 0.0),
+            &EntityType::ZOMBIE_NAUTILUS,
+        ));
+        let target = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4.0, 60.0, 0.0),
+            &EntityType::COW,
+        ));
+
+        nautilus.mob_entity.with_brain(nautilus.as_ref(), |brain| {
+            brain.set(types::ATTACK_TARGET, target as Arc<dyn EntityBase>);
+        });
+        ai::update_activity(nautilus.as_ref());
+
+        let active = nautilus.mob_entity.with_brain(nautilus.as_ref(), |brain| {
+            brain.get_active_non_core_activity()
+        });
+        assert_eq!(active, Some(Activity::Fight));
 
         world.level.shutdown().await;
         Ok(())

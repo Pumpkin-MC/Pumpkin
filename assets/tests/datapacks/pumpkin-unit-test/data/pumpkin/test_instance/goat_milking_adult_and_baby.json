@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:goat_milking_adult_and_baby",
+  "max_ticks": 20,
+  "setup_ticks": 0
+}

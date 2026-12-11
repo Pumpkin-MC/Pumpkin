@@ -202,6 +202,45 @@ fn block_entities_survive_chunk_data_resume() {
     assert_eq!(chunk_again.pending_block_entities.lock().unwrap().len(), 1);
 }
 
+// A loaded chunk that needs relighting is demoted to a proto chunk and rebuilt. The root
+// tags Pumpkin does not model must come back out of that round trip.
+#[test]
+fn preserved_tags_survive_chunk_data_resume() {
+    use crate::chunk_system::chunk_state::Chunk;
+    use pumpkin_config::lighting::LightingEngineConfig;
+    use pumpkin_nbt::tag::NbtTag;
+
+    let seed = Seed(4242);
+    let world_gen = get_world_gen(seed, Dimension::OVERWORLD, false, Vec::new(), String::new());
+
+    let mut staged = Chunk::Proto(Box::new(ProtoChunk::new(3, -2, &world_gen)));
+    staged.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(chunk_data) = staged else {
+        unreachable!()
+    };
+    let carving_mask = NbtTag::ByteArray(vec![1i8, 2, 3].into_boxed_slice());
+    chunk_data
+        .preserved_tags
+        .lock()
+        .unwrap()
+        .put("carving_mask", carving_mask.clone());
+
+    let resumed = ProtoChunk::from_chunk_data(&chunk_data, &world_gen);
+    let mut staged_again = Chunk::Proto(Box::new(resumed));
+    staged_again.upgrade_to_level_chunk(&Dimension::OVERWORLD, &LightingEngineConfig::Default);
+    let Chunk::Level(chunk_again) = staged_again else {
+        unreachable!()
+    };
+    assert_eq!(
+        chunk_again
+            .preserved_tags
+            .lock()
+            .unwrap()
+            .get("carving_mask"),
+        Some(&carving_mask)
+    );
+}
+
 // Regression test for transposed heightmaps during Noise-stage chunk resume.
 // Flat terrain cannot expose this bug, so use a sloped chunk.
 #[test]

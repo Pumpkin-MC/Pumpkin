@@ -91,9 +91,8 @@ impl BlockEntity for JukeboxBlockEntity {
             nbt.put(RECORD_ITEM_NBT_KEY, record_nbt);
         }
 
-        if self.song_length_ticks.load(Ordering::Relaxed) > 0 {
-            let ticks = self.ticks_since_song_started.load(Ordering::Relaxed);
-            nbt.put_long(TICKS_SINCE_SONG_STARTED_NBT_KEY, ticks as i64);
+        if let Some(ticks) = self.playback_position() {
+            nbt.put_long(TICKS_SINCE_SONG_STARTED_NBT_KEY, ticks);
         }
     }
 
@@ -139,6 +138,10 @@ impl BlockEntity for JukeboxBlockEntity {
 
     fn is_dirty(&self) -> bool {
         self.dirty.load(Ordering::Relaxed)
+    }
+
+    fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Relaxed);
     }
 
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
@@ -210,6 +213,15 @@ impl BlockEntity for JukeboxBlockEntity {
 }
 
 impl JukeboxBlockEntity {
+    pub(crate) fn playback_position_changed(&self, saved: &NbtCompound) -> bool {
+        self.playback_position() != saved.get_long(TICKS_SINCE_SONG_STARTED_NBT_KEY)
+    }
+
+    fn playback_position(&self) -> Option<i64> {
+        (self.song_length_ticks.load(Ordering::Relaxed) > 0)
+            .then(|| self.ticks_since_song_started.load(Ordering::Relaxed) as i64)
+    }
+
     pub const ID: &'static str = "minecraft:jukebox";
     pub const SONG_END_PADDING_TICKS: u64 = 20;
 
