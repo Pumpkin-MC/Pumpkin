@@ -162,6 +162,8 @@ impl PortalType {
                                         relative_rotation: false,
                                     });
                                 }
+                                // TODO: vanilla sends this from `ServerPlayer.teleport`, so a
+                                // cancelled teleport shows no message.
                                 player
                                     .send_client_packet(
                                         &pumpkin_protocol::java::client::play::CGameEvent::new(

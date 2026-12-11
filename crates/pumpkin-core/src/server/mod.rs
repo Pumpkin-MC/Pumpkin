@@ -1157,6 +1157,7 @@ impl Server {
     ///
     /// * `packet`: A reference to the packet to be broadcast. The packet must implement the `ClientPacket` trait.
     pub fn broadcast_packet_all<P: ClientPacket>(&self, packet: &P) {
+        // TODO: also reach `World::players_in_credits`, like vanilla's `PlayerList`.
         for world in self.worlds.load().iter() {
             world.broadcast_packet_all(packet);
         }
@@ -1201,6 +1202,7 @@ impl Server {
         if event.cancelled {
             return None;
         }
+        // TODO: also reach `World::players_in_credits`, like vanilla's `PlayerList`.
         for world in self.worlds.load().iter() {
             world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
         }
@@ -1216,6 +1218,7 @@ impl Server {
         sender_name: &TextComponent,
         target_name: Option<&TextComponent>,
     ) {
+        // TODO: also reach `World::players_in_credits`, like vanilla's `PlayerList`.
         for world in self.worlds.load().iter() {
             world.broadcast_chat_message(
                 message,

@@ -8,6 +8,9 @@ use pumpkin_macros::packet;
 
 /// Sent back by the client once the end credits concluded, so the server puts the
 /// player back into the game.
+// TODO: the protocol docs only say "a packet is sent back"; confirm it is this one, and
+// its `credits_state` values, against a real client.
+// TODO: regenerate the plugin packet bindings (pumpkin-codegen), so plugins see it.
 #[derive(PacketRead)]
 #[packet(75)]
 pub struct SShowCredits {

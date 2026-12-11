@@ -47,6 +47,8 @@ fn rotate_entity(target: &Arc<dyn EntityBase>, yaw: f32, pitch: f32) {
         entity.set_rotation(yaw, clamped_pitch);
         return;
     }
+    // TODO: vanilla sends `ClientboundPlayerRotationPacket` here, without a teleport, so no
+    // `PlayerTeleportEvent` fires.
     let pos = entity.pos.load();
     let world = entity.world.load_full();
     target.teleport_with_cause(
