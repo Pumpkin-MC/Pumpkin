@@ -529,16 +529,11 @@ impl ChunkSections {
         if min_rx > max_rx || min_rz > max_rz || min_y > max_y {
             return;
         }
-        let Some(max_rel_y) = max_y
-            .checked_sub(self.min_y)
-            .and_then(|v| usize::try_from(v).ok())
-        else {
+        // Widen before subtracting so bounds past i32 range clamp instead of skipping the scan.
+        let Ok(max_rel_y) = usize::try_from(i64::from(max_y) - i64::from(self.min_y)) else {
             return;
         };
-        let min_rel_y = min_y
-            .checked_sub(self.min_y)
-            .and_then(|v| usize::try_from(v).ok())
-            .unwrap_or(0);
+        let min_rel_y = usize::try_from(i64::from(min_y) - i64::from(self.min_y)).unwrap_or(0);
 
         let sections = self
             .block_sections
