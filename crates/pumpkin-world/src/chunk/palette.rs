@@ -952,6 +952,21 @@ impl BlockPalette {
         }
     }
 
+    /// Highest block light any state in the section emits; zero means none at all. Reads the
+    /// palette, not the 4096 blocks.
+    #[must_use]
+    pub fn max_luminance(&self) -> u8 {
+        match self {
+            Self::Homogeneous(id) => BlockState::from_id(*id).luminance,
+            Self::Heterogeneous(data) => data
+                .palette
+                .iter()
+                .map(|&id| BlockState::from_id(id).luminance)
+                .max()
+                .unwrap_or(0),
+        }
+    }
+
     /// Check if the entire chunk is filled with only air
     #[must_use]
     pub fn has_only_air(&self) -> bool {

@@ -87,7 +87,6 @@ mod recipes;
 mod registry;
 mod scoreboard_slot;
 mod screen;
-mod sdk;
 mod sound;
 mod sound_category;
 mod spawn_egg;
@@ -267,7 +266,6 @@ pub fn main() {
     }
     let build_functions: Vec<_> = if filters.is_empty() {
         wit::v0_2::main();
-        sdk::main();
         build_functions
     } else {
         build_functions
