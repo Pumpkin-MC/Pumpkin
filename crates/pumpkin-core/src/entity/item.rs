@@ -651,10 +651,23 @@ impl EntityBase for ItemEntity {
                 .expand(horizontal, vertical, horizontal);
             super::mob::game_event_listener_links(&world, false, &moved, &mut links);
         }
+        let next_tick = entity.tick_count.load(Relaxed).wrapping_add(1);
+        let on_ground = entity.on_ground.load(Relaxed);
+        let moved_block =
+            BlockPos::floored_v(entity.last_pos.load()) != BlockPos::floored_v(entity.pos.load());
+        let will_merge = !on_ground
+            || velocity.horizontal_length_squared() > 1.0e-5
+            || moved_block
+            || next_tick % 40 == 0;
+        let entities = if will_merge || world.collidable_entity_count.load(Relaxed) > 0 {
+            MERGE_DISTANCE
+        } else {
+            -1.0
+        };
         let mut reach = AuditedReach {
             bounding_box: entity.bounding_box.load(),
             motion: (horizontal, vertical),
-            entities: MERGE_DISTANCE,
+            entities,
             players: 0.0,
             block_reads: 2.0,
             route: None,

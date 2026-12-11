@@ -80,11 +80,7 @@ pub(super) fn make_brain(villager: &VillagerEntity, packed: &PackedMemories) -> 
         Schedule::Villager
     }));
     let world = villager.get_entity().world.load();
-    let game_time = world
-        .level_time
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .world_age;
+    let game_time = world.get_world_age();
     let block_pos = villager.get_entity().block_pos.load();
     brain.update_activity_from_schedule(&world, game_time, &block_pos);
     brain

@@ -64,6 +64,17 @@ impl Goal for DestroyEggGoal {
     fn controls(&self) -> Controls {
         self.step_and_destroy_block_goal.controls()
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, running: bool) -> Option<super::GoalReach> {
+        Some(super::GoalReach {
+            speed: self
+                .step_and_destroy_block_goal
+                .move_to_target_pos_goal
+                .speed,
+            changes_blocks: running,
+            ..Default::default()
+        })
+    }
 }
 
 impl Stepping for DestroyEggGoal {

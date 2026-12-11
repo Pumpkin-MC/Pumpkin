@@ -1354,11 +1354,7 @@ impl VillagerEntity {
             })
             .ok();
 
-        let game_time = world
-            .level_time
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .world_age;
+        let game_time = world.get_world_age();
         self.maybe_decay_gossip(game_time);
 
         if self.is_sleeping() && !self.check_bed_exists() {
@@ -1929,6 +1925,20 @@ impl Mob for VillagerEntity {
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         self.mob_entity.tick_brain(self);
         self.villager_ai_step();
+    }
+
+    fn has_audited_tick(&self) -> bool {
+        !self.is_trading.load(Ordering::Relaxed) && !self.is_sleeping() && work_observer().is_none()
+    }
+
+    fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        Some(crate::entity::ai::goal::GoalReach {
+            entities: 48.0,
+            players: 48.0,
+            speed: 1.0,
+            changes_blocks: true,
+            links: Vec::new(),
+        })
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {

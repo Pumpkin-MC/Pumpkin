@@ -42,16 +42,13 @@ pub fn create(
                 tick.state.erase(memory_type.id());
                 return true;
             };
-            let exists = {
-                let mut pois = poi_level
-                    .portal_poi
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                pois.exists(&pos, &poi_type)
-            };
+            let actual_type = poi_level.poi_get_type(&pos);
+            let exists = actual_type.is_some_and(&poi_type);
             if !exists {
                 tick.state.erase(memory_type.id());
-            } else if bed_is_occupied(&poi_level, pos, tick.mob) {
+            } else if actual_type == Some(PoiType::Home)
+                && bed_is_occupied(&poi_level, pos, tick.mob)
+            {
                 tick.state.erase(memory_type.id());
                 if !bed_is_occupied_by_villager(&poi_level, pos) {
                     poi_level

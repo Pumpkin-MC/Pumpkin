@@ -28,19 +28,21 @@ impl Sensor for NearestLivingEntitySensor {
             .load()
             .expand(follow_range, follow_range, follow_range);
         let position = body.pos.load();
-        let mut nearby: Vec<Arc<dyn EntityBase>> = tick
+        let mut keyed: Vec<(f64, Arc<dyn EntityBase>)> = tick
             .world
             .get_all_at_box(&search)
             .into_iter()
-            .filter(|entity| {
-                entity.get_entity().entity_id != body.entity_id && is_living_alive(entity.as_ref())
+            .filter_map(|entity| {
+                (entity.get_entity().entity_id != body.entity_id
+                    && is_living_alive(entity.as_ref()))
+                .then(|| {
+                    let d2 = position.squared_distance_to_vec(&entity.get_entity().pos.load());
+                    (d2, entity)
+                })
             })
             .collect();
-        nearby.sort_by(|a, b| {
-            position
-                .squared_distance_to_vec(&a.get_entity().pos.load())
-                .total_cmp(&position.squared_distance_to_vec(&b.get_entity().pos.load()))
-        });
+        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        let nearby: Vec<Arc<dyn EntityBase>> = keyed.into_iter().map(|(_, e)| e).collect();
         tick.state
             .set(types::NEAREST_LIVING_ENTITIES, nearby.clone());
         tick.state.set(

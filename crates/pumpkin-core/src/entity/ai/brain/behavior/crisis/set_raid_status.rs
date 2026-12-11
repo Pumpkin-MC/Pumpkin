@@ -20,6 +20,9 @@ pub fn create() -> OneShot {
         if tick.mob.get_random().random_range(0..20) != 0 {
             return false;
         }
+        if !tick.world.has_active_raids() {
+            return true;
+        }
         let pos = tick.mob.get_entity().block_pos.load();
         let raid = {
             let raids = tick

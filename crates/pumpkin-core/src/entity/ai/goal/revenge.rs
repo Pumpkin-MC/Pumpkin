@@ -216,4 +216,19 @@ impl Goal for RevengeGoal {
     fn controls(&self) -> Controls {
         self.track_target_goal.controls()
     }
+
+    fn tick_reach(&self, mob: &dyn Mob, _running: bool) -> Option<super::GoalReach> {
+        let mut reach = super::GoalReach::default();
+        if self.alert_others || self.alarm_when.is_some() {
+            reach.entities = mob
+                .get_mob_entity()
+                .living_entity
+                .get_attribute_value(&pumpkin_data::attributes::Attributes::FOLLOW_RANGE)
+                .max(0.0);
+        }
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            reach.links.push(target.get_entity().entity_id);
+        }
+        Some(reach)
+    }
 }

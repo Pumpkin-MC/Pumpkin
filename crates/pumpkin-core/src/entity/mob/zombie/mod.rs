@@ -145,6 +145,11 @@ impl ZombieEntityBase {
         self.can_break_doors.load(Ordering::Relaxed)
     }
 
+    #[must_use]
+    pub fn is_converting(&self) -> bool {
+        self.drowning.is_converting()
+    }
+
     pub fn set_can_break_doors(&self, can_break_doors: bool, mob: &dyn Mob) {
         let mut navigator = self
             .mob_entity

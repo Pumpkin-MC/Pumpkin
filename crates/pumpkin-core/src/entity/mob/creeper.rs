@@ -169,6 +169,12 @@ impl Mob for CreeperEntity {
         }
     }
 
+    fn has_audited_tick(&self) -> bool {
+        self.current_fuse_time.load(Ordering::Relaxed) == 0
+            && !self.ignited.load(Ordering::Relaxed)
+            && self.fuse_time.load(Ordering::Relaxed) > 1
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }

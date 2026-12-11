@@ -119,7 +119,11 @@ fn place_bed(world: &Arc<World>, pos: BlockPos) {
         state.to_state_id(&Block::WHITE_BED),
         BlockFlags::empty(),
     );
-    lock(&world.portal_poi).add_poi(pos, PoiType::Home);
+    world
+        .portal_poi
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .add_poi(pos, PoiType::Home);
 }
 
 fn villager(world: &Arc<World>, x: i32, z: i32) -> Arc<VillagerEntity> {
@@ -229,7 +233,11 @@ async fn villager_profession_waits_for_status_and_respects_redirected_job_site()
     let site = GlobalPos::new(&Dimension::OVERWORLD, pos);
     let other = GlobalPos::new(&Dimension::OVERWORLD, pos.east());
     world.set_block_state(&pos, Block::COMPOSTER.default_state.id, BlockFlags::empty());
-    lock(&world.portal_poi).add(pos, "minecraft:farmer");
+    world
+        .portal_poi
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .add(pos, "minecraft:farmer");
 
     let mode = Arc::new(AtomicU8::new(0));
     let seen = Arc::new(Mutex::new(Vec::new()));
@@ -646,7 +654,10 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
                     .iter()
                     .all(|(entity_id, _)| *entity_id != id)
             );
-            let mut pois = lock(&world.portal_poi);
+            let mut pois = world
+                .portal_poi
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert!(pois.acquire_ticket(&bed));
             pois.release(&bed);
         } else {
@@ -664,7 +675,10 @@ async fn villager_birth_veto_releases_bed_and_keeps_parent_cooldown() -> TestRes
                 lock(&observations.statuses).last(),
                 Some(&(id, EntityStatus::LoveHearts as i8))
             );
-            let mut pois = lock(&world.portal_poi);
+            let mut pois = world
+                .portal_poi
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             assert_eq!(pois.acquire_ticket(&bed), !committed);
             if !committed {
                 pois.release(&bed);

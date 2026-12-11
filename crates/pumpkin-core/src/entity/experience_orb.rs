@@ -242,13 +242,18 @@ impl EntityBase for ExperienceOrbEntity {
         let world = entity.world.load();
         let fluid_push = super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
+        let entities = if world.collidable_entity_count.load(Ordering::Relaxed) > 0 {
+            0.0
+        } else {
+            -1.0
+        };
         let mut reach = AuditedReach {
             bounding_box: entity.bounding_box.load(),
             motion: (
                 velocity.x.hypot(velocity.z) + fluid_push,
                 velocity.y.abs() + self.get_gravity() + SURFACE_UPWARD_ACCELERATION + fluid_push,
             ),
-            entities: 0.0,
+            entities,
             players: 0.0,
             block_reads: 2.0,
             route: None,

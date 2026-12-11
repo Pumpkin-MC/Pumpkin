@@ -34,14 +34,7 @@ pub fn create() -> OneShot {
             let Some(pos) = tick.state.get(types::JOB_SITE).copied() else {
                 return false;
             };
-            let poi_type = {
-                let mut pois = tick
-                    .world
-                    .portal_poi
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                pois.get_type(&pos.pos)
-            };
+            let poi_type = tick.world.poi_get_type(&pos.pos);
             let Some(poi_type) = poi_type else {
                 return true;
             };

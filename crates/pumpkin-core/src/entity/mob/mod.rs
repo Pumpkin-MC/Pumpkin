@@ -1687,6 +1687,9 @@ impl MobEntity {
         let mut goals = GoalReach::default();
         GoalSelector::tick_reach(&self.goals_selector, mob, &mut goals)?;
         GoalSelector::tick_reach(&self.target_selector, mob, &mut goals)?;
+        if let Some(brain_reach) = mob.audited_brain_reach() {
+            goals.add(brain_reach);
+        }
 
         let (route, path_length) = {
             let navigator = self
@@ -1802,6 +1805,11 @@ pub trait Mob: EntityBase + Send + Sync {
     /// Whether the species' own tick code stays within the reach `MobEntity` computes.
     fn has_audited_tick(&self) -> bool {
         false
+    }
+
+    /// Extra tick reach from a species' brain sensors and behaviors (merged with goal reach).
+    fn audited_brain_reach(&self) -> Option<GoalReach> {
+        None
     }
 
     /// How far outside its box the species' tick code spawns entities this tick.

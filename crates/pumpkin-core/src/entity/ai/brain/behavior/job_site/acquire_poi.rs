@@ -63,12 +63,7 @@ pub fn create(
                 }
                 true
             };
-            let mut pois = tick
-                .world
-                .portal_poi
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            pois.find_all_closest_first_with_type(
+            tick.world.poi_find_all_closest_first_with_type(
                 &poi_type,
                 &cache_test,
                 center,
@@ -81,14 +76,7 @@ pub fn create(
         let path = find_path_to_pois(tick.mob, &poi_positions);
         if let Some(path) = path.filter(Path::can_reach) {
             let target_pos = path.get_target();
-            let has_type = {
-                let mut pois = tick
-                    .world
-                    .portal_poi
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                pois.get_type(&target_pos).is_some()
-            };
+            let has_type = tick.world.poi_get_type(&target_pos).is_some();
             if has_type {
                 let mut pois = tick
                     .world

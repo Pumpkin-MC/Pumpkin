@@ -92,4 +92,12 @@ impl Goal for CreeperIgniteGoal {
     fn controls(&self) -> Controls {
         self.goal_control
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<super::GoalReach> {
+        let mut reach = super::GoalReach::default();
+        if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
+            reach.links.push(target.get_entity().entity_id);
+        }
+        Some(reach)
+    }
 }
