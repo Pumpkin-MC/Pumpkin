@@ -675,6 +675,8 @@ impl Server {
 
         world_to_unload.shutdown().await;
         world_to_unload.unload().await;
+        // Unload handlers can reopen regions after shutdown flushed them.
+        world_to_unload.level.flush_all_regions().await;
         // Break the Level-to-World reference after the last unload callback.
         world_to_unload.level.world_portal.store(Arc::new(None));
 
@@ -1724,10 +1726,44 @@ mod tests {
     use super::{
         AdvancedConfiguration, BasicConfiguration, Dimension, Server, TelemetryConfig, VanillaData,
     };
+    use crate::plugin::{
+        BoxFuture, EventRoHandler,
+        api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+    };
     use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
     use pumpkin_util::math::vector2::Vector2;
     use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
-    use std::{fs, path::Path, sync::Arc};
+    use std::{
+        fs,
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    struct ReopenRegionOnUnload {
+        pos: Vector2<i32>,
+        ran: AtomicBool,
+    }
+
+    impl EventRoHandler<WorldUnloadEvent> for ReopenRegionOnUnload {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a WorldUnloadEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let level = &event.world.level;
+                let root = &level.level_folder.root_folder;
+                assert_eq!(open_regions(root), 0);
+                assert!(!level.is_chunk_loaded(&self.pos));
+                assert!(level.is_chunk_generated(self.pos).await);
+                assert_eq!(open_regions(root), 1);
+                self.ran.store(true, Ordering::Relaxed);
+            })
+        }
+    }
 
     fn open_regions(world: &Path) -> usize {
         fs::read_dir("/proc/self/fd")
@@ -1758,10 +1794,22 @@ mod tests {
         .await
         .unwrap();
 
+        let pos = Vector2::new(64, 64);
+        let reopen = Arc::new(ReopenRegionOnUnload {
+            pos,
+            ran: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_nonblocking::<WorldUnloadEvent, _>(
+                reopen.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
         for retain_world in [false, true] {
             let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
             let root = world.level.level_folder.root_folder.clone();
-            let pos = Vector2::new(0, 0);
             let chunk = ChunkData::empty_sync(pos.x, pos.y);
             chunk.mark_dirty(true);
             world.level.write_chunks(vec![(pos, chunk)]).await;
@@ -1775,6 +1823,7 @@ mod tests {
             let retained = retain_world.then_some(world);
             server.unload_world("arena").await.unwrap();
 
+            assert!(reopen.ran.swap(false, Ordering::Relaxed));
             assert_eq!(open_regions(&root), 0);
             drop(retained);
             assert!(weak.upgrade().is_none());
