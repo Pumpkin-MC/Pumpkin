@@ -651,6 +651,11 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         set_thunder_change
     );
     impl_event_getter_setter!(
+        pumpkin_core::plugin::events::world::WeatherPhaseChangeEvent,
+        get_weather_phase_change,
+        set_weather_phase_change
+    );
+    impl_event_getter_setter!(
         pumpkin_core::plugin::events::world::WorldLoadEvent,
         get_world_load,
         set_world_load

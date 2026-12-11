@@ -101,6 +101,7 @@ event_kinds! {
         SpongeAbsorbEvent => SpongeAbsorb, get_sponge_absorb, set_sponge_absorb;
         WeatherChangeEvent => WeatherChange, get_weather_change, set_weather_change;
         ThunderChangeEvent => ThunderChange, get_thunder_change, set_thunder_change;
+        WeatherPhaseChangeEvent => WeatherPhaseChange, get_weather_phase_change, set_weather_phase_change;
         WorldLoadEvent => WorldLoad, get_world_load, set_world_load;
         WorldUnloadEvent => WorldUnload, get_world_unload, set_world_unload;
         ChunkPopulateEvent => ChunkPopulate, get_chunk_populate, set_chunk_populate;

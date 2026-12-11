@@ -25,7 +25,16 @@ pub struct DataFileRoot<T> {
     pub data: T,
 }
 
+/// A custom weather phase kept in `weather.dat` (a Pumpkin addition vanilla ignores).
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+pub struct SavedWeatherPhase {
+    pub id: String,
+    pub time: i32,
+    pub active: bool,
+}
+
+/// Vanilla `WeatherData`, which starts all zero.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct WeatherData {
     #[serde(rename = "rain_time", default)]
     pub rain_time: i32,
@@ -39,19 +48,12 @@ pub struct WeatherData {
     pub clear_weather_time: i32,
     #[serde(rename = "DataVersion", default)]
     pub data_version: i32,
-}
-
-impl Default for WeatherData {
-    fn default() -> Self {
-        Self {
-            rain_time: 0,
-            raining: false,
-            thundering: false,
-            thunder_time: 0,
-            clear_weather_time: -1,
-            data_version: 0,
-        }
-    }
+    #[serde(
+        rename = "pumpkin_phases",
+        default,
+        skip_serializing_if = "Vec::is_empty"
+    )]
+    pub custom_phases: Vec<SavedWeatherPhase>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -176,7 +178,26 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
                     thunder_time: c.get_int("thunder_time").unwrap_or(0),
                     raining: c.get_bool("raining").unwrap_or(false),
                     thundering: c.get_bool("thundering").unwrap_or(false),
-                    data_version: c.get_int("DataVersion").unwrap_or(0),
+                    // `DataVersion` sits next to `data`, not in it.
+                    data_version: compound
+                        .get_int("DataVersion")
+                        .or_else(|| c.get_int("DataVersion"))
+                        .unwrap_or(0),
+                    custom_phases: c
+                        .get_list("pumpkin_phases")
+                        .unwrap_or_default()
+                        .iter()
+                        .filter_map(|tag| {
+                            let NbtTag::Compound(phase) = tag else {
+                                return None;
+                            };
+                            Some(SavedWeatherPhase {
+                                id: phase.get_string("id")?.to_owned(),
+                                time: phase.get_int("time").unwrap_or(0),
+                                active: phase.get_bool("active").unwrap_or(false),
+                            })
+                        })
+                        .collect(),
                 }
             }
             Err(e) => {
@@ -191,21 +212,49 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
     }
 }
 
+/// Saves `weather.dat` through a temporary file, so a crash mid-write keeps the old one.
 pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("weather.dat");
-    let file = File::create(&path)?;
+    let temporary = dir.join(format!("weather.dat.{}.tmp", uuid::Uuid::new_v4()));
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("clear_weather_time", data.clear_weather_time);
     data_comp.put_int("rain_time", data.rain_time);
     data_comp.put_int("thunder_time", data.thunder_time);
     data_comp.put_bool("raining", data.raining);
     data_comp.put_bool("thundering", data.thundering);
+    if !data.custom_phases.is_empty() {
+        let phases = data
+            .custom_phases
+            .iter()
+            .map(|phase| {
+                let mut tag = NbtCompound::new();
+                tag.put_string("id", phase.id.clone());
+                tag.put_int("time", phase.time);
+                tag.put_bool("active", phase.active);
+                NbtTag::Compound(tag)
+            })
+            .collect();
+        data_comp.put_list("pumpkin_phases", phases);
+    }
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+
+    let write_result = (|| -> Result<(), WorldInfoError> {
+        let mut writer = BufWriter::new(File::create(&temporary)?);
+        pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
+            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
@@ -1156,5 +1205,25 @@ mod tests {
         let loaded = read_raids(dir.path());
         assert_eq!(loaded, saved);
         Ok(())
+    }
+
+    #[test]
+    fn weather_phases_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut weather = WeatherData::default();
+        weather.custom_phases.push(SavedWeatherPhase {
+            id: "blood_moon".to_owned(),
+            time: 1234,
+            active: true,
+        });
+        write_weather(dir.path(), &weather).unwrap();
+        assert_eq!(
+            read_weather(dir.path()).custom_phases,
+            weather.custom_phases
+        );
+
+        // Without phases the file stays the vanilla layout.
+        write_weather(dir.path(), &WeatherData::default()).unwrap();
+        assert!(read_weather(dir.path()).custom_phases.is_empty());
     }
 }

@@ -1713,15 +1713,41 @@ interface event {
         cancelled: bool
     }
 
+    /// What caused a weather change.
+    enum weather-cause {
+        /// The weather cycle ran out a timer.
+        natural,
+        /// The `/weather` command.
+        command,
+        /// A plugin changed the weather.
+        plugin,
+        /// Players slept through the night.
+        sleep,
+    }
+
+    /// Fired when rain starts or stops. A natural change caused by a `/weather clear`
+    /// countdown can not be cancelled.
     record weather-change-event {
         target-world: %world,
         to-weather-state: bool,
+        cause: weather-cause,
         cancelled: bool
     }
 
     record thunder-change-event {
         target-world: %world,
         to-thunder-state: bool,
+        cause: weather-cause,
+        cancelled: bool
+    }
+
+    /// Fired when a custom phase of the world's weather profile starts or ends.
+    record weather-phase-change-event {
+        target-world: %world,
+        /// The phase id from the weather profile.
+        phase: string,
+        to-active: bool,
+        cause: weather-cause,
         cancelled: bool
     }
 
@@ -2143,6 +2169,7 @@ interface event {
         tnt-prime,
         weather-change,
         thunder-change,
+        weather-phase-change,
         world-load,
         world-unload,
         async-structure-generate,
@@ -2635,6 +2662,9 @@ interface event {
 
         get-thunder-change: func() -> result<thunder-change-event>;
         set-thunder-change: func(data: thunder-change-event) -> result;
+
+        get-weather-phase-change: func() -> result<weather-phase-change-event>;
+        set-weather-phase-change: func(data: weather-phase-change-event) -> result;
 
         get-world-load: func() -> result<world-load-event>;
         set-world-load: func(data: world-load-event) -> result;

@@ -9,10 +9,13 @@ use crate::{
     pumpkin::plugin::event::{
         ChunkLoadEvent as ChunkLoadEventData, ChunkSaveEvent as ChunkSaveEventData,
         ChunkSendEvent as ChunkSendEventData, SpawnChangeEvent as SpawnChangeEventData,
-        ThunderChangeEvent as ThunderChangeEventData, WeatherChangeEvent as WeatherChangeEventData,
+        ThunderChangeEvent as ThunderChangeEventData, WeatherCause as WitWeatherCause,
+        WeatherChangeEvent as WeatherChangeEventData,
+        WeatherPhaseChangeEvent as WeatherPhaseChangeEventData,
         WorldLoadEvent as WorldLoadEventData, WorldUnloadEvent as WorldUnloadEventData,
     },
 };
+use pumpkin_core::plugin::api::events::world::weather_change::WeatherCause;
 use pumpkin_core::plugin::world::{
     chunk_load::ChunkLoad, chunk_save::ChunkSave, chunk_send::ChunkSend,
     spawn_change::SpawnChangeEvent,
@@ -211,6 +214,7 @@ impl ToFromWasmEvent
         Self::Wit {
             target_world,
             to_weather_state: self.to_weather_state,
+            cause: to_wit_cause(self.cause),
             cancelled: self.cancelled,
         }
     }
@@ -219,6 +223,7 @@ impl ToFromWasmEvent
         Self {
             world: consume_world(state, &data.target_world),
             to_weather_state: data.to_weather_state,
+            cause: from_wit_cause(data.cause),
             cancelled: data.cancelled,
         }
     }
@@ -237,6 +242,7 @@ impl ToFromWasmEvent
         Self::Wit {
             target_world,
             to_thunder_state: self.to_thunder_state,
+            cause: to_wit_cause(self.cause),
             cancelled: self.cancelled,
         }
     }
@@ -245,8 +251,57 @@ impl ToFromWasmEvent
         Self {
             world: consume_world(state, &data.target_world),
             to_thunder_state: data.to_thunder_state,
+            cause: from_wit_cause(data.cause),
             cancelled: data.cancelled,
         }
+    }
+}
+
+impl ToFromWasmEvent
+    for pumpkin_core::plugin::api::events::world::weather_change::WeatherPhaseChangeEvent
+{
+    type Wit = WeatherPhaseChangeEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.world.clone())
+            .expect("failed to add world resource");
+
+        Self::Wit {
+            target_world,
+            phase: self.phase.clone(),
+            to_active: self.to_active,
+            cause: to_wit_cause(self.cause),
+            cancelled: self.cancelled,
+        }
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            world: consume_world(state, &data.target_world),
+            phase: data.phase,
+            to_active: data.to_active,
+            cause: from_wit_cause(data.cause),
+            cancelled: data.cancelled,
+        }
+    }
+}
+
+const fn to_wit_cause(cause: WeatherCause) -> WitWeatherCause {
+    match cause {
+        WeatherCause::Natural => WitWeatherCause::Natural,
+        WeatherCause::Command => WitWeatherCause::Command,
+        WeatherCause::Plugin => WitWeatherCause::Plugin,
+        WeatherCause::Sleep => WitWeatherCause::Sleep,
+    }
+}
+
+const fn from_wit_cause(cause: WitWeatherCause) -> WeatherCause {
+    match cause {
+        WitWeatherCause::Natural => WeatherCause::Natural,
+        WitWeatherCause::Command => WeatherCause::Command,
+        WitWeatherCause::Plugin => WeatherCause::Plugin,
+        WitWeatherCause::Sleep => WeatherCause::Sleep,
     }
 }
 

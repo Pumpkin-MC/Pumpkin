@@ -541,11 +541,7 @@ impl Animal for FoxEntity {
 
 /// Vanilla `Level.isThundering`.
 fn is_thundering(world: &World) -> bool {
-    let weather = world
-        .weather
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    weather.thunder_level * weather.rain_level > 0.9
+    world.is_thundering()
 }
 
 impl Mob for FoxEntity {
