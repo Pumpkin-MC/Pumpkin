@@ -16,7 +16,7 @@ pub mod test_loader;
 pub mod trade_loader;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -27,10 +27,7 @@ use pumpkin_world::world_info::{
     feature_flags,
 };
 use rayon::prelude::*;
-use std::sync::{
-    Arc, Mutex, RwLock,
-    atomic::{AtomicU64, Ordering},
-};
+use std::sync::{Arc, Mutex, RwLock};
 use tracing::{info, warn};
 
 use pumpkin_data::damage::DamageType;

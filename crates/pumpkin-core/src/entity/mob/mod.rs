@@ -161,7 +161,8 @@ pub struct MobEntity {
     pub target_selector: GoalSelector,
     /// Move and look controls lock this while held, so never lock a control while holding it.
     pub navigator: std::sync::Mutex<Navigator>,
-    pending_navigation_updates: crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
+    pub(in crate::entity) pending_navigation_updates:
+        crossbeam::queue::SegQueue<(BlockPos, Uuid, u64)>,
     has_active_nav: AtomicBool,
     pub target: std::sync::Mutex<Option<Weak<dyn EntityBase>>>,
     // Opt-in species initialize their brain before exposing the mob.
@@ -580,7 +581,7 @@ impl MobEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.apply_navigation_updates(&mut navigator);
-            if mob.ticks_navigation() {
+            let target = if mob.ticks_navigation() {
                 navigator.tick(&self.living_entity)
             } else {
                 None

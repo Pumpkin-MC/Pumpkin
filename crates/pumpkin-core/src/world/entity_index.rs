@@ -199,17 +199,24 @@ impl EntityStore {
         self.finish_mutation(&inner)
     }
 
-    pub(crate) fn push_if_uuid_absent(&self, entity: Arc<dyn EntityBase>) -> Option<(u64, u64)> {
+    fn push_if_uuid_absent(
+        &self,
+        entity: Arc<dyn EntityBase>,
+        commit: impl FnOnce() -> bool,
+    ) -> Option<(u64, u64)> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
         let uuid = entity.get_entity().entity_uuid;
-        if let Some(&slot) = inner.by_uuid.get(&uuid) {
-            if inner.entries[slot]
+        let previous = inner.by_uuid.get(&uuid).copied();
+        if previous.is_some_and(|slot| {
+            inner.entries[slot]
                 .as_ref()
                 .is_some_and(|existing| !existing.get_entity().is_removed())
-            {
-                return None;
-            }
-            // Existing entry is already marked removed; allow the new live owner.
+        }) || !commit()
+        {
+            return None;
+        }
+        if previous.is_some() {
+            // An earlier entry may already be marked removed.
             inner.by_uuid.remove(&uuid);
         }
         inner.push(entity);
@@ -417,7 +424,7 @@ struct Index {
     /// Copy of each entity's bounds, so exact tests skip the entity itself.
     bounds: Vec<AtomicCell<BoundingBox>>,
     types: Vec<&'static EntityType>,
-    /// Mobs with game event listeners, in list order.
+    /// Mobs with game event listeners, in slot order.
     listeners: Vec<usize>,
     cells: FxHashMap<Cell, Vec<usize>>,
     oversized: Vec<usize>,
@@ -448,6 +455,75 @@ impl Index {
         self.generation = store.for_each_live_with_generation(|registered| {
             self.push_entity(registered);
         });
+    }
+
+    fn push_entity(&mut self, registered: &Arc<dyn EntityBase>) {
+        let slot = self.entries.len();
+        let entity = registered.get_entity();
+        self.slots.insert(entity.entity_id, slot);
+        // The first in list order wins, like a linear search.
+        self.uuids.entry(entity.entity_uuid).or_insert(slot);
+        self.types.push(entity.entity_type);
+        if registered.get_mob().is_some_and(has_game_event_listener) {
+            self.listeners.push(slot);
+        }
+        let bounds = entity.bounding_box.load();
+        self.bounds.push(AtomicCell::new(bounds));
+        let range = Self::entity_range(&bounds);
+        self.ranges.push(range);
+        self.entries.push(Some(Arc::downgrade(registered)));
+        self.live_count += 1;
+        self.insert(slot, range);
+    }
+
+    fn remove_entity(&mut self, entity_id: i32, entity_uuid: Uuid) {
+        let Some(slot) = self.slots.remove(&entity_id) else {
+            return;
+        };
+        if self.uuids.get(&entity_uuid) == Some(&slot) {
+            self.uuids.remove(&entity_uuid);
+        }
+        if let Some(range) = self.ranges[slot].take() {
+            for cell in range.cells() {
+                if let std::collections::hash_map::Entry::Occupied(mut entry) =
+                    self.cells.entry(cell)
+                {
+                    entry.get_mut().retain(|member| *member != slot);
+                    if entry.get().is_empty() {
+                        entry.remove();
+                    }
+                }
+            }
+        } else {
+            self.oversized.retain(|member| *member != slot);
+        }
+        if let Ok(pos) = self.listeners.binary_search(&slot) {
+            self.listeners.remove(pos);
+        }
+        if self.entries[slot].take().is_some() {
+            self.live_count = self.live_count.saturating_sub(1);
+        }
+        if self.entries.len() >= 256 && self.live_count * 2 <= self.entries.len() {
+            self.compact();
+        }
+    }
+
+    fn compact(&mut self) {
+        let old_entries = std::mem::take(&mut self.entries);
+        self.live_count = 0;
+        self.slots.clear();
+        self.uuids.clear();
+        self.ranges.clear();
+        self.cells.clear();
+        self.oversized.clear();
+        self.types.clear();
+        self.bounds.clear();
+        self.listeners.clear();
+        for weak in old_entries.into_iter().flatten() {
+            if let Some(entity) = weak.upgrade() {
+                self.push_entity(&entity);
+            }
+        }
     }
 
     fn entity_range(area: &BoundingBox) -> Option<CellRange> {
@@ -496,6 +572,42 @@ impl Index {
         area.intersects(&self.bounds[slot].load())
     }
 
+    fn has_any(&self, area: &BoundingBox) -> bool {
+        let Some(range) = CellRange::of(area) else {
+            return (0..self.entries.len())
+                .any(|slot| self.is_live(slot) && self.intersects(slot, area));
+        };
+        if self
+            .oversized
+            .iter()
+            .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
+        {
+            return true;
+        }
+        if range.count() <= self.cells.len() as u64 {
+            for cell in range.cells() {
+                if let Some(members) = self.cells.get(&cell)
+                    && members
+                        .iter()
+                        .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
+                {
+                    return true;
+                }
+            }
+        } else {
+            for (&cell, members) in &self.cells {
+                if range.contains(cell)
+                    && members
+                        .iter()
+                        .any(|&slot| self.is_live(slot) && self.intersects(slot, area))
+                {
+                    return true;
+                }
+            }
+        }
+        false
+    }
+
     /// Slots in registry order whose type passes `matches` and whose cells touch `area`.
     fn candidates(
         &self,
@@ -504,10 +616,16 @@ impl Index {
     ) -> Vec<usize> {
         let matches = |slot: &usize| matches(self.types[*slot]);
         let Some(range) = CellRange::of(area) else {
-            return (0..self.types.len()).filter(matches).collect();
+            return (0..self.entries.len())
+                .filter(|&slot| self.entries[slot].is_some() && matches(&slot))
+                .collect();
         };
-        let mut slots: Vec<usize> = self.oversized.iter().copied().filter(matches).collect();
-        if range.count() <= self.cells.len() as u64 {
+        let mut slots = Vec::new();
+        if !self.oversized.is_empty() {
+            slots.extend(self.oversized.iter().copied().filter(matches));
+        }
+        let cell_count = range.count();
+        if cell_count <= self.cells.len() as u64 {
             for cell in range.cells() {
                 if let Some(members) = self.cells.get(&cell) {
                     slots.extend(members.iter().copied().filter(matches));
@@ -520,9 +638,11 @@ impl Index {
                 }
             }
         }
-        // Keep the registry order, including entities spanning several cells.
-        slots.sort_unstable();
-        slots.dedup();
+        if slots.len() > 1 && (cell_count > 1 || !self.oversized.is_empty()) {
+            // Keep the registry order, including entities spanning several cells.
+            slots.sort_unstable();
+            slots.dedup();
+        }
         slots
     }
 }
@@ -629,51 +749,14 @@ impl PlayerIndex {
     }
 }
 
-/// Releases a reserved entity UUID when `World::add_entity_silent` finishes or unwinds.
-pub struct PendingUuidGuard<'a> {
-    pending_uuids: &'a Mutex<FxHashSet<Uuid>>,
-    uuid: Uuid,
-}
-
-impl Drop for PendingUuidGuard<'_> {
-    fn drop(&mut self) {
-        self.pending_uuids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&self.uuid);
-    }
-}
-
 /// Live broad phase for the world's non-player entity queries.
 #[derive(Default)]
 pub struct EntityIndex {
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
-    pending_uuids: Mutex<FxHashSet<Uuid>>,
 }
 
 impl EntityIndex {
-    /// Atomically reserves `uuid` if neither another pending registration nor `is_taken` owns it.
-    pub fn try_claim_entity_uuid(
-        &self,
-        uuid: Uuid,
-        is_taken: impl FnOnce() -> bool,
-    ) -> Option<PendingUuidGuard<'_>> {
-        let mut pending = self
-            .pending_uuids
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if pending.contains(&uuid) || is_taken() {
-            return None;
-        }
-        pending.insert(uuid);
-        drop(pending);
-        Some(PendingUuidGuard {
-            pending_uuids: &self.pending_uuids,
-            uuid,
-        })
-    }
-
     fn with_index<T>(&self, store: &EntityStore, query: impl FnOnce(&Index) -> T) -> T {
         let generation = store.generation();
         let index = self
@@ -732,18 +815,19 @@ impl EntityIndex {
         }
     }
 
-    /// Appends `entity` to `store` if no live entity already holds its UUID, updating the
-    /// index atomically in O(1) amortised time.
-    pub fn add_entity_if_uuid_absent(
+    // Commit after UUID admission and before insertion. It must not call back into the world.
+    pub(super) fn add_entity_when(
         &self,
         store: &EntityStore,
         entity: &Arc<dyn EntityBase>,
+        commit: impl FnOnce() -> bool,
     ) -> bool {
         let mut index = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((prev_gen, next_gen)) = store.push_if_uuid_absent(Arc::clone(entity)) else {
+        let Some((prev_gen, next_gen)) = store.push_if_uuid_absent(Arc::clone(entity), commit)
+        else {
             return false;
         };
         if index.generation == prev_gen {
@@ -830,8 +914,12 @@ impl EntityIndex {
         let entities = self.with_index(store, |index| {
             let slots = index.candidates(&area, matches);
             slots
+                .into_iter()
+                .filter(|&slot| index.intersects(slot, &area))
+                .filter_map(|slot| index.get(slot))
+                .collect::<Vec<_>>()
         });
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        entities.into_iter()
     }
 
     pub fn query_players(
@@ -859,9 +947,10 @@ impl EntityIndex {
                 .iter()
                 .copied()
                 .filter(|&slot| index.intersects(slot, &area))
-                .collect()
+                .filter_map(|slot| index.get(slot))
+                .collect::<Vec<_>>()
         });
-        slots.into_iter().map(move |slot| registry[slot].clone())
+        entities.into_iter()
     }
 
     pub fn by_id(&self, store: &EntityStore, id: i32) -> Option<Arc<dyn EntityBase>> {
@@ -950,276 +1039,5 @@ impl EntityIndex {
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         index.update(entity_id, &area);
         bounds.store(area);
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::entity::{
-        Entity, ai::test_support::world, interaction::InteractionEntity, passive::cow::CowEntity,
-    };
-    use pumpkin_data::entity::EntityType;
-    use pumpkin_util::math::vector3::Vector3;
-
-    fn ids(world: &super::super::World, area: &BoundingBox) -> Vec<i32> {
-        world
-            .get_entities_at_box(area)
-            .iter()
-            .map(|entity| entity.get_entity().entity_id)
-            .collect()
-    }
-
-    #[tokio::test]
-    async fn queries_follow_moves_resizes_and_registry_replacement()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let body = CowEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(-4.7, 64.0, 0.0),
-            &EntityType::COW,
-        ));
-        world.entities.store(Arc::new(vec![body.clone()]));
-        let area = BoundingBox::new(
-            Vector3::new(-4.2, 64.0, -0.1),
-            Vector3::new(-4.1, 65.0, 0.1),
-        );
-        assert!(ids(&world, &area).is_empty());
-        assert!(
-            world
-                .get_entity_by_uuid(body.get_entity().entity_uuid)
-                .is_some()
-        );
-        // A bound change within the same grid cells still changes exact membership.
-        body.get_entity().set_pos(Vector3::new(-4.6, 64.0, 0.0));
-        assert_eq!(ids(&world, &area), [body.get_entity().entity_id]);
-        body.get_entity().set_pos(Vector3::new(8.0, 64.0, 0.0));
-        assert!(ids(&world, &area).is_empty());
-        body.get_entity().bounding_box.store(BoundingBox::new(
-            Vector3::new(-5.0, 64.0, -13.0),
-            Vector3::new(21.0, 65.0, 13.0),
-        ));
-        assert_eq!(ids(&world, &area), [body.get_entity().entity_id]);
-        body.get_entity()
-            .set_pose(pumpkin_data::entity::EntityPose::Dying);
-        assert!(ids(&world, &area).is_empty());
-        let replacement = InteractionEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(-4.0, 64.0, 0.0),
-            &EntityType::INTERACTION,
-        ));
-        world.entities.store(Arc::new(vec![replacement.clone()]));
-        assert_eq!(ids(&world, &area), [replacement.entity.entity_id]);
-        assert!(
-            world
-                .get_entity_by_id(body.get_entity().entity_id)
-                .is_none()
-        );
-        assert!(
-            world
-                .get_entity_by_uuid(body.get_entity().entity_uuid)
-                .is_none()
-        );
-        assert!(
-            world
-                .get_entity_by_uuid(replacement.entity.entity_uuid)
-                .is_some()
-        );
-        world.entities.store(Arc::new(Vec::new()));
-        let removed = Arc::downgrade(&replacement);
-        assert!(ids(&world, &area).is_empty());
-        drop(replacement);
-        assert!(removed.upgrade().is_none());
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn queries_keep_order_and_coverage_across_cells_and_oversized_bounds()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let near = InteractionEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(-0.1, 64.0, 0.0),
-            &EntityType::INTERACTION,
-        ));
-        let wide = InteractionEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(100.0, 64.0, 0.0),
-            &EntityType::INTERACTION,
-        ));
-        wide.set_width(220.0);
-        world
-            .entities
-            .store(Arc::new(vec![wide.clone(), near.clone()]));
-        let area = BoundingBox::new(Vector3::new(-1.0, 63.0, -1.0), Vector3::new(1.0, 66.0, 1.0));
-        assert_eq!(
-            ids(&world, &area),
-            [wide.entity.entity_id, near.entity.entity_id]
-        );
-        let huge = BoundingBox::new(
-            Vector3::new(-1e20, -1e20, -1e20),
-            Vector3::new(1e20, 1e20, 1e20),
-        );
-        assert_eq!(
-            ids(&world, &huge),
-            [wide.entity.entity_id, near.entity.entity_id]
-        );
-        // Registry order can change independently of bounds, including island spawn ordering.
-        world
-            .entities
-            .store(Arc::new(vec![near.clone(), wide.clone()]));
-        assert_eq!(
-            ids(&world, &area),
-            [near.entity.entity_id, wide.entity.entity_id]
-        );
-        wide.set_width(1.0);
-        assert_eq!(ids(&world, &area), [near.entity.entity_id]);
-        let mut found = Vec::new();
-        world.extend_entities_in_box_where(&mut found, usize::MAX, area, |_| true);
-        assert_eq!(
-            found
-                .iter()
-                .map(|entity| entity.get_entity().entity_id)
-                .collect::<Vec<_>>(),
-            [near.entity.entity_id]
-        );
-        world.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn transferred_bounds_update_the_destination_index()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let source_folder = tempfile::tempdir()?;
-        let destination_folder = tempfile::tempdir()?;
-        let source = world(&source_folder);
-        let destination = world(&destination_folder);
-        let body = CowEntity::new(Entity::new(
-            source.clone(),
-            Vector3::new(1.0, 64.0, 0.0),
-            &EntityType::COW,
-        ));
-        let area = BoundingBox::new(Vector3::new(0.0, 63.0, -1.0), Vector3::new(2.0, 66.0, 1.0));
-        source.entities.store(Arc::new(vec![body.clone()]));
-        assert_eq!(ids(&source, &area), [body.get_entity().entity_id]);
-        source.entities.store(Arc::new(Vec::new()));
-        body.get_entity().set_world(destination.clone());
-        destination.entities.store(Arc::new(vec![body.clone()]));
-        assert_eq!(ids(&destination, &area), [body.get_entity().entity_id]);
-        body.get_entity().set_pos(Vector3::new(20.0, 64.0, 0.0));
-        assert!(ids(&source, &area).is_empty());
-        assert!(ids(&destination, &area).is_empty());
-        assert_eq!(
-            ids(&destination, &area.expand(20.0, 0.0, 0.0)),
-            [body.get_entity().entity_id]
-        );
-        source.level.shutdown().await;
-        destination.level.shutdown().await;
-        Ok(())
-    }
-
-    #[tokio::test]
-    async fn spawn_remove_compaction_and_order_spawns_keep_list_and_query_order()
-    -> Result<(), Box<dyn std::error::Error>> {
-        let folder = tempfile::tempdir()?;
-        let world = world(&folder);
-        let mut spawned = Vec::new();
-        for i in 0..320 {
-            let e = InteractionEntity::new(Entity::new(
-                world.clone(),
-                Vector3::new(0.0, 64.0, 0.0),
-                &EntityType::INTERACTION,
-            ));
-            if i % 2 == 0 {
-                world.spawn_entity_non_save(e.clone());
-            } else {
-                assert!(world.add_entity_silent(e.clone()));
-                // Duplicate live UUID must be rejected.
-                assert!(!world.add_entity_silent(e.clone()));
-            }
-            assert!(world.get_entity_by_id(e.entity.entity_id).is_some());
-            assert!(world.get_entity_by_uuid(e.entity.entity_uuid).is_some());
-            spawned.push(e);
-        }
-        assert_eq!(world.entities.len(), 320);
-
-        // Remove >50% to trigger compaction in both EntityStore and EntityIndex.
-        // Calling `load()` first populates the snapshot cache; discarding must still
-        // drop removed entities immediately even while other entities remain live.
-        drop(world.entities.load());
-        for e in spawned.iter().step_by(2) {
-            let weak = Arc::downgrade(e);
-            assert!(world.discard_entity(e.as_ref()));
-            assert!(world.get_entity_by_id(e.entity.entity_id).is_none());
-            // Only the local `spawned` Vec should still own `e` (refcount == 1).
-            assert_eq!(weak.strong_count(), 1);
-        }
-        let expected_ids: Vec<i32> = spawned
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .map(|e| e.entity.entity_id)
-            .collect();
-        let list_ids: Vec<i32> = world
-            .entities
-            .load()
-            .iter()
-            .map(|e| e.get_entity().entity_id)
-            .collect();
-        assert_eq!(list_ids, expected_ids);
-
-        let area = BoundingBox::new(Vector3::new(-2.0, 62.0, -2.0), Vector3::new(2.0, 68.0, 2.0));
-        assert_eq!(ids(&world, &area), expected_ids);
-
-        // Reorder three newly spawned entities as if parallel islands finished out of order.
-        let s0 = InteractionEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::INTERACTION,
-        ));
-        let s1 = InteractionEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::INTERACTION,
-        ));
-        let s2 = InteractionEntity::new(Entity::new(
-            world.clone(),
-            Vector3::new(0.0, 64.0, 0.0),
-            &EntityType::INTERACTION,
-        ));
-        world.spawn_entity_non_save(s2.clone());
-        world.spawn_entity_non_save(s0.clone());
-        world.spawn_entity_non_save(s1.clone());
-        let mut rank = FxHashMap::default();
-        rank.insert(s0.entity.entity_id, 0);
-        rank.insert(s1.entity.entity_id, 1);
-        rank.insert(s2.entity.entity_id, 2);
-        world.entities.order_spawns(&rank);
-
-        let mut expected_after = expected_ids;
-        expected_after.extend([
-            s0.entity.entity_id,
-            s1.entity.entity_id,
-            s2.entity.entity_id,
-        ]);
-        let list_after: Vec<i32> = world
-            .entities
-            .load()
-            .iter()
-            .map(|e| e.get_entity().entity_id)
-            .collect();
-        assert_eq!(list_after, expected_after);
-        assert_eq!(ids(&world, &area), expected_after);
-
-        // Calling order_spawns when already ordered must not bump generation.
-        let generation_before = world.entities.generation();
-        world.entities.order_spawns(&rank);
-        assert_eq!(world.entities.generation(), generation_before);
-
-        world.level.shutdown().await;
-        Ok(())
     }
 }

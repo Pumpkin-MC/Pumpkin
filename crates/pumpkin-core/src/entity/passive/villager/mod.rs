@@ -1928,7 +1928,7 @@ impl Mob for VillagerEntity {
     }
 
     fn has_audited_tick(&self) -> bool {
-        !self.is_trading.load(Ordering::Relaxed) && !self.is_sleeping() && work_observer().is_none()
+        !self.is_trading.load(Ordering::Relaxed) && !self.is_sleeping()
     }
 
     fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {

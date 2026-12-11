@@ -1665,6 +1665,7 @@ pub struct Entity {
     pub lava_height: AtomicCell<f64>,
     /// The entity's yaw rotation (horizontal rotation) ← →
     pub yaw: AtomicCell<f32>,
+    pub last_yaw: AtomicCell<f32>,
     /// The entity's head yaw rotation (horizontal rotation of the head)
     pub head_yaw: AtomicCell<f32>,
     /// The entity's body yaw rotation (horizontal rotation of the body)
@@ -1990,6 +1991,7 @@ impl Entity {
             sprinting: AtomicBool::new(false),
             fall_flying: AtomicBool::new(false),
             yaw: AtomicCell::new(0.0),
+            last_yaw: AtomicCell::new(0.0),
             head_yaw: AtomicCell::new(0.0),
             body_yaw: AtomicCell::new(0.0),
             pitch: AtomicCell::new(0.0),
@@ -3150,6 +3152,15 @@ impl Entity {
         suffocating
     }
 
+    pub(crate) fn clear_portal_manager(&self) {
+        if self.has_portal_manager.swap(false, Ordering::Release) {
+            *self
+                .portal_manager
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
+    }
+
     pub fn update_last_pos(&self) -> Vector3<f64> {
         let pos = self.pos.load();
         let old = self.last_pos.load();
@@ -3158,6 +3169,7 @@ impl Entity {
             self.movement.store(pos - old);
         }
         self.last_pos.store(pos);
+        self.last_yaw.store(self.yaw.load());
         old
     }
 
@@ -5226,11 +5238,11 @@ impl Entity {
         source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|e| e.get_entity().entity_id != self.entity_id);
-            new_entities
-        });
+        source_world.entity_index.remove_entity(
+            &source_world.entities,
+            self.entity_id,
+            self.entity_uuid,
+        );
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }

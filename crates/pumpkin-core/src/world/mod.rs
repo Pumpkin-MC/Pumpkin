@@ -352,6 +352,9 @@ struct PendingPortalTeleport {
 }
 
 #[repr(C)]
+type NavMobEntry = ([f64; 4], Option<Weak<dyn EntityBase>>);
+type NavMobSnapshotEntry = ([f64; 4], Weak<dyn EntityBase>);
+
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
@@ -2167,7 +2170,6 @@ impl World {
         let players = self.players.load();
         let player_count = players.len();
 
-        let suppress_parallel_light = self.level.light_engine.suppress_parallel_flush();
         let t_players = std::time::Instant::now();
         players.par_iter().for_each(|player| {
             player.tick(server);
