@@ -46,7 +46,7 @@ static MODULE: OnceLock<PreparedCableTick> = OnceLock::new();
 static STATES: OnceLock<TinStates> = OnceLock::new();
 
 struct TinStates {
-    base: u16,
+    base: pumpkin_data::RawBlockStateId,
     bare: [bool; 1 << PROPERTIES.len()],
     connected: [BlockStateId; 1 << FACING.len()],
 }
@@ -78,9 +78,10 @@ impl TinStates {
 
     fn is_bare(&self, state: BlockStateId) -> bool {
         state
-            .as_u16()
+            .as_raw()
             .checked_sub(self.base)
-            .and_then(|index| self.bare.get(usize::from(index)))
+            .and_then(|index| usize::try_from(index).ok())
+            .and_then(|index| self.bare.get(index))
             .copied()
             .unwrap_or(false)
     }

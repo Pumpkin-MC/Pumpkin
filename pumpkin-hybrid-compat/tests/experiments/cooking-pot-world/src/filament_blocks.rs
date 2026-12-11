@@ -11,7 +11,7 @@ use pumpkin_data::block_registry::{
 use pumpkin_data::client_items::ClientItem;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_registry::ItemRegistration;
-use pumpkin_data::{Block, BlockId, BlockStateId};
+use pumpkin_data::{Block, BlockId, BlockStateId, RawBlockStateId};
 use pumpkin_hybrid_compat::{
     Result,
     worldgen::filament::{AreaExecute, BlockModel, Decoration, FilamentBlock},
@@ -41,7 +41,7 @@ const BAR_CONNECTIONS: [&str; 16] = [
 ];
 
 /// The generated states Polymer hands out for a model type, in Polymer's order.
-fn usable_states(model_type: &str) -> Result<Vec<u16>> {
+fn usable_states(model_type: &str) -> Result<Vec<RawBlockStateId>> {
     if let Some(bars) = model_type.strip_prefix("bars_") {
         return bar_states(bars);
     }
@@ -58,7 +58,7 @@ fn usable_states(model_type: &str) -> Result<Vec<u16>> {
                     .map(|s| s.id)
                     .filter(move |&id| id != default)
             })
-            .map(|id| id.as_u16())
+            .map(|id| id.as_raw())
             .collect()),
         "vines" => vine_states(),
         "leaves" | "leaves_waterlogged" => leaf_states(
@@ -153,7 +153,7 @@ fn state_with(block: &Block, values: &[(&str, &str)]) -> Result<BlockStateId> {
     Ok(block.apply_properties(block.default_state.id, &properties))
 }
 
-fn vine_states() -> Result<Vec<u16>> {
+fn vine_states() -> Result<Vec<RawBlockStateId>> {
     let berries = state_with(&Block::CAVE_VINES, &[("berries", "true")])?;
     Ok([
         &Block::TWISTING_VINES,
@@ -167,11 +167,11 @@ fn vine_states() -> Result<Vec<u16>> {
             .iter()
             .filter(move |state| state.id != block.default_state.id && state.id != berries)
     })
-    .map(|state| state.id.as_u16())
+    .map(|state| state.id.as_raw())
     .collect())
 }
 
-fn leaf_states(blocks: &[&Block], waterlogged: bool) -> Result<Vec<u16>> {
+fn leaf_states(blocks: &[&Block], waterlogged: bool) -> Result<Vec<RawBlockStateId>> {
     let mut states = Vec::new();
     let wet = boolean(waterlogged);
     for block in blocks {
@@ -186,20 +186,23 @@ fn leaf_states(blocks: &[&Block], waterlogged: bool) -> Result<Vec<u16>> {
                 .filter(|state| {
                     state.id != reserved && block.apply_properties(state.id, &[water]) == state.id
                 })
-                .map(|state| state.id.as_u16()),
+                .map(|state| state.id.as_raw()),
         );
     }
     Ok(states)
 }
 
-fn copper_states(blocks: [&Block; 4], properties: &[(&str, &str)]) -> Result<Vec<u16>> {
+fn copper_states(
+    blocks: [&Block; 4],
+    properties: &[(&str, &str)],
+) -> Result<Vec<RawBlockStateId>> {
     blocks
         .into_iter()
-        .map(|block| Ok(state_with(block, properties)?.as_u16()))
+        .map(|block| Ok(state_with(block, properties)?.as_raw()))
         .collect()
 }
 
-fn sculk_states(active: bool, waterlogged: bool) -> Result<Vec<u16>> {
+fn sculk_states(active: bool, waterlogged: bool) -> Result<Vec<RawBlockStateId>> {
     let phases: &[&str] = if active {
         &["active"]
     } else {
@@ -227,14 +230,14 @@ fn sculk_states(active: bool, waterlogged: bool) -> Result<Vec<u16>> {
                 } else {
                     (&Block::SCULK_SENSOR, 3)
                 };
-                states.push(state_with(block, &properties[..count])?.as_u16());
+                states.push(state_with(block, &properties[..count])?.as_raw());
             }
         }
     }
     Ok(states)
 }
 
-fn trapdoor_states(half: &str, waterlogged: bool) -> Result<Vec<u16>> {
+fn trapdoor_states(half: &str, waterlogged: bool) -> Result<Vec<RawBlockStateId>> {
     let mut states = Vec::new();
     for facing in ["north", "east", "south", "west"] {
         for (blocks, powered) in [
@@ -283,7 +286,7 @@ fn trapdoor_states(half: &str, waterlogged: bool) -> Result<Vec<u16>> {
                             ("waterlogged", boolean(waterlogged)),
                         ],
                     )?
-                    .as_u16(),
+                    .as_raw(),
                 );
             }
         }
@@ -291,7 +294,7 @@ fn trapdoor_states(half: &str, waterlogged: bool) -> Result<Vec<u16>> {
     Ok(states)
 }
 
-fn bar_states(model: &str) -> Result<Vec<u16>> {
+fn bar_states(model: &str) -> Result<Vec<RawBlockStateId>> {
     let dry = model.strip_suffix("_waterlogged");
     let connections = BAR_CONNECTIONS
         .iter()
@@ -316,26 +319,26 @@ fn bar_states(model: &str) -> Result<Vec<u16>> {
 }
 
 /// The state Filament shows for block states without a model: `test_block[mode=fail]`.
-fn error_state() -> Result<u16> {
+fn error_state() -> Result<RawBlockStateId> {
     let block = &Block::TEST_BLOCK;
     let fail = block
         .parse_property("mode", "fail")
         .map_err(|_| "test_block sin modo fail")?;
     Ok(block
         .apply_properties(block.default_state.id, &[fail])
-        .as_u16())
+        .as_raw())
 }
 
 /// Polymer's state requests, which Filament makes per block in resource order.
 #[derive(Default)]
 struct Allocator {
-    free: HashMap<String, std::collections::VecDeque<u16>>,
-    models: HashMap<(String, BlockModel), u16>,
-    empty: HashMap<String, u16>,
+    free: HashMap<String, std::collections::VecDeque<RawBlockStateId>>,
+    models: HashMap<(String, BlockModel), RawBlockStateId>,
+    empty: HashMap<String, RawBlockStateId>,
 }
 
 impl Allocator {
-    fn slots(&mut self, model_type: &str) -> Result<&mut std::collections::VecDeque<u16>> {
+    fn slots(&mut self, model_type: &str) -> Result<&mut std::collections::VecDeque<RawBlockStateId>> {
         if !self.free.contains_key(model_type) {
             self.free
                 .insert(model_type.to_owned(), usable_states(model_type)?.into());
@@ -346,7 +349,12 @@ impl Allocator {
             .expect("pool just initialized"))
     }
 
-    fn request(&mut self, model_type: &str, model: &BlockModel, empty: bool) -> Result<u16> {
+    fn request(
+        &mut self,
+        model_type: &str,
+        model: &BlockModel,
+        empty: bool,
+    ) -> Result<RawBlockStateId> {
         if empty {
             return self.request_empty(model_type);
         }
@@ -365,7 +373,7 @@ impl Allocator {
         Ok(state)
     }
 
-    fn request_empty(&mut self, model_type: &str) -> Result<u16> {
+    fn request_empty(&mut self, model_type: &str) -> Result<RawBlockStateId> {
         if let Some(&state) = self.empty.get(model_type) {
             return Ok(state);
         }
@@ -380,7 +388,7 @@ impl Allocator {
         let state = preferred
             .and_then(|id| {
                 slots.iter().rposition(|&state| {
-                    Block::from_state_id(BlockStateId::new_or_air(state)).id == id
+                    Block::from_state_id(BlockStateId::from_raw_or_air(state)).id == id
                 })
             })
             .and_then(|index| slots.remove(index))
@@ -488,9 +496,13 @@ fn registration(block: &FilamentBlock) -> Result<BlockRegistration> {
 }
 
 /// The registered state of `key`: `default`, or `property=value` pairs.
-fn state_of(block: &'static Block, definition: &FilamentBlock, key: &str) -> Result<u16> {
+fn state_of(
+    block: &'static Block,
+    definition: &FilamentBlock,
+    key: &str,
+) -> Result<RawBlockStateId> {
     if key == "default" {
-        return Ok(block.default_state.id.as_u16());
+        return Ok(block.default_state.id.as_raw());
     }
     let mut facing = None;
     for pair in key.split(',') {
@@ -505,14 +517,14 @@ fn state_of(block: &'static Block, definition: &FilamentBlock, key: &str) -> Res
         }
     }
     let index = facing.ok_or_else(|| format!("estado {key} vacío en {}", definition.id))?;
-    Ok(block.states[index].id.as_u16())
+    Ok(block.states[index].id.as_raw())
 }
 
 /// What clients see in place of the registered blocks and their items.
 #[derive(Default)]
 pub(super) struct ClientView {
     /// Registered state and the generated state clients receive.
-    pub states: Vec<(u16, u16)>,
+    pub states: Vec<(RawBlockStateId, RawBlockStateId)>,
     /// Registered item and how clients see it.
     pub items: Vec<(u16, ClientItem)>,
 }
@@ -628,11 +640,11 @@ pub(super) fn register(
                 } else {
                     Block::AIR.default_state.id
                 }
-                .as_u16()
+                .as_raw()
             } else {
-                shown.get(&state.id.as_u16()).copied().unwrap_or(error)
+                shown.get(&state.id.as_raw()).copied().unwrap_or(error)
             };
-            view.states.push((state.id.as_u16(), masked));
+            view.states.push((state.id.as_raw(), masked));
         }
         if let Some(area) = definition.area_execute
             && area.enabled

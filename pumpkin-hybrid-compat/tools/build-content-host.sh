@@ -227,6 +227,10 @@ git -C "$checkout" apply "$compat/docs/hybrid/experiments/fabric-forgeendertech-
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-stop-destroy-after-abort.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/neoforge-entity-join-hook.patch"
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/vanilla-player-equipment-nbt.patch"
+# Optional 32-bit BlockStateId storage gated by `pumpkin-data/wide-block-state-ids` (off by default);
+# updates block_state/block_registry/client_states/generated/block, chunk palette/format, protocol
+# block updates, and core world/player/entity raw state sites for upstream rebases.
+git -C "$checkout" apply "$compat/docs/hybrid/experiments/wide-block-state-ids.patch"
 # Upstream's WASM plugin host, over the types the series changed (the recipe book packet's
 # constructor, a team's optional colour).
 git -C "$checkout" apply "$compat/docs/hybrid/experiments/pumpkin-wasm-host-compat.patch"

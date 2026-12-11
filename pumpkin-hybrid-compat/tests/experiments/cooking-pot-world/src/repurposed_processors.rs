@@ -74,7 +74,7 @@ pub(super) enum Processor {
         seed_addition: i32,
     },
     Pillar {
-        triggers: HashMap<u16, &'static BlockState>,
+        triggers: HashMap<pumpkin_data::RawBlockStateId, &'static BlockState>,
         list: String,
         direction: Direction,
         original: Option<&'static BlockState>,
@@ -99,7 +99,7 @@ pub(super) enum Processor {
     },
     TickBlocks,
     /// `ReplaceAirOnly` (`true`) and `ReplaceLiquidsOnly`, with the states they always place.
-    ReplaceOnly(bool, HashSet<u16>),
+    ReplaceOnly(bool, HashSet<pumpkin_data::RawBlockStateId>),
     WaterlogWhenReplacingWater,
     WallVine(f32),
     CeilingVine(f32, &'static BlockState),
@@ -295,7 +295,7 @@ pub(super) fn compile(
             triggers: {
                 let mut triggers = HashMap::new();
                 for entry in pillar_trigger_and_replacements {
-                    if triggers.insert(state(entry.trigger)?.id.as_u16(), state(entry.replacement)?).is_some() {
+                    if triggers.insert(state(entry.trigger)?.id.as_raw(), state(entry.replacement)?).is_some() {
                         return Err("repurposed_structures: disparador de pilar repetido".into());
                     }
                 }
@@ -364,13 +364,13 @@ pub(super) fn compile(
             blocks_to_always_place,
         } => Processor::ReplaceOnly(
             true,
-            blocks_to_always_place.into_iter().map(|block| Ok(state(block)?.id.as_u16())).collect::<Result<_>>()?,
+            blocks_to_always_place.into_iter().map(|block| Ok(state(block)?.id.as_raw())).collect::<Result<_>>()?,
         ),
         RepurposedProcessor::ReplaceLiquidsOnly {
             blocks_to_always_place,
         } => Processor::ReplaceOnly(
             false,
-            blocks_to_always_place.into_iter().map(|block| Ok(state(block)?.id.as_u16())).collect::<Result<_>>()?,
+            blocks_to_always_place.into_iter().map(|block| Ok(state(block)?.id.as_raw())).collect::<Result<_>>()?,
         ),
         RepurposedProcessor::WaterlogWhenReplacingWater {} => Processor::WaterlogWhenReplacingWater,
         RepurposedProcessor::WallVinePost { probability } => Processor::WallVine(probability),
@@ -663,7 +663,7 @@ impl Processor {
                 same
             }
             Self::Pillar { triggers, list, direction, original, length, forced } => {
-                let Some(&replacement) = triggers.get(&state.id.as_u16()) else {
+                let Some(&replacement) = triggers.get(&state.id.as_raw()) else {
                     return same;
                 };
                 let original = original.unwrap_or(replacement);
@@ -950,7 +950,7 @@ impl Processor {
             // the default one runs and leaves the block as it is.
             Self::SuperGravity { .. } => same,
             Self::ReplaceOnly(air, always) => {
-                if always.contains(&state.id.as_u16()) {
+                if always.contains(&state.id.as_raw()) {
                     return same;
                 }
                 let world = get(block.placer, pos);

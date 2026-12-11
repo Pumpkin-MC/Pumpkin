@@ -372,7 +372,8 @@ fn generation_hooks(
             let count = pumpkin_data::BlockStateId::total_count();
             let mut stops = Vec::with_capacity(count as usize);
             for id in 0..count {
-                let id = u16::try_from(id).map_err(|_| "Heightmap: demasiados estados")?;
+                let id = pumpkin_data::RawBlockStateId::try_from(id)
+                    .map_err(|_| "Heightmap: demasiados estados")?;
                 let ran = reclaimable(module, || module.run_lambda(predicate, &[state(id)]))?;
                 let Some(Ok((0, answer))) = ran else {
                     return Err(format!("Heightmap: el predicado del mod falló en el estado {id}").into());
@@ -496,7 +497,7 @@ enum Object {
     World(Arc<World>),
     Server(Arc<Server>),
     Block(&'static Block),
-    State(u16),
+    State(pumpkin_data::RawBlockStateId),
     Pos(i32, i32, i32),
     Direction(BlockDirection),
     /// `Direction.Axis`: 0 for x, 1 for y, 2 for z.
@@ -1181,7 +1182,7 @@ fn constant_key(object: &Object) -> Option<u64> {
     Some(hasher.finish())
 }
 
-fn state(id: u16) -> i64 {
+fn state(id: pumpkin_data::RawBlockStateId) -> i64 {
     constant(
         Object::State(id),
         |known| matches!(known, Object::State(other) if *other == id),
@@ -1315,7 +1316,7 @@ fn position(object: Option<Object>) -> Option<BlockPos> {
 
 fn state_id(object: Option<Object>) -> Option<BlockStateId> {
     match object? {
-        Object::State(id) => BlockStateId::new(id),
+        Object::State(id) => BlockStateId::from_raw(id),
         _ => None,
     }
 }
@@ -1576,10 +1577,10 @@ impl WireHooks for Wire {
         old: BlockStateId,
     ) {
         let words = vec![
-            state(state_id.as_u16()),
+            state(state_id.as_raw()),
             add(Object::World(world.clone())),
             add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
-            state(old.as_u16()),
+            state(old.as_raw()),
             0,
         ];
         self.handle(self.on_place.as_ref(), words);
@@ -1587,7 +1588,7 @@ impl WireHooks for Wire {
 
     fn on_remove(&self, world: &Arc<World>, pos: &BlockPos, state_id: BlockStateId, moved: bool) {
         let words = vec![
-            state(state_id.as_u16()),
+            state(state_id.as_raw()),
             add(Object::World(world.clone())),
             add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
             i64::from(moved),
@@ -1604,7 +1605,7 @@ impl WireHooks for Wire {
         source: &Block,
     ) -> bool {
         let words = vec![
-            state(state_id.as_u16()),
+            state(state_id.as_raw()),
             add(Object::World(world.clone())),
             add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
             block(Block::from_id(source.id)),
@@ -1623,7 +1624,7 @@ impl WireHooks for Wire {
         let words = vec![
             add(Object::World(world.clone())),
             add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)),
-            state(state_id.as_u16()),
+            state(state_id.as_raw()),
             0,
             0,
         ];
@@ -2181,7 +2182,7 @@ fn hot(class: &str, name: &str, this: Option<&Object>) -> Option<i64> {
             block(Block::from_name(&format!("minecraft:{}", field[7..].to_lowercase()))?)
         }
         ("BlockState", "getBlock", Some(Object::State(id))) => {
-            block(Block::from_state_id(BlockStateId::new(*id)?))
+            block(Block::from_state_id(BlockStateId::from_raw(*id)?))
         }
         _ => return None,
     })
@@ -2429,7 +2430,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             else {
                 return None;
             };
-            let block = Block::from_state_id(BlockStateId::new(id)?).id.as_u16();
+            let block = Block::from_state_id(BlockStateId::from_raw(id)?).id.as_u16();
             let key = pumpkin_data::tag::RegistryKey::Block;
             let tagged = pumpkin_data::dynamic_tag::with_ids(key, &tag, |ids| ids.contains(&block))
                 .or_else(|| pumpkin_data::tag::get_tag_ids(key, &tag).map(|ids| ids.contains(&block)))
@@ -2437,7 +2438,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             i64::from(tagged)
         }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "getFluidState") => match this? {
-            Object::State(id) => add(Object::FluidState(fluid_of(BlockStateId::new(id)?))),
+            Object::State(id) => add(Object::FluidState(fluid_of(BlockStateId::from_raw(id)?))),
             _ => return None,
         },
         ("ServerLevel" | "Level", "getFluidState") => {
@@ -3402,7 +3403,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 }
                 "getBlockState" => match argument(arguments[0])? {
                     Object::Pos(x, y, z) => {
-                        state(region.block_state(&Vector3::new(x, y, z)).as_u16())
+                        state(region.block_state(&Vector3::new(x, y, z)).as_raw())
                     }
                     _ => return None,
                 },
@@ -3456,7 +3457,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 // `setBlock(pos, state, flags)`: placed as worldgen places, no updates.
                 "setBlock" => match (argument(arguments[0])?, argument(arguments[1])?) {
                     (Object::Pos(x, y, z), Object::State(id)) => {
-                        region.set_block_state(&Vector3::new(x, y, z), BlockStateId::new(id)?.to_state());
+                        region.set_block_state(&Vector3::new(x, y, z), BlockStateId::from_raw(id)?.to_state());
                         CODE_FEATURE_BLOCKS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                         1
                     }
@@ -3703,7 +3704,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                     (world.dimension.min_y >> 4) * 16 + index * 16 + arguments[1] as i32,
                     z * 16 + arguments[2] as i32,
                 ));
-                state(world.set_block_state_in_section(&pos, new).as_u16())
+                state(world.set_block_state_in_section(&pos, new).as_raw())
             }
             _ => return None,
         },
@@ -3737,7 +3738,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             0
         }
         ("Block", "defaultBlockState") => match this? {
-            Object::Block(found) => state(found.default_state.id.as_u16()),
+            Object::Block(found) => state(found.default_state.id.as_raw()),
             _ => return None,
         },
         ("BlockState", "is") => match argument(arguments[0])? {
@@ -3985,7 +3986,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                     .filter(|power| *power <= 15)?;
                 let mut wire = RedstoneWireLikeProperties::from_state_id(id);
                 wire.power = power;
-                Some(state(wire.to_state_id(&Block::REDSTONE_WIRE).as_u16()))
+                Some(state(wire.to_state_id(&Block::REDSTONE_WIRE).as_raw()))
             };
             let scalar_value = || match argument(arguments[1]) {
                 Some(Object::Direction(side)) => Some(match side {
@@ -4005,7 +4006,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 Object::ModProperty(key, _) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
                     set_redstone_power()?
                 }
-                Object::StateProperty(key) => state(with_property(id, key, scalar_value()?)?.as_u16()),
+                Object::StateProperty(key) => state(with_property(id, key, scalar_value()?)?.as_raw()),
                 Object::ModProperty(key, values) => {
                     let owned;
                     let value = if let Some(value) = scalar_value() {
@@ -4019,7 +4020,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                     } else {
                         return None;
                     };
-                    state(with_property(id, &key, value)?.as_u16())
+                    state(with_property(id, &key, value)?.as_raw())
                 }
                 _ => return None,
             }
@@ -4467,7 +4468,7 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("ServerLevel" | "Level", "getBlockState") => {
             let world = world(this)?;
             let pos = position(argument(arguments[0]))?;
-            state(world.get_block_state_id(&pos).as_u16())
+            state(world.get_block_state_id(&pos).as_raw())
         }
         _ => return serve_command(slot, receiver, arguments),
     })

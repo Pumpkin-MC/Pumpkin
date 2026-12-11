@@ -71,7 +71,7 @@ impl Areas {
     }
 
     fn area_block(&self, state: BlockStateId) -> Option<BlockId> {
-        if state.as_u16() < Block::vanilla_state_count() {
+        if state.as_u32() < u32::from(Block::vanilla_state_count()) {
             return None;
         }
         let id = Block::from_state_id(state).id;

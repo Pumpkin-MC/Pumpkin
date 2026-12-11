@@ -13,6 +13,8 @@ default = ["registry-draft"]
 registry-draft = []
 # mimalloc as the global allocator of the whole server (Pumpkin included), for measurements.
 mimalloc = ["dep:mimalloc"]
+# 32-bit block state IDs for large modpacks exceeding 65,536 total states.
+wide-block-state-ids = ["pumpkin-data/wide-block-state-ids"]
 
 [profile.dev]
 debug = false

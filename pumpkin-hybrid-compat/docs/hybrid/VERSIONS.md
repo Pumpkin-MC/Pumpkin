@@ -178,9 +178,20 @@ Con `PUMPKIN_AOT_SKIP_MIXINS=1` y `PUMPKIN_AOT_SKIP_DATA=1` (`cob-boot.sh`), el 
 
 Comprobado sin romper 26.3: Alternate Current 140/140 (frío y caliente), First Join Message 24/24, XP Tome 15/15, FallingTree 6/6, Starter Kit 5/5 y alturas de Flat Savanna (6356/6400). Queda fuera de esta etapa `ServerStarting` en `CobblemonStructures.registerJigsaws` (`RegistryAccess$Frozen.registryOrThrow`), que depende de los datos de la etapa 2.
 
+## `BlockStateId` de 32 bits opcional (`wide-block-state-ids`, etapa 2A, 11-12-2026)
+
+Para modpacks grandes que superan los 65 536 estados de bloque totales (35 723 de 26.3 más los ~30 600 de Cobblemon 1.8.4), `pumpkin-data` y el host añaden la feature de Cargo `wide-block-state-ids`, desactivada por defecto:
+
+- **Parche del motor (`docs/hybrid/experiments/wide-block-state-ids.patch`, aplicado en `tools/build-content-host.sh`).** Introduce `RawBlockStateId` (`u16` por defecto; `u32` con `wide-block-state-ids`) y `STATE_ID_SPACE = 1 << 20` en `pumpkin-data` (`block_state.rs`, `block_registry.rs`, `client_states.rs`, `blocks.rs`, `fluid.rs`, `generated/block.rs` sin regenerar), añade modos binarios 3–5 en `pumpkin-world/src/chunk/palette.rs` cuando una sección contiene estados > `u16::MAX`, evita truncamientos al leer paletas NBT (`pumpkin-world/src/chunk/format/mod.rs`) y adapta `pumpkin-protocol` y los envíos de estados en `pumpkin-core`.
+- **Host de experimentos.** Todos los almacenes de id crudo de estado en `cooking-pot-world` usan `RawBlockStateId` / `as_raw()` / `BlockStateId::from_raw()`.
+- **Comprobado con la feature desactivada y activada:**
+  - `pumpkin-data --lib`: 136/136 desactivada; 137/137 activada (incluye `wide_state_ids_past_u16_max`).
+  - `pumpkin-world --lib palette`: 17/17 desactivada y 17/17 activada.
+  - Regresiones 26.3 (desactivada y activada): First Join Message 24/24, Alternate Current 140/140 (frío y caliente) y XP Tome 15/15 (frío y caliente).
+  - Arranque diagnóstico de Cobblemon (`cob-boot.sh` con `--features wide-block-state-ids`): `FABRIC_EXPERIMENT_READY`, `exit=0` y 0 errores de capacidad (`OutOfStateIds` / `Full` / `queda solo en el mod`), quedando registrados todos los bloques y estados de Cobblemon.
+
 Pendiente (etapa 2):
 
-- **Ensanchar `BlockStateId`** detrás de una feature de Cargo desactivada por defecto (`u16` → `u32`). Pumpkin usa ids de estado de 16 bits con la tabla estática de 26.3 (35 723 de 65 536), Cobblemon necesita unos 30 600 y quedan 29 813; hoy los últimos ~800 estados quedan solo en el mod (`shortcut:` en `deferred.rs`).
 - **Carga real de datos (sin `PUMPKIN_AOT_SKIP_DATA`).** Lectores de recarga `SERVER_DATA` de `ResourceManagerHelper`, especies/movimientos/habilidades/apariciones, `placed_feature` de biomas y `RegistryAccess$Frozen.registryOrThrow` para estructuras.
 - **Mixins del servidor (sin `PUMPKIN_AOT_SKIP_MIXINS`).** Auditar y servir los mixins de Cobblemon y los `createBlockStateDefinition` pendientes (por ejemplo, `WistensuFlowerHeadBlock` y `WistensuFlowerVineBlock`).
 - **Conexión de clientes 1.21.1 con mods y combates.** Codificación/decodificación de paquetes (`StreamCodec` + `ByteBuf`), aparición de Pokémon, comandos en vivo y combates con Showdown.

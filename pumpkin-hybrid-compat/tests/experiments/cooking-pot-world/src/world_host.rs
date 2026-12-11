@@ -26,7 +26,7 @@ enum Object {
     /// Valid while the call that made the scope runs.
     Entity(*const (dyn EntityBase + 'static)),
     Block(&'static Block),
-    BlockState(u16),
+    BlockState(pumpkin_data::RawBlockStateId),
     BlockPos(i32, i32, i32),
     Vec3(Vector3<f64>),
     DamageSources,
@@ -100,14 +100,14 @@ fn in_tick() -> bool {
 }
 
 /// A block's state. Off the tick the chunk loads first, as vanilla's `getBlockState` does.
-fn block_state(world: &Arc<World>, x: i32, y: i32, z: i32) -> u16 {
+fn block_state(world: &Arc<World>, x: i32, y: i32, z: i32) -> pumpkin_data::RawBlockStateId {
     let position = block_pos(x, y, z);
     let state = if in_tick() {
         world.get_block_state_id(&position)
     } else {
         tokio::runtime::Handle::current().block_on(world.get_block_state_id_async(&position))
     };
-    state.as_u16()
+    state.as_raw()
 }
 
 fn get(handle: Option<u64>) -> Option<Object> {
@@ -407,7 +407,7 @@ fn serve(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Option<i6
             ("Level" | "ServerLevel", "isClientSide") => 0,
             (_, "defaultBlockState") => match this {
                 Some(Object::Block(block)) => {
-                    add(Object::BlockState(block.default_state.id.as_u16()))
+                    add(Object::BlockState(block.default_state.id.as_raw()))
                 }
                 _ => return None,
             },
@@ -520,7 +520,7 @@ impl BlockBehaviour for CompiledBlock {
         let world = args.world.clone();
         let player = args.player.clone();
         let position = args.position.0;
-        let state = args.world.get_block_state_id(args.position).as_u16();
+        let state = args.world.get_block_state_id(args.position).as_raw();
         // The simulation thread has no Tokio context; the player's task runs on the runtime.
         let runner = args.player.clone();
         let call = move || {
@@ -565,7 +565,7 @@ impl BlockBehaviour for CompiledBlock {
         let words = [
             add(Object::Block(self.block)),
             add(Object::World(args.world.clone())),
-            add(Object::BlockState(self.block.default_state.id.as_u16())),
+            add(Object::BlockState(self.block.default_state.id.as_raw())),
             add(Object::BlockPos(position.0.x, position.0.y, position.0.z)),
             add(Object::Entity(entity)),
             bits(f64::from(args.fall_distance)),

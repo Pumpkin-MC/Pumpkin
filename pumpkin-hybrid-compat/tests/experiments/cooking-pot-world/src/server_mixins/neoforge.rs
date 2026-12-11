@@ -77,7 +77,7 @@ pub(super) enum Event {
         subclass: Option<Arc<str>>,
         world: Arc<World>,
         pos: BlockPos,
-        state: u16,
+        state: pumpkin_data::RawBlockStateId,
         player: Option<Arc<Player>>,
         sides: u8,
     },
@@ -461,7 +461,7 @@ pub(super) fn block_broken(player: &Arc<Player>, pos: BlockPos) -> bool {
         return false;
     }
     let world = player.world();
-    let state = world.get_block_state_id(&pos).as_u16();
+    let state = world.get_block_state_id(&pos).as_raw();
     let event = Event::Block {
         class: BREAK_BLOCK,
         subclass: None,
@@ -493,7 +493,7 @@ pub(super) fn neighbors_notified(
         subclass: None,
         world: world.clone(),
         pos,
-        state: world.get_block_state_id(&pos).as_u16(),
+        state: world.get_block_state_id(&pos).as_raw(),
         player: None,
         sides,
     };

@@ -1157,7 +1157,7 @@ pub(super) fn serve(
         ("ItemStack", "getDamageValue") => with_stack(&this?, |stack| i64::from(stack.get_damage())),
         ("ItemStack", "isCorrectToolForDrops") => match first()? {
             Object::State(id) => {
-                let block = pumpkin_data::Block::from_state_id(pumpkin_data::BlockStateId::new(id)?);
+                let block = pumpkin_data::Block::from_state_id(pumpkin_data::BlockStateId::from_raw(id)?);
                 with_stack(&this?, |stack| i64::from(stack.is_correct_for_drops(block)))
             }
             _ => None,
@@ -1174,7 +1174,7 @@ pub(super) fn serve(
         }
         ("Item", "getDestroySpeed") => match (first()?, argument(arguments[1])?) {
             (stack, Object::State(id)) => {
-                let block = pumpkin_data::Block::from_state_id(pumpkin_data::BlockStateId::new(id)?);
+                let block = pumpkin_data::Block::from_state_id(pumpkin_data::BlockStateId::from_raw(id)?);
                 with_stack(&stack, |stack| i64::from(stack.get_speed(block).to_bits()))
             }
             _ => None,

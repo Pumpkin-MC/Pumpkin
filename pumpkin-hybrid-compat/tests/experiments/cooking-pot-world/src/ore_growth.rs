@@ -133,14 +133,15 @@ fn install(
     let complete = register_block(COMPLETE)?;
     let loaded = pumpkin_hybrid_compat::jar_reader::fabric_mod_ids(mods);
     let recipes = read_recipes(jar, enable_recipes, &loaded)?;
-    let mut ticking: HashSet<u16> = HashSet::new();
+    let mut ticking: HashSet<pumpkin_data::RawBlockStateId> = HashSet::new();
     for block in [crystal, complete] {
         let info = block.dynamic_info().ok_or("bloque sin registro dinámico")?;
-        ticking.extend(info.base_state_id()..info.base_state_id() + info.state_count());
+        let base = info.base_state_id();
+        ticking.extend(base..base + pumpkin_data::RawBlockStateId::from(info.state_count()));
     }
     for &id in recipes.keys() {
         let block = Block::from_id(BlockId::new_or_air(id));
-        ticking.extend(block.states.iter().map(|state| state.id.as_u16()));
+        ticking.extend(block.states.iter().map(|state| state.id.as_raw()));
     }
     ORE_GROWTH
         .set(OreGrowth {
@@ -597,7 +598,9 @@ fn with(id: BlockStateId, name: &str, value: &str) -> BlockStateId {
     info.state_index(id)
         .and_then(|index| info.with_value(index, name, value))
         .map_or(id, |index| {
-            BlockStateId::from_raw_or_air(info.base_state_id() + index)
+            BlockStateId::from_raw_or_air(
+                info.base_state_id() + pumpkin_data::RawBlockStateId::from(index),
+            )
         })
 }
 
@@ -665,7 +668,9 @@ fn copy_to(from: BlockStateId, to: &Block) -> BlockStateId {
         return from;
     };
     source.state_index(from).map_or(from, |index| {
-        BlockStateId::from_raw_or_air(target.base_state_id() + index)
+        BlockStateId::from_raw_or_air(
+            target.base_state_id() + pumpkin_data::RawBlockStateId::from(index),
+        )
     })
 }
 

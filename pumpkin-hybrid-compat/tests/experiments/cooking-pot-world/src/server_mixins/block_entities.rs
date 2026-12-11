@@ -35,7 +35,7 @@ static TYPES: Mutex<Vec<EntityType>> = Mutex::new(Vec::new());
 // each kind as the state is when a mod stores one in a block entity.
 #[derive(Clone, Copy)]
 enum Field {
-    State(u16),
+    State(pumpkin_data::RawBlockStateId),
     Word(i64),
 }
 
@@ -61,7 +61,7 @@ struct Entity {
     class: String,
     kind: Option<usize>,
     pos: (i32, i32, i32),
-    state: u16,
+    state: pumpkin_data::RawBlockStateId,
     fields: HashMap<String, Field>,
 }
 
@@ -212,7 +212,7 @@ impl BlockEntity for ModBlockEntity {
         };
         let made = MODULE.get().and_then(|module| {
             super::together(|| {
-                let words = [add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)), add(Object::State(state.as_u16()))];
+                let words = [add(Object::Pos(pos.0.x, pos.0.y, pos.0.z)), add(Object::State(state.as_raw()))];
                 match module.run_lambda(factory, &words)? {
                     Ok((0, made)) => match argument(made)? {
                         Object::ModBlockEntity(slot) => Some(slot),
@@ -257,8 +257,8 @@ impl BlockEntity for ModBlockEntity {
 }
 
 /// `BlockState.CODEC`'s encoding of a state.
-fn encode_state(id: u16) -> Option<NbtTag> {
-    let state = BlockStateId::new(id).or_else(|| BlockStateId::from_raw(id))?;
+fn encode_state(id: pumpkin_data::RawBlockStateId) -> Option<NbtTag> {
+    let state = BlockStateId::from_raw(id)?;
     let block = Block::from_state_id(state);
     // Pumpkin names vanilla blocks without their namespace and a mod's with it.
     let name = if block.name.contains(':') { block.name.to_owned() } else { format!("minecraft:{}", block.name) };
@@ -287,7 +287,7 @@ fn encode_state(id: u16) -> Option<NbtTag> {
 }
 
 /// `BlockState.CODEC`'s decoding: `None` for anything it refuses.
-fn decode_state(tag: &NbtTag) -> Option<u16> {
+fn decode_state(tag: &NbtTag) -> Option<pumpkin_data::RawBlockStateId> {
     let (name, properties) = match tag {
         NbtTag::String(name) => (name.to_string(), None),
         NbtTag::Compound(compound) => (compound.get_string("id")?.to_owned(), compound.get_compound("properties")),
@@ -299,7 +299,7 @@ fn decode_state(tag: &NbtTag) -> Option<u16> {
         let NbtTag::String(value) = value else { return None };
         defined.push(block.parse_property(key, value).ok()?);
     }
-    Some(block.apply_properties(block.default_state.id, &defined).as_u16())
+    Some(block.apply_properties(block.default_state.id, &defined).as_raw())
 }
 
 fn decode(index: usize, tag: &NbtTag) -> Option<Object> {
