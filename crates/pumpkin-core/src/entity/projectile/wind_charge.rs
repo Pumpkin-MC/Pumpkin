@@ -191,6 +191,10 @@ impl EntityBase for WindChargeEntity {
                     .owner
                     .get(&world)
                     .filter(|owner| owner.get_living_entity().is_some());
+                if let Some(living_owner) = owner.as_deref().and_then(EntityBase::get_living_entity)
+                {
+                    living_owner.set_last_hurt_mob(entity.as_ref());
+                }
                 if entity.damage_with_context(
                     entity.as_ref(),
                     1.0,

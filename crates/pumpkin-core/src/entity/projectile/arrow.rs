@@ -677,13 +677,17 @@ impl ArrowEntity {
             damage = damage.saturating_add(bonus);
         }
 
+        let owner = self.owner.get(&world);
+        if let Some(living_owner) = owner.as_deref().and_then(EntityBase::get_living_entity) {
+            living_owner.set_last_hurt_mob(target.as_ref());
+        }
+
         let target_entity = target.get_entity();
         let fire_ticks = target_entity.fire_ticks.load(Ordering::Relaxed);
         if self.is_on_fire() {
             target_entity.set_on_fire_for(Self::IGNITE_SECONDS);
         }
 
-        let owner = self.owner.get(&world);
         let hurt = target.damage_with_context(
             target.as_ref(),
             damage as f32,
