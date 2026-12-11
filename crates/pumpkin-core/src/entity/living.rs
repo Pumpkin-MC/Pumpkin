@@ -75,6 +75,11 @@ struct LastHurtByMob {
     entity_id: i32,
 }
 
+pub type ActiveLocationEffects = FxHashMap<
+    crate::enchantment::helper::ActiveLocationEffectKey,
+    &'static pumpkin_data::Enchantment,
+>;
+
 /// Represents a living entity within the game world.
 ///
 /// This struct encapsulates the core properties and behaviors of living entities, including players, mobs, and other creatures.
@@ -103,6 +108,8 @@ pub struct LivingEntity {
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
+    pub active_location_effects: std::sync::Mutex<ActiveLocationEffects>,
+    refreshing_location_effects: AtomicBool,
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
@@ -501,6 +508,8 @@ impl LivingEntity {
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
+            active_location_effects: std::sync::Mutex::new(FxHashMap::default()),
+            refreshing_location_effects: AtomicBool::new(false),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
@@ -636,30 +645,7 @@ impl LivingEntity {
 
     /// Triggers location-based enchantment effects (e.g. Frost Walker) when the entity's block position changes.
     pub fn on_changed_block(&self, caller: &dyn EntityBase, _pos: BlockPos) {
-        let pos_f64 = self.entity.pos.load();
-        if let Some(player) = caller.get_player() {
-            let boots = player.inventory.get_slot(36);
-            if !boots.is_empty() {
-                crate::enchantment::EnchantmentHelper::on_location_changed(
-                    &self.entity,
-                    &boots,
-                    pos_f64,
-                );
-            }
-        } else {
-            let boots = self
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&EquipmentSlot::FEET);
-            if !boots.is_empty() {
-                crate::enchantment::EnchantmentHelper::on_location_changed(
-                    &self.entity,
-                    &boots,
-                    pos_f64,
-                );
-            }
-        }
+        crate::enchantment::EnchantmentHelper::run_location_changed_effects(caller);
     }
 
     pub fn send_equipment_changes(&self, equipment: &[(EquipmentSlot, ItemStack)]) {
@@ -667,22 +653,6 @@ impl LivingEntity {
             return;
         }
         self.apply_and_send_equipment_attribute_modifiers(equipment);
-
-        if equipment
-            .iter()
-            .any(|(slot, _)| *slot == EquipmentSlot::FEET)
-        {
-            let pos_f64 = self.entity.pos.load();
-            for (slot, stack) in equipment {
-                if *slot == EquipmentSlot::FEET && !stack.is_empty() {
-                    crate::enchantment::EnchantmentHelper::on_location_changed(
-                        &self.entity,
-                        stack,
-                        pos_f64,
-                    );
-                }
-            }
-        }
 
         let equipment_java: Vec<(i8, ItemStackSerializer)> = equipment
             .iter()
@@ -729,6 +699,34 @@ impl LivingEntity {
             let armor_packet = self.bedrock_armor_packet(equipment);
             world.send_to_tracking_players_bedrock(&self.entity, &armor_packet);
         }
+
+        if self.refreshing_location_effects.swap(true, Relaxed) {
+            for (slot, _) in equipment.iter().filter(|(_, stack)| stack.is_empty()) {
+                crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(
+                    self, slot,
+                );
+            }
+            return;
+        }
+        let caller = self
+            .entity
+            .world
+            .load_full()
+            .get_entity_by_id(self.entity.entity_id);
+        for (slot, stack) in equipment {
+            crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(self, slot);
+            if let Some(caller) = &caller
+                && !stack.is_empty()
+            {
+                crate::enchantment::EnchantmentHelper::run_location_changed_effects_in_slot(
+                    caller.as_ref(),
+                    self,
+                    slot,
+                    stack,
+                );
+            }
+        }
+        self.refreshing_location_effects.store(false, Relaxed);
     }
 
     #[must_use]
@@ -3842,6 +3840,8 @@ impl LivingEntity {
             .set_synced_data(tracked_data::living_entity::DATA_HEALTH_ID, max_health);
 
         self.reset_effects_and_attributes();
+        crate::enchantment::EnchantmentHelper::stop_location_based_effects(self);
+        self.last_block_pos.store(None);
 
         // Fresh damage cooldown, as on a new vanilla player
         self.hurt_cooldown.store(0, Relaxed);
@@ -4104,6 +4104,7 @@ impl LivingEntity {
             Relaxed,
         );
 
+        let previous = self.snapshot_equipped_stacks();
         let mut equipment = self
             .entity_equipment
             .lock()
@@ -4118,6 +4119,22 @@ impl LivingEntity {
                 && let Some(stack) = ItemStack::read_item_stack(compound)
             {
                 equipment.put(slot, stack);
+            }
+        }
+        drop(equipment);
+        let current = self.snapshot_equipped_stacks();
+        for (slot, _) in previous.iter().chain(&current) {
+            let find = |stacks: &[(EquipmentSlot, ItemStack)]| {
+                stacks
+                    .iter()
+                    .find(|(other, _)| other == slot)
+                    .map_or_else(|| ItemStack::EMPTY.clone(), |(_, stack)| stack.clone())
+            };
+            if !find(&previous).are_items_and_components_equal(&find(&current)) {
+                crate::enchantment::EnchantmentHelper::stop_location_based_effects_in_slot(
+                    self, slot,
+                );
+                self.last_block_pos.store(None);
             }
         }
     }
@@ -4882,6 +4899,8 @@ impl EntityBase for LivingEntity {
                 );
             }
         }
+
+        crate::enchantment::EnchantmentHelper::stop_stale_location_effects(caller, self);
 
         let current_block_pos = self.entity.block_pos.load();
         if is_alive && self.last_block_pos.load() != Some(current_block_pos) {
