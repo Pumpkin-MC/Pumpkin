@@ -309,6 +309,7 @@ use pumpkin_world::biome;
 use pumpkin_world::cylindrical_chunk_iterator::Cylindrical;
 
 use crate::block;
+use crate::block::blocks::bed::BedBlock;
 use crate::block::blocks::straw_bed::StrawBedBlock;
 use crate::command::context::command_source::CommandSource;
 use crate::command::node::dispatcher::CommandDispatcher;
@@ -2649,6 +2650,7 @@ impl Player {
 
         self.sleeping_since.store(Some(0));
         self.sleeping_bed_pos.store(Some(bed_head_pos));
+        self.sync_sleep_position();
         self.set_stat(
             statistics::StatisticCategory::Custom,
             statistics::CustomStatistic::TimeSinceRest as i32,
@@ -2804,17 +2806,23 @@ impl Player {
             server.plugin_manager.fire_blocking(&server, event);
         }
 
+        let chunk_pos = self.living_entity.entity.chunk_pos.load();
+        world.broadcast_to_chunk(
+            chunk_pos,
+            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
+        );
+
         let (bed, bed_state) = world.get_block_and_state_id(&bed_pos);
-        if bed == &Block::STRAW_BED {
-            StrawBedBlock::destroy_after_use(&world, bed_pos);
-        } else if bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
-            crate::block::blocks::bed::BedBlock::set_occupied(
-                false, &world, bed, &bed_pos, bed_state,
-            );
+        if bed == &Block::STRAW_BED || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
+            if bed == &Block::STRAW_BED {
+                StrawBedBlock::destroy_after_use(&world, bed_pos);
+            } else {
+                BedBlock::set_occupied(false, &world, bed, &bed_pos, bed_state);
+            }
+            BedBlock::stand_up(self.get_entity(), &world, &bed_pos, bed_state);
         }
 
         self.living_entity.entity.set_pose(EntityPose::Standing);
-        self.living_entity.entity.set_pos(self.position());
         self.living_entity.entity.set_synced_data(
             pumpkin_data::tracked_data::player::SLEEPING_POS_ID,
             None::<BlockPos>,
@@ -2826,14 +2834,27 @@ impl Player {
             0,
         );
 
-        let chunk_pos = self.living_entity.entity.chunk_pos.load();
-        world.broadcast_to_chunk(
-            chunk_pos,
-            &CEntityAnimation::new(self.entity_id().into(), Animation::LeaveBed),
-        );
-
         self.sleeping_since.store(Some(Self::FULL_SLEEP_TICKS));
         self.sleeping_bed_pos.store(None);
+        self.sync_sleep_position();
+    }
+
+    fn sync_sleep_position(&self) {
+        self.send_position_correction();
+        // Subsequent relative moves use the new server position as their base.
+        let entity = self.get_entity();
+        self.world().send_to_tracking_players(
+            entity,
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                entity.pos.load(),
+                Vector3::default(),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
     }
 
     #[must_use]
