@@ -925,7 +925,11 @@ impl PiglinAi {
         new_target: &Arc<dyn EntityBase>,
     ) {
         let current = utils::get_living_entity_from_uuid_memory(brain, world, types::ANGRY_AT);
+        let ctx = Self::visibility_ctx(piglin, brain, world);
         let current_is_closer = current.as_ref().is_some_and(|curr| {
+            if !is_entity_attackable_ignoring_line_of_sight(&ctx, curr.as_ref()) {
+                return false;
+            }
             let pos = piglin.get_entity().pos.load();
             pos.squared_distance_to_vec(&curr.get_entity().pos.load())
                 <= pos.squared_distance_to_vec(&new_target.get_entity().pos.load())
@@ -1120,6 +1124,7 @@ impl PiglinAi {
         if let Some(player_no_gold) = tick
             .state
             .get(types::NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD)
+            && !Self::is_wearing_safe_armor(&player_no_gold.living_entity)
             && is_entity_attackable(&ctx, player_no_gold.as_ref())
         {
             return Some(Arc::clone(player_no_gold) as Arc<dyn EntityBase>);
@@ -1268,7 +1273,15 @@ fn init_fight_activity() -> ActivityData {
         10,
         vec![
             Box::new(stop_attacking_if_target_invalid::create_with_target_events(
-                |tick, target| !PiglinAi::is_nearest_valid_attack_target(tick, target),
+                |tick, target| {
+                    if PiglinAi::is_near_zombified_in_brain(tick.mob, tick.state) {
+                        return true;
+                    }
+                    if tick.state.attack_target_is_plugin_override {
+                        return false;
+                    }
+                    !PiglinAi::is_nearest_valid_attack_target(tick, target)
+                },
                 |_, _| {},
             )),
             Box::new(one_shot::sequence(
@@ -1290,10 +1303,6 @@ fn init_fight_activity() -> ActivityData {
             Box::new(melee_attack::create(PiglinAi::MELEE_ATTACK_COOLDOWN)),
             Box::new(CrossbowAttack::behavior()),
             Box::new(remember_if_hoglin_was_killed()),
-            Box::new(erase_memory_if::create(
-                |tick| PiglinAi::is_near_zombified_in_brain(tick.mob, tick.state),
-                types::ATTACK_TARGET.id(),
-            )),
         ],
         types::ATTACK_TARGET.id(),
     )
@@ -1425,6 +1434,10 @@ fn init_ride_hoglin_activity() -> ActivityData {
         Activity::Ride,
         10,
         vec![
+            Box::new(dismount_or_skip_mounting::create(
+                PiglinAi::MAX_WALK_DISTANCE_TO_START_RIDING,
+                PiglinAi::wants_to_stop_riding,
+            )),
             Box::new(mount::create(PiglinAi::SPEED_MULTIPLIER_WHEN_MOUNTING)),
             Box::new(set_entity_look_target::create(
                 PiglinAi::is_entity_player_holding_loved_item,
@@ -1434,10 +1447,6 @@ fn init_ride_hoglin_activity() -> ActivityData {
                 "RidePassengerLook",
                 |tick| tick.mob.get_entity().has_vehicle(),
                 look_gate,
-            )),
-            Box::new(dismount_or_skip_mounting::create(
-                PiglinAi::MAX_WALK_DISTANCE_TO_START_RIDING,
-                PiglinAi::wants_to_stop_riding,
             )),
         ],
         types::RIDE_TARGET.id(),
@@ -2477,20 +2486,356 @@ mod tests {
         );
 
         cancel.store(false, Ordering::Relaxed);
-        use_block(&BarrelBlock, &Block::BARREL, &barrel_pos);
-        use_block(&EnderChestBlock, &Block::ENDER_CHEST, &ender_pos);
-        use_block(&ShulkerBoxBlock, &Block::SHULKER_BOX, &shulker_pos);
-        use_block(&ChestBlock, &Block::CHEST, &chest_pos);
+        let player_uuid = Some(player.get_entity().entity_uuid);
+        let assert_angers_on_open = |behavior: &dyn BlockBehaviour,
+                                     block: &'static Block,
+                                     pos: &BlockPos,
+                                     stat: CustomStatistic,
+                                     label: &str| {
+            piglin.mob_entity.with_brain(piglin.as_ref(), |b| {
+                b.erase(types::ANGRY_AT.id());
+            });
+            PiglinAi::update_activity(&piglin);
+            use_block(behavior, block, pos);
+            assert_eq!(player.get_custom_stat(stat), 1, "{label} stat");
+            assert_eq!(
+                piglin
+                    .mob_entity
+                    .with_brain(piglin.as_ref(), |b| b.get(types::ANGRY_AT).copied()),
+                player_uuid,
+                "{label} anger"
+            );
+        };
+        assert_angers_on_open(
+            &BarrelBlock,
+            &Block::BARREL,
+            &barrel_pos,
+            CustomStatistic::OpenBarrel,
+            "barrel",
+        );
+        assert_angers_on_open(
+            &EnderChestBlock,
+            &Block::ENDER_CHEST,
+            &ender_pos,
+            CustomStatistic::OpenEnderchest,
+            "ender chest",
+        );
+        assert_angers_on_open(
+            &ShulkerBoxBlock,
+            &Block::SHULKER_BOX,
+            &shulker_pos,
+            CustomStatistic::OpenShulkerBox,
+            "shulker box",
+        );
+        assert_angers_on_open(
+            &ChestBlock,
+            &Block::CHEST,
+            &chest_pos,
+            CustomStatistic::OpenChest,
+            "chest",
+        );
 
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenBarrel), 1);
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenEnderchest), 1);
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenShulkerBox), 1);
-        assert_eq!(player.get_custom_stat(CustomStatistic::OpenChest), 1);
+        srv.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn ineligible_anger_target_and_late_safe_armor_do_not_block_or_aggro() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let piglin = spawn_piglin(&world, 0.5)?;
+        let (creative_a, _s1) = java_sound_recipient(&srv, &world, "CreativeA")?;
+        let (survival_b, _s2) = java_sound_recipient(&srv, &world, "SurvivalB")?;
+        creative_a
+            .get_entity()
+            .pos
+            .store(Vector3::new(1.0, 64.0, 0.5));
+        creative_a.get_entity().refresh_dimensions();
+        creative_a.gamemode.store(GameMode::Creative);
+        survival_b
+            .get_entity()
+            .pos
+            .store(Vector3::new(5.0, 64.0, 0.5));
+        survival_b.get_entity().refresh_dimensions();
+        let creative_base: Arc<dyn EntityBase> = creative_a.clone();
+        let survival_base: Arc<dyn EntityBase> = survival_b.clone();
+
+        let angry_after = piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+            brain.set_with_expiry(types::ANGRY_AT, creative_a.get_entity().entity_uuid, 600);
+            PiglinAi::set_anger_target_if_closer_than_current(
+                piglin.as_ref(),
+                brain,
+                &world,
+                &survival_base,
+            );
+            brain.get(types::ANGRY_AT).copied()
+        });
+        assert_eq!(angry_after, Some(survival_b.get_entity().entity_uuid));
+
+        // Putting on gold armor between sensor scans cancels unprovoked target selection,
+        // while explicit ANGRY_AT still retargets the wearer.
+        survival_b
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .put(&EquipmentSlot::FEET, ItemStack::new(1, &Item::GOLDEN_BOOTS));
+        let (unprovoked, provoked) = piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+            brain.erase(types::ANGRY_AT.id());
+            brain.set(
+                types::NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD,
+                Arc::clone(&survival_b),
+            );
+            brain.set(
+                types::NEAREST_VISIBLE_LIVING_ENTITIES,
+                NearestVisibleLivingEntities::new(vec![creative_base, Arc::clone(&survival_base)]),
+            );
+            let tick = BrainTick {
+                state: brain,
+                world: &world,
+                mob: piglin.as_ref(),
+                time: 0,
+            };
+            let unprovoked = PiglinAi::find_nearest_valid_attack_target(&tick);
+            tick.state
+                .set_with_expiry(types::ANGRY_AT, survival_b.get_entity().entity_uuid, 600);
+            let provoked = PiglinAi::find_nearest_valid_attack_target(&tick);
+            (unprovoked.is_some(), provoked.is_some())
+        });
+        assert!(!unprovoked);
+        assert!(provoked);
+
+        srv.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn plugin_target_override_and_cancelled_zombified_clear_survive_fight_ticks() -> TestResult
+    {
+        use crate::entity::mob::hoglin::HoglinEntity;
+        use crate::entity::mob::zoglin::ZoglinEntity;
+        use crate::plugin::api::events::entity::entity_target::{EntityTargetEvent, TargetReason};
+
+        struct TargetHook {
+            redirect_to_id: i32,
+            cancel_forgot: Arc<std::sync::atomic::AtomicBool>,
+        }
+
+        impl EventRwHandler<EntityTargetEvent> for TargetHook {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut EntityTargetEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.reason == TargetReason::ForgotTarget {
+                        if self
+                            .cancel_forgot
+                            .load(std::sync::atomic::Ordering::Relaxed)
+                        {
+                            event.cancelled = true;
+                        }
+                    } else if event.target_id.is_some() {
+                        event.target_id = Some(self.redirect_to_id);
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        let piglin = spawn_piglin(&world, 0.5)?;
+        let (player, _stream) = java_sound_recipient(&srv, &world, "RedirectPlayer")?;
+        player.get_entity().pos.store(Vector3::new(3.5, 64.0, 0.5));
+        player.get_entity().refresh_dimensions();
+        let hoglin = HoglinEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4.5, 64.0, 0.5),
+            &EntityType::HOGLIN,
+        ));
+        assert!(world.spawn_entity(hoglin.clone()));
+        let player_base: Arc<dyn EntityBase> = player.clone();
+        let hoglin_base: Arc<dyn EntityBase> = hoglin.clone();
+
+        let cancel_forgot = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        srv.plugin_manager.register_blocking(
+            Arc::new(TargetHook {
+                redirect_to_id: hoglin.get_entity().entity_id,
+                cancel_forgot: Arc::clone(&cancel_forgot),
+            }),
+            EventPriority::Highest,
+            None,
+        );
+
+        piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+            brain.set(
+                types::NEAREST_TARGETABLE_PLAYER_NOT_WEARING_GOLD,
+                Arc::clone(&player),
+            );
+            brain.set(
+                types::NEAREST_VISIBLE_LIVING_ENTITIES,
+                NearestVisibleLivingEntities::new(vec![player_base, hoglin_base]),
+            );
+        });
+        PiglinAi::update_activity(&piglin);
+        piglin.mob_entity.tick_brain(piglin.as_ref());
+        PiglinAi::update_activity(&piglin);
         assert_eq!(
             piglin
                 .mob_entity
-                .with_brain(piglin.as_ref(), |b| b.get(types::ANGRY_AT).copied()),
-            Some(player.get_entity().entity_uuid)
+                .stored_target()
+                .map(|t| t.get_entity().entity_id),
+            Some(hoglin.get_entity().entity_id)
+        );
+
+        // Next Fight tick keeps the plugin-redirected target even though the unarmored player
+        // remains the AI selector's top choice.
+        piglin.mob_entity.tick_brain(piglin.as_ref());
+        assert_eq!(
+            piglin
+                .mob_entity
+                .stored_target()
+                .map(|t| t.get_entity().entity_id),
+            Some(hoglin.get_entity().entity_id)
+        );
+
+        // Approaching zombified mob proposes ForgotTarget, which stays kept while cancelled.
+        let zombified_base: Arc<dyn EntityBase> = ZoglinEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(1.5, 64.0, 0.5),
+            &EntityType::ZOMBIFIED_PIGLIN,
+        ));
+        assert!(world.spawn_entity(zombified_base.clone()));
+        piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+            brain.set(types::NEAREST_VISIBLE_ZOMBIFIED, zombified_base);
+        });
+        piglin.mob_entity.tick_brain(piglin.as_ref());
+        assert_eq!(
+            piglin
+                .mob_entity
+                .stored_target()
+                .map(|t| t.get_entity().entity_id),
+            Some(hoglin.get_entity().entity_id)
+        );
+
+        cancel_forgot.store(false, std::sync::atomic::Ordering::Relaxed);
+        piglin.mob_entity.tick_brain(piglin.as_ref());
+        assert!(piglin.mob_entity.stored_target().is_none());
+
+        srv.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hurt_baby_piglin_skips_mount_events_and_stale_concurrent_break_stays_calm()
+    -> TestResult {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+        use crate::plugin::api::events::{
+            block::block_break::BlockBreakEvent, entity::entity_mount::EntityMountEvent,
+        };
+        use pumpkin_data::Block;
+        use pumpkin_util::math::vector2::Vector2;
+        use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
+
+        struct MountCounter(Arc<AtomicUsize>);
+        impl EventRwHandler<EntityMountEvent> for MountCounter {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                _event: &'a mut EntityMountEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.0.fetch_add(1, Ordering::Relaxed);
+                })
+            }
+        }
+
+        struct ReplaceBeforeCommit {
+            world: Arc<World>,
+            cleared_early: Arc<AtomicBool>,
+        }
+        impl EventRwHandler<BlockBreakEvent> for ReplaceBeforeCommit {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut BlockBreakEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    self.world.set_block_state(
+                        &event.block_position,
+                        Block::AIR.default_state.id,
+                        BlockFlags::empty(),
+                    );
+                    self.cleared_early.store(true, Ordering::Relaxed);
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let mount_events = Arc::new(AtomicUsize::new(0));
+        let cleared_early = Arc::new(AtomicBool::new(false));
+        srv.plugin_manager.register_blocking(
+            Arc::new(MountCounter(Arc::clone(&mount_events))),
+            EventPriority::Highest,
+            None,
+        );
+        srv.plugin_manager.register_blocking(
+            Arc::new(ReplaceBeforeCommit {
+                world: Arc::clone(&world),
+                cleared_early: Arc::clone(&cleared_early),
+            }),
+            EventPriority::Highest,
+            None,
+        );
+
+        let baby_piglin = spawn_piglin(&world, 0.5)?;
+        baby_piglin.set_baby(true);
+        let ride_target = spawn_piglin(&world, 0.7)?;
+        ride_target.set_baby(true);
+        let hurt_target = ride_target.clone() as Arc<dyn EntityBase>;
+        baby_piglin
+            .mob_entity
+            .with_brain(baby_piglin.as_ref(), |brain| {
+                brain.set_with_expiry(types::HURT_BY_ENTITY, hurt_target, 100);
+                brain.set(types::RIDE_TARGET, ride_target.clone());
+            });
+        PiglinAi::update_activity(&baby_piglin);
+        baby_piglin.mob_entity.tick_brain(baby_piglin.as_ref());
+        assert_eq!(mount_events.load(Ordering::Relaxed), 0);
+        assert!(!baby_piglin.get_entity().has_vehicle());
+        assert!(
+            baby_piglin
+                .mob_entity
+                .with_brain(baby_piglin.as_ref(), |b| !b
+                    .has_memory_value(types::RIDE_TARGET.id()))
+        );
+
+        let idle_piglin = spawn_piglin(&world, 2.5)?;
+        PiglinAi::update_activity(&idle_piglin);
+        let (player, _stream) = java_sound_recipient(&srv, &world, "RaceBreaker")?;
+        player.get_entity().pos.store(Vector3::new(2.5, 64.0, 2.5));
+        let gold_pos = BlockPos::new(1, 64, 1);
+        world.set_block_state(
+            &gold_pos,
+            Block::GOLD_BLOCK.default_state.id,
+            BlockFlags::empty(),
+        );
+        world.break_block(&gold_pos, Some(&player), BlockFlags::SKIP_DROPS);
+        assert!(cleared_early.load(Ordering::Relaxed));
+        assert!(
+            idle_piglin
+                .mob_entity
+                .with_brain(idle_piglin.as_ref(), |b| b.get(types::ANGRY_AT).is_none())
         );
 
         srv.shutdown().await;

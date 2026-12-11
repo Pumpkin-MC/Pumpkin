@@ -61,17 +61,22 @@ fn create_with(
                 return false;
             }
             if let Some(reason) = reason {
+                let proposed_id = target.get_entity().entity_id;
                 let reason = reason(target.as_ref());
-                tick.defer_target_change(Some(target), reason, |tick, target| {
+                tick.defer_target_change(Some(target), reason, move |tick, target| {
                     if tick.state.has_memory_value(types::ATTACK_TARGET.id()) {
                         return;
                     }
+                    tick.state.attack_target_is_plugin_override = target
+                        .as_ref()
+                        .is_some_and(|chosen| chosen.get_entity().entity_id != proposed_id);
                     if target.is_some() {
                         tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
                     }
                     tick.state.set_optional(types::ATTACK_TARGET, target);
                 });
             } else {
+                tick.state.attack_target_is_plugin_override = false;
                 tick.state.set(types::ATTACK_TARGET, target);
                 tick.state.erase(types::CANT_REACH_WALK_TARGET_SINCE.id());
             }

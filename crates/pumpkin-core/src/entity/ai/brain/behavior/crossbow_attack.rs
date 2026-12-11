@@ -67,6 +67,10 @@ impl CrossbowAttack {
         None
     }
 
+    fn has_charged_crossbow(mob: &dyn Mob) -> bool {
+        Self::holding_crossbow(mob).is_some_and(|(_, stack)| CrossbowItem::is_charged(&stack))
+    }
+
     fn is_using_item(mob: &dyn Mob) -> bool {
         mob.get_mob_entity()
             .living_entity
@@ -228,14 +232,25 @@ impl Behavior for CrossbowAttack {
             }
             CrossbowState::Charging => self.tick_charging(tick.world, mob),
             CrossbowState::Charged => {
+                if !Self::has_charged_crossbow(mob) {
+                    self.state = CrossbowState::Uncharged;
+                    self.attack_delay = 0;
+                    return;
+                }
                 self.attack_delay -= 1;
                 if self.attack_delay <= 0 {
                     self.state = CrossbowState::ReadyToAttack;
                 }
             }
             CrossbowState::ReadyToAttack => {
+                if !Self::has_charged_crossbow(mob) {
+                    self.state = CrossbowState::Uncharged;
+                    return;
+                }
                 tick.defer(move |mob| {
-                    if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                    if Self::has_charged_crossbow(mob)
+                        && let Some(crossbow_mob) = mob.as_crossbow_attack_mob()
+                    {
                         crossbow_mob.perform_ranged_attack(mob, target.as_ref(), 1.0);
                     }
                 });
@@ -399,6 +414,137 @@ mod tests {
 
         assert_eq!(piglin.main_hand_item().item.id, Item::GOLDEN_SWORD.id);
         assert!(!CrossbowAttack::is_using_item(piglin.as_ref()));
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn uncharged_replacement_recharges_while_interrupted_charged_crossbow_still_fires()
+    -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let piglin = PiglinEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIGLIN,
+        ));
+        let target: Arc<dyn crate::entity::EntityBase> = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(4.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        piglin.mob_entity.set_item_slot(
+            &EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::CROSSBOW),
+        );
+
+        let mut state = BrainState::default();
+        state.memories.register(types::LOOK_TARGET.id());
+        state.memories.register(types::ATTACK_TARGET.id());
+        state
+            .memories
+            .register(types::NEAREST_VISIBLE_LIVING_ENTITIES.id());
+        state.set(types::ATTACK_TARGET, Arc::clone(&target));
+        state.set(
+            types::NEAREST_VISIBLE_LIVING_ENTITIES,
+            NearestVisibleLivingEntities::new(vec![Arc::clone(&target)]),
+        );
+
+        let mut behavior = CrossbowAttack::default();
+        let charge_to_ready = |behavior: &mut CrossbowAttack, state: &mut BrainState, time: i64| {
+            let mut tick = BrainTick {
+                state,
+                world: &world,
+                mob: piglin.as_ref(),
+                time,
+            };
+            behavior.tick(&mut tick);
+            piglin
+                .mob_entity
+                .living_entity
+                .item_use_time
+                .store(CrossbowItem::USE_DURATION - 25, Ordering::Relaxed);
+            behavior.tick(&mut tick);
+        };
+
+        charge_to_ready(&mut behavior, &mut state, 0);
+        // Replace with an uncharged crossbow just as delay reaches ReadyToAttack.
+        behavior.attack_delay = 1;
+        let mut t1 = BrainTick {
+            state: &mut state,
+            world: &world,
+            mob: piglin.as_ref(),
+            time: 1,
+        };
+        behavior.tick(&mut t1);
+        piglin.mob_entity.set_item_slot(
+            &EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::CROSSBOW),
+        );
+        let mut t2 = BrainTick {
+            state: &mut state,
+            world: &world,
+            mob: piglin.as_ref(),
+            time: 2,
+        };
+        behavior.tick(&mut t2);
+        for effect in state.effects.drain(..) {
+            let _ = effect(piglin.as_ref());
+        }
+        assert_eq!(
+            world
+                .entities
+                .load()
+                .iter()
+                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
+                .count(),
+            0
+        );
+        // Next tick starts charging the uncharged replacement instead of shooting.
+        let mut t3 = BrainTick {
+            state: &mut state,
+            world: &world,
+            mob: piglin.as_ref(),
+            time: 3,
+        };
+        behavior.tick(&mut t3);
+        assert!(CrossbowAttack::is_using_item(piglin.as_ref()));
+
+        // Completing charge, stopping (`interrupted`), and resuming with a charged crossbow fires.
+        piglin
+            .mob_entity
+            .living_entity
+            .item_use_time
+            .store(CrossbowItem::USE_DURATION - 25, Ordering::Relaxed);
+        let mut t4 = BrainTick {
+            state: &mut state,
+            world: &world,
+            mob: piglin.as_ref(),
+            time: 4,
+        };
+        behavior.tick(&mut t4);
+        behavior.stop(&mut t4, false);
+        behavior.attack_delay = 1;
+        behavior.tick(&mut t4);
+        behavior.tick(&mut t4);
+        for effect in state.effects.drain(..) {
+            let _ = effect(piglin.as_ref());
+        }
+        assert_eq!(
+            world
+                .entities
+                .load()
+                .iter()
+                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
+                .count(),
+            1
+        );
 
         world.level.shutdown().await;
         Ok(())

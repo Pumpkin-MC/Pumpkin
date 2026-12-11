@@ -6612,7 +6612,14 @@ impl World {
             entity.on_player_destroyed(self, broken_state_id, player, &tool);
         }
         self.broadcast_destroy_block_particles(position, broken_state_id, new_state_id, cause);
-        crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(self, broken_block, cause);
+        if broken_state_id != new_state_id {
+            let actual_broken_block = Block::from_state_id(broken_state_id);
+            crate::entity::mob::piglin_ai::PiglinAi::on_guarded_block_broken(
+                self,
+                actual_broken_block,
+                cause,
+            );
+        }
 
         Some(broken_state_id)
     }

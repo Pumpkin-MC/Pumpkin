@@ -276,12 +276,23 @@ impl CrossbowItem {
             .get_data_component::<ChargedProjectilesImpl>()
             .is_some()
         {
-            Self::clear_charged_projectiles(&mut weapon);
-            living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .put(&slot, weapon.clone());
+            let cleared = {
+                let mut equipment = living
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let current = equipment.get(&slot);
+                if current.is_empty() || !current.are_items_and_components_equal(&weapon) {
+                    false
+                } else {
+                    Self::clear_charged_projectiles(&mut weapon);
+                    equipment.put(&slot, weapon.clone());
+                    true
+                }
+            };
+            if !cleared {
+                return;
+            }
             living.send_equipment_changes(&[(slot.clone(), weapon.clone())]);
         }
 
@@ -299,6 +310,7 @@ impl CrossbowItem {
         let angle_offset =
             ((charged_projectiles.len().saturating_sub(1)) % 2) as f32 * angle_step / 2.0;
         let mut direction = 1.0f32;
+        let mut expected_weapon = weapon.clone();
 
         for (i, projectile) in charged_projectiles.iter().enumerate() {
             if projectile.is_empty() {
@@ -331,19 +343,22 @@ impl CrossbowItem {
                 1.0,
                 pitch,
             );
-            world.spawn_entity(spawned);
+            if !world.spawn_entity(spawned) {
+                if !living.damage_equipped_item_matching(&world, &slot, &mut expected_weapon, 0) {
+                    break;
+                }
+                continue;
+            }
 
-            // Vanilla `ProjectileWeaponItem.shoot`: apply durability after each projectile and
-            // abort the volley if the crossbow breaks.
+            // Vanilla `ProjectileWeaponItem.shoot`: apply durability after each spawned projectile
+            // only if the expected crossbow is still equipped, and abort on swap or break.
             let durability_use = Self::durability_use(projectile);
-            living.damage_equipped_item(&world, &slot, durability_use);
-            let broken = living
-                .entity_equipment
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get(&slot)
-                .is_empty();
-            if broken {
+            if !living.damage_equipped_item_matching(
+                &world,
+                &slot,
+                &mut expected_weapon,
+                durability_use,
+            ) {
                 break;
             }
         }
@@ -391,7 +406,7 @@ impl CrossbowItem {
                 .set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
             Arc::new(rocket)
         } else {
-            let arrow = ProjectileWeaponItem::create_projectile(
+            let mut arrow = ProjectileWeaponItem::create_projectile(
                 world.clone(),
                 shooter,
                 weapon,
@@ -399,6 +414,10 @@ impl CrossbowItem {
                 false,
                 false,
             );
+            // Mob-shot arrows are non-collectible by survival players (vanilla `Pickup.DISALLOWED`).
+            if arrow.pickup == crate::entity::projectile::arrow::ArrowPickup::Allowed {
+                arrow.pickup = crate::entity::projectile::arrow::ArrowPickup::Disallowed;
+            }
             let dy = target_y - arrow.entity.pos.load().y + horizontal_distance * 0.2;
             let shot = Self::shot_vector_with_angle(Vector3::new(dx, dy, dz), angle);
             arrow.set_velocity(shot.x, shot.y, shot.z, f64::from(power), uncertainty);
@@ -437,11 +456,6 @@ impl CrossbowItem {
         stack
             .get_data_component::<ChargedProjectilesImpl>()
             .is_some_and(|charged| !charged.projectiles.is_empty())
-    }
-
-    #[must_use]
-    pub fn get_charge_duration(stack: &ItemStack) -> i32 {
-        (25 - 5 * Self::quick_charge_level(stack)).max(0)
     }
 
     fn quick_charge_level(stack: &ItemStack) -> i32 {
@@ -617,13 +631,24 @@ mod tests {
 
         CrossbowItem::perform_mob_crossbow_attack(shooter.as_ref(), target.as_ref(), 1.6);
 
-        let spawned_arrows = world
+        let spawned_arrows: Vec<_> = world
             .entities
             .load()
             .iter()
             .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
-            .count();
-        assert_eq!(spawned_arrows, 2);
+            .cloned()
+            .collect();
+        assert_eq!(spawned_arrows.len(), 2);
+        for spawned in &spawned_arrows {
+            let arrow = spawned
+                .cast_any()
+                .downcast_ref::<crate::entity::projectile::arrow::ArrowEntity>()
+                .ok_or("Expected ArrowEntity")?;
+            assert_eq!(
+                arrow.pickup,
+                crate::entity::projectile::arrow::ArrowPickup::Disallowed
+            );
+        }
         assert!(shooter.main_hand_item().is_empty());
 
         let firework_nbt = ItemStack::new(1, &Item::FIREWORK_ROCKET)
@@ -658,6 +683,125 @@ mod tests {
         assert!(shooter.main_hand_item().is_empty());
 
         world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn mob_crossbow_attack_skips_wear_on_cancelled_spawn_and_aborts_on_weapon_swap()
+    -> TestResult {
+        use std::sync::atomic::{AtomicU8, Ordering};
+
+        use crate::entity::ai::test_support::server;
+        use crate::plugin::{
+            BoxFuture, EventRwHandler,
+            api::events::{EventPriority, entity::entity_spawn::EntitySpawnEvent},
+        };
+        use crate::server::Server;
+
+        struct SpawnHook {
+            mode: Arc<AtomicU8>,
+            shooter: Arc<PiglinEntity>,
+        }
+
+        impl EventRwHandler<EntitySpawnEvent> for SpawnHook {
+            fn handle<'a>(
+                &'a self,
+                _server: &'a Arc<Server>,
+                event: &'a mut EntitySpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async move {
+                    if event.entity_type != EntityType::ARROW.id.to_string() {
+                        return;
+                    }
+                    match self.mode.load(Ordering::Relaxed) {
+                        1 => event.cancelled = true,
+                        2 => {
+                            self.shooter.mob_entity.set_item_slot(
+                                &EquipmentSlot::MAIN_HAND,
+                                ItemStack::new(1, &Item::GOLDEN_SWORD),
+                            );
+                        }
+                        _ => {}
+                    }
+                })
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::THE_NETHER);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let shooter = PiglinEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIGLIN,
+        ));
+        let target = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(5.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        assert!(world.spawn_entity(shooter.clone()));
+        assert!(world.spawn_entity(target.clone()));
+
+        let mode = Arc::new(AtomicU8::new(1));
+        srv.plugin_manager.register_blocking(
+            Arc::new(SpawnHook {
+                mode: Arc::clone(&mode),
+                shooter: Arc::clone(&shooter),
+            }),
+            EventPriority::Highest,
+            None,
+        );
+
+        let arrow_nbt = ItemStack::new(1, &Item::ARROW)
+            .to_nbt()
+            .ok_or("Expected arrow NBT")?;
+        let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
+        crossbow.patch.push((
+            DataComponent::ChargedProjectiles,
+            Some(Box::new(ChargedProjectilesImpl {
+                projectiles: vec![arrow_nbt.clone(), arrow_nbt],
+            })),
+        ));
+        shooter
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, crossbow.clone());
+
+        CrossbowItem::perform_mob_crossbow_attack(shooter.as_ref(), target.as_ref(), 1.6);
+        assert_eq!(shooter.main_hand_item().get_damage(), 0);
+        assert_eq!(
+            world
+                .entities
+                .load()
+                .iter()
+                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
+                .count(),
+            0
+        );
+
+        mode.store(2, Ordering::Relaxed);
+        shooter
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, crossbow);
+        CrossbowItem::perform_mob_crossbow_attack(shooter.as_ref(), target.as_ref(), 1.6);
+        assert_eq!(shooter.main_hand_item().item.id, Item::GOLDEN_SWORD.id);
+        assert_eq!(shooter.main_hand_item().get_damage(), 0);
+        assert_eq!(
+            world
+                .entities
+                .load()
+                .iter()
+                .filter(|e| e.get_entity().entity_type == &EntityType::ARROW)
+                .count(),
+            1
+        );
+
+        srv.shutdown().await;
         Ok(())
     }
 }

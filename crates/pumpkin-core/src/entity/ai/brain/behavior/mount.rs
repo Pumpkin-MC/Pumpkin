@@ -57,8 +57,9 @@ pub fn create(speed_modifier: f32) -> OneShot {
                     WalkTarget::new(
                         Arc::new(EntityTracker::new(ride_target, false)),
                         speed_modifier,
-                        CLOSE_ENOUGH_TO_START_RIDING_DIST,
-                    ),
+                        0,
+                    )
+                    .with_exact_reach(f64::from(CLOSE_ENOUGH_TO_START_RIDING_DIST)),
                 );
             }
             true

@@ -5846,10 +5846,12 @@ impl Entity {
     }
 
     /// Dismounts from the current vehicle if riding one, matching vanilla `Entity.stopRiding`.
-    pub fn stop_riding(&self) {
+    /// Returns `true` when no vehicle remains mounted (`false` if cancelled by a plugin).
+    pub fn stop_riding(&self) -> bool {
         if let Some(vehicle) = self.get_vehicle() {
-            vehicle.get_entity().remove_passenger(self.entity_id);
+            let _ = vehicle.get_entity().remove_passenger(self.entity_id);
         }
+        !self.has_vehicle()
     }
 
     /// Whether the entity `entity_id` is this entity's vehicle, or that vehicle's, and so on.
@@ -6206,16 +6208,16 @@ impl Entity {
         self.remove_passenger_on_disconnect(passenger_id);
     }
 
-    pub fn remove_passenger(&self, passenger_id: i32) {
-        self.remove_passenger_internal(passenger_id, true);
+    pub fn remove_passenger(&self, passenger_id: i32) -> bool {
+        self.remove_passenger_internal(passenger_id, true)
     }
 
-    pub fn remove_passenger_before_teleport(&self, passenger_id: i32) {
-        self.remove_passenger_internal(passenger_id, false);
+    pub fn remove_passenger_before_teleport(&self, passenger_id: i32) -> bool {
+        self.remove_passenger_internal(passenger_id, false)
     }
 
     #[allow(clippy::too_many_lines)]
-    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) {
+    fn remove_passenger_internal(&self, passenger_id: i32, reposition: bool) -> bool {
         let mut dismount_event =
             crate::plugin::api::events::entity::entity_dismount::EntityDismountEvent::new(
                 passenger_id,
@@ -6231,7 +6233,7 @@ impl Entity {
             vehicle_exit = server.plugin_manager.fire_blocking(&server, vehicle_exit);
         }
         if dismount_event.cancelled || vehicle_exit.cancelled {
-            return;
+            return false;
         }
 
         let (removed_passenger, passenger_ids, is_last_passenger) = {
@@ -6332,12 +6334,12 @@ impl Entity {
             }
 
             if !reposition {
-                return;
+                return true;
             }
 
             // Vanilla `LivingEntity.dismountVehicle`; other passengers stay where they are.
             if passenger.get_living_entity().is_none() {
-                return;
+                return true;
             }
             let dismount_pos =
                 self.dismount_target(vehicle.and_then(|vehicle| vehicle.upgrade()), &passenger);
@@ -6385,6 +6387,7 @@ impl Entity {
             } else {
                 passenger_entity.set_pos(dismount_pos);
             }
+            true
         } else {
             // No passenger was removed, still need to broadcast the passenger list
             let world = self.world.load();
@@ -6392,6 +6395,7 @@ impl Entity {
                 chunk_pos,
                 &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
             );
+            false
         }
     }
 
