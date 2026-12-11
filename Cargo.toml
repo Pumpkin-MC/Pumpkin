@@ -328,11 +328,9 @@ wasmtime = { version = "51.0.0", default-features = false, features = [
     "std",
 ] }
 wasmtime-wasi = { version = "51.0.0", default-features = false, features = [
-    "p2",
     "p3",
 ] }
 wasmtime-wasi-http = { version = "51.0.0", default-features = false, features = [
-    "p2",
     "p3",
     "default-send-request",
 ] }
