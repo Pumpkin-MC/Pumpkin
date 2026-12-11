@@ -2320,19 +2320,21 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
-        let tick_batch = |batch: &[Arc<dyn BlockEntity>]| {
-            for be in batch {
-                be.tick(self);
-            }
-        };
         if self.moving_blocks.is_empty() {
-            block_entities.par_chunks(16).for_each(tick_batch);
+            block_entities.par_chunks(16).for_each(|batch| {
+                for be in batch {
+                    be.tick(self);
+                }
+            });
         } else {
             let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
                 .iter()
-                .cloned()
                 .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
-            other_block_entities.par_chunks(16).for_each(tick_batch);
+            other_block_entities.par_chunks(16).for_each(|batch| {
+                for be in batch {
+                    be.tick(self);
+                }
+            });
             // Moving blocks push entities, so they tick one at a time like vanilla.
             self.moving_blocks.tick(self, moving_blocks);
         }
@@ -7977,11 +7979,7 @@ impl World {
         chunk: &ChunkData,
         block_pos: &BlockPos,
     ) -> Option<NbtCompound> {
-        let live = self
-            .block_entities
-            .get(&block_pos.chunk_position())
-            .and_then(|m| m.get(block_pos).cloned());
-        if let Some(entity) = live {
+        if let Some(entity) = self.get_live_block_entity(block_pos) {
             return Some(block_entity_nbt(entity.as_ref()));
         }
         chunk
@@ -8004,14 +8002,10 @@ impl World {
     }
 
     pub fn get_block_entity(&self, block_pos: &BlockPos) -> Option<Arc<dyn BlockEntity>> {
-        let chunk_pos = block_pos.chunk_position();
-        if let Some(entity) = self
-            .block_entities
-            .get(&chunk_pos)
-            .and_then(|m| m.get(block_pos).cloned())
-        {
+        if let Some(entity) = self.get_live_block_entity(block_pos) {
             return Some(entity);
         }
+        let chunk_pos = block_pos.chunk_position();
 
         self.level
             .read_chunk_sync(&chunk_pos, |chunk| {
@@ -8050,13 +8044,10 @@ impl World {
     /// current offset.
     #[must_use]
     pub fn moving_piston_collision_shapes(&self, pos: &BlockPos) -> Vec<BoundingBox> {
-        self.get_live_block_entity(pos)
-            .and_then(|block_entity| {
-                block_entity
-                    .as_any()
-                    .downcast_ref::<PistonBlockEntity>()
-                    .map(PistonBlockEntity::collision_shapes)
-            })
+        self.get_block_entity(pos)
+            .as_deref()
+            .and_then(PistonBlockEntity::from_entity)
+            .map(PistonBlockEntity::collision_shapes)
             .unwrap_or_default()
     }
 

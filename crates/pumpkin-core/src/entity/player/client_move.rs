@@ -1,6 +1,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
+use crate::block::entities::piston::PistonBlockEntity;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::translation;
 use pumpkin_protocol::bedrock::client::CMovePlayer;
@@ -10,7 +11,6 @@ use pumpkin_protocol::java::client::play::{
 };
 use pumpkin_protocol::java::server::play::SPlayerInput;
 use pumpkin_util::GameMode;
-use pumpkin_util::math::vector3::Axis;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
 
@@ -416,10 +416,10 @@ impl Player {
         if self.get_entity().has_vehicle() || self.is_spectator() {
             return;
         }
-        let axis: Axis = direction.to_axis().into();
-        let mut velocity = client.client_delta.load();
-        velocity.set_axis(axis, direction.to_offset().to_f64().get_axis(axis));
-        self.send_own_velocity(velocity);
+        self.send_own_velocity(PistonBlockEntity::launched_velocity(
+            client.client_delta.load(),
+            direction,
+        ));
     }
 
     fn look_changed(&self, requested: ClientMove) -> bool {

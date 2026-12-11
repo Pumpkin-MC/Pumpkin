@@ -150,7 +150,7 @@ impl MovingBlocks {
     }
 
     /// Ticks `moving` one after another in creation order, ties by position.
-    pub fn tick(&self, world: &Arc<World>, mut moving: Vec<Arc<dyn BlockEntity>>) {
+    pub fn tick(&self, world: &Arc<World>, mut moving: Vec<&Arc<dyn BlockEntity>>) {
         if self.len.load(Ordering::Relaxed) == 0 && moving.is_empty() {
             return;
         }
@@ -175,7 +175,15 @@ impl MovingBlocks {
         // Ticking removes finished moving blocks, which takes the lock again.
         drop(order);
         for block_entity in moving {
-            block_entity.tick(world);
+            // Vanilla skips a block entity removed earlier in the same tick.
+            let live = world
+                .get_live_block_entity(&block_entity.get_position())
+                .is_some_and(|live| {
+                    std::ptr::addr_eq(Arc::as_ptr(&live), Arc::as_ptr(block_entity))
+                });
+            if live {
+                block_entity.tick(world);
+            }
         }
     }
 }

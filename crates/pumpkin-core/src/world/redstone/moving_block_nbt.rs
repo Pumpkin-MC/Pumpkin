@@ -37,7 +37,8 @@ impl MovingBlockData {
             .map_or(Block::AIR.default_state, BlockState::from_id);
         let direction = nbt
             .get_byte(FACING)
-            .and_then(|facing| BlockDirection::from_index(facing as u8))
+            // Vanilla `Direction.from3DDataValue`.
+            .and_then(|facing| BlockDirection::from_index((facing % 6).unsigned_abs()))
             .unwrap_or(BlockDirection::Down);
         Self {
             moved_state,
@@ -96,5 +97,23 @@ mod tests {
         assert!((read.progress - 0.5).abs() < f32::EPSILON);
         assert!(read.extending);
         assert!(!read.source);
+    }
+
+    #[test]
+    fn facing_out_of_range_wraps_like_vanilla() {
+        for (byte, expected) in [
+            (6, BlockDirection::Down),
+            (7, BlockDirection::Up),
+            (-1, BlockDirection::Up),
+            (-8, BlockDirection::North),
+        ] {
+            let mut nbt = NbtCompound::new();
+            nbt.put_byte("facing", byte);
+            assert_eq!(
+                MovingBlockData::read(&nbt).direction,
+                expected,
+                "facing {byte}"
+            );
+        }
     }
 }

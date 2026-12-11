@@ -26,7 +26,7 @@ const PUSH_OFFSET: f64 = 0.01;
 /// Vanilla progress added each tick (`TICKS_TO_EXTEND` = 2).
 const PROGRESS_PER_TICK: f32 = 0.5;
 /// Vanilla `moveStuckEntities` box top above a honey block.
-const STICKY_BOX_TOP: f64 = 1.500_001;
+const STICKY_BOX_TOP: f64 = 1.500_001_000_000_000_1;
 /// The piston head is short once the move is more than this far along.
 const SHORT_HEAD_PROGRESS: f32 = 0.25;
 
@@ -66,6 +66,12 @@ impl PistonBlockEntity {
             extending,
             source,
         }
+    }
+
+    /// The moving block behind a block entity, if it is one.
+    #[must_use]
+    pub fn from_entity(entity: &dyn BlockEntity) -> Option<&Self> {
+        entity.as_any().downcast_ref()
     }
 
     /// Vanilla `getMovementDirection`.
@@ -189,6 +195,16 @@ impl PistonBlockEntity {
         }
     }
 
+    /// The velocity a moving slime block gives an entity: full speed along `movement`, the
+    /// other axes kept.
+    #[must_use]
+    pub fn launched_velocity(velocity: Vector3<f64>, movement: BlockDirection) -> Vector3<f64> {
+        let axis: Axis = movement.to_axis().into();
+        let mut velocity = velocity;
+        velocity.set_axis(axis, movement.to_offset().to_f64().get_axis(axis));
+        velocity
+    }
+
     /// Vanilla `canSimulateMovement` on the server: not a player and not driven by one.
     fn can_simulate_movement(entity: &dyn EntityBase) -> bool {
         entity.get_player().is_none()
@@ -239,11 +255,8 @@ impl PistonBlockEntity {
             if cause_bounce {
                 if Self::can_simulate_movement(entity) {
                     let base = entity.get_entity();
-                    let mut velocity = base.velocity.load();
-                    let axis: Axis = movement.to_axis().into();
-                    velocity.set_axis(axis, movement.to_offset().to_f64().get_axis(axis));
-                    base.velocity.store(velocity);
-                    base.velocity_dirty.store(true, Ordering::Relaxed);
+                    base.velocity
+                        .store(Self::launched_velocity(base.velocity.load(), movement));
                 } else if let Some(player) = entity.get_player() {
                     player.apply_piston_launch(movement);
                 }
