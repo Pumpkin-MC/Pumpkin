@@ -250,11 +250,13 @@ impl EntityBase for ExperienceOrbEntity {
             ),
             entities: 0.0,
             players: 0.0,
-            block_reads: 1.0,
+            block_reads: 2.0,
             route: None,
             changes_blocks: false,
+            pushable: false,
+            full_column_block_reads: false,
             global: false,
-            links: entity_islands::links_of(self),
+            links: entity_islands::links_of_simple(self),
         };
         reach.scan_contact_blocks(&world);
         Some(reach)

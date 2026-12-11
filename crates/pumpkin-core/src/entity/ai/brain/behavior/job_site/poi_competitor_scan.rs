@@ -70,6 +70,9 @@ pub fn create() -> OneShot {
                     .cloned()
                     .collect::<Vec<_>>()
             };
+            if competitors.is_empty() {
+                return true;
+            }
             let Some(mut winner) = tick.world.get_entity_by_id(tick.mob.get_entity().entity_id)
             else {
                 return true;
@@ -113,18 +116,15 @@ fn erase_job_site(entity: &Arc<dyn EntityBase>, tick: &mut BrainTick<'_>) {
 }
 
 fn competes_for_same_jobsite(pos: GlobalPos, poi_type: PoiType, nearby: &VillagerEntity) -> bool {
-    let job_site = nearby
-        .mob_entity
-        .with_brain(nearby, |brain| brain.get(types::JOB_SITE).copied());
-    let Some(job_site) = job_site else {
+    if nearby.mob_entity.cached_job_site.load() != Some(pos) {
         return false;
-    };
+    }
     let profession = nearby
         .villager_data
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .profession_enum();
-    job_site == pos && has_matching_profession(poi_type, profession)
+    has_matching_profession(poi_type, profession)
 }
 
 fn has_matching_profession(poi_type: PoiType, profession: VillagerProfession) -> bool {

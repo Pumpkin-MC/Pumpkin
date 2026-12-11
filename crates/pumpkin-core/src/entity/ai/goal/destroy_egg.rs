@@ -3,8 +3,8 @@ use crate::entity::ai::goal::step_and_destroy_block::{StepAndDestroyBlockGoal, S
 use crate::entity::ai::goal::{Controls, Goal, ParentHandle};
 use crate::entity::mob::Mob;
 use crate::world::World;
-use pumpkin_data::Block;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::{Block, BlockId};
 use pumpkin_util::math::position::BlockPos;
 use rand::{RngExt, rng};
 use std::sync::Arc;
@@ -96,6 +96,10 @@ impl MoveToTargetPos for DestroyEggGoal {
     fn is_target_pos(&self, world: &World, block_pos: BlockPos) -> bool {
         self.step_and_destroy_block_goal
             .is_target_pos(world, block_pos)
+    }
+
+    fn target_block_id(&self) -> Option<BlockId> {
+        self.step_and_destroy_block_goal.target_block_id()
     }
 
     fn get_desired_distance_to_target(&self) -> f64 {

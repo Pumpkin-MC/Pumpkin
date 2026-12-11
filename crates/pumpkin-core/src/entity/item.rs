@@ -592,12 +592,21 @@ impl ItemEntity {
     }
 
     /// Vanilla `ItemEntity.tick` `needsSync`: fluid contact or velocity change.
-    fn mark_needs_sync(&self, caller: &dyn EntityBase, original_velo: Vector3<f64>) {
+    fn mark_needs_sync(&self, caller: &dyn EntityBase, original_velo: Vector3<f64>, moved: bool) {
         let entity = &self.entity;
 
         // Vanilla runs `updateFluidInteraction` again here, but the fluid damage only
         // comes from the block effects, so it must not be applied a second time.
-        let in_fluid = !entity.update_fluid_interaction(caller).is_empty();
+        // If the item did not move since `entity.tick()` and was not already in fluid,
+        // its bounding box occupies the exact same dry blocks.
+        let in_fluid = if moved
+            || entity.touching_water.load(Ordering::Relaxed)
+            || entity.touching_lava.load(Ordering::Relaxed)
+        {
+            !entity.update_fluid_interaction(caller).is_empty()
+        } else {
+            false
+        };
 
         if in_fluid || entity.velocity.load().sub(&original_velo).length_squared() > 0.01 {
             entity.velocity_dirty.store(true, Ordering::SeqCst);
@@ -633,21 +642,25 @@ impl EntityBase for ItemEntity {
         let velocity = entity.velocity.load();
         let horizontal = velocity.x.hypot(velocity.z) + pushes;
         let vertical = velocity.y.abs() + pushes + self.get_gravity() + SURFACE_UPWARD_ACCELERATION;
-        let mut links = entity_islands::links_of(self);
+        let mut links = entity_islands::links_of_simple(self);
         // Entering water splashes, wherever the item ends up.
-        let moved = entity
-            .bounding_box
-            .load()
-            .expand(horizontal, vertical, horizontal);
-        super::mob::game_event_listener_links(&world, false, &moved, &mut links);
+        if world.has_game_event_listeners.load(Relaxed) {
+            let moved = entity
+                .bounding_box
+                .load()
+                .expand(horizontal, vertical, horizontal);
+            super::mob::game_event_listener_links(&world, false, &moved, &mut links);
+        }
         let mut reach = AuditedReach {
             bounding_box: entity.bounding_box.load(),
             motion: (horizontal, vertical),
             entities: MERGE_DISTANCE,
             players: 0.0,
-            block_reads: 1.0,
+            block_reads: 2.0,
             route: None,
             changes_blocks: false,
+            pushable: false,
+            full_column_block_reads: false,
             global: false,
             links,
         };
@@ -684,12 +697,13 @@ impl EntityBase for ItemEntity {
 
         let move_velo = entity.velocity.load(); // In case push_out_of_blocks modifies it
 
-        if self.should_tick_move(move_velo) {
+        let moved = self.should_tick_move(move_velo);
+        if moved {
             self.move_and_apply_friction(caller, move_velo);
         }
 
         if self.process_age_and_merge() {
-            self.mark_needs_sync(caller, original_velo);
+            self.mark_needs_sync(caller, original_velo, moved);
         }
     }
 

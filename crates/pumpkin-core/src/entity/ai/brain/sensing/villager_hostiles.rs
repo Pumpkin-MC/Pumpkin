@@ -42,6 +42,13 @@ impl Sensor for VillagerHostilesSensor {
     }
 
     fn do_tick(&mut self, tick: &mut BrainTick<'_>) {
+        if !ACCEPTABLE_DISTANCE_FROM_HOSTILES
+            .iter()
+            .any(|(hostile, _)| tick.world.entity_type_count(hostile) > 0)
+        {
+            tick.state.set_optional(types::NEAREST_HOSTILE, None);
+            return;
+        }
         let position = tick.mob.get_entity().pos.load();
         let hostile = tick
             .state

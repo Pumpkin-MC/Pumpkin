@@ -11,6 +11,7 @@ use pumpkin_util::math::{
     boundingbox::BoundingBox, get_section_cord, position::BlockPos, vector2::Vector2,
     vector3::Vector3,
 };
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 
 use pumpkin_config::world::EntityIslandsConfig;
@@ -71,6 +72,12 @@ impl Default for PlanningBudget {
 }
 
 impl PlanningBudget {
+    fn for_entities(count: usize) -> Self {
+        Self {
+            remaining: MAX_PLANNING_WORK.max(count.saturating_mul(64)),
+        }
+    }
+
     fn spend(&mut self, work: usize) -> Option<()> {
         self.remaining = self.remaining.checked_sub(work)?;
         Some(())
@@ -89,6 +96,19 @@ impl PlanningBudget {
         let z = cells_of(area.min.z, area.max.z, size)?;
         self.spend(cell_count(&x)?.checked_mul(cell_count(&z)?)?)?;
         Some([x, z])
+    }
+
+    fn validate_bounds(&mut self, area: &BoundingBox, size: f64) -> Option<()> {
+        if area.min.y.is_nan() || area.max.y.is_nan() || area.min.y > area.max.y {
+            return None;
+        }
+        let x = cells_of(area.min.x, area.max.x, size)?;
+        let z = cells_of(area.min.z, area.max.z, size)?;
+        let count = cell_count(&x)?.checked_mul(cell_count(&z)?)?;
+        if count > self.remaining {
+            return None;
+        }
+        self.spend(1)
     }
 }
 
@@ -198,8 +218,68 @@ pub struct AuditedReach {
     /// Area where block changes make it recompute its path.
     pub route: Option<BoundingBox>,
     pub changes_blocks: bool,
+    /// Whether `Entity::push` / `LivingEntity::push_entities` can push or be pushed by this entity.
+    pub pushable: bool,
+    /// Whether pathfinding / water-column scans can read blocks all the way down the chunk column.
+    pub full_column_block_reads: bool,
     pub global: bool,
     pub links: Vec<i32>,
+}
+
+struct ContactSectionCache {
+    last: Option<((i32, i32, i32), bool)>,
+    map: FxHashMap<(i32, i32, i32), bool>,
+}
+
+thread_local! {
+    /// Per-worker cache of `contact_section_may_change_blocks` during entity-island reach collection.
+    static CONTACT_SECTION_CACHE: std::cell::RefCell<Option<ContactSectionCache>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) struct ContactSectionCacheGuard;
+
+impl ContactSectionCacheGuard {
+    pub(crate) fn enter() -> Self {
+        CONTACT_SECTION_CACHE.with(|cell| {
+            *cell.borrow_mut() = Some(ContactSectionCache {
+                last: None,
+                map: FxHashMap::default(),
+            });
+        });
+        Self
+    }
+}
+
+impl Drop for ContactSectionCacheGuard {
+    fn drop(&mut self) {
+        CONTACT_SECTION_CACHE.with(|cell| {
+            *cell.borrow_mut() = None;
+        });
+    }
+}
+
+#[inline]
+fn contact_section_may_change_blocks_cached(world: &World, x: i32, y: i32, z: i32) -> bool {
+    CONTACT_SECTION_CACHE.with(|cell| {
+        if let Ok(mut guard) = cell.try_borrow_mut()
+            && let Some(cache) = guard.as_mut()
+        {
+            let key = (x, y, z);
+            if let Some((last_key, last_val)) = cache.last
+                && last_key == key
+            {
+                return last_val;
+            }
+            let val = *cache
+                .map
+                .entry(key)
+                .or_insert_with(|| contact_section_may_change_blocks(world, x, y, z));
+            cache.last = Some((key, val));
+            return val;
+        }
+        contact_section_may_change_blocks(world, x, y, z)
+    })
 }
 
 impl AuditedReach {
@@ -232,7 +312,7 @@ impl AuditedReach {
                 for y in get_section_cord(min.y.max(world.get_bottom_y()))
                     ..=get_section_cord(max.y.min(world.get_top_y()))
                 {
-                    if !contact_section_may_change_blocks(world, x, y, z) {
+                    if !contact_section_may_change_blocks_cached(world, x, y, z) {
                         continue;
                     }
                     let start = Vector3::new(x, y, z) * CHUNK_WIDTH as i32;
@@ -381,6 +461,30 @@ impl EntityReach {
     }
 }
 
+/// Fast link extraction for non-mob, non-living entities (items and experience orbs)
+/// that cannot hold leashes, mob targets, or living-entity combat credits.
+#[must_use]
+pub fn links_of_simple(entity: &dyn EntityBase) -> Vec<i32> {
+    let base = entity.get_entity();
+    let mut links: Vec<i32> = Vec::new();
+    {
+        let passengers = base
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if !passengers.is_empty() {
+            links.extend(passengers.iter().map(|p| p.get_entity().entity_id));
+        }
+    }
+    if let Some(vehicle) = base.get_vehicle() {
+        links.push(vehicle.get_entity().entity_id);
+    }
+    if let Some(owner) = entity.get_owner_entity() {
+        links.push(owner.get_entity().entity_id);
+    }
+    links
+}
+
 /// Vehicle, passengers, leash holder, owner, target and recent attackers.
 #[must_use]
 pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
@@ -447,6 +551,10 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
 /// `knockback_reach` within reach of an unaudited entity.
 /// Returns `None` when the tick needs serial execution or planning exceeds its budget.
 #[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "serial and parallel resolve paths share the same pusher/threat setup"
+)]
 pub fn resolve(reports: Vec<EntityReach>, config: &EntityIslandsConfig) -> Option<Vec<TickReach>> {
     if reports.iter().any(|report| match report {
         EntityReach::Audited(reach) => reach.global,
@@ -454,22 +562,39 @@ pub fn resolve(reports: Vec<EntityReach>, config: &EntityIslandsConfig) -> Optio
     }) {
         return None;
     }
-    let mut budget = PlanningBudget::default();
+    let mut budget = PlanningBudget::for_entities(reports.len());
     budget.spend(reports.len())?;
     let mut pushers = Grid::default();
     let mut threats = Grid::default();
+    let mut threats_bounds: Option<BoundingBox> = None;
     for report in &reports {
         if let EntityReach::Conservative(reach) = report {
             pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
             threats.insert(threats.boxes.len(), reach.entities, &mut budget)?;
+            threats_bounds =
+                Some(threats_bounds.map_or(reach.entities, |b| union(&b, &reach.entities)));
         }
     }
-    let mut query = Query::new(reports.len());
-    let mut reaches = Vec::with_capacity(reports.len());
-    for report in reports {
-        match report {
-            EntityReach::Conservative(reach) => reaches.push(reach),
-            EntityReach::Audited(audited) => {
+    let has_threats = !threats.boxes.is_empty();
+    let knockback_reach = config.knockback_reach;
+    let probe_pad = knockback_reach.max(PUSH_SLACK);
+
+    // Non-pushable audited entities (items, XP orbs) neither read nor mutate `pushers`,
+    // so when there are many of them and few threats, precompute extras for pushable
+    // entities while borrowing `&reports`, then resolve everything in one parallel pass.
+    if reports.len() >= 512 && threats.boxes.len() <= 32 {
+        let mut pushable_extra: FxHashMap<usize, f64> = FxHashMap::default();
+        let mut query = Query::new(reports.len());
+        for (idx, report) in reports.iter().enumerate() {
+            let EntityReach::Audited(audited) = report else {
+                continue;
+            };
+            if !audited.pushable {
+                continue;
+            }
+            let pushes = if pushers.boxes.is_empty() {
+                0.0
+            } else {
                 let mut count = 0;
                 pushers.for_each_overlapping(
                     &mut query,
@@ -477,21 +602,88 @@ pub fn resolve(reports: Vec<EntityReach>, config: &EntityIslandsConfig) -> Optio
                     &mut budget,
                     |_| count += 1,
                 )?;
-                let pushes = PUSH_SPEED * count as f64;
-                let probe = grown_body(&audited, pushes + config.knockback_reach.max(PUSH_SLACK));
-                let mut threatened = false;
-                threats
-                    .for_each_overlapping(&mut query, &probe, &mut budget, |_| threatened = true)?;
-                let extra = pushes
-                    + if threatened {
-                        config.knockback_reach
+                PUSH_SPEED * count as f64
+            };
+            let threatened = if has_threats {
+                let probe = grown_body(audited, pushes + probe_pad);
+                threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
+                    && threats.boxes.iter().any(|b| overlaps(&probe, b))
+            } else {
+                false
+            };
+            let extra = pushes + if threatened { knockback_reach } else { 0.0 };
+            let body = grown_body(audited, extra);
+            pushers.insert(pushers.boxes.len(), body, &mut budget)?;
+            pushable_extra.insert(idx, extra);
+        }
+        let threat_boxes = &threats.boxes;
+        let reaches: Vec<TickReach> = reports
+            .into_par_iter()
+            .enumerate()
+            .map(|(idx, report)| match report {
+                EntityReach::Conservative(reach) => reach,
+                EntityReach::Audited(audited) => {
+                    let extra = if audited.pushable {
+                        pushable_extra.get(&idx).copied().unwrap_or(0.0)
+                    } else if has_threats {
+                        let probe = grown_body(&audited, probe_pad);
+                        if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
+                            && threat_boxes.iter().any(|b| overlaps(&probe, b))
+                        {
+                            knockback_reach
+                        } else {
+                            0.0
+                        }
                     } else {
                         0.0
                     };
+                    finish(audited, extra)
+                }
+            })
+            .collect();
+        return Some(reaches);
+    }
+
+    let mut query = Query::new(reports.len());
+    let mut reaches = Vec::with_capacity(reports.len());
+    for report in reports {
+        match report {
+            EntityReach::Conservative(reach) => reaches.push(reach),
+            EntityReach::Audited(audited) => {
+                let pushable = audited.pushable;
+                let pushes = if pushable && !pushers.boxes.is_empty() {
+                    let mut count = 0;
+                    pushers.for_each_overlapping(
+                        &mut query,
+                        &audited.bounding_box,
+                        &mut budget,
+                        |_| count += 1,
+                    )?;
+                    PUSH_SPEED * count as f64
+                } else {
+                    0.0
+                };
+                let threatened = if has_threats {
+                    let probe = grown_body(&audited, pushes + probe_pad);
+                    if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds)) {
+                        let mut threatened = false;
+                        threats.for_each_overlapping(&mut query, &probe, &mut budget, |_| {
+                            threatened = true;
+                        })?;
+                        threatened
+                    } else {
+                        false
+                    }
+                } else {
+                    false
+                };
+                let extra = pushes + if threatened { knockback_reach } else { 0.0 };
                 let reach = finish(audited, extra);
                 // Travel precedes pushing. Later audited turns can only change this body's
                 // velocity for the next tick, so they do not grow its current movement bound.
-                pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
+                if pushable {
+                    pushers.insert(pushers.boxes.len(), reach.body, &mut budget)?;
+                }
                 reaches.push(reach);
             }
         }
@@ -508,7 +700,7 @@ pub(crate) fn prune_block_writes(
     if reaches.iter().any(|reach| reach.global) {
         return Some(());
     }
-    let mut budget = PlanningBudget::default();
+    let mut budget = PlanningBudget::for_entities(reaches.len());
     budget.spend(reaches.len())?;
     let mut candidates = Vec::new();
     let mut contacts = Grid::default();
@@ -671,9 +863,11 @@ fn finish(audited: AuditedReach, extra: f64) -> TickReach {
     if let Some(route) = audited.route {
         block_reads = union(&block_reads, &route);
     }
-    // Searches follow water columns down to the bottom of the world.
-    block_reads.min.y = f64::NEG_INFINITY;
-    block_reads.max.y = f64::INFINITY;
+    // Searches follow water columns down to the bottom of the world for pathfinding mobs.
+    if audited.full_column_block_reads {
+        block_reads.min.y = f64::NEG_INFINITY;
+        block_reads.max.y = f64::INFINITY;
+    }
     TickReach {
         body,
         entities: around(audited.entities),
@@ -719,79 +913,218 @@ pub fn partition(
     idle_entities: &[(i32, BoundingBox)],
     players: &[(i32, BoundingBox)],
 ) -> Option<Islands> {
-    if nodes.iter().any(|(_, reach)| reach.global) {
-        return None;
+    partition_impl(
+        nodes.len(),
+        |slot| (nodes[slot].0, &nodes[slot].1),
+        idle_entities,
+        players,
+    )
+}
+
+/// Zero-copy entry point for `World::tick`: partitions parallel `ids` and `reaches` slices
+/// without moving `TickReach` structs into a temporary `(i32, TickReach)` vector.
+#[must_use]
+pub(crate) fn partition_reaches(
+    ids: &[i32],
+    reaches: &[TickReach],
+    idle_entities: &[(i32, BoundingBox)],
+    players: &[(i32, BoundingBox)],
+) -> Option<Islands> {
+    debug_assert_eq!(ids.len(), reaches.len());
+    partition_impl(
+        reaches.len(),
+        |slot| (ids[slot], &reaches[slot]),
+        idle_entities,
+        players,
+    )
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "entity, player, link, and block-write partitioning share DSU state"
+)]
+fn partition_impl<'a>(
+    node_count: usize,
+    node_at: impl Fn(usize) -> (i32, &'a TickReach),
+    idle_entities: &[(i32, BoundingBox)],
+    players: &[(i32, BoundingBox)],
+) -> Option<Islands> {
+    for slot in 0..node_count {
+        if node_at(slot).1.global {
+            return None;
+        }
     }
-    let mut budget = PlanningBudget::default();
-    budget.spend(nodes.len())?;
+    let mut budget = PlanningBudget::for_entities(node_count + idle_entities.len());
+    budget.spend(node_count)?;
     budget.spend(idle_entities.len())?;
     budget.spend(players.len())?;
 
-    let mut sets = DisjointSets::new(nodes.len() + idle_entities.len() + players.len());
-    let mut slots: FxHashMap<i32, usize> = FxHashMap::default();
-    let bodies = nodes
-        .iter()
-        .map(|(id, reach)| (*id, reach.body))
-        .chain(idle_entities.iter().copied());
-    let mut entity_grid = Grid::default();
-    for (slot, (id, body)) in bodies.enumerate() {
-        slots.insert(id, slot);
+    let mut sets = DisjointSets::new(node_count + idle_entities.len() + players.len());
+    let has_links = (0..node_count).any(|slot| !node_at(slot).1.links.is_empty());
+    let need_slots = cfg!(debug_assertions) || has_links;
+    let mut slots: FxHashMap<i32, usize> = if need_slots {
+        FxHashMap::with_capacity_and_hasher(
+            node_count + idle_entities.len() + players.len(),
+            rustc_hash::FxBuildHasher,
+        )
+    } else {
+        FxHashMap::default()
+    };
+    let mut entity_grid = Grid::with_capacity(node_count + idle_entities.len());
+    for slot in 0..node_count {
+        let (id, reach) = node_at(slot);
+        if need_slots {
+            slots.insert(id, slot);
+        }
+        entity_grid.insert(slot, reach.body, &mut budget)?;
+    }
+    for (offset, &(id, body)) in idle_entities.iter().enumerate() {
+        let slot = node_count + offset;
+        if need_slots {
+            slots.insert(id, slot);
+        }
         entity_grid.insert(slot, body, &mut budget)?;
     }
-    let first_player = nodes.len() + idle_entities.len();
-    for (offset, (id, _)) in players.iter().enumerate() {
-        slots.insert(*id, first_player + offset);
+    let first_player = node_count + idle_entities.len();
+    if need_slots {
+        for (offset, (id, _)) in players.iter().enumerate() {
+            slots.insert(*id, first_player + offset);
+        }
     }
 
     let mut query = Query::new(sets.len());
-    for (slot, (_, reach)) in nodes.iter().enumerate() {
-        entity_grid.union_overlapping(&mut sets, &mut query, slot, &reach.entities, &mut budget)?;
+    let mut prev_query: Option<(usize, BoundingBox)> = None;
+    for slot in 0..node_count {
+        let (_, reach) = node_at(slot);
+        let skipped = if let Some((prev_slot, prev_area)) = prev_query
+            && contains(&prev_area, &reach.entities)
+            && sets.find(slot) == sets.find(prev_slot)
+        {
+            true
+        } else if !entity_grid.small_cells.is_empty() {
+            let home = (
+                (reach.body.min.x / SMALL_CELL_SIZE).floor() as i32,
+                (reach.body.min.z / SMALL_CELL_SIZE).floor() as i32,
+            );
+            entity_grid
+                .small_cells
+                .get(&home)
+                .and_then(|cell| cell.last_query)
+                .is_some_and(|(q_slot, q_area)| {
+                    contains(&q_area, &reach.entities) && sets.find(slot) == sets.find(q_slot)
+                })
+        } else {
+            false
+        };
+        if !skipped {
+            entity_grid.union_overlapping(
+                &mut sets,
+                &mut query,
+                slot,
+                &reach.entities,
+                &mut budget,
+            )?;
+            prev_query = Some((slot, reach.entities));
+            if !entity_grid.small_cells.is_empty() {
+                let home = (
+                    (reach.body.min.x / SMALL_CELL_SIZE).floor() as i32,
+                    (reach.body.min.z / SMALL_CELL_SIZE).floor() as i32,
+                );
+                if let Some(cell) = entity_grid.small_cells.get_mut(&home) {
+                    cell.last_query = Some((slot, reach.entities));
+                }
+            }
+        }
         budget.spend(players.len())?;
         for (offset, (_, body)) in players.iter().enumerate() {
             if overlaps(&reach.players, body) {
                 sets.union(slot, first_player + offset);
             }
         }
-        budget.spend(reach.links.len())?;
-        for link in &reach.links {
-            let other = *slots.entry(*link).or_insert_with(|| sets.push());
-            sets.union(slot, other);
+        if !reach.links.is_empty() {
+            budget.spend(reach.links.len())?;
+            for link in &reach.links {
+                let other = *slots.entry(*link).or_insert_with(|| sets.push());
+                sets.union(slot, other);
+            }
         }
     }
 
-    let writers: Vec<_> = nodes
-        .iter()
-        .enumerate()
-        .filter_map(|(slot, (_, reach))| reach.block_writes.map(|writes| (slot, writes)))
+    let writers: Vec<_> = (0..node_count)
+        .filter_map(|slot| node_at(slot).1.block_writes.map(|writes| (slot, writes)))
         .collect();
     if !writers.is_empty() {
-        let mut block_grid = Grid::default();
-        for (slot, (_, reach)) in nodes.iter().enumerate() {
-            block_grid.insert(slot, reach.block_reads, &mut budget)?;
+        for &(_, writes) in &writers {
+            budget.validate_bounds(&writes, CELL_SIZE)?;
         }
-        let mut query = Query::new(sets.len());
-        for (slot, writes) in writers {
-            block_grid.union_overlapping(&mut sets, &mut query, slot, &writes, &mut budget)?;
+        let mut writers_bounds = writers[0].1;
+        for &(_, writes) in &writers[1..] {
+            writers_bounds = union(&writers_bounds, &writes);
+        }
+        if writers.len() <= 16 {
+            for slot in 0..node_count {
+                let (_, reach) = node_at(slot);
+                budget.validate_bounds(&reach.block_reads, CELL_SIZE)?;
+                if !overlaps(&reach.block_reads, &writers_bounds) {
+                    continue;
+                }
+                budget.spend(writers.len())?;
+                for &(writer_slot, writes) in &writers {
+                    if overlaps(&reach.block_reads, &writes) {
+                        sets.union(slot, writer_slot);
+                    }
+                }
+            }
+        } else {
+            let mut block_grid = Grid::default();
+            let mut block_slots = Vec::new();
+            for slot in 0..node_count {
+                let (_, reach) = node_at(slot);
+                budget.validate_bounds(&reach.block_reads, CELL_SIZE)?;
+                if !overlaps(&reach.block_reads, &writers_bounds) {
+                    continue;
+                }
+                block_grid.insert(block_slots.len(), reach.block_reads, &mut budget)?;
+                block_slots.push(slot);
+            }
+            if !block_slots.is_empty() {
+                let mut query = Query::new(block_slots.len());
+                for (writer_slot, writes) in writers {
+                    block_grid.for_each_overlapping(&mut query, &writes, &mut budget, |idx| {
+                        sets.union(writer_slot, block_slots[idx]);
+                    })?;
+                }
+            }
         }
     }
 
-    let mut island_of_root: FxHashMap<usize, usize> = FxHashMap::default();
-    let mut islands: Vec<Vec<usize>> = Vec::new();
-    for slot in 0..nodes.len() {
+    let mut island_of_root = vec![usize::MAX; sets.len()];
+    let mut island_sizes: Vec<usize> = Vec::new();
+    let mut slot_island: Vec<usize> = Vec::with_capacity(node_count);
+    for slot in 0..node_count {
         let root = sets.find(slot);
-        let island = *island_of_root.entry(root).or_insert_with(|| {
-            islands.push(Vec::new());
-            islands.len() - 1
-        });
+        let island = if island_of_root[root] == usize::MAX {
+            let id = island_sizes.len();
+            island_of_root[root] = id;
+            island_sizes.push(0);
+            id
+        } else {
+            island_of_root[root]
+        };
+        island_sizes[island] += 1;
+        slot_island.push(island);
+    }
+    let mut islands: Vec<Vec<usize>> = island_sizes.into_iter().map(Vec::with_capacity).collect();
+    for (slot, island) in slot_island.into_iter().enumerate() {
         islands[island].push(slot);
     }
     #[cfg(debug_assertions)]
     let island_of = slots
         .into_iter()
         .filter_map(|(id, slot)| {
-            island_of_root
-                .get(&sets.find(slot))
-                .map(|island| (id, *island))
+            let root = sets.find(slot);
+            let island = island_of_root[root];
+            (island != usize::MAX).then_some((id, island))
         })
         .collect();
     Some(Islands {
@@ -852,6 +1185,7 @@ pub fn check_reached(entity_id: i32) {
 }
 
 /// Touching faces count as overlapping.
+#[inline]
 fn overlaps(a: &BoundingBox, b: &BoundingBox) -> bool {
     a.min.x <= b.max.x
         && a.max.x >= b.min.x
@@ -859,6 +1193,17 @@ fn overlaps(a: &BoundingBox, b: &BoundingBox) -> bool {
         && a.max.y >= b.min.y
         && a.min.z <= b.max.z
         && a.max.z >= b.min.z
+}
+
+/// True when `outer` completely encloses `inner` on all three axes.
+#[inline]
+fn contains(outer: &BoundingBox, inner: &BoundingBox) -> bool {
+    outer.min.x <= inner.min.x
+        && outer.max.x >= inner.max.x
+        && outer.min.y <= inner.min.y
+        && outer.max.y >= inner.max.y
+        && outer.min.z <= inner.min.z
+        && outer.max.z >= inner.max.z
 }
 
 fn cells_of(min: f64, max: f64, size: f64) -> Option<std::ops::RangeInclusive<i32>> {
@@ -872,12 +1217,22 @@ fn cell_count(range: &std::ops::RangeInclusive<i32>) -> Option<usize> {
     usize::try_from(i64::from(*range.end()) - i64::from(*range.start()) + 1).ok()
 }
 
+const NO_MEMBER: u32 = u32::MAX;
+
 struct Cell {
-    members: Vec<usize>,
-    lowest_top: f64,
-    highest_bottom: f64,
+    head: u32,
+    len: u32,
+    /// Union bounding box of all members in this cell (for O(1) miss rejection).
+    outer_min: Vector3<f64>,
+    outer_max: Vector3<f64>,
+    /// Tight inner bounds (`lowest_max`, `highest_min`) across all members: any query `area`
+    /// with `area.min <= lowest_max` and `area.max >= highest_min` overlaps every member.
+    lowest_max: Vector3<f64>,
+    highest_min: Vector3<f64>,
     /// Every member is already in one set.
     merged: bool,
+    /// Last full `union_overlapping` query executed from a member of this cell.
+    last_query: Option<(usize, BoundingBox)>,
 }
 
 /// Boxes bucketed by column. Slots are inserted in order from zero.
@@ -886,10 +1241,31 @@ struct Grid {
     refined: bool,
     small_cells: FxHashMap<(i32, i32), Cell>,
     cells: FxHashMap<(i32, i32), Cell>,
+    member_slot: Vec<u32>,
+    member_next: Vec<u32>,
     boxes: Vec<BoundingBox>,
 }
 
 impl Grid {
+    fn with_capacity(capacity: usize) -> Self {
+        let refined = capacity >= MIN_COLUMN_DENSITY * 4;
+        Self {
+            refined,
+            small_cells: if refined {
+                FxHashMap::with_capacity_and_hasher(
+                    (capacity / 8).max(64),
+                    rustc_hash::FxBuildHasher,
+                )
+            } else {
+                FxHashMap::default()
+            },
+            cells: FxHashMap::default(),
+            member_slot: Vec::with_capacity(capacity),
+            member_next: Vec::with_capacity(capacity),
+            boxes: Vec::with_capacity(capacity),
+        }
+    }
+
     fn insert(
         &mut self,
         slot: usize,
@@ -906,6 +1282,8 @@ impl Grid {
             // Sparse grids retain the cheaper coarse-only query path.
             self.refined = true;
             self.cells.clear();
+            self.member_slot.clear();
+            self.member_next.clear();
             for slot in 0..self.boxes.len() {
                 self.insert_cells(slot, self.boxes[slot], budget)?;
             }
@@ -931,14 +1309,40 @@ impl Grid {
         for x in xs {
             for z in zs.clone() {
                 let cell = cells.entry((x, z)).or_insert_with(|| Cell {
-                    members: Vec::new(),
-                    lowest_top: f64::INFINITY,
-                    highest_bottom: f64::NEG_INFINITY,
+                    head: NO_MEMBER,
+                    len: 0,
+                    outer_min: Vector3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+                    outer_max: Vector3::new(
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ),
+                    lowest_max: Vector3::new(f64::INFINITY, f64::INFINITY, f64::INFINITY),
+                    highest_min: Vector3::new(
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                        f64::NEG_INFINITY,
+                    ),
                     merged: false,
+                    last_query: None,
                 });
-                cell.members.push(slot);
-                cell.lowest_top = cell.lowest_top.min(area.max.y);
-                cell.highest_bottom = cell.highest_bottom.max(area.min.y);
+                let node_idx = self.member_slot.len() as u32;
+                self.member_slot.push(slot as u32);
+                self.member_next.push(cell.head);
+                cell.head = node_idx;
+                cell.len += 1;
+                cell.outer_min.x = cell.outer_min.x.min(area.min.x);
+                cell.outer_min.y = cell.outer_min.y.min(area.min.y);
+                cell.outer_min.z = cell.outer_min.z.min(area.min.z);
+                cell.outer_max.x = cell.outer_max.x.max(area.max.x);
+                cell.outer_max.y = cell.outer_max.y.max(area.max.y);
+                cell.outer_max.z = cell.outer_max.z.max(area.max.z);
+                cell.lowest_max.x = cell.lowest_max.x.min(area.max.x);
+                cell.lowest_max.y = cell.lowest_max.y.min(area.max.y);
+                cell.lowest_max.z = cell.lowest_max.z.min(area.max.z);
+                cell.highest_min.x = cell.highest_min.x.max(area.min.x);
+                cell.highest_min.y = cell.highest_min.y.max(area.min.y);
+                cell.highest_min.z = cell.highest_min.z.max(area.min.z);
             }
         }
         Some(())
@@ -963,11 +1367,24 @@ impl Grid {
             for x in xs {
                 for z in zs.clone() {
                     if let Some(cell) = cells.get(&(x, z)) {
-                        budget.spend(cell.members.len())?;
-                        for &member in &cell.members {
+                        if area.min.x > cell.outer_max.x
+                            || area.max.x < cell.outer_min.x
+                            || area.min.y > cell.outer_max.y
+                            || area.max.y < cell.outer_min.y
+                            || area.min.z > cell.outer_max.z
+                            || area.max.z < cell.outer_min.z
+                        {
+                            budget.spend(1)?;
+                            continue;
+                        }
+                        budget.spend(cell.len as usize)?;
+                        let mut cur = cell.head;
+                        while cur != NO_MEMBER {
+                            let member = self.member_slot[cur as usize] as usize;
                             if query.visit(member) && overlaps(area, &self.boxes[member]) {
                                 visit(member);
                             }
+                            cur = self.member_next[cur as usize];
                         }
                     }
                 }
@@ -985,6 +1402,9 @@ impl Grid {
         budget: &mut PlanningBudget,
     ) -> Option<()> {
         query.next();
+        let member_slot = &self.member_slot;
+        let member_next = &self.member_next;
+        let boxes = &self.boxes;
         for (cells, size) in [
             (&mut self.small_cells, SMALL_CELL_SIZE),
             (&mut self.cells, CELL_SIZE),
@@ -998,32 +1418,47 @@ impl Grid {
                     let Some(cell) = cells.get_mut(&(x, z)) else {
                         continue;
                     };
-                    let (min_x, min_z) = (f64::from(x) * size, f64::from(z) * size);
-                    // `area` spans the column and every member's height, so all members overlap it.
-                    let covered = area.min.x <= min_x
-                        && area.max.x >= min_x + size
-                        && area.min.z <= min_z
-                        && area.max.z >= min_z + size
-                        && area.min.y <= cell.lowest_top
-                        && area.max.y >= cell.highest_bottom;
+                    if area.min.x > cell.outer_max.x
+                        || area.max.x < cell.outer_min.x
+                        || area.min.y > cell.outer_max.y
+                        || area.max.y < cell.outer_min.y
+                        || area.min.z > cell.outer_max.z
+                        || area.max.z < cell.outer_min.z
+                    {
+                        budget.spend(1)?;
+                        continue;
+                    }
+                    // `area` overlaps every member in `cell` when it spans `[highest_min, lowest_max]`
+                    // on all three axes.
+                    let covered = area.min.x <= cell.lowest_max.x
+                        && area.max.x >= cell.highest_min.x
+                        && area.min.y <= cell.lowest_max.y
+                        && area.max.y >= cell.highest_min.y
+                        && area.min.z <= cell.lowest_max.z
+                        && area.max.z >= cell.highest_min.z;
                     if covered {
                         if cell.merged {
                             budget.spend(1)?;
-                            sets.union(slot, cell.members[0]);
+                            sets.union(slot, member_slot[cell.head as usize] as usize);
                         } else {
-                            budget.spend(cell.members.len())?;
-                            for &member in &cell.members {
-                                sets.union(slot, member);
+                            budget.spend(cell.len as usize)?;
+                            let mut cur = cell.head;
+                            while cur != NO_MEMBER {
+                                sets.union(slot, member_slot[cur as usize] as usize);
+                                cur = member_next[cur as usize];
                             }
                             cell.merged = true;
                         }
                         continue;
                     }
-                    budget.spend(cell.members.len())?;
-                    for &member in &cell.members {
-                        if query.visit(member) && overlaps(area, &self.boxes[member]) {
+                    budget.spend(cell.len as usize)?;
+                    let mut cur = cell.head;
+                    while cur != NO_MEMBER {
+                        let member = member_slot[cur as usize] as usize;
+                        if query.visit(member) && overlaps(area, &boxes[member]) {
                             sets.union(slot, member);
                         }
+                        cur = member_next[cur as usize];
                     }
                 }
             }
@@ -1470,6 +1905,8 @@ mod tests {
             block_reads: 0.0,
             route: None,
             changes_blocks: false,
+            pushable: true,
+            full_column_block_reads: true,
             global: false,
             links: Vec::new(),
         })

@@ -63,9 +63,6 @@ pub fn of_filtered(
                 let is_valid = |target: &Arc<dyn EntityBase>| {
                     target.get_entity().entity_type == entity_type && target_filter(target.as_ref())
                 };
-                if !entities.contains_any(&ctx, is_valid) {
-                    return false;
-                }
                 entities.find_closest(&ctx, |target| {
                     is_valid(target)
                         && target

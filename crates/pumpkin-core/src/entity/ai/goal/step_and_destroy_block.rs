@@ -6,7 +6,7 @@ use crate::world::World;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::particle::Particle;
-use pumpkin_data::{Block, BlockStateId};
+use pumpkin_data::{Block, BlockId, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
@@ -202,6 +202,10 @@ impl<S: Stepping + Send + Sync, M: MoveToTargetPos + Send + Sync> MoveToTargetPo
         world.get_block(&block_pos).id == self.target_block.id
             && world.get_block_state(&block_pos.up()).is_air()
             && world.get_block_state(&block_pos.up_height(2)).is_air()
+    }
+
+    fn target_block_id(&self) -> Option<BlockId> {
+        Some(self.target_block.id)
     }
 }
 

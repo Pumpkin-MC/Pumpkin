@@ -1,4 +1,3 @@
-use std::collections::HashMap;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
@@ -56,7 +55,7 @@ pub struct DataItem {
 }
 
 pub struct SynchedEntityData {
-    items: Mutex<HashMap<TrackedData, DataItem>>,
+    items: Mutex<Vec<DataItem>>,
     is_dirty: AtomicBool,
 }
 
@@ -69,9 +68,9 @@ impl Default for SynchedEntityData {
 impl SynchedEntityData {
     /// An empty tracker; values are added by [`Self::define`] and [`Self::set`].
     #[must_use]
-    pub fn new() -> Self {
+    pub const fn new() -> Self {
         Self {
-            items: Mutex::new(HashMap::new()),
+            items: Mutex::new(Vec::new()),
             is_dirty: AtomicBool::new(false),
         }
     }
@@ -89,16 +88,18 @@ impl SynchedEntityData {
             .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        items.insert(
+        let new_item = DataItem {
             tracked,
-            DataItem {
-                tracked,
-                serializer: Box::new(holder),
-                canonical_bytes,
-                dirty: false,
-                is_default: true,
-            },
-        );
+            serializer: Box::new(holder),
+            canonical_bytes,
+            dirty: false,
+            is_default: true,
+        };
+        if let Some(existing) = items.iter_mut().find(|item| item.tracked == tracked) {
+            *existing = new_item;
+        } else {
+            items.push(new_item);
+        }
     }
 
     /// Stores a tracked value and marks it dirty, returning whether it differs from
@@ -134,8 +135,12 @@ impl SynchedEntityData {
             .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(item) = items.get_mut(&tracked) {
-            if !force && item.canonical_bytes == new_canonical {
+        if let Some(item) = items.iter_mut().find(|item| item.tracked == tracked) {
+            if item.canonical_bytes == new_canonical {
+                if force {
+                    item.dirty = true;
+                    self.is_dirty.store(true, Ordering::Release);
+                }
                 return false;
             }
             item.canonical_bytes = new_canonical;
@@ -143,16 +148,13 @@ impl SynchedEntityData {
             item.dirty = true;
             item.is_default = false;
         } else {
-            items.insert(
+            items.push(DataItem {
                 tracked,
-                DataItem {
-                    tracked,
-                    serializer: Box::new(holder),
-                    canonical_bytes: new_canonical,
-                    dirty: true,
-                    is_default: false,
-                },
-            );
+                serializer: Box::new(holder),
+                canonical_bytes: new_canonical,
+                dirty: true,
+                is_default: false,
+            });
         }
         self.is_dirty.store(true, Ordering::Release);
         true
@@ -178,7 +180,7 @@ impl SynchedEntityData {
         let mut buf = Vec::new();
         let mut has_any = false;
 
-        for item in items.values() {
+        for item in items.iter() {
             if item.dirty {
                 let before_len = buf.len();
                 if item
@@ -206,11 +208,12 @@ impl SynchedEntityData {
             .items
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for item in items.values_mut() {
+        for item in items.iter_mut() {
             item.dirty = false;
         }
         self.is_dirty.store(false, Ordering::Release);
     }
+
 
     /// Serializes every value that differs from the default the client assumes, or
     /// `None` when they are all still at their default.
@@ -225,7 +228,7 @@ impl SynchedEntityData {
         let mut buf = Vec::new();
         let mut has_any = false;
 
-        for item in items.values() {
+        for item in items.iter() {
             if !item.is_default {
                 let before_len = buf.len();
                 if item

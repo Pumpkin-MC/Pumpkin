@@ -241,14 +241,9 @@ impl LocalMobCapCalculator {
         }
     }
 
-    pub fn can_spawn(
-        &self,
-        category: &'static MobCategory,
-        world: &World,
-        chunk_pos: Vector2<i32>,
-    ) -> bool {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
+    #[must_use]
+    pub fn can_spawn_for_players(&self, category: &'static MobCategory, players: &[i32]) -> bool {
+        for &player in players {
             if let Some(count) = self.player_mob_counts.get(&player) {
                 if count.can_spawn(category) {
                     return true;
@@ -258,6 +253,16 @@ impl LocalMobCapCalculator {
             }
         }
         false
+    }
+
+    pub fn can_spawn(
+        &self,
+        category: &'static MobCategory,
+        world: &World,
+        chunk_pos: Vector2<i32>,
+    ) -> bool {
+        let players = self.get_players_near(world, chunk_pos);
+        self.can_spawn_for_players(category, &players)
     }
 }
 
@@ -543,9 +548,20 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    let players_near = spawn_state
+        .local_mob_cap_calculator
+        .get_players_near(world, chunk_pos);
+    if players_near.is_empty() {
+        return;
+    }
+    let mut rand_gen = rng();
     for category in spawn_list {
-        if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
-            let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
+        if spawn_state
+            .local_mob_cap_calculator
+            .can_spawn_for_players(category, &players_near)
+        {
+            let random_pos =
+                get_random_pos_within_with_rng(world.min_y, chunk_pos, chunk, &mut rand_gen);
             if random_pos.0.y > world.min_y {
                 spawn_category_for_position(
                     category,
@@ -558,6 +574,28 @@ pub fn spawn_for_chunk(
             }
         }
     }
+}
+
+fn get_random_pos_within_with_rng(
+    min_y: i32,
+    chunk_pos: Vector2<i32>,
+    chunk: &Arc<ChunkData>,
+    rng: &mut impl rand::Rng,
+) -> BlockPos {
+    let x = (chunk_pos.x << 4) + rng.random_range(0..16);
+    let z = (chunk_pos.y << 4) + rng.random_range(0..16);
+    let temp_y = chunk
+        .heightmap
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y)
+        + 1;
+    let y = if temp_y <= min_y {
+        min_y
+    } else {
+        rng.random_range(min_y..=temp_y)
+    };
+    BlockPos::new(x, y, z)
 }
 
 pub fn get_random_pos_within(

@@ -25,6 +25,10 @@ impl Sensor for SecondaryPoiSensor {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .profession_enum();
         let secondary_poi = profession.secondary_poi();
+        if secondary_poi.is_empty() {
+            tick.state.erase(types::SECONDARY_JOB_SITE.id());
+            return;
+        }
         let Some(dimension) = Dimension::from_name(tick.world.dimension.minecraft_name) else {
             return;
         };

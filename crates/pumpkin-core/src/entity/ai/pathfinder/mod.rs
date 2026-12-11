@@ -47,7 +47,7 @@ impl PathFinder {
         Self {
             max_visited_nodes,
             open_set: BinaryHeap::new(),
-            neighbors_buf: Vec::with_capacity(32),
+            neighbors_buf: Vec::new(),
         }
     }
 
@@ -742,7 +742,7 @@ impl PathNavigation {
 
     fn get_path_type(&mut self, entity: &LivingEntity, position: BlockPos) -> PathType {
         self.prepare_evaluator(entity);
-        let mut context = PathfindingContext::new(
+        let mut context = PathfindingContext::without_cache(
             entity.entity.block_pos.load().0,
             entity.entity.world.load_full(),
         );

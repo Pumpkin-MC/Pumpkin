@@ -234,6 +234,12 @@ pub struct EffectSource<'a> {
     pub owner: Option<&'a dyn EntityBase>,
 }
 
+fn default_equipment_slots() -> Arc<FxHashMap<usize, EquipmentSlot>> {
+    static SLOTS: std::sync::LazyLock<Arc<FxHashMap<usize, EquipmentSlot>>> =
+        std::sync::LazyLock::new(|| Arc::new(build_equipment_slots()));
+    SLOTS.clone()
+}
+
 impl LivingEntity {
     pub(crate) const DEFAULT_OFF_GROUND_SPEED: f64 = 0.02;
     pub(crate) const FRICTION_SPEED_THRESHOLD: f64 = 0.6;
@@ -474,7 +480,10 @@ impl LivingEntity {
         Self {
             // Populate local attribute instances from the default registry and get initial vars
             attributes: {
-                let mut m = FxHashMap::default();
+                let mut m = FxHashMap::with_capacity_and_hasher(
+                    entity.entity_type.attributes.len(),
+                    rustc_hash::FxBuildHasher,
+                );
 
                 for (attr, base) in entity.entity_type.attributes {
                     if attr.id == Attributes::MAX_HEALTH.id {
@@ -504,7 +513,7 @@ impl LivingEntity {
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
-            equipment_slots: Arc::new(build_equipment_slots()),
+            equipment_slots: default_equipment_slots(),
             jumping: AtomicBool::new(false),
             discard_friction: AtomicBool::new(false),
             jumping_cooldown: AtomicU8::new(0),
@@ -3848,11 +3857,17 @@ impl LivingEntity {
         self.last_damage_taken.store(0f32);
 
         self.entity.portal_cooldown.store(0, Relaxed);
-        *self
+        if self
             .entity
-            .portal_manager
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            .has_portal_manager
+            .swap(false, Ordering::Release)
+        {
+            *self
+                .entity
+                .portal_manager
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+        }
 
         // Clear fall/fire state
         self.entity.fall_distance.store(0.0);
