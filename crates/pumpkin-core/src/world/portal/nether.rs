@@ -37,15 +37,11 @@ impl PortalSearchResult {
         }
     }
 
-    /// The yaw turn when teleporting between portals with different axes.
+    /// The yaw turn when teleporting from a portal on `source_axis` to this one.
+    /// Vanilla `createDimensionTransition` turns by 90 for either change of axis.
     #[must_use]
-    pub const fn teleport_yaw_turn(&self, source_axis: Option<HorizontalAxis>) -> f32 {
-        // TODO: vanilla `createDimensionTransition` turns by +90 for any axis change.
-        match (source_axis, self.axis) {
-            (Some(HorizontalAxis::X), HorizontalAxis::Z) => 90.0,
-            (Some(HorizontalAxis::Z), HorizontalAxis::X) => -90.0,
-            _ => 0.0,
-        }
+    pub fn teleport_yaw_turn(&self, source_axis: HorizontalAxis) -> f32 {
+        if source_axis == self.axis { 0.0 } else { 90.0 }
     }
 
     #[must_use]
@@ -940,11 +936,11 @@ mod tests {
         };
 
         // Same axis -> no rotation
-        assert_eq!(x_portal.teleport_yaw_turn(Some(HorizontalAxis::X)), 0.0);
-        assert_eq!(z_portal.teleport_yaw_turn(Some(HorizontalAxis::Z)), 0.0);
+        assert_eq!(x_portal.teleport_yaw_turn(HorizontalAxis::X), 0.0);
+        assert_eq!(z_portal.teleport_yaw_turn(HorizontalAxis::Z), 0.0);
 
-        // Cross axis -> 90 degree rotation
-        assert_eq!(z_portal.teleport_yaw_turn(Some(HorizontalAxis::X)), 90.0);
-        assert_eq!(x_portal.teleport_yaw_turn(Some(HorizontalAxis::Z)), -90.0);
+        // Cross axis -> vanilla turns by +90 either way
+        assert_eq!(z_portal.teleport_yaw_turn(HorizontalAxis::X), 90.0);
+        assert_eq!(x_portal.teleport_yaw_turn(HorizontalAxis::Z), 90.0);
     }
 }

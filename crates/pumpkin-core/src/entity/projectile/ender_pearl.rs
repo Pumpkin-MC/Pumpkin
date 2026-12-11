@@ -20,6 +20,7 @@ use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::Arc;
+use std::sync::atomic::Ordering;
 
 const GRAVITY: f64 = 0.03;
 const PARTICLE_COUNT: i32 = 32;
@@ -156,6 +157,13 @@ impl EntityBase for EnderPearlEntity {
                     );
                     world.spawn_entity(endermite);
                 }
+                // Vanilla: a pearl still on portal cooldown passes it on to the thrower.
+                if entity.portal_cooldown.load(Ordering::Relaxed) > 0 {
+                    let owner_entity = owner.get_entity();
+                    owner_entity
+                        .portal_cooldown
+                        .store(owner_entity.default_portal_cooldown(), Ordering::Relaxed);
+                }
             }
 
             teleport_owner(&owner, &world, teleport_pos);
@@ -205,8 +213,10 @@ fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos:
             after_owner_teleport(owner.as_ref());
         }
     } else if let Some(teleport_pos) = owner.get_entity().fire_teleport_event(teleport_pos) {
-        // A non-player changing world is replaced by a copy there, which gets the effects.
+        // Vanilla teleports it with its own rotation and no velocity. A non-player
+        // changing world is replaced by a copy there, which gets the effects.
         let entity = owner.get_entity();
+        entity.velocity.store(Vector3::default());
         let owner_after = entity
             .teleport_and_return(
                 teleport_pos,
@@ -220,7 +230,15 @@ fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos:
 }
 
 /// Vanilla `ThrownEnderpearl.onHit`, applied only when `teleport` returned the owner.
+/// The owner was teleported on its own, not as a passenger, so it leaves its vehicle
+/// (vanilla `stopRiding` / `removeVehicle`).
 fn after_owner_teleport(owner: &dyn EntityBase) {
+    let entity = owner.get_entity();
+    if let Some(vehicle) = entity.get_vehicle() {
+        vehicle
+            .get_entity()
+            .remove_passenger_before_teleport(entity.entity_id);
+    }
     owner.get_entity().fall_distance.store(0.0);
     if let Some(living) = owner.get_living_entity() {
         living.reset_current_impulse_context();

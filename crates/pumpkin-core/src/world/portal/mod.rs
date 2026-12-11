@@ -130,10 +130,9 @@ impl PortalType {
                             relative_rotation: false,
                         })
                     } else {
-                        // Leaving the End through the exit portal: return to overworld spawn
-                        if let Some(player) =
-                            current_level.get_player_by_id(caller.get_entity().entity_id)
-                        {
+                        // Leaving the End through the exit portal
+                        let player = current_level.get_player_by_id(caller.get_entity().entity_id);
+                        if let Some(player) = &player {
                             match player.client.as_ref() {
                                 crate::net::ClientPlatform::Java(client) => {
                                     if let Ok(data) = client.serialize_packet(&pumpkin_protocol::java::client::play::CGameEvent::new(
@@ -159,17 +158,52 @@ impl PortalType {
                             }
                         }
 
+                        if let Some(player) = &player {
+                            // Vanilla `findRespawnPositionAndUseSpawnBlock(false)`: the respawn
+                            // point while its block is valid, without using up an anchor charge.
+                            if let Some(respawn) = player.calculate_respawn_point(false).await
+                                && let Some(server) = current_level.server.upgrade()
+                            {
+                                return Some(TeleportTransition {
+                                    new_world: server.get_world_from_dimension(&respawn.dimension),
+                                    position: respawn.position,
+                                    yaw: Some(respawn.yaw),
+                                    pitch: Some(respawn.pitch),
+                                    relative_rotation: false,
+                                });
+                            }
+                            if player
+                                .respawn_point
+                                .lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .is_some()
+                            {
+                                player
+                                    .send_client_packet(
+                                        &pumpkin_protocol::java::client::play::CGameEvent::new(
+                                            pumpkin_protocol::java::client::play::GameEvent::NoRespawnBlockAvailable,
+                                            0.0,
+                                        ),
+                                    )
+                                    .await;
+                            }
+                        }
+
                         let info = dest_world.level_info.load();
+                        let position = Vector3::new(
+                            f64::from(info.spawn_x) + 0.5,
+                            f64::from(info.spawn_y),
+                            f64::from(info.spawn_z) + 0.5,
+                        );
+                        let (spawn_yaw, spawn_pitch) = (info.spawn_yaw, info.spawn_pitch);
+                        drop(info);
                         Some(TeleportTransition {
                             new_world: dest_world,
-                            position: Vector3::new(
-                                f64::from(info.spawn_x) + 0.5,
-                                f64::from(info.spawn_y),
-                                f64::from(info.spawn_z) + 0.5,
-                            ),
-                            yaw: None,
-                            pitch: None,
-                            relative_rotation: false,
+                            position,
+                            yaw: Some(spawn_yaw),
+                            pitch: Some(spawn_pitch),
+                            // A player faces the spawn angle; any other entity turns by it.
+                            relative_rotation: player.is_none(),
                         })
                     }
                 } else {
@@ -245,7 +279,7 @@ impl PortalType {
                             exit_portal.calculate_exit_position(relative_offset, &dimensions);
                         let collision_free_pos =
                             exit_portal.find_open_position(&dest_world, target_pos, &dimensions);
-                        let yaw = exit_portal.teleport_yaw_turn(source_portal.map(|p| p.axis));
+                        let yaw = exit_portal.teleport_yaw_turn(source_portal_axis);
                         (collision_free_pos, Some(yaw))
                     },
                 );

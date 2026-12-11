@@ -2359,7 +2359,9 @@ impl Player {
     /// # Note
     /// This function does NOT send any packets. The caller is responsible for
     /// sending `NoRespawnBlockAvailable` if this returns `None`.
-    pub async fn calculate_respawn_point(&self) -> Option<CalculatedRespawnPoint> {
+    /// A respawn anchor loses a charge only with `consume` (vanilla
+    /// `findRespawnAndUseSpawnBlock`'s `consumeSpawnBlock`).
+    pub async fn calculate_respawn_point(&self, consume: bool) -> Option<CalculatedRespawnPoint> {
         type BedProperties = pumpkin_data::block_properties::WhiteBedLikeProperties;
         type AnchorProperties = pumpkin_data::block_properties::RespawnAnchorLikeProperties;
 
@@ -2456,14 +2458,15 @@ impl Player {
             // Try positions around the anchor
             if let Some(spawn_pos) = Self::find_anchor_spawn_position(&world, pos) {
                 // Decrement charges after successful respawn position found
-                let new_charges = charges - 1;
-                let mut new_props = anchor_props;
-                new_props.charges = new_charges;
-                world.set_block_state(
-                    pos,
-                    new_props.to_state_id(block),
-                    pumpkin_world::world::BlockFlags::NOTIFY_ALL,
-                );
+                if consume {
+                    let mut new_props = anchor_props;
+                    new_props.charges = charges - 1;
+                    world.set_block_state(
+                        pos,
+                        new_props.to_state_id(block),
+                        pumpkin_world::world::BlockFlags::NOTIFY_ALL,
+                    );
+                }
 
                 return Some(CalculatedRespawnPoint {
                     position: spawn_pos,
@@ -5197,6 +5200,35 @@ impl Player {
         }
     }
 
+    /// Vanilla `ServerPlayer.teleport` to another dimension: the player leaves its
+    /// vehicle (`removeVehicle`; a vehicle that changed world already let go of it),
+    /// and its passengers stay in the old world (`setRemoved` makes them stop riding).
+    fn leave_vehicle_and_passengers_for_world_change(&self) {
+        let entity = &self.living_entity.entity;
+        if let Some(vehicle) = entity.get_vehicle() {
+            vehicle
+                .get_entity()
+                .remove_passenger_before_teleport(entity.entity_id);
+        }
+        let passengers = entity
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        for passenger in passengers {
+            let passenger_id = passenger.get_entity().entity_id;
+            entity.remove_passenger(passenger_id);
+            // A plugin may cancel the dismount, but no link may span two worlds.
+            if passenger
+                .get_entity()
+                .get_vehicle()
+                .is_some_and(|vehicle| vehicle.get_entity().entity_id == entity.entity_id)
+            {
+                entity.remove_passenger_on_disconnect(passenger_id);
+            }
+        }
+    }
+
     #[expect(clippy::too_many_lines)]
     async fn teleport_world_with_vehicle(
         self: &Arc<Self>,
@@ -5258,6 +5290,7 @@ impl Player {
                 self.last_sent_health.store(-1, Ordering::Relaxed);
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
+                self.leave_vehicle_and_passengers_for_world_change();
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
                 };

@@ -427,7 +427,7 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     /// Returns the position the entity was moved to, or `None` if a plugin
     /// cancelled it. A player changing world only starts the move, so the
     /// position is the requested one and a later world-change event may still
-    /// alter or cancel it; [`teleport_and_wait`] waits for the outcome.
+    /// alter or cancel it.
     fn teleport_with_cause(
         &self,
         position: Vector3<f64>,
@@ -1451,25 +1451,6 @@ pub fn player_changing_world(entity: &dyn EntityBase, world: &Arc<World>) -> Opt
         return None;
     }
     current_world.get_player_by_uuid(player.gameprofile.id)
-}
-
-/// [`EntityBase::teleport_with_cause`] that waits for a player's change of world
-/// instead of only starting it, so `None` also covers a transfer cancelled later.
-pub async fn teleport_and_wait(
-    entity: &dyn EntityBase,
-    position: Vector3<f64>,
-    yaw: Option<f32>,
-    pitch: Option<f32>,
-    world: Arc<World>,
-    cause: TeleportCause,
-) -> Option<Vector3<f64>> {
-    if let Some(player) = player_changing_world(entity, &world) {
-        return player
-            .teleport_world_with_cause(world, position, yaw, pitch, cause)
-            .await
-            .then(|| player.get_entity().pos.load());
-    }
-    entity.teleport_with_cause(position, yaw, pitch, world, cause)
 }
 
 pub fn can_have_a_leash_attached_to(leashee: &dyn EntityBase, holder: &dyn EntityBase) -> bool {
@@ -3901,7 +3882,9 @@ impl Entity {
         }
     }
 
-    /// Runs a resolved portal transition synchronously on `source_world`'s tick.
+    /// Runs a resolved portal transition synchronously on `source_world`'s tick, like
+    /// vanilla `handlePortal` -> `teleport`. A non-player changing world takes its
+    /// passengers along (`teleportCrossDimension`); a player leaves them behind.
     pub(crate) fn complete_portal_teleport(
         source_world: &Arc<World>,
         entity_arc: &Arc<dyn EntityBase>,
@@ -3914,7 +3897,6 @@ impl Entity {
             return;
         }
         let dest_world = transition.new_world;
-        let teleport_pos = transition.position;
 
         // after the lookup, so passengers don't get the movement during it
         let entity = entity_arc.get_entity();
@@ -3922,7 +3904,7 @@ impl Entity {
         let old_pitch = entity.pitch.load();
         let old_pos = entity.pos.load();
         // A relative turn applies to this rotation, not the one before the lookup.
-        let (yaw_val, pitch, yaw_delta, pitch_delta) = if transition.relative_rotation {
+        let (yaw, pitch, yaw_delta, pitch_delta) = if transition.relative_rotation {
             (
                 transition.yaw.map(|turn| old_yaw + turn),
                 transition.pitch.map(|turn| old_pitch + turn),
@@ -3938,93 +3920,42 @@ impl Entity {
             )
         };
 
-        Self::set_passengers_portal_cooldown(entity);
-
-        // A player changes world in a task; its passengers follow once that went through.
-        if let Some(player) = player_changing_world(entity_arc.as_ref(), &dest_world) {
-            player.clone().spawn_task(async move {
-                let Some(teleport_pos) = teleport_and_wait(
-                    player.as_ref(),
-                    teleport_pos,
-                    yaw_val,
-                    pitch,
-                    dest_world.clone(),
-                    cause,
-                )
-                .await
-                else {
-                    return;
-                };
-                Self::teleport_passengers_and_wait(
-                    player.get_entity(),
-                    old_pos,
-                    teleport_pos,
-                    yaw_delta,
-                    pitch_delta,
-                    &dest_world,
-                    cause,
-                )
-                .await;
-            });
-            return;
-        }
-
-        // Teleport the main entity (also transfers cross-dimension passengers
-        // for non-player vehicles).
-        let Some(teleport_pos) =
-            entity_arc.teleport_with_cause(teleport_pos, yaw_val, pitch, dest_world.clone(), cause)
-        else {
+        let Some(position) = entity_arc.teleport_with_cause(
+            transition.position,
+            yaw,
+            pitch,
+            dest_world.clone(),
+            cause,
+        ) else {
             return;
         };
 
-        if (entity_arc.get_player().is_some() || Arc::ptr_eq(source_world, &dest_world))
-            && entity.has_passengers()
-            && let Some(server) = source_world.server.upgrade()
-        {
-            let entity_arc = entity_arc.clone();
-            server.spawn_task(async move {
-                Self::teleport_passengers_and_wait(
-                    entity_arc.get_entity(),
-                    old_pos,
-                    teleport_pos,
-                    yaw_delta,
-                    pitch_delta,
-                    &dest_world,
-                    cause,
-                )
-                .await;
-            });
-        }
-    }
-
-    fn set_passengers_portal_cooldown(entity: &Self) {
-        let passengers = entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in passengers {
-            let passenger_entity = passenger.get_entity();
-            passenger_entity.portal_cooldown.store(
-                passenger_entity.default_portal_cooldown(),
-                Ordering::Relaxed,
+        // Vanilla `teleportSameDimension`. A player's riders stay seated and follow it,
+        // as vanilla `ServerPlayer.teleport` leaves them be.
+        if entity_arc.get_player().is_none() && Arc::ptr_eq(source_world, &dest_world) {
+            Self::teleport_passengers_with_vehicle(
+                entity,
+                old_pos,
+                position,
+                yaw_delta,
+                pitch_delta,
+                &dest_world,
+                cause,
             );
-            Self::set_passengers_portal_cooldown(passenger_entity);
         }
     }
 
-    /// Recursively teleports all passengers (and their passengers) to the destination,
-    /// keeping each one's offset and rotation relative to its vehicle
-    /// (`Entity.calculatePassengerTransition`). `old_position` is the vehicle's
-    /// position before it moved. Waits for each player's change of world, so a
-    /// passenger whose teleport was cancelled is unlinked from its vehicle.
-    async fn teleport_passengers_and_wait(
+    /// Moves the passengers of a vehicle that teleported within its world from
+    /// `old_position` to `position`. Each one stays mounted and keeps its offset and
+    /// its rotation relative to the vehicle (vanilla `calculatePassengerTransition`).
+    /// A passenger whose teleport a plugin cancelled is unlinked from its vehicle.
+    fn teleport_passengers_with_vehicle(
         entity: &Self,
         old_position: Vector3<f64>,
         position: Vector3<f64>,
         yaw_delta: Option<f32>,
         pitch_delta: Option<f32>,
-        dest_world: &Arc<World>,
+        world: &Arc<World>,
         cause: TeleportCause,
     ) {
         let passengers = entity
@@ -4034,83 +3965,27 @@ impl Entity {
             .clone();
         for passenger in passengers {
             let passenger_entity = passenger.get_entity();
-            let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
-            let passenger_pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
             let passenger_old_position = passenger_entity.pos.load();
-            let requested_position = position + (passenger_old_position - old_position);
-
-            let Some(passenger_position) = teleport_and_wait(
-                passenger.as_ref(),
-                requested_position,
-                passenger_yaw,
-                passenger_pitch,
-                dest_world.clone(),
+            let Some(passenger_position) = passenger.teleport_with_cause(
+                position + (passenger_old_position - old_position),
+                yaw_delta.map(|delta| passenger_entity.yaw.load() + delta),
+                pitch_delta.map(|delta| passenger_entity.pitch.load() + delta),
+                world.clone(),
                 cause,
-            )
-            .await
-            else {
-                // Do not leave a link between entities in different worlds.
+            ) else {
                 entity.remove_passenger_before_teleport(passenger_entity.entity_id);
                 continue;
             };
-
-            Box::pin(Self::teleport_passengers_and_wait(
-                passenger_entity,
-                passenger_old_position,
-                passenger_position,
-                yaw_delta,
-                pitch_delta,
-                dest_world,
-                cause,
-            ))
-            .await;
-        }
-    }
-
-    /// Recursively teleports all passengers (and their passengers) to the destination
-    fn teleport_passengers_recursive(
-        entity: &Self,
-        position: Vector3<f64>,
-        yaw_delta: Option<f32>,
-        dest_world: &Arc<World>,
-        from_portal: bool,
-    ) {
-        let passengers = entity
-            .passengers
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .clone();
-        for passenger in passengers {
-            let passenger_entity = passenger.get_entity();
-            let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
-            if from_portal {
-                passenger_entity.portal_cooldown.store(
-                    passenger_entity.default_portal_cooldown(),
-                    Ordering::Relaxed,
-                );
-            }
-
-            if passenger.get_player().is_some() {
-                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
-                Self::teleport_passengers_recursive(
+            if passenger.get_player().is_none() {
+                Self::teleport_passengers_with_vehicle(
                     passenger_entity,
-                    position,
+                    passenger_old_position,
+                    passenger_position,
                     yaw_delta,
-                    dest_world,
-                    from_portal,
+                    pitch_delta,
+                    world,
+                    cause,
                 );
-            } else {
-                let same_world = Arc::ptr_eq(&passenger_entity.world.load(), dest_world);
-                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
-                if same_world {
-                    Self::teleport_passengers_recursive(
-                        passenger_entity,
-                        position,
-                        yaw_delta,
-                        dest_world,
-                        from_portal,
-                    );
-                }
             }
         }
     }
@@ -5318,7 +5193,11 @@ impl Entity {
         }
         self.removed.store(true, Ordering::Release);
 
+        // Vanilla `calculatePassengerTransition`: each passenger keeps its offset and
+        // its rotation relative to the vehicle.
+        let old_position = self.pos.load();
         let yaw_delta = yaw.map(|y| y - self.yaw.load());
+        let pitch_delta = pitch.map(|p| p - self.pitch.load());
 
         let old_passengers = self
             .passengers
@@ -5402,15 +5281,22 @@ impl Entity {
         let mut player_passengers = Vec::new();
         for passenger in old_passengers {
             let passenger_entity = passenger.get_entity();
+            let passenger_position = position + (passenger_entity.pos.load() - old_position);
             let passenger_yaw = yaw_delta.map(|delta| passenger_entity.yaw.load() + delta);
+            let passenger_pitch = pitch_delta.map(|delta| passenger_entity.pitch.load() + delta);
             if passenger.get_player().is_some() {
-                player_passengers.push((passenger, passenger_yaw));
+                player_passengers.push((
+                    passenger,
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                ));
             } else if let Some(new_passenger) = passenger_entity.transfer_to_world(
                 source_world,
                 dest_world,
-                position,
+                passenger_position,
                 passenger_yaw,
-                None,
+                passenger_pitch,
                 true,
             ) {
                 new_passengers.push(new_passenger);
@@ -5420,14 +5306,14 @@ impl Entity {
         let Some(new_entity) =
             crate::entity::r#type::load_static_entity_from_nbt(&nbt, position, dest_world)
         else {
-            for (passenger, passenger_yaw) in player_passengers {
-                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
-                Self::teleport_passengers_recursive(
-                    passenger.get_entity(),
-                    position,
-                    yaw_delta,
-                    dest_world,
-                    false,
+            // A player leaves its own passengers behind (vanilla `ServerPlayer.teleport`).
+            for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers
+            {
+                passenger.teleport(
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                    dest_world.clone(),
                 );
             }
             return None;
@@ -5443,25 +5329,23 @@ impl Entity {
             new_base.add_passenger_silently(new_entity.clone(), new_passenger);
         }
         let added = dest_world.add_entity_silent(new_entity.clone());
-        for (passenger, passenger_yaw) in player_passengers {
+        for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers {
             if added && let Some(player) = passenger.get_player() {
                 player.teleport_world_and_mount(
                     dest_world.clone(),
-                    position,
+                    passenger_position,
                     passenger_yaw,
-                    None,
+                    passenger_pitch,
                     new_base.entity_id,
                 );
             } else {
-                passenger.teleport(position, passenger_yaw, None, dest_world.clone());
+                passenger.teleport(
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                    dest_world.clone(),
+                );
             }
-            Self::teleport_passengers_recursive(
-                passenger.get_entity(),
-                position,
-                yaw_delta,
-                dest_world,
-                false,
-            );
         }
         added.then_some(new_entity)
     }
@@ -7793,9 +7677,11 @@ mod cross_dimension_teleport_tests {
     use pumpkin_util::math::vector3::Vector3;
     use uuid::Uuid;
 
-    use super::RemovalReason;
+    use super::{Entity, RemovalReason};
     use crate::entity::ai::test_support::world_in_dimension;
     use crate::entity::r#type::from_type;
+    use crate::plugin::api::events::player::player_teleport::TeleportCause;
+    use crate::world::portal::TeleportTransition;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
 
@@ -7854,6 +7740,99 @@ mod cross_dimension_teleport_tests {
 
         overworld.level.shutdown().await;
         end_world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// Vanilla `calculatePassengerTransition`: a passenger keeps its offset from the vehicle
+    /// and its rotation relative to it.
+    #[tokio::test]
+    async fn teleport_keeps_passenger_offset_and_relative_rotation() -> TestResult {
+        let overworld_dir = tempfile::tempdir()?;
+        let end_dir = tempfile::tempdir()?;
+        let overworld = world_in_dimension(&overworld_dir, Dimension::OVERWORLD.clone());
+        let end_world = world_in_dimension(&end_dir, Dimension::THE_END.clone());
+
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let offset = Vector3::new(0.0, 1.0, 0.25);
+        let dest = Vector3::new(100.5, 50.0, 0.5);
+
+        let passenger_uuid = Uuid::new_v4();
+        let vehicle = from_type(&EntityType::SPIDER, start, &overworld, Uuid::new_v4());
+        let passenger = from_type(
+            &EntityType::SKELETON,
+            start + offset,
+            &overworld,
+            passenger_uuid,
+        );
+        assert!(overworld.add_entity_silent(vehicle.clone()));
+        assert!(overworld.add_entity_silent(passenger.clone()));
+        vehicle.get_entity().set_rotation(10.0, 0.0);
+        passenger.get_entity().set_rotation(40.0, 20.0);
+        vehicle
+            .get_entity()
+            .add_passenger_silently(vehicle.clone(), passenger.clone());
+
+        vehicle.teleport(dest, Some(100.0), Some(5.0), end_world.clone());
+
+        let new_passenger = end_world
+            .get_entity_by_uuid(passenger_uuid)
+            .ok_or("passenger missing in destination world")?;
+        let new_passenger = new_passenger.get_entity();
+        assert_eq!(new_passenger.pos.load(), dest + offset);
+        assert_eq!(new_passenger.yaw.load(), 130.0);
+        assert_eq!(new_passenger.pitch.load(), 25.0);
+        assert!(new_passenger.has_vehicle());
+
+        overworld.level.shutdown().await;
+        end_world.level.shutdown().await;
+        Ok(())
+    }
+
+    /// Vanilla `teleportSameDimension`: passengers move with the vehicle and stay mounted.
+    #[tokio::test]
+    async fn portal_within_a_world_moves_passengers_with_their_vehicle() -> TestResult {
+        let world_dir = tempfile::tempdir()?;
+        let world = world_in_dimension(&world_dir, Dimension::OVERWORLD.clone());
+
+        let start = Vector3::new(0.5, 64.0, 0.5);
+        let offset = Vector3::new(0.0, 1.0, 0.0);
+        let dest = Vector3::new(40.5, 70.0, -8.5);
+
+        let vehicle = from_type(&EntityType::SPIDER, start, &world, Uuid::new_v4());
+        let passenger = from_type(
+            &EntityType::SKELETON,
+            start + offset,
+            &world,
+            Uuid::new_v4(),
+        );
+        assert!(world.add_entity_silent(vehicle.clone()));
+        assert!(world.add_entity_silent(passenger.clone()));
+        vehicle.get_entity().set_rotation(10.0, 0.0);
+        passenger.get_entity().set_rotation(40.0, 0.0);
+        vehicle
+            .get_entity()
+            .add_passenger_silently(vehicle.clone(), passenger.clone());
+
+        Entity::complete_portal_teleport(
+            &world,
+            &vehicle,
+            TeleportCause::NetherPortal,
+            TeleportTransition {
+                new_world: world.clone(),
+                position: dest,
+                yaw: Some(90.0),
+                pitch: None,
+                relative_rotation: true,
+            },
+        );
+
+        assert_eq!(vehicle.get_entity().pos.load(), dest);
+        assert_eq!(vehicle.get_entity().yaw.load(), 100.0);
+        assert_eq!(passenger.get_entity().pos.load(), dest + offset);
+        assert_eq!(passenger.get_entity().yaw.load(), 130.0);
+        assert!(passenger.get_entity().has_vehicle());
+
+        world.level.shutdown().await;
         Ok(())
     }
 
