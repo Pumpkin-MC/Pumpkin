@@ -73,9 +73,19 @@ impl FollowOwnerGoal {
         mob_pos.squared_distance_to_vec(&owner_pos)
     }
 
+    /// Vanilla `TamableAnimal.shouldTryTeleportToOwner`. Since 26.4 (MC-303468) the owner
+    /// must be in the pet's dimension, or a pet would jump to the owner's coordinates in
+    /// its own world after the owner used a portal.
     fn should_try_teleport_to_owner(mob: &dyn Mob, owner: &Player) -> bool {
-        let dist_sq = Self::distance_to_owner_sq(mob, owner);
-        dist_sq >= TELEPORT_DISTANCE_SQ
+        Self::distance_to_owner_sq(mob, owner) >= TELEPORT_DISTANCE_SQ
+            && owner.world().dimension
+                == mob
+                    .get_mob_entity()
+                    .living_entity
+                    .entity
+                    .world
+                    .load()
+                    .dimension
     }
 
     fn try_teleport_to_owner(mob: &dyn Mob, owner: &Player) {

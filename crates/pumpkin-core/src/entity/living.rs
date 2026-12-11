@@ -5468,13 +5468,16 @@ impl LivingEntity {
                             ActorEventID::None,
                         );
                         world.emit_game_event("teleport", center);
-                        let (sound, category) =
-                            if caller.get_entity().entity_type == &EntityType::FOX {
-                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
-                            } else {
-                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
-                            };
-                        world.play_sound(sound, category, &destination);
+                        // Since 26.4 (MC-313358) a silent entity makes no teleport sound.
+                        if !self.entity.is_silent() {
+                            let (sound, category) =
+                                if caller.get_entity().entity_type == &EntityType::FOX {
+                                    (Sound::EntityFoxTeleport, SoundCategory::Neutral)
+                                } else {
+                                    (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
+                                };
+                            world.play_sound(sound, category, &destination);
+                        }
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {

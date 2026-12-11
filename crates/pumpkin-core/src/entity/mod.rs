@@ -441,6 +441,13 @@ pub trait EntityBase: Send + Sync + std::any::Any {
             .teleport_with_event(position, yaw, pitch, &world)
     }
 
+    /// Vanilla `Entity.trackingPosition`: the position sent to clients in the spawn
+    /// packet, position syncs and movement deltas. A hanging entity sends its block,
+    /// from which the client places it.
+    fn tracking_position(&self) -> Vector3<f64> {
+        self.get_entity().pos.load()
+    }
+
     /// Vanilla `Entity.canUsePortal(false)`: whether this entity may enter a portal.
     fn can_use_portal(&self) -> bool {
         let entity = self.get_entity();
@@ -5119,12 +5126,18 @@ impl Entity {
         }
 
         self.apply_teleport_transform(position, yaw, pitch);
+        // Vanilla `ClientboundEntityPositionSyncPacket.of`: the tracking position, which
+        // for a hanging entity is its block.
+        let sent_position = world
+            .get_entity_by_id(self.entity_id)
+            .map_or(position, |entity| entity.tracking_position());
+        self.last_sent_pos.store(sent_position);
         let chunk_pos = self.chunk_pos.load();
         world.broadcast_to_chunk(
             chunk_pos,
             &CEntityPositionSync::new(
                 self.entity_id.into(),
-                position,
+                sent_position,
                 self.velocity.load(),
                 yaw.unwrap_or(self.yaw.load()),
                 pitch.unwrap_or(self.pitch.load()),

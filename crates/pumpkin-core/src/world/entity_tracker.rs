@@ -105,7 +105,7 @@ impl TrackedEntity {
     ) -> Self {
         let base = entity.get_entity();
         let entity_id = base.entity_id;
-        let pos = base.pos.load();
+        let pos = entity.tracking_position();
         let on_ground = base.on_ground.load(Relaxed);
         let bedrock_pos = entity.bedrock_pos();
         let rot = [
@@ -183,7 +183,7 @@ impl TrackedEntity {
                     entity.last_sent_yaw.store(yaw, Relaxed);
                     entity.last_sent_pitch.store(pitch, Relaxed);
                 }
-                entity.last_sent_pos.store(entity.pos.load());
+                entity.last_sent_pos.store(self.entity.tracking_position());
                 entity.send_dirty_entity_data();
                 self.was_riding.store(true, Relaxed);
             } else if let Some(steps) = self.entity.minecart_lerp_steps() {
@@ -191,7 +191,7 @@ impl TrackedEntity {
                 entity.last_sent_yaw.store(yaw, Relaxed);
                 entity.last_sent_pitch.store(pitch, Relaxed);
             } else {
-                let pos = entity.pos.load();
+                let pos = self.entity.tracking_position();
                 let sync = self.pick_move(entity, pos, tick, rot_changed);
                 if needs_sync || self.track_deltas || entity.is_fall_flying() {
                     self.send_motion(entity, world);
@@ -355,7 +355,7 @@ impl TrackedEntity {
                 self.send_to_tracking_players(
                     &CEntityPositionSync::new(
                         id,
-                        entity.pos.load(),
+                        self.entity.tracking_position(),
                         entity.velocity.load(),
                         entity.yaw.load(),
                         entity.pitch.load(),

@@ -3,6 +3,8 @@ use std::sync::{Arc, Mutex};
 
 use crate::entity::player::Player;
 use crate::entity::{Entity, EntityBase, living::LivingEntity};
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
+use crate::world::World;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
@@ -13,6 +15,7 @@ use pumpkin_data::sound::Sound;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::java::client::play::{CSetEntityMetadata, Metadata};
+use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 /// An item frame or glow item frame.
@@ -332,6 +335,31 @@ impl EntityBase for ItemFrameEntity {
 
     fn get_entity(&self) -> &Entity {
         &self.entity
+    }
+
+    /// Vanilla `HangingEntity.trackingPosition` (MC-311788): the block the frame
+    /// hangs in. The client places the frame from it.
+    fn tracking_position(&self) -> Vector3<f64> {
+        super::hanging_block(self.entity.pos.load(), self.get_facing(), 1, 1)
+            .0
+            .to_f64()
+    }
+
+    /// Vanilla `BlockAttachedEntity.setPos`: it hangs in the block containing the
+    /// target and takes its place there.
+    fn teleport_with_cause(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: Arc<World>,
+        _cause: TeleportCause,
+    ) -> Option<Vector3<f64>> {
+        let position = self.entity.fire_teleport_event(position)?;
+        let position =
+            super::hanging_position(BlockPos::floored_v(position), self.get_facing(), 1, 1);
+        self.entity.teleport(position, yaw, pitch, &world);
+        Some(position)
     }
 
     fn get_living_entity(&self) -> Option<&LivingEntity> {
