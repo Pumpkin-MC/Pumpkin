@@ -75,15 +75,24 @@ impl ClientPacket for CExplosion {
                 write.write_i32_be(self.block_count)?;
             }
 
-            write.write_option(&self.knockback, |w, k| {
-                w.write_f64_be(k.x)?;
-                w.write_f64_be(k.y)?;
-                w.write_f64_be(k.z)?;
-                Ok(())
-            })?;
+            if *version < JavaMinecraftVersion::V_26_4 {
+                write.write_option(&self.knockback, |w, k| {
+                    w.write_f64_be(k.x)?;
+                    w.write_f64_be(k.y)?;
+                    w.write_f64_be(k.z)?;
+                    Ok(())
+                })?;
+            }
 
+            let optional_effects = *version >= JavaMinecraftVersion::V_26_4;
+            if optional_effects {
+                write.write_bool(true)?;
+            }
             write.write_var_int(&self.particle)?;
 
+            if optional_effects {
+                write.write_bool(true)?;
+            }
             crate::IdOr::<crate::SoundEvent>::write(&self.sound, &mut write, |w, e| {
                 w.write_string(&e.sound_name)?;
                 w.write_option(&e.range, |w2, r| w2.write_f32_be(*r))
@@ -94,7 +103,7 @@ impl ClientPacket for CExplosion {
             }
 
             // Whether the explosion sound is played, added in 26.3
-            if *version >= JavaMinecraftVersion::V_26_3 {
+            if *version == JavaMinecraftVersion::V_26_3 {
                 write.write_bool(true)?;
             }
         } else {
@@ -183,9 +192,29 @@ mod tests {
     }
 
     #[test]
-    fn explosion_particle_id_stays_latest_for_26_3() {
+    fn explosion_particle_is_optional_from_26_4() {
+        let packet = CExplosion::new(
+            Vector3::new(0.0, 0.0, 0.0),
+            4.0,
+            0,
+            None,
+            VarInt(Particle::ExplosionEmitter as i32),
+            IdOr::Id(0),
+        );
+        let mut bytes = Vec::new();
+        packet
+            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)
+            .unwrap();
         assert_eq!(
-            encoded_particle_id(JavaMinecraftVersion::V_26_3),
+            &bytes[32..],
+            [0x01, Particle::ExplosionEmitter as u8, 0x01, 0x01, 0x00]
+        );
+    }
+
+    #[test]
+    fn explosion_particle_id_stays_latest_for_26_4() {
+        assert_eq!(
+            encoded_particle_id(JavaMinecraftVersion::V_26_4),
             VarInt(29)
         );
     }

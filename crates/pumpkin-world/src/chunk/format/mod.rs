@@ -243,6 +243,107 @@ where
     })
 }
 
+/// Restores the sky sections a writer left out because they are uniformly lit. Everything above
+/// the highest stored array is open sky; absent sections below it stay dark.
+///
+/// Mirrors vanilla `SkyLightSectionStorage::getLightValue`, which answers 15 above the top
+/// section it holds data for. Nothing is stored below the world, so a chunk without any sky
+/// array at all (the nether) is left untouched.
+///
+// TODO: vanilla also reconstructs an absent section *inside* the band, by repeating the bottom
+// row of the nearest stored section above it (`SkyLightSectionStorage::createDataLayer` ->
+// `repeatFirstLayer`). Pumpkin never writes that shape, so this only matters for imported
+// vanilla saves whose band has a gap.
+fn restore_open_sky(sky_lights: &mut [LightContainer]) {
+    let Some(top) = sky_lights
+        .iter()
+        .rposition(|container| matches!(container, LightContainer::Full(_)))
+    else {
+        return;
+    };
+
+    for container in &mut sky_lights[top + 1..] {
+        *container = LightContainer::Empty(15);
+    }
+}
+
+/// The highest sky section the writer must store for `restore_open_sky` to rebuild the column:
+/// the topmost section that isn't open sky, or the bottom one when every section is. `None` when
+/// the whole column is dark, which reloads correctly without any array.
+fn top_stored_sky_section(sky_lights: &[LightContainer]) -> Option<usize> {
+    if sky_lights
+        .iter()
+        .all(|container| matches!(container, LightContainer::Empty(0)))
+    {
+        return None;
+    }
+
+    Some(
+        sky_lights
+            .iter()
+            .rposition(|container| !matches!(container, LightContainer::Empty(15)))
+            .unwrap_or(0),
+    )
+}
+
+// Per-section light flags in the Pump format. A layer with neither flag is dark.
+const PUMP_BLOCK_LIGHT_FULL: u8 = 1;
+const PUMP_SKY_LIGHT_FULL: u8 = 1 << 1;
+const PUMP_BLOCK_LIGHT_UNIFORM: u8 = 1 << 2;
+const PUMP_SKY_LIGHT_UNIFORM: u8 = 1 << 3;
+
+/// How one light layer of a section is stored in the Pump format.
+enum PumpLight<'a> {
+    Full(&'a [u8]),
+    /// A single nonzero level, stored as one byte.
+    Uniform(u8),
+    Dark,
+}
+
+fn pump_light_payload(container: Option<&LightContainer>) -> PumpLight<'_> {
+    match container {
+        Some(LightContainer::Full(data)) if data.len() == LightContainer::ARRAY_SIZE => {
+            PumpLight::Full(data)
+        }
+        Some(LightContainer::Empty(level)) if *level != 0 => PumpLight::Uniform(*level),
+        _ => PumpLight::Dark,
+    }
+}
+
+fn read_pump_light(
+    buf: &mut &[u8],
+    light_flags: u8,
+    full_flag: u8,
+    uniform_flag: u8,
+    what: &str,
+) -> Result<LightContainer, ChunkParsingError> {
+    if light_flags & full_flag != 0 {
+        if buf.remaining() < LightContainer::ARRAY_SIZE {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Unexpected EOF reading {what}"
+            )));
+        }
+        let data: Box<[u8]> = buf[..LightContainer::ARRAY_SIZE].into();
+        buf.advance(LightContainer::ARRAY_SIZE);
+        Ok(LightContainer::Full(data))
+    } else if light_flags & uniform_flag != 0 {
+        if !buf.has_remaining() {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Unexpected EOF reading {what}"
+            )));
+        }
+        let level = buf.get_u8();
+        if level > 15 {
+            return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
+                "Invalid {what} level {level}"
+            )));
+        }
+        Ok(LightContainer::Empty(level))
+    } else {
+        Ok(LightContainer::Empty(0))
+    }
+}
+
 impl ChunkData {
     #[allow(clippy::too_many_lines)]
     pub fn internal_from_bytes(
@@ -402,6 +503,8 @@ impl ChunkData {
             }
         }
 
+        restore_open_sky(&mut sky_lights);
+
         // Assemble the LightEngine
         let light_engine = ChunkLight {
             block_light: block_lights.into_boxed_slice(),
@@ -485,6 +588,7 @@ impl ChunkData {
         let status = match status_str {
             "minecraft:structure_starts" => ChunkStatus::StructureStarts,
             "minecraft:structure_references" => ChunkStatus::StructureReferences,
+            "minecraft:noise_biomes" => ChunkStatus::NoiseBiomes,
             "minecraft:biomes" => ChunkStatus::Biomes,
             "minecraft:terrain" | "minecraft:noise" | "minecraft:surface" | "minecraft:carvers" => {
                 ChunkStatus::Terrain
@@ -512,6 +616,7 @@ impl ChunkData {
             dirty: AtomicBool::new(false),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
             light_populated: AtomicBool::new(light_correct),
@@ -519,6 +624,7 @@ impl ChunkData {
             blending_data: None,
             inhabited_time: AtomicU64::new(root_tag.get_long("InhabitedTime").unwrap_or(0) as u64),
             custom_data: std::sync::Mutex::new(custom_data),
+            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_root_tags(&root_tag)),
             structure_spawn_bounds: std::sync::OnceLock::new(),
         })
@@ -593,6 +699,7 @@ impl ChunkData {
             ChunkStatus::Empty => "minecraft:empty",
             ChunkStatus::StructureStarts => "minecraft:structure_starts",
             ChunkStatus::StructureReferences => "minecraft:structure_references",
+            ChunkStatus::NoiseBiomes => "minecraft:noise_biomes",
             ChunkStatus::Biomes => "minecraft:biomes",
             ChunkStatus::Terrain => "minecraft:terrain",
             ChunkStatus::Features => "minecraft:features",
@@ -614,6 +721,8 @@ impl ChunkData {
             heightmaps_compound.put("MOTION_BLOCKING_NO_LEAVES", NbtTag::LongArray(arr.to_vec()));
         }
         root_compound.put_compound("Heightmaps", heightmaps_compound);
+
+        let top_stored_sky = top_stored_sky_section(&light_lock.sky_light);
 
         let mut sections_list = Vec::new();
         for i in 0..self.section.count {
@@ -681,10 +790,20 @@ impl ChunkData {
                 section_comp.put("BlockLight", NbtTag::ByteArray(bytes));
             }
 
-            // sky_light
-            if let Some(light_data) = extract_light_ref(light_lock.sky_light.get(i)) {
-                let bytes: Box<[i8]> = light_data.iter().map(|&x| x as i8).collect();
-                section_comp.put("SkyLight", NbtTag::ByteArray(bytes));
+            // sky_light, uniform sections included where the reader can't infer them
+            match light_lock.sky_light.get(i) {
+                Some(LightContainer::Full(data)) => {
+                    let bytes: Box<[i8]> = data.iter().map(|&x| x as i8).collect();
+                    section_comp.put("SkyLight", NbtTag::ByteArray(bytes));
+                }
+                Some(LightContainer::Empty(level))
+                    if top_stored_sky.is_some_and(|top| i == top || (i < top && *level != 0)) =>
+                {
+                    let packed = (*level << 4 | *level) as i8;
+                    let bytes: Box<[i8]> = vec![packed; LightContainer::ARRAY_SIZE].into();
+                    section_comp.put("SkyLight", NbtTag::ByteArray(bytes));
+                }
+                _ => {}
             }
 
             sections_list.push(NbtTag::Compound(section_comp));
@@ -729,10 +848,12 @@ impl ChunkData {
             self.inhabited_time.load(Ordering::Relaxed) as i64,
         );
 
-        let custom_data = self
+        let mut custom_data = self
             .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        // Same lock as the copy below, so a late quadrant flag can't slip in between.
+        crate::lighting::SkyLightHeightMigration::persist_locked(self, &mut custom_data);
         if !custom_data.is_empty() {
             root_compound.put_compound("PumpkinCustomData", custom_data.clone());
         }
@@ -743,7 +864,7 @@ impl ChunkData {
 
     #[allow(clippy::too_many_lines)]
     pub fn internal_to_pump_bytes(&self) -> Bytes {
-        const PUMP_CHUNK_VERSION: u8 = 1;
+        const PUMP_CHUNK_VERSION: u8 = 2;
 
         let is_light_correct = self.light_populated.load(Ordering::Relaxed);
         let block_entities_nbt = {
@@ -772,10 +893,11 @@ impl ChunkData {
             .biome_sections
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let custom_data = self
+        let mut custom_data = self
             .custom_data
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        crate::lighting::SkyLightHeightMigration::persist_locked(self, &mut custom_data);
         let preserved_tags = self
             .preserved_tags
             .lock()
@@ -825,6 +947,8 @@ impl ChunkData {
             ChunkStatus::Light => 7,
             ChunkStatus::Spawn => 8,
             ChunkStatus::Full => 9,
+            // Appended so existing files keep their ids.
+            ChunkStatus::NoiseBiomes => 10,
         };
 
         let mut out = Vec::with_capacity(16 * 1024);
@@ -849,31 +973,26 @@ impl ChunkData {
             block_lock[i].write_pump_binary(&mut out);
             biome_lock[i].write_pump_binary(&mut out);
 
-            let bl = match light_lock.block_light.get(i) {
-                Some(LightContainer::Full(data)) if data.len() == LightContainer::ARRAY_SIZE => {
-                    Some(data.as_ref())
-                }
-                _ => None,
-            };
-            let sl = match light_lock.sky_light.get(i) {
-                Some(LightContainer::Full(data)) if data.len() == LightContainer::ARRAY_SIZE => {
-                    Some(data.as_ref())
-                }
-                _ => None,
-            };
+            let bl = pump_light_payload(light_lock.block_light.get(i));
+            let sl = pump_light_payload(light_lock.sky_light.get(i));
             let mut light_flags = 0u8;
-            if bl.is_some() {
-                light_flags |= 1;
-            }
-            if sl.is_some() {
-                light_flags |= 2;
+            for (payload, full_flag, uniform_flag) in [
+                (&bl, PUMP_BLOCK_LIGHT_FULL, PUMP_BLOCK_LIGHT_UNIFORM),
+                (&sl, PUMP_SKY_LIGHT_FULL, PUMP_SKY_LIGHT_UNIFORM),
+            ] {
+                match payload {
+                    PumpLight::Full(_) => light_flags |= full_flag,
+                    PumpLight::Uniform(_) => light_flags |= uniform_flag,
+                    PumpLight::Dark => {}
+                }
             }
             out.put_u8(light_flags);
-            if let Some(data) = bl {
-                out.extend_from_slice(data);
-            }
-            if let Some(data) = sl {
-                out.extend_from_slice(data);
+            for payload in [bl, sl] {
+                match payload {
+                    PumpLight::Full(data) => out.extend_from_slice(data),
+                    PumpLight::Uniform(level) => out.put_u8(level),
+                    PumpLight::Dark => {}
+                }
             }
         }
 
@@ -940,7 +1059,7 @@ impl ChunkData {
 
         let mut buf = &chunk_data[4..];
         let version = buf.get_u8();
-        if version != 1 {
+        if !matches!(version, 1 | 2) {
             return Err(ChunkParsingError::ErrorDeserializingChunk(format!(
                 "Unsupported pump chunk version {version}"
             )));
@@ -965,6 +1084,7 @@ impl ChunkData {
             1 => ChunkStatus::StructureStarts,
             2 => ChunkStatus::StructureReferences,
             3 => ChunkStatus::Biomes,
+            10 => ChunkStatus::NoiseBiomes,
             4 => ChunkStatus::Terrain,
             5 => ChunkStatus::Features,
             6 => ChunkStatus::InitializeLight,
@@ -1025,30 +1145,22 @@ impl ChunkData {
                 ));
             }
             let light_flags = buf.get_u8();
-            let block_light = if (light_flags & 1) != 0 {
-                if buf.remaining() < LightContainer::ARRAY_SIZE {
-                    return Err(ChunkParsingError::ErrorDeserializingChunk(
-                        "Unexpected EOF reading block light".into(),
-                    ));
-                }
-                let data: Box<[u8]> = buf[..LightContainer::ARRAY_SIZE].into();
-                buf.advance(LightContainer::ARRAY_SIZE);
-                LightContainer::Full(data)
-            } else {
-                LightContainer::Empty(0)
-            };
-            let sky_light = if (light_flags & 2) != 0 {
-                if buf.remaining() < LightContainer::ARRAY_SIZE {
-                    return Err(ChunkParsingError::ErrorDeserializingChunk(
-                        "Unexpected EOF reading sky light".into(),
-                    ));
-                }
-                let data: Box<[u8]> = buf[..LightContainer::ARRAY_SIZE].into();
-                buf.advance(LightContainer::ARRAY_SIZE);
-                LightContainer::Full(data)
-            } else {
-                LightContainer::Empty(0)
-            };
+            // v1 is read the same way: older writers never set the uniform flags, and v1
+            // files from before the bump that did set them mean the same thing.
+            let block_light = read_pump_light(
+                &mut buf,
+                light_flags,
+                PUMP_BLOCK_LIGHT_FULL,
+                PUMP_BLOCK_LIGHT_UNIFORM,
+                "block light",
+            )?;
+            let sky_light = read_pump_light(
+                &mut buf,
+                light_flags,
+                PUMP_SKY_LIGHT_FULL,
+                PUMP_SKY_LIGHT_UNIFORM,
+                "sky light",
+            )?;
             block_lights.push(block_light);
             sky_lights.push(sky_light);
         }
@@ -1208,6 +1320,7 @@ impl ChunkData {
             dirty: AtomicBool::new(false),
             block_ticks: ChunkTickScheduler::from_iter(block_ticks),
             fluid_ticks: ChunkTickScheduler::from_iter(fluid_ticks),
+            block_entity_snapshot_revision: AtomicU64::new(0),
             pending_block_entities: std::sync::Mutex::new(block_entities),
             light_engine: std::sync::Mutex::new(light_engine),
             light_populated: AtomicBool::new(light_correct),
@@ -1215,12 +1328,34 @@ impl ChunkData {
             blending_data: None,
             inhabited_time: AtomicU64::new(inhabited_time),
             custom_data: std::sync::Mutex::new(custom_data),
+            sky_light_height_cache: std::sync::atomic::AtomicU32::new(0),
             preserved_tags: std::sync::Mutex::new(preserved_tags),
             structure_spawn_bounds: std::sync::OnceLock::new(),
         })
     }
 
     pub fn set_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
+        self.write_custom_data(namespace, key, value);
+        self.dirty.store(true, Ordering::Relaxed);
+    }
+
+    /// Stores custom data **without** marking the chunk dirty.
+    ///
+    /// Only for values that are purely derived from the chunk and can be recomputed for
+    /// free if they are lost — a cache written back, not user state. Marking the chunk
+    /// dirty here would force a full rewrite of every chunk merely because something read
+    /// it, which is exactly the load-time overhead such caches exist to avoid. The value
+    /// still rides along whenever the chunk is saved for some other reason.
+    pub fn set_derived_custom_data(
+        &self,
+        namespace: &str,
+        key: &str,
+        value: pumpkin_nbt::tag::NbtTag,
+    ) {
+        self.write_custom_data(namespace, key, value);
+    }
+
+    fn write_custom_data(&self, namespace: &str, key: &str, value: pumpkin_nbt::tag::NbtTag) {
         let mut custom_data = self
             .custom_data
             .lock()
@@ -1240,7 +1375,6 @@ impl ChunkData {
             namespace.into(),
             pumpkin_nbt::tag::NbtTag::Compound(namespace_data),
         );
-        self.dirty.store(true, Ordering::Relaxed);
     }
 
     pub fn get_custom_data(&self, namespace: &str, key: &str) -> Option<pumpkin_nbt::tag::NbtTag> {
@@ -1449,6 +1583,15 @@ impl LightContainer {
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         matches!(self, Self::Empty(_))
+    }
+
+    /// The one level every cell holds, or `None` once the section carries a real array
+    #[must_use]
+    pub const fn uniform_level(&self) -> Option<u8> {
+        match self {
+            Self::Empty(level) => Some(*level),
+            Self::Full(_) => None,
+        }
     }
 
     #[inline]
@@ -1758,6 +1901,161 @@ mod tests {
                 .unwrap()
                 .id
         );
+    }
+
+    /// A chunk whose open-sky sections are uniform, the shape the light pass produces.
+    fn chunk_with_uniform_sky(top_lit_section: usize) -> ChunkData {
+        chunk_with_sky(|index| match index {
+            i if i < top_lit_section => LightContainer::Empty(0),
+            i if i == top_lit_section => LightContainer::new_filled(7),
+            _ => LightContainer::Empty(15),
+        })
+    }
+
+    fn chunk_with_sky(sky: impl Fn(usize) -> LightContainer) -> ChunkData {
+        let chunk = ChunkData::empty(0, 0);
+        let count = chunk.section.count;
+        chunk
+            .light_populated
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        {
+            let mut light = chunk
+                .light_engine
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            light.sky_light = (0..count).map(sky).collect();
+            light.block_light = (0..count).map(|_| LightContainer::Empty(0)).collect();
+        };
+        chunk
+    }
+
+    fn sky_levels(chunk: &ChunkData) -> Vec<u8> {
+        chunk
+            .light_engine
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .sky_light
+            .iter()
+            .map(|container| container.get(0, 0, 0))
+            .collect()
+    }
+
+    #[test]
+    fn uniform_open_sky_sections_survive_the_disk_round_trip() {
+        let top_lit_section = 5;
+        let chunk = chunk_with_uniform_sky(top_lit_section);
+        let before = sky_levels(&chunk);
+
+        let bytes = chunk.to_bytes().expect("serializes");
+        let reloaded = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("deserializes");
+
+        assert_eq!(
+            sky_levels(&reloaded),
+            before,
+            "sections above {top_lit_section} are omitted from disk and must reload as open sky"
+        );
+    }
+
+    fn assert_sky_round_trip(chunk: &ChunkData) {
+        let before = sky_levels(chunk);
+        let bytes = chunk.to_bytes().expect("serializes");
+        let reloaded = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("deserializes");
+        assert_eq!(sky_levels(&reloaded), before);
+    }
+
+    #[test]
+    fn uniform_sky_sections_survive_the_pump_round_trip() {
+        let chunk = chunk_with_sky(|index| match index {
+            0..=2 => LightContainer::Empty(0),
+            3..=5 => LightContainer::Empty(9),
+            6 => LightContainer::new_filled(7),
+            _ => LightContainer::Empty(15),
+        });
+        let before = sky_levels(&chunk);
+        let bytes = chunk.to_pump_bytes().expect("serializes");
+        let reloaded = ChunkData::from_bytes(&bytes, Vector2::new(0, 0)).expect("deserializes");
+        assert_eq!(sky_levels(&reloaded), before);
+    }
+
+    #[test]
+    fn pump_uniform_light_level_above_15_is_rejected() {
+        let mut buf: &[u8] = &[16];
+        assert!(
+            read_pump_light(
+                &mut buf,
+                PUMP_SKY_LIGHT_UNIFORM,
+                PUMP_SKY_LIGHT_FULL,
+                PUMP_SKY_LIGHT_UNIFORM,
+                "sky light",
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pump_format_reads_v1_and_rejects_future_versions() {
+        // Uniform 15 is flagged, so a v1 file from before the bump depends on reading it.
+        let chunk = chunk_with_sky(|index| match index {
+            0 => LightContainer::new_filled(12),
+            1 => LightContainer::Empty(0),
+            _ => LightContainer::Empty(15),
+        });
+        let before = sky_levels(&chunk);
+        let v2_bytes = chunk.internal_to_pump_bytes();
+        assert_eq!(v2_bytes[4], 2);
+
+        let mut v1_bytes = v2_bytes.to_vec();
+        v1_bytes[4] = 1;
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&v1_bytes, Vector2::new(0, 0)).expect("reads v1");
+        assert_eq!(sky_levels(&reloaded), before);
+
+        let mut v3_bytes = v2_bytes.to_vec();
+        v3_bytes[4] = 3;
+        assert!(ChunkData::internal_from_pump_bytes(&v3_bytes, Vector2::new(0, 0)).is_err());
+    }
+
+    #[test]
+    fn pump_format_persists_cached_sky_light_height() {
+        let chunk = chunk_with_sky(|_| LightContainer::Empty(15));
+        let _ = crate::lighting::SkyLightHeightMigration::get(&chunk);
+        chunk
+            .custom_data
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .child_tags
+            .clear();
+        let height = crate::lighting::SkyLightHeightMigration::get(&chunk);
+
+        let bytes = chunk.internal_to_pump_bytes();
+        let reloaded =
+            ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0)).expect("reads v2");
+        assert!(crate::lighting::SkyLightHeightMigration::fast_load_flag(
+            &reloaded
+        ));
+        assert_eq!(
+            crate::lighting::SkyLightHeightMigration::get(&reloaded),
+            height
+        );
+    }
+
+    #[test]
+    fn all_uniform_sky_sections_survive_the_disk_round_trip() {
+        // Fully open sky
+        assert_sky_round_trip(&chunk_with_sky(|_| LightContainer::Empty(15)));
+        // Fully dark
+        assert_sky_round_trip(&chunk_with_sky(|_| LightContainer::Empty(0)));
+        // Uniform but neither dark nor open, under open sky
+        assert_sky_round_trip(&chunk_with_sky(|index| match index {
+            0..=2 => LightContainer::Empty(0),
+            3..=5 => LightContainer::Empty(9),
+            _ => LightContainer::Empty(15),
+        }));
+        // Dark sections at the top of the column
+        assert_sky_round_trip(&chunk_with_sky(|index| match index {
+            0..=10 => LightContainer::Empty(15),
+            _ => LightContainer::Empty(0),
+        }));
     }
 
     /// A vanilla chunk carries tags this server has no field for. Dropping them

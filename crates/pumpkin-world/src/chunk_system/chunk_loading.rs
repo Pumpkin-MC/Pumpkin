@@ -84,24 +84,22 @@ impl ChunkLoading {
             let _ = write!(header, "{y:4}");
         }
 
-        let grid: String = (sx..=tx)
-            .map(|x| {
-                let mut row = format!("{x:3}");
-                let mut cols = String::new();
-                for y in sy..=ty {
-                    let _ = write!(
-                        cols,
-                        "{:4}",
-                        map.get(&ChunkPos::new(x, y)).unwrap_or(&Self::MAX_LEVEL)
-                    );
-                }
-                row.push_str(&cols);
-                row
-            })
-            .collect::<Vec<_>>()
-            .join("\n");
+        // One event per line: the file logger keeps a message on a single record, so a grid
+        // joined into one message would lose its rows.
+        debug!("loading level:");
+        debug!("{header}");
 
-        debug!("\nloading level:\n{header}\n{grid}");
+        for x in sx..=tx {
+            let mut row = format!("{x:3}");
+            for y in sy..=ty {
+                let _ = write!(
+                    row,
+                    "{:4}",
+                    map.get(&ChunkPos::new(x, y)).unwrap_or(&Self::MAX_LEVEL)
+                );
+            }
+            debug!("{row}");
+        }
     }
 
     #[inline]

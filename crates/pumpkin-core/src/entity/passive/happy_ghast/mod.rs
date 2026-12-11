@@ -101,6 +101,7 @@ impl HappyGhastEntity {
                     Vector3::new(0.0, 0.0, 0.0),
                     entity.yaw.load(),
                     entity.pitch.load(),
+                    entity.head_yaw.load(),
                     entity.on_ground.load(Ordering::Relaxed),
                 ),
             );
@@ -473,6 +474,7 @@ impl Mob for HappyGhastEntity {
         _caller: &dyn EntityBase,
         _fall_distance: f64,
         _damage_modifier: f32,
+        _damage_type: pumpkin_data::damage::DamageType,
     ) -> bool {
         false
     }

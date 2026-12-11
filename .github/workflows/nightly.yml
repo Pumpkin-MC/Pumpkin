@@ -11,7 +11,10 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "2"
   RUSTFLAGS: "-Dwarnings"
+  # Fat LTO OOMs 16 GB GitHub Linux runners and approaches the 4h timeout on 7 GB macOS runners.
+  CARGO_PROFILE_RELEASE_LTO: thin
 
 jobs:
   check:

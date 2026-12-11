@@ -952,6 +952,21 @@ impl BlockPalette {
         }
     }
 
+    /// Highest block light any state in the section emits; zero means none at all. Reads the
+    /// palette, not the 4096 blocks.
+    #[must_use]
+    pub fn max_luminance(&self) -> u8 {
+        match self {
+            Self::Homogeneous(id) => BlockState::from_id(*id).luminance,
+            Self::Heterogeneous(data) => data
+                .palette
+                .iter()
+                .map(|&id| BlockState::from_id(id).luminance)
+                .max()
+                .unwrap_or(0),
+        }
+    }
+
     /// Check if the entire chunk is filled with only air
     #[must_use]
     pub fn has_only_air(&self) -> bool {
@@ -1311,9 +1326,33 @@ const BIOME_NETWORK_MIN_MAP_BITS: u8 = 1;
 const BIOME_NETWORK_MAX_MAP_BITS: u8 = 3;
 pub(crate) const BIOME_NETWORK_MAX_BITS: u8 = 7;
 
+pub type SectionBiomePalette = PalettedContainer<u8, 16>;
+
+impl SectionBiomePalette {
+    #[must_use]
+    pub fn convert_network(&self) -> NetworkSerialization<u8> {
+        match self {
+            Self::Homogeneous(registry_id) => NetworkSerialization {
+                bits_per_entry: 0,
+                palette: NetworkPalette::Single(*registry_id),
+                packed_data: Box::new([]),
+            },
+            Self::Heterogeneous(data) => {
+                let bits_per_entry = encompassing_bits(data.counts.len());
+                let (palette, packed_data) = self.to_palette_and_packed_data(bits_per_entry);
+                NetworkSerialization {
+                    bits_per_entry,
+                    palette: NetworkPalette::Indirect(palette),
+                    packed_data,
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{BlockPalette, NetworkPalette, PalettedContainer};
+    use super::{BlockPalette, NetworkPalette, PalettedContainer, SectionBiomePalette};
     use pumpkin_data::{Block, BlockStateId};
 
     #[test]
@@ -1438,6 +1477,16 @@ mod tests {
         assert_bulk_matches_mutations(|x, y, z| {
             BlockStateId::new_or_air(((y * 256 + z * 16 + x) % 300) as u16)
         });
+    }
+
+    #[test]
+    fn section_biomes_use_per_block_network_layout() {
+        let palette = SectionBiomePalette::from_fn(|x, _, _| (x % 9) as u8);
+        let network = palette.convert_network();
+
+        assert_eq!(network.bits_per_entry, 4);
+        assert_eq!(network.packed_data.len(), 4096 / 16);
+        assert!(matches!(network.palette, NetworkPalette::Indirect(values) if values.len() == 9));
     }
 
     #[test]

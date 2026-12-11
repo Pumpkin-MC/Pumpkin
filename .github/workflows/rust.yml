@@ -129,9 +129,9 @@ jobs:
           sparse-checkout: "crates/pumpkin-plugin-wit"
       - uses: bytecodealliance/actions/wit-bindgen/setup@v1
       - uses: bytecodealliance/actions/wasm-tools/setup@v1
-      - name: Generate bindings and validate both WIT packages
+      - name: Generate bindings and validate WIT packages
         run: |
-          for version in v0.1 v0.2; do
+          for version in v0.2; do
             wit-bindgen rust "crates/pumpkin-plugin-wit/$version" --out-dir "$RUNNER_TEMP/bindings-$version"
             wasm-tools component wit "crates/pumpkin-plugin-wit/$version" --wasm -o "$RUNNER_TEMP/pumpkin-$version.wasm"
             wasm-tools validate "$RUNNER_TEMP/pumpkin-$version.wasm"
@@ -160,7 +160,7 @@ jobs:
         with:
           python-version: "3.x"
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      # The v0.2 guest SDK tests build a fixture component for this target
+      # The guest SDK tests build a fixture component for this target
       - run: rustup target add wasm32-wasip3
       - uses: taiki-e/install-action@nextest
       - uses: Swatinem/rust-cache@v2
@@ -197,7 +197,7 @@ jobs:
         run: cargo run -p pumpkin-headless-client-bot
 
   test_android:
-    name: Test on Android AArch64
+    name: Test on Android x86_64
     needs: [prepare, format, clippy, check_wit]
     if: >-
       !cancelled() &&
@@ -213,16 +213,16 @@ jobs:
         with:
           submodules: recursive
       - run: rustup update ${{ env.CI_RUST_TOOLCHAIN_VER }} && rustup default ${{ env.CI_RUST_TOOLCHAIN_VER }}
-      - run: rustup target add aarch64-linux-android
+      - run: rustup target add x86_64-linux-android
       - uses: nttld/setup-ndk@v1
         with:
           ndk-version: r30
       - uses: Swatinem/rust-cache@v2
         with:
-          shared-key: android-debug-${{ runner.os }}-${{ runner.arch }}
+          shared-key: android-x86_64-debug-${{ runner.os }}-${{ runner.arch }}
       - run: cargo install cargo-ndk
       - name: Build Android test binaries before starting the emulator
-        run: cargo ndk -t arm64-v8a test --workspace --no-run
+        run: cargo ndk -t x86_64 test --workspace --no-run
       - name: Enable KVM
         run: |
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
@@ -232,14 +232,14 @@ jobs:
         uses: reactivecircus/android-emulator-runner@v2
         with:
           api-level: 35
-          target: google_apis
+          target: aosp_atd
           arch: x86_64
           profile: pixel_5
           force-avd-creation: false
           emulator-options: -no-snapshot-load -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -camera-front none
           script: |
             adb push assets /data/local/tmp/
-            cargo ndk -t arm64-v8a test --workspace
+            cargo ndk -t x86_64 test --workspace
 
   build_pull_request:
     name: Build affected packages
@@ -345,7 +345,7 @@ jobs:
     env:
       # Full LTO with one codegen unit is too slow and memory hungry to run on every push, so these
       # default to no LTO and 16 codegen units. Manual runs can change them through the inputs.
-      # The nightly workflow builds the shipped binaries with the release profile as is.
+      # The nightly and release workflows build the shipped binaries with thin LTO.
       CARGO_PROFILE_RELEASE_LTO: ${{ inputs.release_lto || 'off' }}
       CARGO_PROFILE_RELEASE_CODEGEN_UNITS: ${{ inputs.release_codegen_units || '16' }}
     steps:

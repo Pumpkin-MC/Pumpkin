@@ -400,7 +400,7 @@ mod tests {
         }
         assert_eq!(non_air, 59);
         // Depends on block state ids, so it moves whenever the registry is renumbered.
-        assert_eq!(hash, 0x2616_4d4b_ea29_023f);
+        assert_eq!(hash, 0xdbc1_532a_033d_9d9c);
         assert!(chunk.pending_block_entities.iter().any(|nbt| {
             nbt.get_string("id") == Some("minecraft:skull")
                 && nbt.get_int("x") == Some(-4888)

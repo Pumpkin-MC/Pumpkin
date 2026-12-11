@@ -24,6 +24,15 @@ pub struct WitherSkullEntity {
 }
 
 impl WitherSkullEntity {
+    fn explode(&self) {
+        self.get_entity().world.load().explode_from(
+            self,
+            self.get_entity().pos.load(),
+            1.0,
+            ExplosionInteraction::Mob,
+        );
+    }
+
     #[must_use]
     pub const fn new(entity: Entity) -> Self {
         let thrown = ThrownItemEntity {
@@ -124,6 +133,7 @@ impl EntityBase for WitherSkullEntity {
             HurtingProjectile::LIQUID_INERTIA,
             false,
             |_| true,
+            || self.explode(),
         );
     }
 
@@ -160,8 +170,17 @@ impl EntityBase for WitherSkullEntity {
                     Some(self),
                     Some(owner.as_ref()),
                 );
-                if hurt && !entity.get_entity().is_alive() {
-                    living_owner.heal(5.0);
+                if hurt {
+                    if entity.get_entity().is_alive() {
+                        crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                            entity.as_ref(),
+                            Some(owner.as_ref()),
+                            Some(self),
+                            DamageType::WITHER_SKULL,
+                        );
+                    } else {
+                        living_owner.heal(5.0);
+                    }
                 }
                 hurt
             } else {
@@ -195,11 +214,6 @@ impl EntityBase for WitherSkullEntity {
             }
         }
 
-        world.explode_from(
-            self,
-            self.get_entity().pos.load(),
-            1.0,
-            ExplosionInteraction::Mob,
-        );
+        self.explode();
     }
 }

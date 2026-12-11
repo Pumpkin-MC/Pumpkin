@@ -10,6 +10,7 @@ interface screens {
     generic-9x6,
     generic-3x3,
     crafter-3x3,
+    jukebox,
     anvil,
     beacon,
     blast-furnace,
