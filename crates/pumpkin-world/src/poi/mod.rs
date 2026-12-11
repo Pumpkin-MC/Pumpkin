@@ -676,6 +676,13 @@ impl PoiStorage {
         self.regions.insert((rx, rz), region);
     }
 
+    /// Loaded from its file (or known missing), not a stand-in for an unreadable file.
+    fn is_region_readable(&self, rx: i32, rz: i32) -> bool {
+        self.regions
+            .get(&(rx, rz))
+            .is_some_and(|region| !region.load_failed)
+    }
+
     fn get_or_load_region(&mut self, rx: i32, rz: i32) -> &mut PoiRegion {
         self.ensure_region_loaded(rx, rz);
         // A region whose file failed to read gets an in-memory stand-in that is never saved.
@@ -722,12 +729,15 @@ impl PoiStorage {
             .is_some_and(is_occupied_village)
     }
 
+    /// With `partial`, regions that are not loaded are skipped and stand-ins for unreadable
+    /// regions are read. Without it, either one makes the result `None`.
     fn records_in_square_loaded(
         &self,
         predicate: &dyn Fn(PoiType) -> bool,
         center: BlockPos,
         radius: i32,
         occupancy: Occupancy,
+        partial: bool,
     ) -> Option<Vec<PoiRecord>> {
         let min_x = center.0.x - radius;
         let max_x = center.0.x + radius;
@@ -744,7 +754,7 @@ impl PoiStorage {
         let max_rz = max_section_z >> 5;
         for rx in min_rx..=max_rx {
             for rz in min_rz..=max_rz {
-                if !self.regions.contains_key(&(rx, rz)) {
+                if !partial && !self.is_region_readable(rx, rz) {
                     return None;
                 }
             }
@@ -817,7 +827,9 @@ impl PoiStorage {
         radius: i32,
         occupancy: Occupancy,
     ) -> Vec<PoiRecord> {
-        if let Some(records) = self.records_in_square_loaded(predicate, center, radius, occupancy) {
+        if let Some(records) =
+            self.records_in_square_loaded(predicate, center, radius, occupancy, false)
+        {
             return records;
         }
         let min_rx = ((center.0.x - radius) >> 4) >> 5;
@@ -829,7 +841,8 @@ impl PoiStorage {
                 self.ensure_region_loaded(rx, rz);
             }
         }
-        self.records_in_square_loaded(predicate, center, radius, occupancy)
+        // Regions that still fail to read are skipped; the next query retries them.
+        self.records_in_square_loaded(predicate, center, radius, occupancy, true)
             .unwrap_or_default()
     }
 
@@ -924,6 +937,9 @@ impl PoiStorage {
     #[must_use]
     pub fn try_get_type(&self, pos: &BlockPos) -> Option<Option<PoiType>> {
         let (rx, rz) = Self::region_coords(pos);
+        if !self.is_region_readable(rx, rz) {
+            return None;
+        }
         let region = self.regions.get(&(rx, rz))?;
         Some(region.entry_at(pos).and_then(PoiEntry::resolved_type))
     }
@@ -944,7 +960,8 @@ impl PoiStorage {
         occupancy: Occupancy,
     ) -> Option<Vec<PoiRecord>> {
         let radius_sqr = i64::from(radius) * i64::from(radius);
-        let mut records = self.records_in_square_loaded(predicate, center, radius, occupancy)?;
+        let mut records =
+            self.records_in_square_loaded(predicate, center, radius, occupancy, false)?;
         records.retain(|record| distance_sq(center, record.pos) <= radius_sqr);
         sort_records(&mut records, center);
         Some(records)
@@ -972,7 +989,7 @@ impl PoiStorage {
     /// Shared-read version of [`Self::sections_to_village`]; returns `None` on unloaded region or cache miss.
     #[must_use]
     pub fn try_sections_to_village(&self, section: SectionPos) -> Option<i32> {
-        if Self::village_search_regions(section).any(|key| !self.regions.contains_key(&key)) {
+        if Self::village_search_regions(section).any(|(rx, rz)| !self.is_region_readable(rx, rz)) {
             return None;
         }
         if self.village_centers.is_empty() {
@@ -1697,20 +1714,28 @@ mod tests {
         std::fs::create_dir_all(&region_path).unwrap();
         let mut storage = PoiStorage::new(dir);
 
+        // A readable neighbor's POIs still come back when the query also covers the bad region.
+        let neighbor = BlockPos(Vector3::new(-1, 64, 1));
+        assert!(storage.add_poi(neighbor, PoiType::Home));
+        let found = storage.get_records_in_range(&|_| true, neighbor, 8, Occupancy::Any);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pos, neighbor);
+
         let pos = BlockPos(Vector3::new(1, 64, 1));
         assert!(storage.add_poi(pos, PoiType::Home));
+        // Shared reads report the stand-in as not loaded, so callers fall back and retry.
+        assert_eq!(storage.try_get_type(&pos), None);
         assert!(storage.save_all().is_ok());
         assert!(region_path.is_dir());
 
         // Once the file reads, the stand-in and its counts are replaced by the real region.
         std::fs::remove_dir(&region_path).unwrap();
         assert_eq!(storage.get_type(&pos), None);
-        assert_eq!(storage.total_poi_count(), 0);
-        assert!(
-            storage
-                .get_records_in_range(&|_| true, pos, 8, Occupancy::Any)
-                .is_empty()
-        );
+        // Only the readable neighbor is left.
+        assert_eq!(storage.total_poi_count(), 1);
+        let found = storage.get_records_in_range(&|_| true, pos, 8, Occupancy::Any);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].pos, neighbor);
     }
 
     #[test]
