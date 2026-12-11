@@ -901,6 +901,15 @@ impl MobEntity {
         {
             links.push(entity.get_entity().entity_id);
         }
+        // Behaviors read and write entities the sensors cached, even after they move away.
+        for target in [types::INTERACTION_TARGET, types::BREED_TARGET] {
+            if let Some(entity) = brain.get(target) {
+                links.push(entity.get_entity().entity_id);
+            }
+        }
+        if let Some(nearby) = brain.get(types::NEAREST_LIVING_ENTITIES) {
+            links.extend(nearby.iter().map(|entity| entity.get_entity().entity_id));
+        }
         links
     }
 

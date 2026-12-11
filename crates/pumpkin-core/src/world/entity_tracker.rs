@@ -1541,7 +1541,13 @@ impl EntityTracker {
         let mut moved_snapshots: Vec<PlayerViewSnapshot<'_>> = Vec::new();
         let mut moved_player_ids: FxHashSet<i32> = FxHashSet::default();
         for snap in &all_snapshots {
-            if let Some(tracked) = self.entity_map.get(&snap.entity_id) {
+            // Clone the Arc so no map guard is held while visibility code runs: pairing can
+            // fire event handlers that remove entities from this map.
+            let tracked = self
+                .entity_map
+                .get(&snap.entity_id)
+                .map(|e| Arc::clone(e.value()));
+            if let Some(tracked) = tracked {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
@@ -1560,7 +1566,10 @@ impl EntityTracker {
         if !moved_snapshots.is_empty() {
             for snap in &all_snapshots {
                 if !moved_player_ids.contains(&snap.entity_id)
-                    && let Some(tracked) = self.entity_map.get(&snap.entity_id)
+                    && let Some(tracked) = self
+                        .entity_map
+                        .get(&snap.entity_id)
+                        .map(|e| Arc::clone(e.value()))
                 {
                     tracked.update_players_from_snapshots(&moved_snapshots, false);
                 }
