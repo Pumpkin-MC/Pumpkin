@@ -199,23 +199,6 @@ impl EntityStore {
         self.finish_mutation(&inner)
     }
 
-    pub(crate) fn push_if_uuid_absent(&self, entity: Arc<dyn EntityBase>) -> Option<(u64, u64)> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let uuid = entity.get_entity().entity_uuid;
-        if let Some(&slot) = inner.by_uuid.get(&uuid) {
-            if inner.entries[slot]
-                .as_ref()
-                .is_some_and(|existing| !existing.get_entity().is_removed())
-            {
-                return None;
-            }
-            // Existing entry is already marked removed; allow the new live owner.
-            inner.by_uuid.remove(&uuid);
-        }
-        inner.push(entity);
-        Some(self.finish_mutation(&inner))
-    }
-
     fn push_if_uuid_absent(
         &self,
         entity: Arc<dyn EntityBase>,
@@ -879,7 +862,8 @@ impl EntityIndex {
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((prev_gen, next_gen)) = store.push_if_uuid_absent(Arc::clone(entity)) else {
+        let Some((prev_gen, next_gen)) = store.push_if_uuid_absent(Arc::clone(entity), || true)
+        else {
             return false;
         };
         if index.generation == prev_gen {
