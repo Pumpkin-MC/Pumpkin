@@ -26,6 +26,7 @@ pub mod brightness;
 pub mod chunker;
 mod entity_index;
 pub(crate) use entity_index::EntityIndex;
+pub use entity_index::EntityStore;
 pub mod cat_spawner;
 pub mod entity_islands;
 pub mod explosion;
@@ -227,20 +228,6 @@ impl Drop for WatchedSectionsGuard<'_> {
     }
 }
 
-struct EntityRemovalBatchGuard<'a> {
-    world: &'a World,
-    active: bool,
-}
-
-impl Drop for EntityRemovalBatchGuard<'_> {
-    fn drop(&mut self) {
-        if self.active {
-            self.world
-                .batching_entity_removals
-                .store(false, Ordering::Release);
-            self.world.flush_deferred_entity_removals();
-        }
-    }
 }
 
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
@@ -331,9 +318,8 @@ pub struct World {
     pub level_info: Arc<ArcSwap<LevelData>>,
     /// A map of active players within the world, keyed by their unique UUID.
     pub players: ArcSwap<Vec<Arc<Player>>>,
-    /// A map of active entities within the world, keyed by their unique UUID.
-    /// This does not include players.
-    pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
+    /// Active non-player entities in insertion order.
+    pub entities: EntityStore,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
@@ -395,11 +381,6 @@ pub struct World {
     /// Per-`EntityType::id` counts of live entities in this world so target/avoid/pickup queries
     /// can skip spatial scans when the queried type is absent.
     entity_type_counts: Box<[std::sync::atomic::AtomicUsize]>,
-    /// When true, `discard_entity` marks entities removed and defers compacting
-    /// `self.entities` until the end of the tick phase so batch despawns do O(N) once
-    /// instead of O(N^2) `ArcSwap::rcu` clones + `entity_index` rebuilds.
-    batching_entity_removals: std::sync::atomic::AtomicBool,
-    deferred_entity_removals: std::sync::atomic::AtomicBool,
     /// Lock-free snapshot of non-simulated players' watched sections and bedrock presence
     /// active during parallel tick phases so workers never contend on `AtomicCell<Cylindrical>`.
     watched_sections_active: std::sync::atomic::AtomicBool,
@@ -581,7 +562,7 @@ impl World {
             level,
             level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
-            entities: ArcSwap::new(Arc::new(Vec::new())),
+            entities: EntityStore::new(),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
             scoreboard: std::sync::Mutex::new(scoreboard),
@@ -629,8 +610,6 @@ impl World {
                 .map(|_| std::sync::atomic::AtomicUsize::new(0))
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            batching_entity_removals: std::sync::atomic::AtomicBool::new(false),
-            deferred_entity_removals: std::sync::atomic::AtomicBool::new(false),
             watched_sections_active: std::sync::atomic::AtomicBool::new(false),
             watched_sections_snapshot: ArcSwap::from_pointee((Vec::new(), false)),
             tick_spawns: std::sync::Mutex::new(Vec::new()),
@@ -2290,7 +2269,6 @@ impl World {
             despawns_in_peaceful(tickable[index].0.as_ref())
                 && self.level_info.load().difficulty == Difficulty::Peaceful
         };
-        let entity_removal_batch = self.enter_entity_removal_batch();
         if let Some(islands) = islands {
             // A late switch to Peaceful can require removals with unbounded effects.
             // Skip the mob's turn. Other entities can still find, damage, or kill it
@@ -2376,7 +2354,6 @@ impl World {
             }
             order::set_entity_order(None);
         }
-        drop(entity_removal_batch);
         self.order_tick_spawns();
         let entity_elapsed = t_entities.elapsed();
 
@@ -2466,24 +2443,6 @@ impl World {
     fn dec_entity_type_count(&self, entity_type: &EntityType) {
         if let Some(slot) = self.entity_type_counts.get(usize::from(entity_type.id)) {
             let _ = slot.fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
-        }
-    }
-
-    fn enter_entity_removal_batch(&self) -> EntityRemovalBatchGuard<'_> {
-        let prev = self.batching_entity_removals.swap(true, Ordering::AcqRel);
-        EntityRemovalBatchGuard {
-            world: self,
-            active: !prev,
-        }
-    }
-
-    fn flush_deferred_entity_removals(&self) {
-        if self.deferred_entity_removals.swap(false, Ordering::AcqRel) {
-            self.entities.rcu(|current_entities| {
-                let mut new_entities = (**current_entities).clone();
-                new_entities.retain(|e| !e.get_entity().is_removed());
-                new_entities
-            });
         }
     }
 
@@ -3829,14 +3788,7 @@ impl World {
             return true;
         }
         let subject_id = subject.get_entity().entity_id;
-        let has_deferred = self.deferred_entity_removals.load(Ordering::Acquire);
-        for other in self
-            .entity_index
-            .query(self.entities.load_full(), support_box)
-        {
-            if has_deferred && other.get_entity().is_removed() {
-                continue;
-            }
+        for other in self.entity_index.query(&self.entities, support_box) {
             if other.get_entity().entity_id != subject_id && other.is_collidable(Some(subject)) {
                 let other_bb = other.get_entity().bounding_box.load();
                 if other_bb.max.y <= support_top && other_bb.intersects(&support_box) {
@@ -5723,12 +5675,7 @@ impl World {
 
     /// Gets an entity by an entity id
     pub fn get_entity_by_id(&self, id: i32) -> Option<Arc<dyn EntityBase>> {
-        if let Some(entity) = self.entity_index.by_id(&self.entities.load_full(), id) {
-            if self.deferred_entity_removals.load(Ordering::Acquire)
-                && entity.get_entity().is_removed()
-            {
-                return None;
-            }
+        if let Some(entity) = self.entity_index.by_id(&self.entities, id) {
             entity_islands::check_reached(id);
             return Some(entity);
         }
@@ -5752,12 +5699,16 @@ impl World {
         None
     }
 
+    /// Fast check whether any entity (excluding players) intersects `aabb`.
+    #[must_use]
+    pub fn has_entities_in_box(&self, aabb: &BoundingBox) -> bool {
+        self.entity_index.has_any(&self.entities, aabb)
+    }
+
     // Gets all entities at a Box
     pub fn get_all_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         self.entity_index
-            .query(self.entities.load_full(), *aabb)
-            .filter(|entity| !filter_removed || !entity.get_entity().is_removed())
+            .query(&self.entities, *aabb)
             .chain(
                 self.entity_index
                     .query_players(self.players.load_full(), *aabb)
@@ -5769,10 +5720,8 @@ impl World {
 
     // Gets all non Player entities at a Box
     pub fn get_entities_at_box(&self, aabb: &BoundingBox) -> Vec<Arc<dyn EntityBase>> {
-        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         self.entity_index
-            .query(self.entities.load_full(), *aabb)
-            .filter(|entity| !filter_removed || !entity.get_entity().is_removed())
+            .query(&self.entities, *aabb)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -5783,10 +5732,8 @@ impl World {
         aabb: &BoundingBox,
         matches: impl Fn(&'static EntityType) -> bool,
     ) -> Vec<Arc<dyn EntityBase>> {
-        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
         self.entity_index
-            .query_types(self.entities.load_full(), *aabb, matches)
-            .filter(|entity| !filter_removed || !entity.get_entity().is_removed())
+            .query_types(&self.entities, *aabb, matches)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
     }
@@ -5830,13 +5777,9 @@ impl World {
     ///
     /// An `Option<Arc<dyn EntityBase>>` containing the player if found, or `None` if not.
     pub fn get_entity_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<dyn EntityBase>> {
-        let entity = self.entity_index.by_uuid(&self.entities.load_full(), id)?;
-        if self.deferred_entity_removals.load(Ordering::Acquire) && entity.get_entity().is_removed()
-        {
-            return None;
-        }
-        entity_islands::check_reached(entity.get_entity().entity_id);
-        Some(entity)
+        self.entity_index
+            .by_uuid(&self.entities, id)
+            .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
     }
 
     /// Gets a list of players whose location equals the given position in the world.
@@ -6006,14 +5949,7 @@ impl World {
                 }
             }
         }
-        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
-        for entity in self
-            .entity_index
-            .query(self.entities.load_full(), bounding_box)
-        {
-            if filter_removed && entity.get_entity().is_removed() {
-                continue;
-            }
+        for entity in self.entity_index.query(&self.entities, bounding_box) {
             if predicate(entity.as_ref()) {
                 entity_islands::check_reached(entity.get_entity().entity_id);
                 list.push(entity);
@@ -6295,11 +6231,7 @@ impl World {
         self.entity_tracker.add_entity(&entity, self);
         self.spawn_state.load().add_entity(self, entity.as_ref());
 
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.push(entity.clone());
-            new_entities
-        });
+        self.entity_index.add_entity(&self.entities, &entity);
         if Self::entity_may_be_collidable(entity.as_ref()) {
             self.collidable_entity_count.fetch_add(1, Relaxed);
         }
@@ -6336,15 +6268,7 @@ impl World {
             .enumerate()
             .map(|(rank, (_, entity_id))| (*entity_id, rank))
             .collect();
-        self.entities.rcu(|current_entities| {
-            let (mut spawned, mut kept): (Vec<_>, Vec<_>) = current_entities
-                .iter()
-                .cloned()
-                .partition(|entity| rank.contains_key(&entity.get_entity().entity_id));
-            spawned.sort_by_key(|entity| rank[&entity.get_entity().entity_id]);
-            kept.append(&mut spawned);
-            kept
-        });
+        self.entities.order_spawns(&rank);
     }
 
     /// Adds the riders a mob queued while being finalized (vanilla `addFreshEntityWithPassengers`).
@@ -6462,6 +6386,12 @@ impl World {
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
+        if !self
+            .entity_index
+            .add_entity_if_uuid_absent(&self.entities, &entity)
+        {
+            return false;
+        }
         if Self::entity_may_be_collidable(entity.as_ref()) {
             self.collidable_entity_count.fetch_add(1, Relaxed);
         }
@@ -6469,11 +6399,6 @@ impl World {
         self.register_game_event_listener(entity.as_ref());
         self.spawn_state.load().add_entity(self, entity.as_ref());
         self.entity_tracker.add_entity(&entity, self);
-        self.entities.rcu(|current_entities| {
-            let mut new_entities = (**current_entities).clone();
-            new_entities.push(entity.clone());
-            new_entities
-        });
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
@@ -6524,14 +6449,11 @@ impl World {
                 .fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
         }
         self.dec_entity_type_count(base_entity.entity_type);
-        if self.batching_entity_removals.load(Ordering::Acquire) {
-            self.deferred_entity_removals.store(true, Ordering::Release);
-        } else {
-            self.entities.rcu(|current_entities| {
-                let mut new_entities = (**current_entities).clone();
-                new_entities.retain(|e| e.get_entity().entity_id != base_entity.entity_id);
-                new_entities
-            });
+        self.entity_index.remove_entity(
+            &self.entities,
+            base_entity.entity_id,
+            base_entity.entity_uuid,
+        );
         }
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
@@ -6551,22 +6473,9 @@ impl World {
         if chunks_set.is_empty() {
             return;
         }
-        let mut entities_to_remove = Vec::new();
-
-        self.flush_deferred_entity_removals();
-        self.entities.rcu(|current_entities| {
-            entities_to_remove.clear();
-            let mut new_entities = (**current_entities).clone();
-            new_entities.retain(|entity| {
-                let pos = saved_chunk_pos(entity.as_ref());
-                if chunks_set.contains(&pos) {
-                    entities_to_remove.push(entity.clone());
-                    false
-                } else {
-                    true
-                }
-            });
-            new_entities
+        let entities_to_remove = self.entities.retain_and_collect(|entity| {
+            let pos = saved_chunk_pos(entity.as_ref());
+            !chunks_set.contains(&pos)
         });
         for entity in &entities_to_remove {
             if Self::entity_may_be_collidable(entity.as_ref()) {
@@ -8743,11 +8652,7 @@ impl World {
 
         let mut hits = Vec::new();
 
-        let filter_removed = self.deferred_entity_removals.load(Ordering::Acquire);
-        for entity in self.entity_index.query(self.entities.load_full(), ray_box) {
-            if filter_removed && entity.get_entity().is_removed() {
-                continue;
-            }
+        for entity in self.entity_index.query(&self.entities, ray_box) {
             let bb = entity.get_entity().bounding_box.load();
             if let Some((t, _, hit_pos)) =
                 Self::intersects_aabb_with_hit(start, end, bb.min, bb.max)
