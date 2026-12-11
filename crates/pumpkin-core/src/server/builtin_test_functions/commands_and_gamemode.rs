@@ -244,3 +244,26 @@ pub(super) async fn test_list_counts_visible_simulated_players(
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_experience_add_negative_levels(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(3, 3, 3).await?;
+    test.build_floor(3, 3, &Block::STONE).await?;
+    let player = test
+        .spawn_simulated_player("XpTester", Vector3::new(1.5, 1.0, 1.5), GameMode::Survival)
+        .await?;
+    player.set_permission_level(PermissionLvl::Two)?;
+    let level = || player.experience_level();
+
+    player.run_command("xp set @s 24 levels")?;
+    test.assert_true(level() == 24, "/xp set did not give 24 levels")?;
+
+    player.run_command("xp add @s -100 levels")?;
+    test.assert_true(
+        level() == 0,
+        format!("/xp add left the player at {} levels", level()),
+    )?;
+    test.succeed();
+    Ok(())
+}
