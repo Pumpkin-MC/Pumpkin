@@ -351,10 +351,10 @@ struct PendingPortalTeleport {
     transition: portal::TeleportTransition,
 }
 
-#[repr(C)]
 type NavMobEntry = ([f64; 4], Option<Weak<dyn EntityBase>>);
 type NavMobSnapshotEntry = ([f64; 4], Weak<dyn EntityBase>);
 
+#[repr(C)]
 pub struct World {
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,

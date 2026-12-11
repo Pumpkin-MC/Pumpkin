@@ -199,6 +199,23 @@ impl EntityStore {
         self.finish_mutation(&inner)
     }
 
+    pub(crate) fn push_if_uuid_absent(&self, entity: Arc<dyn EntityBase>) -> Option<(u64, u64)> {
+        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
+        let uuid = entity.get_entity().entity_uuid;
+        if let Some(&slot) = inner.by_uuid.get(&uuid) {
+            if inner.entries[slot]
+                .as_ref()
+                .is_some_and(|existing| !existing.get_entity().is_removed())
+            {
+                return None;
+            }
+            // Existing entry is already marked removed; allow the new live owner.
+            inner.by_uuid.remove(&uuid);
+        }
+        inner.push(entity);
+        Some(self.finish_mutation(&inner))
+    }
+
     fn push_if_uuid_absent(
         &self,
         entity: Arc<dyn EntityBase>,
@@ -749,14 +766,50 @@ impl PlayerIndex {
     }
 }
 
+/// Releases a reserved entity UUID when `World::add_entity_silent` finishes or unwinds.
+pub struct PendingUuidGuard<'a> {
+    pending_uuids: &'a Mutex<FxHashSet<Uuid>>,
+    uuid: Uuid,
+}
+
+impl Drop for PendingUuidGuard<'_> {
+    fn drop(&mut self) {
+        self.pending_uuids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.uuid);
+    }
+}
+
 /// Live broad phase for the world's non-player entity queries.
 #[derive(Default)]
 pub struct EntityIndex {
     inner: RwLock<Index>,
     players: RwLock<PlayerIndex>,
+    pending_uuids: Mutex<FxHashSet<Uuid>>,
 }
 
 impl EntityIndex {
+    /// Atomically reserves `uuid` if neither another pending registration nor `is_taken` owns it.
+    pub fn try_claim_entity_uuid(
+        &self,
+        uuid: Uuid,
+        is_taken: impl FnOnce() -> bool,
+    ) -> Option<PendingUuidGuard<'_>> {
+        let mut pending = self
+            .pending_uuids
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if pending.contains(&uuid) || is_taken() {
+            return None;
+        }
+        pending.insert(uuid);
+        drop(pending);
+        Some(PendingUuidGuard {
+            pending_uuids: &self.pending_uuids,
+            uuid,
+        })
+    }
     fn with_index<T>(&self, store: &EntityStore, query: impl FnOnce(&Index) -> T) -> T {
         let generation = store.generation();
         let index = self
@@ -813,6 +866,27 @@ impl EntityIndex {
             index.push_entity(entity);
             index.generation = next_gen;
         }
+    }
+
+    /// Appends `entity` to `store` if no live entity already holds its UUID, updating the
+    /// index atomically in O(1) amortised time.
+    pub fn add_entity_if_uuid_absent(
+        &self,
+        store: &EntityStore,
+        entity: &Arc<dyn EntityBase>,
+    ) -> bool {
+        let mut index = self
+            .inner
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let Some((prev_gen, next_gen)) = store.push_if_uuid_absent(Arc::clone(entity)) else {
+            return false;
+        };
+        if index.generation == prev_gen {
+            index.push_entity(entity);
+            index.generation = next_gen;
+        }
+        true
     }
 
     // Commit after UUID admission and before insertion. It must not call back into the world.
