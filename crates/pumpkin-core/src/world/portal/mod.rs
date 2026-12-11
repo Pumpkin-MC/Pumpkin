@@ -133,11 +133,12 @@ impl PortalType {
                     } else {
                         // Leaving the End through the exit portal, also once a Java
                         // player's credits end (`Player::finish_end_credits`).
-                        let player = current_level.get_player_by_id(caller.get_entity().entity_id);
+                        // Also a player watching the credits, which is out of the level.
+                        let player = caller.get_player();
                         // Vanilla `findRespawnPositionAndUseSpawnBlock(false)`: the respawn
                         // point while its block is valid, without using up an anchor charge.
                         // One in a world that is not loaded counts as none.
-                        if let Some(player) = &player
+                        if let Some(player) = player
                             && let Some(server) = current_level.server.upgrade()
                         {
                             let respawn_dimension = player

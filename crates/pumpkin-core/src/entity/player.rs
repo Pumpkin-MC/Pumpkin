@@ -3314,7 +3314,7 @@ impl Player {
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return;
         }
-        let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) else {
+        let Some(player_arc) = self.world().get_online_player_by_uuid(self.gameprofile.id) else {
             return;
         };
         let Some(server_arc) = self.world().server.upgrade() else {
@@ -5212,31 +5212,49 @@ impl Player {
     }
 
     /// Vanilla `EndPortalBlock.entityInside` -> `ServerPlayer.showEndCredits`: the first
-    /// time a Java player steps into the End's exit portal (`seenCredits`), the credits
-    /// roll instead of the teleport. The client's `PERFORM_RESPAWN` once they end
-    /// (`wonGame`, see [`Self::finish_end_credits`]) takes the player out of the End.
-    /// Returns whether the credits started.
-    pub fn start_end_credits(&self) -> bool {
-        let ClientPlatform::Java(client) = self.client.as_ref() else {
+    /// time a player steps into the End's exit portal (`seenCredits`), the credits roll
+    /// instead of the teleport, and the player leaves the level until the client says
+    /// they ended ([`Self::finish_end_credits`]). Returns whether the credits started.
+    pub fn start_end_credits(self: &Arc<Self>) -> bool {
+        if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_)) {
             return false;
-        };
-        if self.world().dimension != Dimension::THE_END
-            || self.seen_credits.swap(true, Ordering::Relaxed)
+        }
+        let world = self.world();
+        if world.dimension != Dimension::THE_END || self.seen_credits.swap(true, Ordering::Relaxed)
         {
             return false;
         }
         // `unRide`
         self.leave_vehicle_and_passengers_for_world_change();
-        if !self.won_game.swap(true, Ordering::Relaxed) {
-            client.try_send_packet(&CGameEvent::new(GameEvent::WinGame, 0.0));
+        if self.won_game.swap(true, Ordering::Relaxed) {
+            return true;
         }
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&CGameEvent::new(GameEvent::WinGame, 0.0));
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Ok(data) =
+                    client.serialize_packet(&pumpkin_protocol::bedrock::client::CShowCredits {
+                        player_runtime_id: (self.entity_id() as u64).into(),
+                        credits_state: pumpkin_protocol::bedrock::client::CShowCredits::START
+                            .into(),
+                    })
+                {
+                    client.try_enqueue_packet(data);
+                }
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+        // `removePlayerImmediately`
+        world.take_player_out_for_credits(self);
         true
     }
 
     /// Vanilla `handleClientCommand(PERFORM_RESPAWN)` with `wonGame`: the credits are
     /// over and the player goes where the End's exit portal leads
-    /// (`respawn(player, true, CHANGED_DIMENSION)`). Returns false if the credits
-    /// were not rolling.
+    /// (`respawn(player, true, CHANGED_DIMENSION)`), or back where it stood if a plugin
+    /// stops that. Returns false if the credits were not rolling.
     pub fn finish_end_credits(self: &Arc<Self>) -> bool {
         if !self.won_game.swap(false, Ordering::Relaxed) {
             return false;
@@ -5249,43 +5267,34 @@ impl Player {
         let player = self.clone();
         server.spawn_task(async move {
             let entry_pos = player.get_entity().block_pos.load();
-            if let Some(transition) = crate::world::portal::PortalType::End
+            let transition = crate::world::portal::PortalType::End
                 .get_portal_destination(&world, dest_world, player.as_ref(), entry_pos, None)
-                .await
-            {
-                world.queue_portal_teleport(
-                    player.entity_id(),
-                    TeleportCause::EndPortal,
-                    transition,
-                );
+                .await;
+            if let Some(transition) = transition {
+                if Arc::ptr_eq(&transition.new_world, &world) {
+                    player.request_teleport_to(
+                        transition.position,
+                        transition.yaw,
+                        transition.pitch,
+                        TeleportCause::EndPortal,
+                    );
+                } else {
+                    player
+                        .teleport_world_with_vehicle(
+                            transition.new_world,
+                            transition.position,
+                            transition.yaw,
+                            transition.pitch,
+                            TeleportCause::EndPortal,
+                            None,
+                        )
+                        .await;
+                }
             }
+            // Still out of the level: the player stays in this world.
+            world.bring_back_from_credits(&player);
         });
         true
-    }
-
-    /// Bedrock credits roll as the player leaves the End through its exit portal the
-    /// first time (`seenCredits`), once the teleport was accepted. Java players see
-    /// them before ([`Self::start_end_credits`]).
-    // TODO: like Java, a Bedrock client reports the end of its credits (`ShowCreditsPacket`
-    // back to the server), which is not decoded yet; the transfer should wait for it.
-    fn show_end_credits_on_exit(&self, cause: TeleportCause, source_world: &World) {
-        let ClientPlatform::Bedrock(client) = self.client.as_ref() else {
-            return;
-        };
-        if cause != TeleportCause::EndPortal
-            || source_world.dimension != Dimension::THE_END
-            || self.seen_credits.swap(true, Ordering::Relaxed)
-        {
-            return;
-        }
-        if let Ok(data) =
-            client.serialize_packet(&pumpkin_protocol::bedrock::client::CShowCredits {
-                player_runtime_id: (self.entity_id() as u64).into(),
-                credits_state: 0.into(),
-            })
-        {
-            client.try_enqueue_packet(data);
-        }
     }
 
     /// Vanilla `ServerPlayer.teleport` to another dimension: the player leaves its
@@ -5381,15 +5390,12 @@ impl Player {
                 // Another transfer may have taken the player out of `current_world`
                 // while the events ran; then this one must leave its links alone.
                 if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
-                    || !current_world
-                        .players
-                        .load()
-                        .iter()
-                        .any(|p| p.gameprofile.id == self.gameprofile.id)
+                    || current_world
+                        .get_online_player_by_uuid(self.gameprofile.id)
+                        .is_none()
                 {
                     return false;
                 }
-                self.show_end_credits_on_exit(cause, &current_world);
                 self.leave_vehicle_and_passengers_for_world_change();
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
@@ -8952,7 +8958,6 @@ impl EntityBase for Player {
             if !self.request_teleport_to(position, yaw, pitch, cause) {
                 return None;
             }
-            self.show_end_credits_on_exit(cause, &world);
             let entity = self.get_entity();
             // A plugin may have cancelled or moved the teleport.
             let position = entity.pos.load();

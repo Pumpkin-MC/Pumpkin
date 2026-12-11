@@ -4049,7 +4049,9 @@ impl Entity {
         // credits for a player who has not seen them, before any cooldown.
         if self.world.load().dimension == Dimension::THE_END
             && portal_world.dimension != Dimension::THE_END
-            && caller.get_player().is_some_and(Player::start_end_credits)
+            && let Some(player) = caller.get_player()
+            && let Some(player) = self.world.load().get_player_by_uuid(player.gameprofile.id)
+            && player.start_end_credits()
         {
             return;
         }

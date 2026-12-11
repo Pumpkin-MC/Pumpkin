@@ -56,7 +56,10 @@ impl JavaClient {
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, atomic::Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use arc_swap::ArcSwap;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
@@ -74,16 +77,26 @@ mod tests {
     use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
     use pumpkin_util::{
         GameMode,
-        math::{vector2::Vector2, vector3::Vector3},
+        math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     };
     use uuid::Uuid;
 
     use crate::{
         data::VanillaData,
-        entity::{Entity, EntityBase, player::Player},
+        entity::{EntityBase, player::Player},
         net::{
             ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
             java::{JavaClient, pending::PendingConnection},
+        },
+        plugin::{
+            BoxFuture, EventRwHandler, Payload,
+            api::events::{
+                EventPriority,
+                entity::entity_portal::EntityPortalEvent,
+                player::{
+                    player_change_world::PlayerChangeWorldEvent, player_leave::PlayerLeaveEvent,
+                },
+            },
         },
         server::Server,
         world::{World, chunker},
@@ -233,14 +246,70 @@ mod tests {
         Err("timed out".into())
     }
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_first_end_exit_rolls_the_credits_and_leaves_once_they_end() -> TestResult<()> {
-        let (_directory, server, end, player, peer) = java_player_in(&Dimension::THE_END).await?;
+    struct Listener<F>(F);
+
+    impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
+        fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
+            Box::pin(async move { (self.0)(event) })
+        }
+    }
+
+    fn listen<E: Payload + Send + Sync + 'static>(
+        server: &Server,
+        handler: impl Fn(&mut E) + Send + Sync + 'static,
+    ) {
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(handler)),
+            EventPriority::Normal,
+            None,
+        );
+    }
+
+    fn in_list(players: &[Arc<Player>], player: &Player) -> bool {
+        players
+            .iter()
+            .any(|p| p.gameprofile.id == player.gameprofile.id)
+    }
+
+    const PORTAL: BlockPos = BlockPos::new(0, 63, 0);
+
+    /// The player steps into the End's exit portal on two ticks.
+    fn enter_exit_portal(server: &Server, player: &Arc<Player>) {
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        for _ in 0..2 {
+            player
+                .get_entity()
+                .try_use_portal(player.as_ref(), overworld.clone(), PORTAL);
+        }
+    }
+
+    fn perform_respawn(player: &Arc<Player>) -> TestResult<()> {
         let ClientPlatform::Java(java) = player.client.as_ref() else {
             return Err("not a Java client".into());
         };
+        java.handle_client_status(
+            player,
+            &SClientCommand {
+                action_id: VarInt(SClientCommand::PERFORM_RESPAWN),
+            },
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_end_exit_rolls_the_credits_out_of_the_level_until_they_end() -> TestResult<()>
+    {
+        let (_directory, server, end, player, peer) = java_player_in(&Dimension::THE_END).await?;
         let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let portal_events = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let portal_events = portal_events.clone();
+            move |event: &mut EntityPortalEvent| {
+                assert_eq!(event.portal_pos, PORTAL);
+                portal_events.fetch_add(1, Ordering::Relaxed);
+            }
+        });
         let win_game = |packets: &[(i32, Vec<u8>)]| {
             packets
                 .iter()
@@ -257,44 +326,80 @@ mod tests {
                 .count()
         };
 
-        // Stepping into the exit portal, also on the next tick, only rolls the credits.
-        let portal = pumpkin_util::math::position::BlockPos::new(0, 63, 0);
-        for _ in 0..2 {
-            player
-                .get_entity()
-                .try_use_portal(player.as_ref(), overworld.clone(), portal);
-        }
+        // Stepping into the portal fires the event and rolls the credits, once.
+        enter_exit_portal(&server, &player);
+        assert_eq!(portal_events.load(Ordering::Relaxed), 1);
         assert!(player.won_game.load(Ordering::Relaxed));
         assert!(player.seen_credits.load(Ordering::Relaxed));
         assert!(player.get_entity().portal_manager.lock().unwrap().is_none());
-        assert!(Arc::ptr_eq(&player.world(), &end));
+        // Out of the level, but still online.
+        assert!(!in_list(&end.players.load(), &player));
+        assert!(in_list(&end.players_in_credits.load(), &player));
+        assert!(server.get_player_by_uuid(player.gameprofile.id).is_some());
+        assert!(in_list(&server.get_all_players(), &player));
         let packets = received_packets(&player, &mut decoder).await?;
         assert_eq!(win_game(&packets), 1);
         assert_eq!(respawns(&packets), 0);
 
         // The client closes the credits.
-        java.handle_client_status(
-            &player,
-            &SClientCommand {
-                action_id: VarInt(SClientCommand::PERFORM_RESPAWN),
-            },
-        );
+        perform_respawn(&player)?;
+        wait_for(|| in_list(&overworld.players.load(), &player)).await?;
+        assert!(Arc::ptr_eq(&player.world(), &overworld));
+        assert!(end.players_in_credits.load().is_empty());
         assert!(!player.won_game.load(Ordering::Relaxed));
-        let mut pending = None;
-        wait_for(|| {
-            pending = end.take_pending_portal_teleport();
-            pending.is_some()
-        })
-        .await?;
-        let (entity_id, cause, transition) = pending.ok_or("no portal teleport")?;
-        assert_eq!(entity_id, player.entity_id());
-        assert!(Arc::ptr_eq(&transition.new_world, &overworld));
-        let entity: Arc<dyn EntityBase> = player.clone();
-        Entity::complete_portal_teleport(&end, &entity, cause, transition);
-        wait_for(|| Arc::ptr_eq(&player.world(), &overworld)).await?;
         let packets = received_packets(&player, &mut decoder).await?;
         assert_eq!(win_game(&packets), 0);
         assert_eq!(respawns(&packets), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_entity_portal_event_rolls_no_credits() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        listen(&server, |event: &mut EntityPortalEvent| {
+            event.cancelled = true;
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        assert!(!player.seen_credits.load(Ordering::Relaxed));
+        assert!(in_list(&end.players.load(), &player));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_kept_in_the_end_after_the_credits_is_back_in_the_level() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        listen(&server, |event: &mut PlayerChangeWorldEvent| {
+            event.cancelled = true;
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(in_list(&end.players_in_credits.load(), &player));
+        perform_respawn(&player)?;
+        wait_for(|| in_list(&end.players.load(), &player)).await?;
+        assert!(Arc::ptr_eq(&player.world(), &end));
+        assert!(end.players_in_credits.load().is_empty());
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_leaving_during_the_credits_leaves_the_game() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let left = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let left = left.clone();
+            move |_: &mut PlayerLeaveEvent| {
+                left.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(end.remove_player(&player, true).await.is_some());
+        assert_eq!(left.load(Ordering::Relaxed), 1);
+        assert!(end.players_in_credits.load().is_empty());
+        assert!(server.get_player_by_uuid(player.gameprofile.id).is_none());
         Ok(())
     }
 

@@ -48,7 +48,7 @@ use pumpkin_protocol::{
             resource_pack_chunk_request::SResourcePackChunkRequest,
             resource_pack_client_response::SResourcePackClientResponse, respawn::SRespawn,
             set_local_player_as_initialized::SSetLocalPlayerAsInitialized,
-            set_player_inventory_options::SSetPlayerInventoryOptions,
+            set_player_inventory_options::SSetPlayerInventoryOptions, show_credits::SShowCredits,
             stonecutter_set_recipe::SStonecutterSetRecipe, sub_client_login::SSubClientLogin,
             text::SText,
         },
@@ -1674,6 +1674,9 @@ impl BedrockClient {
                     player,
                     &SSetLocalPlayerAsInitialized::read(reader)?,
                 );
+            }
+            SShowCredits::PACKET_ID => {
+                self.handle_show_credits(player, &SShowCredits::read(reader)?);
             }
             SSetPlayerInventoryOptions::PACKET_ID => {
                 let _ = SSetPlayerInventoryOptions::read(reader)?;

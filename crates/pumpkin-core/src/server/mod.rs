@@ -673,7 +673,8 @@ impl Server {
             return Err("Cannot unload the primary/default world".to_string());
         }
 
-        let player_count = world_to_unload.players.load().len();
+        let player_count =
+            world_to_unload.players.load().len() + world_to_unload.players_in_credits.load().len();
         if player_count > 0 {
             return Err(format!(
                 "Cannot unload world '{name}': {player_count} players are still in this world"
@@ -1312,7 +1313,8 @@ impl Server {
                 return Some(player);
             }
         }
-        None
+        self.players_in_credits()
+            .find(|player| player.gameprofile.name.eq_ignore_ascii_case(name))
     }
 
     pub fn get_players_by_ip(&self, ip: IpAddr) -> Vec<Arc<Player>> {
@@ -1325,19 +1327,34 @@ impl Server {
                 }
             }
         }
+        players.extend(
+            self.players_in_credits()
+                .filter(|player| player.client.remote_ip() == Some(ip)),
+        );
 
         players
     }
 
-    /// Returns all players from all worlds.
+    /// Returns all players from all worlds, also those watching the end credits.
     pub fn get_all_players(&self) -> Vec<Arc<Player>> {
         let mut players = Vec::<Arc<Player>>::new();
 
         for world in self.worlds.load().iter() {
             players.extend(world.players.load().iter().cloned());
         }
+        players.extend(self.players_in_credits());
 
         players
+    }
+
+    /// Players out of every level while they watch the end credits, but still online
+    /// (vanilla `PlayerList`).
+    fn players_in_credits(&self) -> impl Iterator<Item = Arc<Player>> {
+        let mut players = Vec::new();
+        for world in self.worlds.load().iter() {
+            players.extend(world.players_in_credits.load().iter().cloned());
+        }
+        players.into_iter()
     }
 
     pub fn for_each_player<F>(&self, mut f: F)
@@ -1351,6 +1368,9 @@ impl Server {
             for player in players.iter() {
                 f(player);
             }
+        }
+        for player in self.players_in_credits() {
+            f(&player);
         }
     }
 
@@ -1374,7 +1394,7 @@ impl Server {
     /// An `Option<Arc<Player>>` containing the player if found, or `None` if not found.
     pub fn get_player_by_uuid(&self, id: uuid::Uuid) -> Option<Arc<Player>> {
         for world in self.worlds.load().iter() {
-            if let Some(player) = world.get_player_by_uuid(id) {
+            if let Some(player) = world.get_online_player_by_uuid(id) {
                 return Some(player);
             }
         }
@@ -1400,7 +1420,7 @@ impl Server {
                 })
                 .count();
         }
-        count
+        count + self.players_in_credits().count()
     }
 
     /// Similar to [`Server::get_player_count`] >= n, but may be more efficient since it stops its iteration through all worlds as soon as n players were found.
@@ -1419,7 +1439,7 @@ impl Server {
                 return true;
             }
         }
-        false
+        count + self.players_in_credits().count() >= n
     }
 
     /// Returns the maximum number of players allowed on the server.
@@ -1568,6 +1588,9 @@ impl Server {
             players.par_iter().for_each(|player| {
                 player.process_inbound_packets();
             });
+            for player in world.players_in_credits.load().iter() {
+                player.process_inbound_packets();
+            }
             players.par_iter().for_each(|player| {
                 player.tick(self);
             });
