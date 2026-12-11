@@ -5,6 +5,7 @@ use crate::command::context::command_context::CommandContext;
 use crate::command::errors::error_types::CommandErrorType;
 use crate::command::node::dispatcher::CommandDispatcher;
 use crate::command::node::{CommandExecutor, CommandExecutorResult};
+use crate::entity::EntityBase;
 use crate::world::scoreboard::ScoreboardScore;
 use pumpkin_data::translation;
 use pumpkin_protocol::codec::var_int::VarInt;
@@ -70,11 +71,16 @@ impl CommandExecutor for SimpleTriggerExecutor {
 
         let new_value = current_value + 1;
 
+        let display_name = scoreboard.score_display_name(
+            &player_name,
+            &objective_name,
+            Some(&player.get_display_name()),
+        );
         let updated_score = ScoreboardScore {
             entity_name: player_name,
             objective_name: objective_name.clone(),
             value: VarInt(new_value),
-            display_name: None,
+            display_name,
             number_format: None,
             locked: true,
         };
@@ -138,11 +144,16 @@ impl CommandExecutor for AddTriggerExecutor {
 
         let new_value = current_value + value;
 
+        let display_name = scoreboard.score_display_name(
+            &player_name,
+            &objective_name,
+            Some(&player.get_display_name()),
+        );
         let updated_score = ScoreboardScore {
             entity_name: player_name,
             objective_name: objective_name.clone(),
             value: VarInt(new_value),
-            display_name: None,
+            display_name,
             number_format: None,
             locked: true,
         };
@@ -201,11 +212,16 @@ impl CommandExecutor for SetTriggerExecutor {
             return Err(UNPRIMED_TRIGGER_ERROR.create_without_context());
         }
 
+        let display_name = scoreboard.score_display_name(
+            &player_name,
+            &objective_name,
+            Some(&player.get_display_name()),
+        );
         let updated_score = ScoreboardScore {
             entity_name: player_name,
             objective_name: objective_name.clone(),
             value: VarInt(value),
-            display_name: None,
+            display_name,
             number_format: None,
             locked: true,
         };
