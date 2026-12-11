@@ -2171,15 +2171,10 @@ impl Player {
         let Some(slot_index) = self.inventory.equipment_slot_index(slot) else {
             return false;
         };
-        self.damage_item_in_inventory_slot(slot_index, Some(slot), amount)
+        self.damage_item_in_inventory_slot(slot_index, amount)
     }
 
-    pub fn damage_item_in_inventory_slot(
-        &self,
-        slot_index: usize,
-        equipment_slot: Option<&EquipmentSlot>,
-        amount: i32,
-    ) -> bool {
+    pub fn damage_item_in_inventory_slot(&self, slot_index: usize, amount: i32) -> bool {
         let mut stack = self.inventory.get_slot(slot_index);
         let original_item = stack.item;
         let break_sound = stack
@@ -2193,6 +2188,7 @@ impl Player {
 
         if let Some((result, updated_stack)) = updated {
             self.inventory.set_slot(slot_index, updated_stack.clone());
+            let equipment_slot = self.inventory.equipment_slot_for_index(slot_index);
             if result == DamageResult::Broken {
                 self.increment_stat(
                     statistics::StatisticCategory::Broken,
@@ -2206,7 +2202,7 @@ impl Player {
                         &self.living_entity.entity.pos.load(),
                     );
                 }
-                if let Some(slot) = equipment_slot {
+                if let Some(slot) = &equipment_slot {
                     self.world().send_entity_status(
                         &self.living_entity.entity,
                         super::equipment_break_status(slot),
@@ -2223,7 +2219,7 @@ impl Player {
 
             if let Some(slot) = equipment_slot {
                 self.living_entity
-                    .send_equipment_changes(&[(slot.clone(), updated_stack)]);
+                    .send_equipment_changes(&[(slot, updated_stack)]);
             }
 
             return true;

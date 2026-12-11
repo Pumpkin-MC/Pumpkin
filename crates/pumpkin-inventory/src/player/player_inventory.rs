@@ -653,6 +653,14 @@ impl PlayerInventory {
             .iter()
             .find_map(|(index, equipment)| (equipment == slot).then_some(*index))
     }
+
+    /// Equipment slot currently mapped to an inventory slot index, if any.
+    pub fn equipment_slot_for_index(&self, slot_index: usize) -> Option<EquipmentSlot> {
+        if slot_index == self.get_selected_slot() as usize {
+            return Some(EquipmentSlot::MAIN_HAND);
+        }
+        self.equipment_slots.get(&slot_index).cloned()
+    }
 }
 
 #[cfg(test)]

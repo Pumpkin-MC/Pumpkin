@@ -258,6 +258,12 @@ impl FishingBobberEntity {
             exp_to_drop = event.exp_to_drop;
         }
 
+        let bobber_world = self.entity.world.load();
+        let player_world = player.world();
+        if !Arc::ptr_eq(&world, &bobber_world) || !Arc::ptr_eq(&bobber_world, &player_world) {
+            return Some(0);
+        }
+
         for (item_stack, item_entity) in prepared_items {
             if item_stack
                 .item

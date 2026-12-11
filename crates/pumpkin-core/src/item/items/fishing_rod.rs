@@ -144,10 +144,7 @@ impl FishingRodItem {
                 .get_slot(slot_index)
                 .are_items_and_components_equal(&rod)
         {
-            let active_slot = (player.inventory().equipment_slot_index(&equipment_slot)
-                == Some(slot_index))
-            .then_some(&equipment_slot);
-            player.damage_item_in_inventory_slot(slot_index, active_slot, dmg);
+            player.damage_item_in_inventory_slot(slot_index, dmg);
         }
 
         if Arc::ptr_eq(&world, &player.world()) {
