@@ -1,6 +1,4 @@
 use pumpkin_data::Block;
-use pumpkin_data::HorizontalFacingExt;
-use pumpkin_data::block_properties::WhiteBedLikeProperties;
 use pumpkin_data::entity::EntityPose;
 use pumpkin_data::tag::{Block as BlockTag, Taggable};
 use pumpkin_data::tracked_data;
@@ -62,10 +60,7 @@ impl VillagerEntity {
             if block.has_tag(&BlockTag::MINECRAFT_BEDS) {
                 BedBlock::set_occupied(false, &world, block, &bed_pos, state_id);
 
-                let facing = WhiteBedLikeProperties::from_state_id(state_id)
-                    .facing
-                    .to_block_direction();
-                BedBlock::stand_up_from_bed(self.get_entity(), &world, &bed_pos, facing);
+                BedBlock::stand_up(self.get_entity(), &world, &bed_pos, state_id);
             }
         }
 

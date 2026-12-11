@@ -385,8 +385,6 @@ use crate::plugin::world::chunk_send::ChunkSend;
 use crate::server::Server;
 use crate::world::{BlockBreakingProgress, World};
 use bytes::Bytes;
-use pumpkin_data::HorizontalFacingExt;
-use pumpkin_data::block_properties::WhiteBedLikeProperties;
 
 use super::breath::BreathManager;
 use super::combat::{
@@ -2906,6 +2904,7 @@ impl Player {
 
         self.sleeping_since.store(Some(0));
         self.sleeping_bed_pos.store(Some(bed_head_pos));
+        self.sync_position_to_trackers();
         self.set_stat(
             statistics::StatisticCategory::Custom,
             statistics::CustomStatistic::TimeSinceRest as i32,
@@ -3098,8 +3097,9 @@ impl Player {
             Self::FULL_SLEEP_TICKS
         }));
 
-        let entity = &self.living_entity.entity;
-        self.send_teleport(entity.pos.load(), Some(entity.yaw.load()), Some(entity.pitch.load()));
+        // Vanilla `connection.teleport` in `ServerPlayer.stopSleepInBed`.
+        self.send_position_correction();
+        self.sync_position_to_trackers();
     }
 
     /// Vanilla `LivingEntity.stopSleeping`: frees the bed, moves the player beside it when
@@ -3112,21 +3112,13 @@ impl Player {
             let bed = Block::from_state_id(bed_state);
             let is_straw_bed = bed == &Block::STRAW_BED;
             if is_straw_bed || bed.has_tag(&tag::Block::MINECRAFT_BEDS) {
-                let facing = WhiteBedLikeProperties::from_state_id(bed_state)
-                    .facing
-                    .to_block_direction();
                 if is_straw_bed {
                     StrawBedBlock::destroy_after_use(&world, bed_pos);
                 } else {
                     BedBlock::set_occupied(false, &world, bed, &bed_pos, bed_state);
                 }
                 if stand_up {
-                    BedBlock::stand_up_from_bed(
-                        &self.living_entity.entity,
-                        &world,
-                        &bed_pos,
-                        facing,
-                    );
+                    BedBlock::stand_up(self.get_entity(), &world, &bed_pos, bed_state);
                 }
             }
         }
@@ -3138,6 +3130,23 @@ impl Player {
             None::<BlockPos>,
         );
         self.sleeping_bed_pos.store(None);
+    }
+
+    /// Sends observers the absolute position, so their following relative moves start from it.
+    fn sync_position_to_trackers(&self) {
+        let entity = self.get_entity();
+        self.world().send_to_tracking_players(
+            entity,
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                entity.pos.load(),
+                Vector3::default(),
+                entity.yaw.load(),
+                entity.pitch.load(),
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
     }
 
     /// Vanilla `LivingEntity.checkBedExists`.
