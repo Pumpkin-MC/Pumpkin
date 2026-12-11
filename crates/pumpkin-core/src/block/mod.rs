@@ -658,6 +658,49 @@ pub fn can_support_center(
     state.is_center_solid(direction)
 }
 
+/// Vanilla `Block.canSupportRigidBlock` (`SupportType.RIGID` on `Direction.UP`).
+#[must_use]
+pub fn can_support_rigid_block(block_accessor: &dyn BlockAccessor, pos: &BlockPos) -> bool {
+    const EPS: f64 = 1.0e-7;
+    let (block, state) = block_accessor.get_block_and_state(pos);
+    if state.is_side_solid(BlockDirection::Up) {
+        return true;
+    }
+    // Vanilla `LeavesBlock` and `ChorusFlowerBlock` override `getBlockSupportShape` to `Shapes.empty()`.
+    if block.has_tag(&tag::Block::MINECRAFT_LEAVES) || block == &Block::CHORUS_FLOWER {
+        return false;
+    }
+    let top_boxes: Vec<_> = state
+        .get_block_collision_shapes()
+        .filter(|s| s.max.y >= 1.0 - EPS)
+        .collect();
+    if top_boxes.is_empty() {
+        return false;
+    }
+    // Check that the union of top-face collision boxes covers the outer 2-pixel rim.
+    for cell_x in 0..16 {
+        let x0 = f64::from(cell_x) / 16.0;
+        let x1 = f64::from(cell_x + 1) / 16.0;
+        for cell_z in 0..16 {
+            if (2..14).contains(&cell_x) && (2..14).contains(&cell_z) {
+                continue;
+            }
+            let z0 = f64::from(cell_z) / 16.0;
+            let z1 = f64::from(cell_z + 1) / 16.0;
+            let covered = top_boxes.iter().any(|s| {
+                s.min.x <= x0 + EPS
+                    && s.max.x >= x1 - EPS
+                    && s.min.z <= z0 + EPS
+                    && s.max.z >= z1 - EPS
+            });
+            if !covered {
+                return false;
+            }
+        }
+    }
+    true
+}
+
 /// Vanilla `AbstractContainerMenu.getRedstoneSignalFromBlockEntity`: read a block
 /// entity's own inventory as a comparator would.
 #[must_use]
