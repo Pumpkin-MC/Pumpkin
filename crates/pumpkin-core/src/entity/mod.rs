@@ -3261,11 +3261,13 @@ impl Entity {
             }
         };
 
-        if let Some(Some((fluid_blocks, fluid_count))) =
+        if let Some(Some((mut fluid_blocks, fluid_count))) =
             world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
                 state_id == Block::AIR.default_state.id || !state_id.to_state().is_liquid()
             })
         {
+            fluid_blocks[..fluid_count]
+                .sort_unstable_by_key(|&(pos, _)| (pos.0.x, pos.0.y, pos.0.z));
             for &(pos, state_id) in &fluid_blocks[..fluid_count] {
                 process_fluid_block(pos, state_id);
             }
@@ -5238,11 +5240,7 @@ impl Entity {
         source_world
             .entity_tracker
             .remove_entity(old_arc.as_ref(), source_world);
-        source_world.entity_index.remove_entity(
-            &source_world.entities,
-            self.entity_id,
-            self.entity_uuid,
-        );
+        source_world.detach_entity_registration(old_arc.as_ref());
         if let Some(mob) = old_arc.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }

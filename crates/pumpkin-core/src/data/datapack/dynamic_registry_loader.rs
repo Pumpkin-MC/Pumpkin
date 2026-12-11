@@ -369,15 +369,24 @@ pub(crate) fn load_dynamic_registries_from_ns<
     let mut visited_paths = HashSet::new();
     // Two directory listings answer every registry folder name, instead of a stat per name.
     let top_dirs = super::child_dirs(ns_path);
-    let worldgen_dirs = if top_dirs.contains("worldgen") {
-        super::child_dirs(&ns_path.join("worldgen"))
+    let worldgen_dir = ns_path.join("worldgen");
+    let worldgen_dirs = if top_dirs
+        .as_ref()
+        .map_or_else(|| worldgen_dir.is_dir(), |set| set.contains("worldgen"))
+    {
+        super::child_dirs(&worldgen_dir)
     } else {
-        HashSet::new()
+        Some(HashSet::new())
     };
     let has_dir = |dir_name: &str| match dir_name.split_once('/') {
-        Some(("worldgen", sub)) => worldgen_dirs.contains(sub),
+        Some(("worldgen", sub)) => worldgen_dirs
+            .as_ref()
+            .map_or_else(|| ns_path.join(dir_name).is_dir(), |set| set.contains(sub)),
         Some(_) => ns_path.join(dir_name).is_dir(),
-        None => top_dirs.contains(dir_name),
+        None => top_dirs.as_ref().map_or_else(
+            || ns_path.join(dir_name).is_dir(),
+            |set| set.contains(dir_name),
+        ),
     };
 
     for &(registry_id, dir_names) in DYNAMIC_REGISTRIES {

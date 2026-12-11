@@ -41,7 +41,7 @@ impl Sensor for NearestLivingEntitySensor {
                 })
             })
             .collect();
-        keyed.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+        keyed.sort_by(|a, b| a.0.total_cmp(&b.0));
         let nearby: Vec<Arc<dyn EntityBase>> = keyed.into_iter().map(|(_, e)| e).collect();
         tick.state
             .set(types::NEAREST_LIVING_ENTITIES, nearby.clone());

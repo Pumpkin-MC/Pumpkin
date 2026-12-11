@@ -598,16 +598,13 @@ impl PoiStorage {
         }
     }
 
-    fn has_matching_type(&self, predicate: &dyn Fn(PoiType) -> bool, occupancy: Occupancy) -> bool {
+    fn has_any_for_occupancy(&self, occupancy: Occupancy) -> bool {
         let counts = match occupancy {
             Occupancy::Any => &self.total_by_type,
             Occupancy::HasSpace => &self.has_space_by_type,
             Occupancy::IsOccupied => &self.occupied_by_type,
         };
-        PoiType::ALL.iter().any(|&poi_type| {
-            let idx = usize::from(poi_type.id());
-            idx < POI_TYPE_SLOTS && counts[idx] > 0 && predicate(poi_type)
-        })
+        counts.iter().any(|&count| count > 0)
     }
 
     const fn region_coords(pos: &BlockPos) -> (i32, i32) {
@@ -633,7 +630,11 @@ impl PoiStorage {
         });
         let mut added_center = false;
         for (&section, entries) in &region.sections {
-            if section_is_village_center(entries) && self.village_centers.insert(section) {
+            if (section.x >> 5) == rx
+                && (section.z >> 5) == rz
+                && section_is_village_center(entries)
+                && self.village_centers.insert(section)
+            {
                 added_center = true;
             }
             for entry in entries.values() {
@@ -694,7 +695,7 @@ impl PoiStorage {
                 }
             }
         }
-        if !self.has_matching_type(predicate, occupancy) {
+        if !self.has_any_for_occupancy(occupancy) {
             return Some(Vec::new());
         }
 
@@ -726,7 +727,11 @@ impl PoiStorage {
                 let cz1 = max_section_z.min((rz << 5) + 31);
                 let chunk_area = usize::try_from((cx1 - cx0 + 1).max(0)).unwrap_or(0)
                     * usize::try_from((cz1 - cz0 + 1).max(0)).unwrap_or(0);
-                if chunk_area <= region.chunk_sections.len() {
+                let all_in_region = region
+                    .chunk_sections
+                    .keys()
+                    .all(|&(cx, cz)| (cx >> 5) == rx && (cz >> 5) == rz);
+                if all_in_region && chunk_area <= region.chunk_sections.len() {
                     for cx in cx0..=cx1 {
                         for cz in cz0..=cz1 {
                             if let Some(secs) = region.chunk_sections.get(&(cx, cz)) {
@@ -1102,8 +1107,12 @@ impl PoiStorage {
             if old_free > 0 && new_free <= 0 {
                 self.has_space_by_type[idx] = self.has_space_by_type[idx].saturating_sub(1);
             }
-            if old_free >= max_tickets && new_free < max_tickets {
+            let was_occupied = old_free != max_tickets;
+            let is_occupied = new_free != max_tickets;
+            if !was_occupied && is_occupied {
                 self.occupied_by_type[idx] += 1;
+            } else if was_occupied && !is_occupied {
+                self.occupied_by_type[idx] = self.occupied_by_type[idx].saturating_sub(1);
             }
         }
         self.update_village_center(SectionPos::of(pos));
@@ -1113,6 +1122,7 @@ impl PoiStorage {
     pub const MAX_VILLAGE_DISTANCE: i32 = 6;
 
     pub fn sections_to_village(&mut self, section: SectionPos) -> i32 {
+        const MAX_VILLAGE_DISTANCE_CACHE_ENTRIES: usize = 4096;
         let min_rx = (section.x - Self::MAX_VILLAGE_DISTANCE) >> 5;
         let max_rx = (section.x + Self::MAX_VILLAGE_DISTANCE) >> 5;
         let min_rz = (section.z - Self::MAX_VILLAGE_DISTANCE) >> 5;
@@ -1164,6 +1174,9 @@ impl PoiStorage {
                     }
                 }
             }
+        }
+        if self.village_distance_cache.len() >= MAX_VILLAGE_DISTANCE_CACHE_ENTRIES {
+            self.village_distance_cache.clear();
         }
         self.village_distance_cache.insert(section, best);
         best

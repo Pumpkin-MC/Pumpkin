@@ -199,6 +199,9 @@ fn resolve_template(
     template: &str,
     resolved: &OnceLock<Arc<StructureTemplate>>,
 ) -> Option<Arc<StructureTemplate>> {
+    if crate::generation::structure::template::global_cache().dynamic_epoch() != 0 {
+        return crate::generation::structure::template::get_template(template);
+    }
     if let Some(template) = resolved.get() {
         return Some(Arc::clone(template));
     }
@@ -345,16 +348,23 @@ impl PoolElementKind {
                 template,
                 resolved_template,
                 ..
-            } => resolved_template.get().map_or_else(
-                || {
-                    pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
-                        .map_or_else(
-                            || resolve_template(template, resolved_template).map(|t| t.size.y),
-                            |meta| Some(meta.size[1]),
-                        )
-                },
-                |t| Some(t.size.y),
-            ),
+            } => {
+                let cache = crate::generation::structure::template::global_cache();
+                if cache.has_dynamic(template) {
+                    return crate::generation::structure::template::get_template(template)
+                        .map(|t| t.size.y);
+                }
+                if cache.dynamic_epoch() == 0
+                    && let Some(t) = resolved_template.get()
+                {
+                    return Some(t.size.y);
+                }
+                pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
+                    .map_or_else(
+                        || resolve_template(template, resolved_template).map(|t| t.size.y),
+                        |meta| Some(meta.size[1]),
+                    )
+            }
             Self::List(elements) => elements.iter().filter_map(Self::get_y_size).max(),
             Self::Feature(_) => Some(1),
             Self::Empty => None,
@@ -369,16 +379,20 @@ impl PoolElementKind {
                 resolved_template,
                 ..
             } => {
-                let size = resolved_template.get().map_or_else(
-                    || {
-                        pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
-                            .map_or_else(
-                                || resolve_template(template, resolved_template).map(|t| t.size),
-                                |meta| Some(Vector3::new(meta.size[0], meta.size[1], meta.size[2])),
-                            )
-                    },
-                    |t| Some(t.size),
-                );
+                let cache = crate::generation::structure::template::global_cache();
+                let size = if cache.has_dynamic(template) {
+                    crate::generation::structure::template::get_template(template).map(|t| t.size)
+                } else if cache.dynamic_epoch() == 0
+                    && let Some(t) = resolved_template.get()
+                {
+                    Some(t.size)
+                } else {
+                    pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
+                        .map_or_else(
+                            || resolve_template(template, resolved_template).map(|t| t.size),
+                            |meta| Some(Vector3::new(meta.size[0], meta.size[1], meta.size[2])),
+                        )
+                };
 
                 size.map_or_else(
                     || {

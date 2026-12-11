@@ -411,11 +411,13 @@ pub struct World {
     pub(crate) navigation_change_sequence: std::sync::atomic::AtomicU64,
     /// Spatial bounds `[mid_x, mid_y, mid_z, radius_sq]` for mobs with an active path.
     navigating_mobs_map: DashMap<i32, NavMobEntry>,
-    navigating_mobs_dirty: std::sync::atomic::AtomicBool,
+    navigating_mobs_version: std::sync::atomic::AtomicU64,
+    navigating_mobs_snapshot_version: std::sync::atomic::AtomicU64,
+    navigating_mobs_rebuild_lock: std::sync::Mutex<()>,
     navigating_mobs_snapshot: ArcSwap<Vec<NavMobSnapshotEntry>>,
     /// Live entities that implement game-event listeners (e.g., Wardens, Allays).
     game_event_listener_ids: dashmap::DashSet<i32>,
-    pub(super) has_game_event_listeners: std::sync::atomic::AtomicBool,
+    game_event_listener_count: std::sync::atomic::AtomicUsize,
     /// Number of live entities in this world that may return `is_collidable(..) == true`
     /// (boats, shulkers, happy ghasts, cushions). When 0, entity collision queries skip the index.
     pub(crate) collidable_entity_count: std::sync::atomic::AtomicUsize,
@@ -644,10 +646,12 @@ impl World {
             active_chunks: RwLock::new(Arc::default()),
             navigation_change_sequence: std::sync::atomic::AtomicU64::new(0),
             navigating_mobs_map: DashMap::new(),
-            navigating_mobs_dirty: std::sync::atomic::AtomicBool::new(false),
+            navigating_mobs_version: std::sync::atomic::AtomicU64::new(0),
+            navigating_mobs_snapshot_version: std::sync::atomic::AtomicU64::new(0),
+            navigating_mobs_rebuild_lock: std::sync::Mutex::new(()),
             navigating_mobs_snapshot: ArcSwap::from_pointee(Vec::new()),
             game_event_listener_ids: dashmap::DashSet::new(),
-            has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
+            game_event_listener_count: std::sync::atomic::AtomicUsize::new(0),
             collidable_entity_count: std::sync::atomic::AtomicUsize::new(0),
             block_change_gen: std::sync::atomic::AtomicU64::new(0),
             entity_type_counts: (0..256)
@@ -858,16 +862,14 @@ impl World {
         if chunks.is_empty() {
             return;
         }
-        let scanned: Vec<_> = chunks
-            .iter()
-            .flat_map(|chunk| poi_scan::collect_chunk_sections(chunk))
-            .collect();
         let mut storage = self
             .portal_poi
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        for (section, found) in scanned {
-            storage.refresh_section(section, &found);
+        for chunk in &chunks {
+            for (section, found) in poi_scan::collect_chunk_sections(chunk) {
+                storage.refresh_section(section, &found);
+            }
         }
     }
 
@@ -2559,7 +2561,10 @@ impl World {
 
     #[inline]
     fn entity_may_be_collidable(entity: &dyn EntityBase) -> bool {
-        entity.is_collidable(None) || entity.get_entity().entity_type == &EntityType::HAPPY_GHAST
+        let entity_type = entity.get_entity().entity_type;
+        entity.is_collidable(None)
+            || entity_type == &EntityType::HAPPY_GHAST
+            || entity_type == &EntityType::SHULKER
     }
 
     #[inline]
@@ -2592,23 +2597,28 @@ impl World {
                     + (old[2] - new_bounds[2]).powi(2);
                 if moved_sq > 1.0 || (old[3] - new_bounds[3]).abs() > 4.0 {
                     entry.0 = new_bounds;
-                    self.navigating_mobs_dirty.store(true, Ordering::Release);
+                    self.navigating_mobs_version.fetch_add(1, Ordering::Release);
                 }
                 return;
             }
             let weak = self.get_entity_by_id(entity_id).map(|e| Arc::downgrade(&e));
             self.navigating_mobs_map
                 .insert(entity_id, (new_bounds, weak));
-            self.navigating_mobs_dirty.store(true, Ordering::Release);
+            self.navigating_mobs_version.fetch_add(1, Ordering::Release);
         } else if self.navigating_mobs_map.remove(&entity_id).is_some() {
-            self.navigating_mobs_dirty.store(true, Ordering::Release);
+            self.navigating_mobs_version.fetch_add(1, Ordering::Release);
         }
     }
 
     pub(crate) fn unregister_navigating_mob(&self, entity_id: i32) {
         if self.navigating_mobs_map.remove(&entity_id).is_some() {
-            self.navigating_mobs_dirty.store(true, Ordering::Release);
+            self.navigating_mobs_version.fetch_add(1, Ordering::Release);
         }
+    }
+
+    #[inline]
+    pub(crate) fn has_game_event_listeners(&self) -> bool {
+        self.game_event_listener_count.load(Ordering::Acquire) > 0
     }
 
     fn register_game_event_listener(&self, entity: &dyn EntityBase) {
@@ -2617,20 +2627,91 @@ impl World {
             mob.for_each_game_event_listener(&mut |_| any = true);
             any
         });
-        if has_listener {
-            self.game_event_listener_ids
-                .insert(entity.get_entity().entity_id);
-            self.has_game_event_listeners.store(true, Ordering::Release);
+        if has_listener
+            && self
+                .game_event_listener_ids
+                .insert(entity.get_entity().entity_id)
+        {
+            self.game_event_listener_count
+                .fetch_add(1, Ordering::AcqRel);
         }
     }
 
     fn unregister_game_event_listener(&self, entity_id: i32) {
-        if self.has_game_event_listeners.load(Ordering::Relaxed)
+        if self.game_event_listener_count.load(Ordering::Acquire) > 0
             && self.game_event_listener_ids.remove(&entity_id).is_some()
-            && self.game_event_listener_ids.is_empty()
         {
-            self.has_game_event_listeners
-                .store(false, Ordering::Release);
+            self.game_event_listener_count
+                .fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+
+    fn refresh_navigating_mobs_snapshot(&self) {
+        let target_version = self.navigating_mobs_version.load(Ordering::Acquire);
+        if self
+            .navigating_mobs_snapshot_version
+            .load(Ordering::Acquire)
+            >= target_version
+        {
+            return;
+        }
+        let _rebuild_guard = self
+            .navigating_mobs_rebuild_lock
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let current_version = self.navigating_mobs_version.load(Ordering::Acquire);
+        if self
+            .navigating_mobs_snapshot_version
+            .load(Ordering::Acquire)
+            >= current_version
+        {
+            return;
+        }
+        let mut next = Vec::with_capacity(self.navigating_mobs_map.len());
+        let mut stale = Vec::new();
+        let mut needs_resolve = Vec::new();
+        for entry in &self.navigating_mobs_map {
+            let id = *entry.key();
+            let bounds = entry.value().0;
+            if let Some(weak) = &entry.value().1 {
+                if weak.strong_count() > 0 {
+                    next.push((bounds, Weak::clone(weak)));
+                } else {
+                    stale.push(id);
+                }
+            } else {
+                needs_resolve.push((id, bounds));
+            }
+        }
+        let mut resolved = Vec::new();
+        let mut unresolved = false;
+        for (id, bounds) in needs_resolve {
+            if let Some(entity) = self.get_entity_by_id(id).or_else(|| {
+                self.entities
+                    .load()
+                    .iter()
+                    .find(|e| e.get_entity().entity_id == id)
+                    .cloned()
+            }) {
+                let weak = Arc::downgrade(&entity);
+                next.push((bounds, Weak::clone(&weak)));
+                resolved.push((id, weak));
+            } else {
+                unresolved = true;
+            }
+        }
+        for (id, weak) in resolved {
+            if let Some(mut entry) = self.navigating_mobs_map.get_mut(&id) {
+                entry.1 = Some(weak);
+            }
+        }
+        for id in stale {
+            self.navigating_mobs_map.remove(&id);
+        }
+        self.navigating_mobs_snapshot.store(Arc::new(next));
+        if !unresolved {
+            self.navigating_mobs_snapshot_version
+                .store(current_version, Ordering::Release);
         }
     }
 
@@ -2645,55 +2726,7 @@ impl World {
         if old_state.to_state().collision_shapes == new_state.to_state().collision_shapes {
             return;
         }
-        if self.navigating_mobs_dirty.load(Ordering::Relaxed)
-            && self.navigating_mobs_dirty.swap(false, Ordering::AcqRel)
-        {
-            let mut next = Vec::with_capacity(self.navigating_mobs_map.len());
-            let mut stale = Vec::new();
-            let mut needs_resolve = Vec::new();
-            for entry in &self.navigating_mobs_map {
-                let id = *entry.key();
-                let bounds = entry.value().0;
-                if let Some(weak) = &entry.value().1 {
-                    if weak.strong_count() > 0 {
-                        next.push((bounds, Weak::clone(weak)));
-                    } else {
-                        stale.push(id);
-                    }
-                } else {
-                    needs_resolve.push((id, bounds));
-                }
-            }
-            let mut resolved = Vec::new();
-            let mut unresolved = false;
-            for (id, bounds) in needs_resolve {
-                if let Some(entity) = self.get_entity_by_id(id).or_else(|| {
-                    self.entities
-                        .load()
-                        .iter()
-                        .find(|e| e.get_entity().entity_id == id)
-                        .cloned()
-                }) {
-                    let weak = Arc::downgrade(&entity);
-                    next.push((bounds, Weak::clone(&weak)));
-                    resolved.push((id, weak));
-                } else {
-                    unresolved = true;
-                }
-            }
-            for (id, weak) in resolved {
-                if let Some(mut entry) = self.navigating_mobs_map.get_mut(&id) {
-                    entry.1 = Some(weak);
-                }
-            }
-            for id in stale {
-                self.navigating_mobs_map.remove(&id);
-            }
-            self.navigating_mobs_snapshot.store(Arc::new(next));
-            if unresolved {
-                self.navigating_mobs_dirty.store(true, Ordering::Release);
-            }
-        }
+        self.refresh_navigating_mobs_snapshot();
         let nav_mobs = self.navigating_mobs_snapshot.load();
         if nav_mobs.is_empty() {
             return;
@@ -6851,10 +6884,7 @@ impl World {
         let Some(pending_guard) =
             self.entity_index
                 .try_claim_entity_uuid(base_entity.entity_uuid, || {
-                    self.entities
-                        .load()
-                        .iter()
-                        .any(|e| e.get_entity().entity_uuid == base_entity.entity_uuid)
+                    self.entities.contains_uuid(base_entity.entity_uuid)
                         || self
                             .players
                             .load()
@@ -6865,6 +6895,12 @@ impl World {
             return false;
         };
 
+        // Register spawn state and tracker before publishing to `self.entities` so concurrent
+        // removal (e.g. Peaceful despawn) cannot observe and discard the entity before
+        // `entity_tracker.add_entity` completes.
+        self.spawn_state.load().add_entity(self, entity.as_ref());
+        self.entity_tracker.add_entity(&entity, self);
+
         // The entity stays live-only: it is written to its chunk's saved data on
         // unload (see `save_entities_by_chunk`), never at spawn, so it can't be both live and
         // serialized at once (which would double it on the next reload).
@@ -6872,15 +6908,15 @@ impl World {
             .entity_index
             .add_entity_if_uuid_absent(&self.entities, &entity)
         {
+            self.entity_tracker.remove_entity(entity.as_ref(), self);
+            self.spawn_state.load().remove_entity(self, entity.as_ref());
             return false;
         }
         if Self::entity_may_be_collidable(entity.as_ref()) {
             self.collidable_entity_count.fetch_add(1, Relaxed);
         }
-        self.inc_entity_type_count(entity.get_entity().entity_type);
+        self.inc_entity_type_count(base_entity.entity_type);
         self.register_game_event_listener(entity.as_ref());
-        self.spawn_state.load().add_entity(self, entity.as_ref());
-        self.entity_tracker.add_entity(&entity, self);
         drop(pending_guard);
         self.record_tick_spawn(base_entity.entity_id);
         self.add_pending_riders(&entity);
@@ -6925,21 +6961,37 @@ impl World {
 
         self.spawn_state.load().remove_entity(self, entity);
         self.entity_tracker.remove_entity(entity, self);
+        self.detach_entity_registration(entity);
+        if let Some(mob) = entity.get_mob() {
+            mob.get_mob_entity().finish_removal(mob);
+        }
+        true
+    }
+
+    fn on_entity_detached(&self, entity: &dyn EntityBase) {
+        let base_entity = entity.get_entity();
+        self.unregister_navigating_mob(base_entity.entity_id);
+        self.unregister_game_event_listener(base_entity.entity_id);
         if Self::entity_may_be_collidable(entity) {
             let _ = self
                 .collidable_entity_count
                 .fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
         }
         self.dec_entity_type_count(base_entity.entity_type);
-        self.entity_index.remove_entity(
+    }
+
+    pub(crate) fn detach_entity_registration(&self, entity: &dyn EntityBase) -> bool {
+        let base_entity = entity.get_entity();
+        if self.entity_index.remove_entity(
             &self.entities,
             base_entity.entity_id,
             base_entity.entity_uuid,
-        );
-        if let Some(mob) = entity.get_mob() {
-            mob.get_mob_entity().finish_removal(mob);
+        ) {
+            self.on_entity_detached(entity);
+            true
+        } else {
+            false
         }
-        true
     }
 
     pub async fn remove_entities_in_chunks(
@@ -6959,12 +7011,7 @@ impl World {
             !chunks_set.contains(&pos)
         });
         for entity in &entities_to_remove {
-            if Self::entity_may_be_collidable(entity.as_ref()) {
-                let _ = self
-                    .collidable_entity_count
-                    .fetch_update(Relaxed, Relaxed, |c| Some(c.saturating_sub(1)));
-            }
-            self.dec_entity_type_count(entity.get_entity().entity_type);
+            self.on_entity_detached(entity.as_ref());
         }
 
         self.save_entities_by_chunk(&entities_to_remove, chunks_set.iter().copied(), true)

@@ -581,6 +581,7 @@ impl MobEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             self.apply_navigation_updates(&mut navigator);
+            let was_navigating = !navigator.is_idle();
             let target = if mob.ticks_navigation() {
                 navigator.tick(&self.living_entity)
             } else {
@@ -603,7 +604,7 @@ impl MobEntity {
                     .world
                     .load()
                     .sync_navigating_mob(self.living_entity.entity.entity_id, bounds);
-            } else if self.has_active_nav.swap(false, Relaxed) {
+            } else if self.has_active_nav.swap(false, Relaxed) || was_navigating {
                 self.living_entity
                     .entity
                     .world
@@ -881,13 +882,38 @@ impl MobEntity {
         result
     }
 
+    pub(crate) fn brain_target_links(&self) -> Vec<i32> {
+        use crate::entity::ai::brain::memory::types;
+        let Ok(slot) = self.brain.try_lock() else {
+            return Vec::new();
+        };
+        let Some(brain) = slot.as_ref() else {
+            return Vec::new();
+        };
+        let mut links = Vec::new();
+        if let Some(tracker) = brain.get(types::LOOK_TARGET)
+            && let Some(entity) = tracker.tracked_entity()
+        {
+            links.push(entity.get_entity().entity_id);
+        }
+        if let Some(walk) = brain.get(types::WALK_TARGET)
+            && let Some(entity) = walk.target().tracked_entity()
+        {
+            links.push(entity.get_entity().entity_id);
+        }
+        links
+    }
+
     /// Installs an already built brain, such as one restored from saved memories.
     pub fn set_brain(&self, brain: Brain) {
-        self.sync_brain_caches(&brain);
-        *self
-            .brain
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(brain);
+        {
+            let mut slot = self
+                .brain
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            self.sync_brain_caches(&brain);
+            *slot = Some(brain);
+        }
         self.process_brain_memory_clear();
     }
 

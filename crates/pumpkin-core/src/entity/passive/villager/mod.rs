@@ -1932,12 +1932,17 @@ impl Mob for VillagerEntity {
     }
 
     fn audited_brain_reach(&self) -> Option<crate::entity::ai::goal::GoalReach> {
+        let range = self
+            .mob_entity
+            .living_entity
+            .get_attribute_value(&Attributes::FOLLOW_RANGE)
+            .max(48.0);
         Some(crate::entity::ai::goal::GoalReach {
-            entities: 48.0,
-            players: 48.0,
+            entities: range,
+            players: range,
             speed: 1.0,
             changes_blocks: true,
-            links: Vec::new(),
+            links: self.mob_entity.brain_target_links(),
         })
     }
 

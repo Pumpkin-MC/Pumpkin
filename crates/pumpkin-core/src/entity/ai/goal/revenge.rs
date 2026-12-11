@@ -224,7 +224,8 @@ impl Goal for RevengeGoal {
                 .get_mob_entity()
                 .living_entity
                 .get_attribute_value(&pumpkin_data::attributes::Attributes::FOLLOW_RANGE)
-                .max(0.0);
+                .max(10.0)
+                + 1.0;
         }
         if let Some(target) = self.target.as_ref().and_then(Weak::upgrade) {
             reach.links.push(target.get_entity().entity_id);

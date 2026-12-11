@@ -254,8 +254,7 @@ impl Mob for ParrotEntity {
         Some(Self::ambient(&self.get_entity().world.load()))
     }
     fn has_global_tick_reach(&self) -> bool {
-        use super::tamable::TamableAnimal;
-        self.is_tame()
+        true
     }
     fn as_tamable(&self) -> Option<&dyn super::tamable::TamableAnimal> {
         Some(self)

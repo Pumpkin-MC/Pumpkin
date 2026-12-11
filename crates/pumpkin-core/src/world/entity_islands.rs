@@ -778,9 +778,10 @@ pub(crate) fn resolve_with_flags(
                     &reports,
                     &conservative_indices,
                     &pushable_indices,
-                    &threats.boxes,
+                    &threats,
                     knockback_reach,
                     probe_pad,
+                    &mut budget,
                     &mut pushable_extra,
                 )?
             } else {
@@ -834,6 +835,41 @@ pub(crate) fn resolve_with_flags(
             }
         }
         let threat_boxes = &threats.boxes;
+        let non_pushable_extra = if has_threats {
+            let non_pushable_count = reports
+                .len()
+                .saturating_sub(conservative_indices.len() + pushable_indices.len());
+            if non_pushable_count == 0 {
+                None
+            } else if threat_boxes.len() <= 32 {
+                budget.spend(non_pushable_count.saturating_mul(threat_boxes.len()))?;
+                None
+            } else {
+                let mut extras = vec![0.0; reports.len()];
+                let mut query = Query::new(threat_boxes.len());
+                for (idx, report) in reports.iter().enumerate() {
+                    let EntityReach::Audited(audited) = report else {
+                        continue;
+                    };
+                    if audited.pushable {
+                        continue;
+                    }
+                    let probe = grown_body(audited, probe_pad);
+                    if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds)) {
+                        let mut hit = false;
+                        threats.for_each_overlapping(&mut query, &probe, &mut budget, |_| {
+                            hit = true;
+                        })?;
+                        if hit {
+                            extras[idx] = knockback_reach;
+                        }
+                    }
+                }
+                Some(extras)
+            }
+        } else {
+            None
+        };
         let has_writes = std::sync::atomic::AtomicBool::new(false);
         let has_entity_reads = std::sync::atomic::AtomicBool::new(false);
         let reaches: Vec<TickReach> = reports
@@ -845,6 +881,8 @@ pub(crate) fn resolve_with_flags(
                     EntityReach::Audited(audited) => {
                         let extra = if audited.pushable {
                             pushable_extra[idx]
+                        } else if let Some(extras) = &non_pushable_extra {
+                            extras[idx]
                         } else if has_threats {
                             let probe = grown_body(&audited, probe_pad);
                             if threats_bounds.is_some_and(|bounds| overlaps(&probe, &bounds))
@@ -947,6 +985,7 @@ pub(crate) fn resolve_with_flags(
 /// returning `Some(false)` to fall back to the serial loop if any spill occurs, or
 /// `None` if planning budget is exhausted.
 #[expect(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
     reason = "self-verifying parallel pusher resolution shares threat and budget state"
 )]
@@ -954,9 +993,10 @@ fn resolve_pushables_parallel(
     reports: &[EntityReach],
     conservative_indices: &[usize],
     pushable_indices: &[usize],
-    threat_boxes: &[BoundingBox],
+    threats: &Grid,
     knockback_reach: f64,
     probe_pad: f64,
+    budget: &mut PlanningBudget,
     pushable_extra: &mut [f64],
 ) -> Option<bool> {
     const PUSH_REGION_SIZE: f64 = 64.0;
@@ -1071,17 +1111,17 @@ fn resolve_pushables_parallel(
             opt.map(|b| b.expand(probe_envelope_pad, probe_envelope_pad, probe_envelope_pad))
         })
         .collect();
+    let has_threats = !threats.boxes.is_empty();
     let mut comp_threats: Vec<Vec<BoundingBox>> = vec![Vec::new(); comp_count];
-    if !threat_boxes.is_empty() {
+    if has_threats {
+        let mut query = Query::new(threats.boxes.len());
         for (comp_id, env) in comp_envelopes.iter().enumerate() {
             let Some(env) = env else {
                 continue;
             };
-            for &tb in threat_boxes {
-                if overlaps(env, &tb) {
-                    comp_threats[comp_id].push(tb);
-                }
-            }
+            threats.for_each_overlapping(&mut query, env, budget, |ti| {
+                comp_threats[comp_id].push(threats.boxes[ti]);
+            })?;
         }
     }
 
@@ -1107,7 +1147,16 @@ fn resolve_pushables_parallel(
                     }
                 }
                 let has_local_threats = !local_threats.is_empty();
-                let mut query = Query::new(total);
+                let local_threat_grid = if local_threats.len() > 32 {
+                    let mut grid = Grid::with_capacity(local_threats.len());
+                    for (ti, &tb) in local_threats.iter().enumerate() {
+                        grid.insert(ti, tb, &mut budget)?;
+                    }
+                    Some(grid)
+                } else {
+                    None
+                };
+                let mut query = Query::new(total.max(local_threats.len()));
                 let mut out = Vec::with_capacity(push_idxs.len());
                 for &idx in &push_idxs {
                     let EntityReach::Audited(audited) = &reports[idx] else {
@@ -1125,14 +1174,25 @@ fn resolve_pushables_parallel(
                         )?;
                         PUSH_SPEED * count as f64
                     };
-                    let threatened = if threat_boxes.is_empty() {
+                    let threatened = if !has_threats {
                         false
                     } else {
                         let probe = grown_body(audited, pushes + probe_pad);
                         if envelope.is_none_or(|env| !contains(&env, &probe)) {
                             return Some(None);
                         }
-                        has_local_threats && local_threats.iter().any(|b| overlaps(&probe, b))
+                        if !has_local_threats {
+                            false
+                        } else if let Some(grid) = &local_threat_grid {
+                            let mut hit = false;
+                            grid.for_each_overlapping(&mut query, &probe, &mut budget, |_| {
+                                hit = true;
+                            })?;
+                            hit
+                        } else {
+                            budget.spend(local_threats.len())?;
+                            local_threats.iter().any(|b| overlaps(&probe, b))
+                        }
                     };
                     let extra = pushes + if threatened { knockback_reach } else { 0.0 };
                     let body = grown_body(audited, extra);
@@ -1373,6 +1433,7 @@ fn finish(audited: AuditedReach, extra: f64) -> TickReach {
     // Searches follow water columns down to the bottom of the world for pathfinding mobs.
     if audited.full_column_block_reads {
         block_reads.min.y = f64::NEG_INFINITY;
+        block_reads.max.y = f64::INFINITY;
     }
     let reads_entities = audited.entities >= 0.0;
     let entities = if reads_entities {
@@ -2088,16 +2149,19 @@ fn partition_impl<'a>(
 
     // Fast path: isolated non-interacting entities (e.g. resting items off their merge tick
     // with no overlapping players, links, or block writers in this component).
+    let player_checks = node_count.saturating_mul(players.len());
     if !any_reads_entities
         && !has_links
         && !has_block_writes
         && (players.is_empty()
-            || !(0..node_count).any(|slot| {
-                let pr = &node_at(slot).1.players;
-                players.iter().any(|(_, body)| overlaps(pr, body))
-            }))
+            || (player_checks <= 4096
+                && !(0..node_count).any(|slot| {
+                    let pr = &node_at(slot).1.players;
+                    players.iter().any(|(_, body)| overlaps(pr, body))
+                })))
     {
         let mut budget = PlanningBudget::for_entities(node_count + idle_entities.len());
+        budget.spend(player_checks)?;
         budget.spend(node_count)?;
         budget.spend(idle_entities.len())?;
         for slot in 0..node_count {

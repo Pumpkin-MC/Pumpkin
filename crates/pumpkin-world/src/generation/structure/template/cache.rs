@@ -5,7 +5,10 @@
 
 use std::{
     borrow::Cow,
-    sync::{Arc, RwLock},
+    sync::{
+        Arc, RwLock,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use dashmap::DashMap;
@@ -84,6 +87,7 @@ impl BoundedTemplateCache {
 pub struct TemplateCache {
     cache: RwLock<BoundedTemplateCache>,
     dynamic_templates: DashMap<String, Arc<[u8]>>,
+    dynamic_epoch: AtomicU64,
 }
 
 impl Default for TemplateCache {
@@ -99,6 +103,7 @@ impl TemplateCache {
         Self {
             cache: RwLock::new(BoundedTemplateCache::default()),
             dynamic_templates: DashMap::new(),
+            dynamic_epoch: AtomicU64::new(0),
         }
     }
 
@@ -111,6 +116,7 @@ impl TemplateCache {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(key.as_ref());
+        self.dynamic_epoch.fetch_add(1, Ordering::Release);
     }
 
     /// Removes a dynamically registered or cached template by name.
@@ -121,6 +127,7 @@ impl TemplateCache {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(key.as_ref());
+        self.dynamic_epoch.fetch_add(1, Ordering::Release);
     }
 
     /// Returns whether a dynamic template is currently registered for `name`.
@@ -130,6 +137,12 @@ impl TemplateCache {
         self.dynamic_templates.contains_key(key.as_ref())
     }
 
+    /// Monotonic counter incremented whenever dynamic templates are registered, removed, or cleared.
+    #[must_use]
+    pub fn dynamic_epoch(&self) -> u64 {
+        self.dynamic_epoch.load(Ordering::Acquire)
+    }
+
     /// Clears all dynamically registered templates (e.g. during datapack reload).
     pub fn clear_dynamic(&self) {
         self.dynamic_templates.clear();
@@ -137,6 +150,7 @@ impl TemplateCache {
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clear();
+        self.dynamic_epoch.fetch_add(1, Ordering::Release);
     }
 
     /// Gets a template by `name`, loading it from embedded resources if not cached.

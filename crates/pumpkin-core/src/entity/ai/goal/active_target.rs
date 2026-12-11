@@ -334,7 +334,10 @@ impl Goal for ActiveTargetGoal {
             self.target_type,
             TargetMatch::Type(ty) if ty == &pumpkin_data::entity::EntityType::PLAYER
         ) {
-            reach.players = range;
+            if range <= 0.0 {
+                return None;
+            }
+            reach.players = range.max(2.0);
         } else {
             reach.entities = range;
         }

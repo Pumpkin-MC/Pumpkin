@@ -711,7 +711,7 @@ impl EntityBase for ItemEntity {
         let vertical = velocity.y.abs() + pushes + self.get_gravity() + SURFACE_UPWARD_ACCELERATION;
         let mut links = entity_islands::links_of_simple(self);
         // Entering water splashes, wherever the item ends up.
-        if world.has_game_event_listeners.load(Relaxed) {
+        if world.has_game_event_listeners() {
             let moved = entity
                 .bounding_box
                 .load()
@@ -725,7 +725,8 @@ impl EntityBase for ItemEntity {
         let will_merge = !on_ground
             || velocity.horizontal_length_squared() > 1.0e-5
             || moved_block
-            || next_tick % 40 == 0;
+            || next_tick % 40 == 0
+            || next_tick.wrapping_add(entity.entity_id) % 4 == 0;
         let entities = if will_merge || world.collidable_entity_count.load(Relaxed) > 0 {
             MERGE_DISTANCE
         } else {

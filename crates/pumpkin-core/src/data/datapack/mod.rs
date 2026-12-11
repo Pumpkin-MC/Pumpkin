@@ -2072,11 +2072,16 @@ fn load_pack_contents(
             let namespace = ns_entry.file_name().to_string_lossy().to_string();
             // One listing answers every subfolder probe below; a stat per probe dominated pack loading.
             let subdirs = child_dirs(&ns_path);
+            let has_subdir = |name: &str, path: &Path| {
+                subdirs
+                    .as_ref()
+                    .map_or_else(|| path.is_dir(), |set| set.contains(name))
+            };
 
             // Load recipes
             for recipe_sub in ["recipe", "recipes"] {
                 let recipe_dir = ns_path.join(recipe_sub);
-                if subdirs.contains(recipe_sub) {
+                if has_subdir(recipe_sub, &recipe_dir) {
                     load_recipes_from_dir(
                         &namespace,
                         &recipe_dir,
@@ -2089,7 +2094,7 @@ fn load_pack_contents(
             // Load functions
             for fn_sub in ["function", "functions"] {
                 let fn_dir = ns_path.join(fn_sub);
-                if subdirs.contains(fn_sub) {
+                if has_subdir(fn_sub, &fn_dir) {
                     let before = acc.functions.len();
                     function_loader::load_functions_from_dir(&namespace, &fn_dir, acc.functions);
                     counts.functions += acc.functions.len() - before;
@@ -2098,7 +2103,7 @@ fn load_pack_contents(
 
             // Load tags
             let tags_dir = ns_path.join("tags");
-            if subdirs.contains("tags") {
+            if has_subdir("tags", &tags_dir) {
                 function_loader::load_function_tags_from_dir(
                     &namespace,
                     &tags_dir,
@@ -2108,7 +2113,7 @@ fn load_pack_contents(
             }
             // Load game test instances
             let test_instance_dir = ns_path.join("test_instance");
-            if subdirs.contains("test_instance") {
+            if has_subdir("test_instance", &test_instance_dir) {
                 counts.test_instances += load_test_instances_from_dir(
                     &namespace,
                     &test_instance_dir,
@@ -2119,7 +2124,7 @@ fn load_pack_contents(
             // Load damage types
             for dt_sub in ["damage_type", "damage_types"] {
                 let dt_dir = ns_path.join(dt_sub);
-                if subdirs.contains(dt_sub) {
+                if has_subdir(dt_sub, &dt_dir) {
                     counts.damage_types += damage_type_loader::load_damage_types_from_dir(
                         &namespace,
                         &dt_dir,
@@ -2131,7 +2136,7 @@ fn load_pack_contents(
             // Load context int providers
             for int_sub in ["context_int_provider", "context_int_providers"] {
                 let provider_dir = ns_path.join(int_sub);
-                if subdirs.contains(int_sub) {
+                if has_subdir(int_sub, &provider_dir) {
                     counts.int_providers +=
                         context_provider_loader::load_context_providers_from_dir(
                             &namespace,
@@ -2144,7 +2149,7 @@ fn load_pack_contents(
             // Load context float providers
             for float_sub in ["context_float_provider", "context_float_providers"] {
                 let provider_dir = ns_path.join(float_sub);
-                if subdirs.contains(float_sub) {
+                if has_subdir(float_sub, &provider_dir) {
                     counts.float_providers +=
                         context_provider_loader::load_context_providers_from_dir(
                             &namespace,
@@ -2157,7 +2162,7 @@ fn load_pack_contents(
             // Load loot tables
             for lt_sub in ["loot_table", "loot_tables"] {
                 let lt_dir = ns_path.join(lt_sub);
-                if subdirs.contains(lt_sub) {
+                if has_subdir(lt_sub, &lt_dir) {
                     counts.loot_tables += loot_table_loader::load_loot_tables_from_dir(
                         &namespace,
                         &lt_dir,
@@ -2169,7 +2174,7 @@ fn load_pack_contents(
             // Load advancements
             for adv_sub in ["advancement", "advancements"] {
                 let adv_dir = ns_path.join(adv_sub);
-                if subdirs.contains(adv_sub) {
+                if has_subdir(adv_sub, &adv_dir) {
                     counts.advancements += advancement_loader::load_advancements_from_dir(
                         &namespace,
                         &adv_dir,
@@ -2181,7 +2186,7 @@ fn load_pack_contents(
             // Load predicates
             for pred_sub in ["predicate", "predicates"] {
                 let pred_dir = ns_path.join(pred_sub);
-                if subdirs.contains(pred_sub) {
+                if has_subdir(pred_sub, &pred_dir) {
                     counts.predicates += predicate_loader::load_predicates_from_dir(
                         &namespace,
                         &pred_dir,
@@ -2193,7 +2198,7 @@ fn load_pack_contents(
             // Load item modifiers
             for im_sub in ["item_modifier", "item_modifiers"] {
                 let im_dir = ns_path.join(im_sub);
-                if subdirs.contains(im_sub) {
+                if has_subdir(im_sub, &im_dir) {
                     counts.item_modifiers += item_modifier_loader::load_item_modifiers_from_dir(
                         &namespace,
                         &im_dir,
@@ -2205,7 +2210,7 @@ fn load_pack_contents(
             // Load slot sources
             for ss_sub in ["slot_source", "slot_sources"] {
                 let ss_dir = ns_path.join(ss_sub);
-                if subdirs.contains(ss_sub) {
+                if has_subdir(ss_sub, &ss_dir) {
                     counts.slot_sources += slot_source_loader::load_slot_sources_from_dir(
                         &namespace,
                         &ss_dir,
@@ -2217,7 +2222,7 @@ fn load_pack_contents(
             // Load structure templates
             for st_sub in ["structure", "structures"] {
                 let st_dir = ns_path.join(st_sub);
-                if subdirs.contains(st_sub) {
+                if has_subdir(st_sub, &st_dir) {
                     counts.structures +=
                         structure_loader::load_structures_from_dir(&namespace, &st_dir);
                 }
@@ -2225,7 +2230,7 @@ fn load_pack_contents(
 
             // Load worldgen template pools and processor lists
             let worldgen_dir = ns_path.join("worldgen");
-            if subdirs.contains("worldgen") {
+            if has_subdir("worldgen", &worldgen_dir) {
                 let pool_dir = worldgen_dir.join("template_pool");
                 if pool_dir.is_dir() {
                     counts.template_pools +=
@@ -2250,7 +2255,7 @@ fn load_pack_contents(
             // Load trade sets
             for ts_sub in ["trade_set", "trade_sets"] {
                 let ts_dir = ns_path.join(ts_sub);
-                if subdirs.contains(ts_sub) {
+                if has_subdir(ts_sub, &ts_dir) {
                     counts.trade_sets += trade_loader::load_trade_sets_from_dir(
                         &namespace,
                         &ts_dir,
@@ -2262,7 +2267,7 @@ fn load_pack_contents(
             // Load villager trades
             for vt_sub in ["villager_trade", "villager_trades"] {
                 let vt_dir = ns_path.join(vt_sub);
-                if subdirs.contains(vt_sub) {
+                if has_subdir(vt_sub, &vt_dir) {
                     counts.trades += trade_loader::load_trades_from_dir(
                         &namespace,
                         &vt_dir,
@@ -2273,7 +2278,7 @@ fn load_pack_contents(
 
             // Load villager trade tags
             let tags_dir = ns_path.join("tags");
-            if subdirs.contains("tags") {
+            if has_subdir("tags", &tags_dir) {
                 for vt_tag_sub in ["villager_trade", "villager_trades"] {
                     let vt_tag_dir = tags_dir.join(vt_tag_sub);
                     if vt_tag_dir.is_dir() {
@@ -2304,15 +2309,16 @@ fn entry_is_dir(entry: &fs::DirEntry) -> bool {
     }
 }
 
-/// The names of the directories directly inside `dir`.
-fn child_dirs(dir: &Path) -> HashSet<String> {
-    fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(entry_is_dir)
-        .filter_map(|entry| entry.file_name().into_string().ok())
-        .collect()
+/// The names of the directories directly inside `dir`, or `None` if listing failed.
+fn child_dirs(dir: &Path) -> Option<HashSet<String>> {
+    let entries = fs::read_dir(dir).ok()?;
+    Some(
+        entries
+            .flatten()
+            .filter(entry_is_dir)
+            .filter_map(|entry| entry.file_name().into_string().ok())
+            .collect(),
+    )
 }
 
 #[must_use]
@@ -2387,20 +2393,52 @@ fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
     Ok(json)
 }
 
-/// Reads every JSON file below `data_dir` in parallel. A modded pack has thousands of small
-/// files, and opening them one at a time dominated pack loading.
+/// Reads JSON files below `data_dir` in parallel up to a bounded memory budget. A modded pack
+/// has thousands of small files, and opening them one at a time dominated pack loading; files
+/// beyond the budget or in ignored subtrees fall back to on-demand reads.
 fn prefetch_json(data_dir: &Path) {
-    fn collect(dir: &Path, files: &mut Vec<PathBuf>) {
+    const MAX_PREFETCH_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_PREFETCH_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+    fn collect(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, total_bytes: &mut u64) {
+        if *total_bytes >= MAX_PREFETCH_BYTES {
+            return;
+        }
         for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if *total_bytes >= MAX_PREFETCH_BYTES {
+                return;
+            }
             let path = entry.path();
             match entry.file_type() {
-                Ok(kind) if kind.is_dir() => collect(&path, files),
+                Ok(kind) if kind.is_dir() => {
+                    if depth == 1
+                        && entry.file_name().to_str().is_some_and(|name| {
+                            matches!(
+                                name,
+                                "datapacks" | "function" | "functions" | "structure" | "structures"
+                            )
+                        })
+                    {
+                        continue;
+                    }
+                    collect(&path, depth + 1, files, total_bytes);
+                }
                 Ok(kind)
                     if kind.is_file()
                         && path
                             .extension()
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("json")) =>
                 {
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    let len = meta.len();
+                    if len > MAX_PREFETCH_FILE_BYTES
+                        || total_bytes.saturating_add(len) > MAX_PREFETCH_BYTES
+                    {
+                        continue;
+                    }
+                    *total_bytes += len;
                     files.push(path);
                 }
                 _ => {}
@@ -2408,7 +2446,8 @@ fn prefetch_json(data_dir: &Path) {
         }
     }
     let mut files = Vec::new();
-    collect(data_dir, &mut files);
+    let mut total_bytes = 0;
+    collect(data_dir, 0, &mut files, &mut total_bytes);
     let read = files
         .into_par_iter()
         .filter_map(|path| {

@@ -223,11 +223,13 @@ impl EntityStore {
 
     pub(crate) fn remove(&self, entity_id: i32, entity_uuid: Uuid) -> Option<(u64, u64)> {
         let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let slot = inner
-            .by_id
-            .get(&entity_id)
-            .copied()
-            .or_else(|| inner.by_uuid.get(&entity_uuid).copied())?;
+        let slot = inner.by_id.get(&entity_id).copied().or_else(|| {
+            inner.by_uuid.get(&entity_uuid).copied().filter(|&slot| {
+                inner.entries[slot]
+                    .as_ref()
+                    .is_some_and(|entity| entity.get_entity().entity_id == entity_id)
+            })
+        })?;
         inner.remove_slot(slot)?;
         inner.maybe_compact();
         Some(self.finish_mutation(&inner))
@@ -310,13 +312,9 @@ impl EntityStore {
     }
 
     #[must_use]
-    pub(crate) fn contains_live_uuid(&self, uuid: Uuid) -> bool {
+    pub(crate) fn contains_uuid(&self, uuid: Uuid) -> bool {
         let inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        inner.by_uuid.get(&uuid).is_some_and(|&slot| {
-            inner.entries[slot]
-                .as_ref()
-                .is_some_and(|entity| !entity.get_entity().is_removed())
-        })
+        inner.by_uuid.contains_key(&uuid)
     }
 
     pub(crate) fn for_each_live_with_generation(
@@ -603,10 +601,12 @@ impl Index {
                 }
             }
         }
-        if slots.len() > 1 && (cell_count > 1 || !self.oversized.is_empty()) {
-            // Keep the registry order, including entities spanning several cells.
+        if slots.len() > 1 {
+            // Keep the registry order, including entities that moved across cells.
             slots.sort_unstable();
-            slots.dedup();
+            if cell_count > 1 || !self.oversized.is_empty() {
+                slots.dedup();
+            }
         }
         slots
     }
@@ -839,18 +839,19 @@ impl EntityIndex {
     }
 
     /// Removes the entity from `store` and updates the index atomically in O(1) amortised time.
-    pub fn remove_entity(&self, store: &EntityStore, entity_id: i32, entity_uuid: Uuid) {
+    pub fn remove_entity(&self, store: &EntityStore, entity_id: i32, entity_uuid: Uuid) -> bool {
         let mut index = self
             .inner
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         let Some((prev_gen, next_gen)) = store.remove(entity_id, entity_uuid) else {
-            return;
+            return false;
         };
         if index.generation == prev_gen {
             index.remove_entity(entity_id, entity_uuid);
             index.generation = next_gen;
         }
+        true
     }
 
     pub fn has_any(&self, store: &EntityStore, area: &BoundingBox) -> bool {

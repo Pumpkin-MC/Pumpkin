@@ -32,6 +32,7 @@ impl Mob for ZombieEntity {
         !self.entity.can_break_doors()
             && !self.entity.is_converting()
             && !self.get_entity().is_submerged_in_water()
+            && !self.entity.has_global_tick_reach()
     }
 
     fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
