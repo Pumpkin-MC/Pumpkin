@@ -1,6 +1,9 @@
 [files]
 extend-exclude = ["assets/", "crates/pumpkin-data/src/generated"]
 
+[default]
+extend-ignore-re = ["TF46N7AVRJ5PNOUJONAKO5PN3BP7JGB3UTQMBK7S"]
+
 [default.extend-words]
 handled = "handled"
 received = "received"

@@ -747,7 +747,7 @@ struct RawRule {
     block_entity_modifier: Option<RawBlockEntityModifier>,
 }
 
-/// 26.3 renamed the block state keys from Name and Properties to id and properties, and writes a
+/// 26.4 renamed the block state keys from Name and Properties to id and properties, and writes a
 /// state without properties as just its name.
 #[derive(Deserialize, Debug)]
 #[serde(untagged)]

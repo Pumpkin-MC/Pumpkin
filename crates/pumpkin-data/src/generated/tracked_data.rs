@@ -6834,6 +6834,10 @@ pub mod drowned {
         id: TrackedId(10u8),
         r#type: MetaDataType::PARTICLES,
     };
+    pub const DATA_FROSTBITE_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(19u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
     pub const DATA_HEALTH_ID: TrackedData = TrackedData {
         id: TrackedId(9u8),
         r#type: MetaDataType::FLOAT,
@@ -6897,6 +6901,9 @@ pub mod drowned {
     pub const DATA_EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_PARTICLES: TrackedData = DATA_EFFECT_PARTICLES;
+    pub const FROSTBITE_CONVERSION_ID: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const DATA_FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
     pub const HEALTH_ID: TrackedData = DATA_HEALTH_ID;
     pub const DATA_HEALTH: TrackedData = DATA_HEALTH_ID;
     pub const HEALTH: TrackedData = DATA_HEALTH_ID;
@@ -8558,6 +8565,134 @@ pub mod frog {
     pub const VARIANT: TrackedData = DATA_VARIANT_ID;
     pub const SLEEPING_POS: TrackedData = SLEEPING_POS_ID;
 }
+pub mod frostbite {
+    use super::*;
+    pub const DATA_AIR_SUPPLY_ID: TrackedData = TrackedData {
+        id: TrackedId(1u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_ARROW_COUNT_ID: TrackedData = TrackedData {
+        id: TrackedId(12u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_BABY_ID: TrackedData = TrackedData {
+        id: TrackedId(16u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_CUSTOM_NAME: TrackedData = TrackedData {
+        id: TrackedId(2u8),
+        r#type: MetaDataType::OPTIONAL_COMPONENT,
+    };
+    pub const DATA_CUSTOM_NAME_VISIBLE: TrackedData = TrackedData {
+        id: TrackedId(3u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_DROWNED_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(18u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_EFFECT_AMBIENCE_ID: TrackedData = TrackedData {
+        id: TrackedId(11u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_EFFECT_PARTICLES: TrackedData = TrackedData {
+        id: TrackedId(10u8),
+        r#type: MetaDataType::PARTICLES,
+    };
+    pub const DATA_FROSTBITE_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(19u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_HEALTH_ID: TrackedData = TrackedData {
+        id: TrackedId(9u8),
+        r#type: MetaDataType::FLOAT,
+    };
+    pub const DATA_LIVING_ENTITY_FLAGS: TrackedData = TrackedData {
+        id: TrackedId(8u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_MOB_FLAGS_ID: TrackedData = TrackedData {
+        id: TrackedId(15u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_NO_GRAVITY: TrackedData = TrackedData {
+        id: TrackedId(5u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_POSE: TrackedData = TrackedData {
+        id: TrackedId(6u8),
+        r#type: MetaDataType::POSE,
+    };
+    pub const DATA_SHARED_FLAGS_ID: TrackedData = TrackedData {
+        id: TrackedId(0u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_SILENT: TrackedData = TrackedData {
+        id: TrackedId(4u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_SPECIAL_TYPE_ID: TrackedData = TrackedData {
+        id: TrackedId(17u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_STINGER_COUNT_ID: TrackedData = TrackedData {
+        id: TrackedId(13u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_TICKS_FROZEN: TrackedData = TrackedData {
+        id: TrackedId(7u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const SLEEPING_POS_ID: TrackedData = TrackedData {
+        id: TrackedId(14u8),
+        r#type: MetaDataType::OPTIONAL_BLOCK_POS,
+    };
+    pub const AIR_SUPPLY_ID: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const DATA_AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const ARROW_COUNT_ID: TrackedData = DATA_ARROW_COUNT_ID;
+    pub const DATA_ARROW_COUNT: TrackedData = DATA_ARROW_COUNT_ID;
+    pub const ARROW_COUNT: TrackedData = DATA_ARROW_COUNT_ID;
+    pub const BABY_ID: TrackedData = DATA_BABY_ID;
+    pub const DATA_BABY: TrackedData = DATA_BABY_ID;
+    pub const BABY: TrackedData = DATA_BABY_ID;
+    pub const CUSTOM_NAME: TrackedData = DATA_CUSTOM_NAME;
+    pub const CUSTOM_NAME_VISIBLE: TrackedData = DATA_CUSTOM_NAME_VISIBLE;
+    pub const DROWNED_CONVERSION_ID: TrackedData = DATA_DROWNED_CONVERSION_ID;
+    pub const DATA_DROWNED_CONVERSION: TrackedData = DATA_DROWNED_CONVERSION_ID;
+    pub const DROWNED_CONVERSION: TrackedData = DATA_DROWNED_CONVERSION_ID;
+    pub const EFFECT_AMBIENCE_ID: TrackedData = DATA_EFFECT_AMBIENCE_ID;
+    pub const DATA_EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
+    pub const EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
+    pub const EFFECT_PARTICLES: TrackedData = DATA_EFFECT_PARTICLES;
+    pub const FROSTBITE_CONVERSION_ID: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const DATA_FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const HEALTH_ID: TrackedData = DATA_HEALTH_ID;
+    pub const DATA_HEALTH: TrackedData = DATA_HEALTH_ID;
+    pub const HEALTH: TrackedData = DATA_HEALTH_ID;
+    pub const LIVING_ENTITY_FLAGS: TrackedData = DATA_LIVING_ENTITY_FLAGS;
+    pub const LIVING_FLAGS: TrackedData = DATA_LIVING_ENTITY_FLAGS;
+    pub const MOB_FLAGS_ID: TrackedData = DATA_MOB_FLAGS_ID;
+    pub const DATA_MOB_FLAGS: TrackedData = DATA_MOB_FLAGS_ID;
+    pub const MOB_FLAGS: TrackedData = DATA_MOB_FLAGS_ID;
+    pub const NO_GRAVITY: TrackedData = DATA_NO_GRAVITY;
+    pub const POSE: TrackedData = DATA_POSE;
+    pub const SHARED_FLAGS_ID: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const DATA_SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SILENT: TrackedData = DATA_SILENT;
+    pub const SPECIAL_TYPE_ID: TrackedData = DATA_SPECIAL_TYPE_ID;
+    pub const DATA_SPECIAL_TYPE: TrackedData = DATA_SPECIAL_TYPE_ID;
+    pub const SPECIAL_TYPE: TrackedData = DATA_SPECIAL_TYPE_ID;
+    pub const STINGER_COUNT_ID: TrackedData = DATA_STINGER_COUNT_ID;
+    pub const DATA_STINGER_COUNT: TrackedData = DATA_STINGER_COUNT_ID;
+    pub const STINGER_COUNT: TrackedData = DATA_STINGER_COUNT_ID;
+    pub const TICKS_FROZEN: TrackedData = DATA_TICKS_FROZEN;
+    pub const FROZEN_TICKS: TrackedData = DATA_TICKS_FROZEN;
+    pub const SLEEPING_POS: TrackedData = SLEEPING_POS_ID;
+}
 pub mod furnace_minecart {
     use super::*;
     pub const DATA_AIR_SUPPLY_ID: TrackedData = TrackedData {
@@ -9783,6 +9918,10 @@ pub mod husk {
         id: TrackedId(10u8),
         r#type: MetaDataType::PARTICLES,
     };
+    pub const DATA_FROSTBITE_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(19u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
     pub const DATA_HEALTH_ID: TrackedData = TrackedData {
         id: TrackedId(9u8),
         r#type: MetaDataType::FLOAT,
@@ -9846,6 +9985,9 @@ pub mod husk {
     pub const DATA_EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_PARTICLES: TrackedData = DATA_EFFECT_PARTICLES;
+    pub const FROSTBITE_CONVERSION_ID: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const DATA_FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
     pub const HEALTH_ID: TrackedData = DATA_HEALTH_ID;
     pub const DATA_HEALTH: TrackedData = DATA_HEALTH_ID;
     pub const HEALTH: TrackedData = DATA_HEALTH_ID;
@@ -9869,6 +10011,60 @@ pub mod husk {
     pub const TICKS_FROZEN: TrackedData = DATA_TICKS_FROZEN;
     pub const FROZEN_TICKS: TrackedData = DATA_TICKS_FROZEN;
     pub const SLEEPING_POS: TrackedData = SLEEPING_POS_ID;
+}
+pub mod ice_ball {
+    use super::*;
+    pub const DATA_AIR_SUPPLY_ID: TrackedData = TrackedData {
+        id: TrackedId(1u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_CUSTOM_NAME: TrackedData = TrackedData {
+        id: TrackedId(2u8),
+        r#type: MetaDataType::OPTIONAL_COMPONENT,
+    };
+    pub const DATA_CUSTOM_NAME_VISIBLE: TrackedData = TrackedData {
+        id: TrackedId(3u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_ITEM_STACK: TrackedData = TrackedData {
+        id: TrackedId(8u8),
+        r#type: MetaDataType::ITEM_STACK,
+    };
+    pub const DATA_NO_GRAVITY: TrackedData = TrackedData {
+        id: TrackedId(5u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_POSE: TrackedData = TrackedData {
+        id: TrackedId(6u8),
+        r#type: MetaDataType::POSE,
+    };
+    pub const DATA_SHARED_FLAGS_ID: TrackedData = TrackedData {
+        id: TrackedId(0u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_SILENT: TrackedData = TrackedData {
+        id: TrackedId(4u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_TICKS_FROZEN: TrackedData = TrackedData {
+        id: TrackedId(7u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const AIR_SUPPLY_ID: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const DATA_AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const CUSTOM_NAME: TrackedData = DATA_CUSTOM_NAME;
+    pub const CUSTOM_NAME_VISIBLE: TrackedData = DATA_CUSTOM_NAME_VISIBLE;
+    pub const ITEM_STACK: TrackedData = DATA_ITEM_STACK;
+    pub const NO_GRAVITY: TrackedData = DATA_NO_GRAVITY;
+    pub const POSE: TrackedData = DATA_POSE;
+    pub const SHARED_FLAGS_ID: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const DATA_SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SILENT: TrackedData = DATA_SILENT;
+    pub const TICKS_FROZEN: TrackedData = DATA_TICKS_FROZEN;
+    pub const FROZEN_TICKS: TrackedData = DATA_TICKS_FROZEN;
 }
 pub mod illusioner {
     use super::*;
@@ -15538,6 +15734,134 @@ pub mod raider {
     pub const FROZEN_TICKS: TrackedData = DATA_TICKS_FROZEN;
     pub const SLEEPING_POS: TrackedData = SLEEPING_POS_ID;
 }
+pub mod ranged_zombie {
+    use super::*;
+    pub const DATA_AIR_SUPPLY_ID: TrackedData = TrackedData {
+        id: TrackedId(1u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_ARROW_COUNT_ID: TrackedData = TrackedData {
+        id: TrackedId(12u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_BABY_ID: TrackedData = TrackedData {
+        id: TrackedId(16u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_CUSTOM_NAME: TrackedData = TrackedData {
+        id: TrackedId(2u8),
+        r#type: MetaDataType::OPTIONAL_COMPONENT,
+    };
+    pub const DATA_CUSTOM_NAME_VISIBLE: TrackedData = TrackedData {
+        id: TrackedId(3u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_DROWNED_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(18u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_EFFECT_AMBIENCE_ID: TrackedData = TrackedData {
+        id: TrackedId(11u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_EFFECT_PARTICLES: TrackedData = TrackedData {
+        id: TrackedId(10u8),
+        r#type: MetaDataType::PARTICLES,
+    };
+    pub const DATA_FROSTBITE_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(19u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_HEALTH_ID: TrackedData = TrackedData {
+        id: TrackedId(9u8),
+        r#type: MetaDataType::FLOAT,
+    };
+    pub const DATA_LIVING_ENTITY_FLAGS: TrackedData = TrackedData {
+        id: TrackedId(8u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_MOB_FLAGS_ID: TrackedData = TrackedData {
+        id: TrackedId(15u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_NO_GRAVITY: TrackedData = TrackedData {
+        id: TrackedId(5u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_POSE: TrackedData = TrackedData {
+        id: TrackedId(6u8),
+        r#type: MetaDataType::POSE,
+    };
+    pub const DATA_SHARED_FLAGS_ID: TrackedData = TrackedData {
+        id: TrackedId(0u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_SILENT: TrackedData = TrackedData {
+        id: TrackedId(4u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_SPECIAL_TYPE_ID: TrackedData = TrackedData {
+        id: TrackedId(17u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_STINGER_COUNT_ID: TrackedData = TrackedData {
+        id: TrackedId(13u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_TICKS_FROZEN: TrackedData = TrackedData {
+        id: TrackedId(7u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const SLEEPING_POS_ID: TrackedData = TrackedData {
+        id: TrackedId(14u8),
+        r#type: MetaDataType::OPTIONAL_BLOCK_POS,
+    };
+    pub const AIR_SUPPLY_ID: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const DATA_AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const ARROW_COUNT_ID: TrackedData = DATA_ARROW_COUNT_ID;
+    pub const DATA_ARROW_COUNT: TrackedData = DATA_ARROW_COUNT_ID;
+    pub const ARROW_COUNT: TrackedData = DATA_ARROW_COUNT_ID;
+    pub const BABY_ID: TrackedData = DATA_BABY_ID;
+    pub const DATA_BABY: TrackedData = DATA_BABY_ID;
+    pub const BABY: TrackedData = DATA_BABY_ID;
+    pub const CUSTOM_NAME: TrackedData = DATA_CUSTOM_NAME;
+    pub const CUSTOM_NAME_VISIBLE: TrackedData = DATA_CUSTOM_NAME_VISIBLE;
+    pub const DROWNED_CONVERSION_ID: TrackedData = DATA_DROWNED_CONVERSION_ID;
+    pub const DATA_DROWNED_CONVERSION: TrackedData = DATA_DROWNED_CONVERSION_ID;
+    pub const DROWNED_CONVERSION: TrackedData = DATA_DROWNED_CONVERSION_ID;
+    pub const EFFECT_AMBIENCE_ID: TrackedData = DATA_EFFECT_AMBIENCE_ID;
+    pub const DATA_EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
+    pub const EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
+    pub const EFFECT_PARTICLES: TrackedData = DATA_EFFECT_PARTICLES;
+    pub const FROSTBITE_CONVERSION_ID: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const DATA_FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const HEALTH_ID: TrackedData = DATA_HEALTH_ID;
+    pub const DATA_HEALTH: TrackedData = DATA_HEALTH_ID;
+    pub const HEALTH: TrackedData = DATA_HEALTH_ID;
+    pub const LIVING_ENTITY_FLAGS: TrackedData = DATA_LIVING_ENTITY_FLAGS;
+    pub const LIVING_FLAGS: TrackedData = DATA_LIVING_ENTITY_FLAGS;
+    pub const MOB_FLAGS_ID: TrackedData = DATA_MOB_FLAGS_ID;
+    pub const DATA_MOB_FLAGS: TrackedData = DATA_MOB_FLAGS_ID;
+    pub const MOB_FLAGS: TrackedData = DATA_MOB_FLAGS_ID;
+    pub const NO_GRAVITY: TrackedData = DATA_NO_GRAVITY;
+    pub const POSE: TrackedData = DATA_POSE;
+    pub const SHARED_FLAGS_ID: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const DATA_SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SILENT: TrackedData = DATA_SILENT;
+    pub const SPECIAL_TYPE_ID: TrackedData = DATA_SPECIAL_TYPE_ID;
+    pub const DATA_SPECIAL_TYPE: TrackedData = DATA_SPECIAL_TYPE_ID;
+    pub const SPECIAL_TYPE: TrackedData = DATA_SPECIAL_TYPE_ID;
+    pub const STINGER_COUNT_ID: TrackedData = DATA_STINGER_COUNT_ID;
+    pub const DATA_STINGER_COUNT: TrackedData = DATA_STINGER_COUNT_ID;
+    pub const STINGER_COUNT: TrackedData = DATA_STINGER_COUNT_ID;
+    pub const TICKS_FROZEN: TrackedData = DATA_TICKS_FROZEN;
+    pub const FROZEN_TICKS: TrackedData = DATA_TICKS_FROZEN;
+    pub const SLEEPING_POS: TrackedData = SLEEPING_POS_ID;
+}
 pub mod ravager {
     use super::*;
     pub const DATA_AIR_SUPPLY_ID: TrackedData = TrackedData {
@@ -18410,6 +18734,60 @@ pub mod text_display {
     pub const DATA_WIDTH: TrackedData = DATA_WIDTH_ID;
     pub const WIDTH: TrackedData = DATA_WIDTH_ID;
 }
+pub mod throwable_ball_projectile {
+    use super::*;
+    pub const DATA_AIR_SUPPLY_ID: TrackedData = TrackedData {
+        id: TrackedId(1u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const DATA_CUSTOM_NAME: TrackedData = TrackedData {
+        id: TrackedId(2u8),
+        r#type: MetaDataType::OPTIONAL_COMPONENT,
+    };
+    pub const DATA_CUSTOM_NAME_VISIBLE: TrackedData = TrackedData {
+        id: TrackedId(3u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_ITEM_STACK: TrackedData = TrackedData {
+        id: TrackedId(8u8),
+        r#type: MetaDataType::ITEM_STACK,
+    };
+    pub const DATA_NO_GRAVITY: TrackedData = TrackedData {
+        id: TrackedId(5u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_POSE: TrackedData = TrackedData {
+        id: TrackedId(6u8),
+        r#type: MetaDataType::POSE,
+    };
+    pub const DATA_SHARED_FLAGS_ID: TrackedData = TrackedData {
+        id: TrackedId(0u8),
+        r#type: MetaDataType::BYTE,
+    };
+    pub const DATA_SILENT: TrackedData = TrackedData {
+        id: TrackedId(4u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
+    pub const DATA_TICKS_FROZEN: TrackedData = TrackedData {
+        id: TrackedId(7u8),
+        r#type: MetaDataType::INT,
+    };
+    pub const AIR_SUPPLY_ID: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const DATA_AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR_SUPPLY: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const AIR: TrackedData = DATA_AIR_SUPPLY_ID;
+    pub const CUSTOM_NAME: TrackedData = DATA_CUSTOM_NAME;
+    pub const CUSTOM_NAME_VISIBLE: TrackedData = DATA_CUSTOM_NAME_VISIBLE;
+    pub const ITEM_STACK: TrackedData = DATA_ITEM_STACK;
+    pub const NO_GRAVITY: TrackedData = DATA_NO_GRAVITY;
+    pub const POSE: TrackedData = DATA_POSE;
+    pub const SHARED_FLAGS_ID: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const DATA_SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SHARED_FLAGS: TrackedData = DATA_SHARED_FLAGS_ID;
+    pub const SILENT: TrackedData = DATA_SILENT;
+    pub const TICKS_FROZEN: TrackedData = DATA_TICKS_FROZEN;
+    pub const FROZEN_TICKS: TrackedData = DATA_TICKS_FROZEN;
+}
 pub mod throwable_item_projectile {
     use super::*;
     pub const DATA_AIR_SUPPLY_ID: TrackedData = TrackedData {
@@ -21004,6 +21382,10 @@ pub mod zombie {
         id: TrackedId(10u8),
         r#type: MetaDataType::PARTICLES,
     };
+    pub const DATA_FROSTBITE_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(19u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
     pub const DATA_HEALTH_ID: TrackedData = TrackedData {
         id: TrackedId(9u8),
         r#type: MetaDataType::FLOAT,
@@ -21067,6 +21449,9 @@ pub mod zombie {
     pub const DATA_EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_PARTICLES: TrackedData = DATA_EFFECT_PARTICLES;
+    pub const FROSTBITE_CONVERSION_ID: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const DATA_FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
     pub const HEALTH_ID: TrackedData = DATA_HEALTH_ID;
     pub const DATA_HEALTH: TrackedData = DATA_HEALTH_ID;
     pub const HEALTH: TrackedData = DATA_HEALTH_ID;
@@ -21360,7 +21745,7 @@ pub mod zombie_villager {
         r#type: MetaDataType::BOOLEAN,
     };
     pub const DATA_CONVERTING_ID: TrackedData = TrackedData {
-        id: TrackedId(19u8),
+        id: TrackedId(20u8),
         r#type: MetaDataType::BOOLEAN,
     };
     pub const DATA_CUSTOM_NAME: TrackedData = TrackedData {
@@ -21382,6 +21767,10 @@ pub mod zombie_villager {
     pub const DATA_EFFECT_PARTICLES: TrackedData = TrackedData {
         id: TrackedId(10u8),
         r#type: MetaDataType::PARTICLES,
+    };
+    pub const DATA_FROSTBITE_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(19u8),
+        r#type: MetaDataType::BOOLEAN,
     };
     pub const DATA_HEALTH_ID: TrackedData = TrackedData {
         id: TrackedId(9u8),
@@ -21424,11 +21813,11 @@ pub mod zombie_villager {
         r#type: MetaDataType::INT,
     };
     pub const DATA_VILLAGER_DATA: TrackedData = TrackedData {
-        id: TrackedId(20u8),
+        id: TrackedId(21u8),
         r#type: MetaDataType::VILLAGER_DATA,
     };
     pub const DATA_VILLAGER_DATA_FINALIZED: TrackedData = TrackedData {
-        id: TrackedId(21u8),
+        id: TrackedId(22u8),
         r#type: MetaDataType::BOOLEAN,
     };
     pub const SLEEPING_POS_ID: TrackedData = TrackedData {
@@ -21457,6 +21846,9 @@ pub mod zombie_villager {
     pub const DATA_EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_PARTICLES: TrackedData = DATA_EFFECT_PARTICLES;
+    pub const FROSTBITE_CONVERSION_ID: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const DATA_FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
     pub const HEALTH_ID: TrackedData = DATA_HEALTH_ID;
     pub const DATA_HEALTH: TrackedData = DATA_HEALTH_ID;
     pub const HEALTH: TrackedData = DATA_HEALTH_ID;
@@ -21517,6 +21909,10 @@ pub mod zombified_piglin {
         id: TrackedId(10u8),
         r#type: MetaDataType::PARTICLES,
     };
+    pub const DATA_FROSTBITE_CONVERSION_ID: TrackedData = TrackedData {
+        id: TrackedId(19u8),
+        r#type: MetaDataType::BOOLEAN,
+    };
     pub const DATA_HEALTH_ID: TrackedData = TrackedData {
         id: TrackedId(9u8),
         r#type: MetaDataType::FLOAT,
@@ -21580,6 +21976,9 @@ pub mod zombified_piglin {
     pub const DATA_EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_AMBIENCE: TrackedData = DATA_EFFECT_AMBIENCE_ID;
     pub const EFFECT_PARTICLES: TrackedData = DATA_EFFECT_PARTICLES;
+    pub const FROSTBITE_CONVERSION_ID: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const DATA_FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
+    pub const FROSTBITE_CONVERSION: TrackedData = DATA_FROSTBITE_CONVERSION_ID;
     pub const HEALTH_ID: TrackedData = DATA_HEALTH_ID;
     pub const DATA_HEALTH: TrackedData = DATA_HEALTH_ID;
     pub const HEALTH: TrackedData = DATA_HEALTH_ID;

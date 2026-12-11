@@ -34,6 +34,22 @@ pub trait MobCast<'a>: Sized {
     fn from_mob_owned(mob: Mob) -> Option<Self>;
 }
 
+enum MobHandle<'a> {
+    Borrowed(&'a Mob),
+    Owned(Mob),
+}
+
+impl Deref for MobHandle<'_> {
+    type Target = Mob;
+
+    fn deref(&self) -> &Mob {
+        match self {
+            Self::Borrowed(mob) => mob,
+            Self::Owned(mob) => mob,
+        }
+    }
+}
+
 macro_rules! define_mob_wrapper {
     (
         $(#[$meta:meta])*
@@ -41,8 +57,7 @@ macro_rules! define_mob_wrapper {
     ) => {
         $(#[$meta])*
         pub struct $name<'a> {
-            mob: &'a Mob,
-            _owned: Option<Mob>,
+            mob: MobHandle<'a>,
         }
 
         impl<'a> $name<'a> {
@@ -50,7 +65,7 @@ macro_rules! define_mob_wrapper {
             #[must_use]
             pub fn from_mob(mob: &'a Mob) -> Option<Self> {
                 if matches!(mob.get_mob_data(), MobData::$variant(_)) {
-                    Some(Self { mob, _owned: None })
+                    Some(Self { mob: MobHandle::Borrowed(mob) })
                 } else {
                     None
                 }
@@ -72,12 +87,7 @@ macro_rules! define_mob_wrapper {
 
             fn from_mob_owned(mob: Mob) -> Option<Self> {
                 if matches!(mob.get_mob_data(), MobData::$variant(_)) {
-                    // Safe reference extension to the owned Mob
-                    let mob_ref = unsafe { &*(&mob as *const Mob) };
-                    Some(Self {
-                        mob: mob_ref,
-                        _owned: Some(mob),
-                    })
+                    Some(Self { mob: MobHandle::Owned(mob) })
                 } else {
                     None
                 }
@@ -102,7 +112,7 @@ macro_rules! define_mob_wrapper {
             type Target = Mob;
 
             fn deref(&self) -> &Self::Target {
-                self.mob
+                &self.mob
             }
         }
 
@@ -153,7 +163,7 @@ define_mob_wrapper!(
     SheepData
 );
 
-impl<'a> Sheep<'a> {
+impl Sheep<'_> {
     /// Gets the fleece dye color of this sheep.
     #[must_use]
     pub fn get_color(&self) -> DyeColor {
@@ -190,7 +200,7 @@ define_mob_wrapper!(
     WolfData
 );
 
-impl<'a> Wolf<'a> {
+impl Wolf<'_> {
     /// Returns whether this wolf is tamed.
     #[must_use]
     pub fn is_tamed(&self) -> bool {
@@ -255,7 +265,7 @@ define_mob_wrapper!(
     CatData
 );
 
-impl<'a> Cat<'a> {
+impl Cat<'_> {
     /// Returns whether this cat is tamed.
     #[must_use]
     pub fn is_tamed(&self) -> bool {
@@ -320,7 +330,7 @@ define_mob_wrapper!(
     VillagerData
 );
 
-impl<'a> Villager<'a> {
+impl Villager<'_> {
     /// Gets the profession of this villager.
     #[must_use]
     pub fn get_profession(&self) -> VillagerProfession {
@@ -372,7 +382,7 @@ define_mob_wrapper!(
     CreeperData
 );
 
-impl<'a> Creeper<'a> {
+impl Creeper<'_> {
     /// Returns whether this creeper is charged (struck by lightning).
     #[must_use]
     pub fn is_powered(&self) -> bool {
@@ -437,7 +447,7 @@ define_mob_wrapper!(
     SlimeData
 );
 
-impl<'a> Slime<'a> {
+impl Slime<'_> {
     /// Gets the size scale of this slime.
     #[must_use]
     pub fn get_size(&self) -> i32 {
@@ -460,7 +470,7 @@ define_mob_wrapper!(
     EndermanData
 );
 
-impl<'a> Enderman<'a> {
+impl Enderman<'_> {
     /// Gets the numerical block state ID carried by this enderman, if any.
     #[must_use]
     pub fn get_carried_block(&self) -> Option<u16> {
@@ -495,7 +505,7 @@ define_mob_wrapper!(
     IronGolemData
 );
 
-impl<'a> IronGolem<'a> {
+impl IronGolem<'_> {
     /// Returns whether this iron golem was created by a player.
     #[must_use]
     pub fn is_player_created(&self) -> bool {
@@ -518,7 +528,7 @@ define_mob_wrapper!(
     FoxData
 );
 
-impl<'a> Fox<'a> {
+impl Fox<'_> {
     /// Returns whether this fox is sitting.
     #[must_use]
     pub fn is_sitting(&self) -> bool {
@@ -569,7 +579,7 @@ define_mob_wrapper!(
     ShulkerData
 );
 
-impl<'a> Shulker<'a> {
+impl Shulker<'_> {
     /// Gets the attached block direction of this shulker.
     #[must_use]
     pub fn get_attached_face(&self) -> BlockDirection {
@@ -621,7 +631,7 @@ define_mob_wrapper!(
     ZombieData
 );
 
-impl<'a> Zombie<'a> {
+impl Zombie<'_> {
     /// Returns whether this zombie is a baby.
     #[must_use]
     pub fn is_baby(&self) -> bool {
@@ -658,7 +668,24 @@ define_mob_wrapper!(
     AgeableData
 );
 
-impl<'a> Ageable<'a> {
+impl AgeableData {
+    const fn update_age(&mut self, age: i32) {
+        self.age = age;
+        self.is_baby = age < 0;
+    }
+
+    const fn update_baby(&mut self, baby: bool) {
+        const BABY_START_AGE: i32 = -24_000;
+        let age = match (baby, self.age) {
+            (true, 0..) => BABY_START_AGE,
+            (false, ..0) => 0,
+            (_, age) => age,
+        };
+        self.update_age(age);
+    }
+}
+
+impl Ageable<'_> {
     /// Returns whether this animal is a baby.
     #[must_use]
     pub fn is_baby(&self) -> bool {
@@ -668,7 +695,7 @@ impl<'a> Ageable<'a> {
     /// Sets whether this animal is a baby.
     pub fn set_baby(&self, baby: bool) {
         if let Some(mut data) = self.get_data() {
-            data.is_baby = baby;
+            data.update_baby(baby);
             self.set_data(data);
         }
     }
@@ -682,7 +709,7 @@ impl<'a> Ageable<'a> {
     /// Sets the age of this animal in ticks.
     pub fn set_age(&self, age: i32) {
         if let Some(mut data) = self.get_data() {
-            data.age = age;
+            data.update_age(age);
             self.set_data(data);
         }
     }
@@ -709,5 +736,38 @@ impl EntityCastExt for Entity {
 impl EntityCastExt for LivingEntity {
     fn cast<'a, T: MobCast<'a>>(&'a self) -> Option<T> {
         T::from_living(self)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AgeableData;
+
+    #[test]
+    fn age_and_baby_flag_stay_in_sync() {
+        let mut data = AgeableData {
+            is_baby: true,
+            age: -100,
+            in_love_ticks: 20,
+        };
+
+        data.update_baby(true);
+        assert_eq!((data.is_baby, data.age), (true, -100));
+        data.update_baby(false);
+        assert_eq!((data.is_baby, data.age), (false, 0));
+
+        data.update_baby(true);
+        assert_eq!((data.is_baby, data.age), (true, -24_000));
+        data.update_age(0);
+        assert_eq!((data.is_baby, data.age), (false, 0));
+        data.update_age(-5);
+        assert_eq!((data.is_baby, data.age), (true, -5));
+
+        data.update_age(20);
+        data.update_baby(false);
+        assert_eq!(
+            (data.is_baby, data.age, data.in_love_ticks),
+            (false, 20, 20)
+        );
     }
 }

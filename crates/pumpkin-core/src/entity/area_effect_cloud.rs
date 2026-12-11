@@ -158,6 +158,7 @@ impl EntityBase for AreaEffectCloudEntity {
     fn piston_push_reaction(&self) -> PistonBehavior {
         PistonBehavior::Ignore
     }
+    fn do_water_splash_effect(&self, _caller: &dyn EntityBase) {}
 
     fn init_data_tracker(&self) {
         // Send initial radius and particle (color) so clients render correctly

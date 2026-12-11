@@ -249,6 +249,9 @@ pub struct StatusResponse {
     pub favicon: Option<String>,
     /// Whether players are forced to use secure chat.
     pub enforce_secure_chat: bool,
+    /// Contact details for the server operator. (Optional)
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contact: Option<String>,
 }
 #[derive(Clone, serde::Serialize)]
 pub struct Version {

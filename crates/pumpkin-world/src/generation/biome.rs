@@ -130,7 +130,7 @@ fn cell_offsets(seed: i64, x: i32, y: i32, z: i32) -> CellOffsets {
 }
 
 // A random offset (+/- 0.0-0.8ish) for one corner of a biome cell
-const fn corner_offset(seed: i64, x: i32, y: i32, z: i32) -> [f64; 3] {
+pub const fn corner_offset(seed: i64, x: i32, y: i32, z: i32) -> [f64; 3] {
     let mix = salt_mix(seed, x as i64);
     let mix = salt_mix(mix, y as i64);
     let mix = salt_mix(mix, z as i64);

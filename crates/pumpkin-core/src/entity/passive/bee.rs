@@ -25,6 +25,7 @@ use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::custom_sound::CustomSound;
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
@@ -380,8 +381,8 @@ impl Mob for BeeEntity {
         Some(self)
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        if self.get_entity().world.load().get_block_state(pos).is_air() {
+    fn get_walk_target_value_in(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if level.get_block_state(pos).is_air() {
             10.0
         } else {
             0.0

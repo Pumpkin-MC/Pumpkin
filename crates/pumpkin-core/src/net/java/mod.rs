@@ -398,6 +398,7 @@ impl JavaClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
+        let level = player.world().level.clone();
         let (tx, rx) = oneshot::channel();
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
@@ -410,8 +411,9 @@ impl JavaClient {
                     serialized.push((pos, None));
                     continue;
                 }
-                if let Err(err) =
-                    CChunkData(&chunk).write_packet_data(&mut buf, &CURRENT_MC_VERSION)
+                let biomes = chunk_data::section_biomes(&chunk, &level);
+                if let Err(err) = CChunkData::new(&chunk, &biomes)
+                    .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
                 {
                     error!("Failed to write chunk data: {err:?}");
                     serialized.push((pos, None));

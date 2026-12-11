@@ -2018,7 +2018,7 @@ mod tests {
         let mut bytes = Vec::new();
 
         metadata
-            .write(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .write(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         assert_eq!(bytes, [19, 18, 2, 9, 1]);
@@ -2059,7 +2059,7 @@ mod tests {
         let mut bytes = Vec::new();
 
         metadata
-            .write(&mut bytes, &JavaMinecraftVersion::V_26_3)
+            .write(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         assert_eq!(bytes, [18, 1, 40]);

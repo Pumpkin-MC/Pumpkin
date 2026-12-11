@@ -165,11 +165,11 @@ mod tests {
         };
 
         let mut buf = Vec::new();
-        raw.write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_3)
+        raw.write_packet_data(&mut buf, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         let mut slice = buf.as_slice();
-        let decoded = SSetStructureBlock::read(&mut slice, &JavaMinecraftVersion::V_26_3).unwrap();
+        let decoded = SSetStructureBlock::read(&mut slice, &JavaMinecraftVersion::V_26_4).unwrap();
         assert!(slice.is_empty());
         assert_eq!(decoded.location, BlockPos::new(10, 64, -5));
         assert_eq!(decoded.offset_x, -48);

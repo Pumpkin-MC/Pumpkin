@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
 
+use crate::carver::value_to_float_provider;
 use crate::placed_feature::{
     value_to_block_direction, value_to_block_predicate, value_to_block_state,
     value_to_block_state_codec, value_to_height_provider, value_to_int_provider,
@@ -114,7 +115,7 @@ pub fn build() -> TokenStream {
                 MatchingBlockTagPredicate, MatchingBlocksBlockPredicate, MatchingBlocksWrapper,
                 MatchingFluidsBlockPredicate, NotBlockPredicate, OffsetBlocksBlockPredicate,
                 ReplaceableBlockPredicate, SolidBlockPredicate, WouldSurviveBlockPredicate,
-                HeightRangeBlockPredicate,
+                HeightRangeBlockPredicate, BelowHeightmapBlockPredicate,
             };
             use crate::generation::height_provider::{
                 HeightProvider, TrapezoidHeightProvider, UniformHeightProvider,
@@ -229,7 +230,16 @@ pub fn build() -> TokenStream {
             use pumpkin_data::{Block, BlockDirection};
             use pumpkin_util::math::vector3::Vector3;
             use pumpkin_util::HeightMap;
-            use crate::generation::feature::features::drip_stone::small::SmallDripstoneFeature;
+            use crate::generation::feature::features::speleothem::{
+                BaseBlockTransformer,
+                cluster::{PlacementMode, PlacementOptions, SpeleothemClusterFeature},
+                large::LargeSpeleothemFeature,
+                single::SpeleothemFeature,
+            };
+            use pumpkin_util::math::float_provider::{
+                ClampedNormalFloatProvider, FloatProvider, NormalFloatProvider,
+                TrapezoidFloatProvider, UniformFloatProvider,
+            };
             let mut map = std::collections::HashMap::new();
             #(#entries)*
             map
@@ -353,7 +363,7 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             }
         }
         "minecraft:spring_feature" => {
-            let state = value_to_block_state(&config["state"]);
+            let state = value_to_block_state(&fluid_state_to_legacy_block(&config["state"]));
             let req = config["requires_block_below"].as_bool().unwrap_or(true);
             let rock = config["rock_count"].as_i64().unwrap_or(4) as i32;
             let hole = config["hole_count"].as_i64().unwrap_or(1) as i32;
@@ -532,18 +542,26 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             quote! { ConfiguredFeature::Tree(Box::new(#tree)) }
         }
         "minecraft:pointed_dripstone" | "minecraft:speleothem" => {
-            let taller = config["chance_of_taller_dripstone"].as_f64().unwrap_or(0.2) as f32;
-            let dir_spread = config["chance_of_directional_spread"]
+            let base_block = value_to_block_ref(&config["base_block"]);
+            let pointed_block = value_to_block_ref(&config["pointed_block"]);
+            let replaceable_blocks = value_to_block_list(&config["replaceable_blocks"]);
+            let taller = config["chance_of_taller_generation"]
+                .as_f64()
+                .unwrap_or(0.2) as f32;
+            let directional_spread = config["chance_of_directional_spread"]
                 .as_f64()
                 .unwrap_or(0.7) as f32;
             let r2 = config["chance_of_spread_radius2"].as_f64().unwrap_or(0.5) as f32;
             let r3 = config["chance_of_spread_radius3"].as_f64().unwrap_or(0.5) as f32;
             quote! {
-                ConfiguredFeature::PointedDripstone(SmallDripstoneFeature {
-                    taller_dripstone: #taller,
-                    directional_spread: #dir_spread,
-                    spread_radius2: #r2,
-                    spread_radius3: #r3,
+                ConfiguredFeature::Speleothem(SpeleothemFeature {
+                    base_block: #base_block,
+                    pointed_block: #pointed_block,
+                    replaceable_blocks: #replaceable_blocks,
+                    chance_of_taller_generation: #taller,
+                    chance_of_directional_spread: #directional_spread,
+                    chance_of_spread_radius2: #r2,
+                    chance_of_spread_radius3: #r3,
                 })
             }
         }
@@ -1001,7 +1019,63 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
             quote! { ConfiguredFeature::BonusChest(crate::generation::feature::features::bonus_chest::BonusChestFeature {}) }
         }
         "minecraft:dripstone_cluster" | "minecraft:speleothem_cluster" => {
-            quote! { ConfiguredFeature::DripstoneCluster(crate::generation::feature::features::drip_stone::cluster::DripstoneClusterFeature {}) }
+            let base_block = value_to_block_ref(&config["base_block"]);
+            let pointed_block = value_to_block_ref(&config["pointed_block"]);
+            let replaceable_blocks = value_to_block_list(&config["replaceable_blocks"]);
+            let search_range = config["floor_to_ceiling_search_range"].as_i64().unwrap() as i32;
+            let height = value_to_int_provider(&config["height"]);
+            let radius = value_to_int_provider(&config["radius"]);
+            let height_diff = config["max_stalagmite_stalactite_height_diff"]
+                .as_i64()
+                .unwrap() as i32;
+            let height_deviation = config["height_deviation"].as_i64().unwrap() as i32;
+            let layer_thickness =
+                value_to_int_provider(&config["speleothem_block_layer_thickness"]);
+            let density = value_to_float_provider(&config["density"]);
+            let wetness = value_to_float_provider(&config["wetness"]);
+            let chance_at_max = config["chance_of_speleothem_at_max_distance_from_center"]
+                .as_f64()
+                .unwrap() as f32;
+            let edge_distance = config["max_distance_from_edge_affecting_chance_of_speleothem"]
+                .as_i64()
+                .unwrap() as i32;
+            let center_distance = config["max_distance_from_center_affecting_height_bias"]
+                .as_i64()
+                .unwrap() as i32;
+            let options = &config["placement_options"];
+            let placement_mode = match options["placement_mode"].as_str() {
+                Some("floor_only") => quote! { PlacementMode::FloorOnly },
+                Some("ceiling_only") => quote! { PlacementMode::CeilingOnly },
+                _ => quote! { PlacementMode::FloorAndCeiling },
+            };
+            let transformer = match options["base_block_transformer"].as_str() {
+                Some("set_attached") => quote! { BaseBlockTransformer::SetAttached },
+                _ => quote! { BaseBlockTransformer::None },
+            };
+            let allow_water = options["allow_water_placement"].as_bool().unwrap_or(true);
+            quote! {
+                ConfiguredFeature::SpeleothemCluster(Box::new(SpeleothemClusterFeature {
+                    base_block: #base_block,
+                    pointed_block: #pointed_block,
+                    replaceable_blocks: #replaceable_blocks,
+                    floor_to_ceiling_search_range: #search_range,
+                    height: #height,
+                    radius: #radius,
+                    max_stalagmite_stalactite_height_diff: #height_diff,
+                    height_deviation: #height_deviation,
+                    speleothem_block_layer_thickness: #layer_thickness,
+                    density: #density,
+                    wetness: #wetness,
+                    chance_of_speleothem_at_max_distance_from_center: #chance_at_max,
+                    max_distance_from_edge_affecting_chance_of_speleothem: #edge_distance,
+                    max_distance_from_center_affecting_height_bias: #center_distance,
+                    placement_options: PlacementOptions {
+                        placement_mode: #placement_mode,
+                        base_block_transformer: #transformer,
+                        allow_water_placement: #allow_water,
+                    },
+                }))
+            }
         }
         "minecraft:sequence" => {
             quote! { ConfiguredFeature::NoOp }
@@ -1037,8 +1111,71 @@ pub fn value_to_configured_feature(v: &Value) -> TokenStream {
                 )
             }
         }
-        "minecraft:large_dripstone" => {
-            quote! { ConfiguredFeature::LargeDripstone(crate::generation::feature::features::drip_stone::large::LargeDripstoneFeature {}) }
+        "minecraft:large_speleothem" => {
+            let base_block = value_to_block_ref(&config["base_block"]);
+            let replaceable_blocks = value_to_block_list(&config["replaceable_blocks"]);
+            let search_range = config["floor_to_ceiling_search_range"]
+                .as_i64()
+                .unwrap_or(30) as i32;
+            let column_radius = value_to_int_provider(&config["column_radius"]);
+            let height_scale = value_to_float_provider(&config["height_scale"]);
+            let ratio = config["max_column_radius_to_cave_height_ratio"]
+                .as_f64()
+                .unwrap() as f32;
+            let stalactite_bluntness = value_to_float_provider(&config["stalactite_bluntness"]);
+            let stalagmite_bluntness = value_to_float_provider(&config["stalagmite_bluntness"]);
+            let wind_speed = value_to_float_provider(&config["wind_speed"]);
+            let min_radius_for_wind = config["min_radius_for_wind"].as_i64().unwrap() as i32;
+            let min_bluntness_for_wind = config["min_bluntness_for_wind"].as_f64().unwrap() as f32;
+            quote! {
+                ConfiguredFeature::LargeSpeleothem(Box::new(LargeSpeleothemFeature {
+                    base_block: #base_block,
+                    replaceable_blocks: #replaceable_blocks,
+                    floor_to_ceiling_search_range: #search_range,
+                    column_radius: #column_radius,
+                    height_scale: #height_scale,
+                    max_column_radius_to_cave_height_ratio: #ratio,
+                    stalactite_bluntness: #stalactite_bluntness,
+                    stalagmite_bluntness: #stalagmite_bluntness,
+                    wind_speed: #wind_speed,
+                    min_radius_for_wind: #min_radius_for_wind,
+                    min_bluntness_for_wind: #min_bluntness_for_wind,
+                }))
+            }
+        }
+        "minecraft:crevasse" => {
+            let max_width = config["max_width"].as_i64().unwrap() as i32;
+            let max_length = config["max_length"].as_i64().unwrap() as i32;
+            let min_footprint = config["min_footprint"].as_i64().unwrap() as i32;
+            let cursor_range = config["cursor_surface_search_range"].as_i64().unwrap() as i32;
+            let column_range = config["column_surface_search_range"].as_i64().unwrap() as i32;
+            let twistiness = config["twistiness"].as_f64().unwrap() as f32;
+            let tapering = config["tapering"].as_f64().unwrap() as f32;
+            let turn_factor = config["turn_factor"].as_f64().unwrap() as f32;
+            let carve_depth = value_to_int_provider(&config["carve_depth"]);
+            let fill_depth = value_to_int_provider(&config["fill_depth"]);
+            let surface_block = value_to_block_state_provider(&config["surface_block"]);
+            let fill_block = value_to_block_state_provider(&config["fill_block"]);
+            let carvable_blocks = value_to_block_predicate(&config["carvable_blocks"]);
+            let acceptable_barrier = value_to_block_predicate(&config["acceptable_barrier"]);
+            quote! {
+                ConfiguredFeature::Crevasse(Box::new(crate::generation::feature::features::crevasse::CrevasseFeature {
+                    max_width: #max_width,
+                    max_length: #max_length,
+                    min_footprint: #min_footprint,
+                    cursor_surface_search_range: #cursor_range,
+                    column_surface_search_range: #column_range,
+                    twistiness: #twistiness,
+                    tapering: #tapering,
+                    turn_factor: #turn_factor,
+                    carve_depth: #carve_depth,
+                    fill_depth: #fill_depth,
+                    surface_block: #surface_block,
+                    fill_block: #fill_block,
+                    carvable_blocks: #carvable_blocks,
+                    acceptable_barrier: #acceptable_barrier,
+                }))
+            }
         }
         "minecraft:sculk_patch" => {
             let charge_count = config["charge_count"].as_u64().unwrap() as i32;
@@ -1471,6 +1608,26 @@ fn value_to_rule_test(v: &Value) -> TokenStream {
     }
 }
 
+fn fluid_state_to_legacy_block(fluid: &Value) -> Value {
+    let prop = |key: &str| fluid["properties"].get(key).and_then(Value::as_str);
+    let level = if prop("source") == Some("true") {
+        0
+    } else {
+        let amount: i64 = prop("level").and_then(|l| l.parse().ok()).unwrap_or(8);
+        let falling_offset = if prop("falling") == Some("true") {
+            8
+        } else {
+            0
+        };
+        8 - amount.min(8) + falling_offset
+    };
+    let id = fluid["id"]
+        .as_str()
+        .expect("fluid state id")
+        .replace("flowing_", "");
+    serde_json::json!({ "id": id, "properties": { "level": level.to_string() } })
+}
+
 /// Converts a block-list JSON value (string or array) into a `BlockWrapper` token stream.
 ///
 /// # Arguments
@@ -1577,6 +1734,24 @@ fn value_to_root_placer(v: &Value) -> TokenStream {
             quote! { compile_error!(#msg) }
         }
     }
+}
+
+fn value_to_block_ref(v: &Value) -> TokenStream {
+    let name = v
+        .as_str()
+        .or_else(|| {
+            v.get("Name")
+                .or_else(|| v.get("id"))
+                .and_then(Value::as_str)
+        })
+        .unwrap();
+    let ident = format_ident!(
+        "{}",
+        name.strip_prefix("minecraft:")
+            .unwrap_or(name)
+            .to_uppercase()
+    );
+    quote! { &pumpkin_data::Block::#ident }
 }
 
 fn value_to_block_list(v: &Value) -> TokenStream {

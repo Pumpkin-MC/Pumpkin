@@ -1,62 +1,66 @@
-/// Allows the plugin to perform DNS resolution.
+/// DNS resolution
 pub const NETWORK_DNS: &str = "network.dns";
 
-/// Allows the plugin to use TCP sockets.
+/// TCP Sockets
 pub const NETWORK_TCP: &str = "network.tcp";
 
-/// Allows the plugin to use UDP sockets.
+/// UDP Sockets
 pub const NETWORK_UDP: &str = "network.udp";
 
-/// Allows the plugin to initiate TCP connections.
+/// TCP Connections
 pub const NETWORK_TCP_CONNECT: &str = "network.tcp.connect";
 
-/// Allows the plugin to bind TCP listeners (accept inbound connections).
+/// Bind incoming connections over TCP
 pub const NETWORK_TCP_BIND: &str = "network.tcp.bind";
 
-/// Allows the plugin to send and receive UDP packets to specific destinations.
+/// Send / Receive UDP Packets
 pub const NETWORK_UDP_CONNECT: &str = "network.udp.connect";
 
-/// Allows the plugin to bind UDP sockets to local ports.
+/// Bind UDP Sockets to ports
 pub const NETWORK_UDP_BIND: &str = "network.udp.bind";
 
-/// Allows the plugin to send datagram on non-connected UDP socket.
+/// Send a datagram on a non-connected UDP socket
 pub const NETWORK_UDP_OUTGOING_DATAGRAM: &str = "network.udp.outgoingdatagram";
 
-/// Restricts all networking permissions to loopback addresses (localhost) only.
+/// Restrict to localhost only
 pub const NETWORK_LOOPBACK: &str = "network.loopback";
 
-/// Allows the plugin to make outbound TCP/UDP connections.
-/// **Warning:** This is a powerful permission.
+/// Outbound TCP/UDP connections
+/// > **Warning:** This is a powerful permission
 pub const NETWORK_OUTBOUND: &str = "network.outbound";
 
-/// Allows the plugin to make outbound HTTP connections.
+/// Outbound HTTP connections
 ///
-/// This is separate from `network.outbound`. This allows the use of `wasi:http`; the other allows the more powerful `wasi:sockets`.
+/// Separate from `network.outbound`; uses `wasi:http`
 pub const HTTP_OUTBOUND: &str = "http.outbound";
 
-/// Allows the plugin to read files within its own data folder (`plugins/data/<name>`).
+/// Read files within its own data folder (`plugins/data/<name>`)
 pub const FS_READ_DATA: &str = "fs.read.data";
 
-/// Allows the plugin to write (and read) files within its own data folder (`plugins/data/<name>`).
+/// Write (and read) files within its own data folder (`plugins/data/<name>`)
 ///
-/// Note that this permission also implies `FS_READ_DATA`
+/// > This permission also implies `FS_READ_DATA`
 pub const FS_WRITE_DATA: &str = "fs.write.data";
 
-/// Allows the plugin to read all environment variables.
+/// Read all environment variables
 pub const SYS_ENV: &str = "sys.env";
 
-/// Allows the plugin to read specific environment variables.
-/// Used with a prefix like "sys.env.PATH".
+/// Read specific environment variables
+///
+/// Used with a prefix like "sys.env.PATH"
 pub const SYS_ENV_PREFIX: &str = "sys.env.";
 
-/// Allows the plugin to read system information (CPU, Memory, OS).
+/// Read system information (CPU, Memory, OS)
 pub const SYS_INFO: &str = "sys.info";
 
-/// Allows the plugin to read CPU information.
+/// Read CPU information
 pub const SYS_INFO_CPU: &str = "sys.info.cpu";
 
-/// Allows the plugin to read RAM information.
+/// Read RAM information
 pub const SYS_INFO_RAM: &str = "sys.info.ram";
 
-/// Allows the plugin to read OS information.
+/// Read OS information
 pub const SYS_INFO_OS: &str = "sys.info.os";
+
+/// Initiate a server shutdown
+pub const SERVER_SHUTDOWN: &str = "server.shutdown";

@@ -16,8 +16,9 @@ use pumpkin_data::{item_stack::ItemStack, screen::WindowType};
 
 use crate::{
     player::player_inventory::PlayerInventory,
-    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour},
+    screen_handler::{InventoryPlayer, ScreenHandler, ScreenHandlerBehaviour, ScreenProperty},
     slot::NormalSlot,
+    window_property::PropertyDelegate,
 };
 
 /// Creates a generic 9x3 container (single chest).
@@ -38,6 +39,26 @@ pub fn create_generic_9x3(
         9,
         player.is_spectator(),
     )
+}
+
+pub fn create_jukebox(
+    sync_id: u8,
+    player_inventory: &Arc<PlayerInventory>,
+    inventory: Arc<dyn Inventory>,
+    player: &dyn InventoryPlayer,
+    jukebox_data: Arc<dyn PropertyDelegate>,
+) -> GenericContainerScreenHandler {
+    let mut handler = GenericContainerScreenHandler::new(
+        WindowType::Jukebox,
+        sync_id,
+        player_inventory,
+        inventory,
+        3,
+        9,
+        player.is_spectator(),
+    );
+    handler.add_property(ScreenProperty::new(jukebox_data, 0));
+    handler
 }
 
 /// Creates a generic 9x6 container (double chest).
@@ -113,6 +134,7 @@ pub struct GenericContainerScreenHandler {
     pub columns: u8,
     /// Whether the opener is in spectator mode.
     pub is_spectator: bool,
+    viewer_registered: bool,
     /// Core screen handler behavior (slots, sync ID, listeners).
     behaviour: ScreenHandlerBehaviour,
 }
@@ -142,6 +164,7 @@ impl GenericContainerScreenHandler {
             rows,
             columns,
             is_spectator,
+            viewer_registered: !is_spectator,
             behaviour: ScreenHandlerBehaviour::new(sync_id, Some(screen_type)),
         };
 
@@ -188,7 +211,7 @@ impl ScreenHandler for GenericContainerScreenHandler {
 
     fn on_closed(&mut self, player: &dyn InventoryPlayer) {
         self.default_on_closed(player);
-        if !self.is_spectator && !player.is_spectator() {
+        if std::mem::take(&mut self.viewer_registered) {
             self.inventory.on_close();
         }
     }

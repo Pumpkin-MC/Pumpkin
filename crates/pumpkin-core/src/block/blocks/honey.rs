@@ -144,11 +144,13 @@ impl BlockBehaviour for HoneyBlock {
             .send_entity_status(base, EntityStatus::HoneyJump, ActorEventID::None);
         if entity.cause_fall_damage(entity, args.fall_distance, 0.2) {
             let sound_type = args.block.default_state.get_sound_type();
-            entity.play_entity_sound(
-                sound_type.fall_sound,
-                sound_type.volume * 0.5,
-                sound_type.pitch * 0.75,
-            );
+            if let Some(fall_sound) = sound_type.fall_sound {
+                entity.play_entity_sound(
+                    fall_sound,
+                    sound_type.volume * 0.5,
+                    sound_type.pitch * 0.75,
+                );
+            }
         }
     }
 

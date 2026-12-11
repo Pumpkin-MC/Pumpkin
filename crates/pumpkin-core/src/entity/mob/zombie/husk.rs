@@ -136,6 +136,8 @@ impl Mob for HuskEntity {
     fn post_tick(&self) {
         self.entity
             .tick_drowning(self, &EntityType::ZOMBIE, WorldEvent::SoundHuskToZombie);
+        self.entity
+            .tick_freezing(self, &EntityType::ZOMBIE, WorldEvent::SoundHuskToZombie);
     }
 
     fn populate_default_equipment_slots(
