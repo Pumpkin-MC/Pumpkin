@@ -1,8 +1,6 @@
 use crate::support::protocol::position;
 use pumpkin_plugin_api::Context;
-use pumpkin_plugin_api::events::{
-    HangingBreakByEntityEvent, HangingBreakEvent, HangingPlaceEvent,
-};
+use pumpkin_plugin_api::events::{HangingBreakByEntityEvent, HangingBreakEvent, HangingPlaceEvent};
 use serde_json::json;
 
 world_event!(
