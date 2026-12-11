@@ -32,6 +32,7 @@ use pumpkin_util::text::TextComponent;
 use rand::RngExt;
 
 use crate::block::blocks::redstone::block_receives_redstone_power;
+use crate::enchantment::effects::EnchantmentEntityEffectExt;
 use crate::entity::ageable::{AgeableData, AgeableMob, get_speed_up_seconds_when_feeding};
 use crate::entity::ai::control::look_control::LookControl;
 use crate::entity::ai::control::{Control, LookControlTrait, MoveControlTrait};
@@ -55,6 +56,7 @@ use crate::entity::{Entity, EntityBase};
 use crate::plugin::api::events::player::player_shear_entity::PlayerShearEntityEvent;
 use crate::world::ExplosionInteraction;
 use crate::world::World;
+use crate::world::loot::{LootContextParameters, test_loot_condition};
 
 const PASSENGER_SINK_PER_SIZE: f64 = 0.015_625;
 const PICKUP_TIMER_DURATION: i32 = 100;
@@ -466,6 +468,36 @@ impl SulfurCubeEntity {
                 touched,
             );
         }
+
+        self.run_location_based_effects(matching_archetypes(current).filter(|archetype| {
+            !matching_archetypes(previous).any(|old| std::ptr::eq(old, *archetype))
+        }));
+    }
+
+    fn run_location_based_effects(
+        &self,
+        archetypes: impl Iterator<Item = &'static SulfurCubeArchetype>,
+    ) {
+        let entity = &self.mob_entity.living_entity.entity;
+        let world = entity.world.load_full();
+        let position = entity.pos.load();
+        let params = LootContextParameters {
+            world: Some(&world),
+            this_entity: Some(self),
+            position: Some(position),
+            enchantment_level: Some(1),
+            ..Default::default()
+        };
+        for archetype in archetypes {
+            for effect in archetype.location_based_effects {
+                if effect
+                    .requirements
+                    .is_none_or(|requirements| test_loot_condition(requirements, &params))
+                {
+                    effect.effect.apply(&world, 1, None, Some(entity), position);
+                }
+            }
+        }
     }
 
     pub(crate) fn can_explode(&self) -> bool {
@@ -569,7 +601,7 @@ impl SulfurCubeEntity {
     }
 
     pub(crate) fn equip_item(&self, held_item: &ItemStack) -> bool {
-        if AgeableMob::is_baby(self) {
+        if AgeableMob::is_baby(self) || self.is_primed() {
             return false;
         }
         if self.has_body_item() {
@@ -795,7 +827,7 @@ impl Shearable for SulfurCubeEntity {
     }
 
     fn ready_for_shearing(&self) -> bool {
-        self.has_body_item()
+        self.has_body_item() && !self.is_primed()
     }
 }
 
@@ -822,6 +854,10 @@ impl Mob for SulfurCubeEntity {
 
     fn as_custom_sound(&self) -> Option<&dyn CustomSound> {
         Some(self)
+    }
+
+    fn on_changed_block(&self, _pos: BlockPos) {
+        self.run_location_based_effects(matching_archetypes(&self.body_item()));
     }
 
     fn mob_tick(&self, _caller: &dyn EntityBase) {
@@ -1170,9 +1206,25 @@ impl Mob for SulfurCubeEntity {
         }
 
         self.prime_time(false);
+        let sound_pos = self.get_entity().block_pos.load().to_centered_f64();
+        let mut rng = rand::rng();
         if item.id == Item::FLINT_AND_STEEL.id {
+            world.play_sound_fine(
+                Sound::ItemFlintandsteelUse,
+                SoundCategory::Players,
+                &sound_pos,
+                1.0,
+                rng.random::<f32>().mul_add(0.4, 0.8),
+            );
             let _ = player.damage_item_stack(item_stack, 1);
         } else {
+            world.play_sound_fine(
+                Sound::ItemFirechargeUse,
+                SoundCategory::Blocks,
+                &sound_pos,
+                1.0,
+                (rng.random::<f32>() - rng.random::<f32>()).mul_add(0.2, 1.0),
+            );
             item_stack.decrement_unless_creative(player.gamemode.load(), 1);
         }
         player.increment_stat(StatisticCategory::Used, i32::from(item.id), 1);

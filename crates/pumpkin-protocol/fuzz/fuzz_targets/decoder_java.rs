@@ -178,13 +178,13 @@ fuzz_target!(|data: &[u8]| {
             2 => {
                 let mut aes_key = [0u8; 16];
                 aes_key.copy_from_slice(key);
-                let _ = decoder.set_encryption(&aes_key);
+                let _ = decoder.set_encryption(&aes_key, &aes_key);
             }
             3 => {
                 decoder.set_compression(256);
                 let mut aes_key = [0u8; 16];
                 aes_key.copy_from_slice(key);
-                let _ = decoder.set_encryption(&aes_key);
+                let _ = decoder.set_encryption(&aes_key, &aes_key);
             }
             _ => {}
         }

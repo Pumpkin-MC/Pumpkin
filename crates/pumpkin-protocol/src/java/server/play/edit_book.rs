@@ -116,7 +116,7 @@ mod tests {
     #[test]
     fn accepts_the_maximum_page_count() -> Result<(), ReadingError> {
         let bytes = payload(100, 100);
-        let packet = SEditBook::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_3)?;
+        let packet = SEditBook::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4)?;
         assert_eq!(packet.pages.len(), 100);
         assert_eq!(packet.title, None);
         Ok(())
@@ -135,11 +135,11 @@ mod tests {
         crate::ClientPacket::write_packet_data(
             &packet,
             &mut encoded,
-            &JavaMinecraftVersion::V_26_3,
+            &JavaMinecraftVersion::V_26_4,
         )?;
 
         let mut payload = encoded.as_slice();
-        let decoded = SEditBook::read(&mut payload, &JavaMinecraftVersion::V_26_3)?;
+        let decoded = SEditBook::read(&mut payload, &JavaMinecraftVersion::V_26_4)?;
         assert_eq!(decoded.slot.0, 40);
         assert_eq!(decoded.pages, packet.pages);
         assert_eq!(decoded.title, Some(title.as_str()));
@@ -150,14 +150,14 @@ mod tests {
     #[test]
     fn rejects_too_many_pages_instead_of_truncating() {
         let bytes = payload(101, 100);
-        let result = SEditBook::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_3);
+        let result = SEditBook::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4);
         assert!(matches!(result, Err(ReadingError::TooLarge(_))));
     }
 
     #[test]
     fn rejects_a_negative_page_count() {
         let bytes = [0x00, 0xff, 0xff, 0xff, 0xff, 0x0f, 0x00];
-        let result = SEditBook::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_3);
+        let result = SEditBook::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4);
         assert!(matches!(result, Err(ReadingError::TooLarge(_))));
     }
 }

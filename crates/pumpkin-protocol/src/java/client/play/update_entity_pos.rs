@@ -122,8 +122,8 @@ mod tests {
     }
 
     #[test]
-    fn round_trips_at_26_3() {
-        round_trip(JavaMinecraftVersion::V_26_3);
+    fn round_trips_at_26_4() {
+        round_trip(JavaMinecraftVersion::V_26_4);
     }
 
     #[test]
@@ -146,7 +146,7 @@ mod tests {
         buf.write_i16_be(2).unwrap();
         buf.write_i16_be(3).unwrap();
         assert!(
-            CUpdateEntityPos::read(&mut buf.as_slice(), &JavaMinecraftVersion::V_26_3).is_err()
+            CUpdateEntityPos::read(&mut buf.as_slice(), &JavaMinecraftVersion::V_26_4).is_err()
         );
     }
 }

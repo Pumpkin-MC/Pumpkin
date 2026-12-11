@@ -958,6 +958,11 @@ impl Level {
         }
     }
 
+    #[must_use]
+    pub fn biome_zoom_seed(&self) -> i64 {
+        crate::biome::hash_seed(self.seed.0)
+    }
+
     pub fn get_block_state(&self, position: &BlockPos) -> BlockStateId {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         let id = self

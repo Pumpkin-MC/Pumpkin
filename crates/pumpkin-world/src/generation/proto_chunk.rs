@@ -138,6 +138,9 @@ impl FluidLevelSamplerImpl for StandardChunkFluidLevelSampler {
     }
 }
 
+const DIMENSION_MIN_Y: i32 = -2032;
+const WAY_BELOW_MIN_Y: i32 = DIMENSION_MIN_Y << 4;
+
 pub struct ProtoChunk {
     pub x: i32,
     pub z: i32,
@@ -1132,6 +1135,7 @@ impl ProtoChunk {
         generator: &super::generator::VanillaGenerator,
         multi_noise_sampler: &mut MultiNoiseSampler,
     ) {
+        crate::biome::reset_last_biome_leaf();
         let start_block_x = start_block_x(self.x);
         let start_block_z = start_block_z(self.z);
 
@@ -1419,15 +1423,9 @@ impl ProtoChunk {
                         continue;
                     }
                     if min >= y {
-                        let shift = min_y << 4;
-                        min = shift as i32;
+                        min = WAY_BELOW_MIN_Y;
 
-                        for search_y in ((min_y as i32 - 1)..y).rev() {
-                            if search_y < min_y as i32 {
-                                min = search_y + 1;
-                                break;
-                            }
-
+                        for search_y in (min_y as i32..y).rev() {
                             let block_id = self
                                 .get_block_state(&Vector3::new(local_x, search_y, local_z))
                                 .to_block_id();

@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 use std::sync::{Arc, Weak};
 
 use pumpkin_data::BlockState;
+use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component::DataComponent;
 use pumpkin_data::data_component_impl::{DataComponentImpl, EquipmentSlot};
 use pumpkin_data::entity::EntityType;
@@ -202,8 +203,15 @@ impl Mob for TraderLlamaEntity {
         caller: &dyn EntityBase,
         fall_distance: f64,
         damage_modifier: f32,
+        damage_type: DamageType,
     ) -> bool {
-        Mob::cause_fall_damage(self.llama.as_ref(), caller, fall_distance, damage_modifier)
+        Mob::cause_fall_damage(
+            self.llama.as_ref(),
+            caller,
+            fall_distance,
+            damage_modifier,
+            damage_type,
+        )
     }
 
     fn mob_is_pushable(&self) -> bool {

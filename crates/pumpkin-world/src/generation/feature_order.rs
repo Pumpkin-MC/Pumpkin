@@ -62,6 +62,7 @@ const OVERWORLD_BIOMES: &[&Biome] = &[
     &Biome::LUSH_CAVES,
     &Biome::SULFUR_CAVES,
     &Biome::DEEP_DARK,
+    &Biome::ICE_CAVES,
 ];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
