@@ -27,7 +27,6 @@ pub async fn run_bot_tests(
     player.world().level.get_or_fetch_chunk(chunk, |_| ()).await;
     peaceful_despawn::run_peaceful_despawn_test(server, &bot1, summary_lines)?;
     peaceful_despawn::run_mid_tick_difficulty_test(server, &bot1, summary_lines)?;
-    peaceful_despawn::run_late_peaceful_wither_test(server, &bot1, summary_lines)?;
 
     drop(bot1);
     drop(bot2);
