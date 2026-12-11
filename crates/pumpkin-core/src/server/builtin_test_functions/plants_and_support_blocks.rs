@@ -1,7 +1,8 @@
 use pumpkin_data::{
     Block,
     block_properties::{
-        HorizontalFacing, LanternLikeProperties, OakFenceGateLikeProperties,
+        AttachFace, GlowLichenLikeProperties, HorizontalFacing, LadderLikeProperties,
+        LanternLikeProperties, LeverLikeProperties, OakFenceGateLikeProperties,
         WallTorchLikeProperties,
     },
 };
@@ -301,5 +302,82 @@ pub(super) async fn test_pressure_plate_breaks_when_floor_removed(
     test.assert_block_present(&p1, &Block::AIR).await?;
     test.assert_block_present(&p2, &Block::AIR).await?;
     test.succeed();
+    Ok(())
+}
+
+/// MC-163196, MC-251040, MC-251041: since 26.4 every face of a honey block is sturdy,
+/// like slime. Blocks attached to its sides, top and bottom survive the swap from stone.
+pub(super) async fn test_honey_block_supports_attached_blocks(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let side_honey = BlockPos::new(2, 2, 2);
+    let column_honey = BlockPos::new(0, 2, 4);
+    test.set_block_default(&side_honey, &Block::STONE).await?;
+    test.set_block_default(&column_honey, &Block::STONE).await?;
+
+    let wall_torch = BlockPos::new(2, 2, 1);
+    let mut torch_props = WallTorchLikeProperties::default(&Block::WALL_TORCH);
+    torch_props.facing = HorizontalFacing::North;
+    test.set_block(&wall_torch, torch_props.to_state_id(&Block::WALL_TORCH))
+        .await?;
+
+    let ladder = BlockPos::new(2, 2, 3);
+    let mut ladder_props = LadderLikeProperties::default(&Block::LADDER);
+    ladder_props.facing = HorizontalFacing::South;
+    test.set_block(&ladder, ladder_props.to_state_id(&Block::LADDER))
+        .await?;
+
+    let button = BlockPos::new(3, 2, 2);
+    let mut button_props = LeverLikeProperties::default(&Block::STONE_BUTTON);
+    button_props.face = AttachFace::Wall;
+    button_props.facing = HorizontalFacing::East;
+    test.set_block(&button, button_props.to_state_id(&Block::STONE_BUTTON))
+        .await?;
+
+    let lichen = BlockPos::new(1, 2, 2);
+    let mut lichen_props = GlowLichenLikeProperties::default(&Block::GLOW_LICHEN);
+    lichen_props.east = true;
+    test.set_block(&lichen, lichen_props.to_state_id(&Block::GLOW_LICHEN))
+        .await?;
+
+    let wire = BlockPos::new(2, 3, 2);
+    test.set_block_default(&wire, &Block::REDSTONE_WIRE).await?;
+    let roots = BlockPos::new(2, 1, 2);
+    test.set_block_default(&roots, &Block::HANGING_ROOTS)
+        .await?;
+
+    let torch = BlockPos::new(0, 3, 4);
+    test.set_block_default(&torch, &Block::TORCH).await?;
+    let lever = BlockPos::new(0, 1, 4);
+    let mut lever_props = LeverLikeProperties::default(&Block::LEVER);
+    lever_props.face = AttachFace::Ceiling;
+    test.set_block(&lever, lever_props.to_state_id(&Block::LEVER))
+        .await?;
+
+    test.set_block_default(&side_honey, &Block::HONEY_BLOCK)
+        .await?;
+    test.set_block_default(&column_honey, &Block::HONEY_BLOCK)
+        .await?;
+
+    test.start_sequence()
+        .then_idle(2)
+        .then_execute(move |test| async move {
+            for (pos, block) in [
+                (wall_torch, &Block::WALL_TORCH),
+                (ladder, &Block::LADDER),
+                (button, &Block::STONE_BUTTON),
+                (lichen, &Block::GLOW_LICHEN),
+                (wire, &Block::REDSTONE_WIRE),
+                (roots, &Block::HANGING_ROOTS),
+                (torch, &Block::TORCH),
+                (lever, &Block::LEVER),
+            ] {
+                test.assert_block_present(&pos, block).await?;
+            }
+            Ok(())
+        })
+        .then_succeed();
     Ok(())
 }
