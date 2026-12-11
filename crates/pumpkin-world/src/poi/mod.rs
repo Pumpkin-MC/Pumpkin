@@ -1,6 +1,7 @@
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::io::{Cursor, Read, Write};
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 use tracing::{info, warn};
 
 use flate2::Compression;
@@ -101,8 +102,10 @@ pub struct PoiRegion {
     /// queries scan every section instead of the per-column index.
     has_foreign_columns: bool,
     /// An in-memory stand-in for a region whose file exists but failed to read.
-    /// It is never saved, and the next access retries the read.
+    /// It is never saved; its changes are merged into the region once a read succeeds.
     load_failed: bool,
+    /// Positions removed from a stand-in, re-applied to the region once it reads.
+    pending_removals: FxHashSet<(i32, i32, i32)>,
     /// Track which chunks are dirty
     dirty_chunks: rustc_hash::FxHashSet<(i32, i32)>,
     dirty: bool,
@@ -156,6 +159,7 @@ impl PoiRegion {
         self.mark_dirty(entry.x >> 4, entry.z >> 4);
         let section = SectionPos::of(&entry.pos());
         let key = (entry.x, entry.y, entry.z);
+        self.pending_removals.remove(&key);
         let entries = self.sections.entry(section).or_insert_with(|| {
             self.chunk_sections
                 .entry((section.x, section.z))
@@ -169,6 +173,9 @@ impl PoiRegion {
     pub fn remove(&mut self, pos: &BlockPos) -> Option<PoiEntry> {
         let section = SectionPos::of(pos);
         let key = Self::pos_key(pos);
+        if self.load_failed {
+            self.pending_removals.insert(key);
+        }
         let removed = self
             .sections
             .get_mut(&section)
@@ -545,6 +552,9 @@ fn sort_records(records: &mut [PoiRecord], center: BlockPos) {
 
 const POI_TYPE_SLOTS: usize = 32;
 
+/// How long to wait before reading a region file again after a read failed.
+const POI_READ_RETRY: Duration = Duration::from_secs(10);
+
 /// Region-based POI storage using MCA format
 pub struct PoiStorage {
     /// Path to the poi folder
@@ -555,6 +565,8 @@ pub struct PoiStorage {
     village_centers: FxHashSet<SectionPos>,
     /// Cached Manhattan distance from a section to the nearest occupied village center.
     village_distance_cache: FxHashMap<SectionPos, i32>,
+    /// Earliest time to retry reading each region whose file failed to read.
+    failed_reads: FxHashMap<(i32, i32), Instant>,
     /// Cached per-type counts across loaded regions, maintained incrementally in O(1).
     total_by_type: [usize; POI_TYPE_SLOTS],
     has_space_by_type: [usize; POI_TYPE_SLOTS],
@@ -569,6 +581,7 @@ impl PoiStorage {
             regions: FxHashMap::default(),
             village_centers: FxHashSet::default(),
             village_distance_cache: FxHashMap::default(),
+            failed_reads: FxHashMap::default(),
             total_by_type: [0; POI_TYPE_SLOTS],
             has_space_by_type: [0; POI_TYPE_SLOTS],
             occupied_by_type: [0; POI_TYPE_SLOTS],
@@ -632,17 +645,28 @@ impl PoiStorage {
         {
             return;
         }
+        let now = Instant::now();
+        if self
+            .failed_reads
+            .get(&(rx, rz))
+            .is_some_and(|&retry_at| now < retry_at)
+        {
+            return;
+        }
         let path = self.region_path(rx, rz);
         let mut region = match PoiRegion::load(&path) {
             Ok(region) => region,
             Err(e) if path.exists() => {
-                // Only a missing file means an empty region. A failed read stays retryable.
+                // Only a missing file means an empty region. A failed read stays retryable,
+                // after an interval so repeated queries don't repeat the failing I/O.
                 warn!("Failed to load POI region {}: {}", path.display(), e);
+                self.failed_reads.insert((rx, rz), now + POI_READ_RETRY);
                 return;
             }
             Err(_) => PoiRegion::new(),
         };
-        // The read now succeeded: drop the in-memory stand-in a failed read left behind.
+        self.failed_reads.remove(&(rx, rz));
+        // The read now succeeded: replay changes accepted while the file was unreadable.
         if let Some(stand_in) = self.regions.remove(&(rx, rz)) {
             for (&section, entries) in &stand_in.sections {
                 for entry in entries.values() {
@@ -650,6 +674,14 @@ impl PoiStorage {
                 }
                 if self.village_centers.remove(&section) {
                     self.village_distance_cache.clear();
+                }
+            }
+            for &(x, y, z) in &stand_in.pending_removals {
+                region.remove(&BlockPos(Vector3::new(x, y, z)));
+            }
+            for entries in stand_in.sections.into_values() {
+                for entry in entries.into_values() {
+                    region.add(entry);
                 }
             }
         }
@@ -933,7 +965,8 @@ impl PoiStorage {
         true
     }
 
-    /// Shared-read version of [`Self::get_type`]; returns `None` only if the region is not loaded.
+    /// Shared-read version of [`Self::get_type`]; returns `None` if the region is not loaded or
+    /// its file could not be read, so callers fall back to the `&mut` method.
     #[must_use]
     pub fn try_get_type(&self, pos: &BlockPos) -> Option<Option<PoiType>> {
         let (rx, rz) = Self::region_coords(pos);
@@ -944,13 +977,15 @@ impl PoiStorage {
         Some(region.entry_at(pos).and_then(PoiEntry::resolved_type))
     }
 
-    /// Shared-read version of [`Self::exists`]; returns `None` only if the region is not loaded.
+    /// Shared-read version of [`Self::exists`]; returns `None` if the region is not loaded or
+    /// its file could not be read, so callers fall back to the `&mut` method.
     #[must_use]
     pub fn try_exists(&self, pos: &BlockPos, predicate: &dyn Fn(PoiType) -> bool) -> Option<bool> {
         Some(self.try_get_type(pos)?.is_some_and(predicate))
     }
 
-    /// Shared-read version of [`Self::get_records_in_range`]; returns `None` only if a region is not loaded.
+    /// Shared-read version of [`Self::get_records_in_range`]; returns `None` if a region is not
+    /// loaded or its file could not be read, so callers fall back to the `&mut` method.
     #[must_use]
     pub fn try_get_records_in_range(
         &self,
@@ -986,7 +1021,8 @@ impl PoiStorage {
         )
     }
 
-    /// Shared-read version of [`Self::sections_to_village`]; returns `None` on unloaded region or cache miss.
+    /// Shared-read version of [`Self::sections_to_village`]; returns `None` if a region is not
+    /// loaded or its file could not be read, or on a cache miss.
     #[must_use]
     pub fn try_sections_to_village(&self, section: SectionPos) -> Option<i32> {
         if Self::village_search_regions(section).any(|(rx, rz)| !self.is_region_readable(rx, rz)) {
@@ -1441,9 +1477,13 @@ impl PoiStorage {
         std::fs::create_dir_all(&self.folder)?;
 
         let mut saved = 0;
+        let mut unsaved = 0;
         for ((rx, rz), region) in &mut self.regions {
             if region.load_failed {
-                warn!("Not saving POI region r.{rx}.{rz}.mca: its file could not be read");
+                if region.is_dirty() {
+                    warn!("Not saving POI region r.{rx}.{rz}.mca: its file could not be read");
+                    unsaved += 1;
+                }
                 continue;
             }
             if region.is_dirty() {
@@ -1455,6 +1495,11 @@ impl PoiStorage {
 
         if saved > 0 {
             info!("Saved {saved} POI region(s)");
+        }
+        if unsaved > 0 {
+            return Err(std::io::Error::other(format!(
+                "{unsaved} POI region(s) with changes were not saved because their files could not be read"
+            )));
         }
         Ok(())
     }
@@ -1725,17 +1770,23 @@ mod tests {
         assert!(storage.add_poi(pos, PoiType::Home));
         // Shared reads report the stand-in as not loaded, so callers fall back and retry.
         assert_eq!(storage.try_get_type(&pos), None);
-        assert!(storage.save_all().is_ok());
+        // The unsaved stand-in is reported, and the unreadable file is left alone.
+        assert!(storage.save_all().is_err());
         assert!(region_path.is_dir());
 
-        // Once the file reads, the stand-in and its counts are replaced by the real region.
+        // Once the file reads, the change accepted meanwhile is kept and saved normally.
         std::fs::remove_dir(&region_path).unwrap();
-        assert_eq!(storage.get_type(&pos), None);
-        // Only the readable neighbor is left.
-        assert_eq!(storage.total_poi_count(), 1);
-        let found = storage.get_records_in_range(&|_| true, pos, 8, Occupancy::Any);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].pos, neighbor);
+        storage.failed_reads.clear(); // skip the retry interval
+        assert_eq!(storage.get_type(&pos), Some(PoiType::Home));
+        assert_eq!(storage.total_poi_count(), 2);
+        assert_eq!(
+            storage
+                .get_records_in_range(&|_| true, pos, 8, Occupancy::Any)
+                .len(),
+            2
+        );
+        assert!(storage.save_all().is_ok());
+        assert!(region_path.is_file());
     }
 
     #[test]
