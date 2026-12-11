@@ -1,11 +1,8 @@
-//! Moving blocks at chunk borders and across chunk saves.
+//! Moving blocks at chunk borders.
 
 use pumpkin_data::{BlockDirection, BlockState};
-use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_world::chunk::io::Dirtiable;
 
-use crate::block::entities::BlockEntity;
 use crate::world::World;
 
 /// The position checks of vanilla `PistonBaseBlock.isPushable`.
@@ -33,20 +30,4 @@ pub fn is_pushable_at(
     }
     !(direction == BlockDirection::Down && pos.0.y == world.get_bottom_y()
         || direction == BlockDirection::Up && pos.0.y == world.get_top_y())
-}
-
-/// Writes a moving block's current state into its chunk's saved block entities. The chunk
-/// system saves that copy when it unloads the chunk, and a moving block changes every tick.
-pub fn refresh_saved(world: &World, block_entity: &dyn BlockEntity) {
-    let pos = block_entity.get_position();
-    let mut nbt = NbtCompound::new();
-    block_entity.write_internal(&mut nbt);
-    world.level.read_chunk_sync(&pos.chunk_position(), |chunk| {
-        chunk
-            .pending_block_entities
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(pos, nbt.clone());
-        chunk.mark_dirty(true);
-    });
 }

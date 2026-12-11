@@ -22,6 +22,12 @@ pub struct MovingBlockData {
 }
 
 impl MovingBlockData {
+    /// The saved progress alone, without decoding the moved block state.
+    #[must_use]
+    pub fn saved_progress(nbt: &NbtCompound) -> f32 {
+        nbt.get_float(PROGRESS).unwrap_or(0.0)
+    }
+
     /// Vanilla falls back to air, down, 0, not extending and not a source for missing fields.
     #[must_use]
     pub fn read(nbt: &NbtCompound) -> Self {

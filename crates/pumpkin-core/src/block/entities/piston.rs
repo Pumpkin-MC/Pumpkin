@@ -13,7 +13,6 @@ use pumpkin_util::math::vector3::{Axis, Vector3};
 
 use crate::block::blocks::piston::piston::PistonProps;
 use crate::entity::{EntityBase, MoverType};
-use crate::world::redstone::moving_block_chunks;
 use crate::world::redstone::moving_block_nbt::MovingBlockData;
 use crate::world::{BlockFlags, World};
 
@@ -397,6 +396,12 @@ impl PistonBlockEntity {
         }
     }
 
+    /// Progress moves every tick without marking the entity dirty, so the chunk save
+    /// compares it against the saved copy instead.
+    pub(crate) fn progress_changed(&self, saved: &NbtCompound) -> bool {
+        MovingBlockData::saved_progress(saved).to_bits() != self.last_progress.load().to_bits()
+    }
+
     fn data(&self) -> MovingBlockData {
         MovingBlockData {
             moved_state: self.pushed_block_state,
@@ -447,7 +452,6 @@ impl BlockEntity for PistonBlockEntity {
         self.move_collided_entities(world, new_progress);
         self.move_stuck_entities(world, new_progress);
         self.current_progress.store(new_progress.min(1.0));
-        moving_block_chunks::refresh_saved(world, self);
     }
 
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
