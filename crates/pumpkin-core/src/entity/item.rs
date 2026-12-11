@@ -690,7 +690,6 @@ impl EntityBase for ItemEntity {
             } else {
                 -1.0
             };
-            let y = entity.pos.load().y;
             return Some(AuditedReach {
                 bounding_box: entity.bounding_box.load(),
                 motion: (0.0, 0.0),
@@ -701,8 +700,7 @@ impl EntityBase for ItemEntity {
                 changes_blocks: false,
                 pushable: false,
                 full_column_block_reads: false,
-                global: self.item_tick.load().is_some_and(|hook| hook.applies(y))
-                    || y < f64::from(ITEM_BELOW_MAX_Y.load(Relaxed)),
+                global: false,
                 links: entity_islands::links_of_simple(self),
             });
         }

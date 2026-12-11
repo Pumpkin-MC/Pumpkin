@@ -228,8 +228,6 @@ impl Drop for WatchedSectionsGuard<'_> {
     }
 }
 
-}
-
 fn tick_entity(entity: &dyn EntityBase, server: &Server) {
     let base = entity.get_entity();
     base.tick_count.fetch_add(1, Relaxed);
@@ -2278,13 +2276,8 @@ impl World {
                 let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
                     .par_chunks(256)
                     .map_init(
-                        || {
-                            (
-                                self.enter_chunk_lookup_cache(),
-                                entity_islands::ContactSectionCacheGuard::enter(),
-                            )
-                        },
-                        |_guards, chunk| {
+                        entity_islands::ContactSectionCacheGuard::enter,
+                        |_guard, chunk| {
                             let mut reps = Vec::with_capacity(chunk.len());
                             let mut checks = Vec::with_capacity(chunk.len());
                             for (entity, _) in chunk {
@@ -2309,7 +2302,6 @@ impl World {
                 let (mut reaches, mut flags) =
                     entity_islands::resolve_with_flags(reports, islands_config)?;
                 if flags.has_block_writes {
-                    let _chunk_cache = self.enter_chunk_lookup_cache();
                     flags.has_block_writes = entity_islands::prune_block_writes(
                         self,
                         &mut reaches,
@@ -2459,15 +2451,11 @@ impl World {
                 (0..island_count)
                     .into_par_iter()
                     .with_max_len(1)
-                    .for_each_init(
-                        || self.enter_chunk_lookup_cache(),
-                        |_cache, i| run_island(islands.island(i)),
-                    );
+                    .for_each(|i| run_island(islands.island(i)));
             } else {
-                (0..island_count).into_par_iter().for_each_init(
-                    || self.enter_chunk_lookup_cache(),
-                    |_cache, i| run_island(islands.island(i)),
-                );
+                (0..island_count)
+                    .into_par_iter()
+                    .for_each(|i| run_island(islands.island(i)));
             }
             let mut deferred = deferred
                 .into_inner()
@@ -2477,7 +2465,6 @@ impl World {
                 discard_peaceful_mob(index);
             }
         } else {
-            let _chunk_cache = self.enter_chunk_lookup_cache();
             let ticking = std::cell::OnceCell::new();
             for (index, (entity, _)) in tickable.iter().enumerate() {
                 let base = entity.get_entity();
@@ -3107,7 +3094,6 @@ impl World {
 
         // 6. Sequential Chunk Spawners (vanilla `tickSpawningChunks`)
         if !spawn_list.is_empty() {
-            let _chunk_cache = self.enter_chunk_lookup_cache();
             let mut spawning_chunks = Vec::new();
             for pos in active_chunks.iter() {
                 if let Some(chunk) = self.level.read_chunk_sync(pos, std::clone::Clone::clone) {
@@ -3421,14 +3407,11 @@ impl World {
         let bb_min_y = bounding_box.min_block_pos().0.y;
         let ignored = entity.ignored_block_collisions();
 
-        if let Some(Some((blocks, count))) = self.scan_single_chunk_blocks::<32>(
-            min,
-            max,
-            false,
-            |state_id| {
+        if let Some(Some((blocks, count))) =
+            self.scan_single_chunk_blocks::<32>(min, max, false, |state_id| {
                 state_id == Block::AIR.default_state.id || BlockState::from_id(state_id).is_air()
-            },
-        ) {
+            })
+        {
             for &(pos, state_id) in &blocks[..count] {
                 if ignored.is_some_and(|(below, slope)| pos == below || slope == Some(pos)) {
                     continue;
@@ -3438,10 +3421,7 @@ impl World {
                 }
                 // A full-cube vanilla block strictly below `bounding_box` has max Y <= `bounding_box.min.y`
                 // and cannot overhang into the entity's box.
-                if pos.0.y < bb_min_y
-                    && state_id.is_vanilla()
-                    && BlockState::from_id(state_id).is_full_cube()
-                {
+                if pos.0.y < bb_min_y && BlockState::from_id(state_id).is_full_cube() {
                     continue;
                 }
 
@@ -6942,7 +6922,6 @@ impl World {
             base_entity.entity_id,
             base_entity.entity_uuid,
         );
-        }
         if let Some(mob) = entity.get_mob() {
             mob.get_mob_entity().finish_removal(mob);
         }

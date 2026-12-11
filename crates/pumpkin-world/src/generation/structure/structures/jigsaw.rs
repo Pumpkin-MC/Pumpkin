@@ -349,10 +349,7 @@ impl PoolElementKind {
                 || {
                     pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                         .map_or_else(
-                            || {
-                                resolve_template(template, resolved_template)
-                                    .map(|t| t.size.y)
-                            },
+                            || resolve_template(template, resolved_template).map(|t| t.size.y),
                             |meta| Some(meta.size[1]),
                         )
                 },
@@ -376,10 +373,7 @@ impl PoolElementKind {
                     || {
                         pumpkin_data::structure_metadata::StaticStructureMetadataList::get(template)
                             .map_or_else(
-                                || {
-                                    resolve_template(template, resolved_template)
-                                        .map(|t| t.size)
-                                },
+                                || resolve_template(template, resolved_template).map(|t| t.size),
                                 |meta| Some(Vector3::new(meta.size[0], meta.size[1], meta.size[2])),
                             )
                     },

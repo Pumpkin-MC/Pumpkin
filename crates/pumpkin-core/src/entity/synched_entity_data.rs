@@ -266,7 +266,6 @@ impl SynchedEntityData {
         self.is_dirty.store(false, Ordering::Release);
     }
 
-
     /// Serializes every value that differs from the default the client assumes, or
     /// `None` when they are all still at their default.
     pub fn get_non_default_values_for_version(

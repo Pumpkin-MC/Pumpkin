@@ -2509,7 +2509,6 @@ impl Entity {
         }
     }
 
-
     #[must_use]
     pub fn root_vehicle_id(&self) -> i32 {
         let mut id = self.entity_id;
@@ -3252,8 +3251,7 @@ impl Entity {
 
         if let Some(Some((fluid_blocks, fluid_count))) =
             world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
-                state_id == Block::AIR.default_state.id
-                    || (state_id.is_vanilla() && !state_id.to_state().is_liquid())
+                state_id == Block::AIR.default_state.id || !state_id.to_state().is_liquid()
             })
         {
             for &(pos, state_id) in &fluid_blocks[..fluid_count] {
@@ -3265,7 +3263,7 @@ impl Entity {
                     for z in min.0.z..=max.0.z {
                         let pos = BlockPos::new(x, y, z);
                         let state_id = world.get_block_state_id(&pos);
-                        if state_id.is_vanilla() && !state_id.to_state().is_liquid() {
+                        if !state_id.to_state().is_liquid() {
                             continue;
                         }
                         process_fluid_block(pos, state_id);

@@ -88,14 +88,10 @@ impl Drop for PathSearchScratchGuard {
     }
 }
 
-}
-
 impl PathFinder {
     #[must_use]
     pub const fn new(max_visited_nodes: usize) -> Self {
-        Self {
-            max_visited_nodes,
-        }
+        Self { max_visited_nodes }
     }
 
     pub const fn set_max_visited_nodes(&mut self, max_visited_nodes: usize) {
