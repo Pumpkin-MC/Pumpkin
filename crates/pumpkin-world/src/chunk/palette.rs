@@ -1102,8 +1102,14 @@ impl BlockPalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    pub(crate) fn read_pump_binary(
+        buf: &mut &[u8],
+        remap: Option<&super::format::legacy::LegacyRemap>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
+
+        let state =
+            |raw: u16| BlockStateId::new_or_air(remap.map_or(raw, |remap| remap.block_state(raw)));
 
         if !buf.has_remaining() {
             return Err(super::ChunkParsingError::ErrorDeserializingChunk(
@@ -1117,7 +1123,7 @@ impl BlockPalette {
                         "Unexpected EOF reading homogeneous block palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(BlockStateId::new_or_air(buf.get_u16())))
+                Ok(Self::Homogeneous(state(buf.get_u16())))
             }
             1 => {
                 if buf.remaining() < 2 {
@@ -1135,7 +1141,7 @@ impl BlockPalette {
                 }
                 let mut palette = Vec::with_capacity(palette_len);
                 for _ in 0..palette_len {
-                    palette.push(BlockStateId::new_or_air(buf.get_u16()));
+                    palette.push(state(buf.get_u16()));
                     buf.advance(2);
                 }
                 if palette_len == 1 {
@@ -1169,7 +1175,7 @@ impl BlockPalette {
                 let mut cube =
                     Box::new([[[BlockStateId::AIR; Self::SIZE]; Self::SIZE]; Self::SIZE]);
                 for slot in cube.as_flattened_mut().as_flattened_mut() {
-                    *slot = BlockStateId::new_or_air(buf.get_u16());
+                    *slot = state(buf.get_u16());
                 }
                 Ok(Self::from_cube(cube))
             }
@@ -1210,8 +1216,13 @@ impl BiomePalette {
         }
     }
 
-    pub(crate) fn read_pump_binary(buf: &mut &[u8]) -> Result<Self, super::ChunkParsingError> {
+    pub(crate) fn read_pump_binary(
+        buf: &mut &[u8],
+        remap: Option<&super::format::legacy::LegacyRemap>,
+    ) -> Result<Self, super::ChunkParsingError> {
         use bytes::Buf;
+
+        let biome = |raw: u8| remap.map_or(raw, |remap| remap.biome(raw));
 
         if !buf.has_remaining() {
             return Err(super::ChunkParsingError::ErrorDeserializingChunk(
@@ -1225,7 +1236,7 @@ impl BiomePalette {
                         "Unexpected EOF reading homogeneous biome palette".into(),
                     ));
                 }
-                Ok(Self::Homogeneous(buf.get_u8()))
+                Ok(Self::Homogeneous(biome(buf.get_u8())))
             }
             1 => {
                 if !buf.has_remaining() {
@@ -1245,15 +1256,20 @@ impl BiomePalette {
                 let mut counts = Vec::with_capacity(palette_len);
                 let mut count_sum = 0u32;
                 for _ in 0..palette_len {
-                    palette.push(buf.get_u8());
+                    palette.push(biome(buf.get_u8()));
                     let c = buf.get_u16();
                     counts.push(c);
                     count_sum += u32::from(c);
                 }
                 let mut cube = Box::new([[[0u8; Self::SIZE]; Self::SIZE]; Self::SIZE]);
-                cube.as_flattened_mut()
+                for (slot, &raw) in cube
                     .as_flattened_mut()
-                    .copy_from_slice(&buf[..Self::VOLUME]);
+                    .as_flattened_mut()
+                    .iter_mut()
+                    .zip(&buf[..Self::VOLUME])
+                {
+                    *slot = biome(raw);
+                }
                 buf.advance(Self::VOLUME);
                 if palette_len == 1 {
                     return Ok(Self::Homogeneous(palette[0]));
@@ -1409,7 +1425,7 @@ mod tests {
         encoded.put_u16(air.as_u16());
         encoded.put_u16(BlockPalette::VOLUME as u16);
         encoded.resize(encoded.len() + BlockPalette::VOLUME, 0);
-        let palette = BlockPalette::read_pump_binary(&mut encoded.as_slice())?;
+        let palette = BlockPalette::read_pump_binary(&mut encoded.as_slice(), None)?;
         assert!(palette.iter().all(|value| value == plate));
         assert!(palette.contains_matching(|value| value == plate));
         assert!(!palette.contains_matching(|value| value == air));
