@@ -60,8 +60,14 @@ mod tests {
 
     use arc_swap::ArcSwap;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-    use pumpkin_protocol::java::client::play::CPlayerPosition;
+    use std::time::Duration;
+
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::java::client::play::{CKeepAlive, CPlayerPosition};
+    use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
     use pumpkin_protocol::java::server::play::SConfirmTeleport;
+    use pumpkin_protocol::packet::MultiVersionJavaPacket;
+    use pumpkin_protocol::ser::NetworkReadExt;
     use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
     use pumpkin_util::{
         GameMode,
@@ -82,9 +88,24 @@ mod tests {
 
     type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
 
+    type Peer = tokio::io::DuplexStream;
+
     /// A server with one logged-in Java player. The directory holds the world.
     async fn java_player() -> TestResult<(tempfile::TempDir, Arc<Server>, Arc<World>, Arc<Player>)>
     {
+        let (directory, server, world, player, _peer) = java_player_with_peer().await?;
+        Ok((directory, server, world, player))
+    }
+
+    /// [`java_player`] with the other end of the player's connection, which reads what
+    /// the client would receive.
+    async fn java_player_with_peer() -> TestResult<(
+        tempfile::TempDir,
+        Arc<Server>,
+        Arc<World>,
+        Arc<Player>,
+        Peer,
+    )> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -107,7 +128,7 @@ mod tests {
         )
         .await?;
         let world = server.worlds.load().first().cloned().ok_or("No world")?;
-        let (transport, _peer) = tokio::io::duplex(1 << 20);
+        let (transport, peer) = tokio::io::duplex(1 << 20);
         let (read, write) = tokio::io::split(transport);
         let pending = PendingConnection::from_transport(
             Box::new(read),
@@ -135,7 +156,39 @@ mod tests {
             GameMode::Creative,
         ));
         world.add_player(&player)?;
-        Ok((directory, server, world, player))
+        Ok((directory, server, world, player, peer))
+    }
+
+    /// The teleport id and target of every position packet the client gets until the
+    /// keep-alive marker sent after them.
+    async fn received_teleports(
+        player: &Player,
+        peer: Peer,
+    ) -> TestResult<Vec<(i32, Vector3<f64>)>> {
+        const MARKER: i64 = 0x7e1e_9047;
+        let ClientPlatform::Java(java) = player.client.as_ref() else {
+            return Err("not a Java client".into());
+        };
+        java.try_send_packet(&CKeepAlive::new(MARKER));
+        let position_id = CPlayerPosition::to_id(CURRENT_MC_VERSION);
+        let keep_alive_id = CKeepAlive::to_id(CURRENT_MC_VERSION);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let mut teleports = Vec::new();
+        loop {
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            let mut payload = packet.payload.as_ref();
+            if packet.id == keep_alive_id && payload.get_i64_be()? == MARKER {
+                return Ok(teleports);
+            }
+            if packet.id == position_id {
+                let id = payload.get_var_int()?.0;
+                let x = payload.get_f64_be()?;
+                let y = payload.get_f64_be()?;
+                let z = payload.get_f64_be()?;
+                teleports.push((id, Vector3::new(x, y, z)));
+            }
+        }
     }
 
     fn confirm(player: &Player, teleport_id: i32, position: Vector3<f64>) -> TestResult<()> {
@@ -177,8 +230,9 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
-    async fn a_teleport_overtaken_by_a_newer_one_resends_the_newer_one() -> TestResult<()> {
-        let (_directory, _server, _world, player) = java_player().await?;
+    async fn a_teleport_overtaken_by_a_newer_one_leaves_the_client_at_the_newer_one()
+    -> TestResult<()> {
+        let (_directory, _server, _world, player, peer) = java_player_with_peer().await?;
         let older = Vector3::new(10.5, 100.0, 10.5);
         let newer = Vector3::new(20.5, 100.0, 20.5);
 
@@ -202,13 +256,16 @@ mod tests {
             Vec::new(),
         ));
 
-        // The client ends at the older position after `newer_id`, so that confirmation
-        // must not end the teleport. The resend after it does.
-        let resent_id = player.teleport_id_count.load(Ordering::Relaxed);
-        assert_ne!(resent_id, newer_id);
-        confirm(&player, newer_id, older)?;
+        // The older position must not reach the client after the newer one.
+        let teleports = received_teleports(&player, peer).await?;
+        let &(last_id, last_position) = teleports.last().ok_or("no position packet")?;
+        assert_eq!(last_position, newer);
+        assert!(teleports.iter().all(|&(_, position)| position == newer));
+
+        // Only the confirmation of the last packet the client got ends the teleport.
+        confirm(&player, older_id, older)?;
         assert!(player.awaiting_teleport.lock().unwrap().is_some());
-        confirm(&player, resent_id, newer)?;
+        confirm(&player, last_id, newer)?;
         assert!(player.awaiting_teleport.lock().unwrap().is_none());
         assert_eq!(player.get_entity().pos.load(), newer);
         Ok(())

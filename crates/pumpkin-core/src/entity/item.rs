@@ -32,7 +32,7 @@ use std::sync::{
     },
 };
 
-use super::{Entity, EntityBase, living::LivingEntity, player::Player};
+use super::{Entity, EntityBase, Teleported, living::LivingEntity, player::Player};
 use crate::block::blocks::bubble_column::SURFACE_UPWARD_ACCELERATION;
 use crate::world::entity_islands::{self, AuditedReach};
 
@@ -700,20 +700,21 @@ impl EntityBase for ItemEntity {
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-        _cause: TeleportCause,
+        cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         let position = self.entity.fire_teleport_event(position)?;
-        // Vanilla `ItemEntity.teleport`: merge at the destination, as the copy made
-        // when the item changed world, or as itself if it lives in that world.
-        if let Some(transferred) = self
+        // Vanilla `ItemEntity.teleport`: merge at the destination, as itself or as the
+        // copy made when the item changed world.
+        match self
             .entity
-            .teleport_and_return(position, yaw, pitch, &world)
+            .teleport_and_return(position, yaw, pitch, &world, cause)?
         {
-            if let Some(new_item) = transferred.cast_any().downcast_ref::<Self>() {
-                new_item.merge_with_neighbours();
+            Teleported::WithinWorld => self.merge_with_neighbours(),
+            Teleported::ToWorld(transferred) => {
+                if let Some(new_item) = transferred.cast_any().downcast_ref::<Self>() {
+                    new_item.merge_with_neighbours();
+                }
             }
-        } else if Arc::ptr_eq(&self.entity.world.load(), &world) {
-            self.merge_with_neighbours();
         }
         Some(position)
     }

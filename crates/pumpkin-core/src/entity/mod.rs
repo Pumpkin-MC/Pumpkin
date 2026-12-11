@@ -435,10 +435,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-        _cause: TeleportCause,
+        cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         self.get_entity()
-            .teleport_with_event(position, yaw, pitch, &world)
+            .teleport_with_event(position, yaw, pitch, &world, cause)
     }
 
     /// Vanilla `Entity.trackingPosition`: the position sent to clients in the spawn
@@ -1407,6 +1407,14 @@ pub trait EntityBase: Send + Sync + std::any::Any {
     fn get_base_experience_reward(&self) -> u32 {
         0
     }
+}
+
+/// Where vanilla `Entity.teleport` left the entity.
+pub enum Teleported {
+    /// It moved within its world and is still itself.
+    WithinWorld,
+    /// It changed world and this copy replaced it there.
+    ToWorld(Arc<dyn EntityBase>),
 }
 
 #[derive(Clone, Copy, Eq, PartialEq)]
@@ -3865,6 +3873,7 @@ impl Entity {
                 let portal_type = portal_processor.portal_type;
                 let dest_world_opt = portal_processor.destination_world.clone();
                 let src_portal = portal_processor.source_portal.clone();
+                let entry_pos = portal_processor.entry_position;
                 let entity_id = self.entity_id;
 
                 if let Some(server) = world_clone.server.upgrade() {
@@ -3882,6 +3891,7 @@ impl Entity {
                                 &world_clone,
                                 dest_world_opt,
                                 entity_arc.as_ref(),
+                                entry_pos,
                                 src_portal.as_ref(),
                             )
                             .await;
@@ -5064,16 +5074,18 @@ impl Entity {
     }
 
     /// Fires `EntityTeleportEvent`, then teleports to the position the plugins left.
-    /// Returns that position, or `None` if a plugin cancelled it.
+    /// Returns that position, or `None` if a plugin cancelled it or the move to
+    /// another world failed.
     pub fn teleport_with_event(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: &Arc<World>,
+        cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         let position = self.fire_teleport_event(position)?;
-        self.teleport(position, yaw, pitch, world);
+        self.teleport_and_return(position, yaw, pitch, world, cause)?;
         Some(position)
     }
 
@@ -5109,20 +5121,25 @@ impl Entity {
         pitch: Option<f32>,
         world: &Arc<World>,
     ) {
-        self.teleport_and_return(position, yaw, pitch, world);
+        self.teleport_and_return(position, yaw, pitch, world, TeleportCause::Unknown);
     }
 
-    /// Teleports the entity, returning the newly spawned entity when transferred to another world.
+    /// Teleports the entity without firing an event, like vanilla `Entity.teleport`.
+    /// Returns `None` where vanilla returns `null`: the move to another world failed.
+    /// A player riding along gets `cause` for its own teleport.
     pub fn teleport_and_return(
         &self,
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: &Arc<World>,
-    ) -> Option<Arc<dyn EntityBase>> {
+        cause: TeleportCause,
+    ) -> Option<Teleported> {
         let current_world = self.world.load_full();
         if !Arc::ptr_eq(&current_world, world) {
-            return self.transfer_to_world(&current_world, world, position, yaw, pitch, false);
+            return self
+                .transfer_to_world(&current_world, world, position, yaw, pitch, cause, false)
+                .map(Teleported::ToWorld);
         }
 
         self.apply_teleport_transform(position, yaw, pitch);
@@ -5145,7 +5162,7 @@ impl Entity {
                 self.on_ground.load(Ordering::SeqCst),
             ),
         );
-        None
+        Some(Teleported::WithinWorld)
     }
 
     fn apply_teleport_transform(
@@ -5181,7 +5198,7 @@ impl Entity {
     /// Vanilla `Entity.teleportCrossDimension`: clones this non-player entity into `dest_world`
     /// from NBT, marks the old instance removed with `RemovalReason::ChangedDimension`, and
     /// recursively transfers any passengers.
-    #[expect(clippy::too_many_lines)]
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
     fn transfer_to_world(
         &self,
         source_world: &Arc<World>,
@@ -5189,6 +5206,7 @@ impl Entity {
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
+        cause: TeleportCause,
         as_passenger: bool,
     ) -> Option<Arc<dyn EntityBase>> {
         if self.is_removed()
@@ -5320,14 +5338,19 @@ impl Entity {
                     passenger_yaw,
                     passenger_pitch,
                 ));
-            } else if let Some(new_passenger) = passenger_entity.transfer_to_world(
-                source_world,
-                dest_world,
-                passenger_position,
-                passenger_yaw,
-                passenger_pitch,
-                true,
-            ) {
+            } else if let Some(passenger_position) =
+                // A passenger a plugin keeps back stays in `source_world`, unlinked.
+                passenger_entity.fire_teleport_event(passenger_position)
+                && let Some(new_passenger) = passenger_entity.transfer_to_world(
+                    source_world,
+                    dest_world,
+                    passenger_position,
+                    passenger_yaw,
+                    passenger_pitch,
+                    cause,
+                    true,
+                )
+            {
                 new_passengers.push(new_passenger);
             }
         }
@@ -5338,11 +5361,12 @@ impl Entity {
             // A player leaves its own passengers behind (vanilla `ServerPlayer.teleport`).
             for (passenger, passenger_position, passenger_yaw, passenger_pitch) in player_passengers
             {
-                passenger.teleport(
+                passenger.teleport_with_cause(
                     passenger_position,
                     passenger_yaw,
                     passenger_pitch,
                     dest_world.clone(),
+                    cause,
                 );
             }
             return None;
@@ -5365,14 +5389,16 @@ impl Entity {
                     passenger_position,
                     passenger_yaw,
                     passenger_pitch,
+                    cause,
                     new_base.entity_id,
                 );
             } else {
-                passenger.teleport(
+                passenger.teleport_with_cause(
                     passenger_position,
                     passenger_yaw,
                     passenger_pitch,
                     dest_world.clone(),
+                    cause,
                 );
             }
         }
@@ -7791,9 +7817,29 @@ mod cross_dimension_teleport_tests {
         assert!(end_world.add_entity_silent(dragon.clone()));
         assert!(!dragon.can_use_portal());
         assert!(!wither.can_use_portal());
-        dragon.teleport(start, None, None, overworld.clone());
+        // Vanilla `teleport` returns null when the dragon cannot change world.
+        assert_eq!(
+            dragon.teleport_with_cause(
+                start,
+                None,
+                None,
+                overworld.clone(),
+                TeleportCause::Unknown
+            ),
+            None
+        );
         assert!(end_world.get_entity_by_uuid(dragon_uuid).is_some());
         assert!(overworld.get_entity_by_uuid(dragon_uuid).is_none());
+        assert_eq!(
+            dragon.teleport_with_cause(
+                start,
+                None,
+                None,
+                end_world.clone(),
+                TeleportCause::Unknown
+            ),
+            Some(start)
+        );
 
         overworld.level.shutdown().await;
         end_world.level.shutdown().await;

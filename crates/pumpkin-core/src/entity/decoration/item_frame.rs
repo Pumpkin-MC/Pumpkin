@@ -353,12 +353,13 @@ impl EntityBase for ItemFrameEntity {
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-        _cause: TeleportCause,
+        cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         let position = self.entity.fire_teleport_event(position)?;
         let position =
             super::hanging_position(BlockPos::floored_v(position), self.get_facing(), 1, 1);
-        self.entity.teleport(position, yaw, pitch, &world);
+        self.entity
+            .teleport_and_return(position, yaw, pitch, &world, cause)?;
         Some(position)
     }
 

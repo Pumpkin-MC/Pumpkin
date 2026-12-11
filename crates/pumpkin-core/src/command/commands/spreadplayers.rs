@@ -306,6 +306,9 @@ fn assign_piles(targets: &[Arc<dyn EntityBase>], respect_teams: bool) -> (usize,
 
 /// Java's `Float.toString`, which vanilla's messages use for the center.
 fn java_float_string(value: f32) -> String {
+    if value.is_infinite() {
+        return if value > 0.0 { "Infinity" } else { "-Infinity" }.to_string();
+    }
     let magnitude = value.abs();
     if magnitude == 0.0 || (1e-3..1e7).contains(&magnitude) {
         // Debug prints the shortest round-trip digits with a `.0` on whole numbers.
@@ -381,6 +384,16 @@ impl CommandExecutor for SpreadPlayersExecutor {
                 TextComponent::text(java_format_2f(min_distance)),
             )
         };
+
+        // A float overflow leaves an infinite bound. Vanilla's piles then turn NaN or
+        // infinite and land anywhere; here a random range cannot even be drawn. Fail the
+        // way a spread does.
+        if ![area.min_x, area.min_z, area.max_x, area.max_z]
+            .iter()
+            .all(|bound| bound.is_finite())
+        {
+            return Err(spread_failure(0.0));
+        }
 
         let mut piles = vec![Pile::default(); pile_count];
         for pile in &mut piles {

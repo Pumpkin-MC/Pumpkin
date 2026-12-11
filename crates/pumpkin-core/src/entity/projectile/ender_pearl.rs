@@ -8,8 +8,8 @@ use crate::entity::projectile::ProjectileHit;
 use crate::world::World;
 use crate::{
     entity::{
-        Entity, EntityBase, EntityType, mob::endermite::EndermiteEntity, player_changing_world,
-        projectile::ThrownItemEntity,
+        Entity, EntityBase, EntityType, Teleported, mob::endermite::EndermiteEntity,
+        player_changing_world, projectile::ThrownItemEntity,
     },
     server::Server,
 };
@@ -217,15 +217,17 @@ fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos:
         // changing world is replaced by a copy there, which gets the effects.
         let entity = owner.get_entity();
         entity.velocity.store(Vector3::default());
-        let owner_after = entity
-            .teleport_and_return(
-                teleport_pos,
-                Some(entity.yaw.load()),
-                Some(entity.pitch.load()),
-                world,
-            )
-            .unwrap_or_else(|| owner.clone());
-        after_owner_teleport(owner_after.as_ref());
+        match entity.teleport_and_return(
+            teleport_pos,
+            Some(entity.yaw.load()),
+            Some(entity.pitch.load()),
+            world,
+            TeleportCause::EnderPearl,
+        ) {
+            Some(Teleported::WithinWorld) => after_owner_teleport(owner.as_ref()),
+            Some(Teleported::ToWorld(owner_after)) => after_owner_teleport(owner_after.as_ref()),
+            None => {}
+        }
     }
 }
 

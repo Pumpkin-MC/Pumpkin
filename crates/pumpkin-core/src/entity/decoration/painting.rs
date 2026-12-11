@@ -262,7 +262,7 @@ impl EntityBase for PaintingEntity {
         yaw: Option<f32>,
         pitch: Option<f32>,
         world: Arc<World>,
-        _cause: TeleportCause,
+        cause: TeleportCause,
     ) -> Option<Vector3<f64>> {
         let position = self.entity.fire_teleport_event(position)?;
         let variant = self.variant();
@@ -272,7 +272,8 @@ impl EntityBase for PaintingEntity {
             variant.width(),
             variant.height(),
         );
-        self.entity.teleport(position, yaw, pitch, &world);
+        self.entity
+            .teleport_and_return(position, yaw, pitch, &world, cause)?;
         Some(position)
     }
 

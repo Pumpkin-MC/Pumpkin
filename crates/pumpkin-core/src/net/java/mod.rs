@@ -589,6 +589,30 @@ impl JavaClient {
         queued
     }
 
+    /// Like [`Self::try_enqueue_packet_data`], but drops the packet unless `still_current`
+    /// holds once the `PacketSentEvent` handlers ran, as they may have made it stale.
+    pub fn try_enqueue_packet_data_if(
+        &self,
+        packet_data: Bytes,
+        still_current: impl FnOnce() -> bool,
+    ) -> bool {
+        let Some((packet_data, packet_len, extras)) = self.reserve_pending_bytes(packet_data, true)
+        else {
+            return false;
+        };
+        if !still_current() {
+            decrement_pending_bytes(&self.pending_bytes, packet_len);
+            // As for a cancelled packet, the handlers' extra packets still go out.
+            self.queue_extra_packets(extras);
+            return false;
+        }
+        let queued = self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len);
+        if queued {
+            self.queue_extra_packets(extras);
+        }
+        queued
+    }
+
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
     /// current-version clients. For packets that a plugin already observed itself.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {

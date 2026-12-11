@@ -5188,6 +5188,7 @@ impl Player {
         position: Vector3<f64>,
         yaw: Option<f32>,
         pitch: Option<f32>,
+        cause: TeleportCause,
         vehicle_id: i32,
     ) {
         if let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id) {
@@ -5198,11 +5199,40 @@ impl Player {
                         position,
                         yaw,
                         pitch,
-                        TeleportCause::Unknown,
+                        cause,
                         Some(vehicle_id),
                     )
                     .await;
             });
+        }
+    }
+
+    /// Vanilla `EndPortalBlock.entityInside` -> `ServerPlayer.showEndCredits`: the credits
+    /// roll the first time a player leaves the End through its exit portal
+    /// (`seenCredits`). Called once the teleport was accepted, so a cancelled one shows
+    /// nothing, and before the respawn that ends the credits on the client.
+    fn show_end_credits_on_exit(&self, cause: TeleportCause, source_world: &World) {
+        if cause != TeleportCause::EndPortal
+            || source_world.dimension != Dimension::THE_END
+            || self.seen_credits.swap(true, Ordering::Relaxed)
+        {
+            return;
+        }
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.try_send_packet(&CGameEvent::new(GameEvent::WinGame, 0.0));
+            }
+            ClientPlatform::Bedrock(client) => {
+                if let Ok(data) =
+                    client.serialize_packet(&pumpkin_protocol::bedrock::client::CShowCredits {
+                        player_runtime_id: (self.entity_id() as u64).into(),
+                        credits_state: 0.into(),
+                    })
+                {
+                    client.try_enqueue_packet(data);
+                }
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 
@@ -5296,6 +5326,18 @@ impl Player {
                 self.last_sent_health.store(-1, Ordering::Relaxed);
                 self.last_sent_food.store(u8::MAX, Ordering::Relaxed);
                 self.last_sent_xp.store(-1, Ordering::Relaxed);
+                // Another transfer may have taken the player out of `current_world`
+                // while the events ran; then this one must leave its links alone.
+                if !Arc::ptr_eq(&self.living_entity.entity.world.load(), &current_world)
+                    || !current_world
+                        .players
+                        .load()
+                        .iter()
+                        .any(|p| p.gameprofile.id == self.gameprofile.id)
+                {
+                    return false;
+                }
+                self.show_end_credits_on_exit(cause, &current_world);
                 self.leave_vehicle_and_passengers_for_world_change();
                 let Some(player) = current_world.remove_player(self, false).await else {
                     return false;
@@ -5464,21 +5506,40 @@ impl Player {
     }
 
     /// Queues the position packet of a teleport from [`Self::start_teleport`]. A teleport
-    /// started after it may already have queued its own packet, which would leave the
-    /// client at this older position, so the newest pending teleport is sent again.
+    /// started after it sends its own packet, so this one is dropped. One started while
+    /// this one was being queued may have gone out first, which would leave the client
+    /// at this older position, so the newest pending teleport is sent again.
     pub fn send_teleport_packet(&self, packet: &CPlayerPosition) {
-        self.try_send_client_packet(packet);
-        if self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0 {
+        if self.enqueue_teleport_packet(packet)
+            && self.teleport_id_count.load(Ordering::Relaxed) != packet.teleport_id.0
+        {
             self.resend_pending_teleport();
         }
+    }
+
+    /// Queues a position packet unless a newer teleport was started by the time it
+    /// would be queued, after the `PacketSentEvent` handlers ran. Those handlers may
+    /// teleport the player, and that newer packet, already queued, may even have been
+    /// confirmed. Returns whether the packet was queued.
+    fn enqueue_teleport_packet(&self, packet: &CPlayerPosition) -> bool {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return false;
+        };
+        let Ok(data) = client.serialize_packet(packet) else {
+            return false;
+        };
+        let teleport_id = packet.teleport_id.0;
+        client.try_enqueue_packet_data_if(data, || {
+            self.teleport_id_count.load(Ordering::Relaxed) == teleport_id
+        })
     }
 
     /// Sends the pending teleport again with a new id, after every position packet
     /// already queued.
     fn resend_pending_teleport(&self) {
-        let ClientPlatform::Java(client) = self.client.as_ref() else {
+        if !matches!(self.client.as_ref(), ClientPlatform::Java(_)) {
             return;
-        };
+        }
         loop {
             let (id, position) = {
                 let mut awaiting = self
@@ -5493,21 +5554,20 @@ impl Player {
                 (id, position)
             };
             // Enqueueing fires `PacketSentEvent`, whose handlers may teleport this player
-            // and lock `awaiting_teleport` again.
+            // and lock `awaiting_teleport` again; then this resend is dropped.
             let entity = self.get_entity();
-            if let Ok(data) = client.serialize_packet(&CPlayerPosition::new(
+            let queued = self.enqueue_teleport_packet(&CPlayerPosition::new(
                 id.into(),
                 position,
                 Vector3::new(0.0, 0.0, 0.0),
                 entity.yaw.load(),
                 entity.pitch.load(),
                 Vec::new(),
-            )) {
-                client.try_enqueue_packet(data);
-            }
-            // A teleport issued during that event went out before this resend, so the
-            // client would end at the stale position. Resend the newest one after it.
-            if self.teleport_id_count.load(Ordering::Relaxed) == id {
+            ));
+            // A teleport started right after the check may have gone out before this
+            // resend, so the client would end at the stale position. Resend the newest
+            // one after it.
+            if !queued || self.teleport_id_count.load(Ordering::Relaxed) == id {
                 return;
             }
         }
@@ -5663,15 +5723,27 @@ impl Player {
 
     /// Teleports the Bedrock client to the current position. It has no teleport id and
     /// confirms with `HandledTeleport` at the position.
+    /// Sends the pending teleport as a teleport `MovePlayer`. Its target, not wherever
+    /// the player stands by now, since the client handling it there is what ends the
+    /// teleport. Without a pending teleport the current position is sent.
     pub fn send_bedrock_teleport(&self, client: &crate::net::bedrock::BedrockClient) {
         client
             .teleport_unconfirmed_inputs
             .store(0, Ordering::Relaxed);
-        let packet = self.bedrock_move_packet(
+        let mut packet = self.bedrock_move_packet(
             CBedrockMovePlayer::MODE_TELEPORT,
             false,
             client.input_tick.load(Ordering::Relaxed),
         );
+        let pending = *self
+            .awaiting_teleport
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some((_, target)) = pending {
+            packet.position = target
+                .add_raw(0.0, self.bedrock_y_offset(), 0.0)
+                .to_f32_lossy();
+        }
         client.try_enqueue_client_packet(&packet);
     }
 
@@ -8825,6 +8897,7 @@ impl EntityBase for Player {
             if !self.request_teleport_to(position, yaw, pitch, cause) {
                 return None;
             }
+            self.show_end_credits_on_exit(cause, &world);
             let entity = self.get_entity();
             // A plugin may have cancelled or moved the teleport.
             let position = entity.pos.load();

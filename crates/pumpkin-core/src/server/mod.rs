@@ -547,13 +547,19 @@ impl Server {
         self.tasks.spawn_on(task, &self.runtime)
     }
 
-    pub fn get_world_from_dimension(&self, dimension: &Dimension) -> Arc<World> {
-        let worlds = self.worlds.load();
-        worlds
+    /// The loaded world of `dimension`, without falling back to another one
+    /// (vanilla `MinecraftServer.getLevel`).
+    pub fn get_loaded_world(&self, dimension: &Dimension) -> Option<Arc<World>> {
+        self.worlds
+            .load()
             .iter()
             .find(|w| w.dimension.minecraft_name == dimension.minecraft_name)
             .cloned()
-            .or_else(|| worlds.first().cloned())
+    }
+
+    pub fn get_world_from_dimension(&self, dimension: &Dimension) -> Arc<World> {
+        self.get_loaded_world(dimension)
+            .or_else(|| self.worlds.load().first().cloned())
             .unwrap_or_else(|| {
                 error!("No default world exists");
                 std::process::exit(1);
