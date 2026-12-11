@@ -228,13 +228,10 @@ pub trait DataAccessor: Send + Sync {
 pub fn entity_nbt_with_selected_item(entity: &dyn EntityBase) -> NbtCompound {
     let mut nbt = NbtCompound::new();
     entity.write_nbt(&mut nbt);
-    if let Some(player) = entity.get_player() {
-        let held = player.inventory().held_item();
-        if !held.is_empty() {
-            let mut item = NbtCompound::new();
-            held.write_item_stack(&mut item);
-            nbt.put_compound("SelectedItem", item);
-        }
+    if let Some(player) = entity.get_player()
+        && let Some(item) = player.inventory().held_item().to_nbt()
+    {
+        nbt.put_compound("SelectedItem", item);
     }
     nbt
 }
