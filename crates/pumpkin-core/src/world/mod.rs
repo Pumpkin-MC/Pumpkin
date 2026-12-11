@@ -2047,6 +2047,10 @@ impl World {
             }
         }
 
+        // Vanilla `ThreadedLevelLightEngine` drains on the light thread between ticks, so
+        // random ticks and precipitation read light from the last tick's changes. One
+        // tick-thread slice here; leftover lighting can lag a few ticks behind the blocks.
+        self.level.light_engine.drain_queued(&self.level);
         let t_chunks = std::time::Instant::now();
         self.tick_chunks();
         let chunk_elapsed = t_chunks.elapsed();
@@ -6587,14 +6591,14 @@ impl World {
             self.update_poi(position, replaced_block_state_id, block_state_id);
         }
 
+        // Redstone re-routing, fences connecting, leaves updating their distance: most
+        // block changes leave every light property alone and never reach the engine.
         let old_state = replaced_block_state_id.to_state();
         let new_state = block_state_id.to_state();
         if pumpkin_world::lighting::LightEngine::has_different_light_properties(
             old_state, new_state,
         ) {
-            self.level
-                .light_engine
-                .update_lighting_at(&self.level, *position);
+            self.level.light_engine.update_lighting_at(*position);
         }
 
         replaced_block_state_id
