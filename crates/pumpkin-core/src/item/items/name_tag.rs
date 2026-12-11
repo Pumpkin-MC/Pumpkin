@@ -29,7 +29,7 @@ impl ItemBehaviour for NameTagItem {
             && living.entity.is_alive()
             && let Some(name) = item.get_data_component::<CustomNameImpl>()
         {
-            raw_entity.set_custom_name(name.name.clone());
+            entity.set_custom_name(name.name.clone());
             if let Some(mob) = entity.get_mob() {
                 mob.get_mob_entity()
                     .persistence_required

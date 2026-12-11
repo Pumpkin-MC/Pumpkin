@@ -1,8 +1,9 @@
 use std::sync::Arc;
 
 use crate::entity::player::Player;
-use pumpkin_data::Block;
+use pumpkin_data::{Block, BlockDirection};
 use pumpkin_macros::{Event, cancellable};
+use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
 
 use super::PlayerEvent;
@@ -24,34 +25,33 @@ pub struct PlayerInteractEvent {
     /// The position of the block that was clicked, if any.
     pub clicked_pos: Option<BlockPos>,
 
+    /// The block face that was clicked, if any.
+    pub clicked_face: Option<BlockDirection>,
+
+    /// The hand used to perform the interaction.
+    pub hand: Hand,
+
     /// The block that was interacted with.
     pub block: &'static Block,
 }
 
 impl PlayerInteractEvent {
     /// Creates a new instance of `PlayerInteractEvent`.
-    ///
-    /// # Arguments
-    ///
-    /// - `player`: A reference-counted pointer to the player who triggered the event.
-    /// - `action`: The type of interaction performed.
-    /// - `block`: The block that was interacted with.
-    /// - `clicked_pos`: The optional position of the block that was clicked.
-    ///
-    /// # Returns
-    ///
-    /// A new `PlayerInteractEvent` instance with the specified data.
     pub fn new(
         player: &Arc<Player>,
         action: InteractAction,
         block: &'static Block,
         clicked_pos: Option<BlockPos>,
+        clicked_face: Option<BlockDirection>,
+        hand: Hand,
     ) -> Self {
         Self {
             player: Arc::clone(player),
             action,
             block,
             clicked_pos,
+            clicked_face,
+            hand,
             cancelled: false,
         }
     }

@@ -19,12 +19,7 @@ license = ["http"]
 updater = ["http"]
 
 # Automatic panic hook, error reporting, and Ed25519 telemetry signing (`/v1/crash`)
-crashlytics = [
-    "http",
-    "dep:ed25519-dalek",
-    "dep:hex",
-    "dep:sha2",
-]
+crashlytics = ["http", "dep:ed25519-dalek", "dep:hex", "dep:sha2"]
 
 [dependencies]
 pumpkin-plugin-api = { workspace = true }

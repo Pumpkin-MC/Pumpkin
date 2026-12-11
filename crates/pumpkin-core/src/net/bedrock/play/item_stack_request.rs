@@ -803,7 +803,7 @@ impl BedrockClient {
                             }
                         }
                         ItemStackRequestAction::CraftResultsDeprecated { .. }
-                        | ItemStackRequestAction::CraftReserved { .. }
+                        | ItemStackRequestAction::CraftDiscPress { .. }
                         | ItemStackRequestAction::Create { .. }
                         | ItemStackRequestAction::LabTableCombine
                         | ItemStackRequestAction::CraftNonImplemented => {

@@ -74,7 +74,7 @@ impl BedrockClient {
                         toggles: Vec::new(),
                         experiments_ever_toggled: false,
                     },
-                    include_editor_packs: false,
+                    editor_pack_types: CResourcePackStackPacket::EDITOR_PACK_NONE,
                 })
                 .await;
             }
