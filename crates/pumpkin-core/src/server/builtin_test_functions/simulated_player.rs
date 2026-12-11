@@ -217,3 +217,97 @@ pub(super) async fn test_simulated_player_actions(test: GameTestContext) -> Game
     test.succeed();
     Ok(())
 }
+
+pub(super) async fn test_use_remainder_preserves_overflow(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    use pumpkin_data::data_component_impl::UseRemainderImpl;
+    use pumpkin_inventory::player::player_inventory::PlayerInventory;
+    use pumpkin_util::math::position::BlockPos;
+
+    const HELD_SLOT: u8 = 4;
+    const BOTTLE_SLOT: usize = 1;
+
+    test.set_dimensions(5, 5, 5).await?;
+    test.build_floor(5, 5, &Block::STONE).await?;
+    let drop_position = BlockPos::new(2, 2, 2);
+    let simulation = test
+        .spawn_simulated_player(
+            "RemainderTester",
+            Vector3::new(2.5, 1.0, 2.5),
+            GameMode::Survival,
+        )
+        .await?;
+    let player = server_world(&test)?
+        .get_player_by_id(simulation.entity_id())
+        .ok_or_else(|| GameTestError::World("Simulated player is missing".to_string()))?;
+    let inventory = player.inventory();
+
+    let mut food = ItemStack::new(2, &Item::HONEY_BOTTLE);
+    food.set_data_component(UseRemainderImpl {
+        remainder: Some(ItemStack::new(2, &Item::GLASS_BOTTLE)),
+    });
+    simulation.set_selected_hotbar_slot(HELD_SLOT)?;
+    simulation.set_held_item(Hand::Right, food)?;
+    let bottle_capacity = ItemStack::new(1, &Item::GLASS_BOTTLE).get_max_stack_size();
+    for slot in 0..PlayerInventory::MAIN_SIZE {
+        if slot != usize::from(HELD_SLOT) && slot != BOTTLE_SLOT {
+            inventory.set_slot(slot, ItemStack::new(1, &Item::STONE));
+        }
+    }
+    inventory.set_slot(
+        BOTTLE_SLOT,
+        ItemStack::new(bottle_capacity - 1, &Item::GLASS_BOTTLE),
+    );
+
+    let held = simulation.held_item(Hand::Right);
+    test.assert_true(
+        held.item == &Item::HONEY_BOTTLE && held.item_count == 2,
+        "Expected two honey bottles in the selected slot before consumption",
+    )?;
+    test.assert_true(
+        simulation.first_empty_inventory_slot().is_none()
+            && simulation.inventory_count(&Item::GLASS_BOTTLE) == u32::from(bottle_capacity - 1)
+            && simulation.held_item(Hand::Left).is_empty(),
+        "Expected room for exactly one glass bottle before consumption",
+    )?;
+    test.assert_item_entity_count("minecraft:glass_bottle", &drop_position, 2.0, 0)
+        .await?;
+
+    // Start the active hand directly and let the normal item-use tick finish consumption.
+    let use_time = held.get_max_use_time();
+    player
+        .living_entity
+        .set_active_hand(Hand::Right, held, use_time);
+
+    let waiting = simulation.clone();
+    test.start_sequence()
+        .then_wait_until(move |test| {
+            let waiting = waiting.clone();
+            async move {
+                let held = waiting.held_item(Hand::Right);
+                test.assert_true(
+                    held.item == &Item::HONEY_BOTTLE && held.item_count == 1,
+                    "Expected the player to finish consuming one honey bottle",
+                )
+            }
+        })
+        .then_execute(move |test| {
+            let simulation = simulation.clone();
+            async move {
+                let stored = simulation.inventory_item(BOTTLE_SLOT)?;
+                test.assert_true(
+                    stored.item == &Item::GLASS_BOTTLE
+                        && stored.item_count == bottle_capacity
+                        && simulation.inventory_count(&Item::GLASS_BOTTLE)
+                            == u32::from(bottle_capacity)
+                        && simulation.held_item(Hand::Left).is_empty(),
+                    "Expected exactly one more glass bottle in the inventory",
+                )?;
+                test.assert_item_entity_count("minecraft:glass_bottle", &drop_position, 2.0, 1)
+                    .await
+            }
+        })
+        .then_succeed();
+    Ok(())
+}

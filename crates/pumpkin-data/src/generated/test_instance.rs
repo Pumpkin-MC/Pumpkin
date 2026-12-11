@@ -663,6 +663,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:tripwire_entity_collision" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/tripwire_entity_collision.json"
         )),
+        "pumpkin:use_remainder_preserves_overflow" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/use_remainder_preserves_overflow.json"
+        )),
         "pumpkin:villager_stays_when_player_is_far" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/villager_stays_when_player_is_far.json"
         )),
@@ -952,6 +955,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:torch_and_soul_torch_break_without_support",
         "pumpkin:trapdoor_wooden_variants_redstone",
         "pumpkin:tripwire_entity_collision",
+        "pumpkin:use_remainder_preserves_overflow",
         "pumpkin:villager_stays_when_player_is_far",
         "pumpkin:vindicator_ignores_baby_villager",
         "pumpkin:vindicator_ignores_dropped_items",
