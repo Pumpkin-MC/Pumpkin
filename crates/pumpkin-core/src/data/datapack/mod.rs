@@ -1566,14 +1566,14 @@ impl DatapackManager {
                 "vanilla".to_string(),
                 "vanilla".to_string(),
                 "The default data pack".to_string(),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if Self::is_embedded_pack(resolved_name) {
             (
                 resolved_name.to_owned(),
                 resolved_name.to_owned(),
                 format!("Embedded datapack: {resolved_name}"),
-                61,
+                pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u32,
             )
         } else if let Some(stripped) = resolved_name.strip_prefix("file/") {
             let pack_path = server
@@ -2698,7 +2698,8 @@ fn read_pack_mcmeta(pack_path: &Path) -> (String, u32, Vec<KnownPackData>) {
                     .or_else(|| p.get("min_format"))
             })
             .and_then(serde_json::Value::as_u64)
-            .unwrap_or(61) as u32;
+            .unwrap_or(pumpkin_data::game_version::DATA_PACK_FORMAT_MAJOR as u64)
+            as u32;
 
         let mut known_packs = Vec::new();
         let parse_item = |item: &serde_json::Value| -> Option<KnownPackData> {
@@ -3462,13 +3463,13 @@ mod tests {
         };
 
         let counts = super::load_pack_contents(&datapack_path, &mut acc);
-        assert_eq!(counts.recipes, 2042, "all vanilla recipes must load");
+        assert_eq!(counts.recipes, 2107, "all vanilla recipes must load");
         assert_eq!(
-            counts.loot_tables, 1447,
+            counts.loot_tables, 1473,
             "all vanilla loot tables must load"
         );
         assert_eq!(
-            counts.advancements, 1866,
+            counts.advancements, 1919,
             "all vanilla advancements must load"
         );
         assert_eq!(counts.structures, 1511, "all vanilla structures must load");

@@ -26,6 +26,7 @@ pub mod eye_of_ender;
 pub mod fireball;
 pub mod firework_rocket;
 pub mod fishing_bobber;
+pub mod ice_ball;
 pub mod lingering_potion;
 pub mod llama_spit;
 pub mod owner;
@@ -340,6 +341,8 @@ impl std::ops::Deref for HurtingProjectile {
 
 impl HurtingProjectile {
     pub const DEFAULT_ACCELERATION_POWER: f64 = 0.1;
+    /// Removed this far above the world's top.
+    const MAX_HEIGHT_ABOVE_WORLD: i32 = 30;
     /// Inertia of fireballs and wither skulls that aren't dangerous.
     pub const INERTIA: f64 = 0.95;
     pub const LIQUID_INERTIA: f64 = 0.8;
@@ -389,7 +392,9 @@ impl HurtingProjectile {
     }
 
     /// Moves the projectile one tick and handles what it hits. `should_burn` keeps it on fire,
-    /// `can_hit` narrows down the entities it can hit.
+    /// `can_hit` narrows down the entities it can hit, and `kill_from_height` runs before it is
+    /// removed for flying too high.
+    #[expect(clippy::too_many_arguments)]
     pub fn process_tick(
         &self,
         caller: &dyn EntityBase,
@@ -398,6 +403,7 @@ impl HurtingProjectile {
         liquid_inertia: f64,
         should_burn: bool,
         can_hit: impl Fn(&dyn EntityBase) -> bool,
+        kill_from_height: impl FnOnce(),
     ) {
         let entity = self.get_entity();
         entity.tick(caller, server);
@@ -417,6 +423,11 @@ impl HurtingProjectile {
 
         let world = entity.world.load();
         if !world.is_loaded(&entity.block_pos.load()) {
+            entity.remove();
+            return;
+        }
+        if entity.block_pos.load().0.y > world.get_top_y() + Self::MAX_HEIGHT_ABOVE_WORLD {
+            kill_from_height();
             entity.remove();
             return;
         }
@@ -534,17 +545,16 @@ pub fn may_break(projectile: &dyn EntityBase, world: &World) -> bool {
     let owner = projectile
         .get_projectile_owner()
         .and_then(|owner| owner.get(world));
-    let adventure = match owner.as_ref().map(|owner| owner.get_player()) {
-        Some(Some(player)) => player.gamemode.load() == GameMode::Adventure,
-        Some(None) => false,
-        None => world.server.upgrade().is_some_and(|server| {
+    match owner.as_ref().map(|owner| owner.get_player()) {
+        Some(Some(player)) => player.gamemode.load() != GameMode::Adventure,
+        Some(None) => world.level_info.load().game_rules.mob_griefing,
+        None => !world.server.upgrade().is_some_and(|server| {
             server
                 .defaultgamemode
                 .lock()
                 .is_ok_and(|default| default.gamemode == GameMode::Adventure)
         }),
-    };
-    !adventure
+    }
 }
 
 /// Entity boxes grow by up to 0.3 as the projectile ages.

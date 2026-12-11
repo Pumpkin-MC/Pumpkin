@@ -32,7 +32,7 @@ pub(super) async fn test_water_lava_interactions(test: GameTestContext) -> GameT
         level: Level::L2,
         falling: Falling::False,
     }
-    .to_state_id(&Fluid::FLOWING_LAVA);
+    .to_state_id(&Fluid::LAVA);
     test.set_block_default(&water_adj_pos, &Block::WATER)
         .await?;
     test.set_block(&lava_cobble_pos, flowing_lava).await?;

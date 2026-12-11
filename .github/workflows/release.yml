@@ -17,7 +17,10 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
+  CARGO_BUILD_JOBS: "2"
   RUSTFLAGS: "-Dwarnings"
+  # Fat LTO OOMs 16 GB GitHub Linux runners and approaches the 4h timeout on 7 GB macOS runners.
+  CARGO_PROFILE_RELEASE_LTO: thin
 
 jobs:
   build_release:
@@ -112,7 +115,7 @@ jobs:
           echo "id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
 
       - name: Submit SignPath signing request
-        uses: signpath/github-action-submit-signing-request@v2
+        uses: signpath/github-action-submit-signing-request@v3
         with:
           api-token: '${{ secrets.SIGNPATH_API_TOKEN }}'
           organization-id: '${{ secrets.SIGNPATH_ORGANIZATION_ID }}'

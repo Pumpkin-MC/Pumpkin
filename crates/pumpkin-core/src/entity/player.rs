@@ -339,7 +339,7 @@ use super::combat::{
 };
 use super::hunger::HungerManager;
 use super::item::ItemEntity;
-use super::living::LivingEntity;
+use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
 use super::{Entity, EntityBase, GearDamage, NBTStorage, NBTStorageInit};
 use pumpkin_data::potion::Effect;
@@ -413,7 +413,7 @@ fn read_last_death_location(nbt: &NbtCompound) -> Option<(ResourceLocation, Bloc
     Some((dimension, pos))
 }
 
-pub const DATA_VERSION: i32 = 5023; // 26.3
+pub const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
 /// Food exhaustion applied for every block a player mines.
 ///
@@ -522,7 +522,7 @@ const fn bedrock_container_slot(
             | WindowType::Hopper
             | WindowType::ShulkerBox,
         ) => Some((ContainerName::LevelEntity, slot_idx as u8)),
-        Some(WindowType::Lectern) | None => None,
+        Some(WindowType::Lectern | WindowType::Jukebox) | None => None,
     }
 }
 
@@ -1849,7 +1849,9 @@ impl Player {
             } else {
                 Sound::ItemMaceSmashAir
             };
-            world.play_sound(sound, SoundCategory::Players, &attacker.pos.load());
+            if !attacker.is_silent() {
+                world.play_sound(sound, SoundCategory::Players, &attacker.pos.load());
+            }
             mace_smash_knockback(&world, self, victim.as_ref());
         }
 
@@ -1925,14 +1927,20 @@ impl Player {
                     for other_victim in victims {
                         if other_victim.get_entity().entity_id != victim_entity.entity_id
                             && other_victim.get_entity().entity_id != attacker_entity.entity_id
-                        {
-                            other_victim.damage_with_context(
+                            && other_victim.damage_with_context(
                                 other_victim.as_ref(),
                                 sweep_damage,
                                 DamageType::PLAYER_ATTACK,
                                 None,
                                 Some(self),
                                 Some(self),
+                            )
+                        {
+                            crate::enchantment::EnchantmentHelper::on_post_attack(
+                                self,
+                                other_victim.as_ref(),
+                                &item_stack,
+                                DamageType::PLAYER_ATTACK,
                             );
                         }
                     }
@@ -4105,11 +4113,9 @@ impl Player {
     /// Vanilla `playMuffledStepSound`: the block under a carpet or under water, quieter and lower.
     fn play_muffled_step_sound(&self, state: &BlockState) {
         let sound_type = state.get_sound_type();
-        self.play_entity_sound(
-            sound_type.step_sound,
-            sound_type.volume * 0.05,
-            sound_type.pitch * 0.8,
-        );
+        if let Some(step_sound) = sound_type.step_sound {
+            self.play_entity_sound(step_sound, sound_type.volume * 0.05, sound_type.pitch * 0.8);
+        }
     }
 
     pub fn progress_motion(&self, delta_pos: Vector3<f64>) {
@@ -5918,6 +5924,11 @@ impl Player {
         self.send_health();
     }
 
+    pub fn heal_naturally(&self, additional_health: f32) {
+        self.living_entity.heal_naturally(additional_health);
+        self.send_health();
+    }
+
     pub fn damage(
         &self,
         caller: &dyn crate::entity::EntityBase,
@@ -5978,7 +5989,13 @@ impl Player {
                 Difficulty::Hard => amount * 3.0 / 2.0,
             };
         }
-        if amount == 0.0 {
+        if amount == 0.0
+            && !crate::entity::living::source_weapon_item(source).is_some_and(|weapon| {
+                weapon.get_item().has_tag(
+                    &pumpkin_data::tag::Item::MINECRAFT_KNOCKS_BACK_PLAYERS_EVEN_WITH_ZERO_DAMAGE,
+                )
+            })
+        {
             return false;
         }
         self.living_entity
@@ -6422,25 +6439,38 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
-            let mut main_inv = self
-                .inventory()
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for item in main_inv.iter_mut() {
-                if !item.is_empty() {
-                    let stack = std::mem::replace(item, ItemStack::EMPTY.clone());
-                    self.increment_stat(
-                        statistics::StatisticCategory::Dropped,
-                        stack.item.id as i32,
-                        stack.item_count as i32,
-                    );
-                    self.increment_custom_stat(
-                        statistics::CustomStatistic::Drop,
-                        stack.item_count as i32,
-                    );
-                    self.world().drop_stack(&block_pos, stack);
+            let (main_inv, equipment) = {
+                let inventory = self.inventory();
+                let mut main_inv = inventory
+                    .main_inventory
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut equipment = inventory
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (
+                    std::mem::replace(
+                        &mut *main_inv,
+                        std::array::from_fn(|_| ItemStack::EMPTY.clone()),
+                    ),
+                    std::mem::take(&mut equipment.equipment),
+                )
+            };
+            for stack in main_inv.into_iter().chain(equipment.into_values()) {
+                if stack.is_empty() || prevents_equipment_drop(&stack) {
+                    continue;
                 }
+                self.increment_stat(
+                    statistics::StatisticCategory::Dropped,
+                    stack.item.id as i32,
+                    stack.item_count as i32,
+                );
+                self.increment_custom_stat(
+                    statistics::CustomStatistic::Drop,
+                    stack.item_count as i32,
+                );
+                self.world().drop_stack(&block_pos, stack);
             }
         }
 
@@ -8809,6 +8839,7 @@ impl EntityBase for Player {
                     Vector3::new(0.0, 0.0, 0.0),
                     yaw,
                     pitch,
+                    entity.head_yaw.load(),
                     entity.on_ground.load(Ordering::SeqCst),
                 ),
             );
@@ -10090,12 +10121,12 @@ impl InventoryPlayer for Player {
         self.living_entity
             .send_equipment_changes(&[(slot.clone(), stack.clone())]);
 
-        if let Some(equippable) = stack.get_data_component::<EquippableImpl>() {
-            self.world().play_sound_event(
-                &equippable.equip_sound,
-                SoundCategory::Players,
-                &self.position(),
-            );
+        if let Some(equip_sound) = stack
+            .get_data_component::<EquippableImpl>()
+            .and_then(|equippable| equippable.equip_sound.as_ref())
+        {
+            self.world()
+                .play_sound_event(equip_sound, SoundCategory::Players, &self.position());
         }
     }
 
@@ -10495,8 +10526,9 @@ mod tests {
         let packet =
             tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
         assert_eq!(packet.id, CTransfer::to_id(CURRENT_MC_VERSION));
-        // Java transfer payload: UTF-8 host preceded by its length, followed by VarInt port.
-        assert_eq!(packet.payload.as_ref(), b"\x09localhost\xde\xc7\x01");
+        // Java transfer payload: UTF-8 host preceded by its length, VarInt port, then the
+        // properties map (empty here).
+        assert_eq!(packet.payload.as_ref(), b"\x09localhost\xde\xc7\x01\x00");
         assert_eq!(player.transfer("closed.example", 25565), None);
         client.await_tasks().await;
         Ok(())

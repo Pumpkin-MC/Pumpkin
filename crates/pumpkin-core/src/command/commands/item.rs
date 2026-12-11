@@ -1,3 +1,4 @@
+use pumpkin_data::command_registry::context_key_set;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
@@ -304,7 +305,12 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         argument("target", BlockPosArgumentType).then(
             argument(
                 "slots",
-                ClientParsed::new(SlotArgumentType, JavaClientArgumentType::SlotSource),
+                ClientParsed::new(
+                    SlotArgumentType,
+                    JavaClientArgumentType::SlotSource {
+                        context: context_key_set::COMMAND_SLOT_SOURCE,
+                    },
+                ),
             )
             .then(literal("with").then(block_item_node())),
         ),
@@ -314,7 +320,12 @@ pub fn register(dispatcher: &mut CommandDispatcher, registry: &PermissionRegistr
         argument("target", EntityArgumentType::Entities).then(
             argument(
                 "slots",
-                ClientParsed::new(SlotArgumentType, JavaClientArgumentType::SlotSource),
+                ClientParsed::new(
+                    SlotArgumentType,
+                    JavaClientArgumentType::SlotSource {
+                        context: context_key_set::COMMAND_SLOT_SOURCE,
+                    },
+                ),
             )
             .then(literal("with").then(entity_item_node())),
         ),

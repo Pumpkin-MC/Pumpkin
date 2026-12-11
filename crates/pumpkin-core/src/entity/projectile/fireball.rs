@@ -27,6 +27,15 @@ pub struct FireballEntity {
 }
 
 impl FireballEntity {
+    fn explode(&self) {
+        self.get_entity().world.load().explode_from(
+            self,
+            self.get_entity().pos.load(),
+            self.get_explosion_power(),
+            crate::world::ExplosionInteraction::Mob,
+        );
+    }
+
     #[must_use]
     pub fn new(entity: Entity) -> Self {
         let thrown = ThrownItemEntity {
@@ -145,6 +154,7 @@ impl EntityBase for FireballEntity {
             HurtingProjectile::LIQUID_INERTIA,
             true,
             |_| true,
+            || self.explode(),
         );
     }
 
@@ -182,14 +192,14 @@ impl EntityBase for FireballEntity {
                 Some(self),
                 owner.as_deref(),
             );
+            crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                entity.as_ref(),
+                owner.as_deref(),
+                Some(self),
+                damage_type,
+            );
         }
 
-        // Explodes where the fireball is, which is the hit point after the move.
-        world.explode_from(
-            self,
-            self.get_entity().pos.load(),
-            self.get_explosion_power(),
-            crate::world::ExplosionInteraction::Mob,
-        );
+        self.explode();
     }
 }

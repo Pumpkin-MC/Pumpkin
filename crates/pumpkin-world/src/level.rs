@@ -477,6 +477,12 @@ impl Level {
 
         self.write_entity_chunks(chunks_to_write).await;
 
+        self.flush_all_regions().await;
+    }
+
+    /// Syncs block and entity region files and closes those with no pending I/O.
+    pub async fn flush_all_regions(&self) {
+        let world_id = self.level_folder.root_folder.display();
         info!("Flushing chunk data to disk for {}...", world_id);
         self.chunk_saver.flush_all().await;
         info!("Flushing entity data to disk for {}...", world_id);
@@ -956,6 +962,11 @@ impl Level {
                 })
             }
         }
+    }
+
+    #[must_use]
+    pub fn biome_zoom_seed(&self) -> i64 {
+        crate::biome::hash_seed(self.seed.0)
     }
 
     pub fn get_block_state(&self, position: &BlockPos) -> BlockStateId {
