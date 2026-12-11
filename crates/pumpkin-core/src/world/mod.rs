@@ -428,6 +428,7 @@ pub struct World {
     /// Number of live entities in this world that may return `is_collidable(..) == true`
     /// (boats, shulkers, happy ghasts, cushions). When 0, entity collision queries skip the index.
     pub(crate) collidable_entity_count: std::sync::atomic::AtomicUsize,
+    pub(crate) block_change_gen: std::sync::atomic::AtomicU64,
     /// Per-`EntityType::id` counts of live entities in this world so target/avoid/pickup queries
     /// can skip spatial scans when the queried type is absent.
     entity_type_counts: Box<[std::sync::atomic::AtomicUsize]>,
@@ -660,6 +661,7 @@ impl World {
             game_event_listener_ids: dashmap::DashSet::new(),
             has_game_event_listeners: std::sync::atomic::AtomicBool::new(false),
             collidable_entity_count: std::sync::atomic::AtomicUsize::new(0),
+            block_change_gen: std::sync::atomic::AtomicU64::new(0),
             entity_type_counts: (0..256)
                 .map(|_| std::sync::atomic::AtomicUsize::new(0))
                 .collect::<Vec<_>>()
@@ -2380,8 +2382,8 @@ impl World {
             }
         };
         let should_discard = |index: usize| {
-            despawns_in_peaceful(tickable[index].0.as_ref())
-                && self.level_info.load().difficulty == Difficulty::Peaceful
+            self.level_info.load().difficulty == Difficulty::Peaceful
+                && despawns_in_peaceful(tickable[index].0.as_ref())
         };
         let tick_snapshot = {
             let lt = self
@@ -3624,6 +3626,22 @@ impl World {
             }
         }
         true
+    }
+
+    /// Returns `true` when every block cell intersecting `bounding_box` is in a single loaded
+    /// chunk and has an air state.
+    pub(crate) fn is_box_pure_air(&self, bounding_box: BoundingBox) -> bool {
+        let min = bounding_box.min_block_pos();
+        let max = bounding_box.max_block_pos();
+        matches!(
+            self.scan_single_chunk_blocks::<1>(
+                min,
+                max,
+                true,
+                pumpkin_data::block_properties::is_air,
+            ),
+            Some(Some((_, 0)))
+        )
     }
 
     /// Vanilla `CollisionGetter.noBlockCollision` for `bounding_box`.
@@ -7089,9 +7107,12 @@ impl World {
                     block_state_id,
                     &condition,
                 )?;
-                // Mark chunk dirty if it isn't already
-                if replaced_block_state_id != block_state_id && !chunk.is_dirty() {
-                    chunk.mark_dirty(true);
+                if replaced_block_state_id != block_state_id {
+                    self.block_change_gen.fetch_add(1, Relaxed);
+                    // Mark chunk dirty if it isn't already
+                    if !chunk.is_dirty() {
+                        chunk.mark_dirty(true);
+                    }
                 }
                 Some(replaced_block_state_id)
             })

@@ -1,7 +1,7 @@
 use core::f32;
 use std::sync::{
     Arc,
-    atomic::{AtomicI32, AtomicU32, Ordering},
+    atomic::{AtomicI32, AtomicU32, AtomicU64, Ordering},
 };
 
 use pumpkin_data::{damage::DamageType, entity::EntityType};
@@ -28,6 +28,9 @@ pub struct ExperienceOrbEntity {
     health: AtomicI32,
     orb_age: AtomicU32,
     following_player: WeakSlot<Player>,
+    /// World `block_change_gen` when this orb settled into a verified resting state,
+    /// or `u64::MAX` when active/unverified.
+    resting_block_gen: AtomicU64,
 }
 
 impl ExperienceOrbEntity {
@@ -42,6 +45,7 @@ impl ExperienceOrbEntity {
             health: AtomicI32::new(Self::DEFAULT_HEALTH),
             orb_age: AtomicU32::new(0),
             following_player: WeakSlot::new(),
+            resting_block_gen: AtomicU64::new(u64::MAX),
         }
     }
 
@@ -130,20 +134,34 @@ impl ExperienceOrbEntity {
     fn follow_nearby_player(&self) {
         let entity = &self.entity;
         let pos = entity.pos.load();
-        let lost = self.following_player.get().is_none_or(|player| {
-            player.is_spectator()
-                || player.get_entity().pos.load().squared_distance_to_vec(&pos) > 64.0
-        });
-        if lost {
-            let nearest = entity.world.load().get_nearest_player(pos, 8.0, |player| {
-                !player.is_spectator() && !player.living_entity.is_dead_or_dying()
-            });
-            match nearest {
-                Some(player) => self.following_player.set(&player),
-                None => self.following_player.clear(),
+        let current = self.following_player.get();
+        let had_target = current.is_some();
+        let target_player = match current {
+            Some(player)
+                if !player.is_spectator()
+                    && player.get_entity().pos.load().squared_distance_to_vec(&pos) <= 64.0 =>
+            {
+                Some(player)
             }
-        }
-        let Some(player) = self.following_player.get() else {
+            _ => {
+                let nearest = entity.world.load().get_nearest_player(pos, 8.0, |player| {
+                    !player.is_spectator() && !player.living_entity.is_dead_or_dying()
+                });
+                nearest.map_or_else(
+                    || {
+                        if had_target {
+                            self.following_player.clear();
+                        }
+                        None
+                    },
+                    |player| {
+                        self.following_player.set(&player);
+                        Some(player)
+                    },
+                )
+            }
+        };
+        let Some(player) = target_player else {
             return;
         };
 
@@ -158,6 +176,41 @@ impl ExperienceOrbEntity {
             .velocity
             .store(entity.velocity.load() + delta.normalize() * (power * power * 0.1));
         entity.velocity_dirty.store(true, Ordering::SeqCst);
+    }
+
+    #[inline]
+    fn can_rest(&self, world: &World) -> bool {
+        let entity = &self.entity;
+        let pos = entity.pos.load();
+        entity.on_ground.load(Ordering::Relaxed)
+            && !entity.no_physics.load(Ordering::Relaxed)
+            && !entity.first_tick.load(Ordering::Relaxed)
+            && entity.velocity.load() == Vector3::default()
+            && pos == entity.last_pos.load()
+            && entity.yaw.load().to_bits() == entity.last_yaw.load().to_bits()
+            && !entity.touching_water.load(Ordering::Relaxed)
+            && !entity.touching_lava.load(Ordering::Relaxed)
+            && !entity.is_in_powder_snow.load(Ordering::Relaxed)
+            && !entity.was_in_powder_snow.load(Ordering::Relaxed)
+            && entity.fire_ticks.load(Ordering::Relaxed) <= 0
+            && !entity.has_visual_fire.load(Ordering::Relaxed)
+            && (entity.flags.load(Ordering::Relaxed) & 1) == 0
+            && !entity.has_portal_manager.load(Ordering::Relaxed)
+            && entity.portal_cooldown.load(Ordering::Relaxed) == 0
+            && entity.riding_cooldown.load(Ordering::Relaxed) == 0
+            && !entity.has_vehicle_flag.load(Ordering::Relaxed)
+            && !entity.has_passengers_flag.load(Ordering::Relaxed)
+            && entity.movement_multiplier.load() == Vector3::default()
+            && pos.y >= f64::from(world.get_bottom_y()) - 64.0
+            && world.collidable_entity_count.load(Ordering::Relaxed) == 0
+            && !entity.removed.load(Ordering::Relaxed)
+    }
+
+    #[inline]
+    fn is_resting(&self, world: &World) -> bool {
+        self.resting_block_gen.load(Ordering::Relaxed)
+            == world.block_change_gen.load(Ordering::Relaxed)
+            && self.can_rest(world)
     }
 
     const fn round_to_orb_size(value: u32) -> u32 {
@@ -240,6 +293,21 @@ impl EntityBase for ExperienceOrbEntity {
     fn audited_reach(&self) -> Option<AuditedReach> {
         let entity = &self.entity;
         let world = entity.world.load();
+        if self.is_resting(&world) && !world.has_nearby_alive_player(entity.pos.load(), 8.5) {
+            return Some(AuditedReach {
+                bounding_box: entity.bounding_box.load(),
+                motion: (0.0, 0.0),
+                entities: -1.0,
+                players: 0.0,
+                block_reads: 1.0,
+                route: None,
+                changes_blocks: false,
+                pushable: false,
+                full_column_block_reads: false,
+                global: false,
+                links: entity_islands::links_of_simple(self),
+            });
+        }
         let fluid_push = super::max_fluid_push_speed(world.dimension.fast_lava);
         let velocity = entity.velocity.load();
         let entities = if world.collidable_entity_count.load(Ordering::Relaxed) > 0 {
@@ -271,7 +339,19 @@ impl EntityBase for ExperienceOrbEntity {
         nbt.put_short("Health", self.health.load(Ordering::Relaxed) as i16);
     }
 
+    fn teleport(
+        &self,
+        position: Vector3<f64>,
+        yaw: Option<f32>,
+        pitch: Option<f32>,
+        world: Arc<World>,
+    ) {
+        self.resting_block_gen.store(u64::MAX, Ordering::Relaxed);
+        self.entity.teleport(position, yaw, pitch, &world);
+    }
+
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
+        self.resting_block_gen.store(u64::MAX, Ordering::Relaxed);
         self.health.store(
             nbt.get_short("Health")
                 .map_or(Self::DEFAULT_HEALTH, i32::from),
@@ -281,6 +361,24 @@ impl EntityBase for ExperienceOrbEntity {
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = &self.entity;
+        let world = entity.world.load();
+        let block_gen = world.block_change_gen.load(Ordering::Relaxed);
+        let mut followed = false;
+        if self.resting_block_gen.load(Ordering::Relaxed) == block_gen && self.can_rest(&world) {
+            self.follow_nearby_player();
+            followed = true;
+            if entity.velocity.load() == Vector3::default() {
+                let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
+                if age >= 6000 {
+                    entity.remove();
+                }
+                return;
+            }
+        }
+        if self.resting_block_gen.load(Ordering::Relaxed) != u64::MAX {
+            self.resting_block_gen.store(u64::MAX, Ordering::Relaxed);
+        }
+
         entity.tick(caller, server);
         let bounding_box = entity.bounding_box.load();
 
@@ -288,11 +386,7 @@ impl EntityBase for ExperienceOrbEntity {
 
         let mut velo = original_velo;
 
-        let no_physics = !self
-            .entity
-            .world
-            .load()
-            .is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
+        let no_physics = !world.is_space_empty(bounding_box.expand(-1.0e-7, -1.0e-7, -1.0e-7));
         self.entity.no_physics.store(no_physics, Ordering::Relaxed);
         // TODO: isSubmergedIn
         if !no_physics {
@@ -300,7 +394,9 @@ impl EntityBase for ExperienceOrbEntity {
         }
 
         entity.velocity.store(velo);
-        self.follow_nearby_player();
+        if !followed {
+            self.follow_nearby_player();
+        }
         let velo = entity.velocity.load();
 
         entity.move_entity(caller, velo);
@@ -311,18 +407,27 @@ impl EntityBase for ExperienceOrbEntity {
         let mut friction = Self::AIR_DRAG;
         if on_ground {
             let pos = entity.get_pos_with_y_offset(f64::from(0.999_999f32)).0;
-            let block = entity.world.load().get_block(&pos);
+            let block = world.get_block(&pos);
             friction *= block.slipperiness;
         }
         let mut velocity = entity.velocity.load() * f64::from(friction);
         if on_ground && velo.y < -self.get_gravity() {
             velocity.y = -velo.y * 0.4;
         }
+        if on_ground && velocity.y.abs() <= 0.0 && velocity.horizontal_length_squared() < 1.0e-12 {
+            velocity.x = 0.0;
+            velocity.z = 0.0;
+        }
         entity.velocity.store(velocity);
 
         let age = self.orb_age.fetch_add(1, Ordering::Relaxed);
         if age >= 6000 {
             entity.remove();
+        } else if world.block_change_gen.load(Ordering::Relaxed) == block_gen
+            && self.can_rest(&world)
+            && world.is_box_pure_air(entity.bounding_box.load().expand(-1.0e-7, -1.0e-7, -1.0e-7))
+        {
+            self.resting_block_gen.store(block_gen, Ordering::Relaxed);
         }
     }
 
