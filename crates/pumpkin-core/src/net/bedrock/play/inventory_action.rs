@@ -470,7 +470,7 @@ impl BedrockClient {
                     player.get_entity().is_sneaking(),
                 );
                 event = server.plugin_manager.fire_blocking(&server, event);
-                if event.cancelled {
+                if event.cancelled || event.target.get_entity().is_removed() {
                     return;
                 }
 
