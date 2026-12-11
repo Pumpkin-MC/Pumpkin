@@ -292,6 +292,11 @@ impl FishingBobberEntity {
 
     pub fn process_tick(&self, caller: &dyn EntityBase, server: &Server) {
         let entity = self.get_entity();
+        // The base tick updates fluid state and stores the last position before the move.
+        entity.tick(caller, server);
+        if entity.is_removed() {
+            return;
+        }
         let world = entity.world.load();
         self.owner.tick(entity);
 
@@ -464,5 +469,49 @@ impl EntityBase for FishingBobberEntity {
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {
         self.process_tick(caller, server);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::entity::ai::test_support::server;
+    use pumpkin_data::Block;
+    use pumpkin_util::math::vector2::Vector2;
+
+    type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    #[tokio::test]
+    async fn tick_updates_water_state_buoyancy_and_wait_countdown() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.worlds.load()[0].clone();
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+        chunk.set_block_absolute_y(0, 64, 0, Block::WATER.default_state.id);
+        world.level.loaded_chunks.insert(Vector2::new(0, 0), chunk);
+
+        let bobber = FishingBobberEntity {
+            entity: Entity::new(
+                world.clone(),
+                Vector3::new(0.5, 64.2, 0.5),
+                &EntityType::FISHING_BOBBER,
+            ),
+            owner: ProjectileOwner::new(None),
+            hand: Hand::Right,
+            hooked_entity_id: AtomicI32::new(0),
+            in_ground: AtomicBool::new(false),
+            has_hit: AtomicBool::new(false),
+            wait_countdown: AtomicI32::new(10),
+            bite_countdown: AtomicI32::new(0),
+        };
+
+        bobber.tick(&bobber, &server);
+
+        assert!(bobber.entity.touching_water.load(Ordering::Relaxed));
+        assert!(bobber.entity.velocity.load().y > 0.0);
+        assert_eq!(bobber.wait_countdown.load(Ordering::Relaxed), 9);
+
+        world.level.shutdown().await;
+        Ok(())
     }
 }
