@@ -2216,7 +2216,7 @@ impl World {
         };
 
         let t_entities = std::time::Instant::now();
-        let (tickable, idle_entities): (Vec<_>, Vec<_>) =
+        let (tickable, idle_entities): (Vec<_>, Vec<_>) = if entity_count >= 16_384 {
             entities_to_tick.par_iter().partition_map(|entity| {
                 let base = entity.get_entity();
                 let entity_chunk = base.chunk_pos.load();
@@ -2225,7 +2225,21 @@ impl World {
                 } else {
                     rayon::iter::Either::Right((base.entity_id, base.bounding_box.load()))
                 }
-            });
+            })
+        } else {
+            let mut tickable = Vec::with_capacity(entity_count);
+            let mut idle = Vec::new();
+            for entity in entities_to_tick.iter() {
+                let base = entity.get_entity();
+                let entity_chunk = base.chunk_pos.load();
+                if active_loaded_chunks.contains(&entity_chunk) {
+                    tickable.push((entity, entity_chunk));
+                } else {
+                    idle.push((base.entity_id, base.bounding_box.load()));
+                }
+            }
+            (tickable, idle)
+        };
         let despawns_in_peaceful = |entity: &dyn EntityBase| {
             !entity.get_entity().entity_type.allowed_in_peaceful && entity.get_mob().is_some()
         };
@@ -2241,7 +2255,7 @@ impl World {
                     || (info.difficulty == Difficulty::Peaceful
                         && despawns_in_peaceful(entity.as_ref()))
             };
-            if tickable.len() >= 1024 {
+            if tickable.len() >= 32_768 {
                 tickable.par_iter().any(check)
             } else {
                 tickable.iter().any(check)
@@ -2260,23 +2274,29 @@ impl World {
                 .should_plan(tickable.len());
         let islands = if plan_islands {
             let islands = (|| {
-                let (reports, block_write_checks): (Vec<_>, Vec<_>) = tickable
-                    .par_iter()
-                    .map_init(
-                        || {
-                            (
-                                self.enter_chunk_lookup_cache(),
-                                entity_islands::ContactSectionCacheGuard::enter(),
-                            )
-                        },
-                        |_guards, (entity, _)| {
+                let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
+                    .par_chunks(256)
+                    .map(|chunk| {
+                        let _chunk_cache = self.enter_chunk_lookup_cache();
+                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
+                        let mut reps = Vec::with_capacity(chunk.len());
+                        let mut checks = Vec::with_capacity(chunk.len());
+                        for (entity, _) in chunk {
                             let report =
                                 entity_islands::EntityReach::of(entity.as_ref(), islands_config);
                             let check = report.block_write_check(entity.as_ref());
-                            (report, check)
-                        },
-                    )
-                    .unzip();
+                            reps.push(report);
+                            checks.push(check);
+                        }
+                        (reps, checks)
+                    })
+                    .collect();
+                let mut reports = Vec::with_capacity(tickable.len());
+                let mut block_write_checks = Vec::with_capacity(tickable.len());
+                for (reps, checks) in chunk_pairs {
+                    reports.extend(reps);
+                    block_write_checks.extend(checks);
+                }
                 let (mut reaches, mut flags) =
                     entity_islands::resolve_with_flags(reports, islands_config)?;
                 if flags.has_block_writes {
@@ -2288,10 +2308,17 @@ impl World {
                     )?;
                 }
                 let ids: Vec<i32> = if cfg!(debug_assertions) || flags.has_links {
-                    tickable
-                        .par_iter()
-                        .map(|(entity, _)| entity.get_entity().entity_id)
-                        .collect()
+                    if tickable.len() >= 32_768 {
+                        tickable
+                            .par_iter()
+                            .map(|(entity, _)| entity.get_entity().entity_id)
+                            .collect()
+                    } else {
+                        tickable
+                            .iter()
+                            .map(|(entity, _)| entity.get_entity().entity_id)
+                            .collect()
+                    }
                 } else {
                     Vec::new()
                 };
@@ -5991,6 +6018,20 @@ impl World {
             .query(&self.entities, *aabb)
             .inspect(|entity| entity_islands::check_reached(entity.get_entity().entity_id))
             .collect()
+    }
+
+    /// Visits non-player entities intersecting `aabb` in list order without collecting into a `Vec`.
+    pub fn visit_entities_at_box(
+        &self,
+        aabb: &BoundingBox,
+        mut visit: impl FnMut(Arc<dyn EntityBase>) -> std::ops::ControlFlow<()>,
+    ) {
+        for entity in self.entity_index.query(&self.entities, *aabb) {
+            entity_islands::check_reached(entity.get_entity().entity_id);
+            if visit(entity).is_break() {
+                break;
+            }
+        }
     }
 
     /// Non-player entities at a box whose type passes `matches`, in list order.

@@ -41,6 +41,7 @@ const BLOCK_UPDATE_REACH: f64 = SIGNAL_MAX as f64 + 2.0;
 /// Grid cell size for large boxes.
 const CELL_SIZE: f64 = 16.0;
 const SMALL_CELL_SIZE: f64 = 4.0;
+const FINE_CELL_SIZE: f64 = 2.0;
 const MIN_COLUMN_DENSITY: usize = 32;
 
 /// Largest speed one `Entity.push` adds.
@@ -585,6 +586,7 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
 pub(crate) struct ResolveFlags {
     pub has_block_writes: bool,
     pub has_links: bool,
+    pub has_entity_reads: bool,
 }
 
 /// Turns reports into reaches.
@@ -606,7 +608,7 @@ pub(crate) fn resolve_with_flags(
     reports: Vec<EntityReach>,
     config: &EntityIslandsConfig,
 ) -> Option<(Vec<TickReach>, ResolveFlags)> {
-    let (any_global, any_conservative, any_pushable, any_links) = if reports.len() >= 1024 {
+    let (any_global, any_conservative, any_pushable, any_links) = if reports.len() >= 32_768 {
         reports
             .par_iter()
             .fold(
@@ -653,7 +655,8 @@ pub(crate) fn resolve_with_flags(
     }
     if !any_conservative && !any_pushable {
         let has_writes = std::sync::atomic::AtomicBool::new(false);
-        let reaches = if reports.len() >= 512 {
+        let has_entity_reads = std::sync::atomic::AtomicBool::new(false);
+        let reaches = if reports.len() >= 32_768 {
             reports
                 .into_par_iter()
                 .map(|report| {
@@ -666,29 +669,37 @@ pub(crate) fn resolve_with_flags(
                     {
                         has_writes.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
-                    reach
-                })
-                .collect()
-        } else {
-            reports
-                .into_iter()
-                .map(|report| {
-                    let reach = match report {
-                        EntityReach::Audited(audited) => finish(audited, 0.0),
-                        EntityReach::Conservative(reach) => reach,
-                    };
-                    if reach.block_writes.is_some() {
-                        has_writes.store(true, std::sync::atomic::Ordering::Relaxed);
+                    if reach.reads_entities
+                        && !has_entity_reads.load(std::sync::atomic::Ordering::Relaxed)
+                    {
+                        has_entity_reads.store(true, std::sync::atomic::Ordering::Relaxed);
                     }
                     reach
                 })
                 .collect()
+        } else {
+            let mut writes = false;
+            let mut reads = false;
+            let mut out = Vec::with_capacity(reports.len());
+            for report in reports {
+                let reach = match report {
+                    EntityReach::Audited(audited) => finish(audited, 0.0),
+                    EntityReach::Conservative(reach) => reach,
+                };
+                writes |= reach.block_writes.is_some();
+                reads |= reach.reads_entities;
+                out.push(reach);
+            }
+            has_writes.store(writes, std::sync::atomic::Ordering::Relaxed);
+            has_entity_reads.store(reads, std::sync::atomic::Ordering::Relaxed);
+            out
         };
         return Some((
             reaches,
             ResolveFlags {
                 has_block_writes: has_writes.into_inner(),
                 has_links: any_links,
+                has_entity_reads: has_entity_reads.into_inner(),
             },
         ));
     }
@@ -822,6 +833,7 @@ pub(crate) fn resolve_with_flags(
         }
         let threat_boxes = &threats.boxes;
         let has_writes = std::sync::atomic::AtomicBool::new(false);
+        let has_entity_reads = std::sync::atomic::AtomicBool::new(false);
         let reaches: Vec<TickReach> = reports
             .into_par_iter()
             .enumerate()
@@ -851,6 +863,11 @@ pub(crate) fn resolve_with_flags(
                 {
                     has_writes.store(true, std::sync::atomic::Ordering::Relaxed);
                 }
+                if reach.reads_entities
+                    && !has_entity_reads.load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    has_entity_reads.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 reach
             })
             .collect();
@@ -859,6 +876,7 @@ pub(crate) fn resolve_with_flags(
             ResolveFlags {
                 has_block_writes: has_writes.into_inner(),
                 has_links: any_links,
+                has_entity_reads: has_entity_reads.into_inner(),
             },
         ));
     }
@@ -866,6 +884,7 @@ pub(crate) fn resolve_with_flags(
     let mut query = Query::new(reports.len());
     let mut reaches = Vec::with_capacity(reports.len());
     let mut has_writes = false;
+    let mut has_entity_reads = false;
     for report in reports {
         let reach = match report {
             EntityReach::Conservative(reach) => reach,
@@ -908,6 +927,7 @@ pub(crate) fn resolve_with_flags(
             }
         };
         has_writes |= reach.block_writes.is_some();
+        has_entity_reads |= reach.reads_entities;
         reaches.push(reach);
     }
     Some((
@@ -915,6 +935,7 @@ pub(crate) fn resolve_with_flags(
         ResolveFlags {
             has_block_writes: has_writes,
             has_links: any_links,
+            has_entity_reads,
         },
     ))
 }
@@ -1157,7 +1178,7 @@ pub(crate) fn prune_block_writes(
     reaches: &mut [TickReach],
     checks: &[BlockWriteCheck],
 ) -> Option<bool> {
-    let (any_global, writer_slots): (bool, Vec<usize>) = if reaches.len() >= 1024 {
+    let (any_global, writer_slots): (bool, Vec<usize>) = if reaches.len() >= 32_768 {
         let any_global = reaches.par_iter().any(|reach| reach.global);
         if any_global {
             return Some(true);
@@ -1472,6 +1493,7 @@ pub(crate) fn partition_reaches(
 ) -> Option<Islands> {
     debug_assert!(ids.is_empty() || ids.len() == reaches.len());
     if reaches.len() >= 512
+        && (flags.has_entity_reads || flags.has_block_writes || flags.has_links)
         && let ParallelPartition::Partitioned(result) =
             partition_reaches_parallel(ids, reaches, idle_entities, players, flags)
     {
@@ -1493,7 +1515,7 @@ enum ParallelPartition {
 
 type CoarseChunkMeta = (
     rustc_hash::FxHashSet<(i32, i32)>,
-    Vec<((i32, i32), (i32, i32))>,
+    rustc_hash::FxHashSet<((i32, i32), (i32, i32))>,
 );
 
 /// Groups entities into disjoint coarse spatial components and runs exact
@@ -1574,7 +1596,8 @@ fn partition_reaches_parallel_inner(
             .map(|(slice, out_keys)| {
                 let mut local_keys: rustc_hash::FxHashSet<(i32, i32)> =
                     rustc_hash::FxHashSet::default();
-                let mut local_edges: Vec<((i32, i32), (i32, i32))> = Vec::new();
+                let mut local_edges: rustc_hash::FxHashSet<((i32, i32), (i32, i32))> =
+                    rustc_hash::FxHashSet::default();
                 for (r, out_key) in slice.iter().zip(out_keys.iter_mut()) {
                     let mut area = if r.reads_entities {
                         union(&r.body, &r.entities)
@@ -1609,7 +1632,12 @@ fn partition_reaches_parallel_inner(
                             for rz in zs.clone() {
                                 let k = (rx, rz);
                                 if k != first_key {
-                                    local_edges.push((first_key, k));
+                                    let edge = if first_key < k {
+                                        (first_key, k)
+                                    } else {
+                                        (k, first_key)
+                                    };
+                                    local_edges.insert(edge);
                                 }
                             }
                         }
@@ -1719,7 +1747,11 @@ fn partition_reaches_parallel_inner(
         if comp_counts.len() < 2 {
             return None;
         }
-        let slot_comps: Vec<usize> = slot_keys.par_iter().map(|key| key_to_comp[key]).collect();
+        let slot_comps: Vec<usize> = if slot_keys.len() >= 32_768 {
+            slot_keys.par_iter().map(|key| key_to_comp[key]).collect()
+        } else {
+            slot_keys.iter().map(|key| key_to_comp[key]).collect()
+        };
         for &comp in &slot_comps {
             comp_counts[comp] += 1;
         }
@@ -1941,6 +1973,8 @@ fn finish_parallel_components(
                 has_block_writes: flags.has_block_writes
                     && slots.iter().any(|&g| reaches[g].block_writes.is_some()),
                 has_links: flags.has_links && slots.iter().any(|&g| !reaches[g].links.is_empty()),
+                has_entity_reads: flags.has_entity_reads
+                    && slots.iter().any(|&g| reaches[g].reads_entities),
             };
             let mut local = partition_impl(
                 slots.len(),
@@ -2016,17 +2050,28 @@ fn partition_impl<'a>(
         |f| f.has_links,
     );
     let has_block_writes = known_flags.is_none_or(|f| f.has_block_writes);
+    let known_no_entity_reads = known_flags.is_some_and(|f| !f.has_entity_reads);
     let mut readers: Vec<usize> = Vec::new();
-    for slot in 0..node_count {
-        if node_at(slot).1.reads_entities {
-            readers.push(slot);
+    if !known_no_entity_reads {
+        for slot in 0..node_count {
+            if node_at(slot).1.reads_entities {
+                readers.push(slot);
+            }
         }
     }
     let any_reads_entities = !readers.is_empty();
 
     // Fast path: isolated non-interacting entities (e.g. resting items off their merge tick
-    // with no players, links, or block writers in this component).
-    if !any_reads_entities && !has_links && !has_block_writes && players.is_empty() {
+    // with no overlapping players, links, or block writers in this component).
+    if !any_reads_entities
+        && !has_links
+        && !has_block_writes
+        && (players.is_empty()
+            || !(0..node_count).any(|slot| {
+                let pr = &node_at(slot).1.players;
+                players.iter().any(|(_, body)| overlaps(pr, body))
+            }))
+    {
         let mut budget = PlanningBudget::for_entities(node_count + idle_entities.len());
         budget.spend(node_count)?;
         budget.spend(idle_entities.len())?;
@@ -2035,6 +2080,33 @@ fn partition_impl<'a>(
         }
         for &(_, body) in idle_entities {
             budget.validate_bounds(&body, CELL_SIZE)?;
+        }
+        if node_count >= 512 {
+            let batch_count = (rayon::current_num_threads() * 4)
+                .clamp(16, 128)
+                .min(node_count);
+            let mut offsets = Vec::with_capacity(batch_count + 1);
+            offsets.push(0);
+            for b in 1..=batch_count {
+                offsets.push(node_count * b / batch_count);
+            }
+            #[cfg(debug_assertions)]
+            let island_of = {
+                let mut map =
+                    FxHashMap::with_capacity_and_hasher(node_count, rustc_hash::FxBuildHasher);
+                for (island_idx, win) in offsets.windows(2).enumerate() {
+                    for slot in win[0]..win[1] {
+                        map.insert(node_at(slot).0, island_idx);
+                    }
+                }
+                Arc::new(map)
+            };
+            return Some(Islands {
+                offsets,
+                members: (0..node_count).collect(),
+                #[cfg(debug_assertions)]
+                island_of,
+            });
         }
         #[cfg(debug_assertions)]
         let island_of = {
@@ -2196,9 +2268,10 @@ fn partition_impl<'a>(
             {
                 true
             } else if !entity_grid.small_cells.is_empty() {
+                let small_size = entity_grid.small_cell_size();
                 let home = (
-                    (reach.body.min.x / SMALL_CELL_SIZE).floor() as i32,
-                    (reach.body.min.z / SMALL_CELL_SIZE).floor() as i32,
+                    (reach.body.min.x / small_size).floor() as i32,
+                    (reach.body.min.z / small_size).floor() as i32,
                 );
                 entity_grid
                     .small_cells
@@ -2221,9 +2294,10 @@ fn partition_impl<'a>(
                 )?;
                 prev_query = Some((slot, reach.entities));
                 if !entity_grid.small_cells.is_empty() {
+                    let small_size = entity_grid.small_cell_size();
                     let home = (
-                        (reach.body.min.x / SMALL_CELL_SIZE).floor() as i32,
-                        (reach.body.min.z / SMALL_CELL_SIZE).floor() as i32,
+                        (reach.body.min.x / small_size).floor() as i32,
+                        (reach.body.min.z / small_size).floor() as i32,
                     );
                     if let Some(cell) = entity_grid.small_cells.get_mut(&home) {
                         cell.last_query = Some((slot, reach.entities));
@@ -2512,9 +2586,10 @@ struct Cell {
 #[derive(Default)]
 struct Grid {
     refined: bool,
+    fine: bool,
     small_cells: FxHashMap<(i32, i32), Cell>,
-    /// 4x4 bitmask of occupied `small_cells` inside each 16x16 coarse cell.
-    small_coarse: FxHashMap<(i32, i32), u16>,
+    /// Bitmask of occupied `small_cells` inside each 16x16 coarse cell (4x4 for 4.0, 8x8 for 2.0).
+    small_coarse: FxHashMap<(i32, i32), u64>,
     cells: FxHashMap<(i32, i32), Cell>,
     member_slot: Vec<u32>,
     member_next: Vec<u32>,
@@ -2522,10 +2597,28 @@ struct Grid {
 }
 
 impl Grid {
+    const fn small_cell_size(&self) -> f64 {
+        if self.fine {
+            FINE_CELL_SIZE
+        } else {
+            SMALL_CELL_SIZE
+        }
+    }
+
+    const fn small_per_coarse(&self) -> i32 {
+        if self.fine { 8 } else { 4 }
+    }
+
+    const fn small_shift(&self) -> u32 {
+        if self.fine { 3 } else { 2 }
+    }
+
     fn with_capacity(capacity: usize) -> Self {
         let refined = capacity >= MIN_COLUMN_DENSITY * 4;
+        let fine = capacity >= 256;
         Self {
             refined,
+            fine,
             small_cells: if refined {
                 FxHashMap::with_capacity_and_hasher(
                     (capacity / 8).max(64),
@@ -2573,11 +2666,14 @@ impl Grid {
         area: BoundingBox,
         budget: &mut PlanningBudget,
     ) -> Option<()> {
+        let small_size = self.small_cell_size();
+        let per_coarse = self.small_per_coarse();
+        let shift = self.small_shift();
         let is_small = self.refined
-            && area.max.x - area.min.x <= SMALL_CELL_SIZE
-            && area.max.z - area.min.z <= SMALL_CELL_SIZE;
+            && area.max.x - area.min.x <= small_size
+            && area.max.z - area.min.z <= small_size;
         let (cells, size) = if is_small {
-            (&mut self.small_cells, SMALL_CELL_SIZE)
+            (&mut self.small_cells, small_size)
         } else {
             (&mut self.cells, CELL_SIZE)
         };
@@ -2585,10 +2681,11 @@ impl Grid {
         for x in xs {
             for z in zs.clone() {
                 if is_small {
-                    let cx = x.div_euclid(4);
-                    let cz = z.div_euclid(4);
-                    let bit = ((x.rem_euclid(4) as u32) << 2) | (z.rem_euclid(4) as u32);
-                    *self.small_coarse.entry((cx, cz)).or_insert(0) |= 1u16 << bit;
+                    let cx = x.div_euclid(per_coarse);
+                    let cz = z.div_euclid(per_coarse);
+                    let bit = ((x.rem_euclid(per_coarse) as u32) << shift)
+                        | (z.rem_euclid(per_coarse) as u32);
+                    *self.small_coarse.entry((cx, cz)).or_insert(0) |= 1u64 << bit;
                 }
                 let cell = cells.entry((x, z)).or_insert_with(|| Cell {
                     head: NO_MEMBER,
@@ -2638,10 +2735,8 @@ impl Grid {
         mut visit: impl FnMut(usize),
     ) -> Option<()> {
         query.next();
-        for (cells, size) in [
-            (&self.small_cells, SMALL_CELL_SIZE),
-            (&self.cells, CELL_SIZE),
-        ] {
+        let small_size = self.small_cell_size();
+        for (cells, size) in [(&self.small_cells, small_size), (&self.cells, CELL_SIZE)] {
             if cells.is_empty() {
                 continue;
             }
@@ -2685,11 +2780,12 @@ impl Grid {
         mut visit: impl FnMut(usize) -> bool,
     ) -> Option<()> {
         query.next();
+        let small_size = self.small_cell_size();
         let member_slot = &self.member_slot;
         let member_next = &mut self.member_next;
         let boxes = &self.boxes;
         for (cells, size) in [
-            (&mut self.small_cells, SMALL_CELL_SIZE),
+            (&mut self.small_cells, small_size),
             (&mut self.cells, CELL_SIZE),
         ] {
             if cells.is_empty() {
@@ -2829,8 +2925,13 @@ impl Grid {
         };
 
         if !self.small_cells.is_empty() {
-            let broad_query = area.max.x - area.min.x > CELL_SIZE * 2.0
-                || area.max.z - area.min.z > CELL_SIZE * 2.0;
+            let small_size = self.small_cell_size();
+            let per_coarse = self.small_per_coarse();
+            let shift = self.small_shift();
+            let low_mask = (1u32 << shift) - 1;
+            let broad_limit = small_size * 8.0;
+            let broad_query =
+                area.max.x - area.min.x > broad_limit || area.max.z - area.min.z > broad_limit;
             if broad_query {
                 let [cxs, czs] = budget.cells(area, CELL_SIZE)?;
                 for cx in cxs {
@@ -2842,8 +2943,8 @@ impl Grid {
                         while bits != 0 {
                             let bit = bits.trailing_zeros();
                             bits &= bits - 1;
-                            let sx = cx * 4 + (bit >> 2) as i32;
-                            let sz = cz * 4 + (bit & 3) as i32;
+                            let sx = cx * per_coarse + (bit >> shift) as i32;
+                            let sz = cz * per_coarse + (bit & low_mask) as i32;
                             if let Some(cell) = self.small_cells.get_mut(&(sx, sz)) {
                                 visit_cell(cell, sets, query, budget)?;
                             }
@@ -2851,7 +2952,7 @@ impl Grid {
                     }
                 }
             } else {
-                let [xs, zs] = budget.cells(area, SMALL_CELL_SIZE)?;
+                let [xs, zs] = budget.cells(area, small_size)?;
                 for x in xs {
                     for z in zs.clone() {
                         if let Some(cell) = self.small_cells.get_mut(&(x, z)) {

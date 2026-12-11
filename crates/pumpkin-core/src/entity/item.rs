@@ -269,19 +269,21 @@ impl ItemEntity {
                 .load()
                 .expand(MERGE_DISTANCE, 0.0, MERGE_DISTANCE);
         let world = self.entity.world.load();
-        for other in world.get_entities_at_box(&bounding_box) {
+        world.visit_entities_at_box(&bounding_box, |other| {
             let Some(item) = other.get_item_entity() else {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             };
             if item.entity.entity_id == self.entity.entity_id || !item.is_mergeable() {
-                continue;
+                return std::ops::ControlFlow::Continue(());
             }
 
             self.try_merge_with(item);
             if self.entity.removed.load(Ordering::SeqCst) {
-                break;
+                std::ops::ControlFlow::Break(())
+            } else {
+                std::ops::ControlFlow::Continue(())
             }
-        }
+        });
     }
 
     #[expect(clippy::too_many_lines)]
