@@ -154,18 +154,25 @@ impl MovingBlocks {
         if self.len.load(Ordering::Relaxed) == 0 && moving.is_empty() {
             return;
         }
+        // Unloaded chunks drop their block entities without removing them. Look them up before
+        // taking the lock: World::get_block_entity holds block_entities while it takes the lock.
+        let mut dead: Vec<BlockPos> = self
+            .order
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .keys()
+            .copied()
+            .collect();
+        dead.retain(|pos| world.get_live_block_entity(pos).is_none());
         let mut order = self
             .order
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        // Unloaded chunks drop their block entities without removing them.
-        order.retain(|pos, _| {
-            let live = world.get_live_block_entity(pos).is_some();
-            if !live {
+        for pos in &dead {
+            if order.remove(pos).is_some() {
                 self.unindex(pos);
             }
-            live
-        });
+        }
         self.len.store(order.len(), Ordering::Relaxed);
         moving.sort_by_key(|block_entity| {
             let pos = block_entity.get_position();
@@ -174,6 +181,15 @@ impl MovingBlocks {
         });
         // Ticking removes finished moving blocks, which takes the lock again.
         drop(order);
+        // A chunk that loaded again in between restored its moving block before the removal.
+        for pos in dead {
+            if world
+                .get_live_block_entity(&pos)
+                .is_some_and(|live| Self::is_moving_block(live.as_ref()))
+            {
+                self.track_restored(pos);
+            }
+        }
         for block_entity in moving {
             // Vanilla skips a block entity removed earlier in the same tick.
             let live = world
