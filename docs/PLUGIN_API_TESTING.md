@@ -29,16 +29,19 @@ The suite uses two host drivers:
 The guest components share one crate, `pumpkin-plugin-api-fixture`, under
 `crates/pumpkin-plugin-api/tests/fixture/`. Its source uses the same WIT-area
 module names as the contract tests. `plugin.rs` wires up lifecycle callbacks, and
-`support/` handles IPC routing and observations. The `sdk` and `protection` Cargo
-features select the controlled-host and production-host components. Build one at a
-time. New test areas are modules; they do not need another crate, Cargo feature,
-or CI package entry.
+`support/` handles IPC routing and observations. Select one component variant with
+the `controlled-host` or `production-host` Cargo feature. New test areas are
+modules; they do not need another crate, Cargo feature, or CI package entry.
 
-The builder in `tests/plugin_api/support/component.rs` builds each component once
-per test process with the workspace lockfile and WIT. A file lock covers the build
-and atomic publication of each variant's Wasm artifact. The lock is released before
-loading the component, so tests can run in parallel. Cargo checks source freshness and
-reuses compiled dependencies. Guests use optimization level 1.
+Preparation builds both guests and compiles them with Wasmtime once before nextest
+starts. Each run has a separate artifact directory. Tests load the compiled code
+into fresh stores and plugin instances; they do not invoke Cargo or wait for a build
+lock. Progress messages show each preparation stage before the tests start.
+
+Production cases copy a prepared void world with a small set of saved chunks. Each
+case still uses the real server, host imports, and world storage. Authentication,
+unused dimensions, and player-data saving are disabled. Seed persistence tests
+continue to save, unload, and reload worlds through the production API.
 
 ## Running locally
 
@@ -47,22 +50,35 @@ contract suite:
 
 ```sh
 rustup target add wasm32-wasip3
-cargo nextest run --locked -p pumpkin-wasm-host --test plugin_api
+python3 .github/scripts/plugin_api_tests.py
 ```
 
 Use the module path to run one area:
 
 ```sh
-cargo nextest run --locked -p pumpkin-wasm-host --test plugin_api server::
-cargo nextest run --locked -p pumpkin-wasm-host --test plugin_api event::block::piston::
+python3 .github/scripts/plugin_api_tests.py -- server::
+python3 .github/scripts/plugin_api_tests.py -- event::block::piston::
 ```
 
-Add `--success-output immediate` to show captured output from passing tests.
+Pass nextest options after `--`. For example, add `--success-output immediate`
+to show captured output from passing tests.
 
-The standard Rust test harness is also supported:
+To run nextest directly, prepare the artifacts first:
 
 ```sh
-cargo test --locked -p pumpkin-wasm-host --test plugin_api -- --nocapture
+python3 .github/scripts/plugin_api_tests.py --prepare-only
+cargo nextest run --locked -p pumpkin-wasm-host --features fixtures --test plugin_api
+```
+
+Prepare again after changing the SDK, WIT, guest code, fixture setup, or lockfile. Tests reject
+artifacts whose recorded source metadata no longer matches. The runner prepares
+fresh artifacts automatically and removes them when the run finishes. Artifacts
+created with `--prepare-only` stay under `target/plugin-api-fixtures/` for direct runs.
+
+The standard Rust test harness uses the same prepared artifacts:
+
+```sh
+cargo test --locked -p pumpkin-wasm-host --features fixtures --test plugin_api -- --nocapture
 ```
 
 A missing guest toolchain or failed fixture build fails the tests. Component
@@ -72,9 +88,10 @@ The general platform test matrix excludes this test binary.
 
 ## Generated coverage reports
 
-The fixture CI job runs the suite with
-[`cargo llvm-cov nextest`](https://github.com/taiki-e/cargo-llvm-cov) and reports line,
-function, and region coverage in its job summary. Download the
+The fixture CI job runs nextest with
+[`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov) instrumentation and reports
+line, function, and region coverage in its job summary. Preparation uses a separate
+profile output directory so it does not contribute to test coverage. Download the
 `plugin-api-fixture-coverage` artifact for the HTML source report, LCOV data, and JSON
 and Markdown summaries. Successful fixture runs regenerate these reports.
 

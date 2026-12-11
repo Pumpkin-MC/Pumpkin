@@ -9,6 +9,16 @@ license.workspace = true
 [lib]
 doctest = false
 
+[features]
+fixtures = []
+
+[[bin]]
+name = "plugin-api-fixtures"
+path = "tests/plugin_api/prepare.rs"
+required-features = ["fixtures"]
+test = false
+bench = false
+
 [dependencies]
 pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true

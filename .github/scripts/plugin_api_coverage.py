@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
-"""Run WIT contract fixtures with nextest and report native host/runtime coverage."""
+"""Generate coverage reports for the plugin API component fixtures."""
 
 from __future__ import annotations
 
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
+
+from plugin_api_tests import run_suite
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -35,14 +38,23 @@ def main() -> None:
     output.mkdir(parents=True, exist_ok=True)
 
     scope = [argument for name in sorted(REPORT_PACKAGES) for argument in ("--package", name)]
-    # Rebuild the measured crates so cached code without instrumentation stays in the report.
-    run(
-        "nextest", "--locked", "--coverage-host-only", *scope,
-        "--test", "plugin_api",
-        "--json", "--summary-only", "--output-path", str(output / "summary.json"),
-        "--no-fail-fast",
+    run("clean", "--workspace", "--profraw-only")
+    environment = dict(os.environ)
+    environment["CARGO_TARGET_DIR"] = str(Path(metadata["target_directory"]) / "llvm-cov-target")
+    assignments = subprocess.check_output(
+        ["cargo", "llvm-cov", "show-env", "--coverage-host-only", "--export-prefix"],
+        cwd=ROOT, env=environment, text=True,
     )
+    environment.pop("RUSTFLAGS", None)
+    environment.pop("CARGO_ENCODED_RUSTFLAGS", None)
+    for assignment in shlex.split(assignments):
+        if assignment != "export":
+            name, value = assignment.split("=", 1)
+            environment[name] = value
+    run_suite(["--no-fail-fast"], environment)
 
+    scope.extend(["--ignore-filename-regex", r"fixture_preparation\.rs$"])
+    run("report", *scope, "--json", "--summary-only", "--output-path", str(output / "summary.json"))
     run("report", *scope, "--lcov", "--output-path", str(output / "lcov.info"))
     run("report", *scope, "--html", "--output-dir", str(output))
 

@@ -15,7 +15,7 @@ impl Plugin for Fixture {
     }
 
     fn metadata(&self) -> PluginMetadata {
-        let name = if cfg!(feature = "sdk") {
+        let name = if cfg!(feature = "controlled-host") {
             "fixture"
         } else {
             "protection-fixture"
@@ -31,14 +31,14 @@ impl Plugin for Fixture {
     }
 
     async fn on_load(&self, context: Context) -> Result<()> {
-        #[cfg(feature = "protection")]
+        #[cfg(feature = "production-host")]
         crate::event::register(&context);
         *self.context.lock().unwrap() = Some(Arc::new(context));
         Ok(())
     }
 
     async fn on_unload(&self, _context: Context) -> Result<()> {
-        #[cfg(feature = "sdk")]
+        #[cfg(feature = "controlled-host")]
         crate::scheduler::unload();
         Ok(())
     }
@@ -49,11 +49,11 @@ impl Plugin for Fixture {
         message: IpcMessage,
     ) -> Result<IpcMessage> {
         let context = self.context.lock().unwrap().clone();
-        #[cfg(feature = "sdk")]
+        #[cfg(feature = "controlled-host")]
         {
             crate::support::controlled::dispatch(context, sender, message).await
         }
-        #[cfg(feature = "protection")]
+        #[cfg(feature = "production-host")]
         {
             let _ = sender;
             crate::support::protocol::dispatch(

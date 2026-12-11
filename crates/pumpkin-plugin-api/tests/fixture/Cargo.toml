@@ -11,8 +11,8 @@ test = false
 doctest = false
 
 [features]
-sdk = ["dep:tracing"]
-protection = ["dep:serde_json"]
+controlled-host = ["dep:tracing"]
+production-host = ["dep:serde_json"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 pumpkin-plugin-api = { path = "../.." }

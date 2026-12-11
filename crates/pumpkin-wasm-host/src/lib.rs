@@ -43,6 +43,9 @@ pub mod display;
 pub mod enchantment;
 pub mod entity;
 pub mod events;
+#[cfg(feature = "fixtures")]
+#[doc(hidden)]
+pub mod fixture_preparation;
 pub mod forms;
 pub mod gametest;
 pub mod generated_packets;

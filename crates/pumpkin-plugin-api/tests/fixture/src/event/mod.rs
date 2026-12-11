@@ -1,9 +1,9 @@
 use pumpkin_plugin_api::Context;
 
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub(crate) struct Recorder;
 
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 macro_rules! world_event {
     ($kind:ident, $data:ident, $mode:ident, $fields:expr, $edit:block) => {
         impl pumpkin_plugin_api::events::EventHandler<$kind> for $crate::event::Recorder {
@@ -22,31 +22,31 @@ macro_rules! world_event {
     };
 }
 
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 macro_rules! register_events {
     ($context:expr; $($kind:ty),* $(,)?) => { $(
         $context.register_event_handler::<$kind, _>($crate::event::Recorder, pumpkin_plugin_api::EventPriority::Normal, true);
     )* };
 }
 
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub mod block;
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub mod entity;
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub mod hanging;
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub mod inventory;
 pub mod player;
 
 pub(crate) fn register(context: &Context) {
-    #[cfg(feature = "protection")]
+    #[cfg(feature = "production-host")]
     block::register(context);
-    #[cfg(feature = "protection")]
+    #[cfg(feature = "production-host")]
     entity::register(context);
-    #[cfg(feature = "protection")]
+    #[cfg(feature = "production-host")]
     hanging::register(context);
-    #[cfg(feature = "protection")]
+    #[cfg(feature = "production-host")]
     inventory::register(context);
     player::register(context);
 }

@@ -2,37 +2,37 @@
 #![cfg(target_family = "wasm")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
-#[cfg(all(feature = "sdk", feature = "protection"))]
-compile_error!("Build one fixture feature at a time: sdk or protection");
-#[cfg(not(any(feature = "sdk", feature = "protection")))]
-compile_error!("Select a fixture feature: sdk or protection");
+#[cfg(all(feature = "controlled-host", feature = "production-host"))]
+compile_error!("Build one fixture feature at a time: controlled-host or production-host");
+#[cfg(not(any(feature = "controlled-host", feature = "production-host")))]
+compile_error!("Select a fixture feature: controlled-host or production-host");
 
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod command;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod display;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod enchantments;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod entity;
 pub mod event;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod forms;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod gametest;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod item_stack;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod logging;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod player;
 pub mod plugin;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod recipe;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod scheduler;
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub mod server;
 pub mod support;
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod world;

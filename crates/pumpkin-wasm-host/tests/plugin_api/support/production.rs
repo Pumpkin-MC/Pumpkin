@@ -1,5 +1,5 @@
-use super::component;
-use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use super::{component, environment};
+use pumpkin_config::TelemetryConfig;
 use pumpkin_core::{
     data::VanillaData, entity::player::simulated_player::SimulatedPlayer, plugin::Payload,
     server::Server, world::World,
@@ -25,19 +25,13 @@ pub(crate) struct Fixture {
 
 impl Fixture {
     pub(crate) async fn new() -> Self {
-        let guest = component::fixture_path("protection", "wasm32-wasip3");
+        let guest = component::fixture_path("production-host");
         let directory = tempfile::tempdir().unwrap();
-        let basic = BasicConfiguration {
-            default_level_name: directory
-                .path()
-                .join("primary")
-                .to_string_lossy()
-                .into_owned(),
-            ..Default::default()
-        };
+        let world = directory.path().join("primary");
+        copy_world(&component::directory().join("world"), &world);
         let server = Server::new(
-            basic,
-            AdvancedConfiguration::default(),
+            environment::basic(&world),
+            environment::advanced(),
             TelemetryConfig::default(),
             VanillaData::default(),
             vec![Arc::new(WasmPluginLoader::new(false))],
@@ -141,4 +135,22 @@ pub(crate) async fn prepare(world: &World, pos: BlockPos) {
         .level
         .get_or_fetch_chunk(pos.chunk_position(), |_| ())
         .await;
+}
+
+fn copy_world(source: &std::path::Path, destination: &std::path::Path) {
+    std::fs::create_dir_all(destination).expect("fixture world directory");
+    for entry in std::fs::read_dir(source).expect("prepared world") {
+        let entry = entry.expect("prepared world entry");
+        let target = destination.join(entry.file_name());
+        if entry
+            .file_type()
+            .expect("prepared world file type")
+            .is_dir()
+        {
+            copy_world(&entry.path(), &target);
+        } else {
+            // World files need separate copies because tests can save and reload them.
+            std::fs::copy(entry.path(), target).expect("copy prepared world");
+        }
+    }
 }

@@ -377,6 +377,16 @@ fn setup_linker(engine: &Engine) -> wasmtime::Result<Linker<PluginHostState>> {
     Ok(linker)
 }
 
+#[cfg(feature = "fixtures")]
+pub fn prepare_fixture_component(path: &Path) -> Result<(), PluginInitError> {
+    let bytes = fs::read(path).map_err(PluginInitError::FileReadFailed)?;
+    let bytes = signature::strip_pumpkin_sections(&bytes).unwrap_or(bytes);
+    let cache_dir = path.parent().expect("fixture directory").join("cache");
+    let engine = new_engine(&cache_dir)?;
+    load_component(&engine, &bytes, &cache_dir)?;
+    Ok(())
+}
+
 fn load_component(
     engine: &Engine,
     wasm_bytes: &[u8],

@@ -1,4 +1,4 @@
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub mod handlers {
     use crate::event::Recorder;
     use crate::support::protocol::{OBSERVATIONS, face_name, hand_name, handler_mode, position};
@@ -58,10 +58,10 @@ pub mod handlers {
         register_events!(context; PlayerBucketEmptyEvent, PlayerBucketFillEvent, PlayerInteractEvent, PlayerTakeLecternBookEvent);
     }
 }
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub(crate) use handlers::register;
 
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod chat {
     use pumpkin_plugin_api::{
         Context, EventPriority, Server,
@@ -90,5 +90,5 @@ pub mod chat {
         );
     }
 }
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub(crate) use chat::register;

@@ -1,4 +1,4 @@
-#[cfg(feature = "sdk")]
+#[cfg(feature = "controlled-host")]
 pub mod controlled;
-#[cfg(feature = "protection")]
+#[cfg(feature = "production-host")]
 pub mod protocol;

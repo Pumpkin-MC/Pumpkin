@@ -4,7 +4,7 @@ use std::sync::{
 };
 use tokio::sync::{Notify, oneshot};
 use wasmtime::{
-    Config, Engine, Store,
+    Engine, Store,
     component::{Accessor, Component, Func, Instance, Linker, Val, types::ComponentItem},
 };
 
@@ -28,19 +28,14 @@ pub(crate) struct State {
 }
 
 pub(crate) fn engine() -> Engine {
-    let mut config = Config::new();
-    config.wasm_component_model(true);
-    config.wasm_component_model_async(true);
-    config.concurrency_support(true);
-    Engine::new(&config).expect("failed to create the Wasmtime engine")
+    super::engine::controlled_engine()
 }
 
 pub(crate) fn load(engine: &Engine) -> Component {
-    Component::from_file(
-        engine,
-        super::component::fixture_path("sdk", "wasm32-wasip3"),
-    )
-    .expect("the built fixture is not a valid component")
+    let path = super::component::directory().join("controlled-host.cwasm");
+    // SAFETY: Suite preparation serializes this component with the same engine configuration.
+    // Each run has its own artifact directory, which stays unchanged until the cases finish.
+    unsafe { Component::deserialize_file(engine, path) }.expect("prepared fixture component")
 }
 
 pub(crate) fn instance_funcs(
