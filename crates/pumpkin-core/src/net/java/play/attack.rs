@@ -53,7 +53,7 @@ impl JavaClient {
             return;
         }
         let target = event.target;
-        if is_invalid_attack_target(player, target.as_ref()) {
+        if target.get_entity().is_removed() || is_invalid_attack_target(player, target.as_ref()) {
             return;
         }
         let player_target = world.get_player_by_id(target.get_entity().entity_id);
