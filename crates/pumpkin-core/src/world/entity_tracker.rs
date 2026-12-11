@@ -436,6 +436,9 @@ impl TrackedEntity {
         let velocity = entity.velocity.load();
         if entity.velocity_changed_since_sent() {
             entity.last_sent_velocity.store(velocity);
+            if self.viewer_count.load(Relaxed) == 0 {
+                return;
+            }
             self.send_to_tracking_players_editioned(
                 &CEntityVelocity::new(VarInt(self.entity_id), velocity),
                 &CSetActorMotion {

@@ -2190,29 +2190,28 @@ impl World {
 
         let entities_to_tick = self.entities.load();
         let entity_count = entities_to_tick.len();
-        let (active_chunks, active_loaded_chunks): (
-            rustc_hash::FxHashSet<Vector2<i32>>,
-            rustc_hash::FxHashSet<Vector2<i32>>,
-        ) = {
-            let guard = self
+        let active_chunks: Arc<rustc_hash::FxHashSet<Vector2<i32>>> = Arc::clone(
+            &self
                 .active_chunks
                 .read()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut active = rustc_hash::FxHashSet::with_capacity_and_hasher(
-                guard.len(),
-                rustc_hash::FxBuildHasher,
-            );
+                .unwrap_or_else(std::sync::PoisonError::into_inner),
+        );
+        let active_loaded_chunks: Arc<rustc_hash::FxHashSet<Vector2<i32>>> = if active_chunks
+            .iter()
+            .all(|chunk| self.level.is_chunk_loaded(chunk))
+        {
+            Arc::clone(&active_chunks)
+        } else {
             let mut loaded = rustc_hash::FxHashSet::with_capacity_and_hasher(
-                guard.len(),
+                active_chunks.len(),
                 rustc_hash::FxBuildHasher,
             );
-            for &chunk in guard.iter() {
-                active.insert(chunk);
+            for &chunk in active_chunks.iter() {
                 if self.level.is_chunk_loaded(&chunk) {
                     loaded.insert(chunk);
                 }
             }
-            (active, loaded)
+            Arc::new(loaded)
         };
 
         let t_entities = std::time::Instant::now();
@@ -2276,20 +2275,28 @@ impl World {
             let islands = (|| {
                 let chunk_pairs: Vec<(Vec<_>, Vec<_>)> = tickable
                     .par_chunks(256)
-                    .map(|chunk| {
-                        let _chunk_cache = self.enter_chunk_lookup_cache();
-                        let _contact_cache = entity_islands::ContactSectionCacheGuard::enter();
-                        let mut reps = Vec::with_capacity(chunk.len());
-                        let mut checks = Vec::with_capacity(chunk.len());
-                        for (entity, _) in chunk {
-                            let report =
-                                entity_islands::EntityReach::of(entity.as_ref(), islands_config);
-                            let check = report.block_write_check(entity.as_ref());
-                            reps.push(report);
-                            checks.push(check);
-                        }
-                        (reps, checks)
-                    })
+                    .map_init(
+                        || {
+                            (
+                                self.enter_chunk_lookup_cache(),
+                                entity_islands::ContactSectionCacheGuard::enter(),
+                            )
+                        },
+                        |_guards, chunk| {
+                            let mut reps = Vec::with_capacity(chunk.len());
+                            let mut checks = Vec::with_capacity(chunk.len());
+                            for (entity, _) in chunk {
+                                let report = entity_islands::EntityReach::of(
+                                    entity.as_ref(),
+                                    islands_config,
+                                );
+                                let check = report.block_write_check(entity.as_ref());
+                                reps.push(report);
+                                checks.push(check);
+                            }
+                            (reps, checks)
+                        },
+                    )
                     .collect();
                 let mut reports = Vec::with_capacity(tickable.len());
                 let mut block_write_checks = Vec::with_capacity(tickable.len());
@@ -2525,7 +2532,7 @@ impl World {
                 }
             }
         } else {
-            for chunk_pos in &active_chunks {
+            for chunk_pos in active_chunks.iter() {
                 if let Some(chunk_block_entities) = self.block_entities.get(chunk_pos) {
                     block_entities.extend(chunk_block_entities.values().cloned());
                 }
@@ -3580,6 +3587,21 @@ impl World {
     pub fn is_space_empty(&self, bounding_box: BoundingBox) -> bool {
         let min = bounding_box.min_block_pos();
         let max = bounding_box.max_block_pos();
+
+        if let Some(Some((hits, count))) = self.scan_single_chunk_blocks::<32>(
+            min,
+            max,
+            false,
+            pumpkin_data::block_properties::is_air,
+        ) {
+            for &(pos, state_id) in &hits[..count] {
+                let state = BlockState::from_id(state_id);
+                if Self::check_collision(&bounding_box, pos, state, false, |_| ()) {
+                    return false;
+                }
+            }
+            return true;
+        }
 
         for pos in BlockPos::iterate(min, max) {
             let state = self.get_block_state(&pos);
