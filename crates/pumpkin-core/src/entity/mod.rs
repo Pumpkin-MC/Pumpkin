@@ -4987,29 +4987,39 @@ impl Entity {
             for y in blockpos.0.y..=blockpos1.0.y {
                 for z in blockpos.0.z..=blockpos1.0.z {
                     let pos = BlockPos::new(x, y, z);
-                    let (block, state) = world.get_block_and_state(&pos);
-                    let block_outlines = state.get_block_outline_shapes_at(&pos);
+                    let state_id = world.get_block_state_id(&pos);
+                    if state_id == Block::AIR.default_state.id {
+                        continue;
+                    }
+                    let (block, state) = BlockState::from_id_with_block(state_id);
+                    if state.is_air() {
+                        continue;
+                    }
 
                     if state.outline_shapes.is_empty() {
                         world
                             .block_registry
                             .on_entity_collision(block, &world, entity, &pos, state, server);
-                        let fluid = world.get_fluid(&pos);
-                        world
-                            .block_registry
-                            .on_entity_collision_fluid(fluid, entity);
+                        let fluid = Fluid::of_block_state(state_id);
+                        if fluid.id != Fluid::EMPTY.id {
+                            world
+                                .block_registry
+                                .on_entity_collision_fluid(fluid, entity);
+                        }
                         continue;
                     }
-                    for outline in block_outlines {
+                    for outline in state.get_block_outline_shapes_at(&pos) {
                         let outline_aabb = outline.at_pos(pos);
                         if outline_aabb.intersects(&aabb) {
                             world
                                 .block_registry
                                 .on_entity_collision(block, &world, entity, &pos, state, server);
-                            let fluid = world.get_fluid(&pos);
-                            world
-                                .block_registry
-                                .on_entity_collision_fluid(fluid, entity);
+                            let fluid = Fluid::of_block_state(state_id);
+                            if fluid.id != Fluid::EMPTY.id {
+                                world
+                                    .block_registry
+                                    .on_entity_collision_fluid(fluid, entity);
+                            }
                             break;
                         }
                     }
