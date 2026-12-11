@@ -55,6 +55,7 @@ impl KeyStore {
         should_authenticate: bool,
     ) -> CEncryptionRequest<'a> {
         CEncryptionRequest::new(
+            0,
             server_id,
             &self.public_key_der,
             verification_token,

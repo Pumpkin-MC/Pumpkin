@@ -14,7 +14,7 @@ use crate::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldGenSettings, WorldInfoError,
 };
 
-// Vanilla ChunkMap.FORCED_TICKET_LEVEL is the entity-ticking level (31 in 26.3).
+// Vanilla ChunkMap.FORCED_TICKET_LEVEL is the entity-ticking level (31 in 26.4).
 const FORCED_TICKET_LEVEL: i32 = 31;
 const CHUNK_TICKETS_FILE: &str = "chunk_tickets.dat";
 const RAIDS_FILE: &str = "raids.dat";

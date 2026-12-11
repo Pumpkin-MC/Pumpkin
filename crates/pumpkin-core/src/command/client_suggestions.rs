@@ -447,9 +447,10 @@ const fn bedrock_param_type(arg: &ArgumentType) -> u32 {
         | ArgumentType::GameProfile
         | ArgumentType::ScoreHolder { .. } => arg_types::ARG_TYPE_TARGET,
         ArgumentType::BlockPos | ArgumentType::ColumnPos => arg_types::ARG_TYPE_BLOCK_POS,
-        ArgumentType::Vec3 | ArgumentType::Vec2 | ArgumentType::Rotation | ArgumentType::Angle => {
-            arg_types::ARG_TYPE_ENTITY_POS
-        }
+        ArgumentType::Vec3 { .. }
+        | ArgumentType::Vec2 { .. }
+        | ArgumentType::Rotation
+        | ArgumentType::Angle => arg_types::ARG_TYPE_ENTITY_POS,
         ArgumentType::String(StringProtoArgBehavior::GreedyPhrase) => arg_types::ARG_TYPE_RAW_TEXT,
         ArgumentType::Message => arg_types::ARG_TYPE_MESSAGE,
         ArgumentType::IntRange | ArgumentType::FloatRange => arg_types::ARG_TYPE_INT_RANGE,

@@ -8,6 +8,9 @@ use pumpkin_util::math::float_provider::FloatProvider;
 use quote::{format_ident, quote};
 use serde::Deserialize;
 
+use crate::enchantments::{parse_entity_effect, parse_requirements};
+use crate::loot_table::Generator as LootConditionGenerator;
+
 #[derive(Deserialize)]
 struct SulfurCubeArchetypeJson {
     items: String,
@@ -18,6 +21,8 @@ struct SulfurCubeArchetypeJson {
     contact_damage: Option<ContactDamageJson>,
     knockback_modifiers: KnockbackModifiersJson,
     sound_settings: SoundSettingsJson,
+    #[serde(default)]
+    location_based_effects: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -83,6 +88,7 @@ pub fn build() -> TokenStream {
 
     let mut const_defs = Vec::new();
     let mut all_archetypes = Vec::new();
+    let mut requirements_generator = LootConditionGenerator::default();
 
     for (name, json) in &archetypes {
         let const_ident = format_ident!("{}", name.to_shouty_snake_case());
@@ -177,6 +183,17 @@ pub fn build() -> TokenStream {
 
         let buoyant = json.buoyant;
 
+        let location_based_effects = json.location_based_effects.iter().map(|item| {
+            let effect = parse_entity_effect(item.get("effect").expect("location effect"));
+            let requirements = parse_requirements(item, &mut requirements_generator);
+            quote! {
+                SulfurCubeLocationEffect {
+                    effect: #effect,
+                    requirements: #requirements,
+                }
+            }
+        });
+
         const_defs.push(quote! {
             pub const #const_ident: Self = Self {
                 name: #name,
@@ -195,19 +212,31 @@ pub fn build() -> TokenStream {
                     push_sound_impulse_threshold: #push_sound_impulse_threshold,
                     push_sound_cooldown: #push_sound_cooldown,
                 },
+                location_based_effects: &[#(#location_based_effects),*],
             };
         });
     }
+
+    let requirements_predicates = requirements_generator.predicates;
 
     quote! {
         /* This file is generated. Do not edit manually. */
 
         use crate::attributes::Attributes;
         use crate::damage::DamageType;
+        use crate::enchantment::{EnchantmentEntityEffect, LevelBasedValue, ReplaceDiskPredicate};
         use crate::data_component_impl::Operation;
         use crate::sound::Sound;
         use crate::tag::Tag;
+        use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
         use pumpkin_util::math::float_provider::FloatProvider;
+
+        #requirements_predicates
+
+        pub struct SulfurCubeLocationEffect {
+            pub effect: EnchantmentEntityEffect,
+            pub requirements: Option<LootCondition>,
+        }
 
         pub struct SulfurCubeAttributeModifier {
             pub attribute: &'static Attributes,
@@ -251,6 +280,7 @@ pub fn build() -> TokenStream {
             pub contact_damage: Option<SulfurCubeContactDamage>,
             pub knockback_modifiers: SulfurCubeKnockbackModifiers,
             pub sound_settings: SulfurCubeSoundSettings,
+            pub location_based_effects: &'static [SulfurCubeLocationEffect],
         }
 
         impl SulfurCubeArchetype {

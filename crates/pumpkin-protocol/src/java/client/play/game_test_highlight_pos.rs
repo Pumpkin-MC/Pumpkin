@@ -95,7 +95,7 @@ mod tests {
 
     #[test]
     fn relative_pos_uses_two_block_positions() -> Result<(), Box<dyn std::error::Error>> {
-        let version = JavaMinecraftVersion::V_26_3;
+        let version = JavaMinecraftVersion::V_26_4;
         let packet = CGameTestRelativePos::new(BlockPos::new(1, 2, 3), BlockPos::new(4, 5, 6));
         let mut bytes = Vec::new();
         packet.write_packet_data(&mut bytes, &version)?;

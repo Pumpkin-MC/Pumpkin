@@ -59,6 +59,9 @@ rustyline.workspace = true
 # encryption
 aes.workspace = true
 rsa.workspace = true
+x25519-dalek.workspace = true
+hkdf.workspace = true
+data-encoding.workspace = true
 
 # verification & WASM parsing
 ed25519-dalek.workspace = true

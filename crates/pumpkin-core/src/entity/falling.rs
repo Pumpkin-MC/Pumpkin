@@ -4,9 +4,11 @@ use pumpkin_data::BlockState;
 use pumpkin_data::BlockStateId;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::bedrock::client::CUpdateBlock;
 use pumpkin_protocol::java::client::play::CBlockUpdate;
@@ -19,10 +21,11 @@ use std::sync::{Arc, Mutex, atomic::Ordering};
 
 use crate::{
     block::{
-        blocks::falling::FallingBlock, entities::block_entity_from_nbt,
+        blocks::{falling::FallingBlock, speleothem},
+        entities::block_entity_from_nbt,
         registry::can_replace_with_other_block,
     },
-    entity::{Entity, EntityBase, living::LivingEntity},
+    entity::{Entity, EntityBase, living::LivingEntity, predicate::EntityPredicate},
     plugin::api::events::entity::entity_change_block::EntityChangeBlockEvent,
     server::Server,
     world::World,
@@ -62,6 +65,9 @@ pub struct FallingEntity {
     cancel_drop: AtomicBool,
     /// Vanilla `FallingBlockEntity.blockData`, NBT `TileEntityData`.
     block_data: Mutex<Option<NbtCompound>>,
+    hurt_entities: AtomicBool,
+    fall_damage_per_distance: AtomicCell<f32>,
+    fall_damage_max: AtomicI32,
 }
 
 impl FallingEntity {
@@ -74,6 +80,9 @@ impl FallingEntity {
             drop_item: AtomicBool::new(true),
             cancel_drop: AtomicBool::new(false),
             block_data: Mutex::new(None),
+            hurt_entities: AtomicBool::new(false),
+            fall_damage_per_distance: AtomicCell::new(0.0),
+            fall_damage_max: AtomicI32::new(40),
         }
     }
 
@@ -153,15 +162,58 @@ impl FallingEntity {
         }
     }
 
-    // TODO: vanilla also calls `Fallable.onBrokenAfterFall` before the drop.
-    fn drop_as_item(&self) {
+    fn drop_as_item(&self, broken: bool) {
         let world = self.entity.world.load();
-        if self.drop_item.load(Ordering::Relaxed)
-            && world.level_info.load().game_rules.entity_drops
-            && let Some(item) =
-                Item::from_id(Block::from_state_id(self.block_state_id.load()).item_id)
+        if !self.drop_item.load(Ordering::Relaxed)
+            || !world.level_info.load().game_rules.entity_drops
         {
+            return;
+        }
+        let block = Block::from_state_id(self.block_state_id.load());
+        if broken {
+            self.on_broken_after_fall(&world, block, self.entity.block_pos.load());
+        }
+        if let Some(item) = Item::from_id(block.item_id) {
             self.entity.spawn_at_location(ItemStack::new(1, item));
+        }
+    }
+
+    pub fn set_hurts_entities(&self, damage_per_distance: f32, max_damage: i32) {
+        self.hurt_entities.store(true, Ordering::Relaxed);
+        self.fall_damage_per_distance.store(damage_per_distance);
+        self.fall_damage_max.store(max_damage, Ordering::Relaxed);
+    }
+
+    fn on_broken_after_fall(&self, world: &World, block: &Block, pos: BlockPos) {
+        let silent = self.entity.is_silent();
+        if block.has_tag(&tag::Block::MINECRAFT_ANVIL) {
+            if !silent {
+                world.sync_world_event(WorldEvent::SoundAnvilBroken, pos, 0);
+            }
+        } else if block == &Block::SUSPICIOUS_SAND || block == &Block::SUSPICIOUS_GRAVEL {
+            let center = self.entity.bounding_box.load().get_center();
+            let center_pos = BlockPos::floored(center.x, center.y, center.z);
+            let event = if silent {
+                WorldEvent::ParticlesDestroyBlock
+            } else {
+                WorldEvent::ParticlesAndSoundDestroyBlock
+            };
+            world.sync_world_event(
+                event,
+                center_pos,
+                i32::from(self.block_state_id.load().as_u16()),
+            );
+            world.emit_game_event(GameEvent::BlockDestroy.name(), center);
+        } else if let Some(event) = speleothem::stalactite_landing_sound(block)
+            && !silent
+        {
+            world.sync_world_event(event, pos, 0);
+        }
+    }
+
+    fn on_land(&self, world: &World, block: &Block, pos: BlockPos) {
+        if block.has_tag(&tag::Block::MINECRAFT_ANVIL) && !self.entity.is_silent() {
+            world.sync_world_event(WorldEvent::SoundAnvilLand, pos, 0);
         }
     }
 }
@@ -214,8 +266,8 @@ impl EntityBase for FallingEntity {
                     None,
                 ) && !would_continue_falling;
                 if self.cancel_drop.load(Ordering::Relaxed) {
-                    // Vanilla `cancelDrop`: the entity just disappears.
-                    // TODO: vanilla also calls `Fallable.onBrokenAfterFall` (break particles and sound, anvil destroy sound).
+                    // Vanilla `cancelDrop`: no block and no item, only `onBrokenAfterFall`.
+                    self.on_broken_after_fall(&world, block, landing_pos);
                 } else if may_replace && would_survive {
                     if let Some(concrete) = FallingBlock::concrete_of(block)
                         && FallingBlock::should_solidify(&**world, &landing_pos)
@@ -245,9 +297,10 @@ impl EntityBase for FallingEntity {
                         .is_none()
                     {
                         // Vanilla drops the block when `setBlock` refuses; here also when the cell changed under the event.
-                        self.drop_as_item();
+                        self.drop_as_item(true);
                     } else {
                         self.apply_block_data(&world, landing_pos);
+                        self.on_land(&world, Block::from_state_id(state_id), landing_pos);
                         // block updates to watchers before the despawn, else a invisible block gap until the tick flush.
                         let placed = world.get_block_state_id(&landing_pos);
                         world.send_to_tracking_players_editioned(
@@ -257,7 +310,7 @@ impl EntityBase for FallingEntity {
                         );
                     }
                 } else {
-                    self.drop_as_item();
+                    self.drop_as_item(true);
                 }
                 self.entity.remove();
             }
@@ -266,7 +319,7 @@ impl EntityBase for FallingEntity {
             let world = entity.world.load();
             let out_of_world = pos.0.y <= world.get_bottom_y() || pos.0.y > world.get_top_y();
             if (time > TIME_OUT_OF_WORLD && out_of_world) || time > TIME_MAX {
-                self.drop_as_item();
+                self.drop_as_item(false);
                 self.entity.remove();
             }
         }
@@ -279,10 +332,57 @@ impl EntityBase for FallingEntity {
         );
     }
 
+    fn cause_fall_damage_from(
+        &self,
+        _caller: &dyn EntityBase,
+        fall_distance: f64,
+        _damage_modifier: f32,
+        _damage_type: DamageType,
+    ) -> bool {
+        if !self.hurt_entities.load(Ordering::Relaxed) {
+            return false;
+        }
+        let fall_distance = (fall_distance - 1.0).ceil() as i32;
+        if fall_distance < 0 {
+            return false;
+        }
+
+        let block = Block::from_state_id(self.block_state_id.load());
+        let damage_type = if block.has_tag(&tag::Block::MINECRAFT_SPELEOTHEMS) {
+            DamageType::FALLING_STALACTITE
+        } else {
+            DamageType::FALLING_BLOCK
+        };
+        let damage = ((fall_distance as f32 * self.fall_damage_per_distance.load()).floor())
+            .min(self.fall_damage_max.load(Ordering::Relaxed) as f32);
+        let world = self.entity.world.load();
+        for target in world.get_entities_at_box(&self.entity.bounding_box.load()) {
+            let target_entity = target.get_entity();
+            if target_entity.entity_id == self.entity.entity_id
+                || !EntityPredicate::ExceptCreativeOrSpectator.test(target_entity)
+                || !EntityPredicate::ValidLivingEntity.test(target_entity)
+            {
+                continue;
+            }
+            target.damage_with_context(
+                target.as_ref(),
+                damage,
+                damage_type,
+                None,
+                Some(self),
+                Some(self),
+            );
+        }
+        false
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         nbt.put_compound("BlockState", state_to_nbt(self.block_state_id.load()));
         nbt.put_int("Time", self.time.load(Ordering::Relaxed));
         nbt.put_bool("DropItem", self.drop_item.load(Ordering::Relaxed));
+        nbt.put_bool("HurtEntities", self.hurt_entities.load(Ordering::Relaxed));
+        nbt.put_float("FallHurtAmount", self.fall_damage_per_distance.load());
+        nbt.put_int("FallHurtMax", self.fall_damage_max.load(Ordering::Relaxed));
         nbt.put_bool("CancelDrop", self.cancel_drop.load(Ordering::Relaxed));
         if let Some(data) = self
             .block_data
@@ -302,6 +402,19 @@ impl EntityBase for FallingEntity {
             .store(i32::from(state_id.as_u16()), Ordering::Relaxed);
         self.time
             .store(nbt.get_numeric_int("Time").unwrap_or(0), Ordering::Relaxed);
+        let default_hurt_entities =
+            Block::from_state_id(state_id).has_tag(&tag::Block::MINECRAFT_ANVIL);
+        self.hurt_entities.store(
+            nbt.get_bool("HurtEntities")
+                .unwrap_or(default_hurt_entities),
+            Ordering::Relaxed,
+        );
+        self.fall_damage_per_distance
+            .store(nbt.get_numeric_float("FallHurtAmount").unwrap_or(0.0));
+        self.fall_damage_max.store(
+            nbt.get_numeric_int("FallHurtMax").unwrap_or(40),
+            Ordering::Relaxed,
+        );
         self.drop_item
             .store(nbt.get_bool("DropItem").unwrap_or(true), Ordering::Relaxed);
         self.cancel_drop.store(

@@ -14,9 +14,11 @@ use pumpkin_data::{
     sound::Sound,
     tag::{Tag, Taggable},
 };
+use pumpkin_protocol::java::client::play::CAddEntityMotion;
 use pumpkin_util::math::{
     boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
+use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::SliceRandom;
@@ -782,11 +784,12 @@ impl<'a> Explosion<'a> {
             let knockback_power =
                 (1.0 - distance) * exposure * knockback_multiplier * (1.0 - knockback_resistance);
             let knockback = direction * knockback_power;
-            // Vanilla `ServerExplosion.hurtEntities`: creative flyers get no knockback packet.
-            if !entity_base
-                .get_player()
-                .is_some_and(|player| player.is_creative() && player.is_flying())
-            {
+            // Vanilla `isPushedByExplosions`: passengers and creative flyers get no knockback.
+            let pushed = !entity.has_vehicle()
+                && !entity_base
+                    .get_player()
+                    .is_some_and(|player| player.is_creative() && player.is_flying());
+            if pushed {
                 // A living entity's goes through `EntityKnockbackEvent`
                 let knockback = if entity_base.get_living_entity().is_some() {
                     entity.fire_knockback_events(knockback_power, knockback, None)
@@ -794,13 +797,26 @@ impl<'a> Explosion<'a> {
                     Some(knockback)
                 };
                 if let Some(knockback) = knockback {
-                    // TODO vanilla sends a player's knockback in `ClientboundExplodePacket`, added to the client's
-                    // motion. Setting the motion here starts from the server's stale copy of a player's velocity.
-                    entity.add_velocity(knockback);
+                    Self::push(entity_base.as_ref(), knockback);
                 }
             }
 
             self.on_explosion_hit(entity_base.as_ref());
+        }
+    }
+
+    /// A player moves what it controls itself, so it gets the impulse to add instead.
+    fn push(entity_base: &dyn EntityBase, knockback: Vector3<f64>) {
+        let controller = entity_base.get_controlling_passenger();
+        let controller = controller.as_deref().unwrap_or(entity_base);
+        let entity = entity_base.get_entity();
+        if let Some(player) = controller.get_player()
+            && player.client.java_version() >= JavaMinecraftVersion::V_26_4
+        {
+            player
+                .try_send_client_packet(&CAddEntityMotion::new(entity.entity_id.into(), knockback));
+        } else {
+            entity.add_velocity(knockback);
         }
     }
 

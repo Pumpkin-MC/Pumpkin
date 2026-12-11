@@ -1,12 +1,21 @@
 use pumpkin_util::version::JavaMinecraftVersion;
 
+use crate::java::client::login::X509_XDH_PUBLIC_KEY_MAX_SIZE;
 use crate::{MultiVersionJavaPacket, ReadingError, ServerPacket, ser::NetworkReadExt};
+
+pub const KEY_EXCHANGE_SIGNATURE_SIZE: usize = 32;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 //#[java_packet(KEY)]
-pub struct SEncryptionResponse {
-    pub shared_secret: Box<[u8]>,
-    pub verify_token: Box<[u8]>,
+pub enum SEncryptionResponse {
+    Rsa {
+        shared_secret: Box<[u8]>,
+        verify_token: Box<[u8]>,
+    },
+    KeyExchange {
+        client_key: Box<[u8]>,
+        signature: [u8; KEY_EXCHANGE_SIGNATURE_SIZE],
+    },
 }
 
 impl MultiVersionJavaPacket for SEncryptionResponse {
@@ -17,6 +26,20 @@ impl MultiVersionJavaPacket for SEncryptionResponse {
 
 impl<'a> ServerPacket<'a> for SEncryptionResponse {
     fn read(mut read: &mut &'a [u8], version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
+        if *version >= JavaMinecraftVersion::V_26_4 {
+            let length = read.get_var_int()?.0 as usize;
+            if length > X509_XDH_PUBLIC_KEY_MAX_SIZE {
+                return Err(ReadingError::TooLarge("client_key".into()));
+            }
+            let mut client_key = vec![0u8; length];
+            read.read_bytes_to_buf(&mut client_key)?;
+            let mut signature = [0u8; KEY_EXCHANGE_SIGNATURE_SIZE];
+            read.read_bytes_to_buf(&mut signature)?;
+            return Ok(Self::KeyExchange {
+                client_key: client_key.into_boxed_slice(),
+                signature,
+            });
+        }
         let shared_secret = read_encryption_buffer(&mut read, *version)?;
         let verify_token = if version >= &JavaMinecraftVersion::V_1_19_3
             && version < &JavaMinecraftVersion::V_1_20_2
@@ -32,7 +55,7 @@ impl<'a> ServerPacket<'a> for SEncryptionResponse {
         } else {
             read_encryption_buffer(&mut read, *version)?
         };
-        Ok(Self {
+        Ok(Self::Rsa {
             shared_secret,
             verify_token,
         })
@@ -46,20 +69,35 @@ impl crate::ClientPacket for SEncryptionResponse {
         version: &JavaMinecraftVersion,
     ) -> Result<(), crate::ser::WritingError> {
         use crate::ser::NetworkWriteExt;
+        let (shared_secret, verify_token) = match self {
+            Self::KeyExchange {
+                client_key,
+                signature,
+            } => {
+                write.write_var_int(&crate::VarInt(client_key.len() as i32))?;
+                write.write_all(client_key)?;
+                write.write_all(signature)?;
+                return Ok(());
+            }
+            Self::Rsa {
+                shared_secret,
+                verify_token,
+            } => (shared_secret, verify_token),
+        };
         if *version <= JavaMinecraftVersion::V_1_7_6 {
-            write.write_i16_be(self.shared_secret.len() as i16)?;
-            write.write_all(&self.shared_secret)?;
-            write.write_i16_be(self.verify_token.len() as i16)?;
-            write.write_all(&self.verify_token)?;
+            write.write_i16_be(shared_secret.len() as i16)?;
+            write.write_all(shared_secret)?;
+            write.write_i16_be(verify_token.len() as i16)?;
+            write.write_all(verify_token)?;
             return Ok(());
         }
-        write.write_var_int(&crate::VarInt(self.shared_secret.len() as i32))?;
-        write.write_all(&self.shared_secret)?;
+        write.write_var_int(&crate::VarInt(shared_secret.len() as i32))?;
+        write.write_all(shared_secret)?;
         if version >= &JavaMinecraftVersion::V_1_19_3 && version < &JavaMinecraftVersion::V_1_20_2 {
             write.write_bool(true)?;
         }
-        write.write_var_int(&crate::VarInt(self.verify_token.len() as i32))?;
-        write.write_all(&self.verify_token)?;
+        write.write_var_int(&crate::VarInt(verify_token.len() as i32))?;
+        write.write_all(verify_token)?;
         Ok(())
     }
 }
@@ -85,4 +123,35 @@ fn read_encryption_buffer(
     let mut data = vec![0u8; length];
     read.read_bytes_to_buf(&mut data)?;
     Ok(data.into_boxed_slice())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_26_4_key_exchange() {
+        let mut bytes = vec![2, 0xAA, 0xBB];
+        bytes.extend_from_slice(&[7; KEY_EXCHANGE_SIGNATURE_SIZE]);
+        let packet =
+            SEncryptionResponse::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4)
+                .unwrap();
+        assert_eq!(
+            packet,
+            SEncryptionResponse::KeyExchange {
+                client_key: Box::new([0xAA, 0xBB]),
+                signature: [7; KEY_EXCHANGE_SIGNATURE_SIZE],
+            }
+        );
+    }
+
+    #[test]
+    fn rejects_oversized_26_4_key() {
+        let mut bytes = vec![129, 1];
+        bytes.extend_from_slice(&[0; 129 + KEY_EXCHANGE_SIGNATURE_SIZE]);
+        assert!(
+            SEncryptionResponse::read(&mut bytes.as_slice(), &JavaMinecraftVersion::V_26_4)
+                .is_err()
+        );
+    }
 }
