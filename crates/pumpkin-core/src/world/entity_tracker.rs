@@ -4,6 +4,7 @@ use std::sync::atomic::{
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
+use arc_swap::ArcSwap;
 use bytes::BufMut;
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
@@ -75,13 +76,128 @@ struct PlayerViewSnapshot<'a> {
     view_distance: i32,
 }
 
+const SMALL_SEEN_BY_LIMIT: usize = 16;
+
+#[derive(Default)]
+enum SeenBy {
+    #[default]
+    Empty,
+    Small(Vec<(Uuid, Arc<Player>)>),
+    Large(FxHashMap<Uuid, Arc<Player>>),
+}
+
+enum SeenByValues<'a> {
+    Empty,
+    Small(std::slice::Iter<'a, (Uuid, Arc<Player>)>),
+    Large(std::collections::hash_map::Values<'a, Uuid, Arc<Player>>),
+}
+
+impl Clone for SeenByValues<'_> {
+    fn clone(&self) -> Self {
+        match self {
+            Self::Empty => Self::Empty,
+            Self::Small(iter) => Self::Small(iter.clone()),
+            Self::Large(iter) => Self::Large(iter.clone()),
+        }
+    }
+}
+
+impl<'a> Iterator for SeenByValues<'a> {
+    type Item = &'a Arc<Player>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        match self {
+            Self::Empty => None,
+            Self::Small(iter) => iter.next().map(|(_, player)| player),
+            Self::Large(iter) => iter.next(),
+        }
+    }
+}
+
+impl SeenBy {
+    fn is_empty(&self) -> bool {
+        match self {
+            Self::Empty => true,
+            Self::Small(entries) => entries.is_empty(),
+            Self::Large(map) => map.is_empty(),
+        }
+    }
+
+    fn contains_key(&self, uuid: &Uuid) -> bool {
+        match self {
+            Self::Empty => false,
+            Self::Small(entries) => entries.iter().any(|(id, _)| id == uuid),
+            Self::Large(map) => map.contains_key(uuid),
+        }
+    }
+
+    fn insert(&mut self, uuid: Uuid, player: Arc<Player>) -> Option<Arc<Player>> {
+        match self {
+            Self::Empty => {
+                *self = Self::Small(vec![(uuid, player)]);
+                None
+            }
+            Self::Small(entries) => {
+                if let Some((_, existing)) = entries.iter_mut().find(|(id, _)| *id == uuid) {
+                    return Some(std::mem::replace(existing, player));
+                }
+                if entries.len() < SMALL_SEEN_BY_LIMIT {
+                    entries.push((uuid, player));
+                    return None;
+                }
+                let mut map = FxHashMap::with_capacity_and_hasher(
+                    entries.len() + 1,
+                    rustc_hash::FxBuildHasher,
+                );
+                for (id, existing) in entries.drain(..) {
+                    map.insert(id, existing);
+                }
+                map.insert(uuid, player);
+                *self = Self::Large(map);
+                None
+            }
+            Self::Large(map) => map.insert(uuid, player),
+        }
+    }
+
+    fn remove(&mut self, uuid: &Uuid) -> Option<Arc<Player>> {
+        match self {
+            Self::Empty => None,
+            Self::Small(entries) => {
+                let pos = entries.iter().position(|(id, _)| id == uuid)?;
+                let (_, removed) = entries.swap_remove(pos);
+                if entries.is_empty() {
+                    *self = Self::Empty;
+                }
+                Some(removed)
+            }
+            Self::Large(map) => {
+                let removed = map.remove(uuid);
+                if map.is_empty() {
+                    *self = Self::Empty;
+                }
+                removed
+            }
+        }
+    }
+
+    fn values(&self) -> SeenByValues<'_> {
+        match self {
+            Self::Empty => SeenByValues::Empty,
+            Self::Small(entries) => SeenByValues::Small(entries.iter()),
+            Self::Large(map) => SeenByValues::Large(map.values()),
+        }
+    }
+}
+
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
     pub tracking_range: u32,
     pub update_interval: u32,
     pub track_deltas: bool,
-    seen_by: RwLock<FxHashMap<Uuid, Arc<Player>>>,
+    seen_by: RwLock<SeenBy>,
+    viewer_count: AtomicU32,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
@@ -127,6 +243,7 @@ impl TrackedEntity {
             update_interval,
             track_deltas,
             seen_by: RwLock::default(),
+            viewer_count: AtomicU32::new(0),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
@@ -146,15 +263,14 @@ impl TrackedEntity {
 
     #[must_use]
     pub fn has_viewers(&self) -> bool {
-        !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .is_empty()
+        self.viewer_count.load(Relaxed) > 0
     }
 
     #[must_use]
     pub fn is_seen_by(&self, uuid: &Uuid) -> bool {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return false;
+        }
         self.seen_by
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -544,6 +660,7 @@ impl TrackedEntity {
                     .insert(player.gameprofile.id, player.clone())
                     .is_none();
                 if inserted {
+                    self.viewer_count.fetch_add(1, Relaxed);
                     if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
                         self.bedrock_watchers.fetch_add(1, Relaxed);
                     }
@@ -942,6 +1059,10 @@ impl TrackedEntity {
     }
 
     pub fn broadcast_removed(&self, _world: &World) {
+        if self.viewer_count.swap(0, Relaxed) == 0 {
+            self.bedrock_watchers.store(0, Relaxed);
+            return;
+        }
         let had_bedrock = self.bedrock_watchers.swap(0, Relaxed) > 0;
         let seen_by = {
             let mut guard = self
@@ -970,11 +1091,12 @@ impl TrackedEntity {
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
-        if !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&player.gameprofile.id)
+        if self.viewer_count.load(Relaxed) == 0
+            || !self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&player.gameprofile.id)
         {
             return;
         }
@@ -985,6 +1107,7 @@ impl TrackedEntity {
             .remove(&player.gameprofile.id)
             .is_some();
         if removed {
+            self.viewer_count.fetch_sub(1, Relaxed);
             if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
                 self.bedrock_watchers.fetch_sub(1, Relaxed);
             }
@@ -994,11 +1117,12 @@ impl TrackedEntity {
 
     /// Forgets the player as a viewer without a removal packet; the client already dropped it.
     pub fn forget_player(&self, player: &Player) {
-        if !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&player.gameprofile.id)
+        if self.viewer_count.load(Relaxed) == 0
+            || !self
+                .seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_key(&player.gameprofile.id)
         {
             return;
         }
@@ -1008,12 +1132,18 @@ impl TrackedEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&player.gameprofile.id)
             .is_some();
-        if removed && matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-            self.bedrock_watchers.fetch_sub(1, Relaxed);
+        if removed {
+            self.viewer_count.fetch_sub(1, Relaxed);
+            if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
+                self.bedrock_watchers.fetch_sub(1, Relaxed);
+            }
         }
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1051,6 +1181,9 @@ impl TrackedEntity {
         be_packet: &B,
         _world: &World,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1102,6 +1235,9 @@ impl TrackedEntity {
         _world: &World,
         filter: F,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1123,6 +1259,9 @@ impl TrackedEntity {
         _world: &World,
         filter: F,
     ) {
+        if self.viewer_count.load(Relaxed) == 0 {
+            return;
+        }
         let seen_by = self
             .seen_by
             .read()
@@ -1150,6 +1289,9 @@ impl TrackedEntity {
 
 pub struct EntityTracker {
     pub entity_map: DashMap<i32, Arc<TrackedEntity>>,
+    entities_snapshot: ArcSwap<Box<[Arc<TrackedEntity>]>>,
+    snapshot_dirty: AtomicBool,
+    snapshot_rebuild_lock: Mutex<()>,
 }
 
 impl Default for EntityTracker {
@@ -1163,7 +1305,28 @@ impl EntityTracker {
     pub fn new() -> Self {
         Self {
             entity_map: DashMap::new(),
+            entities_snapshot: ArcSwap::from_pointee(Vec::new().into_boxed_slice()),
+            snapshot_dirty: AtomicBool::new(false),
+            snapshot_rebuild_lock: Mutex::new(()),
         }
+    }
+
+    fn snapshot(&self) -> arc_swap::Guard<Arc<Box<[Arc<TrackedEntity>]>>> {
+        if self.snapshot_dirty.load(Ordering::Acquire) {
+            let _guard = self
+                .snapshot_rebuild_lock
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner);
+            if self.snapshot_dirty.swap(false, Ordering::AcqRel) {
+                let list: Box<[Arc<TrackedEntity>]> = self
+                    .entity_map
+                    .iter()
+                    .map(|entry| entry.value().clone())
+                    .collect();
+                self.entities_snapshot.store(Arc::new(list));
+            }
+        }
+        self.entities_snapshot.load()
     }
 
     #[must_use]
@@ -1212,6 +1375,7 @@ impl EntityTracker {
             track_deltas,
         ));
         self.entity_map.insert(entity_id, tracked.clone());
+        self.snapshot_dirty.store(true, Ordering::Release);
 
         let players = world.players.load();
         tracked.update_players(players.as_ref(), world);
@@ -1230,6 +1394,7 @@ impl EntityTracker {
     /// Vanilla `PlayerList.respawn` -> viewers drop the dead entity, then spawn it fresh.
     pub fn respawn_entity(&self, entity: &Arc<dyn EntityBase>, world: &World) {
         if let Some((_, tracked)) = self.entity_map.remove(&entity.get_entity().entity_id) {
+            self.snapshot_dirty.store(true, Ordering::Release);
             tracked.broadcast_removed(world);
         }
         self.add_entity(entity, world);
@@ -1276,6 +1441,7 @@ impl EntityTracker {
         }
 
         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
+            self.snapshot_dirty.store(true, Ordering::Release);
             tracked.broadcast_removed(world);
         }
     }
@@ -1297,6 +1463,10 @@ impl EntityTracker {
     }
 
     pub fn update_all(&self, world: &World) {
+        let tracked_entities = self.snapshot();
+        if tracked_entities.is_empty() {
+            return;
+        }
         let players = world.players.load();
         let all_snapshots: Vec<PlayerViewSnapshot<'_>> = players
             .iter()
@@ -1312,53 +1482,56 @@ impl EntityTracker {
             })
             .collect();
 
-        let tracked_entities: Vec<Arc<TrackedEntity>> = self
-            .entity_map
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect();
-
-        let mut entity_moved = vec![false; tracked_entities.len()];
-        let moved_player_ids: FxHashSet<i32> = tracked_entities
-            .par_iter()
-            .zip(entity_moved.par_iter_mut())
-            .filter_map(|(tracked, moved_slot)| {
+        // Check the small player set first so the common case (no player moved) avoids
+        // allocating a per-entity `entity_moved` mask and fuses visibility + `send_changes`
+        // into a single parallel pass over the cached snapshot.
+        let mut moved_snapshots: Vec<PlayerViewSnapshot<'_>> = Vec::new();
+        let mut moved_player_ids: FxHashSet<i32> = FxHashSet::default();
+        for snap in &all_snapshots {
+            if let Some(tracked) = self.entity_map.get(&snap.entity_id) {
                 let new_pos = chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                 let old_pos = tracked.last_section_pos.load();
                 let section_changed = old_pos != new_pos;
                 let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
-                if !section_changed && !sub_section_moved {
-                    None
-                } else {
-                    *moved_slot = true;
+                if section_changed || sub_section_moved {
                     let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
                     tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
                     if section_changed {
                         tracked.last_section_pos.store(new_pos);
                     }
-                    tracked.entity.get_player().map(|_| tracked.entity_id)
+                    moved_snapshots.push(*snap);
+                    moved_player_ids.insert(snap.entity_id);
                 }
-            })
-            .collect();
-
-        if !moved_player_ids.is_empty() {
-            let moved_snapshots: Vec<PlayerViewSnapshot<'_>> = all_snapshots
-                .iter()
-                .copied()
-                .filter(|snap| moved_player_ids.contains(&snap.entity_id))
-                .collect();
-            tracked_entities
-                .par_iter()
-                .zip(entity_moved.par_iter())
-                .for_each(|(tracked, &moved)| {
-                    if !moved {
-                        tracked.update_players_from_snapshots(&moved_snapshots, false);
-                    }
-                });
+            }
+        }
+        if !moved_snapshots.is_empty() {
+            for snap in &all_snapshots {
+                if !moved_player_ids.contains(&snap.entity_id)
+                    && let Some(tracked) = self.entity_map.get(&snap.entity_id)
+                {
+                    tracked.update_players_from_snapshots(&moved_snapshots, false);
+                }
+            }
         }
 
         tracked_entities.par_iter().for_each(|tracked| {
             if tracked.entity.get_player().is_none() {
+                if !all_snapshots.is_empty() {
+                    let new_pos =
+                        chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
+                    let old_pos = tracked.last_section_pos.load();
+                    let section_changed = old_pos != new_pos;
+                    let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+                    if section_changed || sub_section_moved {
+                        let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
+                        tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);
+                        if section_changed {
+                            tracked.last_section_pos.store(new_pos);
+                        }
+                    } else if !moved_snapshots.is_empty() {
+                        tracked.update_players_from_snapshots(&moved_snapshots, false);
+                    }
+                }
                 tracked.send_changes(world);
             } else if tracked.entity.get_entity().synched_data.is_dirty() {
                 tracked.entity.get_entity().send_dirty_entity_data();

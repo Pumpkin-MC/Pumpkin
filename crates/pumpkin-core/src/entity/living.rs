@@ -3857,17 +3857,7 @@ impl LivingEntity {
         self.last_damage_taken.store(0f32);
 
         self.entity.portal_cooldown.store(0, Relaxed);
-        if self
-            .entity
-            .has_portal_manager
-            .swap(false, Ordering::Release)
-        {
-            *self
-                .entity
-                .portal_manager
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-        }
+        self.entity.clear_portal_manager();
 
         // Clear fall/fire state
         self.entity.fall_distance.store(0.0);
