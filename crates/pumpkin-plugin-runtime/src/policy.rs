@@ -39,12 +39,6 @@ impl LegacySyncReentry {
         self.root_admission.acquire_root().await
     }
 
-    #[cfg(test)]
-    #[must_use]
-    pub(crate) fn root_context(&self) -> ReentryContext {
-        self.root_admission.root_context()
-    }
-
     /// Runs Store bootstrap work under the same admission authority used by
     /// subsequent guest calls.
     pub async fn scope_bootstrap<T>(

@@ -700,9 +700,14 @@ impl EntityBase for ItemEntity {
         pitch: Option<f32>,
         world: Arc<World>,
     ) {
-        self.entity.teleport(position, yaw, pitch, &world);
-        // Vanilla `ItemEntity.teleport`: merge at the destination, if the item lives in that world.
-        if Arc::ptr_eq(&self.entity.world.load(), &world) {
+        if let Some(transferred) = self
+            .entity
+            .teleport_and_return(position, yaw, pitch, &world)
+        {
+            if let Some(new_item) = transferred.cast_any().downcast_ref::<Self>() {
+                new_item.merge_with_neighbours();
+            }
+        } else if Arc::ptr_eq(&self.entity.world.load(), &world) {
             self.merge_with_neighbours();
         }
     }
@@ -751,6 +756,7 @@ impl EntityBase for ItemEntity {
 
         let damage = match world.plugin_event(|| {
             crate::plugin::api::events::entity::entity_damage::EntityDamageEvent::new(
+                world.clone(),
                 entity.entity_id,
                 damage_type,
                 amount,

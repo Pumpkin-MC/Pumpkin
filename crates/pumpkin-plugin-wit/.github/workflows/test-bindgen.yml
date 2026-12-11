@@ -8,4 +8,4 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: bytecodealliance/actions/wit-bindgen/setup@v1
-      - run: wit-bindgen rust v0.1
+      - run: wit-bindgen rust v0.2

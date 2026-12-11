@@ -127,6 +127,7 @@ impl FlowingLava {
                 if let Some(server) = world.server.upgrade() {
                     let mut event =
                         crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+                            world.clone(),
                             *block_pos,
                             &Block::BASALT,
                         );

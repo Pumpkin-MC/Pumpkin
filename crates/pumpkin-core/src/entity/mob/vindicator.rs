@@ -1,7 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, PoisonError, Weak};
 
+use pumpkin_data::data_component_impl::EquipmentSlot;
+use pumpkin_data::enchantment_provider::EnchantmentProvider;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::item::Item;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_nbt::compound::NbtCompound;
@@ -18,6 +22,7 @@ use crate::entity::ai::goal::break_door::BreakDoorGoal;
 use crate::entity::ai::goal::{Controls, Goal, to_goal_ticks};
 use crate::entity::ai::target_match::TargetMatch;
 use crate::entity::living::LivingEntity;
+use crate::entity::mob::spawn::{EntitySpawnReason, SpawnGroupData};
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
@@ -25,7 +30,7 @@ use crate::entity::{
         swim::SwimGoal, wander_around::WanderAroundGoal,
     },
     mob::{
-        Mob, MobEntity,
+        Mob, MobEntity, equipment,
         patrol::{LongDistancePatrolGoal, PatrolData, PatrollingMonster},
         raider::{
             self, HoldGroundAttackGoal, ObtainRaidLeaderBannerGoal, PathfindToRaidGoal, Raider,
@@ -34,6 +39,7 @@ use crate::entity::{
     },
 };
 use crate::world::World;
+use crate::world::raid::Raid;
 
 const VINDICATOR_FLEES: &[Flee] = &[raider::flee_creaking(1, 1.0, 1.2)];
 
@@ -356,6 +362,37 @@ impl Mob for VindicatorEntity {
             self.is_johnny.store(true, Ordering::Relaxed);
         }
     }
+
+    fn finalize_spawn(
+        &self,
+        world: &Arc<World>,
+        reason: EntitySpawnReason,
+        group_data: Option<SpawnGroupData>,
+    ) -> Option<SpawnGroupData> {
+        self.set_can_join_raid(true);
+        self.finalize_patrol_spawn(reason);
+        self.mob_entity
+            .steered()
+            .navigator()
+            .set_can_open_doors(true);
+        let difficulty = equipment::RegionalDifficulty::at(world, self.get_entity().pos.load());
+        self.populate_default_equipment_slots(world, &difficulty);
+        self.populate_default_equipment_enchantments(&difficulty);
+        self.default_finalize_spawn(world, group_data)
+    }
+
+    fn populate_default_equipment_slots(
+        &self,
+        _world: &Arc<World>,
+        _difficulty: &equipment::RegionalDifficulty,
+    ) {
+        if self.raider_data.raid_id.load().is_none() {
+            self.mob_entity.set_item_slot(
+                &EquipmentSlot::MAIN_HAND,
+                ItemStack::new(1, &Item::IRON_AXE),
+            );
+        }
+    }
 }
 
 impl PatrollingMonster for VindicatorEntity {
@@ -371,6 +408,22 @@ impl Raider for VindicatorEntity {
 
     fn get_celebrate_sound(&self) -> Sound {
         Sound::EntityVindicatorCelebrate
+    }
+
+    fn apply_raid_buffs(&self, raid: &Raid, wave: i32, _is_captain: bool) {
+        let mut axe = ItemStack::new(1, &Item::IRON_AXE);
+        if self.get_random().random::<f32>() <= raid.get_enchant_odds() {
+            let provider = if wave > Raid::get_num_groups(Difficulty::Normal) {
+                &EnchantmentProvider::RAID_VINDICATOR_POST_WAVE_5
+            } else {
+                &EnchantmentProvider::RAID_VINDICATOR
+            };
+            let world = self.get_entity().world.load_full();
+            let regional = equipment::RegionalDifficulty::at(&world, self.get_entity().pos.load());
+            provider.apply_to_stack(&mut axe, regional.special_multiplier);
+        }
+        self.mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, axe);
     }
 }
 
