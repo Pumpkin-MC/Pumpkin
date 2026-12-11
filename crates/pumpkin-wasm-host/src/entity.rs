@@ -124,7 +124,13 @@ impl HostEntity for PluginHostState {
 
     fn get_body_yaw(&mut self, entity: Resource<Entity>) -> wasmtime::Result<f32> {
         let entity = self.get(&entity)?;
-        Ok(entity.get_entity().body_yaw.load())
+        let base = entity.get_entity();
+        // Like vanilla `getVisualRotationYInDegrees`: only living entities have a body rotation.
+        Ok(if entity.get_living_entity().is_some() {
+            base.body_yaw.load()
+        } else {
+            base.yaw.load()
+        })
     }
 
     fn is_on_ground(&mut self, entity: Resource<Entity>) -> wasmtime::Result<bool> {
