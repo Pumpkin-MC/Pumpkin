@@ -96,6 +96,5 @@ pub fn write() {
         return;
     }
     fs::create_dir_all(path.parent().unwrap()).expect("Failed to create assets/legacy");
-    fs::write(&path, content)
-        .unwrap_or_else(|_| panic!("Failed to write {}", path.display()));
+    fs::write(&path, content).unwrap_or_else(|_| panic!("Failed to write {}", path.display()));
 }
