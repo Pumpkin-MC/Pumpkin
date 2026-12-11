@@ -3763,6 +3763,46 @@ impl World {
             .unwrap_or(self.min_y)
     }
 
+    /// Returns the Y coordinate directly above the highest block matching `height_map` at `(x, z)`,
+    /// or `self.dimension.min_y` if the column is empty or the chunk is not loaded.
+    #[must_use]
+    pub fn get_surface_y_for_heightmap(
+        &self,
+        height_map: ChunkHeightmapType,
+        x: i32,
+        z: i32,
+    ) -> i32 {
+        let chunk_pos = Vector2::new(x >> 4, z >> 4);
+        let relative_x = (x & 15) as usize;
+        let relative_z = (z & 15) as usize;
+
+        self.level
+            .read_chunk_sync(&chunk_pos, |chunk| {
+                let height = chunk
+                    .heightmap
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(height_map, x, z, self.dimension.min_y);
+
+                if height >= self.dimension.min_y {
+                    return height + 1;
+                }
+
+                for y in (self.dimension.min_y..self.dimension.min_y + self.dimension.height).rev()
+                {
+                    if let Some(block_id) = chunk
+                        .section
+                        .get_block_absolute_y(relative_x, y, relative_z)
+                        && height_map.is_opaque(BlockState::from_id(block_id))
+                    {
+                        return y + 1;
+                    }
+                }
+                self.dimension.min_y
+            })
+            .unwrap_or(self.dimension.min_y)
+    }
+
     #[allow(clippy::too_many_lines)]
     pub async fn spawn_bedrock_player(
         &self,
