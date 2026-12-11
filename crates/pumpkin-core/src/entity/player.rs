@@ -338,7 +338,7 @@ use super::combat::{
 };
 use super::hunger::HungerManager;
 use super::item::ItemEntity;
-use super::living::LivingEntity;
+use super::living::{LivingEntity, prevents_equipment_drop};
 use super::mob::warden_spawn_tracker::WardenSpawnTracker;
 use super::{Entity, EntityBase, GearDamage, NBTStorage, NBTStorageInit};
 use pumpkin_data::potion::Effect;
@@ -6152,25 +6152,38 @@ impl Player {
         let keep_inventory = { self.world().level_info.load().game_rules.keep_inventory };
 
         if !keep_inventory {
-            let mut main_inv = self
-                .inventory()
-                .main_inventory
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            for item in main_inv.iter_mut() {
-                if !item.is_empty() {
-                    let stack = std::mem::replace(item, ItemStack::EMPTY.clone());
-                    self.increment_stat(
-                        statistics::StatisticCategory::Dropped,
-                        stack.item.id as i32,
-                        stack.item_count as i32,
-                    );
-                    self.increment_custom_stat(
-                        statistics::CustomStatistic::Drop,
-                        stack.item_count as i32,
-                    );
-                    self.world().drop_stack(&block_pos, stack);
+            let (main_inv, equipment) = {
+                let inventory = self.inventory();
+                let mut main_inv = inventory
+                    .main_inventory
+                    .write()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let mut equipment = inventory
+                    .entity_equipment
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                (
+                    std::mem::replace(
+                        &mut *main_inv,
+                        std::array::from_fn(|_| ItemStack::EMPTY.clone()),
+                    ),
+                    std::mem::take(&mut equipment.equipment),
+                )
+            };
+            for stack in main_inv.into_iter().chain(equipment.into_values()) {
+                if stack.is_empty() || prevents_equipment_drop(&stack) {
+                    continue;
                 }
+                self.increment_stat(
+                    statistics::StatisticCategory::Dropped,
+                    stack.item.id as i32,
+                    stack.item_count as i32,
+                );
+                self.increment_custom_stat(
+                    statistics::CustomStatistic::Drop,
+                    stack.item_count as i32,
+                );
+                self.world().drop_stack(&block_pos, stack);
             }
         }
 
