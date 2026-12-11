@@ -89,11 +89,11 @@ impl CrossbowAttack {
             .item_use_time
             .load(std::sync::atomic::Ordering::Relaxed);
         let pull_time = CrossbowItem::USE_DURATION - remaining;
-        let slot = match *living
+        let active_hand = *living
             .active_hand
             .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-        {
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let slot = match active_hand {
             Some(Hand::Left) => EquipmentSlot::OFF_HAND,
             Some(Hand::Right) => EquipmentSlot::MAIN_HAND,
             None => {
@@ -525,6 +525,41 @@ mod tests {
         tick_and_flush(&mut behavior, &mut state, &world, &piglin, 4);
         tick_and_flush(&mut behavior, &mut state, &world, &piglin, 4);
         assert_eq!(spawned_arrows(&world), 1);
+
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn missing_active_hand_during_charge_clears_without_deadlock() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
+        let piglin = PiglinEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PIGLIN,
+        ));
+        piglin.mob_entity.set_item_slot(
+            &EquipmentSlot::MAIN_HAND,
+            ItemStack::new(1, &Item::CROSSBOW),
+        );
+
+        let mut behavior = CrossbowAttack {
+            state: CrossbowState::Charging,
+            attack_delay: 0,
+        };
+        piglin
+            .mob_entity
+            .living_entity
+            .item_use_time
+            .store(CrossbowItem::USE_DURATION - 5, Ordering::Relaxed);
+        piglin.set_charging_crossbow(true);
+
+        behavior.tick_charging(&world, piglin.as_ref());
+
+        assert!(behavior.state == CrossbowState::Uncharged);
+        assert!(!CrossbowAttack::is_using_item(piglin.as_ref()));
+        assert!(!piglin.is_charging_crossbow.load(Ordering::Relaxed));
 
         world.level.shutdown().await;
         Ok(())
