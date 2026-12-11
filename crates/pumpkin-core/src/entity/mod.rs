@@ -3252,7 +3252,8 @@ impl Entity {
 
         if let Some(Some((fluid_blocks, fluid_count))) =
             world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
-                state_id.is_vanilla() && !state_id.to_state().is_liquid()
+                state_id == Block::AIR.default_state.id
+                    || (state_id.is_vanilla() && !state_id.to_state().is_liquid())
             })
         {
             for &(pos, state_id) in &fluid_blocks[..fluid_count] {
@@ -7149,9 +7150,13 @@ impl Entity {
     pub(crate) fn base_tick(&self, caller: &dyn EntityBase) {
         // Recomputed during movement/block-collision handling in the same tick.
         let was_in_powder_snow = self.is_in_powder_snow.load(Ordering::Relaxed);
-        self.was_in_powder_snow
-            .store(was_in_powder_snow, Ordering::Relaxed);
-        self.is_in_powder_snow.store(false, Ordering::Relaxed);
+        if self.was_in_powder_snow.load(Ordering::Relaxed) != was_in_powder_snow {
+            self.was_in_powder_snow
+                .store(was_in_powder_snow, Ordering::Relaxed);
+        }
+        if was_in_powder_snow {
+            self.is_in_powder_snow.store(false, Ordering::Relaxed);
+        }
 
         self.tick_portal(caller);
         self.update_fluid_state(caller);
@@ -7185,7 +7190,9 @@ impl Entity {
             self.riding_cooldown
                 .store(riding_cooldown - 1, Ordering::Relaxed);
         }
-        self.first_tick.store(false, Ordering::Relaxed);
+        if self.first_tick.load(Ordering::Relaxed) {
+            self.first_tick.store(false, Ordering::Relaxed);
+        }
     }
 }
 

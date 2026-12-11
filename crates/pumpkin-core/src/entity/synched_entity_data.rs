@@ -58,10 +58,43 @@ impl<T: MetadataSerializer + Clone + Send + Sync + 'static> ErasedSerializer
     }
 }
 
+const INLINE_CANONICAL_CAP: usize = 15;
+
+pub enum CanonicalBytes {
+    Inline {
+        len: u8,
+        buf: [u8; INLINE_CANONICAL_CAP],
+    },
+    Heap(Box<[u8]>),
+}
+
+impl CanonicalBytes {
+    #[inline]
+    fn from_slice(slice: &[u8]) -> Self {
+        if slice.len() <= INLINE_CANONICAL_CAP
+            && let Ok(len) = u8::try_from(slice.len())
+        {
+            let mut buf = [0u8; INLINE_CANONICAL_CAP];
+            buf[..slice.len()].copy_from_slice(slice);
+            Self::Inline { len, buf }
+        } else {
+            Self::Heap(slice.into())
+        }
+    }
+
+    #[inline]
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Inline { len, buf } => &buf[..usize::from(*len)],
+            Self::Heap(bytes) => bytes,
+        }
+    }
+}
+
 pub struct DataItem {
     pub tracked: TrackedData,
     pub serializer: Box<dyn ErasedSerializer>,
-    pub canonical_bytes: Box<[u8]>,
+    pub canonical_bytes: CanonicalBytes,
     pub dirty: bool,
     pub is_default: bool,
 }
@@ -95,7 +128,11 @@ impl SynchedEntityData {
         value: T,
     ) {
         let holder = SerializerHolder { value };
-        let canonical_bytes = holder.write_canonical(tracked.id, tracked.r#type);
+        let canonical_bytes = CANONICAL_SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            holder.write_canonical_into(tracked.id, tracked.r#type, &mut scratch);
+            CanonicalBytes::from_slice(&scratch)
+        });
         let mut items = self
             .items
             .lock()
@@ -150,14 +187,14 @@ impl SynchedEntityData {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             if let Some(item) = items.iter_mut().find(|item| item.tracked == tracked) {
-                if *item.canonical_bytes == *scratch {
+                if item.canonical_bytes.as_slice() == scratch.as_slice() {
                     if force {
                         item.dirty = true;
                         self.is_dirty.store(true, Ordering::Release);
                     }
                     return false;
                 }
-                item.canonical_bytes = scratch.as_slice().into();
+                item.canonical_bytes = CanonicalBytes::from_slice(&scratch);
                 item.serializer = Box::new(holder);
                 item.dirty = true;
                 item.is_default = false;
@@ -165,7 +202,7 @@ impl SynchedEntityData {
                 items.push(DataItem {
                     tracked,
                     serializer: Box::new(holder),
-                    canonical_bytes: scratch.as_slice().into(),
+                    canonical_bytes: CanonicalBytes::from_slice(&scratch),
                     dirty: true,
                     is_default: false,
                 });

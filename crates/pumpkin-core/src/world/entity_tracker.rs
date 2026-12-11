@@ -282,7 +282,8 @@ impl TrackedEntity {
         let entity = self.entity.get_entity();
         self.send_bedrock_move(entity, world);
         let tick = self.tick_count.fetch_add(1, Relaxed);
-        let needs_sync = entity.velocity_dirty.swap(false, Ordering::SeqCst);
+        let needs_sync = entity.velocity_dirty.load(Relaxed)
+            && entity.velocity_dirty.swap(false, Ordering::SeqCst);
         // Head yaw stays live every tick, only position/rotation sync is throttled.
         if tick.is_multiple_of(self.update_interval.max(1))
             || needs_sync
@@ -293,7 +294,7 @@ impl TrackedEntity {
             let rot_changed = yaw != entity.last_sent_yaw.load(Relaxed)
                 || pitch != entity.last_sent_pitch.load(Relaxed);
 
-            if self.entity.is_passenger() {
+            if entity.has_vehicle_flag.load(Relaxed) {
                 if rot_changed {
                     self.send_move(entity, MoveSync::Rot, yaw, pitch, world);
                     entity.last_sent_yaw.store(yaw, Relaxed);
@@ -331,13 +332,19 @@ impl TrackedEntity {
 
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
         // (`hurtMarked`) sends motion to tracking players (and self, for players).
-        if entity.sync_velocity.swap(false, Ordering::SeqCst) {
+        if entity.sync_velocity.load(Relaxed) && entity.sync_velocity.swap(false, Ordering::SeqCst)
+        {
             self.send_motion(entity, world);
         }
 
         // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
         // `send_bedrock_move` (`MoveActorDelta` HAS_HEAD_YAW), not from this packet.
-        let head_yaw = pack_degrees(entity.head_yaw.load());
+        let raw_head_yaw = entity.head_yaw.load();
+        let head_yaw = if raw_head_yaw == 0.0 {
+            0
+        } else {
+            pack_degrees(raw_head_yaw)
+        };
         if head_yaw != entity.last_sent_head_yaw.load(Relaxed) {
             self.send_to_tracking_players(&CHeadRot::new(VarInt(self.entity_id), head_yaw), world);
             entity.last_sent_head_yaw.store(head_yaw, Relaxed);
@@ -485,6 +492,9 @@ impl TrackedEntity {
 
     /// Bedrock -> every tick, only changed fields.
     fn send_bedrock_move(&self, entity: &Entity, world: &World) {
+        if !self.has_bedrock_watchers() {
+            return;
+        }
         let pos = self.entity.bedrock_pos();
         let rot = [
             pack_degrees(entity.pitch.load()),
@@ -531,9 +541,6 @@ impl TrackedEntity {
             self.bedrock_pos.store(pos);
         }
         self.bedrock_rot.store(rot);
-        if !self.has_bedrock_watchers() {
-            return;
-        }
         if entity.on_ground.load(Relaxed) {
             flags |= MOVE_ACTOR_DELTA_FLAG_ON_GROUND;
         }
@@ -667,8 +674,16 @@ impl TrackedEntity {
                     .is_none();
                 if inserted {
                     self.viewer_count.fetch_add(1, Relaxed);
-                    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                        self.bedrock_watchers.fetch_add(1, Relaxed);
+                    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_))
+                        && self.bedrock_watchers.fetch_add(1, Relaxed) == 0
+                    {
+                        let entity = self.entity.get_entity();
+                        self.bedrock_pos.store(self.entity.bedrock_pos());
+                        self.bedrock_rot.store([
+                            pack_degrees(entity.pitch.load()),
+                            pack_degrees(entity.yaw.load()),
+                            pack_degrees(entity.head_yaw.load()),
+                        ]);
                     }
                     self.add_pairing(player);
                 }
@@ -1527,7 +1542,8 @@ impl EntityTracker {
                         chunk_section_from_pos(&tracked.entity.get_entity().block_pos.load());
                     let old_pos = tracked.last_section_pos.load();
                     let section_changed = old_pos != new_pos;
-                    let sub_section_moved = tracked.pos_dirty.swap(false, Relaxed);
+                    let sub_section_moved =
+                        tracked.pos_dirty.load(Relaxed) && tracked.pos_dirty.swap(false, Relaxed);
                     if section_changed || sub_section_moved {
                         let chunk_changed = old_pos.x != new_pos.x || old_pos.z != new_pos.z;
                         tracked.update_players_from_snapshots(&all_snapshots, chunk_changed);

@@ -3416,6 +3416,7 @@ impl World {
 
         let min = BlockPos::floored_v(bounding_box.min.add_raw(0.0, -0.50001, 0.0));
         let max = bounding_box.max_block_pos();
+        let bb_min_y = bounding_box.min_block_pos().0.y;
         let ignored = entity.ignored_block_collisions();
 
         if let Some(Some((blocks, count))) = self.scan_single_chunk_blocks::<32>(
@@ -3431,6 +3432,14 @@ impl World {
                     continue;
                 }
                 if !self.is_in_build_limit(pos) {
+                    continue;
+                }
+                // A full-cube vanilla block strictly below `bounding_box` has max Y <= `bounding_box.min.y`
+                // and cannot overhang into the entity's box.
+                if pos.0.y < bb_min_y
+                    && state_id.is_vanilla()
+                    && BlockState::from_id(state_id).is_full_cube()
+                {
                     continue;
                 }
 
