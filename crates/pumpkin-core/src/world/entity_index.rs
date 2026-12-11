@@ -18,8 +18,6 @@ type Registry = Vec<Arc<dyn EntityBase>>;
 type PlayerRegistry = Vec<Arc<Player>>;
 type Cell = [i32; 3];
 
-type RemovedBatch = (u64, u64, Vec<(i32, Uuid)>);
-
 const CELL_SIZE: f64 = 4.0;
 // This limits index allocation, not entity size or query coverage.
 const MAX_ENTITY_CELLS: u64 = 64;
@@ -232,39 +230,6 @@ impl EntityStore {
             .or_else(|| inner.by_uuid.get(&entity_uuid).copied())?;
         inner.remove_slot(slot)?;
         inner.maybe_compact();
-        Some(self.finish_mutation(&inner))
-    }
-
-    pub(crate) fn remove_many_by_id(&self, ids: &FxHashSet<i32>) -> Option<RemovedBatch> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let mut removed = Vec::with_capacity(ids.len());
-        for &id in ids {
-            if let Some(&slot) = inner.by_id.get(&id)
-                && let Some(pair) = inner.remove_slot(slot)
-            {
-                removed.push(pair);
-            }
-        }
-        if removed.is_empty() {
-            return None;
-        }
-        inner.maybe_compact();
-        let (prev, next) = self.finish_mutation(&inner);
-        Some((prev, next, removed))
-    }
-
-    pub(crate) fn extend(
-        &self,
-        entities: impl IntoIterator<Item = Arc<dyn EntityBase>>,
-    ) -> Option<(u64, u64)> {
-        let mut inner = self.inner.lock().unwrap_or_else(PoisonError::into_inner);
-        let before = inner.live_count;
-        for entity in entities {
-            inner.push(entity);
-        }
-        if inner.live_count == before {
-            return None;
-        }
         Some(self.finish_mutation(&inner))
     }
 
@@ -873,28 +838,6 @@ impl EntityIndex {
         true
     }
 
-    // Commit after UUID admission and before insertion. It must not call back into the world.
-    pub(super) fn add_entity_when(
-        &self,
-        store: &EntityStore,
-        entity: &Arc<dyn EntityBase>,
-        commit: impl FnOnce() -> bool,
-    ) -> bool {
-        let mut index = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((prev_gen, next_gen)) = store.push_if_uuid_absent(Arc::clone(entity), commit)
-        else {
-            return false;
-        };
-        if index.generation == prev_gen {
-            index.push_entity(entity);
-            index.generation = next_gen;
-        }
-        true
-    }
-
     /// Removes the entity from `store` and updates the index atomically in O(1) amortised time.
     pub fn remove_entity(&self, store: &EntityStore, entity_id: i32, entity_uuid: Uuid) {
         let mut index = self
@@ -906,43 +849,6 @@ impl EntityIndex {
         };
         if index.generation == prev_gen {
             index.remove_entity(entity_id, entity_uuid);
-            index.generation = next_gen;
-        }
-    }
-
-    /// Removes a batch of entities by ID from `store` and updates the index atomically.
-    pub fn remove_entities_by_id(&self, store: &EntityStore, ids: &FxHashSet<i32>) {
-        let mut index = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((prev_gen, next_gen, removed)) = store.remove_many_by_id(ids) else {
-            return;
-        };
-        if index.generation == prev_gen {
-            for (entity_id, entity_uuid) in removed {
-                index.remove_entity(entity_id, entity_uuid);
-            }
-            index.generation = next_gen;
-        }
-    }
-
-    /// Appends a batch of entities to `store` and updates the index atomically.
-    pub fn extend_entities(&self, store: &EntityStore, entities: &[Arc<dyn EntityBase>]) {
-        if entities.is_empty() {
-            return;
-        }
-        let mut index = self
-            .inner
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let Some((prev_gen, next_gen)) = store.extend(entities.iter().cloned()) else {
-            return;
-        };
-        if index.generation == prev_gen {
-            for entity in entities {
-                index.push_entity(entity);
-            }
             index.generation = next_gen;
         }
     }
