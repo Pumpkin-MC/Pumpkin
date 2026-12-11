@@ -6,7 +6,7 @@ use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
-use std::sync::Arc;
+use std::sync::{Arc, atomic::Ordering};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
@@ -72,7 +72,7 @@ impl ServerPlayerData {
             let mut snapshots = Vec::new();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
-                    if !player.client.should_persist_player_data() {
+                    if !Self::should_save_player(player) {
                         continue;
                     }
                     let mut nbt = NbtCompound::new();
@@ -112,7 +112,7 @@ impl ServerPlayerData {
                 .players
                 .load()
                 .iter()
-                .filter(|player| player.client.should_persist_player_data())
+                .filter(|player| Self::should_save_player(player))
             {
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
@@ -160,6 +160,12 @@ impl ServerPlayerData {
         }
     }
 
+    fn should_save_player(player: &Player) -> bool {
+        // A first join can end before the player's spawn position has been initialized.
+        player.has_played_before.load(Ordering::Relaxed)
+            && player.client.should_persist_player_data()
+    }
+
     /// Extracts and saves data from a player.
     ///
     /// This function extracts NBT data from a player and saves it to disk.
@@ -172,7 +178,7 @@ impl ServerPlayerData {
     ///
     /// A Result indicating success or the error that occurred.
     pub fn extract_data_and_save_player(&self, player: &Player) -> Result<(), PlayerDataError> {
-        if !self.storage.is_save_enabled() || !player.client.should_persist_player_data() {
+        if !self.storage.is_save_enabled() || !Self::should_save_player(player) {
             return Ok(());
         }
 
