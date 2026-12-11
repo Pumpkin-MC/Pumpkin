@@ -10239,7 +10239,9 @@ mod tests {
             BlockEntity, furnace::FurnaceBlockEntity,
             furnace_like_block_entity::CookingBlockEntityBase, jukebox::JukeboxBlockEntity,
         };
-        use pumpkin_data::{item::Item, item_stack::ItemStack};
+        use pumpkin_data::{
+            Block, block_properties::JukeboxLikeProperties, item::Item, item_stack::ItemStack,
+        };
         use pumpkin_inventory::Inventory;
         use pumpkin_nbt::tag::NbtTag;
         use pumpkin_world::chunk::ChunkData;
@@ -10266,6 +10268,13 @@ mod tests {
         playing.put_long("ticks_since_song_started", 1);
         let jukebox = Arc::new(JukeboxBlockEntity::from_nbt(&playing, jukebox_pos));
         world.add_block_entity(jukebox.clone());
+        let mut jukebox_props = JukeboxLikeProperties::default(&Block::JUKEBOX);
+        jukebox_props.has_record = true;
+        world.write_block_state_if(
+            &jukebox_pos,
+            jukebox_props.to_state_id(&Block::JUKEBOX),
+            |_| true,
+        );
 
         world.sync_block_entities_to_chunk(&chunk, false);
         chunk.mark_dirty(false);
