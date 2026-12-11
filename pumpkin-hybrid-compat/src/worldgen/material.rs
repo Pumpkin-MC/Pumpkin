@@ -197,8 +197,9 @@ impl MaterialRule {
 pub enum MaterialBlock {
     Name(String),
     State {
+        #[serde(alias = "Name")]
         id: String,
-        #[serde(default, deserialize_with = "scalar_properties")]
+        #[serde(default, alias = "Properties", deserialize_with = "scalar_properties")]
         properties: BTreeMap<String, String>,
     },
 }

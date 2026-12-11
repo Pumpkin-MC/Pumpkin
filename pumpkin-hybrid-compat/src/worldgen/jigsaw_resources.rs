@@ -136,6 +136,12 @@ pub enum FabricProcessor {
         #[serde(default = "formations_charges", rename = "maxCharges")]
         max_charges: i32,
     },
+    #[serde(rename = "pumpkin:code_processor")]
+    Code {
+        processor: String,
+        #[serde(default)]
+        config: serde_json::Value,
+    },
 }
 
 const fn formations_mossy() -> f32 {
@@ -474,6 +480,9 @@ impl FabricProcessor {
             | Self::JigsawReplacement {}
             | Self::LavaSubmergedBlock {}
             | Self::Nop {} => {}
+            Self::Code { processor, .. } => {
+                *processor = resource_id(processor)?;
+            }
         }
         Ok(())
     }

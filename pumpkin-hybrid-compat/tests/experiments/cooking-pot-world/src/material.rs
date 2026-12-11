@@ -246,13 +246,23 @@ fn lower_condition(
     })
 }
 
+/// Resolves a block id across 26.3 and 1.21.1 vanilla renames (e.g. `minecraft:chain` ->
+/// `minecraft:iron_chain`).
+pub(super) fn block_by_name(name: &str) -> Option<&'static Block> {
+    Block::from_name(name).or_else(|| {
+        matches!(name, "minecraft:chain" | "chain")
+            .then(|| Block::from_name("iron_chain"))
+            .flatten()
+    })
+}
+
 pub(super) fn block_state(source: MaterialBlock) -> Result<&'static BlockState> {
     let (name, properties) = match source {
         MaterialBlock::Name(name) => (name, BTreeMap::new()),
         MaterialBlock::State { id, properties } => (id, properties),
     };
     let block =
-        Block::from_name(&name).ok_or_else(|| format!("bloque de material desconocido {name}"))?;
+        block_by_name(&name).ok_or_else(|| format!("bloque de material desconocido {name}"))?;
     if properties.is_empty() {
         return Ok(block.default_state);
     }

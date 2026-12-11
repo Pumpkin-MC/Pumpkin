@@ -164,6 +164,35 @@ pub enum Criterion {
         #[serde(default)]
         conditions: RoleConditions,
     },
+    #[serde(rename = "minecraft:placed_block", alias = "placed_block")]
+    PlacedBlock {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(
+        rename = "minecraft:player_interacted_with_entity",
+        alias = "player_interacted_with_entity"
+    )]
+    PlayerInteractedWithEntity {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(rename = "minecraft:any_block_use", alias = "any_block_use")]
+    AnyBlockUse {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(rename = "minecraft:started_riding", alias = "started_riding")]
+    StartedRiding {
+        #[serde(default)]
+        conditions: RoleConditions,
+    },
+    #[serde(rename = "pumpkin:code_trigger")]
+    CodeTrigger {
+        code_trigger: String,
+        #[serde(default)]
+        conditions: serde_json::Value,
+    },
 }
 
 impl Criterion {
@@ -1066,6 +1095,13 @@ impl FabricAdvancement {
                     }) =>
                 {
                     return Err(format!("criteria.{name}: identificador de avance inválido").into());
+                }
+                Criterion::CodeTrigger { code_trigger, .. }
+                    if !valid_resource_id(code_trigger) =>
+                {
+                    return Err(
+                        format!("criteria.{name}: identificador de trigger inválido").into(),
+                    );
                 }
                 _ => {}
             }

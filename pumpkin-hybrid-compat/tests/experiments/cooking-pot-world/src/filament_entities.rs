@@ -832,6 +832,7 @@ fn compile(declaration: FilamentEntity) -> Result<(EntityType, Arc<MobOptions>)>
 pub(super) fn install(
     jars: Vec<EntityJar>,
     models: &BTreeMap<String, (PathBuf, FilamentModel)>,
+    extra_types: Vec<(EntityType, &'static EntityType)>,
 ) -> Result<(FilamentResourcePack, Vec<TagDefinition>)> {
     let mut tags = BTreeMap::<String, Vec<String>>::new();
     let mut targets = BTreeSet::new();
@@ -943,8 +944,11 @@ pub(super) fn install(
     TEMPT_ITEMS
         .set(tempt)
         .map_err(|_| "entidades Filament ya instaladas")?;
+    registrations.extend(extra_types);
     if !registrations.is_empty() {
         install_dynamic_entity_types(registrations)?;
+    }
+    if !factories.is_empty() {
         install_dynamic_entity_factories(factories)?;
     }
     for target in targets {

@@ -68,7 +68,13 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
             }
             let icon = json_nbt(Value::Object(icon))
                 .as_ref()
-                .and_then(ItemStack::read_item_stack_template)
+                .and_then(|tag| {
+                    ItemStack::read_item_stack_template(tag).or_else(|| match tag {
+                        NbtTag::Compound(compound) => ItemStack::read_item_stack_partial(compound)
+                            .filter(|stack| !stack.is_empty() && stack.item_count <= 99),
+                        _ => None,
+                    })
+                })
                 .ok_or_else(|| format!("display.icon inválido {}", display.icon.id))?;
             Ok(Box::leak(Box::new(
                 AdvancementDisplay::new(
@@ -94,7 +100,14 @@ fn lower(id: Identifier, definition: FabricAdvancement) -> Result<Advancement> {
     let mut criteria = Vec::with_capacity(definition.criteria.len());
     for (name, criterion) in definition.criteria {
         let (trigger, conditions) = match criterion {
-            FabricCriterion::Impossible {} => ("minecraft:impossible", AdvancementCondition::Empty),
+            FabricCriterion::Impossible {}
+            | FabricCriterion::PlacedBlock { .. }
+            | FabricCriterion::PlayerInteractedWithEntity { .. }
+            | FabricCriterion::AnyBlockUse { .. }
+            | FabricCriterion::StartedRiding { .. }
+            | FabricCriterion::CodeTrigger { .. } => {
+                ("minecraft:impossible", AdvancementCondition::Empty)
+            }
             FabricCriterion::Tick { conditions } => {
                 let condition = match conditions.into_advancements() {
                     Some(advancements) => {

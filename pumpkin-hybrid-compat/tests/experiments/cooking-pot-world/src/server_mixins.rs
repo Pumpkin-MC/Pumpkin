@@ -1640,6 +1640,12 @@ pub(super) fn mod_block_entities() -> Vec<pumpkin_core::block::entities::Dynamic
     block_entities::take_block_entities()
 }
 
+pub(super) fn mod_entity_types()
+    -> Vec<(pumpkin_data::entity::EntityType, &'static pumpkin_data::entity::EntityType)>
+{
+    entities::dynamic_entity_types()
+}
+
 pub(super) fn install_collective() -> Result<()> {
     collective::install_from_mods()
 }

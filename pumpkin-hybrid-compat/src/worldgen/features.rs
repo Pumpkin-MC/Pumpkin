@@ -195,6 +195,28 @@ pub enum FeatureDefinition {
         overlay_processors: super::jigsaw_resources::ProcessorListSource,
         max_empty_corners_allowed: u8,
     },
+    #[serde(rename = "minecraft:random_patch", alias = "random_patch")]
+    RandomPatch {
+        #[serde(default = "random_patch_tries")]
+        tries: u8,
+        #[serde(default = "random_patch_xz_spread")]
+        xz_spread: u8,
+        #[serde(default = "random_patch_y_spread")]
+        y_spread: u8,
+        feature: Box<PlacedSource>,
+    },
+}
+
+const fn random_patch_tries() -> u8 {
+    128
+}
+
+const fn random_patch_xz_spread() -> u8 {
+    7
+}
+
+const fn random_patch_y_spread() -> u8 {
+    3
 }
 
 /// `RootSystemConfiguration`.
@@ -436,33 +458,63 @@ pub enum ColumnDirection {
 #[derive(Deserialize)]
 #[serde(remote = "Self", tag = "type", deny_unknown_fields)]
 pub enum StateProvider {
-    #[serde(rename = "minecraft:simple", alias = "simple")]
+    #[serde(
+        rename = "minecraft:simple",
+        alias = "simple",
+        alias = "minecraft:simple_state_provider",
+        alias = "simple_state_provider"
+    )]
     Simple { state: MaterialBlock },
-    #[serde(rename = "minecraft:weighted", alias = "weighted")]
+    #[serde(
+        rename = "minecraft:weighted",
+        alias = "weighted",
+        alias = "minecraft:weighted_state_provider",
+        alias = "weighted_state_provider"
+    )]
     Weighted {
         entries: Vec<Weighted<MaterialBlock>>,
     },
-    #[serde(rename = "minecraft:rule_based", alias = "rule_based")]
+    #[serde(
+        rename = "minecraft:rule_based",
+        alias = "rule_based",
+        alias = "minecraft:rule_based_state_provider",
+        alias = "rule_based_state_provider"
+    )]
     RuleBased {
         fallback: Option<Box<StateProvider>>,
         rules: Vec<StateRule>,
     },
     #[serde(rename = "minecraft:random_block", alias = "random_block")]
     RandomBlock { blocks: BlockSet },
-    #[serde(rename = "minecraft:randomized_int", alias = "randomized_int")]
+    #[serde(
+        rename = "minecraft:randomized_int",
+        alias = "randomized_int",
+        alias = "minecraft:randomized_int_state_provider",
+        alias = "randomized_int_state_provider"
+    )]
     RandomizedInt {
         property: String,
         source: Box<StateProvider>,
         values: IntProvider,
     },
-    #[serde(rename = "minecraft:noise", alias = "noise")]
+    #[serde(
+        rename = "minecraft:noise",
+        alias = "noise",
+        alias = "minecraft:noise_provider",
+        alias = "noise_provider"
+    )]
     Noise {
         seed: i64,
         noise: NoiseParameters,
         scale: f32,
         states: Vec<MaterialBlock>,
     },
-    #[serde(rename = "minecraft:noise_threshold", alias = "noise_threshold")]
+    #[serde(
+        rename = "minecraft:noise_threshold",
+        alias = "noise_threshold",
+        alias = "minecraft:noise_threshold_provider",
+        alias = "noise_threshold_provider"
+    )]
     NoiseThreshold {
         seed: i64,
         noise: NoiseParameters,
@@ -473,7 +525,12 @@ pub enum StateProvider {
         low_states: Vec<MaterialBlock>,
         high_states: Vec<MaterialBlock>,
     },
-    #[serde(rename = "minecraft:dual_noise", alias = "dual_noise")]
+    #[serde(
+        rename = "minecraft:dual_noise",
+        alias = "dual_noise",
+        alias = "minecraft:dual_noise_provider",
+        alias = "dual_noise_provider"
+    )]
     DualNoise {
         seed: i64,
         noise: NoiseParameters,
@@ -622,6 +679,12 @@ pub enum FeaturePredicate {
         #[serde(rename = "match")]
         predicate: Box<FeaturePredicate>,
     },
+    #[serde(rename = "pumpkin:code_predicate")]
+    Code {
+        predicate: String,
+        #[serde(default)]
+        config: serde_json::Value,
+    },
 }
 
 impl BlockSet {
@@ -680,6 +743,10 @@ impl FeaturePredicate {
             Self::MatchingBlockTag { offset, tag } => {
                 *tag = resource_id(tag.strip_prefix('#').unwrap_or(tag))?;
                 offset
+            }
+            Self::Code { predicate, .. } => {
+                *predicate = resource_id(predicate)?;
+                return Ok(());
             }
         };
         if offset
@@ -1041,6 +1108,12 @@ impl FeatureDefinition {
                     entry.validate()?;
                 }
             }
+            Self::RandomPatch { tries, feature, .. } => {
+                if *tries == 0 {
+                    return Err("random_patch: tries debe ser mayor que 0".into());
+                }
+                feature.validate()?;
+            }
             Self::Sequence { features } | Self::Overlay { features } => {
                 for entry in features {
                     entry.validate()?;
@@ -1247,6 +1320,9 @@ impl FeatureDefinition {
                 for entry in features {
                     entry.visit_references(visit);
                 }
+            }
+            Self::RandomPatch { feature, .. } => {
+                feature.visit_references(visit);
             }
             Self::Template { templates } => {
                 for entry in templates {

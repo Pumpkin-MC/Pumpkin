@@ -83,32 +83,145 @@ thread_local! {
     static CODE_NAMESPACE: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Wraps each feature of a type in the code mod's namespace, at any depth, as
-/// `{"type": "pumpkin:code_feature", "feature": type, "config": …}`.
-fn wrap_code_features(value: &mut Value, namespace: &str) {
+fn is_code_id(id: &str, namespace: &str) -> bool {
+    id.split_once(':')
+        .is_some_and(|(space, _)| space == namespace)
+}
+
+fn wrap_code_placement(item: &mut Value, namespace: &str) {
+    let Some(object) = item.as_object_mut() else {
+        wrap_code_features(item, namespace);
+        return;
+    };
+    for inner in object.values_mut() {
+        wrap_code_features(inner, namespace);
+    }
+    let kind = object
+        .get("type")
+        .and_then(Value::as_str)
+        .filter(|kind| is_code_id(kind, namespace))
+        .map(str::to_owned);
+    if let Some(kind) = kind {
+        let mut config = std::mem::take(object);
+        config.remove("type");
+        object.insert("type".to_owned(), "pumpkin:code_placement".into());
+        object.insert("placement".to_owned(), kind.into());
+        object.insert("config".to_owned(), Value::Object(config));
+    }
+}
+
+fn flatten_1_21_feature_configs(value: &mut Value) {
     match value {
-        Value::Array(items) => items.iter_mut().for_each(|item| wrap_code_features(item, namespace)),
+        Value::Array(items) => items.iter_mut().for_each(flatten_1_21_feature_configs),
         Value::Object(object) => {
             for inner in object.values_mut() {
-                wrap_code_features(inner, namespace);
+                flatten_1_21_feature_configs(inner);
             }
-            let kind = object
+            if object
                 .get("type")
                 .and_then(Value::as_str)
-                .filter(|kind| kind.split_once(':').is_some_and(|(space, _)| space == namespace))
-                .map(str::to_owned);
-            // A feature's `type` has its `config` beside it; a placement modifier has none.
-            if let Some(kind) = kind
-                && object.contains_key("config")
+                .is_some_and(|kind| !kind.starts_with("pumpkin:code_"))
+                && object
+                    .get("processor_type")
+                    .and_then(Value::as_str)
+                    .is_none_or(|kind| !kind.starts_with("pumpkin:code_"))
+                && let Some(Value::Object(config)) = object.remove("config")
             {
-                let config = object.remove("config").unwrap_or(Value::Null);
-                object.clear();
-                object.insert("type".to_owned(), "pumpkin:code_feature".into());
-                object.insert("feature".to_owned(), kind.into());
-                object.insert("config".to_owned(), config);
+                for (key, val) in config {
+                    object.entry(key).or_insert(val);
+                }
             }
         }
         _ => {}
+    }
+}
+
+/// Wraps each feature, placement modifier, or processor of a type in the code mod's namespace, at
+/// any depth, in `pumpkin:code_*` envelopes.
+fn wrap_code_features(value: &mut Value, namespace: &str) {
+    match value {
+        Value::Array(items) => items
+            .iter_mut()
+            .for_each(|item| wrap_code_features(item, namespace)),
+        Value::Object(object) => {
+            for (key, inner) in object.iter_mut() {
+                if key == "placement"
+                    && let Value::Array(items) = inner
+                {
+                    items
+                        .iter_mut()
+                        .for_each(|item| wrap_code_placement(item, namespace));
+                } else {
+                    wrap_code_features(inner, namespace);
+                }
+            }
+            if let Some(kind) = object
+                .get("processor_type")
+                .and_then(Value::as_str)
+                .filter(|kind| is_code_id(kind, namespace))
+                .map(str::to_owned)
+            {
+                let mut config = std::mem::take(object);
+                config.remove("processor_type");
+                object.insert(
+                    "processor_type".to_owned(),
+                    "pumpkin:code_processor".into(),
+                );
+                object.insert("processor".to_owned(), kind.into());
+                object.insert("config".to_owned(), Value::Object(config));
+                return;
+            }
+            if let Some(kind) = object
+                .get("type")
+                .and_then(Value::as_str)
+                .filter(|kind| is_code_id(kind, namespace))
+                .map(str::to_owned)
+            {
+                // Features carry `config`; predicates (outside `placement` arrays) carry inline fields.
+                if object.contains_key("config") {
+                    let config = object.remove("config").unwrap_or(Value::Null);
+                    object.clear();
+                    object.insert("type".to_owned(), "pumpkin:code_feature".into());
+                    object.insert("feature".to_owned(), kind.into());
+                    object.insert("config".to_owned(), config);
+                } else {
+                    let mut config = std::mem::take(object);
+                    config.remove("type");
+                    object.insert("type".to_owned(), "pumpkin:code_predicate".into());
+                    object.insert("predicate".to_owned(), kind.into());
+                    object.insert("config".to_owned(), Value::Object(config));
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// Wraps any advancement criterion trigger in the code mod's namespace as
+/// `{"trigger": "pumpkin:code_trigger", "code_trigger": trigger, "conditions": …}`.
+fn wrap_code_triggers(value: &mut Value, namespace: &str) {
+    let Some(criteria) = value.get_mut("criteria").and_then(Value::as_object_mut) else {
+        return;
+    };
+    for criterion in criteria.values_mut() {
+        let Some(object) = criterion.as_object_mut() else {
+            continue;
+        };
+        let Some(kind) = object
+            .get("trigger")
+            .and_then(Value::as_str)
+            .filter(|kind| is_code_id(kind, namespace))
+            .map(str::to_owned)
+        else {
+            continue;
+        };
+        let conditions = object
+            .remove("conditions")
+            .unwrap_or_else(|| Value::Object(serde_json::Map::new()));
+        object.clear();
+        object.insert("trigger".to_owned(), "pumpkin:code_trigger".into());
+        object.insert("code_trigger".to_owned(), kind.into());
+        object.insert("conditions".to_owned(), conditions);
     }
 }
 
@@ -132,6 +245,25 @@ mod tests {
         assert!(holds(serde_json::json!([{ "type": "neoforge:or", "values": [loaded("absent"), loaded("present")] }])));
         assert!(!loads(&serde_json::json!({ "forge:conditions": [{ "type": "forge:false" }] })).unwrap());
         assert!(loads(&serde_json::json!({ "neoforge:conditions": [{ "type": "neoforge:tag_empty" }] })).is_err());
+    }
+
+    #[test]
+    fn evaluates_fabric_load_conditions_over_neoforge_conditions() {
+        let _loaded = LoadedMods(LOADED_MODS.with(|loaded| {
+            loaded.replace(Some(["minecraft", "present"].map(str::to_owned).into()))
+        }));
+        let present = serde_json::json!({
+            "fabric:load_conditions": [{ "condition": "fabric:all_mods_loaded", "values": ["present"] }],
+            "neoforge:conditions": [{ "type": "neoforge:false" }]
+        });
+        assert!(loads_for_loader(&present, true).unwrap());
+        assert!(!loads_for_loader(&present, false).unwrap());
+        let neoforge_only = serde_json::json!({
+            "fabric:load_conditions": [{ "condition": "fabric:not", "value": { "condition": "fabric:true" } }],
+            "neoforge:conditions": [{ "type": "neoforge:mod_loaded", "modid": "present" }]
+        });
+        assert!(!loads_for_loader(&neoforge_only, true).unwrap());
+        assert!(loads_for_loader(&neoforge_only, false).unwrap());
     }
 
     #[test]
@@ -1321,6 +1453,19 @@ pub enum Placement {
         #[serde(deserialize_with = "deserialize_int_provider")]
         z: IntProvider,
     },
+    #[serde(rename = "minecraft:random_offset", alias = "random_offset")]
+    RandomOffset {
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        xz_spread: IntProvider,
+        #[serde(deserialize_with = "deserialize_int_provider")]
+        y_spread: IntProvider,
+    },
+    #[serde(rename = "pumpkin:code_placement")]
+    Code {
+        placement: String,
+        #[serde(default)]
+        config: Value,
+    },
 }
 
 #[derive(Clone, Deserialize)]
@@ -1548,6 +1693,19 @@ pub(super) fn validate_placement(placement: &mut [Placement]) -> Result<()> {
                     bounds(value, axis, -16, 16)?;
                 }
             }
+            Placement::RandomOffset {
+                xz_spread,
+                y_spread,
+            } => {
+                for (axis, value) in [("xz_spread", xz_spread), ("y_spread", y_spread)] {
+                    bounds(value, axis, -16, 16)?;
+                }
+            }
+            Placement::Code { placement, .. } => {
+                if !valid_resource_id(placement) {
+                    return Err(format!("placement de código inválido: {placement}").into());
+                }
+            }
             _ => {}
         }
         let limit = u64::from(MAX_CANDIDATES) * rarity_multiplier;
@@ -1609,9 +1767,14 @@ fn worldgen_entry(name: &str) -> bool {
         || worldgen_resource_name(name, "tags/enchantment/").is_some()
         || worldgen_resource_name(name, "dialog/").is_some()
         || worldgen_resource_name(name, "trim_pattern/").is_some()
+        || worldgen_resource_name(name, "painting_variant/").is_some()
         || worldgen_resource_name(name, "trial_spawner/").is_some()
         || worldgen_resource_name(name, "tags/instrument/").is_some()
         || worldgen_resource_name(name, "tags/loot_table/").is_some()
+        || worldgen_resource_name(name, "tags/memory_module_type/").is_some()
+        || worldgen_resource_name(name, "tags/activity/").is_some()
+        || worldgen_resource_name(name, "tags/painting_variant/").is_some()
+        || worldgen_resource_name(name, "tags/point_of_interest_type/").is_some()
         || worldgen_resource_name(name, "filament/block/").is_some()
         || worldgen_resource_name(name, "filament/decoration/").is_some()
         || worldgen_resource_name(name, "filament/entity/").is_some()
@@ -1719,13 +1882,31 @@ fn mods_beside(jar: &Path) -> std::collections::BTreeSet<String> {
     ids
 }
 
-/// Whether a data file's NeoForge or Forge load conditions hold, `true` when it has none.
-fn loads(value: &Value) -> Result<bool> {
+/// Whether a data file's Fabric, NeoForge, or Forge load conditions hold; `true` when it has
+/// none.
+fn loads_for_loader(value: &Value, is_fabric: bool) -> Result<bool> {
     fn holds(condition: &Value, loaded: &std::collections::BTreeSet<String>) -> Result<bool> {
-        let kind = condition["type"].as_str().unwrap_or_default();
+        let kind = condition["condition"]
+            .as_str()
+            .or_else(|| condition["type"].as_str())
+            .unwrap_or_default();
         let kind = kind.split_once(':').map_or(kind, |(_, kind)| kind);
         Ok(match kind {
             "mod_loaded" => loaded.contains(condition["modid"].as_str().unwrap_or_default()),
+            "all_mods_loaded" => condition["values"]
+                .as_array()
+                .is_some_and(|values| {
+                    values
+                        .iter()
+                        .all(|id| id.as_str().is_some_and(|id| loaded.contains(id)))
+                }),
+            "any_mod_loaded" | "any_mods_loaded" => condition["values"]
+                .as_array()
+                .is_some_and(|values| {
+                    values
+                        .iter()
+                        .any(|id| id.as_str().is_some_and(|id| loaded.contains(id)))
+                }),
             "not" => !holds(&condition["value"], loaded)?,
             "and" => condition["values"].as_array().into_iter().flatten().map(|value| holds(value, loaded)).collect::<Result<Vec<_>>>()?.into_iter().all(|holds| holds),
             "or" => condition["values"].as_array().into_iter().flatten().map(|value| holds(value, loaded)).collect::<Result<Vec<_>>>()?.into_iter().any(|holds| holds),
@@ -1734,11 +1915,17 @@ fn loads(value: &Value) -> Result<bool> {
             other => return Err(format!("condición de carga {other} sin modelo").into()),
         })
     }
-    let Some(conditions) = value
-        .get("neoforge:conditions")
-        .or_else(|| value.get("forge:conditions"))
-        .and_then(Value::as_array)
-    else {
+    let conditions = if is_fabric {
+        value
+            .get("fabric:load_conditions")
+            .or_else(|| value.get("neoforge:conditions"))
+            .or_else(|| value.get("forge:conditions"))
+    } else {
+        value
+            .get("neoforge:conditions")
+            .or_else(|| value.get("forge:conditions"))
+    };
+    let Some(conditions) = conditions.and_then(Value::as_array) else {
         return Ok(true);
     };
     let loaded = LOADED_MODS.with(|loaded| loaded.borrow().clone()).unwrap_or_default();
@@ -1750,15 +1937,32 @@ fn loads(value: &Value) -> Result<bool> {
     Ok(true)
 }
 
+#[cfg(test)]
+fn loads(value: &Value) -> Result<bool> {
+    loads_for_loader(value, value.get("fabric:load_conditions").is_some())
+}
+
+fn is_mc_1_21(metadata: &Value) -> bool {
+    match metadata.get("depends").and_then(|deps| deps.get("minecraft")) {
+        Some(Value::String(range)) => range.contains("1.21"),
+        Some(Value::Array(ranges)) => ranges
+            .iter()
+            .any(|range| range.as_str().is_some_and(|range| range.contains("1.21"))),
+        _ => false,
+    }
+}
+
 // The command compiler uses this entry after verifying the same archive's initializers.
 pub(crate) fn read_fabric_worldgen(
     archive: &mut ZipArchive<impl std::io::Read + std::io::Seek>,
     command_initializers_verified: bool,
 ) -> Result<Option<FabricWorldgen>> {
     // A Fabric mod, or an FML one (NeoForge's or Forge's metadata), with data.
-    let metadata = ["fabric.mod.json", "META-INF/neoforge.mods.toml", "META-INF/mods.toml"]
-        .iter()
-        .any(|name| archive.index_for_name(name).is_some());
+    let is_fabric = archive.index_for_name("fabric.mod.json").is_some();
+    let metadata = is_fabric
+        || ["META-INF/neoforge.mods.toml", "META-INF/mods.toml"]
+            .iter()
+            .any(|name| archive.index_for_name(name).is_some());
     if !metadata
         || !archive.file_names().any(|name| {
             worldgen_entry(name)
@@ -1799,7 +2003,7 @@ pub(crate) fn read_fabric_worldgen(
             && let Ok(file) = archive.by_name(physical)
             && std::io::Read::read_to_end(&mut std::io::Read::take(file, 1 << 20), &mut bytes).is_ok()
             && let Ok(value) = serde_json::from_slice::<Value>(bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(&bytes))
-            && !loads(&value).map_err(|error| format!("{physical}: {error}"))?
+            && !loads_for_loader(&value, is_fabric).map_err(|error| format!("{physical}: {error}"))?
         {
             continue;
         }
@@ -1820,6 +2024,7 @@ pub(crate) fn read_fabric_worldgen(
     } else {
         fml_identity(archive)?
     };
+    let is_1_21 = is_mc_1_21(&metadata);
     let namespace = command_initializers_verified
         .then(|| metadata["id"].as_str().map(str::to_owned))
         .flatten();
@@ -1989,6 +2194,10 @@ pub(crate) fn read_fabric_worldgen(
         for (prefix, registry) in [
             ("tags/instrument/", "minecraft:instrument"),
             ("tags/loot_table/", "minecraft:loot_table"),
+            ("tags/memory_module_type/", "minecraft:memory_module_type"),
+            ("tags/activity/", "minecraft:activity"),
+            ("tags/painting_variant/", "minecraft:painting_variant"),
+            ("tags/point_of_interest_type/", "minecraft:point_of_interest_type"),
         ] {
             if let Some((namespace, key)) = worldgen_resource_name(&name, prefix) {
                 let tag: Value = read_json(archive, &physical)?;
@@ -2107,9 +2316,14 @@ pub(crate) fn read_fabric_worldgen(
                             | "chest"
                             | "entity"
                             | "equipment"
+                            | "fishing"
                             | "generic"
                             | "vault"
-                    )
+                    ) || CODE_NAMESPACE.with(|code| {
+                        code.borrow().as_deref().zip(context.split_once(':')).is_some_and(
+                            |(expected, (space, _))| expected == space,
+                        )
+                    })
                 })
             }) {
                 return Err(
@@ -2262,6 +2476,22 @@ pub(crate) fn read_fabric_worldgen(
                 .insert(format!("{namespace}:{key}"), pattern);
             continue;
         }
+        if worldgen_resource_name(&name, "painting_variant/").is_some() {
+            let variant: Value = read_json(archive, &physical)?;
+            if !variant["asset_id"].as_str().is_some_and(valid_resource_id)
+                || !variant["width"]
+                    .as_i64()
+                    .is_some_and(|width| (1..=16).contains(&width))
+                || !variant["height"]
+                    .as_i64()
+                    .is_some_and(|height| (1..=16).contains(&height))
+            {
+                return Err(
+                    format!("{physical}: variante de pintura fuera del contrato").into(),
+                );
+            }
+            continue;
+        }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "enchantment/") {
             let enchantment = FabricEnchantment::parse(
                 namespace,
@@ -2318,8 +2548,13 @@ pub(crate) fn read_fabric_worldgen(
         }
         if let Some((namespace, key)) = worldgen_resource_name(&name, "advancement/") {
             let bytes = read_resource_with_limit(archive, &physical, ADVANCEMENT_LIMIT)?;
-            let advancement: FabricAdvancement =
+            let mut value: Value =
                 serde_json::from_slice(&bytes).map_err(|error| format!("{physical}: {error}"))?;
+            if let Some(code_ns) = CODE_NAMESPACE.with(|code| code.borrow().clone()) {
+                wrap_code_triggers(&mut value, &code_ns);
+            }
+            let advancement: FabricAdvancement =
+                serde_json::from_value(value).map_err(|error| format!("{physical}: {error}"))?;
             advancement
                 .validate()
                 .map_err(|error| format!("{physical}: {error}"))?;
@@ -2489,8 +2724,20 @@ pub(crate) fn read_fabric_worldgen(
             }
             continue;
         }
-        if let Some((namespace, key)) = worldgen_resource_name(&name, FEATURE_PREFIX) {
-            let raw = read_feature_json(archive, &physical)?;
+        if let Some((namespace, key)) = worldgen_resource_name(&name, FEATURE_PREFIX).or_else(|| {
+            is_1_21
+                .then(|| worldgen_resource_name(&name, "worldgen/configured_feature/"))
+                .flatten()
+        }) {
+            let mut raw = read_feature_json(archive, &physical)?;
+            if is_1_21 && worldgen_resource_name(&name, FEATURE_PREFIX).is_none() {
+                if let Some(object) = raw.as_object_mut()
+                    && object.contains_key("config")
+                {
+                    object.remove("placement");
+                }
+                flatten_1_21_feature_configs(&mut raw);
+            }
             let fingerprint = digest(serde_json::to_vec(&raw)?.as_slice())?;
             let mut definition: FeatureDefinition =
                 serde_json::from_value(raw).map_err(|error| format!("{physical}: {error}"))?;
@@ -2794,6 +3041,7 @@ const DATA_FOLDERS: [&str; 47] = [
 fn outside_data_registries(name: &str) -> bool {
     match name.splitn(4, '/').collect::<Vec<_>>().as_slice() {
         ["data", _, folder, _] => !DATA_FOLDERS.contains(folder),
+        ["data", _, _] => true,
         _ => false,
     }
 }
@@ -2802,6 +3050,7 @@ fn outside_data_registries(name: &str) -> bool {
 fn only_folders_outside_the_26_3_data_registries_are_ignored() {
     assert!(outside_data_registries("data/cobblemon/species/a.json"));
     assert!(outside_data_registries("data/cobblemon/action_effects/activates/b.json"));
+    assert!(outside_data_registries("data/cobblemon/move_weights.json"));
     assert!(!outside_data_registries("data/cobblemon/loot_table/a.json"));
     assert!(!outside_data_registries("data/minecraft/tags/item/a.json"));
     assert!(!outside_data_registries("data/cobblemon/function/a.mcfunction"));

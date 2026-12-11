@@ -439,14 +439,22 @@ fn read_resource_with_limit(
     if entry.ends_with(".json") && bytes.starts_with(b"\xef\xbb\xbf") {
         bytes.drain(..3);
     }
-    // NeoForge's and Forge's load conditions, which `fabric::loads` evaluated: the file loaded,
-    // and the readers take it as vanilla's.
+    // Fabric's, NeoForge's, and Forge's load conditions, which `fabric::loads` evaluated: the file
+    // loaded, and the readers take it as vanilla's.
     if entry.ends_with(".json")
-        && (bytes.windows(19).any(|window| window == b"neoforge:conditions")
-            || bytes.windows(16).any(|window| window == b"forge:conditions"))
+        && (bytes
+            .windows(22)
+            .any(|window| window == b"fabric:load_conditions")
+            || bytes
+                .windows(19)
+                .any(|window| window == b"neoforge:conditions")
+            || bytes
+                .windows(16)
+                .any(|window| window == b"forge:conditions"))
         && let Ok(mut value) = serde_json::from_slice::<serde_json::Value>(&bytes)
         && let Some(object) = value.as_object_mut()
     {
+        object.remove("fabric:load_conditions");
         object.remove("neoforge:conditions");
         object.remove("forge:conditions");
         bytes = serde_json::to_vec(&value)?;

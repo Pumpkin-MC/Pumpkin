@@ -483,8 +483,8 @@ pub(super) fn serve(
                 _ => Some(0),
             }
         }
-        // `RegistryAccess.lookup(key)`, which a bridge wraps in an `Optional`: the registries
-        // the server serves.
+        // `RegistryAccess.lookup(key)` / `RegistryAccess$Frozen.registryOrThrow(key)`: the
+        // registries the server serves.
         ("RegistryAccess", "lookup") if matches!(this, Some(Object::RegistryAccess)) => match first()? {
             Object::RegistryKey(
                 registry @ ("minecraft:block" | "minecraft:item" | "minecraft:fluid" | "minecraft:worldgen/biome"),
@@ -493,6 +493,47 @@ pub(super) fn serve(
             })),
             _ => None,
         },
+        ("RegistryAccess" | "RegistryAccess$Frozen", "registryOrThrow")
+            if matches!(this, Some(Object::RegistryAccess)) =>
+        {
+            match first()? {
+                Object::RegistryKey(registry) => Some(constant(
+                    Object::BuiltInRegistry(registry),
+                    |known| matches!(known, Object::BuiltInRegistry(other) if *other == registry),
+                )),
+                _ => None,
+            }
+        }
+        // `ProcessorLists.*` built-in resource keys (`MOSSIFY_10_PERCENT`, `EMPTY`, etc.).
+        ("ProcessorLists", field) if field.starts_with("static.") => Some(add(Object::ResourceKey(
+            format!("minecraft:{}", field[7..].to_ascii_lowercase()),
+        ))),
+        // Processor list holders: return a bound reference so `ServerStarting` setup succeeds.
+        ("Registry" | "DefaultedRegistry", "getHolder" | "getHolderOrThrow")
+            if matches!(
+                this,
+                Some(Object::BuiltInRegistry(
+                    "minecraft:processor_list" | "minecraft:worldgen/processor_list"
+                ))
+            ) =>
+        {
+            Some(add(Object::Holder("minecraft:worldgen/processor_list")))
+        }
+        // Jigsaw template pools and processor lists: return empty so mod code adding buildings
+        // to vanilla pools via mutable `Holder` internals exits without refusing boot.
+        ("Registry" | "DefaultedRegistry", "get" | "getOptional" | "getValue" | "getHolder")
+            if matches!(
+                this,
+                Some(Object::BuiltInRegistry(
+                    "minecraft:template_pool"
+                        | "minecraft:worldgen/template_pool"
+                        | "minecraft:processor_list"
+                        | "minecraft:worldgen/processor_list"
+                ))
+            ) =>
+        {
+            Some(0)
+        }
         // The biome registry's keys, in id order, as a list of the module's, which
         // `Holders.keySet` makes the registry's key set.
         ("Registry", "registryKeyList")

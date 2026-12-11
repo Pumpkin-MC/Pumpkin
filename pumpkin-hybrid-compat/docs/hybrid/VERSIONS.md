@@ -190,9 +190,27 @@ Para modpacks grandes que superan los 65 536 estados de bloque totales (35 723 d
   - Regresiones 26.3 (desactivada y activada): First Join Message 24/24, Alternate Current 140/140 (frío y caliente) y XP Tome 15/15 (frío y caliente).
   - Arranque diagnóstico de Cobblemon (`cob-boot.sh` con `--features wide-block-state-ids`): `FABRIC_EXPERIMENT_READY`, `exit=0` y 0 errores de capacidad (`OutOfStateIds` / `Full` / `queda solo en el mod`), quedando registrados todos los bloques y estados de Cobblemon.
 
+## Carga real de datos de Cobblemon 1.8.4 (sin `PUMPKIN_AOT_SKIP_DATA`, etapa 2B, 11-12-2026)
+
+El arrancador y el host cargan ahora los datos reales de mundo, recetas, etiquetas y avances de `Cobblemon-fabric-1.8.4+1.21.1.jar` sin `PUMPKIN_AOT_SKIP_DATA` (todavía con `PUMPKIN_AOT_SKIP_MIXINS=1`):
+
+- **Lectura y validación de datos Fabric 1.21 (`worldgen`):**
+  - Condiciones de carga `fabric:load_conditions` (`fabric:all_mods_loaded`, `fabric:any_mod_loaded`, `fabric:not`, `fabric:and`, `fabric:or`, `fabric:true`, `fabric:false`) evaluadas con prioridad sobre `neoforge:conditions` en mods Fabric y eliminadas antes de leer cada JSON.
+  - Envolturas de código para modificadores de colocación (`pumpkin:code_placement`), predicados (`pumpkin:code_predicate`), procesadores jigsaw (`pumpkin:code_processor`) y disparadores de avances (`pumpkin:code_trigger`), además de `minecraft:random_offset` (`Placement::RandomOffset`) y `minecraft:random_patch` (`FeatureDefinition::RandomPatch`).
+  - Carpetas y formatos de 1.21/Cobblemon: `worldgen/configured_feature/` activado para mods 1.21 (con aplanado de `"config"` y alias `Name`/`Properties` en `MaterialBlock` y `*_state_provider`/`*_provider` en `StateProvider`), archivos directos en `data/<namespace>/` ignorados como fuera de registros, `painting_variant/`, `tags/{memory_module_type,activity,painting_variant,point_of_interest_type}/`, contextos de botín `fishing` y del mod, y disparadores de avance `placed_block`, `player_interacted_with_entity`, `any_block_use` y `started_riding`.
+- **Instalación en el host (`cooking-pot-world`):**
+  - Registro dinámico de las entidades del mod (`Registry.register(BuiltInRegistries.ENTITY_TYPE, …)`) en `EntityType` antes de resolver etiquetas de entidades.
+  - Alias de bloques de 1.21 (`minecraft:chain` → `minecraft:iron_chain`), inferencia de `pattern` en `smithing_trim` desde `trim_pattern.template_item`, omisión controlada de recetas (`196`) y tablas de botín específicas del mod, y respaldo parcial (`read_item_stack_partial`) en iconos de avance con componentes propios (`cobblemon:pokemon_item`, etc.).
+  - `ProcessorLists.*`, `RegistryAccess$Frozen.registryOrThrow` y `Registry.getHolder`/`getHolderOrThrow` en `worldgen/processor_list` y `worldgen/template_pool`, permitiendo que `ServerStarting` (`CobblemonStructures.registerJigsaws`) complete sin rechazos.
+- **Comprobado tras los cambios:**
+  - `test-compat.sh`: 167/167, 43/43 y 5/5 pruebas unitarias en verde (0 fallos).
+  - `check-content-aot` sobre `Cobblemon-fabric-1.8.4+1.21.1.jar` sin `PUMPKIN_AOT_SKIP_DATA`: código de salida `0`.
+  - Arranque de Cobblemon sin `PUMPKIN_AOT_SKIP_DATA` (`--features wide-block-state-ids`, `PUMPKIN_AOT_SKIP_MIXINS=1`): `FABRIC_EXPERIMENT_READY`, `exit=0`, 0 rechazos en `ServerStarting` (`4` etiquetas de tipos de entidad, `202` de bloques, `245` de ítems, `593` recetas cargadas + `196` de mod omitidas, `103` `placed_feature`, `192` etiquetas de biomas, `67` estructuras jigsaw, `25` etiquetas de estructuras, `10` conjuntos de estructuras y `811` avances).
+  - Regresiones 26.3 (`regress-263.sh` con `--features wide-block-state-ids`): First Join Message `24/24` iguales, Alternate Current `140/140` iguales (frío y caliente), XP Tome `15/15` iguales (frío y caliente), `exit 0`.
+
 Pendiente (etapa 2):
 
-- **Carga real de datos (sin `PUMPKIN_AOT_SKIP_DATA`).** Lectores de recarga `SERVER_DATA` de `ResourceManagerHelper`, especies/movimientos/habilidades/apariciones, `placed_feature` de biomas y `RegistryAccess$Frozen.registryOrThrow` para estructuras.
-- **Mixins del servidor (sin `PUMPKIN_AOT_SKIP_MIXINS`).** Auditar y servir los mixins de Cobblemon y los `createBlockStateDefinition` pendientes (por ejemplo, `WistensuFlowerHeadBlock` y `WistensuFlowerVineBlock`).
-- **Conexión de clientes 1.21.1 con mods y combates.** Codificación/decodificación de paquetes (`StreamCodec` + `ByteBuf`), aparición de Pokémon, comandos en vivo y combates con Showdown.
+- **Recarga de datos propios de mods (`SERVER_DATA`, etapa 2C).** Conectar `ResourceManagerHelper.get(PackType.SERVER_DATA).registerReloadListener` para cargar especies, movimientos, habilidades, evoluciones y apariciones de Cobblemon.
+- **Mixins del servidor (sin `PUMPKIN_AOT_SKIP_MIXINS`, etapa 2D).** Auditar y servir los mixins de Cobblemon y los `createBlockStateDefinition` pendientes (`WistensuFlowerHeadBlock`, `WistensuFlowerVineBlock`).
+- **Conexión de clientes 1.21.1 con mods y combates (etapa 2E).** Codificación/decodificación de paquetes (`StreamCodec` + `ByteBuf`), aparición de Pokémon, comandos en vivo y combates con Showdown.
 - **Reflexión de Kotlin y Villager Names.** `KClasses.getMemberProperties` sigue devolviendo una lista vacía (shortcut) en la validación de configuración; Villager Names sigue bloqueado en el entorno de `.local/claude-mv` como ya ocurría en el punto de partida `47939788f`.

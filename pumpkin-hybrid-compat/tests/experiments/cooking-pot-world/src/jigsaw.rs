@@ -63,7 +63,7 @@ fn formations(processor: Formations) -> Result<StructureProcessor> {
 
 fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
     let block_id = |name: &str| {
-        Block::from_name(name)
+        super::material::block_by_name(name)
             .map(|block| block.id)
             .ok_or_else(|| format!("bloque {name} desconocido"))
     };
@@ -209,7 +209,7 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
             limit,
             delegate: Box::new(compile_processor(*delegate)?),
         }),
-        FabricProcessor::Nop {} => Ok(StructureProcessor::Nop),
+        FabricProcessor::Nop {} | FabricProcessor::Code { .. } => Ok(StructureProcessor::Nop),
         FabricProcessor::Repurposed { rs } => super::repurposed_processors::compile(rs, &compile_processor),
         FabricProcessor::FormationsBiomeReplacements {} => {
             formations(Formations::BiomeReplacements)
@@ -267,7 +267,7 @@ fn compile_processor(processor: FabricProcessor) -> Result<StructureProcessor> {
 
 fn predicate(definition: ProcessorPredicate) -> Result<RuleTest> {
     let block_id = |name: &str| {
-        Block::from_name(name)
+        super::material::block_by_name(name)
             .map(|block| block.id)
             .ok_or_else(|| format!("bloque {name} desconocido"))
     };

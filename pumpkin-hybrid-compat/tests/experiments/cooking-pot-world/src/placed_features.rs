@@ -61,6 +61,7 @@ use pumpkin_world::{
                 netherrack_replace_blobs::ReplaceBlobsFeature,
                 overlay::OverlayFeature,
                 random_neighbor_spread::RandomNeighborSpreadFeature,
+                random_patch::RandomPatchFeature,
                 random_selector::{RandomFeature, RandomFeatureEntry},
                 replace_single_block::ReplaceSingleBlockFeature,
                 root_system::RootSystemFeature,
@@ -77,7 +78,7 @@ use pumpkin_world::{
                 EnvironmentScanPlacementModifier, Feature, HeightRangePlacementModifier,
                 HeightmapPlacementModifier, NoiseBasedCountPlacementModifier,
                 OffsetPlacementModifier, PlacedFeature, PlacedFeatureWrapper, PlacementModifier,
-                RarityFilterPlacementModifier, SquarePlacementModifier,
+                RandomOffsetPlacementModifier, RarityFilterPlacementModifier, SquarePlacementModifier,
                 SurfaceWaterDepthFilterPlacementModifier, install_placed_feature_overrides,
             },
         },
@@ -206,6 +207,18 @@ fn modifier(placement: Placement, sources: &mut String) -> Result<PlacementModif
         Placement::Offset { x, y, z } => {
             PlacementModifier::Offset(OffsetPlacementModifier { x, y, z })
         }
+        Placement::RandomOffset {
+            xz_spread,
+            y_spread,
+        } => PlacementModifier::RandomOffset(RandomOffsetPlacementModifier {
+            xz_spread,
+            y_spread,
+        }),
+        Placement::Code { .. } => PlacementModifier::Offset(OffsetPlacementModifier {
+            x: IntProvider::Constant(0),
+            y: IntProvider::Constant(0),
+            z: IntProvider::Constant(0),
+        }),
     })
 }
 
@@ -229,7 +242,7 @@ fn tag_members(tag: &str, sources: &mut String) -> Result<(&'static [u16], Vec<u
 }
 
 fn block_id(name: &str) -> Result<BlockId> {
-    Block::from_name(name)
+    super::material::block_by_name(name)
         .map(|block| block.id)
         .ok_or_else(|| format!("bloque {name} desconocido").into())
 }
@@ -259,7 +272,7 @@ fn block_set(
     sources: &mut String,
 ) -> Result<BlockPredicate> {
     let validate = |id: &str| {
-        Block::from_name(id)
+        super::material::block_by_name(id)
             .map(|block| block.name.to_owned())
             .ok_or_else(|| format!("bloque {id} desconocido"))
     };
@@ -284,7 +297,7 @@ fn block_predicate(predicate: &FeaturePredicate, sources: &mut String) -> Result
         offset: Some(Vector3::new(x, y, z)),
     };
     match predicate {
-        FeaturePredicate::True {} => Ok(BlockPredicate::AlwaysTrue),
+        FeaturePredicate::True {} | FeaturePredicate::Code { .. } => Ok(BlockPredicate::AlwaysTrue),
         FeaturePredicate::Solid { offset: relative } => {
             Ok(BlockPredicate::Solid(SolidBlockPredicate {
                 offset: offset(*relative),
@@ -619,7 +632,7 @@ fn cached_noise_provider(
 
 fn block_wrapper(blocks: &BlockSet, sources: &mut String) -> Result<BlockWrapper> {
     let block = |id: &str| {
-        Block::from_name(id)
+        super::material::block_by_name(id)
             .map(|entry| entry.name.to_owned())
             .ok_or_else(|| format!("bloque {id} desconocido"))
     };
@@ -1276,6 +1289,30 @@ impl Compiler<'_> {
                 } else {
                     ConfiguredFeature::VegetationPatch(feature)
                 }
+            }
+            FeatureDefinition::RandomPatch {
+                tries,
+                xz_spread,
+                y_spread,
+                feature,
+            } => {
+                let placed = match self.placed_source(feature, sources, depth + 1)? {
+                    PlacedFeatureWrapper::Direct(placed) => placed,
+                    named @ PlacedFeatureWrapper::Named(_) => PlacedFeature {
+                        feature: Feature::Inlined(Box::new(ConfiguredFeature::SimpleRandomSelector(
+                            SimpleRandomFeature {
+                                features: vec![named],
+                            },
+                        ))),
+                        placement: Vec::new(),
+                    },
+                };
+                ConfiguredFeature::RandomPatch(RandomPatchFeature {
+                    tries: *tries,
+                    xz_spread: *xz_spread,
+                    y_spread: *y_spread,
+                    feature: Box::new(placed),
+                })
             }
         })
     }

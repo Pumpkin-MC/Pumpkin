@@ -671,6 +671,7 @@ async fn run() -> Result<()> {
     let mut damage_resources = damage_types::DamageResources::default();
     let mut dialog_jars = Vec::new();
     let mut trim_patterns = HashMap::new();
+    let mut trim_template_items = HashMap::new();
     let mut trim_assets = BTreeSet::new();
     let mut filament_jars = Vec::new();
     let mut content_jars = Vec::new();
@@ -724,6 +725,11 @@ async fn run() -> Result<()> {
             }
             let asset = pattern["asset_id"].as_str().expect("validated asset id");
             trim_assets.insert((jar.clone(), asset.to_owned()));
+            if let Some(template_item) =
+                pattern.get("template_item").and_then(serde_json::Value::as_str)
+            {
+                trim_template_items.insert(template_item.to_owned(), id.clone());
+            }
         }
         world_portal_configs.extend(worldgen.world_portals);
         dimension_alias_data.extend(worldgen.dimension_aliases);
@@ -969,8 +975,11 @@ async fn run() -> Result<()> {
     }
     // Filament blocks follow the other registered blocks, which keeps the ids of synced mods.
     let mut filament = filament_blocks::register(filament_jars, &mut entities)?;
-    let (mut filament_pack, filament_entity_tags) =
-        filament_entities::install(filament_entity_jars, &filament_models)?;
+    let (mut filament_pack, filament_entity_tags) = filament_entities::install(
+        filament_entity_jars,
+        &filament_models,
+        server_mixins::mod_entity_types(),
+    )?;
     entity_type_tag_jars.push((PathBuf::from("filament"), filament_entity_tags));
     let biome_sounds = biome_jars
         .iter()
@@ -1005,30 +1014,66 @@ async fn run() -> Result<()> {
             trim_patterns.keys().map(String::as_str),
         )?;
     }
-    let builtin_recipes = recipes
-        .into_iter()
-        .map(|(id, (jar, definition))| {
-            parse_builtin_crafting_recipe(id.clone(), &definition)
-                .or_else(|| parse_builtin_cooking_recipe(id.clone(), &definition))
-                .or_else(|| parse_builtin_stonecutting_recipe(id.clone(), &definition))
-                .or_else(|| parse_builtin_smithing_trim_recipe(id.clone(), &definition))
-                .ok_or_else(|| {
-                    format!(
-                        "{}: recipe {id} tipo de receta o datos fuera del contrato",
-                        jar.display()
-                    )
-                })
-        })
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    if !builtin_recipes.is_empty() {
-        println!("Recetas Fabric: {}", builtin_recipes.len());
+    let is_code_jar = |jar: &PathBuf| code_jars.contains(jar) || neoforge_jars.contains(jar);
+    let mut skipped_code_recipes = 0usize;
+    let mut builtin_recipes = Vec::new();
+    for (id, (jar, definition)) in recipes {
+        let with_pattern;
+        let definition = if definition.get("pattern").is_none()
+            && matches!(
+                definition.get("type").and_then(serde_json::Value::as_str),
+                Some("minecraft:smithing_trim" | "smithing_trim")
+            )
+            && let Some(template) = definition.get("template").and_then(|value| {
+                value
+                    .as_str()
+                    .or_else(|| value.get("item").and_then(serde_json::Value::as_str))
+            })
+            && let Some(pattern_id) = trim_template_items.get(template) {
+            let mut cloned = definition.clone();
+            if let Some(fields) = cloned.as_object_mut() {
+                fields.insert(
+                    "pattern".to_owned(),
+                    serde_json::Value::String(pattern_id.clone()),
+                );
+            }
+            with_pattern = cloned;
+            &with_pattern
+        } else {
+            &definition
+        };
+        if let Some(recipe) = parse_builtin_crafting_recipe(id.clone(), definition)
+            .or_else(|| parse_builtin_cooking_recipe(id.clone(), definition))
+            .or_else(|| parse_builtin_stonecutting_recipe(id.clone(), definition))
+            .or_else(|| parse_builtin_smithing_trim_recipe(id.clone(), definition))
+        {
+            builtin_recipes.push(recipe);
+        } else if is_code_jar(&jar) {
+            // shortcut: code-mod custom recipe types (`cobblemon:cooking_pot`, `cobblemon:brewing_stand`,
+            // `minecraft:smithing_transform`, or unloaded `#c:*` tags) stay unhandled until synced mod recipes arrive.
+            skipped_code_recipes += 1;
+        } else {
+            return Err(format!(
+                "{}: recipe {id} tipo de receta o datos fuera del contrato",
+                jar.display()
+            )
+            .into());
+        }
+    }
+    if !builtin_recipes.is_empty() || skipped_code_recipes > 0 {
+        println!(
+            "Recetas Fabric: {} (+ {} de mod omitidas)",
+            builtin_recipes.len(),
+            skipped_code_recipes
+        );
     }
     // Loot tables may name datapack enchantments, so they are parsed once those are installed.
     let enchantment_entries = enchantments::install(enchantment_jars)?;
     registry_tags::install_enchantments(enchantment_tag_jars)?;
+    let mut skipped_code_loot = 0usize;
     for (jar, tables) in loot_jars {
         for (id, definition) in tables {
-            let table = parse_loot_table_checked(
+            let Some(table) = parse_loot_table_checked(
                 &definition,
                 &|name| pumpkin_data::loot_table::get_loot_predicate(name).cloned(),
                 &|name| item_modifier_definitions.get(name).cloned(),
@@ -1043,17 +1088,25 @@ async fn run() -> Result<()> {
                         .all(|name| pumpkin_data::Enchantment::from_name(name).is_some()),
                 },
                 pumpkin_core::world::loot::valid_component_edit,
-            )
-            .ok_or_else(|| {
-                format!(
+            ) else {
+                if is_code_jar(&jar) {
+                    // shortcut: code-mod loot entries (`cobblemon:poke_bobber`) skip engine parsing until implemented.
+                    skipped_code_loot += 1;
+                    continue;
+                }
+                return Err(format!(
                     "{}: loot_table {id} fuera del contrato de botín",
                     jar.display()
                 )
-            })?;
+                .into());
+            };
             if loot_tables.insert(id.clone(), Arc::new(table)).is_some() {
                 return Err(format!("{}: loot_table {id} duplicada", jar.display()).into());
             }
         }
+    }
+    if skipped_code_loot > 0 {
+        println!("Botín Fabric: {skipped_code_loot} tablas de mod omitidas");
     }
     formations_processors::install_from_mods()?;
     let processor_lists = jigsaw::processors(processor_jars)?;

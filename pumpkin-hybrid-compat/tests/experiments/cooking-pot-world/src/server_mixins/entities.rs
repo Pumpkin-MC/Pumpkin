@@ -220,6 +220,30 @@ pub(super) fn key(index: usize) -> Option<String> {
     TYPES.lock().unwrap_or_else(PoisonError::into_inner).get(index)?.key.clone()
 }
 
+/// Entity types registered by code mods (`Registry.register(BuiltInRegistries.ENTITY_TYPE, …)`),
+/// projected onto `BLOCK_DISPLAY` until entity runtimes render/simulate each mod type.
+pub(super) fn dynamic_entity_types()
+    -> Vec<(pumpkin_data::entity::EntityType, &'static pumpkin_data::entity::EntityType)>
+{
+    use pumpkin_data::entity::EntityType;
+    TYPES
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner)
+        .iter()
+        .filter_map(|entry| {
+            let key = entry.key.clone()?;
+            let entity = EntityType {
+                client_tracking_range: u32::try_from(entry.tracking_range).unwrap_or(5).max(1),
+                dimension: [entry.size.0, entry.size.1],
+                eye_height: entry.size.1 * 0.85,
+                resource_name: Box::leak(key.into_boxed_str()),
+                ..EntityType::BLOCK_DISPLAY.clone()
+            };
+            Some((entity, &EntityType::BLOCK_DISPLAY))
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     #[test]
