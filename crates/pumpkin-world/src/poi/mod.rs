@@ -174,7 +174,9 @@ impl PoiRegion {
         let section = SectionPos::of(pos);
         let key = Self::pos_key(pos);
         if self.load_failed {
+            // An unsaved change even when the stand-in had no entry here.
             self.pending_removals.insert(key);
+            self.mark_dirty(pos.0.x >> 4, pos.0.z >> 4);
         }
         let removed = self
             .sections
@@ -681,6 +683,12 @@ impl PoiStorage {
             }
             for entries in stand_in.sections.into_values() {
                 for entry in entries.into_values() {
+                    // A same-type entry on disk keeps its saved tickets; the stand-in only
+                    // knew the type, from a scan made while the file was unreadable.
+                    let on_disk = region.entry_at(&entry.pos());
+                    if on_disk.is_some_and(|disk| disk.resolved_type() == entry.resolved_type()) {
+                        continue;
+                    }
                     region.add(entry);
                 }
             }
@@ -1774,6 +1782,10 @@ mod tests {
         assert!(storage.save_all().is_err());
         assert!(region_path.is_dir());
 
+        // A removal of a position the stand-in never held is still an unsaved change.
+        assert!(!storage.remove(&BlockPos(Vector3::new(2, 64, 2))));
+        assert!(storage.save_all().is_err());
+
         // Once the file reads, the change accepted meanwhile is kept and saved normally.
         std::fs::remove_dir(&region_path).unwrap();
         storage.failed_reads.clear(); // skip the retry interval
@@ -1787,6 +1799,32 @@ mod tests {
         );
         assert!(storage.save_all().is_ok());
         assert!(region_path.is_file());
+    }
+
+    #[test]
+    fn poi_recovered_region_keeps_saved_tickets() {
+        let dir = std::env::temp_dir().join("pumpkin_poi_recovered_tickets_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let home = BlockPos(Vector3::new(1, 64, 1));
+        let mut storage = PoiStorage::new(dir.clone());
+        assert!(storage.add_poi(home, PoiType::Home));
+        assert!(storage.acquire_ticket(&home));
+        storage.save_all().unwrap();
+
+        // Make the saved file unreadable, then scan the section while it is.
+        let region_path = dir.join("r.0.0.mca");
+        let saved = dir.join("r.0.0.mca.bak");
+        std::fs::rename(&region_path, &saved).unwrap();
+        std::fs::create_dir(&region_path).unwrap();
+        let mut storage = PoiStorage::new(dir);
+        storage.refresh_section(SectionPos::of(&home), &[(home, PoiType::Home)]);
+
+        std::fs::remove_dir(&region_path).unwrap();
+        std::fs::rename(&saved, &region_path).unwrap();
+        storage.failed_reads.clear(); // skip the retry interval
+        let occupied = storage.get_records_in_range(&|_| true, home, 1, Occupancy::IsOccupied);
+        assert_eq!(occupied.len(), 1);
+        assert_eq!(occupied[0].pos, home);
     }
 
     #[test]
