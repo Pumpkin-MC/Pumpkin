@@ -49,6 +49,20 @@ pub trait ItemBehaviour: Send + Sync {
         self.normal_use_with_rotation(item, player, yaw, pitch);
     }
 
+    /// Handles an item use and returns whether the use succeeded (and should
+    /// trigger any configured `UseCooldown`).
+    fn normal_use_with_hand_result(
+        &self,
+        item: &Item,
+        player: &Player,
+        yaw: f32,
+        pitch: f32,
+        hand: Hand,
+    ) -> bool {
+        self.normal_use_with_hand(item, player, yaw, pitch, hand);
+        true
+    }
+
     #[expect(clippy::too_many_arguments)]
     fn use_on_block(
         &self,

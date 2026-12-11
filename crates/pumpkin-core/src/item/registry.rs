@@ -56,8 +56,9 @@ impl ItemRegistry {
             return;
         }
 
+        let mut used = true;
         if let Some(pumpkin_item) = self.get_pumpkin_item(item.id) {
-            pumpkin_item.normal_use_with_hand(item, player, yaw, pitch, hand);
+            used = pumpkin_item.normal_use_with_hand_result(item, player, yaw, pitch, hand);
         } else if stack
             .get_data_component::<pumpkin_data::data_component_impl::KineticWeaponImpl>()
             .is_some()
@@ -78,7 +79,8 @@ impl ItemRegistry {
                 .normal_use_with_hand(item, player, yaw, pitch, hand);
         }
 
-        if let Some(cooldown) = cooldown
+        if used
+            && let Some(cooldown) = cooldown
             && self.get_use_duration(item.id).is_none()
             && stack.get_max_use_time() == 0
         {
