@@ -131,8 +131,8 @@ impl PortalType {
                             relative_rotation: false,
                         })
                     } else {
-                        // Leaving the End through the exit portal. The credits roll once
-                        // the teleport is accepted (`Player::show_end_credits_on_exit`).
+                        // Leaving the End through the exit portal, also once a Java
+                        // player's credits end (`Player::finish_end_credits`).
                         let player = current_level.get_player_by_id(caller.get_entity().entity_id);
                         // Vanilla `findRespawnPositionAndUseSpawnBlock(false)`: the respawn
                         // point while its block is valid, without using up an anchor charge.

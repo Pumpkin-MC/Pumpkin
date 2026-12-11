@@ -878,6 +878,15 @@ impl World {
         });
     }
 
+    #[cfg(test)]
+    pub(crate) fn take_pending_portal_teleport(
+        &self,
+    ) -> Option<(i32, TeleportCause, portal::TeleportTransition)> {
+        self.pending_portal_teleports
+            .pop()
+            .map(|pending| (pending.entity_id, pending.cause, pending.transition))
+    }
+
     pub(crate) fn queue_pending_mount(&self, vehicle_id: i32, player_uuid: Uuid) {
         self.pending_mounts.push((vehicle_id, player_uuid));
     }

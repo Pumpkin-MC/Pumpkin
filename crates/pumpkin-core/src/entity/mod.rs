@@ -454,6 +454,13 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         if entity.is_removed() || entity.has_vehicle() {
             return false;
         }
+        // Vanilla takes a player out of the level while the credits roll.
+        if self
+            .get_player()
+            .is_some_and(|player| player.won_game.load(Ordering::Relaxed))
+        {
+            return false;
+        }
         self.get_living_entity()
             .is_none_or(|living| living.is_alive() && entity.pose.load() != EntityPose::Sleeping)
     }
@@ -4035,6 +4042,15 @@ impl Entity {
             portal_event = server.plugin_manager.fire_blocking(&server, portal_event);
         }
         if portal_event.cancelled {
+            return;
+        }
+
+        // Vanilla `EndPortalBlock.entityInside`: the End's exit portal rolls the
+        // credits for a player who has not seen them, before any cooldown.
+        if self.world.load().dimension == Dimension::THE_END
+            && portal_world.dimension != Dimension::THE_END
+            && caller.get_player().is_some_and(Player::start_end_credits)
+        {
             return;
         }
 

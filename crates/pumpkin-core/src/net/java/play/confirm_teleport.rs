@@ -62,10 +62,13 @@ mod tests {
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use std::time::Duration;
 
+    use pumpkin_data::dimension::Dimension;
     use pumpkin_data::packet::CURRENT_MC_VERSION;
-    use pumpkin_protocol::java::client::play::{CKeepAlive, CPlayerPosition};
+    use pumpkin_protocol::java::client::play::{
+        CGameEvent, CKeepAlive, CPlayerPosition, CRespawn, GameEvent,
+    };
     use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
-    use pumpkin_protocol::java::server::play::SConfirmTeleport;
+    use pumpkin_protocol::java::server::play::{SClientCommand, SConfirmTeleport};
     use pumpkin_protocol::packet::MultiVersionJavaPacket;
     use pumpkin_protocol::ser::NetworkReadExt;
     use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
@@ -77,7 +80,7 @@ mod tests {
 
     use crate::{
         data::VanillaData,
-        entity::{EntityBase, player::Player},
+        entity::{Entity, EntityBase, player::Player},
         net::{
             ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
             java::{JavaClient, pending::PendingConnection},
@@ -106,6 +109,19 @@ mod tests {
         Arc<Player>,
         Peer,
     )> {
+        java_player_in(&Dimension::OVERWORLD).await
+    }
+
+    /// [`java_player_with_peer`] in the world of `dimension`.
+    async fn java_player_in(
+        dimension: &Dimension,
+    ) -> TestResult<(
+        tempfile::TempDir,
+        Arc<Server>,
+        Arc<World>,
+        Arc<Player>,
+        Peer,
+    )> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -114,7 +130,7 @@ mod tests {
                 .to_string_lossy()
                 .into_owned(),
             allow_nether: false,
-            allow_end: false,
+            allow_end: *dimension == Dimension::THE_END,
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
@@ -127,7 +143,7 @@ mod tests {
             vec![],
         )
         .await?;
-        let world = server.worlds.load().first().cloned().ok_or("No world")?;
+        let world = server.get_loaded_world(dimension).ok_or("No world")?;
         let (transport, peer) = tokio::io::duplex(1 << 20);
         let (read, write) = tokio::io::split(transport);
         let pending = PendingConnection::from_transport(
@@ -159,29 +175,43 @@ mod tests {
         Ok((directory, server, world, player, peer))
     }
 
+    type Decoder = TCPNetworkDecoder<tokio::io::BufReader<Peer>>;
+
+    /// The id and payload of every packet the client gets until the keep-alive marker
+    /// sent after them.
+    async fn received_packets(
+        player: &Player,
+        decoder: &mut Decoder,
+    ) -> TestResult<Vec<(i32, Vec<u8>)>> {
+        const MARKER: i64 = 0x7e1e_9047;
+        let ClientPlatform::Java(java) = player.client.as_ref() else {
+            return Err("not a Java client".into());
+        };
+        java.try_send_packet(&CKeepAlive::new(MARKER));
+        let keep_alive_id = CKeepAlive::to_id(CURRENT_MC_VERSION);
+        let mut packets = Vec::new();
+        loop {
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            if packet.id == keep_alive_id && packet.payload.as_ref().get_i64_be()? == MARKER {
+                return Ok(packets);
+            }
+            packets.push((packet.id, packet.payload.to_vec()));
+        }
+    }
+
     /// The teleport id and target of every position packet the client gets until the
     /// keep-alive marker sent after them.
     async fn received_teleports(
         player: &Player,
         peer: Peer,
     ) -> TestResult<Vec<(i32, Vector3<f64>)>> {
-        const MARKER: i64 = 0x7e1e_9047;
-        let ClientPlatform::Java(java) = player.client.as_ref() else {
-            return Err("not a Java client".into());
-        };
-        java.try_send_packet(&CKeepAlive::new(MARKER));
         let position_id = CPlayerPosition::to_id(CURRENT_MC_VERSION);
-        let keep_alive_id = CKeepAlive::to_id(CURRENT_MC_VERSION);
         let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
         let mut teleports = Vec::new();
-        loop {
-            let packet =
-                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
-            let mut payload = packet.payload.as_ref();
-            if packet.id == keep_alive_id && payload.get_i64_be()? == MARKER {
-                return Ok(teleports);
-            }
-            if packet.id == position_id {
+        for (id, payload) in received_packets(player, &mut decoder).await? {
+            if id == position_id {
+                let mut payload = payload.as_slice();
                 let id = payload.get_var_int()?.0;
                 let x = payload.get_f64_be()?;
                 let y = payload.get_f64_be()?;
@@ -189,6 +219,83 @@ mod tests {
                 teleports.push((id, Vector3::new(x, y, z)));
             }
         }
+        Ok(teleports)
+    }
+
+    /// Waits up to ten seconds for `done`.
+    async fn wait_for(mut done: impl FnMut() -> bool) -> TestResult<()> {
+        for _ in 0..1000 {
+            if done() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Err("timed out".into())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_end_exit_rolls_the_credits_and_leaves_once_they_end() -> TestResult<()> {
+        let (_directory, server, end, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        let ClientPlatform::Java(java) = player.client.as_ref() else {
+            return Err("not a Java client".into());
+        };
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let win_game = |packets: &[(i32, Vec<u8>)]| {
+            packets
+                .iter()
+                .filter(|(id, payload)| {
+                    *id == CGameEvent::to_id(CURRENT_MC_VERSION)
+                        && payload.first() == Some(&(GameEvent::WinGame as u8))
+                })
+                .count()
+        };
+        let respawns = |packets: &[(i32, Vec<u8>)]| {
+            packets
+                .iter()
+                .filter(|(id, _)| *id == CRespawn::to_id(CURRENT_MC_VERSION))
+                .count()
+        };
+
+        // Stepping into the exit portal, also on the next tick, only rolls the credits.
+        let portal = pumpkin_util::math::position::BlockPos::new(0, 63, 0);
+        for _ in 0..2 {
+            player
+                .get_entity()
+                .try_use_portal(player.as_ref(), overworld.clone(), portal);
+        }
+        assert!(player.won_game.load(Ordering::Relaxed));
+        assert!(player.seen_credits.load(Ordering::Relaxed));
+        assert!(player.get_entity().portal_manager.lock().unwrap().is_none());
+        assert!(Arc::ptr_eq(&player.world(), &end));
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert_eq!(win_game(&packets), 1);
+        assert_eq!(respawns(&packets), 0);
+
+        // The client closes the credits.
+        java.handle_client_status(
+            &player,
+            &SClientCommand {
+                action_id: VarInt(SClientCommand::PERFORM_RESPAWN),
+            },
+        );
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        let mut pending = None;
+        wait_for(|| {
+            pending = end.take_pending_portal_teleport();
+            pending.is_some()
+        })
+        .await?;
+        let (entity_id, cause, transition) = pending.ok_or("no portal teleport")?;
+        assert_eq!(entity_id, player.entity_id());
+        assert!(Arc::ptr_eq(&transition.new_world, &overworld));
+        let entity: Arc<dyn EntityBase> = player.clone();
+        Entity::complete_portal_teleport(&end, &entity, cause, transition);
+        wait_for(|| Arc::ptr_eq(&player.world(), &overworld)).await?;
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert_eq!(win_game(&packets), 0);
+        assert_eq!(respawns(&packets), 1);
+        Ok(())
     }
 
     fn confirm(player: &Player, teleport_id: i32, position: Vector3<f64>) -> TestResult<()> {

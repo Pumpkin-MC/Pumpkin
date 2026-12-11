@@ -749,6 +749,9 @@ pub struct Player {
     pub fishing_bobber: AtomicI32,
     pub bedrock_skin: arc_swap::ArcSwap<pumpkin_protocol::bedrock::client::Skin>,
     pub seen_credits: AtomicBool,
+    /// Vanilla `wonGame`: the credits are rolling and the client's `PERFORM_RESPAWN`
+    /// takes the player out of the End.
+    pub won_game: AtomicBool,
     pub warden_spawn_tracker: std::sync::Mutex<WardenSpawnTracker>,
     pub score: AtomicI32,
     pub spawn_extra_particles_on_fall: AtomicBool,
@@ -1095,6 +1098,7 @@ impl Player {
             fishing_bobber: AtomicI32::new(-1),
             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
+            won_game: AtomicBool::new(false),
             warden_spawn_tracker: std::sync::Mutex::new(WardenSpawnTracker::default()),
             score: AtomicI32::new(0),
             spawn_extra_particles_on_fall: AtomicBool::new(false),
@@ -5207,32 +5211,80 @@ impl Player {
         }
     }
 
-    /// Vanilla `EndPortalBlock.entityInside` -> `ServerPlayer.showEndCredits`: the credits
-    /// roll the first time a player leaves the End through its exit portal
-    /// (`seenCredits`). Called once the teleport was accepted, so a cancelled one shows
-    /// nothing, and before the respawn that ends the credits on the client.
+    /// Vanilla `EndPortalBlock.entityInside` -> `ServerPlayer.showEndCredits`: the first
+    /// time a Java player steps into the End's exit portal (`seenCredits`), the credits
+    /// roll instead of the teleport. The client's `PERFORM_RESPAWN` once they end
+    /// (`wonGame`, see [`Self::finish_end_credits`]) takes the player out of the End.
+    /// Returns whether the credits started.
+    pub fn start_end_credits(&self) -> bool {
+        let ClientPlatform::Java(client) = self.client.as_ref() else {
+            return false;
+        };
+        if self.world().dimension != Dimension::THE_END
+            || self.seen_credits.swap(true, Ordering::Relaxed)
+        {
+            return false;
+        }
+        // `unRide`
+        self.leave_vehicle_and_passengers_for_world_change();
+        if !self.won_game.swap(true, Ordering::Relaxed) {
+            client.try_send_packet(&CGameEvent::new(GameEvent::WinGame, 0.0));
+        }
+        true
+    }
+
+    /// Vanilla `handleClientCommand(PERFORM_RESPAWN)` with `wonGame`: the credits are
+    /// over and the player goes where the End's exit portal leads
+    /// (`respawn(player, true, CHANGED_DIMENSION)`). Returns false if the credits
+    /// were not rolling.
+    pub fn finish_end_credits(self: &Arc<Self>) -> bool {
+        if !self.won_game.swap(false, Ordering::Relaxed) {
+            return false;
+        }
+        let world = self.world();
+        let Some(server) = world.server.upgrade() else {
+            return true;
+        };
+        let dest_world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let player = self.clone();
+        server.spawn_task(async move {
+            let entry_pos = player.get_entity().block_pos.load();
+            if let Some(transition) = crate::world::portal::PortalType::End
+                .get_portal_destination(&world, dest_world, player.as_ref(), entry_pos, None)
+                .await
+            {
+                world.queue_portal_teleport(
+                    player.entity_id(),
+                    TeleportCause::EndPortal,
+                    transition,
+                );
+            }
+        });
+        true
+    }
+
+    /// Bedrock credits roll as the player leaves the End through its exit portal the
+    /// first time (`seenCredits`), once the teleport was accepted. Java players see
+    /// them before ([`Self::start_end_credits`]).
+    // TODO: like Java, a Bedrock client reports the end of its credits (`ShowCreditsPacket`
+    // back to the server), which is not decoded yet; the transfer should wait for it.
     fn show_end_credits_on_exit(&self, cause: TeleportCause, source_world: &World) {
+        let ClientPlatform::Bedrock(client) = self.client.as_ref() else {
+            return;
+        };
         if cause != TeleportCause::EndPortal
             || source_world.dimension != Dimension::THE_END
             || self.seen_credits.swap(true, Ordering::Relaxed)
         {
             return;
         }
-        match self.client.as_ref() {
-            ClientPlatform::Java(client) => {
-                client.try_send_packet(&CGameEvent::new(GameEvent::WinGame, 0.0));
-            }
-            ClientPlatform::Bedrock(client) => {
-                if let Ok(data) =
-                    client.serialize_packet(&pumpkin_protocol::bedrock::client::CShowCredits {
-                        player_runtime_id: (self.entity_id() as u64).into(),
-                        credits_state: 0.into(),
-                    })
-                {
-                    client.try_enqueue_packet(data);
-                }
-            }
-            ClientPlatform::SimulatedPlayer(_) => {}
+        if let Ok(data) =
+            client.serialize_packet(&pumpkin_protocol::bedrock::client::CShowCredits {
+                player_runtime_id: (self.entity_id() as u64).into(),
+                credits_state: 0.into(),
+            })
+        {
+            client.try_enqueue_packet(data);
         }
     }
 
@@ -6032,7 +6084,10 @@ impl Player {
         // Vanilla `ServerPlayer.isInvulnerableTo`: nothing hurts a player still
         // loading in. Vanilla keeps the client loaded across a dimension change,
         // so only the flag counts there.
-        let invulnerable = if self.is_changing_dimension.load(Ordering::Relaxed) {
+        // Vanilla takes a player out of the level while the credits roll.
+        let invulnerable = if self.won_game.load(Ordering::Relaxed) {
+            true
+        } else if self.is_changing_dimension.load(Ordering::Relaxed) {
             damage_type != pumpkin_data::damage::DamageType::ENDER_PEARL
         } else {
             !self.has_client_loaded()
