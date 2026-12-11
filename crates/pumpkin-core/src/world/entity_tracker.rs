@@ -564,6 +564,9 @@ impl TrackedEntity {
     #[must_use]
     pub fn get_effective_range(&self) -> u32 {
         let mut effective_range = self.tracking_range;
+        if !self.entity.get_entity().has_passengers() {
+            return effective_range;
+        }
         let mut passengers = Vec::new();
         Self::collect_indirect_passengers(&self.entity, &mut passengers);
         for passenger in passengers {
