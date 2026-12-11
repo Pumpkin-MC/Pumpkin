@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:guardian_beam_hurts_squid",
+  "max_ticks": 300,
+  "setup_ticks": 0
+}
