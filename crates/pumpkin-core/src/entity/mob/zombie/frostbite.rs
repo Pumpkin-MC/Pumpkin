@@ -222,7 +222,11 @@ impl Mob for FrostbiteEntity {
         self.get_entity().entity_type.ambient_sound
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         super::wants_to_pick_up(self, stack)
     }
 
