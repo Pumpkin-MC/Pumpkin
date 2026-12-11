@@ -442,7 +442,7 @@ impl ZombieEntityBase {
             if !is_spawn_position_ok(&world, &spawn_pos, entity_type)
                 || !check_spawn_rules(
                     entity_type,
-                    &world,
+                    world.as_ref(),
                     &spawn_pos,
                     world.is_thundering(),
                     EntitySpawnReason::Reinforcement,

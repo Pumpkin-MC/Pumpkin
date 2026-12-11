@@ -323,6 +323,24 @@ impl BlockBehaviour for FireBlock {
             }
         }
 
+        // Respect the `fire_spread_radius_around_player` gamerule before burning or spreading.
+        // -1 = unlimited spread, 0 = disabled (no burn/spread), >0 = radius in blocks
+        let spread_radius = world
+            .level_info
+            .load()
+            .game_rules
+            .fire_spread_radius_around_player;
+        if spread_radius == 0 {
+            return;
+        }
+        if spread_radius > 0
+            && world
+                .get_closest_player(pos.to_centered_f64(), spread_radius as f64)
+                .is_none()
+        {
+            return;
+        }
+
         // Burn adjacent blocks
         let extra = if Self::is_increased_burnout_biome(world, pos) {
             -50 // Increases chance of block being destroyed
@@ -367,14 +385,6 @@ impl BlockBehaviour for FireBlock {
             new_age,
         );
 
-        // Respect the `fire_spread_radius_around_player` gamerule.
-        // -1 = disabled (allow unlimited spread), 0 = disabled (no spread), >0 = radius in blocks
-        let spread_radius = world
-            .level_info
-            .load()
-            .game_rules
-            .fire_spread_radius_around_player;
-
         // Try to spread fire to nearby air blocks
         let difficulty = world.level_info.load().difficulty as i32;
         for xx in -1..=1 {
@@ -385,10 +395,6 @@ impl BlockBehaviour for FireBlock {
                         let ignite_odds = self.get_burn_chance(world, &offset_pos);
 
                         if ignite_odds > 0 {
-                            // Skip if spreding is disabled or if there are no players nearby
-                            if spread_radius == 0 {
-                                continue;
-                            }
                             if spread_radius != -1 {
                                 let center = offset_pos.to_centered_f64();
                                 if world

@@ -6,7 +6,7 @@ interface event {
     use screens.{screen};
     use player.{player, java-minecraft-version, bedrock-minecraft-version};
     use text.{text-component};
-    use %world.{%world};
+    use %world.{%world, block-direction};
     use java-packets.{serverbound-packet as java-serverbound-packet, clientbound-packet as java-clientbound-packet};
     use bedrock-packets.{serverbound-packet as bedrock-serverbound-packet, clientbound-packet as bedrock-clientbound-packet};
     use uuid.{uuid};
@@ -212,6 +212,8 @@ interface event {
         player: player,
         action: interact-action,
         clicked-pos: option<block-pos>,
+        clicked-face: option<block-direction>,
+        hand: hand,
         block: string,
         cancelled: bool
     }
@@ -268,10 +270,19 @@ interface event {
     }
 
     record block-break-event {
+        target-world: %world,
         player: option<player>,
         block: string,
         block-pos: block-pos,
         exp: u32,
+        should-drop: bool,
+        cancelled: bool
+    }
+
+    record block-destroy-event {
+        target-world: %world,
+        block: string,
+        block-pos: block-pos,
         should-drop: bool,
         cancelled: bool
     }
@@ -514,6 +525,7 @@ interface event {
     }
 
     record entity-damage-event {
+        target-world: %world,
         entity-id: s32,
         damage: f32,
         damage-type: damage-type,
@@ -588,9 +600,11 @@ interface event {
     }
 
     record entity-explode-event {
+        target-world: %world,
         entity-id: s32,
         position: position,
         yield-rate: f32,
+        affected-blocks: list<block-pos>,
         cancelled: bool
     }
 
@@ -704,6 +718,7 @@ interface event {
     }
 
     record entity-damage-by-block-event {
+        target-world: %world,
         entity-id: s32,
         damager-pos: option<block-pos>,
         damage: f32,
@@ -712,8 +727,10 @@ interface event {
     }
 
     record entity-damage-by-entity-event {
+        target-world: %world,
         entity-id: s32,
         damager-id: s32,
+        shooter-uuid: option<uuid>,
         damage: f32,
         cause: string,
         cancelled: bool
@@ -1079,6 +1096,7 @@ interface event {
     }
 
     record player-bucket-empty-event {
+        target-world: %world,
         player: player,
         block-pos: block-pos,
         bucket: string,
@@ -1086,6 +1104,7 @@ interface event {
     }
 
     record player-bucket-fill-event {
+        target-world: %world,
         player: player,
         block-pos: block-pos,
         bucket: string,
@@ -1420,17 +1439,20 @@ interface event {
     }
 
     record block-from-to-event {
+        target-world: %world,
         from-pos: block-pos,
         to-pos: block-pos,
         cancelled: bool
     }
 
     record block-form-event {
+        target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
 
     record block-fade-event {
+        target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
@@ -1442,26 +1464,33 @@ interface event {
     }
 
     record block-explode-event {
+        target-world: %world,
         block-pos: block-pos,
         yield-rate: f32,
+        affected-blocks: list<block-pos>,
         cancelled: bool
     }
 
     record block-physics-event {
+        target-world: %world,
         block-pos: block-pos,
         changed-pos: block-pos,
         cancelled: bool
     }
 
     record block-piston-extend-event {
+        target-world: %world,
         block-pos: block-pos,
         direction: string,
+        blocks: list<block-pos>,
         cancelled: bool
     }
 
     record block-piston-retract-event {
+        target-world: %world,
         block-pos: block-pos,
         direction: string,
+        blocks: list<block-pos>,
         cancelled: bool
     }
 
@@ -1473,13 +1502,16 @@ interface event {
     }
 
     record sign-change-event {
+        target-world: %world,
         player: player,
         block-pos: block-pos,
         lines: list<string>,
+        is-front-text: bool,
         cancelled: bool
     }
 
     record sponge-absorb-event {
+        target-world: %world,
         block-pos: block-pos,
         cancelled: bool
     }
@@ -1495,18 +1527,21 @@ interface event {
     }
 
     record hanging-break-event {
+        target-world: %world,
         entity-id: s32,
         remover-entity-id: option<s32>,
         cancelled: bool
     }
 
     record hanging-break-by-entity-event {
+        target-world: %world,
         entity-id: s32,
         remover-entity-id: s32,
         cancelled: bool
     }
 
     record hanging-place-event {
+        target-world: %world,
         entity-id: s32,
         player: option<player>,
         block-pos: block-pos,
@@ -1799,7 +1834,10 @@ interface event {
     }
 
     record inventory-open-event {
+        target-world: %world,
         player: player,
+        block-pos: option<block-pos>,
+        window-type: option<screen>,
         cancelled: bool
     }
 
@@ -1875,6 +1913,7 @@ interface event {
     }
 
     record inventory-move-item-event {
+        target-world: %world,
         source-pos: block-pos,
         target-pos: block-pos,
         item-id: string,
@@ -2051,6 +2090,7 @@ interface event {
         block-redstone,
         block-break,
         block-burn,
+        block-destroy,
         block-can-build,
         block-grow,
         block-place,
@@ -2395,6 +2435,8 @@ interface event {
 
         get-block-burn: func() -> result<block-burn-event>;
         set-block-burn: func(data: block-burn-event) -> result;
+        get-block-destroy: func() -> result<block-destroy-event>;
+        set-block-destroy: func(data: block-destroy-event) -> result;
 
         get-block-can-build: func() -> result<block-can-build-event>;
         set-block-can-build: func(data: block-can-build-event) -> result;

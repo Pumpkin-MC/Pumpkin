@@ -42,6 +42,10 @@ impl CommandExecutor for StartExecutor {
         let world = entity.world.load();
 
         let (is_already_started, raid_created, triggered) = {
+            let _raids_tick = world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut raids = world
                 .raids
                 .lock()
@@ -109,6 +113,10 @@ impl CommandExecutor for StopExecutor {
         let world = entity.world.load();
 
         let stopped = {
+            let _raids_tick = world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut raids = world
                 .raids
                 .lock()
@@ -161,6 +169,10 @@ impl CommandExecutor for CheckExecutor {
         let world = entity.world.load();
 
         let info = {
+            let _raids_tick = world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let raids = world
                 .raids
                 .lock()
@@ -276,6 +288,10 @@ impl CommandExecutor for SetOmenExecutor {
         let level = IntegerArgumentType::get(context, "level")?;
 
         let res = {
+            let _raids_tick = world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let mut raids = world
                 .raids
                 .lock()
@@ -326,6 +342,10 @@ impl CommandExecutor for GlowExecutor {
         let world = entity.world.load();
 
         let raiders = {
+            let _raids_tick = world
+                .raids_tick_lock
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let raids = world
                 .raids
                 .lock()

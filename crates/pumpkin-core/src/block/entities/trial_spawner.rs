@@ -1092,7 +1092,7 @@ impl TrialSpawner {
 
             if !crate::entity::r#type::check_spawn_rules(
                 entity_type,
-                world,
+                world.as_ref(),
                 &BlockPos::floored_v(spawn_pos),
                 world.is_thundering(),
                 crate::entity::mob::spawn::EntitySpawnReason::TrialSpawner,

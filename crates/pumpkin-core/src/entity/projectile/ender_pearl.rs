@@ -190,17 +190,32 @@ fn teleport_owner(owner: &Arc<dyn EntityBase>, world: &Arc<World>, teleport_pos:
                 after_owner_teleport(player.as_ref());
             }
         });
-    } else if owner
-        .teleport_with_cause(
-            teleport_pos,
-            None,
-            None,
-            world.clone(),
-            TeleportCause::EnderPearl,
-        )
-        .is_some()
-    {
-        after_owner_teleport(owner.as_ref());
+    } else if owner.get_player().is_some() {
+        // Vanilla `Relative.ROTATION` with no turn: the player keeps looking where it looks.
+        if owner
+            .teleport_with_cause(
+                teleport_pos,
+                None,
+                None,
+                world.clone(),
+                TeleportCause::EnderPearl,
+            )
+            .is_some()
+        {
+            after_owner_teleport(owner.as_ref());
+        }
+    } else if let Some(teleport_pos) = owner.get_entity().fire_teleport_event(teleport_pos) {
+        // A non-player changing world is replaced by a copy there, which gets the effects.
+        let entity = owner.get_entity();
+        let owner_after = entity
+            .teleport_and_return(
+                teleport_pos,
+                Some(entity.yaw.load()),
+                Some(entity.pitch.load()),
+                world,
+            )
+            .unwrap_or_else(|| owner.clone());
+        after_owner_teleport(owner_after.as_ref());
     }
 }
 

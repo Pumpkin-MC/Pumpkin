@@ -2,6 +2,7 @@ use pumpkin_data::world::EMOTE_COMMAND;
 use pumpkin_util::PermissionLvl;
 use pumpkin_util::permission::{Permission, PermissionDefault, PermissionRegistry};
 use pumpkin_util::text::TextComponent;
+use tracing::info;
 
 use crate::command::argument_builder::{ArgumentBuilder, argument, command};
 use crate::command::argument_types::client_parsed::MessageArgumentType;
@@ -21,12 +22,25 @@ impl CommandExecutor for MeExecutor {
         let sender = &context.source;
         let server = sender.server();
 
-        server.broadcast_message(
+        // Vanilla's `PlayerList#broadcastChatMessage` writes the decorated emote to the server log
+        // through `MinecraftServer#logChatMessage`. Log the message plugins accepted: not at all
+        // when `ServerBroadcastEvent` cancels the broadcast, and with their edits otherwise.
+        if let Some((message, sender)) = server.broadcast_message(
             &TextComponent::text(msg.to_string()),
             &context.source.display_name,
             EMOTE_COMMAND,
             None,
-        );
+        ) {
+            info!(
+                "{}",
+                TextComponent::translate_cross(
+                    "chat.type.emote",
+                    "chat.type.emote",
+                    [sender, message]
+                )
+                .to_pretty_console()
+            );
+        }
 
         Ok(1)
     }
