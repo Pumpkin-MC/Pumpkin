@@ -8033,10 +8033,12 @@ impl World {
                     self.custom_block_entity_data
                         .insert(*block_pos, custom_data.clone());
                 }
+                live.insert(*block_pos, entity.clone());
+                // MovingBlocks::tick holds the order lock while it reads block_entities.
+                drop(live);
                 if MovingBlocks::is_moving_block(entity.as_ref()) {
                     self.moving_blocks.track_restored(*block_pos);
                 }
-                live.insert(*block_pos, entity.clone());
                 Some(entity)
             })
             .flatten()
