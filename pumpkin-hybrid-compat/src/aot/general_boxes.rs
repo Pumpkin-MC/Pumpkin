@@ -99,6 +99,7 @@ pub(super) enum BoxCall {
     Unbox(BoxType, BoxType),
     Equals(BoxType),
     HashCode(BoxType),
+    StaticHashCode(BoxType),
     /// `Number`'s `xValue()`, on whichever numeric box the object is; any other `Number`
     /// reports `UNSUPPORTED`.
     NumberValue(BoxType),
@@ -119,6 +120,15 @@ impl BoxCall {
             Self::Unbox(_, to) | Self::NumberValue(to) => (&[Kind::Ref], to.kind()),
             Self::Equals(_) => (&[Kind::Ref, Kind::Ref], Kind::Int),
             Self::HashCode(_) => (&[Kind::Ref], Kind::Int),
+            Self::StaticHashCode(kind) => (
+                match kind.kind() {
+                    Kind::Long => &[Kind::Long],
+                    Kind::Float => &[Kind::Float],
+                    Kind::Double => &[Kind::Double],
+                    _ => &[Kind::Int],
+                },
+                Kind::Int,
+            ),
         }
     }
 }
@@ -142,8 +152,15 @@ pub(super) fn box_call(member: &MemberRef<'_>, virtual_call: bool) -> Option<Box
     let name = member.name_and_type.name.as_ref();
     let descriptor = member.name_and_type.descriptor.as_ref();
     if !virtual_call {
-        let expected = format!("({})L{};", kind.descriptor(), kind.class());
-        return (name == "valueOf" && descriptor == expected).then_some(BoxCall::ValueOf(kind));
+        let value_desc = format!("({})L{};", kind.descriptor(), kind.class());
+        if name == "valueOf" && descriptor == value_desc {
+            return Some(BoxCall::ValueOf(kind));
+        }
+        let hash_desc = format!("({})I", kind.descriptor());
+        if name == "hashCode" && descriptor == hash_desc {
+            return Some(BoxCall::StaticHashCode(kind));
+        }
+        return None;
     }
     match (name, descriptor) {
         ("equals", "(Ljava/lang/Object;)Z") => return Some(BoxCall::Equals(kind)),
@@ -357,6 +374,10 @@ impl Emitter<'_> {
                 super::null_check(b, status, result, this);
                 box_hash(b, kind, this)
             }
+            BoxCall::StaticHashCode(kind) => {
+                let value = stack.pop().ok_or("pila vacía")?;
+                primitive_hash(b, kind, value)
+            }
             BoxCall::Equals(kind) => {
                 let other = stack.pop().ok_or("pila vacía")?;
                 let this = stack.pop().ok_or("pila vacía")?;
@@ -369,11 +390,8 @@ impl Emitter<'_> {
     }
 }
 
-/// `hashCode` of a box of `kind`.
-pub(super) fn box_hash(b: &mut FunctionBuilder<'_>, kind: BoxType, this: Value) -> Value {
-    let value = b
-        .ins()
-        .load(kind.kind().ty(), MemFlagsData::new(), this, OBJECT_HEADER);
+/// `hashCode` of a primitive `value` of `kind`.
+pub(super) fn primitive_hash(b: &mut FunctionBuilder<'_>, kind: BoxType, value: Value) -> Value {
     match kind {
         BoxType::Boolean => {
             let truth = b.ins().iconst(types::I32, 1231);
@@ -393,6 +411,14 @@ pub(super) fn box_hash(b: &mut FunctionBuilder<'_>, kind: BoxType, this: Value) 
         }
         _ => value,
     }
+}
+
+/// `hashCode` of a box of `kind`.
+pub(super) fn box_hash(b: &mut FunctionBuilder<'_>, kind: BoxType, this: Value) -> Value {
+    let value = b
+        .ins()
+        .load(kind.kind().ty(), MemFlagsData::new(), this, OBJECT_HEADER);
+    primitive_hash(b, kind, value)
 }
 
 /// `equals` of a box of `kind`, whose class id is `id`, with any other object.

@@ -11,10 +11,43 @@ package java.text;
 public class DecimalFormat {
     private int maximumFractionDigits;
 
+    public DecimalFormat(String pattern) {
+        this(pattern, DecimalFormatSymbols.getInstance(java.util.Locale.US));
+    }
+
     public DecimalFormat(String pattern, DecimalFormatSymbols symbols) {
-        if (!"0".equals(pattern) || symbols == null) {
+        int fraction = parsePattern(pattern);
+        if (fraction < 0 || symbols == null) {
             refuse();
+        } else {
+            this.maximumFractionDigits = fraction;
         }
+    }
+
+    private static int parsePattern(String pattern) {
+        if ("0".equals(pattern) || "#".equals(pattern)) {
+            return 0;
+        }
+        if (pattern == null || pattern.length() < 3 || pattern.charAt(1) != '.') {
+            return -1;
+        }
+        char lead = pattern.charAt(0);
+        if (lead != '#' && lead != '0') {
+            return -1;
+        }
+        for (int i = 2; i < pattern.length(); i++) {
+            if (pattern.charAt(i) != '#') {
+                return -1;
+            }
+        }
+        return pattern.length() - 2;
+    }
+
+    public final String format(Object value) {
+        if (value instanceof Number number) {
+            return format(number.doubleValue());
+        }
+        throw new IllegalArgumentException("Cannot format given Object as a Number");
     }
 
     private static void refuse() {

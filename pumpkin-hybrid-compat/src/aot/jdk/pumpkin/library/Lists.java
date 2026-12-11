@@ -272,6 +272,36 @@ public final class Lists {
         };
     }
 
+    /**
+     * `first.and(second)`: short-circuiting conjunction.
+     * shortcut: a `null` receiver is treated as an always-true host default predicate (e.g.
+     * Brigadier's `ArgumentBuilder.getRequirement()`).
+     */
+    public static Predicate<Object> andPredicate(Predicate<Object> first, Predicate<Object> second) {
+        Objects.requireNonNull(second);
+        if (first == null) {
+            return second;
+        }
+        return value -> first.test(value) && second.test(value);
+    }
+
+    /** `first.or(second)`: short-circuiting disjunction. */
+    public static Predicate<Object> orPredicate(Predicate<Object> first, Predicate<Object> second) {
+        Objects.requireNonNull(second);
+        if (first == null) {
+            return value -> true;
+        }
+        return value -> first.test(value) || second.test(value);
+    }
+
+    /** `predicate.negate()`: logical negation. */
+    public static Predicate<Object> negatePredicate(Predicate<Object> predicate) {
+        if (predicate == null) {
+            return value -> false;
+        }
+        return value -> !predicate.test(value);
+    }
+
     /** `Comparator.naturalOrder()`: the elements' own `compareTo`, refusing `null`. */
     public static Comparator<Object> naturalOrder() {
         return (a, b) -> natural(Objects.requireNonNull(a), Objects.requireNonNull(b));

@@ -65,7 +65,11 @@ pub(super) enum LibraryCall {
     CompareDouble,
     CompareFloat,
     CompareInt,
+    CompareUnsignedInt,
     CompareLong,
+    CompareUnsignedLong,
+    ToRadians,
+    ToDegrees,
     SignumInt,
     SignumLong,
     BitCountInt,
@@ -174,6 +178,7 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("java/lang/Double", "compare", "(DD)I") => C::CompareDouble,
         ("java/lang/Float", "compare", "(FF)I") => C::CompareFloat,
         ("java/lang/Integer", "compare", "(II)I") => C::CompareInt,
+        ("java/lang/Integer", "compareUnsigned", "(II)I") => C::CompareUnsignedInt,
         ("java/lang/Integer", "sum", "(II)I") => C::Combine(Combine::Sum, Kind::Int),
         ("java/lang/Integer", "max", "(II)I") => C::Combine(Combine::Max, Kind::Int),
         ("java/lang/Integer", "min", "(II)I") => C::Combine(Combine::Min, Kind::Int),
@@ -181,6 +186,9 @@ pub(super) fn library_call(member: &MemberRef<'_>) -> Option<LibraryCall> {
         ("java/lang/Long", "max", "(JJ)J") => C::Combine(Combine::Max, Kind::Long),
         ("java/lang/Long", "min", "(JJ)J") => C::Combine(Combine::Min, Kind::Long),
         ("java/lang/Long", "compare", "(JJ)I") => C::CompareLong,
+        ("java/lang/Long", "compareUnsigned", "(JJ)I") => C::CompareUnsignedLong,
+        (_, "toRadians", "(D)D") if math => C::ToRadians,
+        (_, "toDegrees", "(D)D") if math => C::ToDegrees,
         ("java/lang/Integer", "signum", "(I)I") => C::SignumInt,
         ("java/lang/Long", "signum", "(J)I") => C::SignumLong,
         ("java/lang/Integer", "bitCount", "(I)I") => C::BitCountInt,
@@ -212,9 +220,15 @@ impl LibraryCall {
         use Kind::{Double, Float, Int, Long};
         use LibraryCall as C;
         match self {
-            C::Floor | C::Ceil | C::Rint | C::SignumDouble | C::NextUp | C::NextDown | C::Fdlibm(_) => {
-                (&[Double], Double)
-            }
+            C::Floor
+            | C::Ceil
+            | C::Rint
+            | C::SignumDouble
+            | C::NextUp
+            | C::NextDown
+            | C::ToRadians
+            | C::ToDegrees
+            | C::Fdlibm(_) => (&[Double], Double),
             C::Fdlibm2(_) => (&[Double, Double], Double),
             C::RoundDouble => (&[Double], Long),
             C::RoundFloat | C::FloatToRawIntBits | C::FloatToIntBits | C::HashFloat => {
@@ -230,13 +244,15 @@ impl LibraryCall {
             C::FloorModLongInt => (&[Long, Int], Int),
             C::FloorDivLongInt => (&[Long, Int], Long),
             C::ClampLong => (&[Long, Int, Int], Int),
-            C::AddExactInt | C::SubtractExactInt | C::MultiplyExactInt | C::CompareInt => {
-                (&[Int, Int], Int)
-            }
+            C::AddExactInt
+            | C::SubtractExactInt
+            | C::MultiplyExactInt
+            | C::CompareInt
+            | C::CompareUnsignedInt => (&[Int, Int], Int),
             C::Combine(_, Int) => (&[Int, Int], Int),
             C::Combine(..) => (&[Long, Long], Long),
             C::AddExactLong | C::SubtractExactLong | C::MultiplyExactLong => (&[Long, Long], Long),
-            C::CompareLong => (&[Long, Long], Int),
+            C::CompareLong | C::CompareUnsignedLong => (&[Long, Long], Int),
             C::IsNanDouble | C::IsInfiniteDouble | C::IsFiniteDouble | C::HashDouble => {
                 (&[Double], Int)
             }
@@ -504,6 +520,20 @@ impl Emitter<'_> {
                 let less = b.ins().icmp(IntCC::SignedLessThan, x, y);
                 let greater = b.ins().icmp(IntCC::SignedGreaterThan, x, y);
                 three_way(b, less, greater)
+            }
+            C::CompareUnsignedInt | C::CompareUnsignedLong => {
+                let y = arguments[1];
+                let less = b.ins().icmp(IntCC::UnsignedLessThan, x, y);
+                let greater = b.ins().icmp(IntCC::UnsignedGreaterThan, x, y);
+                three_way(b, less, greater)
+            }
+            C::ToRadians => {
+                let factor = b.ins().f64const(Ieee64::with_float(0.017_453_292_519_943_295));
+                b.ins().fmul(x, factor)
+            }
+            C::ToDegrees => {
+                let factor = b.ins().f64const(Ieee64::with_float(57.295_779_513_082_32));
+                b.ins().fmul(x, factor)
             }
             C::SignumInt | C::SignumLong => {
                 let less = b.ins().icmp_imm_s(IntCC::SignedLessThan, x, 0);

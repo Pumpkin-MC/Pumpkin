@@ -9,24 +9,44 @@ public class OutputStreamWriter extends Writer {
     private final int kind;
     private int high = -1;
 
-    public OutputStreamWriter(OutputStream out, String charset) throws UnsupportedEncodingException {
-        if (charset == null) {
-            throw new NullPointerException("charsetName");
+    public OutputStreamWriter(OutputStream out) {
+        if (out == null) {
+            throw new NullPointerException("out");
         }
         this.out = out;
+        this.kind = 0;
+    }
+
+    public OutputStreamWriter(OutputStream out, String charset) throws UnsupportedEncodingException {
+        if (out == null || charset == null) {
+            throw new NullPointerException(out == null ? "out" : "charsetName");
+        }
+        this.out = out;
+        this.kind = charsetKind(charset);
+    }
+
+    public OutputStreamWriter(OutputStream out, java.nio.charset.Charset charset) {
+        if (out == null || charset == null) {
+            throw new NullPointerException(out == null ? "out" : "charset");
+        }
+        this.out = out;
+        this.kind = charsetKind(charset.name());
+    }
+
+    private static int charsetKind(String charset) {
         String name = charset.toUpperCase(java.util.Locale.ROOT).replace("_", "-");
-        switch (name) {
-            case "UTF-8", "UTF8" -> kind = 0;
-            case "UTF-16BE", "UNICODEBIGUNMARKED" -> kind = 1;
-            case "UTF-16LE", "UNICODELITTLEUNMARKED" -> kind = 2;
-            case "ISO-8859-1", "ISO8859-1", "LATIN1" -> kind = 3;
-            case "US-ASCII", "ASCII" -> kind = 4;
+        return switch (name) {
+            case "UTF-8", "UTF8" -> 0;
+            case "UTF-16BE", "UNICODEBIGUNMARKED" -> 1;
+            case "UTF-16LE", "UNICODELITTLEUNMARKED" -> 2;
+            case "ISO-8859-1", "ISO8859-1", "LATIN1" -> 3;
+            case "US-ASCII", "ASCII" -> 4;
             default -> {
                 // Unmodelled: the call reports `UNSUPPORTED`.
                 Runtime.getRuntime();
-                kind = 3;
+                yield 3;
             }
-        }
+        };
     }
 
     /** What an unpaired surrogate becomes: U+FFFD in UTF-16, '?' in the others. */

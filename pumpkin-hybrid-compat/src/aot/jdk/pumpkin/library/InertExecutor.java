@@ -9,9 +9,43 @@
 package pumpkin.library;
 
 public final class InertExecutor {
+    public InertExecutor() {}
+
     public InertExecutor(int threads) {}
 
     public InertExecutor(int threads, Object factory) {}
+
+    public static InertExecutor newSingleThreadExecutor() {
+        return new InertExecutor();
+    }
+
+    public static InertExecutor newSingleThreadExecutor(Object factory) {
+        return new InertExecutor();
+    }
+
+    public static InertExecutor newFixedThreadPool(int threads) {
+        return new InertExecutor(threads);
+    }
+
+    public static InertExecutor newFixedThreadPool(int threads, Object factory) {
+        return new InertExecutor(threads, factory);
+    }
+
+    public static InertExecutor newScheduledThreadPool(int threads) {
+        return new InertExecutor(threads);
+    }
+
+    public static InertExecutor newScheduledThreadPool(int threads, Object factory) {
+        return new InertExecutor(threads, factory);
+    }
+
+    public static InertExecutor newCachedThreadPool() {
+        return new InertExecutor();
+    }
+
+    public static InertExecutor newCachedThreadPool(Object factory) {
+        return new InertExecutor();
+    }
 
     public void setExecuteExistingDelayedTasksAfterShutdownPolicy(boolean value) {}
 
@@ -33,6 +67,10 @@ public final class InertExecutor {
 
     public boolean isShutdown() {
         return false;
+    }
+
+    public boolean awaitTermination(long timeout, Object unit) {
+        return true;
     }
 
     /** `Math.random()`: a fresh generator's first double. */

@@ -984,6 +984,16 @@ pub(super) fn serve(
         }
         ("Style", "getColor") => Some(0),
         ("Style", "instanceof") => Some(matches!(this, Some(Object::TextStyle)).into()),
+        ("TextColor", "fromRgb") => Some(add(Object::TextColor(arguments[0] as i32))),
+        ("TextColor", "getValue") => match this? {
+            Object::TextColor(rgb) => Some(i64::from(rgb)),
+            _ => None,
+        },
+        ("TextColor", "formatValue") => match this? {
+            Object::TextColor(rgb) => Some(string(&format!("#{rgb:06x}"))),
+            _ => None,
+        },
+        ("TextColor", "instanceof") => Some(matches!(this, Some(Object::TextColor(_))).into()),
         // A colour by its index, as Collective's `ColourFunctions` gives it; the styles stay
         // inert, as only the client draws them.
         // Vanilla's items: `Items.BOWL` is `bowl`.
@@ -1195,7 +1205,12 @@ pub(super) fn serve(
         // server's.
         // shortcut: `SERVER_DATA`'s listeners do not run either, so a mod's own data (Cobblemon's
         // species) does not load; run them over the mod's data when a mod needs it.
-        ("PackType", "static.CLIENT_RESOURCES" | "static.SERVER_DATA") => Some(add(Object::Inert)),
+        ("PackType", "static.CLIENT_RESOURCES" | "static.SERVER_DATA") => {
+            let client = name == "static.CLIENT_RESOURCES";
+            Some(constant(Object::PackType(client), move |known| {
+                matches!(known, Object::PackType(other) if *other == client)
+            }))
+        }
         ("StatType", "get") => Some(add(Object::Inert)),
         ("Player" | "ServerPlayer", "awardStat") => {
             player(this)?;

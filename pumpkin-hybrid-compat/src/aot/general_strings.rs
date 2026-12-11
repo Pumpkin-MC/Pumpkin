@@ -30,6 +30,7 @@ pub(super) enum StringCall {
     CharAt,
     HashCode,
     Equals,
+    ToString,
     /// A method of the runtime's `pumpkin_string_op`, by its operation number.
     Runtime(u8),
 }
@@ -203,9 +204,69 @@ impl StringCall {
             Self::Length | Self::IsEmpty | Self::HashCode => (&[], Kind::Int),
             Self::CharAt => (&[Kind::Int], Kind::Int),
             Self::Equals => (&[Kind::Ref], Kind::Int),
+            Self::ToString => (&[], Kind::Ref),
             Self::Runtime(op) => (RUNTIME[op as usize].2, RUNTIME[op as usize].3),
         }
     }
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum CharSequenceCall {
+    Length,
+    IsEmpty,
+    CharAt,
+    SubSequence,
+    ToString,
+}
+
+impl CharSequenceCall {
+    pub(super) const fn signature(self) -> (&'static [Kind], Kind) {
+        match self {
+            Self::Length | Self::IsEmpty => (&[], Kind::Int),
+            Self::CharAt => (&[Kind::Int], Kind::Int),
+            Self::SubSequence => (&[Kind::Int, Kind::Int], Kind::Ref),
+            Self::ToString => (&[], Kind::Ref),
+        }
+    }
+
+    fn as_string_and_builder(self) -> (StringCall, BuilderCall) {
+        match self {
+            Self::Length => (StringCall::Length, BuilderCall::Length),
+            Self::IsEmpty => (StringCall::IsEmpty, BuilderCall::IsEmpty),
+            Self::CharAt => (StringCall::CharAt, BuilderCall::CharAt),
+            Self::SubSequence => (
+                StringCall::Runtime(
+                    RUNTIME
+                        .iter()
+                        .position(|entry| {
+                            entry.0 == "substring" && entry.1 == "(II)Ljava/lang/String;"
+                        })
+                        .expect("substring") as u8,
+                ),
+                BuilderCall::SubSequence,
+            ),
+            Self::ToString => (StringCall::ToString, BuilderCall::ToString),
+        }
+    }
+}
+
+pub(super) fn char_sequence_call(member: &MemberRef<'_>) -> Option<CharSequenceCall> {
+    if member.class_name != "java/lang/CharSequence" {
+        return None;
+    }
+    Some(
+        match (
+            member.name_and_type.name.as_ref(),
+            member.name_and_type.descriptor.as_ref(),
+        ) {
+            ("length", "()I") => CharSequenceCall::Length,
+            ("isEmpty", "()Z") => CharSequenceCall::IsEmpty,
+            ("charAt", "(I)C") => CharSequenceCall::CharAt,
+            ("subSequence", "(II)Ljava/lang/CharSequence;") => CharSequenceCall::SubSequence,
+            ("toString", "()Ljava/lang/String;") => CharSequenceCall::ToString,
+            _ => return None,
+        },
+    )
 }
 
 pub(super) fn string_call(member: &MemberRef<'_>) -> Option<StringCall> {
@@ -222,6 +283,13 @@ pub(super) fn string_call(member: &MemberRef<'_>) -> Option<StringCall> {
             ("charAt", "(I)C") => StringCall::CharAt,
             ("hashCode", "()I") => StringCall::HashCode,
             ("equals", "(Ljava/lang/Object;)Z") => StringCall::Equals,
+            ("toString", "()Ljava/lang/String;") => StringCall::ToString,
+            ("subSequence", "(II)Ljava/lang/CharSequence;") => StringCall::Runtime(
+                RUNTIME
+                    .iter()
+                    .position(|entry| entry.0 == "substring" && entry.1 == "(II)Ljava/lang/String;")?
+                    as u8,
+            ),
             (name, descriptor) => StringCall::Runtime(
                 RUNTIME
                     .iter()
@@ -755,6 +823,7 @@ impl Emitter<'_> {
             .ins()
             .load(types::I64, MemFlagsData::new(), this, OBJECT_HEADER);
         let value = match call {
+            StringCall::ToString => this,
             StringCall::Length => b.ins().load(types::I32, MemFlagsData::new(), array, 0),
             StringCall::IsEmpty => {
                 let length = b.ins().load(types::I32, MemFlagsData::new(), array, 0);
@@ -794,6 +863,59 @@ impl Emitter<'_> {
             StringCall::Runtime(_) => unreachable!("lowered above"),
         };
         stack.push(value);
+        Ok(())
+    }
+
+    /// Dispatches `java.lang.CharSequence` interface calls over `String` and `StringBuilder`.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) fn char_sequence_call(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        call: CharSequenceCall,
+        builder_id: i64,
+        stack: &mut Vec<Value>,
+        status: Value,
+        arena: Value,
+        result: Kind,
+        on_other: impl FnOnce(&mut Self, &mut FunctionBuilder<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let (parameters, returned) = call.signature();
+        let (str_call, bld_call) = call.as_string_and_builder();
+        let arguments = stack.split_off(stack.len() - parameters.len());
+        let this = stack.pop().ok_or("pila vacía")?;
+        super::null_check(b, status, result, this);
+        let id = b.ins().load(types::I64, MemFlagsData::new(), this, 0);
+        let string_block = b.create_block();
+        let check_builder = b.create_block();
+        let builder_block = b.create_block();
+        let other_block = b.create_block();
+        let done = b.create_block();
+        b.append_block_param(done, returned.ty());
+        let is_string = b.ins().icmp_imm_s(IntCC::Equal, id, self.string_id);
+        b.ins().brif(is_string, string_block, &[], check_builder, &[]);
+        b.switch_to_block(string_block);
+        let mut branch_stack = Vec::with_capacity(1 + arguments.len());
+        branch_stack.push(this);
+        branch_stack.extend_from_slice(&arguments);
+        self.string_call(b, str_call, &mut branch_stack, status, arena, result)?;
+        let res = branch_stack.pop().ok_or("pila vacía")?;
+        b.ins().jump(done, &[res.into()]);
+        b.switch_to_block(check_builder);
+        let is_builder = b.ins().icmp_imm_s(IntCC::Equal, id, builder_id);
+        b.ins().brif(is_builder, builder_block, &[], other_block, &[]);
+        b.switch_to_block(builder_block);
+        branch_stack.clear();
+        branch_stack.push(this);
+        branch_stack.extend_from_slice(&arguments);
+        self.builder_call(b, bld_call, &mut branch_stack, status, arena, result)?;
+        let res = branch_stack.pop().ok_or("pila vacía")?;
+        b.ins().jump(done, &[res.into()]);
+        b.switch_to_block(other_block);
+        on_other(self, b)?;
+        let fallback = super::zero(b, returned);
+        b.ins().jump(done, &[fallback.into()]);
+        b.switch_to_block(done);
+        stack.push(b.block_params(done)[0]);
         Ok(())
     }
 
@@ -1070,6 +1192,7 @@ pub(super) enum BuilderCall {
     InitCapacity,
     InitString,
     AppendString,
+    AppendObject,
     AppendInt,
     AppendLong,
     AppendChar,
@@ -1080,6 +1203,7 @@ pub(super) enum BuilderCall {
     Length,
     IsEmpty,
     CharAt,
+    SubSequence,
 }
 
 impl BuilderCall {
@@ -1089,7 +1213,7 @@ impl BuilderCall {
             Self::Init => (&[], Kind::Void),
             Self::InitCapacity => (&[Kind::Int], Kind::Void),
             Self::InitString => (&[Kind::Ref], Kind::Void),
-            Self::AppendString => (&[Kind::Ref], Kind::Ref),
+            Self::AppendString | Self::AppendObject => (&[Kind::Ref], Kind::Ref),
             Self::AppendInt | Self::AppendChar | Self::AppendBoolean => (&[Kind::Int], Kind::Ref),
             Self::AppendFloat => (&[Kind::Float], Kind::Ref),
             Self::AppendDouble => (&[Kind::Double], Kind::Ref),
@@ -1097,6 +1221,7 @@ impl BuilderCall {
             Self::ToString => (&[], Kind::Ref),
             Self::Length | Self::IsEmpty => (&[], Kind::Int),
             Self::CharAt => (&[Kind::Int], Kind::Int),
+            Self::SubSequence => (&[Kind::Int, Kind::Int], Kind::Ref),
         }
     }
 }
@@ -1114,6 +1239,7 @@ pub(super) fn builder_call(member: &MemberRef<'_>, special: bool) -> Option<Buil
         ("<init>", "(I)V") => BuilderCall::InitCapacity,
         ("<init>", "(Ljava/lang/String;)V") => BuilderCall::InitString,
         ("append", "(Ljava/lang/String;)Ljava/lang/StringBuilder;") => BuilderCall::AppendString,
+        ("append", "(Ljava/lang/Object;)Ljava/lang/StringBuilder;") => BuilderCall::AppendObject,
         ("append", "(I)Ljava/lang/StringBuilder;") => BuilderCall::AppendInt,
         ("append", "(J)Ljava/lang/StringBuilder;") => BuilderCall::AppendLong,
         ("append", "(C)Ljava/lang/StringBuilder;") => BuilderCall::AppendChar,
@@ -1124,6 +1250,8 @@ pub(super) fn builder_call(member: &MemberRef<'_>, special: bool) -> Option<Buil
         ("length", "()I") => BuilderCall::Length,
         ("isEmpty", "()Z") => BuilderCall::IsEmpty,
         ("charAt", "(I)C") => BuilderCall::CharAt,
+        ("subSequence", "(II)Ljava/lang/CharSequence;")
+        | ("substring", "(II)Ljava/lang/String;") => BuilderCall::SubSequence,
         _ => return None,
     };
     let constructor = matches!(
@@ -1279,14 +1407,18 @@ impl Emitter<'_> {
         arena: Value,
         result: Kind,
     ) -> Result<()> {
-        let argument = (!call.signature().0.is_empty())
-            .then(|| stack.pop())
-            .flatten();
+        let arg_count = call.signature().0.len();
+        if stack.len() < arg_count {
+            return Err("pila vacía".into());
+        }
+        let arguments = stack.split_off(stack.len() - arg_count);
+        let argument = arguments.first().copied();
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
         if matches!(
             call,
             BuilderCall::AppendString
+                | BuilderCall::AppendObject
                 | BuilderCall::AppendInt
                 | BuilderCall::AppendLong
                 | BuilderCall::AppendChar
@@ -1335,6 +1467,13 @@ impl Emitter<'_> {
                 self.append_string(b, this, string, status, arena, result)?;
                 stack.push(this);
             }
+            BuilderCall::AppendObject => {
+                let value = argument.ok_or("valor")?;
+                let null = self.literal(b, &utf16("null"))?;
+                let string = self.value_of(b, value, null, status, arena, result)?;
+                self.append_string(b, this, string, status, arena, result)?;
+                stack.push(this);
+            }
             BuilderCall::AppendInt | BuilderCall::AppendLong => {
                 let value = argument.ok_or("valor")?;
                 let wide = if call == BuilderCall::AppendInt {
@@ -1373,25 +1512,8 @@ impl Emitter<'_> {
             }
             BuilderCall::ToString => {
                 let count = b.ins().load(types::I64, flags(), this, BUILDER_COUNT);
-                let units = b.ins().imul_imm_s(count, 2);
-                let bytes = b.ins().iadd_imm_s(units, i64::from(ARRAY_HEADER));
-                let array = super::allocate(b, arena, status, result, bytes);
-                let length = b.ins().ireduce(types::I32, count);
-                b.ins().store(flags(), length, array, 0);
-                let tag = b.ins().iconst(types::I32, Element::Char as i64 + 1);
-                b.ins().store(flags(), tag, array, 4);
-                let source = b.ins().load(types::I64, flags(), this, OBJECT_HEADER);
-                let from = b.ins().iadd_imm_s(source, i64::from(ARRAY_HEADER));
-                let to = b.ins().iadd_imm_s(array, i64::from(ARRAY_HEADER));
-                let copy = self
-                    .module
-                    .declare_func_in_func(self.builders().copy_units, b.func);
-                b.ins().call(copy, &[from, to, count]);
-                let size = b.ins().iconst(types::I64, i64::from(STRING_BYTES));
-                let string = super::allocate(b, arena, status, result, size);
-                let id = b.ins().iconst(types::I64, self.string_id);
-                b.ins().store(flags(), id, string, 0);
-                b.ins().store(flags(), array, string, OBJECT_HEADER);
+                let zero = b.ins().iconst(types::I64, 0);
+                let string = self.slice_builder_string(b, this, zero, count, status, arena, result);
                 stack.push(string);
             }
             BuilderCall::Length => {
@@ -1420,8 +1542,66 @@ impl Emitter<'_> {
                 let address = unit_address(b, array, index);
                 stack.push(b.ins().uload16(types::I32, flags(), address, ARRAY_HEADER));
             }
+            BuilderCall::SubSequence => {
+                let (start, end) = (arguments[0], arguments[1]);
+                let count = b.ins().load(types::I64, flags(), this, BUILDER_COUNT);
+                let count32 = b.ins().ireduce(types::I32, count);
+                let neg_start = b.ins().icmp_imm_s(IntCC::SignedLessThan, start, 0);
+                let end_past = b.ins().icmp(IntCC::SignedGreaterThan, end, count32);
+                let bad_order = b.ins().icmp(IntCC::SignedGreaterThan, start, end);
+                let bad = b.ins().bor(neg_start, end_past);
+                let bad = b.ins().bor(bad, bad_order);
+                let fail = b.create_block();
+                let inside = b.create_block();
+                b.ins().brif(bad, fail, &[], inside, &[]);
+                b.switch_to_block(fail);
+                throw(b, status, result, STRING_INDEX);
+                b.switch_to_block(inside);
+                let start64 = b.ins().sextend(types::I64, start);
+                let end64 = b.ins().sextend(types::I64, end);
+                let len = b.ins().isub(end64, start64);
+                let string = self.slice_builder_string(b, this, start64, len, status, arena, result);
+                stack.push(string);
+            }
         }
         Ok(())
+    }
+
+    /// Allocates a `String` holding `len` UTF-16 units copied from `builder` starting at `start`.
+    #[allow(clippy::too_many_arguments)]
+    fn slice_builder_string(
+        &mut self,
+        b: &mut FunctionBuilder<'_>,
+        builder: Value,
+        start: Value,
+        len: Value,
+        status: Value,
+        arena: Value,
+        result: Kind,
+    ) -> Value {
+        let flags = MemFlagsData::new;
+        let units = b.ins().imul_imm_s(len, 2);
+        let bytes = b.ins().iadd_imm_s(units, i64::from(ARRAY_HEADER));
+        let array = super::allocate(b, arena, status, result, bytes);
+        let length = b.ins().ireduce(types::I32, len);
+        b.ins().store(flags(), length, array, 0);
+        let tag = b.ins().iconst(types::I32, Element::Char as i64 + 1);
+        b.ins().store(flags(), tag, array, 4);
+        let source = b.ins().load(types::I64, flags(), builder, OBJECT_HEADER);
+        let byte_offset = b.ins().imul_imm_s(start, 2);
+        let from = b.ins().iadd(source, byte_offset);
+        let from = b.ins().iadd_imm_s(from, i64::from(ARRAY_HEADER));
+        let to = b.ins().iadd_imm_s(array, i64::from(ARRAY_HEADER));
+        let copy = self
+            .module
+            .declare_func_in_func(self.builders().copy_units, b.func);
+        b.ins().call(copy, &[from, to, len]);
+        let size = b.ins().iconst(types::I64, i64::from(STRING_BYTES));
+        let string = super::allocate(b, arena, status, result, size);
+        let id = b.ins().iconst(types::I64, self.string_id);
+        b.ins().store(flags(), id, string, 0);
+        b.ins().store(flags(), array, string, OBJECT_HEADER);
+        string
     }
 
     fn append_string(

@@ -163,14 +163,25 @@ Después, el registro completo de bloques, ítems y entidades:
   - Los tipos de paquete y los receptores de red se guardan para la etapa de red.
   - Puntos de interés, oficios, profesiones, reglas de juego y tipos de argumento.
 
-Pendiente:
+## Arranque diagnóstico de Cobblemon 1.8.4 (etapa 1, 11-12-2026)
 
-- **Punto actual (05-12-2026, commit WIP `c0e70a006`).** `onInitialize` de Cobblemon pasa el registro de contenido, los comercios, los puntos de interés y la configuración, que se lee y se escribe en `config/cobblemon/main.json`. El tope es el `Regex` de Kotlin (`MatchResult`): ya está arreglado y comparado con la JVM, pero falta probarlo en un arranque.
-- **Reflexión de Kotlin.** `KClasses.getMemberProperties` devuelve una lista vacía (shortcut), así que no se validan las restricciones de la configuración de Cobblemon.
-- **Ensanchar `BlockStateId`** (etapa propia, autorizada: configurable con una feature de Cargo, para más adelante).
-  - Pumpkin usa ids de estado de 16 bits con la tabla estática de 26.3: 35 723 de 65 536.
-  - Cobblemon necesita unos 30 600 y quedan 29 813.
-  - Los bloques que no caben (unos 800 estados de los últimos registrados) se quedan solo en el mod, y sus ítems son ítems normales (`shortcut:` en `deferred.rs`).
-  - El cliente 1.21.1 ya recibe sus ids gracias al traductor de protocolo.
-- **Los bloques Wistensu.** Su `createBlockStateDefinition` termina sin servir sin nombrar el sitio. Es decoración, y no frena la inicialización.
-- **Villager Names.** Se queda bloqueado en el entorno de compilación de `.local/claude-mv`, también en el punto de partida 47939788f; los binarios de referencia dan 8/8. Hay que volver a probarlo con la compilación oficial.
+Con `PUMPKIN_AOT_SKIP_MIXINS=1` y `PUMPKIN_AOT_SKIP_DATA=1` (`cob-boot.sh`), el arranque diagnóstico de Cobblemon 1.8.4 sobre Pumpkin 1.21.1 completa `FabricBootstrap.onInitialize()`, registra sus comandos en `CobblemonCommands.register()`, arranca los ticks (`FABRIC_EXPERIMENT_READY`) y termina limpiamente con `stop` (`exit=0`).
+
+- **Compilador y modelos del JDK.**
+  - Flujos y archivos del host (`HostFiles`, extracción ZIP con `ZipInputStream`/`ZipEntry`, `InputStream`, `OutputStream`, `InputStreamReader`, `OutputStreamWriter`, `BufferedReader`, `BufferedWriter`, `StringWriter`) para leer configuraciones y recursos dentro de los JAR.
+  - Subclases y vistas de colección: `HashMapBase` (`EntityCallbacks`) respetando las colecciones de doble llave, `WeakHashMap` sobre `HashMap`, `List.subList`, `ConcurrentHashMap.forEachValue` (`Maps`), `Predicate.{and,or,negate}` (`Lists`) y lectura de lambdas crudas desde `GeneralModule::raw_lambda`.
+  - Utilidades varias: `DecimalFormat(String)` y `format(Object)`, `InertExecutor` y fábricas de `Executors`, `Box.hashCode`, `Integer`/`Long.compareUnsigned`, `Math.toRadians`/`toDegrees`, y lecturas ELF sin alinear para símbolos del módulo.
+- **Host de experimentos y Fabric.**
+  - Red de mods: `CustomPacketPayload$Type` y `StreamCodec.{of,ofMember}` registran los 162 paquetes S2C, 75 C2S y 75 receptores de Cobblemon.
+  - Comandos y ciclo de vida: `CommandRegistrationCallback` con `CommandBuildContext` (`RegistryAccess`), árbol de nodos Brigadier (`CommandNode`, descomposición recursiva de `RequirementCall`, tipos de argumento), `MinecraftServer.getPlayerList`, `PlayerList`, `TextColor`, `PackType` con identidad distinta, `ResourceManagerHelperImpl`, `DecoratedPotPattern`, `Activity`, `SensorType`, `MemoryModuleType` y `BiomeModifications.addFeature`.
+  - Propiedades de bloques en el host: `BlockState.{hasProperty,getValue,setValue}` resuelve también `Object::ModProperty` (como `RedstoneWireBlock.POWER`).
+
+Comprobado sin romper 26.3: Alternate Current 140/140 (frío y caliente), First Join Message 24/24, XP Tome 15/15, FallingTree 6/6, Starter Kit 5/5 y alturas de Flat Savanna (6356/6400). Queda fuera de esta etapa `ServerStarting` en `CobblemonStructures.registerJigsaws` (`RegistryAccess$Frozen.registryOrThrow`), que depende de los datos de la etapa 2.
+
+Pendiente (etapa 2):
+
+- **Ensanchar `BlockStateId`** detrás de una feature de Cargo desactivada por defecto (`u16` → `u32`). Pumpkin usa ids de estado de 16 bits con la tabla estática de 26.3 (35 723 de 65 536), Cobblemon necesita unos 30 600 y quedan 29 813; hoy los últimos ~800 estados quedan solo en el mod (`shortcut:` en `deferred.rs`).
+- **Carga real de datos (sin `PUMPKIN_AOT_SKIP_DATA`).** Lectores de recarga `SERVER_DATA` de `ResourceManagerHelper`, especies/movimientos/habilidades/apariciones, `placed_feature` de biomas y `RegistryAccess$Frozen.registryOrThrow` para estructuras.
+- **Mixins del servidor (sin `PUMPKIN_AOT_SKIP_MIXINS`).** Auditar y servir los mixins de Cobblemon y los `createBlockStateDefinition` pendientes (por ejemplo, `WistensuFlowerHeadBlock` y `WistensuFlowerVineBlock`).
+- **Conexión de clientes 1.21.1 con mods y combates.** Codificación/decodificación de paquetes (`StreamCodec` + `ByteBuf`), aparición de Pokémon, comandos en vivo y combates con Showdown.
+- **Reflexión de Kotlin y Villager Names.** `KClasses.getMemberProperties` sigue devolviendo una lista vacía (shortcut) en la validación de configuración; Villager Names sigue bloqueado en el entorno de `.local/claude-mv` como ya ocurría en el punto de partida `47939788f`.

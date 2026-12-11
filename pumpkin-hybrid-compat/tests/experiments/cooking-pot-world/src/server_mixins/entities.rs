@@ -97,6 +97,26 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
             | "ridingOffset" | "nameTagOffset" | "passengerAttachments" | "vehicleAttachment",
         ) => Some(add(Object::ModEntityTypeBuilder(builder()?))),
         ("EntityType$Builder", "build") => Some(add(Object::ModEntityType(builder()?))),
+        ("EntityDimensions", "scalable" | "fixed") => {
+            Some(add(Object::EntityDimensions(float(arguments[0]), float(arguments[1]))))
+        }
+        ("EntityDimensions", "scale") => match this? {
+            Object::EntityDimensions(w, h) => {
+                let sw = float(arguments[0]);
+                let sh = arguments.get(1).copied().map_or(sw, float);
+                Some(add(Object::EntityDimensions(w * sw, h * sh)))
+            }
+            _ => None,
+        },
+        ("EntityDimensions", "withEyeHeight") => match this? {
+            Object::EntityDimensions(w, h) => Some(add(Object::EntityDimensions(w, h))),
+            _ => None,
+        },
+        ("EntityDimensions", "width" | "height") => match this? {
+            Object::EntityDimensions(w, h) => Some(i64::from((if name == "width" { w } else { h }).to_bits())),
+            _ => None,
+        },
+        ("EntityDimensions", "instanceof") => Some(matches!(this, Some(Object::EntityDimensions(..))).into()),
         // `createLivingAttributes()` and `Mob.createMobAttributes()` through any entity class.
         (_, "createLivingAttributes" | "createMobAttributes") => {
             let mut attributes: Vec<(String, Option<f64>)> =

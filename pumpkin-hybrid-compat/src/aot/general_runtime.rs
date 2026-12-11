@@ -178,21 +178,25 @@ impl GeneralModule {
                 });
             }
         }
-        // SAFETY: the module exports these symbols with these types.
+        // SAFETY: the module exports these symbols with these types; data symbols may be unaligned.
         let (string_id, foreign_id, table) = unsafe {
             let string_id: libloading::Symbol<'_, *const i64> =
                 library.get(b"pumpkin_aot_string_id")?;
             let foreign_id: libloading::Symbol<'_, *const i64> =
                 library.get(b"pumpkin_aot_foreign_id")?;
             let table: libloading::Symbol<'_, *mut usize> = library.get(b"pumpkin_aot_host")?;
-            (**string_id, **foreign_id, *table)
+            (
+                (*string_id).read_unaligned(),
+                (*foreign_id).read_unaligned(),
+                *table,
+            )
         };
         for (index, slot) in slots.iter().enumerate() {
             let arguments = parameter_count(&slot.descriptor);
             let function = trampoline(arguments)
                 .ok_or_else(|| format!("{}.{}: demasiados argumentos", slot.class, slot.name))?;
-            // SAFETY: the table has one word per slot of `host.tsv`.
-            unsafe { table.add(index).write(function) };
+            // SAFETY: the table has one word per slot of `host.tsv`; Cranelift data may be unaligned.
+            unsafe { table.add(index).write_unaligned(function) };
         }
         let mut runtime = None;
         if !slots.is_empty() {
@@ -335,6 +339,22 @@ impl GeneralModule {
         Some((target.clone(), words))
     }
 
+    /// A lambda's target and captured words even when the target is an unexported library lambda
+    /// combinator, so the host can decompose combinators like `Lists.andPredicate`.
+    pub fn raw_lambda(&self, word: i64) -> Option<((String, String, String), Vec<i64>)> {
+        if word == 0 || handle_of(word).is_some() {
+            return None;
+        }
+        // SAFETY: the module passes object pointers, whose first word is the class id.
+        let id = unsafe { *(word as *const i64) };
+        let (target, captured) = self.lambdas.get(&id)?;
+        // SAFETY: a lambda keeps its captured values in the words after its header.
+        let words = (0..*captured)
+            .map(|index| unsafe { *((word + 8 + 8 * index as i64) as *const i64) })
+            .collect();
+        Some((target.clone(), words))
+    }
+
     /// Runs a lambda the module handed the server, as its interface method would: its target
     /// with the captured values first, then `arguments`. `None` for an object that is no
     /// lambda of the module, or one whose target did not compile.
@@ -378,6 +398,10 @@ impl GeneralModule {
     /// A hosted class's superclass: another hosted class, or the server's it extends.
     pub fn hosted_super(&self, class: &str) -> Option<&str> {
         self.hosted_interfaces.get(class).map(|(parent, _)| parent.as_str()).filter(|parent| !parent.is_empty())
+    }
+
+    pub fn is_hosted(&self, class: &str) -> bool {
+        self.hosted_interfaces.contains_key(class)
     }
 
     pub fn hosted_is_a(&self, class: &str, of: &str) -> bool {

@@ -11,25 +11,60 @@ public class InputStreamReader extends Reader {
     private final int kind;
     private int pending = -1;
 
-    public InputStreamReader(InputStream in, String charset) throws UnsupportedEncodingException {
-        if (charset == null) {
-            throw new NullPointerException("charsetName");
+    public InputStreamReader(InputStream in) {
+        if (in == null) {
+            throw new NullPointerException("in");
         }
         this.in = in;
+        this.kind = 0;
+        this.historical = "UTF8";
+    }
+
+    public InputStreamReader(InputStream in, String charset) throws UnsupportedEncodingException {
+        if (in == null || charset == null) {
+            throw new NullPointerException(in == null ? "in" : "charsetName");
+        }
+        this.in = in;
+        this.kind = charsetKind(charset);
+        this.historical = charsetHistorical(charset);
+    }
+
+    public InputStreamReader(InputStream in, java.nio.charset.Charset charset) {
+        if (in == null || charset == null) {
+            throw new NullPointerException(in == null ? "in" : "charset");
+        }
+        this.in = in;
+        String name = charset.name();
+        this.kind = charsetKind(name);
+        this.historical = charsetHistorical(name);
+    }
+
+    private static int charsetKind(String charset) {
         String name = charset.toUpperCase(java.util.Locale.ROOT).replace("_", "-");
-        switch (name) {
-            case "UTF-8", "UTF8" -> { kind = 0; historical = "UTF8"; }
-            case "UTF-16BE", "UNICODEBIGUNMARKED" -> { kind = 1; historical = "UnicodeBigUnmarked"; }
-            case "UTF-16LE", "UNICODELITTLEUNMARKED" -> { kind = 2; historical = "UnicodeLittleUnmarked"; }
-            case "ISO-8859-1", "ISO8859-1", "LATIN1" -> { kind = 3; historical = "ISO8859_1"; }
-            case "US-ASCII", "ASCII" -> { kind = 4; historical = "ASCII"; }
+        return switch (name) {
+            case "UTF-8", "UTF8" -> 0;
+            case "UTF-16BE", "UNICODEBIGUNMARKED" -> 1;
+            case "UTF-16LE", "UNICODELITTLEUNMARKED" -> 2;
+            case "ISO-8859-1", "ISO8859-1", "LATIN1" -> 3;
+            case "US-ASCII", "ASCII" -> 4;
             default -> {
                 // Unmodelled: the call reports `UNSUPPORTED`.
                 Runtime.getRuntime();
-                kind = 3;
-                historical = name;
+                yield 3;
             }
-        }
+        };
+    }
+
+    private static String charsetHistorical(String charset) {
+        String name = charset.toUpperCase(java.util.Locale.ROOT).replace("_", "-");
+        return switch (name) {
+            case "UTF-8", "UTF8" -> "UTF8";
+            case "UTF-16BE", "UNICODEBIGUNMARKED" -> "UnicodeBigUnmarked";
+            case "UTF-16LE", "UNICODELITTLEUNMARKED" -> "UnicodeLittleUnmarked";
+            case "ISO-8859-1", "ISO8859-1", "LATIN1" -> "ISO8859_1";
+            case "US-ASCII", "ASCII" -> "ASCII";
+            default -> name;
+        };
     }
 
     public String getEncoding() {

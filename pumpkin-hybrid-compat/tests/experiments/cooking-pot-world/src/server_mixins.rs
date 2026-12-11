@@ -14,7 +14,12 @@ use pumpkin_core::{
     command::{
         argument_builder::{ArgumentBuilder, argument as argument_node, command, literal},
         argument_types::{
-            core::{integer::IntegerArgumentType, string::StringArgumentType},
+            core::{
+                bool::BoolArgumentType, integer::IntegerArgumentType, string::StringArgumentType,
+            },
+            entity::EntityArgumentType,
+            identifier::IdentifierArgumentType,
+            item::ItemStackArgumentType,
             resource_key::{DIMENSION_REGISTRY, ResourceKeyArgument},
         },
         context::{command_context::CommandContext, command_source::CommandSource},
@@ -94,6 +99,7 @@ mod block_entities;
 mod deferred;
 mod neoforge;
 mod saved_data;
+mod streams;
 
 const WIRE: &str = "net/minecraft/world/level/block/RedstoneWireBlock";
 const LEVEL: &str = "net/minecraft/server/level/ServerLevel";
@@ -109,6 +115,7 @@ static ANVIL_RESULT: OnceLock<ServerInjection> = OnceLock::new();
 
 /// The JAR and its module's directory.
 static CODE: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+static JARS: OnceLock<Vec<PathBuf>> = OnceLock::new();
 
 /// The `CommandRegistrationCallback`s the mod registered on Fabric API's event.
 /// The module's lambda objects, which may capture values; registered from the initializers,
@@ -514,8 +521,8 @@ enum Object {
     LevelRoot,
     /// A `LevelResource` under the level's folder, by its name there.
     LevelResource(&'static str),
-    /// `EntityArgument.player()`.
-    PlayerArgType,
+    /// `EntityArgument.{player,players,entity,entities}()`.
+    EntityArgType(EntityArgumentType),
     /// A player's `Inventory`, and its `inventoryMenu`.
     Inventory(Arc<Player>),
     InventoryMenu(Arc<Player>),
@@ -542,6 +549,7 @@ enum Object {
     /// A mod's `EntityType.Builder` and the `EntityType` it built, by their `entities` index.
     ModEntityTypeBuilder(usize),
     ModEntityType(usize),
+    EntityDimensions(f32, f32),
     /// An `AttributeSupplier.Builder` (by `entities` index) and an attribute, by key.
     AttributeBuilder(usize),
     Attribute(String),
@@ -551,8 +559,11 @@ enum Object {
     HostedClass(String),
     /// An entity data slot: its class and index within it.
     DataAccessor(String, usize),
-    /// `PayloadTypeRegistry.playS2C()` (true) or `playC2S()`.
+    /// `PayloadTypeRegistry.playS2C()` (true) or `playC2S()`, and `CustomPacketPayload$Type`.
     PayloadRegistry(bool),
+    PayloadType(String),
+    PackType(bool),
+    Activity(String),
     /// A point of interest's type: its matching states (the module's set), tickets and range.
     PoiType(i64, i32, i32),
     /// A mod's villager profession, by name.
@@ -561,6 +572,8 @@ enum Object {
     EffectInstance(String, i32, i32),
     /// A text's `Style`: one inert style, as texts keep none here.
     TextStyle,
+    TextColor(i32),
+    PlayerList(Arc<Server>),
     /// An object of a mod's class over a server class no model serves, by `hosted_objects` index.
     Hosted(usize),
     /// A menu type a mod registers, by name.
@@ -588,6 +601,8 @@ enum Object {
     Path(PathBuf),
     Reader(Rc<RefCell<VecDeque<String>>>),
     Writer(Rc<RefCell<(PathBuf, String)>>),
+    ReplaceExisting,
+    NoFollowLinks,
     ChunkStatusFull,
     Chunk(Arc<World>, i32, i32),
     Section(Arc<World>, i32, i32, i32),
@@ -606,16 +621,20 @@ enum Object {
     Dispatcher,
     Builder(Rc<RefCell<Node>>),
     WordType,
-    /// Brigadier's quotable string, float with its bounds, and vanilla's block state and block
-    /// position argument types.
+    /// Brigadier's quotable/greedy strings, bool, float, vec3, item, identifier, and block types.
     PhraseType,
+    GreedyPhraseType,
+    BoolType,
+    Vec3Type,
+    ItemType,
+    IdentifierType,
     FloatType(f32, f32),
     BlockStateType,
     BlockPosType,
     IntRangeType,
     HexColorType,
     TeamColorType,
-    CommandNode,
+    CommandNode(Rc<RefCell<Node>>),
     /// A `DynamicCommandExceptionType`, which a command's static keeps, with the target of its
     /// message function.
     ExceptionType(Option<Target>),
@@ -646,8 +665,8 @@ enum Object {
     ComponentPatch(Rc<RefCell<Vec<(pumpkin_data::data_component::DataComponent, i64)>>>),
     /// A vanilla `DataComponentType` of `DataComponents`.
     VanillaComponent(pumpkin_data::data_component::DataComponent),
-    /// A vanilla `SimpleCommandExceptionType` constant, with its English message.
-    SimpleExceptionType(&'static str),
+    /// A `SimpleCommandExceptionType` (vanilla constant or mod-created), with its message.
+    SimpleExceptionType(String),
     /// A `CommandSyntaxException` the mod made, with its message.
     SyntaxError(String),
     /// Brigadier's `IntegerArgumentType` with its bounds, and `DimensionArgument`.
@@ -870,8 +889,13 @@ enum Kind {
     #[default]
     Literal,
     Word,
-    /// `StringArgumentType.string()`: a word or a quoted phrase.
+    /// `StringArgumentType.string()` / `greedyString()` and `BoolArgumentType.bool()`.
     Phrase,
+    GreedyPhrase,
+    Bool,
+    Vec3,
+    ItemStack,
+    Identifier,
     Integer(i32, i32),
     Float(f32, f32),
     Dimension,
@@ -882,8 +906,8 @@ enum Kind {
     IntRange,
     HexColor,
     TeamColor,
-    /// `EntityArgument.player()`.
-    Player,
+    /// `EntityArgument.{player,players,entity,entities}()`.
+    Entity(EntityArgumentType),
 }
 
 /// A Brigadier node the mod builds, with its lambdas' targets.
@@ -891,10 +915,12 @@ enum Kind {
 struct Node {
     name: String,
     argument: Kind,
-    requires: Option<Call>,
+    requires: Option<RequirementCall>,
+    requires_word: Option<i64>,
     /// `requires(Commands.hasPermission(check))`: vanilla's permission level.
     level: Option<u8>,
     executes: Option<Call>,
+    executes_word: Option<i64>,
     suggests: Option<Call>,
     children: Vec<Rc<RefCell<Node>>>,
 }
@@ -903,7 +929,7 @@ struct Node {
 struct Spec {
     name: String,
     argument: Kind,
-    requires: Option<Call>,
+    requires: Option<RequirementCall>,
     level: Option<u8>,
     executes: Option<Call>,
     suggests: Option<Call>,
@@ -1001,6 +1027,7 @@ fn lasting(object: &Object) -> bool {
             | Object::Identifier(_)
             | Object::Text(_)
             | Object::TextStyle
+            | Object::TextColor(_)
             | Object::SyntaxError(_)
             | Object::SimpleExceptionType(_)
             | Object::IntegerType(..)
@@ -1052,6 +1079,11 @@ fn lasting(object: &Object) -> bool {
             | Object::BukkitPermission(_)
             | Object::BukkitPermissionDefault(_)
             | Object::Polyglot(_)
+            | Object::StreamCodec(_)
+            | Object::PayloadRegistry(_)
+            | Object::PayloadType(_)
+            | Object::PackType(_)
+            | Object::Activity(_)
             | Object::InertCodec
             | Object::ServerConstant(..)
             | Object::AdventureColour(_)
@@ -1457,6 +1489,60 @@ impl Call {
     }
 }
 
+/// A command requirement predicate: a direct module lambda or a decomposed `Lists` combinator.
+#[derive(Clone)]
+enum RequirementCall {
+    Direct(Call),
+    And(Box<RequirementCall>, Box<RequirementCall>),
+    Or(Box<RequirementCall>, Box<RequirementCall>),
+    Not(Box<RequirementCall>),
+    Const(bool),
+}
+
+impl RequirementCall {
+    fn of(module: &GeneralModule, word: i64) -> Option<Self> {
+        if let Some(call) = Call::of(module, word) {
+            return Some(Self::Direct(call));
+        }
+        let ((class, name, _), captured) = module.raw_lambda(word)?;
+        if class != "pumpkin/library/Lists" {
+            return None;
+        }
+        if name.starts_with("lambda$andPredicate$") && captured.len() == 2 {
+            Some(Self::And(
+                Box::new(Self::of(module, captured[0])?),
+                Box::new(Self::of(module, captured[1])?),
+            ))
+        } else if name.starts_with("lambda$orPredicate$") && captured.len() == 2 {
+            Some(Self::Or(
+                Box::new(Self::of(module, captured[0])?),
+                Box::new(Self::of(module, captured[1])?),
+            ))
+        } else if name.starts_with("lambda$orPredicate$") && captured.is_empty() {
+            Some(Self::Const(true))
+        } else if name.starts_with("lambda$negatePredicate$") && captured.len() == 1 {
+            Some(Self::Not(Box::new(Self::of(module, captured[0])?)))
+        } else if name.starts_with("lambda$negatePredicate$") && captured.is_empty() {
+            Some(Self::Const(false))
+        } else {
+            None
+        }
+    }
+
+    fn eval(&self, module: &GeneralModule, arg: i64) -> bool {
+        match self {
+            Self::Direct(call) => {
+                let words = call.words(&[arg]);
+                invoke(module, &call.target, &words).is_some_and(|value| value != 0)
+            }
+            Self::And(a, b) => a.eval(module, arg) && b.eval(module, arg),
+            Self::Or(a, b) => a.eval(module, arg) || b.eval(module, arg),
+            Self::Not(inner) => !inner.eval(module, arg),
+            Self::Const(value) => *value,
+        }
+    }
+}
+
 /// The hooks of a JAR's mixins into `RedstoneWireBlock`.
 struct Wire {
     module: Arc<GeneralModule>,
@@ -1622,6 +1708,7 @@ pub(super) fn install(jars: &[PathBuf], fml: Option<pumpkin_hybrid_compat::aot::
             .map_err(|_| "ya hay ganchos de guardado")?;
     }
     CODE.set((jar.to_owned(), directory.clone())).ok();
+    JARS.set(jars.clone()).ok();
     if let Some(injection) = find(END_CITY, "generatePieces") {
         END_CITY_REDIRECT.set(injection).ok();
         END_CITY_LAYOUT
@@ -2193,6 +2280,9 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
     if let Some(answer) = hosted_objects::serve((&slot.class, class, name, &slot.descriptor), this.clone(), arguments) {
         return answer;
     }
+    if let Some(answer) = streams::serve(class, name, &slot.descriptor, this.clone(), arguments) {
+        return Some(answer);
+    }
     if let Some(module) = MODULE.get()
         && let Some(answer) = collective::serve(
             module,
@@ -2273,6 +2363,13 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             }
         }
+        // shortcut: static registry access shares the host's empty/built-in RegistryAccess view.
+        ("RegistryAccess", "fromRegistryOfRegistries") => {
+            constant(Object::RegistryAccess, |known| matches!(known, Object::RegistryAccess))
+        }
+        ("RegistryAccess" | "RegistryAccess$Frozen" | "HolderLookup$Provider", "instanceof") => {
+            matches!(this, Some(Object::RegistryAccess)).into()
+        }
         ("Level" | "ServerLevel" | "LevelReader" | "LevelAccessor", "isLoaded") => match this? {
             Object::World(world) => world.is_loaded(&position(argument(arguments[0]))?).into(),
             _ => return None,
@@ -2319,6 +2416,10 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         // An item tag by its field in `ItemTags`.
         ("ItemTags", field) if field.starts_with("static.") => {
             add(Object::Tag("minecraft:item", format!("minecraft:{}", field[7..].to_lowercase())))
+        }
+        // A biome tag by its field in `BiomeTags`.
+        ("BiomeTags", field) if field.starts_with("static.") => {
+            add(Object::Tag("minecraft:worldgen/biome", format!("minecraft:{}", field[7..].to_lowercase())))
         }
         ("BlockState" | "BlockBehaviour$BlockStateBase", "is")
             if slot.descriptor == "(Lnet/minecraft/tags/TagKey;)Z" =>
@@ -2626,10 +2727,13 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         ("LogManager" | "LoggerFactory" | "LogUtils", "getLogger") => {
             constant(Object::Logger, |known| matches!(known, Object::Logger))
         }
-        ("Logger", "info" | "warn" | "error") => {
+        ("Logger", "info" | "warn" | "error" | "debug" | "trace" | "fatal") => {
             // SLF4J's `{}` take the arguments in order: strings and integers as they read.
-            let mut text = read_string(arguments[0]).unwrap_or_default();
-            for &word in &arguments[1..] {
+            let mut text = arguments
+                .first()
+                .and_then(|&word| read_string(word))
+                .unwrap_or_default();
+            for &word in arguments.get(1..).unwrap_or_default() {
                 let value = read_string(word)
                     .or_else(|| read_integer(word).map(|value| value.to_string()))
                     .unwrap_or_else(|| "?".to_owned());
@@ -2638,12 +2742,42 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             match name {
                 "info" => tracing::info!("{text}"),
                 "warn" => tracing::warn!("{text}"),
+                "debug" => tracing::debug!("{text}"),
+                "trace" => tracing::trace!("{text}"),
                 _ => tracing::error!("{text}"),
             }
             0
         }
+        ("Logger", "isDebugEnabled" | "isTraceEnabled") => 0,
+        ("Logger", "isInfoEnabled" | "isWarnEnabled" | "isErrorEnabled") => 1,
         ("LevelResource", "static.ROOT") => add(Object::LevelRoot),
         ("LevelResource", "static.PLAYER_DATA_DIR") => add(Object::LevelResource("playerdata")),
+        ("MinecraftServer", "registryAccess") => {
+            let Object::Server(_) = this? else { return None };
+            constant(Object::RegistryAccess, |known| {
+                matches!(known, Object::RegistryAccess)
+            })
+        }
+        ("MinecraftServer", "getPlayerList") => {
+            let Object::Server(server) = this? else { return None };
+            add(Object::PlayerList(server))
+        }
+        ("PlayerList", "getPlayers") => {
+            let Object::PlayerList(server) = this? else { return None };
+            let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+            for player in server.get_all_players() {
+                pumpkin_hybrid_compat::aot::general_runtime::list_push(
+                    list,
+                    add(Object::Player(player)),
+                )?;
+            }
+            list
+        }
+        ("PlayerList", "getPlayerCount") => {
+            let Object::PlayerList(server) = this? else { return None };
+            server.get_all_players().len() as i64
+        }
+        ("PlayerList", "instanceof") => matches!(this, Some(Object::PlayerList(_))).into(),
         // `getWorldPath(resource)`: the overworld's folder resolved with the resource's name.
         ("MinecraftServer", "getWorldPath") => {
             let Object::Server(server) = this? else { return None };
@@ -2666,10 +2800,14 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
                 _ => return None,
             }
         }
-        ("Path", "resolve") => match this? {
-            Object::Path(path) => add(Object::Path(path.join(read_string(arguments[0])?))),
-            _ => return None,
-        },
+        ("Path", "resolve") if slot.descriptor == "(Ljava/lang/String;)Ljava/nio/file/Path;" => {
+            match this? {
+                Object::Path(path) => {
+                    add(Object::Path(inside_server(path.join(read_string(arguments[0])?))?))
+                }
+                _ => return None,
+            }
+        }
         ("Files", "exists") => match argument(arguments[0])? {
             Object::Path(path) => path.exists().into(),
             _ => return None,
@@ -2794,6 +2932,27 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             Object::Charset(name) => string(name),
             _ => return None,
         },
+        ("Charset", "forName") => {
+            let requested = read_string(arguments[0])?;
+            let canonical = match requested.to_ascii_uppercase().as_str() {
+                "UTF-8" | "UTF8" => "UTF-8",
+                "US-ASCII" | "ASCII" => "US-ASCII",
+                "ISO-8859-1" | "ISO8859_1" | "LATIN1" => "ISO-8859-1",
+                "UTF-16" | "UTF16" => "UTF-16",
+                "UTF-16BE" => "UTF-16BE",
+                "UTF-16LE" => "UTF-16LE",
+                _ => return None,
+            };
+            constant(Object::Charset(canonical), |known| {
+                matches!(known, Object::Charset(other) if *other == canonical)
+            })
+        }
+        ("Charset", "defaultCharset") => {
+            constant(Object::Charset("UTF-8"), |known| {
+                matches!(known, Object::Charset("UTF-8"))
+            })
+        }
+        ("Charset", "instanceof") => matches!(this, Some(Object::Charset(_))).into(),
         ("File", "isDirectory") => match this? {
             Object::Path(path) => path.is_dir().into(),
             _ => return None,
@@ -3091,6 +3250,17 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
         }
         ("FabricLoader", "isModLoaded") => {
             i64::from(loaded_mods().contains(read_string(arguments[0])?.as_str()))
+        }
+        ("FabricLoader", "getModContainer") => {
+            let id = read_string(arguments[0])?;
+            if loaded_mods().contains(id.as_str()) {
+                add(Object::NeoContainer(id))
+            } else {
+                0
+            }
+        }
+        ("ModContainer", "instanceof") => {
+            i64::from(matches!(this, Some(Object::NeoContainer(_))))
         }
         // A server the profile starts is never Fabric's development environment.
         ("FabricLoader", "isDevelopmentEnvironment") => 0,
@@ -3755,66 +3925,105 @@ fn serve_slot(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> Opti
             };
             constant(Object::StateProperty(key), |known| matches!(known, Object::StateProperty(other) if *other == key))
         }
-        ("BlockState" | "BlockBehaviour$BlockStateBase", "hasProperty") => match argument(arguments[0])? {
+        ("BlockState" | "BlockBehaviour$BlockStateBase" | "StateHolder", "hasProperty") => match argument(arguments[0])? {
             Object::StateProperty(key) => state_property(state_id(this)?, key).is_some().into(),
+            Object::ModProperty(key, _) => state_property(state_id(this)?, &key).is_some().into(),
+            Object::Power => (Block::from_state_id(state_id(this)?) == &Block::REDSTONE_WIRE).into(),
             _ => return None,
         },
-        ("BlockState", "getValue") if matches!(argument(arguments[0]), Some(Object::StateProperty(_))) => {
-            let Some(Object::StateProperty(key)) = argument(arguments[0]) else { return None };
-            // Vanilla throws for a property the state lacks: left unserved.
-            let value = state_property(state_id(this)?, key)?;
-            match key {
-                "facing" => direction(match value {
+        ("BlockState" | "StateHolder", "getValue") => {
+            let id = state_id(this)?;
+            let redstone_power = || {
+                (Block::from_state_id(id) == &Block::REDSTONE_WIRE).then_some(())?;
+                Some(integer(i32::from(RedstoneWireLikeProperties::from_state_id(id).power)))
+            };
+            let facing_value = |value: &str| {
+                direction(match value {
                     "down" => BlockDirection::Down,
                     "up" => BlockDirection::Up,
                     "north" => BlockDirection::North,
                     "south" => BlockDirection::South,
                     "west" => BlockDirection::West,
                     _ => BlockDirection::East,
-                }),
-                _ => pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?,
-            }
-        }
-        ("BlockState", "setValue") if matches!(argument(arguments[0]), Some(Object::StateProperty(_))) => {
-            let Some(Object::StateProperty(key)) = argument(arguments[0]) else { return None };
-            let value = match argument(arguments[1]) {
-                Some(Object::Direction(side)) => match side {
-                    BlockDirection::Down => "down",
-                    BlockDirection::Up => "up",
-                    BlockDirection::North => "north",
-                    BlockDirection::South => "south",
-                    BlockDirection::West => "west",
-                    BlockDirection::East => "east",
-                },
-                _ if pumpkin_hybrid_compat::aot::general_runtime::boolean(true) == Some(arguments[1]) => "true",
-                _ if pumpkin_hybrid_compat::aot::general_runtime::boolean(false) == Some(arguments[1]) => "false",
-                _ => return None,
+                })
             };
-            state(with_property(state_id(this)?, key, value)?.as_u16())
-        }
-        ("BlockState", "getValue") => match argument(arguments[0])? {
-            Object::Power => {
-                let id = state_id(this)?;
-                (Block::from_state_id(id) == &Block::REDSTONE_WIRE).then_some(())?;
-                integer(i32::from(
-                    RedstoneWireLikeProperties::from_state_id(id).power,
-                ))
+            match argument(arguments[0])? {
+                Object::Power => redstone_power()?,
+                Object::ModProperty(key, _) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
+                    redstone_power()?
+                }
+                Object::StateProperty(key) => {
+                    // Vanilla throws for a property the state lacks: left unserved.
+                    let value = state_property(id, key)?;
+                    match key {
+                        "facing" => facing_value(value),
+                        _ => pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?,
+                    }
+                }
+                Object::ModProperty(key, values) => {
+                    // Vanilla throws for a property the state lacks: left unserved.
+                    let value = state_property(id, &key)?;
+                    if key == "facing" {
+                        facing_value(value)
+                    } else if values == ["true", "false"] {
+                        pumpkin_hybrid_compat::aot::general_runtime::boolean(value == "true")?
+                    } else if values.iter().all(|v| v.parse::<i32>().is_ok()) {
+                        integer(value.parse::<i32>().ok()?)
+                    } else {
+                        return None;
+                    }
+                }
+                _ => return None,
             }
-            _ => return None,
-        },
-        ("BlockState", "setValue") => match argument(arguments[0])? {
-            Object::Power => {
-                let id = state_id(this)?;
+        }
+        ("BlockState" | "StateHolder", "setValue") => {
+            let id = state_id(this)?;
+            let set_redstone_power = || {
                 (Block::from_state_id(id) == &Block::REDSTONE_WIRE).then_some(())?;
                 let power = u8::try_from(read_integer(arguments[1])?)
                     .ok()
                     .filter(|power| *power <= 15)?;
                 let mut wire = RedstoneWireLikeProperties::from_state_id(id);
                 wire.power = power;
-                state(wire.to_state_id(&Block::REDSTONE_WIRE).as_u16())
+                Some(state(wire.to_state_id(&Block::REDSTONE_WIRE).as_u16()))
+            };
+            let scalar_value = || match argument(arguments[1]) {
+                Some(Object::Direction(side)) => Some(match side {
+                    BlockDirection::Down => "down",
+                    BlockDirection::Up => "up",
+                    BlockDirection::North => "north",
+                    BlockDirection::South => "south",
+                    BlockDirection::West => "west",
+                    BlockDirection::East => "east",
+                }),
+                _ if pumpkin_hybrid_compat::aot::general_runtime::boolean(true) == Some(arguments[1]) => Some("true"),
+                _ if pumpkin_hybrid_compat::aot::general_runtime::boolean(false) == Some(arguments[1]) => Some("false"),
+                _ => None,
+            };
+            match argument(arguments[0])? {
+                Object::Power => set_redstone_power()?,
+                Object::ModProperty(key, _) if key == "power" && Block::from_state_id(id) == &Block::REDSTONE_WIRE => {
+                    set_redstone_power()?
+                }
+                Object::StateProperty(key) => state(with_property(id, key, scalar_value()?)?.as_u16()),
+                Object::ModProperty(key, values) => {
+                    let owned;
+                    let value = if let Some(value) = scalar_value() {
+                        value
+                    } else if let Some(n) = read_integer(arguments[1]) {
+                        owned = n.to_string();
+                        if !values.contains(&owned) {
+                            return None;
+                        }
+                        &owned
+                    } else {
+                        return None;
+                    };
+                    state(with_property(id, &key, value)?.as_u16())
+                }
+                _ => return None,
             }
-            _ => return None,
-        },
+        }
         // Vanilla's `Mth`, by its overloads: floats and doubles cross as their bits.
         ("Mth", "sqrt") if slot.descriptor == "(F)F" => i64::from(float(arguments[0]).sqrt().to_bits()),
         ("Mth", "abs") if slot.descriptor == "(I)I" => i64::from((arguments[0] as i32).wrapping_abs()),
@@ -4363,15 +4572,14 @@ pub(super) fn biome_modifications(
     }
     let (additions, removals) =
         biome_modifications::run().ok_or("las modificaciones de biomas de los mods fallaron")?;
+    let skip_data = std::env::var_os("PUMPKIN_AOT_SKIP_DATA").is_some();
     let resolve = |changes: Vec<(u8, usize, String)>| {
         changes
             .into_iter()
-            .map(|(biome, step, id)| {
-                placed
-                    .biome_placements
-                    .get(&id)
-                    .map(|(feature, _)| (biome, step, *feature))
-                    .ok_or_else(|| format!("modificación de biomas: placed_feature {id} ausente"))
+            .filter_map(|(biome, step, id)| match placed.biome_placements.get(&id) {
+                Some((feature, _)) => Some(Ok((biome, step, *feature))),
+                None if skip_data => None,
+                None => Some(Err(format!("modificación de biomas: placed_feature {id} ausente"))),
             })
             .collect::<std::result::Result<Vec<_>, _>>()
     };
@@ -4459,10 +4667,21 @@ impl Plugin for CodeCommands {
                         run(module, injection, &words)?;
                     }
                     for &callback in &self.callbacks {
-                        let words = [add(Object::Dispatcher), 0, add(Object::Selection)];
+                        let words = [
+                            add(Object::Dispatcher),
+                            add(Object::RegistryAccess),
+                            add(Object::Selection),
+                        ];
                         match module.run_lambda(callback, &words)? {
                             Ok((0, _)) => {}
-                            _ => return None,
+                            Ok((status, _)) => {
+                                warn(&format!("CommandRegistrationCallback falló con estado {status}"));
+                                return None;
+                            }
+                            Err(error) => {
+                                warn(&format!("CommandRegistrationCallback lanzó: {error}"));
+                                return None;
+                            }
                         }
                     }
                     Some(())
@@ -4610,11 +4829,10 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
     }
     if let Some(call) = spec.requires.clone() {
         builder = builder.requires(Requirement(Arc::new(move |source: &CommandSource| {
-            let words = call.words(&[add(Object::Source(source))]);
+            let arg = add(Object::Source(source));
             MODULE
                 .get()
-                .and_then(|module| invoke(module, &call.target, &words))
-                .is_some_and(|value| value != 0)
+                .is_some_and(|module| call.eval(module, arg))
         })));
     }
     if let Some(target) = spec.executes.clone() {
@@ -4637,6 +4855,16 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
             Kind::Phrase => {
                 with_suggestions!(argument_node(name, StringArgumentType::QuotablePhrase))
             }
+            Kind::GreedyPhrase => {
+                with_suggestions!(argument_node(name, StringArgumentType::GreedyPhrase))
+            }
+            Kind::Bool => with_suggestions!(argument_node(name, BoolArgumentType)),
+            Kind::Vec3 => with_suggestions!(argument_node(
+                name,
+                pumpkin_core::command::argument_types::coordinates::vec3::Vec3ArgumentType::Default
+            )),
+            Kind::ItemStack => with_suggestions!(argument_node(name, ItemStackArgumentType)),
+            Kind::Identifier => with_suggestions!(argument_node(name, IdentifierArgumentType)),
             Kind::Float(min, max) => with_suggestions!(argument_node(
                 name,
                 pumpkin_core::command::argument_types::core::float::FloatArgumentType::new(min, max)
@@ -4664,10 +4892,7 @@ fn configure<B: ArgumentBuilder>(mut builder: B, spec: &Spec) -> B {
             Kind::Integer(min, max) => {
                 with_suggestions!(argument_node(name, IntegerArgumentType::new(min, max)))
             }
-            Kind::Player => with_suggestions!(argument_node(
-                name,
-                pumpkin_core::command::argument_types::entity::EntityArgumentType::Player
-            )),
+            Kind::Entity(kind) => with_suggestions!(argument_node(name, kind)),
             Kind::Dimension => {
                 with_suggestions!(argument_node(name, ResourceKeyArgument(DIMENSION_REGISTRY)))
             }
@@ -4790,12 +5015,53 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
     };
     Some(match (class, name) {
         ("CommandsMixin", "get.dispatcher") => add(Object::Dispatcher),
-        ("Commands", "literal") => add(Object::Builder(Rc::new(RefCell::new(Node {
-            name: read_string(arguments[0])?,
-            ..Node::default()
-        })))),
+        ("Commands" | "LiteralArgumentBuilder", "literal") => {
+            add(Object::Builder(Rc::new(RefCell::new(Node {
+                name: read_string(arguments[0])?,
+                ..Node::default()
+            }))))
+        }
         ("StringArgumentType", "word") => add(Object::WordType),
         ("StringArgumentType", "string") => add(Object::PhraseType),
+        ("StringArgumentType", "greedyString") => add(Object::GreedyPhraseType),
+        ("BoolArgumentType", "bool") => add(Object::BoolType),
+        ("Vec3Argument", "vec3") => add(Object::Vec3Type),
+        ("ItemArgument", "item") => add(Object::ItemType),
+        ("IdentifierArgument" | "ResourceLocationArgument", "id") => add(Object::IdentifierType),
+        ("StringRepresentableArgument", "<init>") => {
+            constant(Object::Inert, |known| matches!(known, Object::Inert))
+        }
+        ("CommandBuildContext", "instanceof") => {
+            matches!(this, Some(Object::RegistryAccess)).into()
+        }
+        ("Message", "instanceof") => matches!(this, Some(Object::Text(_))).into(),
+        ("ArgumentType", "instanceof") => matches!(
+            this,
+            Some(
+                Object::WordType
+                    | Object::PhraseType
+                    | Object::GreedyPhraseType
+                    | Object::BoolType
+                    | Object::Vec3Type
+                    | Object::ItemType
+                    | Object::IdentifierType
+                    | Object::FloatType(..)
+                    | Object::BlockStateType
+                    | Object::BlockPosType
+                    | Object::EntityArgType(_)
+                    | Object::IntRangeType
+                    | Object::HexColorType
+                    | Object::TeamColorType
+                    | Object::IntegerType(..)
+                    | Object::DimensionType
+                    | Object::Inert
+            )
+        )
+        .into(),
+        ("CommandSyntaxException", "static.BUILT_IN_EXCEPTIONS")
+        | ("BuiltInExceptionProvider", _) => {
+            constant(Object::Inert, |known| matches!(known, Object::Inert))
+        }
         ("FloatArgumentType", "floatArg") => {
             let bound = |at: usize| arguments.get(at).map(|&word| f32::from_bits(word as u32));
             let (min, max) = match slot.descriptor.as_str() {
@@ -4807,7 +5073,10 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         }
         ("BlockStateArgument", "block") => add(Object::BlockStateType),
         ("BlockPosArgument", "blockPos") => add(Object::BlockPosType),
-        ("EntityArgument", "player") => add(Object::PlayerArgType),
+        ("EntityArgument", "player") => add(Object::EntityArgType(EntityArgumentType::Player)),
+        ("EntityArgument", "players") => add(Object::EntityArgType(EntityArgumentType::Players)),
+        ("EntityArgument", "entity") => add(Object::EntityArgType(EntityArgumentType::Entity)),
+        ("EntityArgument", "entities") => add(Object::EntityArgType(EntityArgumentType::Entities)),
         ("EntityArgument", "getPlayer") => {
             let Object::Context(context) = argument(arguments[0])? else {
                 return None;
@@ -4822,19 +5091,28 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         ("RangeArgument$Ints", "<init>") => add(Object::IntRangeType),
         ("HexColorArgument", "hexColor") => add(Object::HexColorType),
         ("TeamColorArgument", "teamColor") => add(Object::TeamColorType),
-        ("Commands", "argument") => {
-            let kind = match argument(arguments[1])? {
-                Object::WordType => Kind::Word,
-                Object::PhraseType => Kind::Phrase,
-                Object::FloatType(min, max) => Kind::Float(min, max),
-                Object::BlockStateType => Kind::BlockState,
-                Object::BlockPosType => Kind::BlockPos,
-                Object::PlayerArgType => Kind::Player,
-                Object::IntRangeType => Kind::IntRange,
-                Object::HexColorType => Kind::HexColor,
-                Object::TeamColorType => Kind::TeamColor,
-                Object::IntegerType(min, max) => Kind::Integer(min, max),
-                Object::DimensionType => Kind::Dimension,
+        ("Commands" | "RequiredArgumentBuilder", "argument") => {
+            let kind = match argument(arguments[1]) {
+                Some(Object::WordType) => Kind::Word,
+                Some(Object::PhraseType) => Kind::Phrase,
+                Some(Object::GreedyPhraseType) => Kind::GreedyPhrase,
+                Some(Object::BoolType) => Kind::Bool,
+                Some(Object::Vec3Type) => Kind::Vec3,
+                Some(Object::ItemType) => Kind::ItemStack,
+                Some(Object::IdentifierType) => Kind::Identifier,
+                Some(Object::FloatType(min, max)) => Kind::Float(min, max),
+                Some(Object::BlockStateType) => Kind::BlockState,
+                Some(Object::BlockPosType) => Kind::BlockPos,
+                Some(Object::EntityArgType(kind)) => Kind::Entity(kind),
+                Some(Object::IntRangeType) => Kind::IntRange,
+                Some(Object::HexColorType) => Kind::HexColor,
+                Some(Object::TeamColorType) => Kind::TeamColor,
+                Some(Object::IntegerType(min, max)) => Kind::Integer(min, max),
+                Some(Object::DimensionType) => Kind::Dimension,
+                // shortcut: custom mod `ArgumentType`s (or `StringRepresentableArgument` subclasses)
+                // are registered as quotable phrases.
+                Some(Object::Inert | Object::Hosted(_)) => Kind::Phrase,
+                None if arguments[1] != 0 => Kind::Phrase,
                 _ => return None,
             };
             add(Object::Builder(Rc::new(RefCell::new(Node {
@@ -4898,7 +5176,9 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         (
             "CommonLifecycleEvents" | "ServerLifecycleEvents" | "ServerLevelEvents"
             | "ServerChunkEvents" | "ServerPlayerEvents" | "ServerTickEvents"
-            | "AttackBlockCallback" | "AttackEntityCallback" | "UseBlockCallback",
+            | "AttackBlockCallback" | "AttackEntityCallback" | "UseBlockCallback"
+            | "UseEntityCallback" | "ServerPlayConnectionEvents" | "EntitySleepEvents"
+            | "ServerEntityWorldChangeEvents" | "ServerLivingEntityEvents" | "LootTableEvents",
             _,
         ) if name.starts_with("static.") =>
         {
@@ -4989,34 +5269,88 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
         ) => matches!(this, Some(Object::Builder(_))).into(),
         (
             "LiteralArgumentBuilder" | "RequiredArgumentBuilder" | "ArgumentBuilder",
+            "getRequirement",
+        ) => builder(&this)?.borrow().requires_word.unwrap_or(0),
+        (
+            "LiteralArgumentBuilder" | "RequiredArgumentBuilder" | "ArgumentBuilder",
+            "forward",
+        ) => wrap(receiver?),
+        (
+            "LiteralArgumentBuilder" | "RequiredArgumentBuilder" | "ArgumentBuilder",
             "requires" | "executes" | "suggests",
         ) => {
             let node = builder(&this)?;
-            if name == "requires"
-                && let Some(Object::PermissionPredicate(level)) = argument(arguments[0])
-            {
-                node.borrow_mut().level = Some(level);
+            if arguments[0] == 0 {
+                return Some(wrap(receiver?));
+            }
+            if name == "requires" {
+                if let Some(Object::PermissionPredicate(level)) = argument(arguments[0]) {
+                    node.borrow_mut().level = Some(level);
+                    return Some(wrap(receiver?));
+                }
+                let req = RequirementCall::of(module, arguments[0])?;
+                pumpkin_hybrid_compat::aot::general_runtime::retain();
+                let mut node = node.borrow_mut();
+                node.requires = Some(req);
+                node.requires_word = Some(arguments[0]);
                 return Some(wrap(receiver?));
             }
             let target = Call::of(module, arguments[0])?;
             let mut node = node.borrow_mut();
             match name {
-                "requires" => node.requires = Some(target),
-                "executes" => node.executes = Some(target),
+                "executes" => {
+                    pumpkin_hybrid_compat::aot::general_runtime::retain();
+                    node.executes = Some(target);
+                    node.executes_word = Some(arguments[0]);
+                }
                 _ => node.suggests = Some(target),
             }
             wrap(receiver?)
         }
         ("LiteralArgumentBuilder" | "RequiredArgumentBuilder" | "ArgumentBuilder", "then") => {
             let node = builder(&this)?;
-            let child = builder(&argument(arguments[0]))?;
+            let child = match argument(arguments[0]) {
+                Some(Object::Builder(child) | Object::CommandNode(child)) => child,
+                _ => return None,
+            };
             node.borrow_mut().children.push(child);
             wrap(receiver?)
         }
         ("CommandDispatcher", "register") => {
             let node = builder(&argument(arguments[0]))?;
             REGISTERED.with(|registered| registered.borrow_mut().push(Spec::of(&node.borrow())));
-            add(Object::CommandNode)
+            add(Object::CommandNode(node))
+        }
+        ("CommandNode" | "LiteralCommandNode", "getRequirement") => match this? {
+            Object::CommandNode(node) => node.borrow().requires_word.unwrap_or(0),
+            _ => return None,
+        },
+        ("CommandNode" | "LiteralCommandNode", "getRedirect" | "getRedirectModifier" | "isFork") => {
+            0
+        }
+        ("CommandNode" | "LiteralCommandNode", "getCommand") => match this? {
+            Object::CommandNode(node) => node.borrow().executes_word.unwrap_or(0),
+            _ => return None,
+        },
+        ("CommandNode" | "LiteralCommandNode", "getChildren") => match this? {
+            Object::CommandNode(node) => {
+                let list = pumpkin_hybrid_compat::aot::general_runtime::array_list()?;
+                for child in &node.borrow().children {
+                    if pumpkin_hybrid_compat::aot::general_runtime::list_push(
+                        list,
+                        add(Object::CommandNode(child.clone())),
+                    )
+                    .is_none()
+                    {
+                        return None;
+                    }
+                }
+                list
+            }
+            _ => return None,
+        },
+        ("CommandNode" | "LiteralCommandNode", "instanceof") => {
+            matches!(this, Some(Object::CommandNode(_))).into()
         }
         ("DynamicCommandExceptionType", "<init>") => {
             let target = module.lambda_target(arguments[0]);
@@ -5025,16 +5359,30 @@ fn serve_command(slot: &HostSlot, receiver: Option<u64>, arguments: &[i64]) -> O
                 |known| matches!(known, Object::ExceptionType(other) if *other == target),
             )
         }
+        ("Dynamic2CommandExceptionType" | "Dynamic3CommandExceptionType", "<init>") => constant(
+            Object::ExceptionType(None),
+            |known| matches!(known, Object::ExceptionType(None)),
+        ),
+        ("SimpleCommandExceptionType", "<init>") => {
+            let message = match argument(arguments[0]) {
+                Some(Object::Text(message)) => message,
+                _ => String::new(),
+            };
+            constant(
+                Object::SimpleExceptionType(message.clone()),
+                |known| matches!(known, Object::SimpleExceptionType(other) if *other == message),
+            )
+        }
         ("BlockPosArgument", "static.ERROR_NOT_LOADED") => constant(
-            Object::SimpleExceptionType("That position is not loaded"),
-            |known| matches!(known, Object::SimpleExceptionType("That position is not loaded")),
+            Object::SimpleExceptionType("That position is not loaded".to_owned()),
+            |known| matches!(known, Object::SimpleExceptionType(msg) if msg == "That position is not loaded"),
         ),
         ("SimpleCommandExceptionType", "toString") => match this? {
-            Object::SimpleExceptionType(message) => string(message),
+            Object::SimpleExceptionType(ref message) => string(message),
             _ => return None,
         },
-        ("SimpleCommandExceptionType", "create") => match this? {
-            Object::SimpleExceptionType(message) => add(Object::SyntaxError(message.to_owned())),
+        ("SimpleCommandExceptionType", "create" | "createWithContext") => match this? {
+            Object::SimpleExceptionType(message) => add(Object::SyntaxError(message)),
             _ => return None,
         },
         ("CommandContext", "getSource") => add(Object::Source(source(this)?)),

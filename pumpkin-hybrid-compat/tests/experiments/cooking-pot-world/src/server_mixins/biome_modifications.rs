@@ -41,12 +41,18 @@ enum Picks {
     Mod(i64),
 }
 
-/// One `add(phase, selector, modifier)` of a modification.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
+enum Action {
+    Callback(i64),
+    AddFeature(usize, String),
+}
+
+/// One `add(phase, selector, modifier)` or `addFeature(selector, step, key)` of a modification.
+#[derive(Clone)]
 struct Entry {
     phase: usize,
     picks: Picks,
-    modifier: i64,
+    action: Action,
 }
 
 static MODIFICATIONS: Mutex<Vec<(String, Vec<Entry>)>> = Mutex::new(Vec::new());
@@ -85,7 +91,7 @@ pub(super) fn serve(
             let entry = Entry {
                 phase,
                 picks,
-                modifier: arguments[2],
+                action: Action::Callback(arguments[2]),
             };
             pumpkin_hybrid_compat::aot::general_runtime::retain();
             MODIFICATIONS
@@ -95,6 +101,33 @@ pub(super) fn serve(
                 .1
                 .push(entry);
             Some(modification(index))
+        })(),
+        ("BiomeModifications", "addFeature") => (|| {
+            let picks = match argument(arguments[0]) {
+                Some(Object::BiomeSelector(selector)) => Picks::Server(selector),
+                None if arguments[0] != 0 => Picks::Mod(arguments[0]),
+                _ => return None,
+            };
+            let Some(Object::Step(step)) = argument(arguments[1]) else {
+                return None;
+            };
+            let Some(Object::ResourceKey(id) | Object::Identifier(id)) = argument(arguments[2])
+            else {
+                return None;
+            };
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            MODIFICATIONS
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .push((
+                    format!("fabric:add_feature:{id}"),
+                    vec![Entry {
+                        phase: 0,
+                        picks,
+                        action: Action::AddFeature(step, id),
+                    }],
+                ));
+            Some(0)
         })(),
         ("ModificationPhase", field) if field.starts_with("static.") => {
             let phase = PHASES.iter().position(|p| *p == &field[7..])?;
@@ -130,6 +163,16 @@ pub(super) fn serve(
             Object::BiomeSelection(biome) => Some(add(Object::Biome(biome))),
             _ => None,
         },
+        ("BiomeSelectionContext", "hasTag") => {
+            let (Some(Object::BiomeSelection(biome)), Some(Object::Tag("minecraft:worldgen/biome", tag))) =
+                (this, argument(arguments[0]))
+            else {
+                return None;
+            };
+            let has = pumpkin_data::biome_tags::get(&tag)
+                .is_some_and(|found| found.ids.iter().any(|&id| u8::try_from(id).ok() == Some(biome)));
+            Some(i64::from(has))
+        }
         ("BiomeSelectionContext", "getPlacedFeatureKey") => match argument(arguments[0])? {
             Object::Placed(id) => Some(add(Object::ResourceKey(id))),
             _ => None,
@@ -272,19 +315,30 @@ pub(super) fn run() -> Option<(Vec<(u8, usize, String)>, Vec<(u8, usize, String)
                     if !picked {
                         continue;
                     }
-                    let words = [
-                        add(Object::BiomeSelection(biome)),
-                        add(Object::BiomeModificationContext(biome)),
-                    ];
-                    let ran = module.in_permanent_arena(|| module.run_lambda(entry.modifier, &words));
-                    if !matches!(ran, Ok(Some(Ok((0, _))))) {
-                        let status = match &ran {
-                            Ok(Some(Ok((status, _)))) => format!("estado {status}"),
-                            Ok(None) => "sin lambda compilada".to_owned(),
-                            _ => "error".to_owned(),
-                        };
-                        super::warn(&format!("modificación de biomas {id}: el modificador falló ({status})"));
-                        return None;
+                    match &entry.action {
+                        Action::Callback(modifier) => {
+                            let words = [
+                                add(Object::BiomeSelection(biome)),
+                                add(Object::BiomeModificationContext(biome)),
+                            ];
+                            let ran = module.in_permanent_arena(|| module.run_lambda(*modifier, &words));
+                            if !matches!(ran, Ok(Some(Ok((0, _))))) {
+                                let status = match &ran {
+                                    Ok(Some(Ok((status, _)))) => format!("estado {status}"),
+                                    Ok(None) => "sin lambda compilada".to_owned(),
+                                    _ => "error".to_owned(),
+                                };
+                                super::warn(&format!("modificación de biomas {id}: el modificador falló ({status})"));
+                                return None;
+                            }
+                        }
+                        Action::AddFeature(step, feature_id) => {
+                            CHANGES
+                                .lock()
+                                .unwrap_or_else(PoisonError::into_inner)
+                                .0
+                                .push((biome, *step, feature_id.clone()));
+                        }
                     }
                 }
             }

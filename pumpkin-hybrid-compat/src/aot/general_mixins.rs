@@ -591,6 +591,21 @@ pub(super) fn map_put_all(parsed: &mut [ClassFile<'_>]) {
             };
             for bytecode in code.bytecode.iter_mut() {
                 for (_, opcode) in &mut bytecode.opcodes {
+                    if let Opcode::Invokevirtual(call) = opcode
+                        && matches!(
+                            &*call.class_name,
+                            "java/util/HashMap" | "java/util/concurrent/ConcurrentHashMap"
+                        )
+                        && call.name_and_type.name == "forEachValue"
+                        && call.name_and_type.descriptor == "(JLjava/util/function/Consumer;)V"
+                    {
+                        *opcode = Opcode::Invokestatic(member_ref(
+                            MAPS,
+                            "forEachValue",
+                            "(Ljava/util/Map;JLjava/util/function/Consumer;)V",
+                        ));
+                        continue;
+                    }
                     let replace = match opcode {
                         Opcode::Invokeinterface(call, _) => {
                             call.class_name == "java/util/Map" && put_all(call)
@@ -2135,6 +2150,22 @@ pub(super) fn inert_executors(parsed: &mut [ClassFile<'_>]) -> bool {
                         Opcode::Invokevirtual(call) | Opcode::Invokeinterface(call, _) if ours(call) => Opcode::Invokevirtual(renamed(call)),
                         Opcode::Getstatic(field) if field.class_name == "java/util/concurrent/TimeUnit" => Opcode::AconstNull,
                         Opcode::Invokestatic(call)
+                            if call.class_name == "java/util/concurrent/Executors"
+                                && matches!(
+                                    call.name_and_type.name.as_ref(),
+                                    "newSingleThreadExecutor"
+                                        | "newFixedThreadPool"
+                                        | "newScheduledThreadPool"
+                                        | "newCachedThreadPool"
+                                ) =>
+                        {
+                            Opcode::Invokestatic(member_ref(
+                                INERT,
+                                &call.name_and_type.name,
+                                &retype(&call.name_and_type.descriptor),
+                            ))
+                        }
+                        Opcode::Invokestatic(call)
                             if call.class_name == "java/lang/Math" && call.name_and_type.name == "random" =>
                         {
                             Opcode::Invokestatic(member_ref(INERT, "random", "()D"))
@@ -2633,6 +2664,57 @@ pub(super) fn directory_streams(parsed: &mut [ClassFile<'_>]) -> bool {
                             descriptor,
                         ));
                         used = true;
+                    }
+                }
+            }
+        }
+    }
+    used
+}
+
+/// `Class.getResourceAsStream(String)` and `Files.copy(InputStream, Path, CopyOption...)`
+/// route through `pumpkin/library/HostStreams` so large resources and ZIP entries stream on the
+/// host without materializing inside the module arena. Whether any class calls them.
+pub(super) fn stream_calls(parsed: &mut [ClassFile<'_>]) -> bool {
+    let mut used = false;
+    for class in parsed
+        .iter_mut()
+        .filter(|class| !class.this_class.starts_with("pumpkin/library/"))
+    {
+        for method in &mut class.methods {
+            let Some(code) = code_of(method) else {
+                continue;
+            };
+            for bytecode in code.bytecode.iter_mut() {
+                for (_, opcode) in &mut bytecode.opcodes {
+                    match &*opcode {
+                        Opcode::Invokevirtual(call)
+                            if call.class_name == "java/lang/Class"
+                                && call.name_and_type.name == "getResourceAsStream"
+                                && call.name_and_type.descriptor
+                                    == "(Ljava/lang/String;)Ljava/io/InputStream;" =>
+                        {
+                            *opcode = Opcode::Invokestatic(member_ref(
+                                "pumpkin/library/HostStreams",
+                                "getResourceAsStream",
+                                "(Ljava/lang/Class;Ljava/lang/String;)Ljava/io/InputStream;",
+                            ));
+                            used = true;
+                        }
+                        Opcode::Invokestatic(call)
+                            if call.class_name == "java/nio/file/Files"
+                                && call.name_and_type.name == "copy"
+                                && call.name_and_type.descriptor
+                                    == "(Ljava/io/InputStream;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)J" =>
+                        {
+                            *opcode = Opcode::Invokestatic(member_ref(
+                                "pumpkin/library/HostStreams",
+                                "copy",
+                                "(Ljava/io/InputStream;Ljava/nio/file/Path;[Ljava/nio/file/CopyOption;)J",
+                            ));
+                            used = true;
+                        }
+                        _ => {}
                     }
                 }
             }
@@ -3312,17 +3394,18 @@ pub(super) fn string_formats(parsed: &mut [ClassFile<'_>]) -> bool {
     any
 }
 
-/// A mod's classes that extend `LinkedHashSet` or `LinkedList`, which the frontend models
-/// natively, extend the library's `LinkedHashSetBase` or `LinkedListBase` instead, and their
-/// `super` calls go to it: the constructor call that no `new` of the JDK class made, and every
-/// other `invokespecial` of the class's methods on it. The bases the classes need.
+/// A mod's classes that extend `LinkedHashSet`, `LinkedList`, or `HashMap`, which the frontend
+/// models natively, extend the library's `LinkedHashSetBase`, `LinkedListBase`, or `HashMapBase`
+/// instead, and their `super` calls go to it: the constructor call that no `new` of the JDK class
+/// made, and every other `invokespecial` of the class's methods on it. The bases the classes need.
 pub(super) fn collection_bases(parsed: &mut [ClassFile<'_>]) -> BTreeSet<&'static str> {
-    const BASES: [(&str, &str); 2] = [
+    const BASES: [(&str, &str); 3] = [
         (
             "java/util/LinkedHashSet",
             "pumpkin/library/LinkedHashSetBase",
         ),
         ("java/util/LinkedList", "pumpkin/library/LinkedListBase"),
+        ("java/util/HashMap", "pumpkin/library/HashMapBase"),
     ];
     let mut used = BTreeSet::new();
     if linked_lists(parsed) {
@@ -3338,6 +3421,17 @@ pub(super) fn collection_bases(parsed: &mut [ClassFile<'_>]) -> BTreeSet<&'stati
         else {
             continue;
         };
+        // Leave no-arg double-brace `new HashMap<>() {{ put(...); }}` classes for `double_brace_collections`.
+        let is_double_brace = jdk == "java/util/HashMap"
+            && class.fields.is_empty()
+            && class.methods.iter().all(|method| {
+                method.access_flags.contains(MethodAccessFlags::STATIC)
+                    || (method.name == "<init>" && method.descriptor.to_string() == "()V")
+            })
+            && class.methods.iter().any(|method| method.name == "<init>");
+        if is_double_brace {
+            continue;
+        }
         used.insert(base);
         class.super_class = cafebabe::descriptors::ClassName::try_from(Cow::Borrowed(base)).ok();
         for method in &mut class.methods {
@@ -3450,6 +3544,7 @@ fn linked_lists(parsed: &mut [ClassFile<'_>]) -> bool {
 pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
     const MAKER: &str = "com/google/common/collect/MapMaker";
     const CONCURRENT: &str = "java/util/concurrent/ConcurrentHashMap";
+    const WEAK: &str = "java/util/WeakHashMap";
     const HASH_MAP: &str = "java/util/HashMap";
     // The copy-on-write collections too: the module runs one call at a time under its lock,
     // so a list or set in insertion order is what each read sees.
@@ -3458,7 +3553,11 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
         ("java/util/concurrent/CopyOnWriteArraySet", "java/util/LinkedHashSet"),
     ];
     let copied = |name: &str| COPY_ON_WRITE.iter().find(|(from, _)| *from == name).map(|(_, to)| *to);
-    let map_class = |name: &str| matches!(name, MAKER | CONCURRENT).then_some(HASH_MAP).or_else(|| copied(name));
+    let map_class = |name: &str| {
+        matches!(name, MAKER | CONCURRENT | WEAK)
+            .then_some(HASH_MAP)
+            .or_else(|| copied(name))
+    };
     for class in parsed.iter_mut() {
         for method in &mut class.methods {
             let Some(code) = code_of(method) else {
@@ -3469,7 +3568,7 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
                     let replacement = match &*opcode {
                         Opcode::New(name) => map_class(name).map(|to| Opcode::New(Cow::Borrowed(to))),
                         Opcode::Checkcast(ObjectArrayType::BinaryName(name)) => match &**name {
-                            CONCURRENT => Some(HASH_MAP),
+                            CONCURRENT | WEAK => Some(HASH_MAP),
                             "java/util/concurrent/ConcurrentMap" => Some("java/util/Map"),
                             other => copied(other),
                         }
@@ -3511,7 +3610,7 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
                                 "()Ljava/util/Set;",
                             )))
                         }
-                        Opcode::Invokevirtual(call) if &*call.class_name == CONCURRENT => {
+                        Opcode::Invokevirtual(call) if matches!(&*call.class_name, CONCURRENT | WEAK) => {
                             Some(Opcode::Invokevirtual(member_ref(
                                 HASH_MAP,
                                 &call.name_and_type.name,
@@ -3542,12 +3641,14 @@ pub(super) fn concurrent_maps(parsed: &mut [ClassFile<'_>]) {
     // Fields, parameters and results of these types hold the modelled maps: `HashMap` and `Map`.
     let retype = |text: &str| {
         text.replace("Ljava/util/concurrent/ConcurrentHashMap;", "Ljava/util/HashMap;")
+            .replace("Ljava/util/WeakHashMap;", "Ljava/util/HashMap;")
             .replace("Ljava/util/concurrent/ConcurrentMap;", "Ljava/util/Map;")
             .replace("Ljava/util/concurrent/CopyOnWriteArrayList;", "Ljava/util/ArrayList;")
             .replace("Ljava/util/concurrent/CopyOnWriteArraySet;", "Ljava/util/LinkedHashSet;")
     };
     let mentions = |text: &str| {
         text.contains("Ljava/util/concurrent/ConcurrentHashMap;")
+            || text.contains("Ljava/util/WeakHashMap;")
             || text.contains("Ljava/util/concurrent/ConcurrentMap;")
             || text.contains("Ljava/util/concurrent/CopyOnWriteArray")
     };
@@ -3895,6 +3996,21 @@ pub(super) fn collection_calls(parsed: &mut [ClassFile<'_>]) {
                 LISTS,
                 "thenComparing",
                 "(Ljava/util/Comparator;Ljava/util/Comparator;)Ljava/util/Comparator;".to_owned(),
+            ),
+            (true, "java/util/function/Predicate", "and", "(Ljava/util/function/Predicate;)Ljava/util/function/Predicate;") => (
+                LISTS,
+                "andPredicate",
+                "(Ljava/util/function/Predicate;Ljava/util/function/Predicate;)Ljava/util/function/Predicate;".to_owned(),
+            ),
+            (true, "java/util/function/Predicate", "or", "(Ljava/util/function/Predicate;)Ljava/util/function/Predicate;") => (
+                LISTS,
+                "orPredicate",
+                "(Ljava/util/function/Predicate;Ljava/util/function/Predicate;)Ljava/util/function/Predicate;".to_owned(),
+            ),
+            (true, "java/util/function/Predicate", "negate", "()Ljava/util/function/Predicate;") => (
+                LISTS,
+                "negatePredicate",
+                "(Ljava/util/function/Predicate;)Ljava/util/function/Predicate;".to_owned(),
             ),
             (
                 false,

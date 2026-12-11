@@ -101,4 +101,12 @@ public final class Maps {
             map.put(entry.getKey(), entry.getValue());
         }
     }
+
+    /** `ConcurrentHashMap.forEachValue(threshold, action)`: each value in the map. */
+    public static void forEachValue(Map<?, ?> map, long parallelismThreshold, java.util.function.Consumer<Object> action) {
+        Objects.requireNonNull(action);
+        for (Object value : map.values()) {
+            action.accept(value);
+        }
+    }
 }

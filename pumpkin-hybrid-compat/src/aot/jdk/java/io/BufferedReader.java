@@ -12,6 +12,16 @@ public class BufferedReader extends Reader {
         this.in = in;
     }
 
+    public BufferedReader(Reader in, int sz) {
+        if (sz <= 0) {
+            throw new IllegalArgumentException("Buffer size <= 0");
+        }
+        if (in == null) {
+            throw new NullPointerException();
+        }
+        this.in = in;
+    }
+
     private int next() throws IOException {
         if (pending != -2) {
             int c = pending;

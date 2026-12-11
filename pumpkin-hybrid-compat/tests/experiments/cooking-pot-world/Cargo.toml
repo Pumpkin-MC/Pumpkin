@@ -90,3 +90,4 @@ tokio = { version = "1.54", features = ["fs", "io-util", "macros", "net", "rt-mu
 tokio-util = { version = "0.7", features = ["io"] }
 tracing = { version = "0.1", default-features = false, features = ["std"] }
 uuid = { version = "1.29", default-features = false }
+zip = { version = "=8.6.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }

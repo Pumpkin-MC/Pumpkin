@@ -25,7 +25,16 @@ pub(super) fn serve((full, _class, name, descriptor): (&str, &str, &str, &str), 
     };
     let answer = match name {
         // Last of the constructors: a class no other model makes (see `items` and `deferred`).
-        "pumpkin$new" if descriptor.starts_with("()Lnet/minecraft/") => {
+        "pumpkin$new" if descriptor.starts_with("()L") => {
+            retain();
+            let mut hosted = HOSTED.lock().unwrap_or_else(PoisonError::into_inner);
+            hosted.push(Hosted { class: full.to_owned(), fields: HashMap::new() });
+            Some(add(Object::Hosted(hosted.len() - 1)))
+        }
+        "<init>"
+            if descriptor == format!("()L{full};")
+                && super::MODULE.get().is_some_and(|module| module.is_hosted(full)) =>
+        {
             retain();
             let mut hosted = HOSTED.lock().unwrap_or_else(PoisonError::into_inner);
             hosted.push(Hosted { class: full.to_owned(), fields: HashMap::new() });

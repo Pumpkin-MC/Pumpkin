@@ -296,6 +296,8 @@ struct Plain {
     interfaces: BTreeSet<String>,
     /// Every interface of each class, through superclasses and superinterfaces.
     implements: HashMap<String, BTreeSet<String>>,
+    /// Direct superinterfaces of each JAR interface.
+    superinterfaces: HashMap<String, Vec<String>>,
     /// `LambdaMetafactory` call sites by class and bootstrap index.
     lambdas: HashMap<(String, u16, String), Lambda>,
     /// Interfaces of the server, and the table slot of each of their methods called.
@@ -444,19 +446,60 @@ impl Plain {
     /// left out when several interfaces declare one.
     fn resolve(&self, class: &str, name: &str, descriptor: &str) -> Option<Key> {
         let key = |owner: &str| (owner.to_owned(), name.to_owned(), descriptor.to_owned());
-        self.chain(class)
+        if let Some(found) = self
+            .chain(class)
             .map(key)
             .find(|found| self.methods.contains(found))
-            .or_else(|| {
-                let mut defaults = self
-                    .implements
-                    .get(class)?
-                    .iter()
-                    .map(|interface| key(interface))
-                    .filter(|found| self.methods.contains(found));
-                let first = defaults.next()?;
-                defaults.next().is_none().then_some(first)
-            })
+        {
+            return Some(found);
+        }
+        if let Some(interfaces) = self.implements.get(class) {
+            let mut defaults = interfaces
+                .iter()
+                .map(|interface| key(interface))
+                .filter(|found| self.methods.contains(found));
+            let first = defaults.next()?;
+            return defaults.next().is_none().then_some(first);
+        }
+        // For an interface (`Interface.super.m()`), resolve the unique maximally-specific
+        // superinterface default method.
+        let mut queue = std::collections::VecDeque::from(
+            self.superinterfaces.get(class).cloned().unwrap_or_default(),
+        );
+        let mut seen = BTreeSet::new();
+        let mut candidates = Vec::new();
+        while let Some(interface) = queue.pop_front() {
+            if !seen.insert(interface.clone()) {
+                continue;
+            }
+            let found = key(&interface);
+            if self.methods.contains(&found) {
+                candidates.push(found);
+            }
+            if let Some(parents) = self.superinterfaces.get(&interface) {
+                queue.extend(parents.iter().cloned());
+            }
+        }
+        if candidates.len() > 1 {
+            let has_ancestor = |sub: &str, target: &str| -> bool {
+                let mut stack = self.superinterfaces.get(sub).cloned().unwrap_or_default();
+                let mut visited = BTreeSet::new();
+                while let Some(parent) = stack.pop() {
+                    if parent == target {
+                        return true;
+                    }
+                    if visited.insert(parent.clone())
+                        && let Some(grandparents) = self.superinterfaces.get(&parent)
+                    {
+                        stack.extend(grandparents.iter().cloned());
+                    }
+                }
+                false
+            };
+            let all = candidates.clone();
+            candidates.retain(|c| !all.iter().any(|other| other.0 != c.0 && has_ancestor(&other.0, &c.0)));
+        }
+        (candidates.len() == 1).then(|| candidates.into_iter().next().expect("candidato"))
     }
 
     /// The types that cross to the server as its objects: the server checks that an `Object`,
@@ -1078,6 +1121,10 @@ fn plain_classes(
         .filter(|class| class.access_flags.contains(ClassAccessFlags::INTERFACE))
     {
         let name = class.this_class.to_string();
+        plain.superinterfaces.insert(
+            name.clone(),
+            class.interfaces.iter().map(ToString::to_string).collect(),
+        );
         plain.defaults.insert(name.clone());
         for method in &class.methods {
             if method.name.starts_with('<')
@@ -1348,6 +1395,11 @@ fn plain_classes(
     // The primitive types' `Class` objects (`Integer.TYPE`), named as Java names them.
     for (_, name) in PRIMITIVE_CLASSES {
         plain.ids.insert(name.to_owned(), plain.ids.len() as i64 + 1);
+    }
+    if !plain.ids.contains_key("java/lang/Void") {
+        plain
+            .ids
+            .insert("java/lang/Void".to_owned(), plain.ids.len() as i64 + 1);
     }
     // `java.lang.Class`: the module's class objects, which nothing creates at run time.
     plain
@@ -2359,7 +2411,19 @@ fn step(
             if objects::class_call(member).is_some() =>
         {
             pop(stack, Ref)?;
-            stack.push(if objects::class_call(member) == Some(objects::ClassCall::AssertionStatus) {
+            stack.push(if matches!(
+                objects::class_call(member),
+                Some(
+                    objects::ClassCall::AssertionStatus
+                        | objects::ClassCall::IsPrimitive
+                        | objects::ClassCall::IsAnonymous
+                        | objects::ClassCall::IsLocal
+                        | objects::ClassCall::IsArray
+                        | objects::ClassCall::IsInterface
+                        | objects::ClassCall::IsEnum
+                        | objects::ClassCall::IsSynthetic
+                )
+            ) {
                 Int
             } else {
                 Ref
@@ -2379,6 +2443,15 @@ fn step(
         }
         Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
             let call = strings::string_call(member).expect("llamada");
+            let (arguments, returned) = call.signature();
+            for &kind in arguments.iter().rev() {
+                pop(stack, kind)?;
+            }
+            pop(stack, Ref)?;
+            stack.push(returned);
+        }
+        Opcode::Invokeinterface(member, _) if strings::char_sequence_call(member).is_some() => {
+            let call = strings::char_sequence_call(member).expect("llamada");
             let (arguments, returned) = call.signature();
             for &kind in arguments.iter().rev() {
                 pop(stack, kind)?;
@@ -3643,7 +3716,7 @@ fn trace_refusal(candidate: &Candidate<'_, '_>, opcode: &Opcode<'_>) {
 /// An operation the frontend does not model: `UNSUPPORTED`, then the usual status check. Its
 /// operands are popped and its result is a zero nothing reads.
 #[track_caller]
-fn refuse(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
+pub(super) fn refuse(builder: &mut FunctionBuilder<'_>, status: Value, result: Kind) {
     let code = builder.ins().iconst(types::I32, unsupported_code());
     builder.ins().store(MemFlagsData::new(), code, status, 0);
     propagate(builder, status, result);
@@ -3974,7 +4047,7 @@ fn java_signature(module: &ObjectModule, parameters: &[Kind], result: Kind) -> S
     signature
 }
 
-fn zero(builder: &mut FunctionBuilder<'_>, kind: Kind) -> Value {
+pub(super) fn zero(builder: &mut FunctionBuilder<'_>, kind: Kind) -> Value {
     match kind {
         Kind::Int => builder.ins().iconst(types::I32, 0),
         Kind::Long => builder.ins().iconst(types::I64, 0),
@@ -5425,8 +5498,14 @@ impl Emitter<'_> {
                     b.switch_to_block(present);
                     let id = b.ins().load(types::I64, MemFlagsData::new(), object, 0);
                     let string = b.ins().icmp_imm_s(IntCC::Equal, id, plain.ids[strings::STRING]);
+                    let builder = b.ins().icmp_imm_s(
+                        IntCC::Equal,
+                        id,
+                        plain.ids[strings::STRING_BUILDER],
+                    );
+                    let char_seq = b.ins().bor(string, builder);
                     let yes = if is_cast { object } else { b.ins().iconst(types::I32, 1) };
-                    b.ins().brif(string, done, &[yes.into()], other, &[]);
+                    b.ins().brif(char_seq, done, &[yes.into()], other, &[]);
                     b.switch_to_block(other);
                     self.mark_refusal(&mut b, &candidate, opcode)?;
                     refuse(&mut b, status, candidate.result);
@@ -5955,6 +6034,26 @@ impl Emitter<'_> {
                 Opcode::Invokevirtual(member) if strings::string_call(member).is_some() => {
                     let call = strings::string_call(member).expect("llamada");
                     self.string_call(&mut b, call, &mut stack, status, arena, candidate.result)?;
+                }
+                Opcode::Invokeinterface(member, _)
+                    if strings::char_sequence_call(member).is_some() =>
+                {
+                    let call = strings::char_sequence_call(member).expect("llamada");
+                    let builder_id = plain.ids[strings::STRING_BUILDER];
+                    self.char_sequence_call(
+                        &mut b,
+                        call,
+                        builder_id,
+                        &mut stack,
+                        status,
+                        arena,
+                        candidate.result,
+                        |emitter, b| {
+                            emitter.mark_refusal(b, &candidate, opcode)?;
+                            refuse(b, status, candidate.result);
+                            Ok(())
+                        },
+                    )?;
                 }
                 Opcode::Invokespecial(member) | Opcode::Invokevirtual(member)
                     if exceptions::throwable_call(
@@ -6931,7 +7030,7 @@ const LIBRARY_MODELS: [&[u8]; 106] = [
 ];
 /// The frontend's `java.io` streams over the host's `HostFiles`, for a JAR that builds its own:
 /// `uses_streams` says when.
-const STREAM_MODELS: [&[u8]; 14] = [
+const STREAM_MODELS: [&[u8]; 19] = [
     include_bytes!("jdk/library/Reader.class"),
     include_bytes!("jdk/library/BufferedReader.class"),
     include_bytes!("jdk/library/InputStreamReader.class"),
@@ -6945,7 +7044,12 @@ const STREAM_MODELS: [&[u8]; 14] = [
     include_bytes!("jdk/library/FileOutputStream.class"),
     include_bytes!("jdk/library/FileReader.class"),
     include_bytes!("jdk/library/FileWriter.class"),
+    include_bytes!("jdk/library/StringWriter.class"),
     include_bytes!("jdk/library/IOUtils.class"),
+    include_bytes!("jdk/library/ZipEntry.class"),
+    include_bytes!("jdk/library/ZipInputStream.class"),
+    include_bytes!("jdk/library/HostInputStream.class"),
+    include_bytes!("jdk/library/HostStreams.class"),
 ];
 
 /// Fabric API's array-backed events, for a JAR that defines its own (`mixins::array_events`).
@@ -6982,6 +7086,8 @@ const FORMATS: &[u8] = include_bytes!("jdk/library/Formats.class");
 const LINKED_HASH_SET_BASE: &[u8] = include_bytes!("jdk/library/LinkedHashSetBase.class");
 /// `jdk/pumpkin/library/LinkedListBase.java`, for a JAR whose list extends `LinkedList`.
 const LINKED_LIST_BASE: &[u8] = include_bytes!("jdk/library/LinkedListBase.class");
+/// `jdk/pumpkin/library/HashMapBase.java`, for a JAR whose map extends `HashMap`.
+const HASH_MAP_BASE: &[u8] = include_bytes!("jdk/library/HashMapBase.class");
 /// NeoForge's config enums, for a JAR that defines one (`mixins::config_enums`).
 const CONFIG_ENUMS: &[u8] = include_bytes!("jdk/library/ConfigEnums.class");
 const INERT_EXECUTOR: &[u8] = include_bytes!("jdk/library/InertExecutor.class");
@@ -6989,17 +7095,20 @@ const INERT_EXECUTOR: &[u8] = include_bytes!("jdk/library/InertExecutor.class");
 /// Whether the JAR opens a file stream or extends a `java.io` stream, which the server's file
 /// objects do not serve: it then gets the frontend's streams.
 fn uses_streams(parsed: &[ClassFile<'_>]) -> bool {
-    const OPENED: [&str; 4] = [
+    const OPENED: [&str; 6] = [
         "java/io/FileInputStream",
         "java/io/FileOutputStream",
         "java/io/InputStreamReader",
         "java/io/OutputStreamWriter",
+        "java/io/StringWriter",
+        "java/util/zip/ZipInputStream",
     ];
-    const EXTENDED: [&str; 4] = [
+    const EXTENDED: [&str; 5] = [
         "java/io/Reader",
         "java/io/Writer",
         "java/io/InputStream",
         "java/io/OutputStream",
+        "java/util/zip/ZipInputStream",
     ];
     parsed.iter().any(|class| {
         class
@@ -7808,7 +7917,7 @@ fn compile_woven(
                 parsed.push(class);
             }
         }
-        if uses_streams(&parsed) {
+        if mixins::stream_calls(&mut parsed) || uses_streams(&parsed) {
             for bytes in STREAM_MODELS {
                 let class = cafebabe::parse_class(bytes)?;
                 if !parsed.iter().any(|other| other.this_class == class.this_class) {
@@ -7834,6 +7943,7 @@ fn compile_woven(
         for base in mixins::collection_bases(&mut parsed) {
             let bytes = match base {
                 "pumpkin/library/LinkedListBase" => LINKED_LIST_BASE,
+                "pumpkin/library/HashMapBase" => HASH_MAP_BASE,
                 _ => LINKED_HASH_SET_BASE,
             };
             if !parsed.iter().any(|class| &*class.this_class == base) {
@@ -8059,28 +8169,42 @@ fn compile_woven(
     emitter.pattern_id = plain.ids[strings::PATTERN];
     emitter.iterator_id = plain.ids[collections::ITERATOR];
     emitter.other_list_ids = collections::OTHER_LISTS.map(|list| plain.ids[list]);
-    // `getSimpleName` of nested classes, as `InnerClasses` names them; "" when anonymous.
-    let simple: HashMap<String, String> = parsed
-        .iter()
-        .filter_map(|class| {
-            class
-                .attributes
-                .iter()
-                .find_map(|attribute| match &attribute.data {
-                    cafebabe::attributes::AttributeData::InnerClasses(entries) => entries
-                        .iter()
-                        .find(|entry| *entry.inner_class_info == *class.this_class)
-                        .map(|entry| {
-                            (
-                                class.this_class.to_string(),
-                                entry.inner_name.as_deref().unwrap_or("").to_owned(),
-                            )
-                        }),
-                    _ => None,
-                })
-        })
-        .collect();
-    emitter.class_helpers = Some(emitter.class_helpers(&plain, &simple)?);
+    let mut class_meta: HashMap<String, objects::ClassMeta> = HashMap::new();
+    for class in &parsed {
+        let simple = class
+            .attributes
+            .iter()
+            .find_map(|attribute| match &attribute.data {
+                cafebabe::attributes::AttributeData::InnerClasses(entries) => entries
+                    .iter()
+                    .find(|entry| *entry.inner_class_info == *class.this_class)
+                    .map(|entry| entry.inner_name.as_deref().unwrap_or("").to_owned()),
+                _ => None,
+            });
+        let enclosing = class.attributes.iter().any(|attribute| {
+            matches!(
+                attribute.data,
+                cafebabe::attributes::AttributeData::EnclosingMethod { .. }
+            )
+        });
+        class_meta.insert(
+            class.this_class.to_string(),
+            objects::ClassMeta {
+                simple,
+                enclosing,
+                is_interface: class
+                    .access_flags
+                    .contains(cafebabe::ClassAccessFlags::INTERFACE),
+                is_enum: class
+                    .access_flags
+                    .contains(cafebabe::ClassAccessFlags::ENUM),
+                is_synthetic: class
+                    .access_flags
+                    .contains(cafebabe::ClassAccessFlags::SYNTHETIC),
+            },
+        );
+    }
+    emitter.class_helpers = Some(emitter.class_helpers(&plain, &class_meta)?);
     let locales = emitter.module.declare_anonymous_data(false, false)?;
     let mut bytes = Vec::new();
     for index in 0..library::LOCALES.len() as i64 {
@@ -8779,5 +8903,468 @@ mod tests {
             &[3f64.to_bits() as i64, 4f64.to_bits() as i64],
         );
         assert_eq!((status, f64::from_bits(bits as u64)), (0, 25.0));
+    }
+
+    #[test]
+    fn differential_charsequence_superinterface_and_reader() {
+        use crate::aot::general_runtime::{
+            GeneralModule, HostSlot, handle_of, in_one_arena, object_array, read_string, string,
+            wrap,
+        };
+        use std::io::{Read, Write};
+        use std::sync::{Arc, Mutex};
+        use zip::write::SimpleFileOptions;
+
+        let dir = tempfile::tempdir().unwrap();
+        let src_dir = dir.path().join("src");
+        let cls_dir = dir.path().join("classes");
+        std::fs::create_dir_all(&src_dir).unwrap();
+        std::fs::create_dir_all(&cls_dir).unwrap();
+
+        let utf8_file = dir.path().join("utf8.txt");
+        std::fs::write(&utf8_file, "café ñ\n").unwrap();
+
+        let zip_file = dir.path().join("sample.zip");
+        {
+            let file = std::fs::File::create(&zip_file).unwrap();
+            let mut zw = zip::ZipWriter::new(file);
+            zw.start_file("inner.txt", SimpleFileOptions::default()).unwrap();
+            zw.write_all(b"zipped-ok").unwrap();
+            zw.finish().unwrap();
+        }
+        let copy_out = dir.path().join("res-copy.txt");
+        let zip_out = dir.path().join("zip-copy.txt");
+
+        let java_src = r##"
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.StringWriter;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardCopyOption;
+import java.text.DecimalFormat;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.function.Predicate;
+import java.util.zip.ZipEntry;
+import java.util.zip.ZipInputStream;
+
+public class DiffTest {
+    interface Base {
+        default String tag() { return "base-default"; }
+    }
+    interface Mid extends Base {}
+    static class Impl implements Mid {
+        String superTag() { return Mid.super.tag(); }
+    }
+    static class SubMap extends HashMap<String, Integer> {
+        private final String tag;
+        SubMap(String tag) { super(); this.tag = tag; }
+        String tag() { return tag; }
+        int superSize() { return super.size(); }
+        @Override public Integer getOrDefault(Object k, Integer d) { return super.getOrDefault(k, d); }
+        @Override public boolean remove(Object k, Object v) { return super.remove(k, v); }
+    }
+
+    static String inspectCharSeq(Object obj) {
+        StringBuilder out = new StringBuilder();
+        out.append(obj instanceof CharSequence).append('|');
+        CharSequence cs = (CharSequence) obj;
+        out.append(cs.length()).append('|');
+        out.append(cs.isEmpty()).append('|');
+        out.append(cs.charAt(1)).append('|');
+        out.append(cs.subSequence(1, 4).toString());
+        try {
+            cs.subSequence(0, 99);
+            out.append("|no-ex");
+        } catch (StringIndexOutOfBoundsException e) {
+            out.append("|siobe");
+        }
+        return out.toString();
+    }
+
+    static String readAll(File f) throws Exception {
+        StringBuilder s = new StringBuilder();
+        try (InputStreamReader r = new InputStreamReader(new FileInputStream(f))) {
+            int ch;
+            while ((ch = r.read()) != -1) {
+                s.append((char) ch);
+            }
+        }
+        return s.toString();
+    }
+
+    static String inspectClass(Class<?> c) {
+        Class<?> ct = c.getComponentType();
+        return c.getName()
+            + "|" + c.getSimpleName()
+            + "|" + c.getCanonicalName()
+            + "|" + c.isAnonymousClass()
+            + "|" + c.isLocalClass()
+            + "|" + c.isArray()
+            + "|" + (ct == null ? "null" : ct.getName())
+            + "|" + c.isInterface()
+            + "|" + c.isPrimitive();
+    }
+
+    public static String runAll(String utf8Path, String zipPath, String resOut, String zipOut) throws Exception {
+        StringBuilder sb = new StringBuilder();
+        sb.append(inspectCharSeq("hello")).append('\n');
+        sb.append(inspectCharSeq(new StringBuilder("world"))).append('\n');
+        CharSequence emp = "";
+        CharSequence esb = new StringBuilder();
+        sb.append(emp.isEmpty()).append('|').append(esb.isEmpty()).append('|').append(((CharSequence) "").length()).append('\n');
+        sb.append(new Impl().superTag()).append('\n');
+        sb.append(readAll(new File(utf8Path)));
+
+        Path resTarget = Paths.get(resOut);
+        try (InputStream in = DiffTest.class.getResourceAsStream("/res.txt")) {
+            long n = Files.copy(in, resTarget, StandardCopyOption.REPLACE_EXISTING);
+            sb.append("res=").append(n).append(':').append(readAll(resTarget.toFile())).append('\n');
+        }
+
+        Path zipTarget = Paths.get(zipOut);
+        try (ZipInputStream zin = new ZipInputStream(new FileInputStream(new File(zipPath)))) {
+            ZipEntry entry = zin.getNextEntry();
+            long n = Files.copy(zin, zipTarget, StandardCopyOption.REPLACE_EXISTING);
+            sb.append("zip=").append(entry.getName()).append('|').append(entry.isDirectory())
+              .append('|').append(n).append(':').append(readAll(zipTarget.toFile())).append('\n');
+        }
+        try (BufferedReader br = new BufferedReader(new InputStreamReader(new FileInputStream(new File(utf8Path)), StandardCharsets.UTF_8), 1024);
+             StringWriter sw = new StringWriter()) {
+            char[] buf = new char[4];
+            int r;
+            while ((r = br.read(buf, 0, buf.length)) != -1) {
+                sw.write(buf, 0, r);
+            }
+            sb.append("sw=").append(sw.toString());
+        }
+        sb.append("prim=").append(int.class.isPrimitive())
+          .append('|').append(void.class.isPrimitive())
+          .append('|').append(String.class.isPrimitive())
+          .append('|').append(Void.class.isPrimitive()).append('\n');
+        class Local {}
+        Object anon = new Base() {};
+        sb.append("cls0=").append(inspectClass(DiffTest.class)).append('\n');
+        sb.append("cls1=").append(inspectClass(Impl.class)).append('\n');
+        sb.append("cls2=").append(inspectClass(Base.class)).append('\n');
+        sb.append("cls3=").append(inspectClass(anon.getClass())).append('\n');
+        sb.append("cls4=").append(inspectClass(Local.class)).append('\n');
+        sb.append("cls5=").append(inspectClass(int.class)).append('\n');
+
+        ArrayList<String> al = new ArrayList<>();
+        al.add("a"); al.add("b"); al.add("c"); al.add("d");
+        List<String> imm = List.of("a", "b", "c", "d");
+        sb.append("sub=").append(al.subList(1, 3).size()).append('|').append(al.subList(1, 3).get(1))
+          .append('|').append(imm.subList(1, 3).get(0)).append('|').append(imm.subList(2, 2).size());
+        try { al.subList(-1, 2); sb.append("|no-oob"); } catch (IndexOutOfBoundsException e) { sb.append("|oob"); }
+        try { al.subList(3, 1); sb.append("|no-iae"); } catch (IllegalArgumentException e) { sb.append("|iae"); }
+        sb.append('\n');
+
+        sb.append("hash=").append(Integer.hashCode(42))
+          .append('|').append(Boolean.hashCode(true))
+          .append('|').append(Boolean.hashCode(false))
+          .append('|').append(Long.hashCode(1234567890123L))
+          .append('|').append(Double.hashCode(3.5))
+          .append('|').append(Float.hashCode(2.5f)).append('\n');
+
+        sb.append("lib=").append(Integer.compareUnsigned(-1, 1))
+          .append('|').append(Long.compareUnsigned(-1L, 1L))
+          .append('|').append(Math.toRadians(180.0))
+          .append('|').append(Math.toDegrees(Math.PI)).append('\n');
+
+        sb.append("sbobj=").append((Object) "abc").append((Object) null).append((Object) Integer.valueOf(7)).append('\n');
+        try (FileInputStream fis = new FileInputStream(new File(utf8Path))) {
+            sb.append("bytes=").append(fis.readAllBytes().length).append('\n');
+        }
+        SubMap sub = new SubMap("tag");
+        sub.put("a", 1);
+        sub.put("b", 2);
+        WeakHashMap<String, String> weak = new WeakHashMap<>();
+        weak.put("w", "v");
+        Map<String, String> dbl = new HashMap<String, String>() {{ put("dk", "dv"); }};
+        sb.append("submap=").append(sub.tag()).append('|').append(sub.superSize()).append('|')
+          .append(sub.getOrDefault("a", 9)).append('|').append(sub.getOrDefault("z", 9)).append('|')
+          .append(sub.remove("a", 99)).append('|').append(sub.remove("a", 1)).append('|')
+          .append(sub.keySet().size()).append('|').append(sub.entrySet().size()).append('|')
+          .append(sub.values().size()).append('|').append(weak.get("w")).append('|')
+          .append(dbl.get("dk")).append('\n');
+
+        Predicate<Integer> gt2 = x -> x > 2;
+        Predicate<Integer> lt6 = x -> x < 6;
+        Predicate<Integer> combined = gt2.and(lt6).or(x -> x == 10).negate();
+        DecimalFormat df = new DecimalFormat("#.##");
+        ExecutorService exec = Executors.newSingleThreadExecutor(r -> new Thread(r));
+        exec.shutdown();
+        boolean term = exec.awaitTermination(1, TimeUnit.SECONDS);
+        ConcurrentHashMap<String, Integer> cmap = new ConcurrentHashMap<>();
+        cmap.put("x", 3);
+        cmap.put("y", 4);
+        int[] sum = {0};
+        cmap.forEachValue(1L, v -> sum[0] += v);
+        sb.append("batch=").append(combined.test(4)).append('|').append(combined.test(10)).append('|').append(combined.test(1))
+          .append('|').append(df.format(Float.valueOf(12.345f))).append('|').append(df.format(Float.valueOf(2.0f)))
+          .append('|').append(term).append('|').append(sum[0]).append('\n');
+        return sb.toString();
+    }
+
+    public static void main(String[] args) throws Exception {
+        System.out.println(runAll(args[0], args[1], args[2], args[3]));
+    }
+}
+"##;
+
+        let java_path = src_dir.join("DiffTest.java");
+        std::fs::write(&java_path, java_src).unwrap();
+
+        let java_bin = std::env::var_os("PUMPKIN_JAVA")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| std::path::PathBuf::from("java"));
+        let javac_bin = java_bin.with_file_name("javac");
+
+        let compile = std::process::Command::new(&javac_bin)
+            .arg("-d")
+            .arg(&cls_dir)
+            .arg(&java_path)
+            .output()
+            .unwrap();
+        assert!(
+            compile.status.success(),
+            "javac failed: {}",
+            String::from_utf8_lossy(&compile.stderr)
+        );
+        std::fs::write(cls_dir.join("res.txt"), "resource-payload").unwrap();
+
+        let jvm = std::process::Command::new(&java_bin)
+            .arg("-Duser.language=en")
+            .arg("-Duser.country=US")
+            .arg("-cp")
+            .arg(&cls_dir)
+            .arg("DiffTest")
+            .arg(&utf8_file)
+            .arg(&zip_file)
+            .arg(&copy_out)
+            .arg(&zip_out)
+            .output()
+            .unwrap();
+        assert!(
+            jvm.status.success(),
+            "java failed: {}",
+            String::from_utf8_lossy(&jvm.stderr)
+        );
+        let jvm_out = String::from_utf8(jvm.stdout).unwrap();
+        let _ = std::fs::remove_file(&copy_out);
+        let _ = std::fs::remove_file(&zip_out);
+
+        let jar_path = dir.path().join("diff.jar");
+        {
+            let file = std::fs::File::create(&jar_path).unwrap();
+            let mut zip = zip::ZipWriter::new(file);
+            for entry in std::fs::read_dir(&cls_dir).unwrap() {
+                let entry = entry.unwrap();
+                let name = entry.file_name().to_string_lossy().into_owned();
+                zip.start_file(name, SimpleFileOptions::default()).unwrap();
+                zip.write_all(&std::fs::read(entry.path()).unwrap()).unwrap();
+            }
+            zip.finish().unwrap();
+        }
+
+        let cache = dir.path().join("cache");
+        let (mod_dir, _) = crate::aot::general_cached(&jar_path, &cache, &[]).unwrap();
+
+        let paths: Arc<Mutex<Vec<Option<String>>>> = Arc::new(Mutex::new(vec![None]));
+        let streams: Arc<Mutex<Vec<Option<Vec<u8>>>>> = Arc::new(Mutex::new(Vec::new()));
+        let offsets: Arc<Mutex<Vec<usize>>> = Arc::new(Mutex::new(Vec::new()));
+        let zips: Arc<Mutex<Vec<Option<(Vec<u8>, usize, Option<(String, bool, Vec<u8>)>)>>>> =
+            Arc::new(Mutex::new(Vec::new()));
+        let printed = Arc::new(Mutex::new(String::new()));
+        let jar_for_res = jar_path.clone();
+
+        let paths_c = paths.clone();
+        let streams_c = streams.clone();
+        let offsets_c = offsets.clone();
+        let zips_c = zips.clone();
+        let printed_c = printed.clone();
+
+        let module = GeneralModule::load(
+            &mod_dir,
+            Box::new(move |slot: &HostSlot, receiver: Option<u64>, args: &[i64]| {
+                let class = slot.class.rsplit('/').next().unwrap_or(&slot.class);
+                match (class, slot.name.as_str()) {
+                    ("System", "static.out") => Some(wrap(u64::MAX - 2)),
+                    ("PrintStream", "println") => {
+                        let line = read_string(args[0])?;
+                        let mut out = printed_c.lock().unwrap();
+                        out.push_str(&line);
+                        out.push('\n');
+                        Some(0)
+                    }
+                    ("File", "<init>") => {
+                        let p = read_string(args[0])?;
+                        let mut guard = paths_c.lock().unwrap();
+                        let id = guard.len() as u64;
+                        guard.push(Some(p));
+                        Some(wrap(id))
+                    }
+                    ("File", "toPath") => Some(wrap(receiver?)),
+                    ("Paths", "get") => {
+                        let p = read_string(args[0])?;
+                        let mut guard = paths_c.lock().unwrap();
+                        let id = guard.len() as u64;
+                        guard.push(Some(p));
+                        Some(wrap(id))
+                    }
+                    ("Path", "toFile") => Some(wrap(receiver?)),
+                    ("StandardCopyOption", "static.REPLACE_EXISTING") => Some(wrap(u64::MAX - 1)),
+                    ("StandardCopyOption" | "CopyOption", "instanceof") => {
+                        Some(i64::from(receiver == Some(u64::MAX - 1)))
+                    }
+                    ("StandardCharsets", "static.UTF_8") => Some(wrap(u64::MAX - 3)),
+                    ("Charset", "name") if receiver == Some(u64::MAX - 3) => Some(string("UTF-8")),
+                    ("HostFiles", "openFile") => {
+                        let h = handle_of(args[0])? as usize;
+                        let p = paths_c.lock().unwrap().get(h)?.clone()?;
+                        let bytes = std::fs::read(p).ok()?;
+                        let mut sg = streams_c.lock().unwrap();
+                        let mut og = offsets_c.lock().unwrap();
+                        let id = sg.len() as i64;
+                        sg.push(Some(bytes));
+                        og.push(0);
+                        Some(id)
+                    }
+                    ("HostFiles", "openResource") => {
+                        let res_path = read_string(args[1])?;
+                        let name = res_path.trim_start_matches('/');
+                        let file = std::fs::File::open(&jar_for_res).ok()?;
+                        let mut archive = zip::ZipArchive::new(file).ok()?;
+                        let mut entry = archive.by_name(name).ok()?;
+                        let mut bytes = Vec::new();
+                        entry.read_to_end(&mut bytes).ok()?;
+                        let mut sg = streams_c.lock().unwrap();
+                        let mut og = offsets_c.lock().unwrap();
+                        let id = sg.len() as i64;
+                        sg.push(Some(bytes));
+                        og.push(0);
+                        Some(id)
+                    }
+                    ("HostFiles", "readChunk") => {
+                        let id = args[0] as usize;
+                        let max = (args[1] as usize).min(65_536);
+                        let sg = streams_c.lock().unwrap();
+                        let mut og = offsets_c.lock().unwrap();
+                        let bytes = sg.get(id)?.as_ref()?;
+                        let start = *og.get(id)?;
+                        let end = (start + max).min(bytes.len());
+                        *og.get_mut(id)? = end;
+                        let latin1: String =
+                            bytes[start..end].iter().map(|&b| char::from(b)).collect();
+                        Some(string(&latin1))
+                    }
+                    ("HostFiles", "copyStream") => {
+                        let sid = args[0] as usize;
+                        let th = handle_of(args[1])? as usize;
+                        let target = paths_c.lock().unwrap().get(th)?.clone()?;
+                        let sg = streams_c.lock().unwrap();
+                        let mut og = offsets_c.lock().unwrap();
+                        let bytes = sg.get(sid)?.as_ref()?;
+                        let start = *og.get(sid)?;
+                        let slice = &bytes[start..];
+                        std::fs::write(target, slice).ok()?;
+                        *og.get_mut(sid)? = bytes.len();
+                        Some(slice.len() as i64)
+                    }
+                    ("HostFiles", "closeStream") => {
+                        let id = args[0] as usize;
+                        if let Some(s) = streams_c.lock().unwrap().get_mut(id) {
+                            *s = None;
+                        }
+                        Some(0)
+                    }
+                    ("HostFiles", "openZip") => {
+                        let sid = args[0] as usize;
+                        let bytes = streams_c.lock().unwrap().get_mut(sid)?.take()?;
+                        let mut zg = zips_c.lock().unwrap();
+                        let id = zg.len() as i64;
+                        zg.push(Some((bytes, 0, None)));
+                        Some(id)
+                    }
+                    ("HostFiles", "nextZipEntry") => {
+                        let zid = args[0] as usize;
+                        let mut zg = zips_c.lock().unwrap();
+                        let (bytes, next_idx, cur) = zg.get_mut(zid)?.as_mut()?;
+                        *cur = None;
+                        let mut archive =
+                            zip::ZipArchive::new(std::io::Cursor::new(bytes.as_slice())).ok()?;
+                        if *next_idx >= archive.len() {
+                            return Some(0);
+                        }
+                        let mut entry = archive.by_index(*next_idx).ok()?;
+                        *next_idx += 1;
+                        let name = entry.name().to_owned();
+                        let is_dir = entry.is_dir();
+                        let mut body = Vec::new();
+                        entry.read_to_end(&mut body).ok()?;
+                        *cur = Some((name.clone(), is_dir, body));
+                        Some(string(&name))
+                    }
+                    ("HostFiles", "zipEntryIsDirectory") => {
+                        let zid = args[0] as usize;
+                        let zg = zips_c.lock().unwrap();
+                        let is_dir = zg
+                            .get(zid)?
+                            .as_ref()?
+                            .2
+                            .as_ref()
+                            .is_some_and(|e| e.1);
+                        Some(i64::from(is_dir))
+                    }
+                    ("HostFiles", "copyZipEntry") => {
+                        let zid = args[0] as usize;
+                        let th = handle_of(args[1])? as usize;
+                        let target = paths_c.lock().unwrap().get(th)?.clone()?;
+                        let zg = zips_c.lock().unwrap();
+                        let body = &zg.get(zid)?.as_ref()?.2.as_ref()?.2;
+                        std::fs::write(target, body).ok()?;
+                        Some(body.len() as i64)
+                    }
+                    ("HostFiles", "closeZip") => {
+                        let zid = args[0] as usize;
+                        if let Some(z) = zips_c.lock().unwrap().get_mut(zid) {
+                            *z = None;
+                        }
+                        Some(0)
+                    }
+                    _ => None,
+                }
+            }),
+        )
+        .unwrap();
+
+        let status = in_one_arena(|| {
+            let a0 = string(utf8_file.to_str().unwrap());
+            let a1 = string(zip_file.to_str().unwrap());
+            let a2 = string(copy_out.to_str().unwrap());
+            let a3 = string(zip_out.to_str().unwrap());
+            let args_arr = object_array(&[a0, a1, a2, a3]);
+            let (status, _) = module
+                .call("DiffTest", "main", "([Ljava/lang/String;)V", &[args_arr])
+                .unwrap();
+            status
+        });
+        assert_eq!(status, 0, "AOT status was {status}");
+        let aot_out = printed.lock().unwrap().clone();
+        assert_eq!(aot_out, jvm_out);
     }
 }

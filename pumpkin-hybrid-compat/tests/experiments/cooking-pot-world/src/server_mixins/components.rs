@@ -24,12 +24,13 @@ pub(super) enum Codec {
     Opaque,
 }
 
-/// A stream codec: `VAR_INT`, `DOUBLE` or `StreamCodec.unit`.
+/// A stream codec: `VAR_INT`, `DOUBLE`, `StreamCodec.unit` or a mod's `(encoder, decoder)`.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Stream {
     VarInt,
     Double,
     Unit,
+    Mod(i64, i64),
 }
 
 /// A component type being built, then built: its codecs and, once registered, its slot.
@@ -171,6 +172,13 @@ pub(super) fn serve(
         ("ByteBufCodecs", "static.VAR_INT") => Some(stream(Stream::VarInt)),
         ("ByteBufCodecs", "static.DOUBLE") => Some(stream(Stream::Double)),
         ("StreamCodec", "unit") => Some(stream(Stream::Unit)),
+        ("StreamCodec", "of" | "ofMember") if arguments.len() == 2 => {
+            pumpkin_hybrid_compat::aot::general_runtime::retain();
+            Some(add(Object::StreamCodec(Stream::Mod(arguments[0], arguments[1]))))
+        }
+        ("StreamCodec", "instanceof") => {
+            Some(i64::from(matches!(this, Some(Object::StreamCodec(_)))))
+        }
         ("BuiltInRegistries", "static.DATA_COMPONENT_TYPE") => Some(constant(
             Object::BuiltInRegistry("minecraft:data_component_type"),
             |known| {
@@ -184,16 +192,28 @@ pub(super) fn serve(
             let (namespace, path) = (read_string(arguments[0])?, read_string(arguments[1])?);
             Some(add(Object::Identifier(format!("{namespace}:{path}"))))
         })(),
-        // `Identifier.parse`: `minecraft` without a namespace; an invalid one, which vanilla
-        // throws for, is left to the module to refuse.
-        ("Identifier", "parse") => (|| {
-            let text = read_string(arguments[0])?;
-            let (namespace, path) = text.split_once(':').unwrap_or(("minecraft", &text));
+        // `Identifier.parse` / `tryParse` / `tryBuild`: `minecraft` without a namespace;
+        // `parse` refuses invalid ids while `try*` returns `null` (0) as vanilla does.
+        ("Identifier", "parse" | "tryParse" | "tryBuild") => (|| {
             let valid = |s: &str, extra: &str| {
-                s.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || "_.-".contains(c) || extra.contains(c))
+                s.chars().all(|c| {
+                    c.is_ascii_lowercase()
+                        || c.is_ascii_digit()
+                        || "_.-".contains(c)
+                        || extra.contains(c)
+                })
             };
-            (valid(namespace, "") && valid(path, "/"))
-                .then(|| add(Object::Identifier(format!("{namespace}:{path}"))))
+            let parsed = if arguments.len() == 2 {
+                let (ns, path) = (read_string(arguments[0])?, read_string(arguments[1])?);
+                (valid(&ns, "") && valid(&path, "/"))
+                    .then(|| add(Object::Identifier(format!("{ns}:{path}"))))
+            } else {
+                let text = read_string(arguments[0])?;
+                let (ns, path) = text.split_once(':').unwrap_or(("minecraft", &text));
+                (valid(ns, "") && valid(path, "/"))
+                    .then(|| add(Object::Identifier(format!("{ns}:{path}"))))
+            };
+            if name == "parse" { parsed } else { parsed.or(Some(0)) }
         })(),
         // `Registry.register(registry, id, value)`: a component type takes its slot.
         ("Registry", "register") if arguments.len() == 3 => (|| {
@@ -218,7 +238,7 @@ pub(super) fn serve(
                 (Some(Codec::Double), _) | (None, Some(Stream::Double)) => ModCodec::Double,
                 (Some(Codec::Unit), _) | (None, Some(Stream::Unit)) => ModCodec::Unit,
                 (None, Some(Stream::VarInt)) => ModCodec::Int { min: i32::MIN },
-                (None, None) | (Some(Codec::Opaque), _) => return None,
+                (None, None) | (None, Some(Stream::Mod(..))) | (Some(Codec::Opaque), _) => return None,
             };
             let slot = register(
                 &id,

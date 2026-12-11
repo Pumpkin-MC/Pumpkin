@@ -1140,8 +1140,33 @@ pub(super) enum ClassCall {
     Of,
     Name,
     SimpleName,
+    CanonicalName,
     /// `desiredAssertionStatus`: the module runs as a JVM without `-ea` does, so `false`.
     AssertionStatus,
+    IsPrimitive,
+    IsAnonymous,
+    IsLocal,
+    IsArray,
+    ComponentType,
+    IsInterface,
+    IsEnum,
+    IsSynthetic,
+}
+
+const FLAG_PRIMITIVE: u8 = 1 << 0;
+const FLAG_ANONYMOUS: u8 = 1 << 1;
+const FLAG_LOCAL: u8 = 1 << 2;
+const FLAG_INTERFACE: u8 = 1 << 3;
+const FLAG_ENUM: u8 = 1 << 4;
+const FLAG_SYNTHETIC: u8 = 1 << 5;
+
+#[derive(Default)]
+pub(super) struct ClassMeta {
+    pub(super) simple: Option<String>,
+    pub(super) enclosing: bool,
+    pub(super) is_interface: bool,
+    pub(super) is_enum: bool,
+    pub(super) is_synthetic: bool,
 }
 
 pub(super) fn class_call(member: &MemberRef<'_>) -> Option<ClassCall> {
@@ -1153,7 +1178,16 @@ pub(super) fn class_call(member: &MemberRef<'_>) -> Option<ClassCall> {
         (_, "getClass", "()Ljava/lang/Class;") => Some(ClassCall::Of),
         (CLASS, "getName", "()Ljava/lang/String;") => Some(ClassCall::Name),
         (CLASS, "getSimpleName", "()Ljava/lang/String;") => Some(ClassCall::SimpleName),
+        (CLASS, "getCanonicalName", "()Ljava/lang/String;") => Some(ClassCall::CanonicalName),
         (CLASS, "desiredAssertionStatus", "()Z") => Some(ClassCall::AssertionStatus),
+        (CLASS, "isPrimitive", "()Z") => Some(ClassCall::IsPrimitive),
+        (CLASS, "isAnonymousClass", "()Z") => Some(ClassCall::IsAnonymous),
+        (CLASS, "isLocalClass", "()Z") => Some(ClassCall::IsLocal),
+        (CLASS, "isArray", "()Z") => Some(ClassCall::IsArray),
+        (CLASS, "getComponentType", "()Ljava/lang/Class;") => Some(ClassCall::ComponentType),
+        (CLASS, "isInterface", "()Z") => Some(ClassCall::IsInterface),
+        (CLASS, "isEnum", "()Z") => Some(ClassCall::IsEnum),
+        (CLASS, "isSynthetic", "()Z") => Some(ClassCall::IsSynthetic),
         _ => None,
     }
 }
@@ -1163,19 +1197,20 @@ pub(super) fn class_literal(name: &str, plain: &Plain) -> bool {
     plain.ids.contains_key(name) && !SHARED.contains(&name)
 }
 
-/// The class table, `getClass(object, status)` and `name(class, simple, status)`.
+/// The class table, `getClass(object, status)` and `name(class, mode, status)`.
 pub(super) struct ClassHelpers {
     pub(super) table: cranelift_module::DataId,
     get_class: FuncId,
     name: FuncId,
+    flags: cranelift_module::DataId,
 }
 
 impl Emitter<'_> {
-    /// `simple` holds `getSimpleName` of the JAR's nested classes, from `InnerClasses`.
+    /// `meta` holds `InnerClasses`, `EnclosingMethod`, and access flags for each class.
     pub(super) fn class_helpers(
         &mut self,
         plain: &Plain,
-        simple: &HashMap<String, String>,
+        meta: &HashMap<String, ClassMeta>,
     ) -> Result<ClassHelpers> {
         let count = plain.ids.values().copied().max().unwrap_or(0) + 1;
         let class_id = plain.ids[CLASS];
@@ -1188,25 +1223,73 @@ impl Emitter<'_> {
         let mut description = cranelift_module::DataDescription::new();
         description.define(bytes.into_boxed_slice());
         self.module.define_data(table, &description)?;
+        const PRIMITIVES: [&str; 9] = [
+            "byte", "short", "int", "long", "float", "double", "boolean", "char", "void",
+        ];
+        let mut flag_bytes = vec![0_u8; count as usize];
         let shared: Vec<i64> = SHARED.iter().map(|name| plain.ids[*name]).collect();
         // Names of the classes the JVM names the same way: not lambdas, which are hidden.
         let mut names = Vec::new();
         for (name, &id) in &plain.ids {
+            let class_meta = meta.get(name);
+            let is_anonymous = class_meta.and_then(|m| m.simple.as_deref()) == Some("");
+            let is_local = class_meta.is_some_and(|m| m.enclosing) && !is_anonymous;
+            let mut bits = 0_u8;
+            if PRIMITIVES.contains(&name.as_str()) {
+                bits |= FLAG_PRIMITIVE;
+            }
+            if is_anonymous {
+                bits |= FLAG_ANONYMOUS;
+            }
+            if is_local {
+                bits |= FLAG_LOCAL;
+            }
+            if class_meta.is_some_and(|m| m.is_interface) {
+                bits |= FLAG_INTERFACE;
+            }
+            if class_meta.is_some_and(|m| m.is_enum) {
+                bits |= FLAG_ENUM;
+            }
+            if class_meta.is_some_and(|m| m.is_synthetic) {
+                bits |= FLAG_SYNTHETIC;
+            }
+            if let Some(slot) = flag_bytes.get_mut(id as usize) {
+                *slot = bits;
+            }
             if SHARED.contains(&name.as_str()) || name.contains("$$Lambda$") {
                 continue;
             }
-            let full: Vec<u16> = name.replace('/', ".").encode_utf16().collect();
-            let short = simple.get(name).cloned().unwrap_or_else(|| {
-                let tail = name.rsplit('/').next().unwrap_or(name);
-                if name.starts_with("java/") {
-                    tail.rsplit('$').next().unwrap_or(tail).to_owned()
-                } else {
-                    tail.to_owned()
-                }
-            });
+            let full_str = name.replace('/', ".");
+            let full: Vec<u16> = full_str.encode_utf16().collect();
+            let short = class_meta
+                .and_then(|m| m.simple.clone())
+                .unwrap_or_else(|| {
+                    let tail = name.rsplit('/').next().unwrap_or(name);
+                    if name.starts_with("java/") {
+                        tail.rsplit('$').next().unwrap_or(tail).to_owned()
+                    } else {
+                        tail.to_owned()
+                    }
+                });
             let short: Vec<u16> = short.encode_utf16().collect();
-            names.push((id, self.literal_data(&full)?, self.literal_data(&short)?));
+            let canonical = if is_anonymous || is_local {
+                None
+            } else {
+                let canon_u16: Vec<u16> = full_str.replace('$', ".").encode_utf16().collect();
+                Some(self.literal_data(&canon_u16)?)
+            };
+            names.push((
+                id,
+                self.literal_data(&full)?,
+                self.literal_data(&short)?,
+                canonical,
+            ));
         }
+        let flags = self.module.declare_anonymous_data(false, false)?;
+        flag_bytes.resize(flag_bytes.len().next_multiple_of(8), 0);
+        let mut flags_description = cranelift_module::DataDescription::new();
+        flags_description.define(flag_bytes.into_boxed_slice());
+        self.module.define_data(flags, &flags_description)?;
         let pointer = types::I64;
         let get_class = {
             let mut context = self.module.make_context();
@@ -1272,11 +1355,12 @@ impl Emitter<'_> {
             context.func.name = UserFuncName::user(0, id.as_u32());
             let globals: Vec<_> = names
                 .iter()
-                .map(|&(class, full, short)| {
+                .map(|&(class, full, short, canonical)| {
                     (
                         class,
                         self.module.declare_data_in_func(full, &mut context.func),
                         self.module.declare_data_in_func(short, &mut context.func),
+                        canonical.map(|data| self.module.declare_data_in_func(data, &mut context.func)),
                     )
                 })
                 .collect();
@@ -1287,7 +1371,9 @@ impl Emitter<'_> {
             b.append_block_params_for_function_params(entry);
             b.switch_to_block(entry);
             let params = b.block_params(entry).to_vec();
-            let (class_object, simple, status) = (params[0], params[1], params[2]);
+            let (class_object, mode, status) = (params[0], params[1], params[2]);
+            let is_short = b.ins().icmp_imm_s(IntCC::Equal, mode, 1);
+            let is_canonical = b.ins().icmp_imm_s(IntCC::Equal, mode, 2);
             let class = b
                 .ins()
                 .load(types::I64, MemFlagsData::new(), class_object, 8);
@@ -1295,18 +1381,23 @@ impl Emitter<'_> {
             let fallback = b.create_block();
             let blocks: Vec<_> = globals
                 .iter()
-                .map(|&(class, full, short)| {
+                .map(|&(class, full, short, canonical)| {
                     let block = b.create_block();
                     switch.set_entry(class as u128, block);
-                    (block, full, short)
+                    (block, full, short, canonical)
                 })
                 .collect();
             switch.emit(&mut b, class, fallback);
-            for (block, full, short) in blocks {
+            for (block, full, short, canonical) in blocks {
                 b.switch_to_block(block);
                 let full = b.ins().symbol_value(types::I64, full);
                 let short = b.ins().symbol_value(types::I64, short);
-                let chosen = b.ins().select(simple, short, full);
+                let canonical = match canonical {
+                    Some(data) => b.ins().symbol_value(types::I64, data),
+                    None => b.ins().iconst(types::I64, 0),
+                };
+                let chosen = b.ins().select(is_short, short, full);
+                let chosen = b.ins().select(is_canonical, canonical, chosen);
                 b.ins().return_(&[chosen]);
             }
             b.switch_to_block(fallback);
@@ -1324,6 +1415,7 @@ impl Emitter<'_> {
             table,
             get_class,
             name,
+            flags,
         })
     }
 
@@ -1337,22 +1429,54 @@ impl Emitter<'_> {
     ) -> Result<()> {
         let this = stack.pop().ok_or("pila vacía")?;
         super::null_check(b, status, result, this);
-        if call == ClassCall::AssertionStatus {
-            super::propagate(b, status, result);
-            stack.push(b.ins().iconst(types::I32, 0));
-            return Ok(());
+        match call {
+            ClassCall::AssertionStatus | ClassCall::IsArray => {
+                super::propagate(b, status, result);
+                stack.push(b.ins().iconst(types::I32, 0));
+                return Ok(());
+            }
+            ClassCall::ComponentType => {
+                super::propagate(b, status, result);
+                stack.push(b.ins().iconst(types::I64, 0));
+                return Ok(());
+            }
+            _ => {}
         }
         let helpers = self.class_helpers.as_ref().ok_or("clases")?;
+        let flag_mask = match call {
+            ClassCall::IsPrimitive => Some(FLAG_PRIMITIVE),
+            ClassCall::IsAnonymous => Some(FLAG_ANONYMOUS),
+            ClassCall::IsLocal => Some(FLAG_LOCAL),
+            ClassCall::IsInterface => Some(FLAG_INTERFACE),
+            ClassCall::IsEnum => Some(FLAG_ENUM),
+            ClassCall::IsSynthetic => Some(FLAG_SYNTHETIC),
+            _ => None,
+        };
+        if let Some(mask) = flag_mask {
+            let class_id = b.ins().load(types::I64, MemFlagsData::new(), this, 8);
+            let flags_gv = self.module.declare_data_in_func(helpers.flags, b.func);
+            let base = b.ins().symbol_value(types::I64, flags_gv);
+            let addr = b.ins().iadd(base, class_id);
+            let byte = b.ins().uload8(types::I32, MemFlagsData::new(), addr, 0);
+            let masked = b.ins().band_imm_u(byte, i64::from(mask));
+            let is_set = b.ins().icmp_imm_s(IntCC::NotEqual, masked, 0);
+            super::propagate(b, status, result);
+            stack.push(b.ins().uextend(types::I32, is_set));
+            return Ok(());
+        }
         let (get_class, name) = (helpers.get_class, helpers.name);
         let found = if call == ClassCall::Of {
             let get_class = self.module.declare_func_in_func(get_class, b.func);
             b.ins().call(get_class, &[this, status])
         } else {
             let name = self.module.declare_func_in_func(name, b.func);
-            let simple = b
-                .ins()
-                .iconst(types::I64, i64::from(call == ClassCall::SimpleName));
-            b.ins().call(name, &[this, simple, status])
+            let mode_val = match call {
+                ClassCall::SimpleName => 1,
+                ClassCall::CanonicalName => 2,
+                _ => 0,
+            };
+            let mode = b.ins().iconst(types::I64, mode_val);
+            b.ins().call(name, &[this, mode, status])
         };
         let value = b.inst_results(found)[0];
         super::propagate(b, status, result);

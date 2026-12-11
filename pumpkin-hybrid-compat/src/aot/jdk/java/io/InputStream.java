@@ -30,5 +30,29 @@ public abstract class InputStream implements Closeable {
         return read(buffer, 0, buffer.length);
     }
 
+    public byte[] readAllBytes() throws IOException {
+        byte[] buf = new byte[4096];
+        int total = 0;
+        for (;;) {
+            if (total == buf.length) {
+                byte[] grown = new byte[buf.length * 2];
+                for (int i = 0; i < total; i++) {
+                    grown[i] = buf[i];
+                }
+                buf = grown;
+            }
+            int n = read(buf, total, buf.length - total);
+            if (n == -1) {
+                break;
+            }
+            total += n;
+        }
+        byte[] exact = new byte[total];
+        for (int i = 0; i < total; i++) {
+            exact[i] = buf[i];
+        }
+        return exact;
+    }
+
     public void close() throws IOException {}
 }

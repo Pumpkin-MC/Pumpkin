@@ -72,6 +72,7 @@ pub(super) enum CollectionCall {
     /// `getFirst` and `getLast` of `SequencedCollection`.
     GetFirst,
     GetLast,
+    SubList,
 }
 
 impl CollectionCall {
@@ -83,6 +84,7 @@ impl CollectionCall {
             Self::Add => (&[Kind::Ref], Kind::Int),
             Self::Get | Self::Remove => (&[Kind::Int], Kind::Ref),
             Self::Set => (&[Kind::Int, Kind::Ref], Kind::Ref),
+            Self::SubList => (&[Kind::Int, Kind::Int], Kind::Ref),
             Self::Size | Self::IsEmpty | Self::HasNext => (&[], Kind::Int),
             Self::Iterator | Self::Next | Self::GetFirst | Self::GetLast => (&[], Kind::Ref),
             Self::Contains | Self::IndexOf | Self::RemoveObject => (&[Kind::Ref], Kind::Int),
@@ -193,6 +195,7 @@ pub(super) fn collection_call(
             ("remove", "(I)Ljava/lang/Object;") if class != "java/util/Collection" => C::Remove,
             ("getFirst", "()Ljava/lang/Object;") if class != "java/util/Collection" => C::GetFirst,
             ("getLast", "()Ljava/lang/Object;") if class != "java/util/Collection" => C::GetLast,
+            ("subList", "(II)Ljava/util/List;") if class != "java/util/Collection" => C::SubList,
             _ => return None,
         },
         _ => return None,
@@ -779,6 +782,59 @@ impl Emitter<'_> {
                 let elements = b.ins().load(types::I64, flags(), this, ELEMENTS);
                 let at = slot(b, elements, index);
                 Some(b.ins().load(types::I64, flags(), at, 0))
+            }
+            // shortcut: subList returns an independent ArrayList copy rather than a backed view;
+            // model a backed SubList view if a mod mutates a subList expecting parent updates.
+            C::SubList => {
+                let size = b.ins().load(types::I64, flags(), this, SIZE);
+                let from = b.ins().sextend(types::I64, arguments[0]);
+                let to = b.ins().sextend(types::I64, arguments[1]);
+                let neg_from = b.ins().icmp_imm_s(IntCC::SignedLessThan, from, 0);
+                let past_to = b.ins().icmp(IntCC::SignedGreaterThan, to, size);
+                let oob = b.ins().bor(neg_from, past_to);
+                fail_if(b, oob, status, result, INDEX_OUT_OF_BOUNDS);
+                let inverted = b.ins().icmp(IntCC::SignedGreaterThan, from, to);
+                fail_if(b, inverted, status, result, ILLEGAL_ARGUMENT);
+                let len = b.ins().isub(to, from);
+                let default_cap = b.ins().iconst(types::I64, DEFAULT_CAPACITY);
+                let small = b
+                    .ins()
+                    .icmp_imm_s(IntCC::SignedLessThan, len, DEFAULT_CAPACITY);
+                let cap = b.ins().select(small, default_cap, len);
+                let elem_bytes = b.ins().imul_imm_s(cap, 8);
+                let elem_bytes = b.ins().iadd_imm_s(elem_bytes, i64::from(ARRAY_HEADER));
+                let dst_elements = super::allocate(b, arena, status, result, elem_bytes);
+                let cap_i32 = b.ins().ireduce(types::I32, cap);
+                b.ins().store(flags(), cap_i32, dst_elements, 0);
+                let tag = b.ins().iconst(types::I32, Element::Ref as i64 + 1);
+                b.ins().store(flags(), tag, dst_elements, 4);
+                let src_elements = b.ins().load(types::I64, flags(), this, ELEMENTS);
+                let head = b.create_block();
+                let i = b.append_block_param(head, types::I64);
+                let body = b.create_block();
+                let copied = b.create_block();
+                let zero = b.ins().iconst(types::I64, 0);
+                b.ins().jump(head, &[zero.into()]);
+                b.switch_to_block(head);
+                let more = b.ins().icmp(IntCC::SignedLessThan, i, len);
+                b.ins().brif(more, body, &[], copied, &[]);
+                b.switch_to_block(body);
+                let src_idx = b.ins().iadd(from, i);
+                let src_at = slot(b, src_elements, src_idx);
+                let val = b.ins().load(types::I64, flags(), src_at, 0);
+                let dst_at = slot(b, dst_elements, i);
+                b.ins().store(flags(), val, dst_at, 0);
+                let next = b.ins().iadd_imm_s(i, 1);
+                b.ins().jump(head, &[next.into()]);
+                b.switch_to_block(copied);
+                let list_bytes = b.ins().iconst(types::I64, i64::from(LIST_BYTES));
+                let sub = super::allocate(b, arena, status, result, list_bytes);
+                let class = b.ins().iconst(types::I64, self.map_ids.list);
+                b.ins().store(flags(), class, sub, 0);
+                b.ins().store(flags(), dst_elements, sub, ELEMENTS);
+                b.ins().store(flags(), len, sub, SIZE);
+                b.ins().store(flags(), zero, sub, MODS);
+                Some(sub)
             }
             C::IsEmpty => {
                 let size = b.ins().load(types::I64, flags(), this, SIZE);

@@ -2,7 +2,7 @@
 //! receivers, kept for the networking stage, and what Pumpkin has no counterpart of yet
 //! (points of interest, villager trades, game rules, command argument types).
 
-use super::{Object, add, constant};
+use super::{Object, add, argument, constant};
 use pumpkin_hybrid_compat::aot::general_runtime::retain;
 use std::sync::{Mutex, PoisonError};
 
@@ -27,7 +27,22 @@ fn inert() -> i64 {
 
 pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[i64]) -> Option<Option<i64>> {
     let answer = match (class, name) {
-        // `PayloadTypeRegistry.playS2C()` and `playC2S()`, then `register(type, codec)`.
+        // `CustomPacketPayload.Type(id)` and `PayloadTypeRegistry.playS2C()` / `playC2S()`.
+        ("CustomPacketPayload$Type", "<init>") => {
+            let Some(Object::Identifier(id)) = argument(arguments[0]) else {
+                return Some(None);
+            };
+            Some(add(Object::PayloadType(id)))
+        }
+        ("CustomPacketPayload$Type", "id") => {
+            let Some(Object::PayloadType(id)) = this else {
+                return Some(None);
+            };
+            Some(add(Object::Identifier(id)))
+        }
+        ("CustomPacketPayload$Type", "instanceof") => {
+            Some(i64::from(matches!(this, Some(Object::PayloadType(_)))))
+        }
         ("PayloadTypeRegistry", "playS2C" | "playC2S") => {
             let to_client = name == "playS2C";
             Some(constant(Object::PayloadRegistry(to_client), move |known| {
@@ -88,6 +103,29 @@ pub(super) fn serve(class: &str, name: &str, this: Option<Object>, arguments: &[
         ("GameRuleRegistry", "register") => Some(inert()),
         ("GameRuleFactory", _) => Some(inert()),
         ("ArgumentTypeRegistry", "registerArgumentType") => Some(0),
+        ("SingletonArgumentInfo", "contextFree") => Some(inert()),
+        ("ResourceManagerHelper", "get") => Some(inert()),
+        ("ResourceManagerHelper", "registerReloadListener") => Some(0),
+        ("ResourcePackActivationType", "static.NORMAL" | "static.DEFAULT_ENABLED" | "static.ALWAYS_ENABLED") => Some(inert()),
+        ("ResourceManagerHelperImpl" | "ResourceManagerHelper", "registerBuiltinResourcePack") => Some(1),
+        ("GameRules$BooleanValue", "create") => Some(inert()),
+        ("DecoratedPotPattern" | "SensorType" | "MemoryModuleType", "<init>") => Some(inert()),
+        ("DecoratedPotPattern" | "SensorType" | "MemoryModuleType", "instanceof") => {
+            Some(i64::from(matches!(this, Some(Object::Inert))))
+        }
+        ("Activity", "<init>") => {
+            let name = pumpkin_hybrid_compat::aot::general_runtime::read_string(arguments[0])?;
+            Some(add(Object::Activity(name)))
+        }
+        ("Activity", "getName") => {
+            let Some(Object::Activity(name)) = this else {
+                return Some(None);
+            };
+            Some(pumpkin_hybrid_compat::aot::general_runtime::string(&name))
+        }
+        ("Activity", "instanceof") => {
+            Some(i64::from(matches!(this, Some(Object::Activity(_)))))
+        }
         _ => return None,
     };
     Some(answer)

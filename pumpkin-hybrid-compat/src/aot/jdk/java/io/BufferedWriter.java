@@ -11,6 +11,16 @@ public class BufferedWriter extends Writer {
         this.out = out;
     }
 
+    public BufferedWriter(Writer out, int sz) {
+        if (sz <= 0) {
+            throw new IllegalArgumentException("Buffer size <= 0");
+        }
+        if (out == null) {
+            throw new NullPointerException();
+        }
+        this.out = out;
+    }
+
     @Override
     public void write(char[] buffer, int offset, int length) throws IOException {
         out.write(buffer, offset, length);

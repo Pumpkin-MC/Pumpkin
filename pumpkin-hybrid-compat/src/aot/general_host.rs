@@ -57,7 +57,7 @@ pub(super) const MINECRAFT_HOST: &[&str] = &[
 /// The JDK's file types, the loggers Minecraft ships and Brigadier's futures, the server's in
 /// a mod compiled against Minecraft's types: the server reads and writes the files, keeps the
 /// log and completes the suggestions.
-const SERVER_FILES: [&str; 31] = [
+const SERVER_FILES: [&str; 34] = [
     // The file primitives under the frontend's own `java.io` streams.
     "pumpkin/library/HostFiles",
     // What the library's models ask of the server's entities.
@@ -76,6 +76,8 @@ const SERVER_FILES: [&str; 31] = [
     "java/io/Reader",
     "java/io/Writer",
     "java/nio/file/Files",
+    "java/nio/file/CopyOption",
+    "java/nio/file/StandardCopyOption",
     "java/nio/file/LinkOption",
     "java/nio/file/OpenOption",
     "java/io/BufferedReader",
@@ -93,9 +95,10 @@ const SERVER_FILES: [&str; 31] = [
     "org/apache/logging/log4j/Logger",
     "org/slf4j/LoggerFactory",
     "org/slf4j/Logger",
-    // A Bukkit plugin's logger and its levels.
+    // A Bukkit plugin's logger, its levels, and JUL handlers (e.g. GraalLogger).
     "java/util/logging/Logger",
     "java/util/logging/Level",
+    "java/util/logging/Handler",
     // What a command's suggestion provider returns to Brigadier.
     "java/util/concurrent/CompletableFuture",
 ];
