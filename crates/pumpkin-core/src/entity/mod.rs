@@ -3215,41 +3215,55 @@ impl Entity {
 
         let world = self.world.load();
 
-        for x in min.0.x..=max.0.x {
-            for y in min.0.y..=max.0.y {
-                for z in min.0.z..=max.0.z {
-                    let pos = BlockPos::new(x, y, z);
-                    let state_id = world.get_block_state_id(&pos);
-                    if state_id.is_vanilla() && !state_id.to_state().is_liquid() {
-                        continue;
-                    }
-                    let (fluid, state) = Fluid::fluid_state_of(state_id);
+        let mut process_fluid_block = |pos: BlockPos, state_id| {
+            let (fluid, state) = Fluid::fluid_state_of(state_id);
+            if fluid.id == Fluid::EMPTY.id {
+                return;
+            }
+            let surface_y =
+                f64::from(world.get_fluid_height(&pos, fluid, &state)) + f64::from(pos.0.y);
 
-                    if fluid.id != Fluid::EMPTY.id {
-                        let surface_y =
-                            f64::from(world.get_fluid_height(&pos, fluid, &state)) + f64::from(y);
+            if surface_y >= bounding_box.min.y {
+                let marginal_height = surface_y - entity_box.min.y;
+                let i = usize::from(fluid.matches_type(&Fluid::LAVA));
 
-                        if surface_y >= bounding_box.min.y {
-                            let marginal_height = surface_y - entity_box.min.y;
-                            let i = usize::from(fluid.matches_type(&Fluid::LAVA));
+                fluid_height[i] = fluid_height[i].max(marginal_height);
+                in_fluid[i] = true;
 
-                            fluid_height[i] = fluid_height[i].max(marginal_height);
-                            in_fluid[i] = true;
+                if !is_pushed {
+                    touched.insert(fluid.to_flowing());
+                    return;
+                }
 
-                            if !is_pushed {
-                                touched.insert(fluid.to_flowing());
-                                continue;
-                            }
+                let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
+                if fluid_height[i] < 0.4 {
+                    fluid_velo = fluid_velo * fluid_height[i];
+                }
 
-                            let mut fluid_velo = world.get_fluid_velocity(pos, fluid, &state);
-                            if fluid_height[i] < 0.4 {
-                                fluid_velo = fluid_velo * fluid_height[i];
-                            }
+                fluid_push[i] += fluid_velo;
+                fluid_n[i] += 1;
+                touched.insert(fluid.to_flowing());
+            }
+        };
 
-                            fluid_push[i] += fluid_velo;
-                            fluid_n[i] += 1;
-                            touched.insert(fluid.to_flowing());
+        if let Some(Some((fluid_blocks, fluid_count))) =
+            world.scan_single_chunk_blocks::<16>(min, max, false, |state_id| {
+                state_id.is_vanilla() && !state_id.to_state().is_liquid()
+            })
+        {
+            for &(pos, state_id) in &fluid_blocks[..fluid_count] {
+                process_fluid_block(pos, state_id);
+            }
+        } else {
+            for x in min.0.x..=max.0.x {
+                for y in min.0.y..=max.0.y {
+                    for z in min.0.z..=max.0.z {
+                        let pos = BlockPos::new(x, y, z);
+                        let state_id = world.get_block_state_id(&pos);
+                        if state_id.is_vanilla() && !state_id.to_state().is_liquid() {
+                            continue;
                         }
+                        process_fluid_block(pos, state_id);
                     }
                 }
             }

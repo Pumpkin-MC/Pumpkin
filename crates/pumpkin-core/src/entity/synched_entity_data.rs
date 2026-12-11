@@ -1,5 +1,10 @@
+use std::cell::RefCell;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+
+thread_local! {
+    static CANONICAL_SCRATCH: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
 use bytes::BufMut;
 use pumpkin_data::meta_data_type::MetaDataType;
@@ -17,7 +22,9 @@ pub trait ErasedSerializer: Send + Sync {
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError>;
 
-    fn write_canonical(&self, index: TrackedId, r#type: MetaDataType) -> Vec<u8>;
+    fn write_canonical(&self, index: TrackedId, r#type: MetaDataType) -> Box<[u8]>;
+
+    fn write_canonical_into(&self, index: TrackedId, r#type: MetaDataType, buf: &mut Vec<u8>);
 }
 
 struct SerializerHolder<T> {
@@ -38,18 +45,23 @@ impl<T: MetadataSerializer + Clone + Send + Sync + 'static> ErasedSerializer
         meta.write(writer, version)
     }
 
-    fn write_canonical(&self, index: TrackedId, r#type: MetaDataType) -> Vec<u8> {
+    fn write_canonical(&self, index: TrackedId, r#type: MetaDataType) -> Box<[u8]> {
         let mut buf = Vec::new();
+        self.write_canonical_into(index, r#type, &mut buf);
+        buf.into_boxed_slice()
+    }
+
+    fn write_canonical_into(&self, index: TrackedId, r#type: MetaDataType, buf: &mut Vec<u8>) {
+        buf.clear();
         let meta = Metadata::new_raw(index, r#type, &self.value);
-        let _ = meta.write(&mut buf, &JavaMinecraftVersion::V_26_3);
-        buf
+        let _ = meta.write(buf, &JavaMinecraftVersion::V_26_3);
     }
 }
 
 pub struct DataItem {
     pub tracked: TrackedData,
     pub serializer: Box<dyn ErasedSerializer>,
-    pub canonical_bytes: Vec<u8>,
+    pub canonical_bytes: Box<[u8]>,
     pub dirty: bool,
     pub is_default: bool,
 }
@@ -129,35 +141,38 @@ impl SynchedEntityData {
         force: bool,
     ) -> bool {
         let holder = SerializerHolder { value };
-        let new_canonical = holder.write_canonical(tracked.id, tracked.r#type);
+        CANONICAL_SCRATCH.with(|scratch| {
+            let mut scratch = scratch.borrow_mut();
+            holder.write_canonical_into(tracked.id, tracked.r#type, &mut scratch);
 
-        let mut items = self
-            .items
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(item) = items.iter_mut().find(|item| item.tracked == tracked) {
-            if item.canonical_bytes == new_canonical {
-                if force {
-                    item.dirty = true;
-                    self.is_dirty.store(true, Ordering::Release);
+            let mut items = self
+                .items
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some(item) = items.iter_mut().find(|item| item.tracked == tracked) {
+                if *item.canonical_bytes == *scratch {
+                    if force {
+                        item.dirty = true;
+                        self.is_dirty.store(true, Ordering::Release);
+                    }
+                    return false;
                 }
-                return false;
+                item.canonical_bytes = scratch.as_slice().into();
+                item.serializer = Box::new(holder);
+                item.dirty = true;
+                item.is_default = false;
+            } else {
+                items.push(DataItem {
+                    tracked,
+                    serializer: Box::new(holder),
+                    canonical_bytes: scratch.as_slice().into(),
+                    dirty: true,
+                    is_default: false,
+                });
             }
-            item.canonical_bytes = new_canonical;
-            item.serializer = Box::new(holder);
-            item.dirty = true;
-            item.is_default = false;
-        } else {
-            items.push(DataItem {
-                tracked,
-                serializer: Box::new(holder),
-                canonical_bytes: new_canonical,
-                dirty: true,
-                is_default: false,
-            });
-        }
-        self.is_dirty.store(true, Ordering::Release);
-        true
+            self.is_dirty.store(true, Ordering::Release);
+            true
+        })
     }
 
     /// Whether any value changed since the last [`Self::clear_dirty`].
