@@ -31,6 +31,7 @@ use super::{
     palette::{BiomePalette, BlockPalette},
 };
 pub mod anvil;
+pub mod legacy;
 pub mod linear;
 pub mod pump;
 mod zstd;
@@ -1065,7 +1066,7 @@ impl ChunkData {
             )));
         }
 
-        let _data_version = buf.get_i32();
+        let remap = legacy::remap_for(buf.get_i32());
         let x_pos = buf.get_i32();
         let z_pos = buf.get_i32();
         if x_pos != position.x || z_pos != position.y {
@@ -1136,8 +1137,8 @@ impl ChunkData {
         let mut sky_lights = Vec::with_capacity(section_count);
 
         for _ in 0..section_count {
-            block_palettes.push(BlockPalette::read_pump_binary(&mut buf)?);
-            biome_palettes.push(BiomePalette::read_pump_binary(&mut buf)?);
+            block_palettes.push(BlockPalette::read_pump_binary(&mut buf, remap)?);
+            biome_palettes.push(BiomePalette::read_pump_binary(&mut buf, remap)?);
 
             if !buf.has_remaining() {
                 return Err(ChunkParsingError::ErrorDeserializingChunk(
@@ -1199,6 +1200,7 @@ impl ChunkData {
             let delay = buf.get_u8();
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
+            let raw_id = remap.map_or(raw_id, |remap| remap.block(raw_id));
             if let Ok(priority) = TickPriority::try_from(priority)
                 && let Some(block_id) = BlockId::new(raw_id)
             {
@@ -1230,6 +1232,7 @@ impl ChunkData {
             let delay = buf.get_u8();
             let priority = i32::from(buf.get_i8());
             let raw_id = buf.get_u16();
+            let raw_id = remap.map_or(raw_id, |remap| remap.fluid(raw_id));
             if let Ok(priority) = TickPriority::try_from(priority)
                 && let Some(fluid) = Fluid::from_id(raw_id)
             {

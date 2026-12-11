@@ -11,6 +11,7 @@ use crate::chunk::{
     ChunkData, ChunkReadingError, ChunkWritingError,
     format::{
         anvil::{AnvilRegion, CHUNK_COUNT, REGION_SIZE},
+        legacy,
         linear::LinearV2File,
         pump::{PUMP_CHUNK_MAGIC, PumpFile},
     },
@@ -330,6 +331,66 @@ pub fn convert_folder(
     })
 }
 
+fn upgrade_pump_region(path: &Path, region: Vector2<i32>) -> Result<usize, ChunkConversionError> {
+    let mut file = PumpFile::open(path, region)?;
+    let mut upgraded = Vec::new();
+    for index in 0..CHUNK_COUNT {
+        let Some(raw) = file.read_chunk(index)? else {
+            continue;
+        };
+        let payload = PumpFile::decode_chunk(raw)?;
+        let Some(data_version) = payload
+            .strip_prefix(&PUMP_CHUNK_MAGIC)
+            .and_then(|rest| rest.get(1..5))
+            .map(|bytes| i32::from_be_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
+        else {
+            continue;
+        };
+        if legacy::remap_for(data_version).is_none() {
+            continue;
+        }
+        let chunk_pos = Vector2::new(
+            region.x * REGION_SIZE as i32 + (index % REGION_SIZE) as i32,
+            region.y * REGION_SIZE as i32 + (index / REGION_SIZE) as i32,
+        );
+        let chunk = ChunkData::internal_from_pump_bytes(&payload, chunk_pos)
+            .map_err(ChunkReadingError::ParsingError)?;
+        upgraded.push((
+            index,
+            PumpFile::encode_chunk(chunk.internal_to_pump_bytes(), &())?,
+        ));
+    }
+    let count = upgraded.len();
+    for (index, chunk) in upgraded {
+        file.stage_chunk(index, chunk);
+    }
+    if file.has_staged() {
+        file.flush(true).map_err(ChunkWritingError::IoError)?;
+    }
+    Ok(count)
+}
+
+fn upgrade_pump_folder(folder: &Path) -> Result<ConversionStats, ChunkConversionError> {
+    let mut regions = Vec::new();
+    for entry in std::fs::read_dir(folder)? {
+        let entry = entry?;
+        if let Some((region, RegionFormat::Pump)) =
+            entry.file_name().to_str().and_then(parse_region_file_name)
+        {
+            regions.push((entry.path(), region));
+        }
+    }
+    let counts: Result<Vec<usize>, ChunkConversionError> = regions
+        .into_par_iter()
+        .map(|(path, region)| upgrade_pump_region(&path, region))
+        .collect();
+    let counts = counts?;
+    Ok(ConversionStats {
+        regions_converted: counts.iter().filter(|&&count| count > 0).count(),
+        chunks_converted: counts.into_iter().sum(),
+    })
+}
+
 /// Discovers all dimension folders under `root_folder` (both 26.2 `dimensions/<ns>/<name>` and
 /// legacy root/`DIM-1`/`DIM1`) and converts their `region/` and `entities/` directories to
 /// `target`.
@@ -361,6 +422,9 @@ pub fn convert_world(
             let folder = dim_folder.join(subfolder);
             if folder.is_dir() {
                 total.add(convert_folder(&folder, target, remove_source)?);
+                if matches!(target, ChunkConfig::Pump) {
+                    total.add(upgrade_pump_folder(&folder)?);
+                }
             }
         }
     }
@@ -450,6 +514,46 @@ mod tests {
             AnvilRegion::decode_chunk(reopened.read_chunk(511).unwrap().unwrap()).unwrap(),
             payload_b
         );
+    }
+
+    #[test]
+    fn convert_world_upgrades_26_3_pump_chunks() {
+        use pumpkin_data::{Block, BlockStateId};
+
+        let dir = TempDir::new().unwrap();
+        let region_dir = dir.path().join("region");
+        std::fs::create_dir_all(&region_dir).unwrap();
+        let coords = Vector2::new(0, 0);
+
+        let chunk = ChunkData::empty_sync(0, 0);
+        let cactus_26_3 = BlockStateId::new_or_air(8599);
+        chunk.section.set_block_absolute_y(1, 64, 1, cactus_26_3);
+        let mut payload = chunk.internal_to_pump_bytes().to_vec();
+        payload[5..9].copy_from_slice(&5023i32.to_be_bytes());
+
+        let path = region_dir.join(PumpFile::file_name(coords));
+        let mut pump = PumpFile::open(&path, coords).unwrap();
+        pump.stage_chunk(
+            0,
+            PumpFile::encode_chunk(Bytes::from(payload), &()).unwrap(),
+        );
+        pump.flush(true).unwrap();
+        drop(pump);
+
+        let stats = convert_world(dir.path(), &ChunkConfig::Pump, true).unwrap();
+        assert_eq!(stats.chunks_converted, 1);
+
+        let pump = PumpFile::open(&path, coords).unwrap();
+        let payload = PumpFile::decode_chunk(pump.read_chunk(0).unwrap().unwrap()).unwrap();
+        drop(pump);
+        let upgraded = ChunkData::internal_from_pump_bytes(&payload, coords).unwrap();
+        assert_eq!(
+            upgraded.section.get_block_absolute_y(1, 64, 1),
+            Some(Block::CACTUS.default_state.id)
+        );
+
+        let stats = convert_world(dir.path(), &ChunkConfig::Pump, true).unwrap();
+        assert_eq!(stats.chunks_converted, 0);
     }
 
     #[test]
