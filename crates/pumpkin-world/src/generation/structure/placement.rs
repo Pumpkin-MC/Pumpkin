@@ -11,8 +11,9 @@ use pumpkin_util::{
     },
 };
 use rayon::prelude::*;
+use rustc_hash::FxHashMap;
 use std::f64::consts::PI;
-use std::sync::{Arc, Once, OnceLock};
+use std::sync::{Arc, Once, OnceLock, RwLock};
 
 use crate::biome::{BiomeSupplier, MultiNoiseBiomeSupplier};
 use crate::generation::noise::router::{
@@ -25,6 +26,38 @@ use super::structures::StructurePosition;
 
 type StrongholdChunks = Option<Vec<(i32, i32)>>;
 type CachedStructureStart = Arc<OnceLock<Option<StructurePosition>>>;
+type StructureStartKey = (StructureKeys, i32, i32);
+
+/// Maximum structure starts per generation in the 2-generation swap cache (up to 2x live).
+/// Structure starts are deterministic from `(seed, cx, cz)`, so cold entries can be evicted.
+const MAX_HOT_STRUCTURE_STARTS: usize = 4_096;
+
+#[derive(Default)]
+struct BoundedStructureStartCache {
+    hot: FxHashMap<StructureStartKey, CachedStructureStart>,
+    warm: FxHashMap<StructureStartKey, CachedStructureStart>,
+}
+
+impl BoundedStructureStartCache {
+    fn get_or_insert(&mut self, key: StructureStartKey) -> CachedStructureStart {
+        if let Some(cached) = self.hot.get(&key) {
+            return Arc::clone(cached);
+        }
+        if let Some(cached) = self.warm.remove(&key) {
+            if self.hot.len() >= MAX_HOT_STRUCTURE_STARTS {
+                self.warm = std::mem::take(&mut self.hot);
+            }
+            self.hot.insert(key, Arc::clone(&cached));
+            return cached;
+        }
+        if self.hot.len() >= MAX_HOT_STRUCTURE_STARTS {
+            self.warm = std::mem::take(&mut self.hot);
+        }
+        let start = Arc::new(OnceLock::new());
+        self.hot.insert(key, Arc::clone(&start));
+        start
+    }
+}
 
 /// stronghold lookup.
 pub enum StrongholdLayout<'a> {
@@ -52,7 +85,7 @@ pub struct GlobalStructureCache {
     /// A jigsaw structure's placement is fully determined by its start chunk and the
     /// world seed, so it is computed once here instead of being recomputed for every
     /// surrounding chunk whose structure references overlap it.
-    structure_starts: OnceLock<DashMap<(StructureKeys, i32, i32), CachedStructureStart>>,
+    structure_starts: OnceLock<RwLock<BoundedStructureStartCache>>,
 }
 
 struct StrongholdJob {
@@ -205,12 +238,24 @@ impl GlobalStructureCache {
         chunk_z: i32,
         compute: impl FnOnce() -> Option<StructurePosition>,
     ) -> Option<StructurePosition> {
-        let cache = self.structure_starts.get_or_init(DashMap::new);
+        let cache = self.structure_starts.get_or_init(Default::default);
         let cache_key = (key, chunk_x, chunk_z);
-        let start = cache.get(&cache_key).map_or_else(
-            || cache.entry(cache_key).or_default().value().clone(),
-            |cached| cached.value().clone(),
-        );
+        let start = {
+            let guard = cache
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            guard
+                .hot
+                .get(&cache_key)
+                .or_else(|| guard.warm.get(&cache_key))
+                .cloned()
+        };
+        let start = start.unwrap_or_else(|| {
+            cache
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get_or_insert(cache_key)
+        });
         start.get_or_init(compute).clone()
     }
 
