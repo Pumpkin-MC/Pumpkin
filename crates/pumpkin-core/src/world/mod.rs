@@ -2320,17 +2320,22 @@ impl World {
         let block_entity_count = block_entities.len();
 
         let t_be = std::time::Instant::now();
-        let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
-            .iter()
-            .cloned()
-            .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
-        other_block_entities.par_chunks(16).for_each(|batch| {
+        let tick_batch = |batch: &[Arc<dyn BlockEntity>]| {
             for be in batch {
                 be.tick(self);
             }
-        });
-        // Moving blocks push entities, so they tick one at a time like vanilla.
-        self.moving_blocks.tick(self, moving_blocks);
+        };
+        if self.moving_blocks.is_empty() {
+            block_entities.par_chunks(16).for_each(tick_batch);
+        } else {
+            let (moving_blocks, other_block_entities): (Vec<_>, Vec<_>) = block_entities
+                .iter()
+                .cloned()
+                .partition(|be| MovingBlocks::is_moving_block(be.as_ref()));
+            other_block_entities.par_chunks(16).for_each(tick_batch);
+            // Moving blocks push entities, so they tick one at a time like vanilla.
+            self.moving_blocks.tick(self, moving_blocks);
+        }
         // Drained after all ticks, so changes (hopper -> chest) land in the same tick.
         self.flush_comparator_updates(&block_entities);
         self.flush_dirty_block_entities(&block_entities);
