@@ -39,13 +39,17 @@ impl ReplaceDiskPredicateExt for ReplaceDiskPredicate {
                     stripped == block.name
                 })
             }
-            Self::MatchingFluids { offset, fluids } => {
+            Self::MatchingFluids {
+                offset,
+                fluids,
+                source_only,
+            } => {
                 let test_pos = pos.offset(*offset);
-                let (_, fluid) = world.get_block_and_fluid(&test_pos);
+                let (fluid, state) = world.get_fluid_and_fluid_state(&test_pos);
                 fluids.iter().any(|f| {
                     let stripped = f.strip_prefix("minecraft:").unwrap_or(f);
                     stripped == fluid.name
-                })
+                }) && (!source_only || state.is_source)
             }
             Self::Unobstructed => true,
             Self::AllOf(predicates) => predicates.iter().all(|p| p.test_world(world, pos)),

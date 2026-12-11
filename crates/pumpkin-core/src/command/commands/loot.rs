@@ -1,3 +1,4 @@
+use pumpkin_data::command_registry::context_key_set;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::translation;
@@ -650,7 +651,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("fish").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::FISHING,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .then(
@@ -686,7 +692,12 @@ fn add_sources(target: Target) -> Vec<LiteralArgumentBuilder> {
         literal("loot").then(
             argument(
                 "loot_table",
-                ClientParsed::new(IdStringArgumentType, JavaClientArgumentType::LootTable),
+                ClientParsed::new(
+                    IdStringArgumentType,
+                    JavaClientArgumentType::LootTable {
+                        context: context_key_set::CHEST,
+                    },
+                ),
             )
             .suggests(LootTableSuggestionProvider)
             .executes(LootExecutor {

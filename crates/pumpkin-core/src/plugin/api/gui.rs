@@ -25,7 +25,7 @@ impl PluginGui {
         match window_type {
             WindowType::Generic9x1 | WindowType::Generic3x3 | WindowType::Crafter3x3 => 9,
             WindowType::Generic9x2 => 18,
-            WindowType::Generic9x3 | WindowType::ShulkerBox => 27,
+            WindowType::Generic9x3 | WindowType::ShulkerBox | WindowType::Jukebox => 27,
             WindowType::Generic9x4 => 36,
             WindowType::Generic9x5 => 45,
             WindowType::Generic9x6 => 54,

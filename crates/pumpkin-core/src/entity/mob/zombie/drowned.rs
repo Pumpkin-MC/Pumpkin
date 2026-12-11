@@ -11,6 +11,7 @@ use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Hand;
 use pumpkin_util::math::position::BlockPos;
@@ -261,6 +262,11 @@ impl Mob for DrownedEntity {
         } else {
             Sound::EntityDrownedAmbient
         })
+    }
+
+    fn post_tick(&self) {
+        self.entity
+            .tick_freezing(self, &EntityType::ZOMBIE, WorldEvent::SoundDrownedToZombie);
     }
 
     fn finalize_spawn(

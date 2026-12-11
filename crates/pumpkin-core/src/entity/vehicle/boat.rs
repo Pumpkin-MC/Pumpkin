@@ -116,6 +116,12 @@ impl BoatEntity {
 }
 
 impl EntityBase for BoatEntity {
+    fn on_remove(&self, reason: crate::entity::RemovalReason) {
+        if let Some(container) = &self.inventory {
+            container.drop_on_removal(&self.vehicle.entity, reason);
+        }
+    }
+
     fn get_gravity(&self) -> f64 {
         super::DEFAULT_GRAVITY
     }
@@ -272,17 +278,6 @@ impl EntityBase for BoatEntity {
             let world = self.vehicle.entity.world.load();
             if world.level_info.load().game_rules.entity_drops {
                 let position = self.vehicle.entity.block_pos.load();
-                if let Some(container) = &self.inventory
-                    && container.claim_drops()
-                {
-                    container.unpack_loot(&crate::world::loot::LootContextParameters {
-                        world: Some(&world),
-                        position: Some(self.vehicle.entity.pos.load()),
-                        ..Default::default()
-                    });
-                    let inventory: Arc<dyn Inventory> = container.clone();
-                    world.scatter_inventory(&position, &inventory);
-                }
                 if let Some(item) =
                     Item::from_registry_key(self.vehicle.entity.entity_type.resource_name)
                 {
