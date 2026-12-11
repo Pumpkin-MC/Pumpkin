@@ -2552,7 +2552,7 @@ mod tests {
             .pos
             .store(Vector3::new(1.0, 64.0, 0.5));
         creative_a.get_entity().refresh_dimensions();
-        creative_a.gamemode.store(GameMode::Creative);
+        assert!(creative_a.set_gamemode(GameMode::Creative));
         survival_b
             .get_entity()
             .pos
@@ -2823,6 +2823,9 @@ mod tests {
         let idle_piglin = spawn_piglin(&world, 2.5)?;
         PiglinAi::update_activity(&idle_piglin);
         let (player, _stream) = java_sound_recipient(&srv, &world, "RaceBreaker")?;
+        player
+            .permission_lvl
+            .store(pumpkin_util::permission::PermissionLvl::Four);
         player.get_entity().pos.store(Vector3::new(2.5, 64.0, 2.5));
         let gold_pos = BlockPos::new(1, 64, 1);
         world.set_block_state(
