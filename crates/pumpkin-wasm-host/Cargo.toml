@@ -9,6 +9,16 @@ license.workspace = true
 [lib]
 doctest = false
 
+[features]
+fixtures = []
+
+[[bin]]
+name = "plugin-api-fixtures"
+path = "tests/plugin_api/prepare.rs"
+required-features = ["fixtures"]
+test = false
+bench = false
+
 [dependencies]
 pumpkin-core.workspace = true
 pumpkin-native-wit.workspace = true
@@ -20,6 +30,7 @@ tokio = { workspace = true, features = [
     "time",
 ] }
 tracing.workspace = true
+tempfile.workspace = true
 wasmtime = { workspace = true }
 wasmtime-wasi = { workspace = true }
 wasmtime-wasi-http = { workspace = true }
@@ -50,7 +61,6 @@ tracing-serde-structured = { workspace = true }
 wasm-encoder.workspace = true
 
 [dev-dependencies]
-tempfile.workspace = true
 wasm-encoder.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

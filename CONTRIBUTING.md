@@ -91,6 +91,13 @@ Note: Pumpkin's clippy settings are relatively strict, this can be frustrating b
 - **Working with Tokio and Rayon:**
   When dealing with CPU-intensive tasks, it's recommended to utilize Rayon's thread pool (`rayon::spawn`), parallel iterators, or similar mechanisms instead of the Tokio runtime. However, it's crucial to avoid blocking the Tokio runtime on Rayon calls. Instead, use asynchronous methods like `tokio::sync::mpsc` to transfer data between the two runtimes. Refer to `pumpkin_world::level::Level::fetch_chunks` for an example of this approach.
 
+### Plugin API tests
+
+When changing Wasm plugin API behavior, add a compiled guest fixture test. Run host
+tests through the production host, and check gameplay effects when an event can change
+them. See [Plugin API component tests](docs/PLUGIN_API_TESTING.md) for the fixtures,
+local commands, and CI reports.
+
 ### Mob AI
 
 Mob AI uses goals, selectors, navigation and movement controls, or the Brain's sensors, memories and behaviors. Start with the closest existing implementation and check the official source for the Minecraft version Pumpkin targets, including superclass methods and navigation or control overrides. Preserve vanilla's behavior, ordering and side effects. The Rust implementation does not have to use the same internal design as Java.
