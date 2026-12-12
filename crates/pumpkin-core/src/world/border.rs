@@ -199,6 +199,34 @@ impl Worldborder {
         self.is_within_bounds(x, z, 0.0)
     }
 
+    #[must_use]
+    pub fn distance_to_border(&self, x: f64, z: f64) -> f64 {
+        let half = self.new_diameter / 2.0;
+        let from_west = x - (self.center_x - half);
+        let from_east = (self.center_x + half) - x;
+        let from_north = z - (self.center_z - half);
+        let from_south = (self.center_z + half) - z;
+        from_west.min(from_east).min(from_north).min(from_south)
+    }
+
+    #[must_use]
+    pub fn no_border_collision(&self, x: f64, z: f64, bounding_box: &BoundingBox) -> bool {
+        let half = self.new_diameter / 2.0;
+        let x_size = bounding_box.max.x - bounding_box.min.x;
+        let z_size = bounding_box.max.z - bounding_box.min.z;
+        let margin = x_size.abs().max(z_size.abs()).max(1.0);
+        let is_inside_close_to_border = self.distance_to_border(x, z) < margin * 2.0
+            && x >= self.center_x - half - margin
+            && x < self.center_x + half + margin
+            && z >= self.center_z - half - margin
+            && z < self.center_z + half + margin;
+        !is_inside_close_to_border
+            || (bounding_box.min.x >= self.center_x - half
+                && bounding_box.max.x <= self.center_x + half
+                && bounding_box.min.z >= self.center_z - half
+                && bounding_box.max.z <= self.center_z + half)
+    }
+
     /// Vanilla `WorldBorder.isWithinBounds(AABB)`: checks half-open `[min, max)` border bounds.
     #[must_use]
     pub fn is_within_bounds_aabb(&self, bounding_box: &BoundingBox) -> bool {

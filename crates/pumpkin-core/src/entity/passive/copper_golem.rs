@@ -481,7 +481,9 @@ impl Mob for CopperGolemEntity {
             *last = Some(bolt_uuid);
             drop(last);
             let weather_state = self.get_weather_state();
-            if weather_state != WeatherState::Unaffected {
+            if weather_state != WeatherState::Unaffected
+                && self.next_weathering_tick.load(Ordering::Relaxed) != IGNORE_WEATHERING_TICK
+            {
                 self.next_weathering_tick
                     .store(UNSET_WEATHERING_TICK, Ordering::Relaxed);
                 self.set_weather_state(weather_state.previous().unwrap_or(weather_state));

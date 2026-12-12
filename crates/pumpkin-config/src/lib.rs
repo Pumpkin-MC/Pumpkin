@@ -286,6 +286,10 @@ pub struct BasicConfiguration {
     /// Set to 0 to disable spawn protection.
     #[toml(default = Self::default().spawn_protection)]
     pub spawn_protection: u32,
+    /// Contact details shown in the server list (vanilla `status-contact-details`).
+    /// Left out of the status response when empty.
+    #[toml(default = Self::default().status_contact_details)]
+    pub status_contact_details: String,
     /// Data packs a new world starts with, like vanilla's `initial-enabled-packs`.
     /// Add `minecart_improvements`, `redstone_experiments` or `trade_rebalance` to create an
     /// experimental world. Existing worlds keep the packs in their `level.dat`.
@@ -318,6 +322,7 @@ impl Default for BasicConfiguration {
             accepts_transfers: true,
             allow_flight: false,
             spawn_protection: 16,
+            status_contact_details: String::new(),
             initial_enabled_packs: vec!["vanilla".to_string()],
             initial_disabled_packs: Vec::new(),
         }

@@ -2,10 +2,10 @@ use std::sync::atomic::{AtomicI32, AtomicU8, Ordering};
 use std::sync::{Arc, Weak};
 
 use crossbeam::atomic::AtomicCell;
-use pumpkin_data::BlockDirection;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::{Block, BlockDirection};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CEntityPositionSync;
@@ -270,6 +270,7 @@ impl ShulkerEntity {
                         Vector3::new(0.0, 0.0, 0.0),
                         entity.yaw.load(),
                         entity.pitch.load(),
+                        entity.head_yaw.load(),
                         entity.on_ground.load(Ordering::Relaxed),
                     ),
                 );
@@ -339,7 +340,7 @@ impl Mob for ShulkerEntity {
         0.0
     }
 
-    fn mob_tick(&self, _caller: &dyn EntityBase) {
+    fn mob_tick(&self, caller: &dyn EntityBase) {
         let entity = &self.mob_entity.living_entity.entity;
 
         if !entity.is_alive() {
@@ -354,6 +355,17 @@ impl Mob for ShulkerEntity {
         let face = self.get_attach_face();
         if !self.can_stay_at(&pos, face) {
             self.find_new_attachment();
+        }
+
+        if self.get_attach_face() == BlockDirection::Down {
+            let below = entity.block_pos.load().down();
+            let world = entity.world.load_full();
+            let (block, state) = world.get_block_and_state(&below);
+            if block == &Block::BRITTLE_ICE {
+                world
+                    .block_registry
+                    .on_entity_step(block, &world, caller, &below, state, false);
+            }
         }
     }
 

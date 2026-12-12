@@ -54,7 +54,7 @@ pub struct Biome {
     /// Per-entity spawn cost budget entries, keyed by namespaced entity ID.
     #[serde(default)]
     spawn_costs: BTreeMap<String, SpawnCosts>,
-    /// Environment attributes; 26.3 stores natural mob spawns here.
+    /// Environment attributes; 26.4 stores natural mob spawns here.
     #[serde(default)]
     attributes: BTreeMap<String, Value>,
     /// Numeric registry ID assigned to this biome.
@@ -70,7 +70,7 @@ impl Biome {
             .map(|v| v as f32)
     }
 
-    /// Replaces the spawners and spawn costs with the ones from the 26.3
+    /// Replaces the spawners and spawn costs with the ones from the 26.4
     /// `natural_mob_spawns` attribute, panicking if the spawn list is malformed.
     fn apply_natural_mob_spawns(&mut self, name: &str) {
         if self.creature_spawn_probability.is_none() {
@@ -705,7 +705,7 @@ pub fn build() -> TokenStream {
             #[inline]
             #[must_use]
             pub const fn distance(&self, target: i64) -> i64 {
-                let above = target - self.max;
+                let above = target - self.max + 1;
                 let below = self.min - target;
                 if above > 0 {
                     above

@@ -143,7 +143,7 @@ mod tests {
         let mut bytes = Vec::new();
 
         packet
-            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_2)
+            .write_packet_data(&mut bytes, &JavaMinecraftVersion::V_26_4)
             .unwrap();
 
         let mut cursor = Cursor::new(bytes);
