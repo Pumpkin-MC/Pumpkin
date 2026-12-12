@@ -890,7 +890,7 @@ static inline void pumpkin_apply_snow_and_ice(const pumpkin_heightmap *heights, 
     for (uint32_t x = 0; x < 16u; ++x) {
         for (uint32_t z = 0; z < 16u; ++z) {
             int32_t h = heights->y[(x << 4) | z];
-            if (h >= snow_y && h >= sea_level && h >= min_y && h < max_y) {
+            if (h >= snow_y && h >= water_y && h >= min_y && h < max_y) {
                 /* One column scan per candidate; a full heightmap read scans all 256. */
                 if (pumpkin_get_top_y_by_kind((uint8_t)x, (uint8_t)z,
                                               PUMPKIN_HEIGHTMAP_WORLD_SURFACE) == h) {

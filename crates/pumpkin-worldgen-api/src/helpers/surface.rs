@@ -510,7 +510,7 @@ impl SurfacePainter {
             for z in 0u8..16 {
                 let idx = (x as usize) * 16 + (z as usize);
                 let h = heights[idx];
-                if h >= snow_y && h >= sea_level && h >= min_y && h < max_y {
+                if h >= snow_y && h >= water_y && h >= min_y && h < max_y {
                     if sky_exposed(x, z, h) {
                         entries.push(BlockEntry::new(x, h.saturating_add(1), z, snow_layer));
                     }
