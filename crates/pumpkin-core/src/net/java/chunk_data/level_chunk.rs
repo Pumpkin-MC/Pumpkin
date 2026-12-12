@@ -21,6 +21,7 @@ use std::io::Write;
 pub struct CChunkData<'a> {
     pub chunk: &'a ChunkData,
     pub biomes: &'a [SectionBiomePalette],
+    pub has_skylight: bool,
 }
 
 impl MultiVersionJavaPacket for CChunkData<'_> {
@@ -31,8 +32,16 @@ impl MultiVersionJavaPacket for CChunkData<'_> {
 
 impl<'a> CChunkData<'a> {
     #[must_use]
-    pub const fn new(chunk: &'a ChunkData, biomes: &'a [SectionBiomePalette]) -> Self {
-        Self { chunk, biomes }
+    pub const fn new(
+        chunk: &'a ChunkData,
+        biomes: &'a [SectionBiomePalette],
+        has_skylight: bool,
+    ) -> Self {
+        Self {
+            chunk,
+            biomes,
+            has_skylight,
+        }
     }
 }
 
@@ -131,7 +140,7 @@ impl ClientPacket for CChunkData<'_> {
         }
 
         // Same masks as LIGHT_UPDATE, see `light::sky_light_masks`.
-        light::light_data_from_chunk(chunk)?.write(&mut write, version)
+        light::write_chunk_light(chunk, self.has_skylight, &mut write, version)
     }
 }
 
@@ -175,7 +184,7 @@ mod tests {
     fn chunk_data_all_versions() {
         let chunk = ChunkData::empty(0, 0);
         let biomes = test_biomes(&chunk);
-        let packet = CChunkData::new(&chunk, &biomes);
+        let packet = CChunkData::new(&chunk, &biomes, true);
 
         let versions = [JavaMinecraftVersion::V_26_4];
 
@@ -214,7 +223,7 @@ mod tests {
         );
 
         let biomes = test_biomes(&chunk);
-        let packet = CChunkData::new(&chunk, &biomes);
+        let packet = CChunkData::new(&chunk, &biomes, true);
 
         let versions = [JavaMinecraftVersion::V_26_4];
 
