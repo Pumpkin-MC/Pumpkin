@@ -365,6 +365,8 @@ pub struct World {
     pub forced_chunks: std::sync::Mutex<FxHashSet<Vector2<i32>>>,
     /// `GameTest` force leases, separate from persistent `/forceload` chunks.
     pub(crate) game_test_forced_chunks: std::sync::Mutex<FxHashMap<Vector2<i32>, usize>>,
+    /// Non-persistent plugin-scoped chunk tickets (`chunk_pos -> set of plugin names`).
+    plugin_chunk_tickets: std::sync::Mutex<FxHashMap<Vector2<i32>, FxHashSet<String>>>,
     /// Block entities indexed by chunk, so ticking only visits the currently
     /// active chunks instead of scanning every loaded block entity each tick.
     pub block_entities: DashMap<Vector2<i32>, FxHashMap<BlockPos, Arc<dyn BlockEntity>>>,
@@ -571,6 +573,7 @@ impl World {
             pending_raid_entity_chunks: std::sync::Mutex::new(FxHashSet::default()),
             forced_chunks: std::sync::Mutex::new(forced_chunks),
             game_test_forced_chunks: std::sync::Mutex::new(FxHashMap::default()),
+            plugin_chunk_tickets: std::sync::Mutex::new(FxHashMap::default()),
             server,
             block_entities: DashMap::new(),
             pending_block_entity_migrations: crossbeam::queue::SegQueue::new(),
@@ -597,6 +600,13 @@ impl World {
             .clone();
         forced_chunks.extend(
             self.game_test_forced_chunks
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .copied(),
+        );
+        forced_chunks.extend(
+            self.plugin_chunk_tickets
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .keys()
@@ -726,6 +736,11 @@ impl World {
                         .contains(&pos)
                         || world
                             .game_test_forced_chunks
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                            .contains_key(&pos)
+                        || world
+                            .plugin_chunk_tickets
                             .lock()
                             .unwrap_or_else(std::sync::PoisonError::into_inner)
                             .contains_key(&pos);
@@ -922,13 +937,33 @@ impl World {
         unloading: bool,
     ) {
         let mut groups: FxHashMap<Vector2<i32>, Vec<NbtCompound>> = FxHashMap::default();
+        // One persistence snapshot for every decision, as a plugin can flip it mid save
+        let persistent: FxHashMap<Uuid, bool> = entities
+            .iter()
+            .map(|entity| entity.get_entity())
+            .map(|base| (base.entity_uuid, base.is_persistent()))
+            .collect();
+        let transient: FxHashSet<Uuid> = persistent
+            .iter()
+            .filter(|&(_, &persistent)| !persistent)
+            .map(|(&uuid, _)| uuid)
+            .collect();
+        // A vehicle outside this save is not written here, so its riders are saved on their own
+        let snapshot_persistent =
+            |base: &Entity| persistent.get(&base.entity_uuid).copied().unwrap_or(false);
         for entity in entities {
             let base_entity = entity.get_entity();
-            if base_entity.is_removed() || is_saved_as_passenger(entity.as_ref()) {
+            if base_entity.is_removed()
+                || transient.contains(&base_entity.entity_uuid)
+                || saving_vehicle(entity.as_ref(), snapshot_persistent).is_some()
+            {
                 continue;
             }
             let mut nbt = NbtCompound::new();
             entity.write_nbt(&mut nbt);
+            if !transient.is_empty() {
+                drop_transient_passengers(&mut nbt, &transient);
+            }
             groups
                 .entry(base_entity.chunk_pos.load())
                 .or_default()
@@ -5994,6 +6029,7 @@ impl World {
             // so the chunk of the old world is not recorded in the new world's sender
             if player.chunk_send_epoch.load(Ordering::Relaxed) == epoch {
                 sender.mark_sent_out_of_band(center_chunk);
+                sender.queue_notice(&player.world(), true, vec![center_chunk]);
             }
         }
     }
@@ -6448,6 +6484,138 @@ impl World {
             .write_block_state_if(position, block_state_id, |_| true)
             .unwrap_or(Block::AIR.default_state.id);
         self.on_block_state_set(position, replaced_block_state_id, block_state_id, flags)
+    }
+
+    /// Reads block state IDs for multiple positions in one call.
+    #[must_use]
+    pub fn get_blocks_batch(&self, positions: &[BlockPos]) -> Vec<u16> {
+        let mut out = Vec::with_capacity(positions.len());
+        for pos in positions {
+            out.push(self.get_block_state_id(pos).as_u16());
+        }
+        out
+    }
+
+    /// Sets multiple block states in one call using the given update flags.
+    pub fn set_blocks_batch(
+        self: &Arc<Self>,
+        blocks: &[(BlockPos, BlockStateId)],
+        flags: BlockFlags,
+    ) {
+        for &(pos, state_id) in blocks {
+            self.set_block_state(&pos, state_id, flags);
+        }
+    }
+
+    /// Adds a non-persistent chunk ticket scoped to `plugin_id`.
+    /// Returns `true` if `plugin_id` did not already hold a ticket for `pos`.
+    /// Plugins go through `PluginManager::add_plugin_chunk_ticket`, which refuses unloading plugins.
+    pub(crate) fn add_plugin_chunk_ticket(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        pos: Vector2<i32>,
+        admitted: impl FnOnce() -> bool,
+    ) -> bool {
+        // Ticket levels spread around `pos`, which must stay within i32 chunk coordinates
+        let block_pos = BlockPos::new(pos.x.saturating_mul(16), 0, pos.y.saturating_mul(16));
+        if !Self::is_valid_horizontally(block_pos) {
+            return false;
+        }
+        self.update_plugin_chunk_tickets(|tickets, loading| {
+            // Checked under the ticket lock, which the unload sweep takes after sealing
+            if !admitted() {
+                return false;
+            }
+            let inserted = tickets
+                .entry(pos)
+                .or_default()
+                .insert(plugin_id.to_string());
+            if inserted {
+                loading.add_force_ticket(pos);
+            }
+            inserted
+        })
+    }
+
+    /// Removes `plugin_id`'s chunk ticket for `pos`.
+    /// Returns `true` if `plugin_id` held a ticket for `pos`.
+    pub fn remove_plugin_chunk_ticket(
+        self: &Arc<Self>,
+        plugin_id: &str,
+        pos: Vector2<i32>,
+    ) -> bool {
+        self.update_plugin_chunk_tickets(|tickets, loading| {
+            let std::collections::hash_map::Entry::Occupied(mut entry) = tickets.entry(pos) else {
+                return false;
+            };
+            let removed = entry.get_mut().remove(plugin_id);
+            if entry.get().is_empty() {
+                entry.remove();
+            }
+            if removed {
+                loading.remove_force_ticket(pos);
+            }
+            removed
+        })
+    }
+
+    /// Returns all chunk coordinates currently held by `plugin_id`.
+    #[must_use]
+    pub fn get_plugin_chunk_tickets(&self, plugin_id: &str) -> Vec<(i32, i32)> {
+        let tickets = self
+            .plugin_chunk_tickets
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        tickets
+            .iter()
+            .filter_map(|(pos, holders)| holders.contains(plugin_id).then_some((pos.x, pos.y)))
+            .collect()
+    }
+
+    /// Releases every plugin chunk ticket held by `plugin_id` in this world.
+    pub(crate) fn remove_all_plugin_chunk_tickets(self: &Arc<Self>, plugin_id: &str) {
+        self.update_plugin_chunk_tickets(|tickets, loading| {
+            let mut removed = false;
+            tickets.retain(|pos, holders| {
+                if holders.remove(plugin_id) {
+                    loading.remove_force_ticket(*pos);
+                    removed = true;
+                }
+                !holders.is_empty()
+            });
+            removed
+        });
+    }
+
+    /// Changes holders and force tickets under both locks, so concurrent calls can't reorder
+    /// them and leave a force ticket without a holder. `update` returns whether it changed any.
+    fn update_plugin_chunk_tickets(
+        self: &Arc<Self>,
+        update: impl FnOnce(
+            &mut FxHashMap<Vector2<i32>, FxHashSet<String>>,
+            &mut pumpkin_world::chunk_system::ChunkLoading,
+        ) -> bool,
+    ) -> bool {
+        let changed = {
+            let mut tickets = self
+                .plugin_chunk_tickets
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut loading = self
+                .level
+                .chunk_loading
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let changed = update(&mut tickets, &mut loading);
+            if changed {
+                loading.send_change();
+            }
+            changed
+        };
+        if changed {
+            self.update_active_chunks();
+        }
+        changed
     }
 
     /// `set_block_state`, but only when `condition` accepts the current state. The check and
@@ -9391,19 +9559,45 @@ pub fn calculate_celestial_angle(time_of_day: i64) -> f32 {
     y_curve.sample(t)
 }
 
-fn saving_vehicle(entity: &dyn EntityBase) -> Option<Arc<dyn EntityBase>> {
-    entity
-        .get_entity()
-        .get_vehicle()
-        .filter(|vehicle| vehicle.get_player().is_none() && !vehicle.get_entity().is_removed())
+fn saving_vehicle(
+    entity: &dyn EntityBase,
+    is_persistent: impl Fn(&Entity) -> bool,
+) -> Option<Arc<dyn EntityBase>> {
+    entity.get_entity().get_vehicle().filter(|vehicle| {
+        let base = vehicle.get_entity();
+        vehicle.get_player().is_none() && !base.is_removed() && is_persistent(base)
+    })
 }
 
-fn is_saved_as_passenger(entity: &dyn EntityBase) -> bool {
-    saving_vehicle(entity).is_some()
+/// Live NBT (`/data`, selectors) keeps non-persistent passengers, saves leave them out.
+fn drop_transient_passengers(nbt: &mut NbtCompound, transient: &FxHashSet<Uuid>) {
+    let Some(pumpkin_nbt::tag::NbtTag::List(passengers)) = nbt.child_tags.remove("Passengers")
+    else {
+        return;
+    };
+    let kept: Vec<pumpkin_nbt::tag::NbtTag> = passengers
+        .into_iter()
+        .filter_map(|tag| match tag {
+            pumpkin_nbt::tag::NbtTag::Compound(mut passenger) => {
+                if passenger
+                    .get_uuid("UUID")
+                    .is_some_and(|uuid| transient.contains(&uuid))
+                {
+                    return None;
+                }
+                drop_transient_passengers(&mut passenger, transient);
+                Some(pumpkin_nbt::tag::NbtTag::Compound(passenger))
+            }
+            other => Some(other),
+        })
+        .collect();
+    if !kept.is_empty() {
+        nbt.put_list("Passengers", kept);
+    }
 }
 
 fn saved_chunk_pos(entity: &dyn EntityBase) -> Vector2<i32> {
-    saving_vehicle(entity).map_or_else(
+    saving_vehicle(entity, Entity::is_persistent).map_or_else(
         || entity.get_entity().chunk_pos.load(),
         |vehicle| saved_chunk_pos(vehicle.as_ref()),
     )

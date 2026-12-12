@@ -14,6 +14,7 @@ use super::{
     INITIALIZING_PLUGIN, LoadedPlugin, ManagerError, Payload, Plugin, PluginId, PluginManager,
     PluginMetadata, PluginState, PluginStatus, UNLOADING_PLUGINS, keep_library,
     loader::{LoaderError, PluginLoader},
+    release_plugin_chunk_tickets,
 };
 
 /// Handlers, services and loaders taken off a plugin. Their code lives in its library.
@@ -428,6 +429,7 @@ impl PluginManager {
         context.seal();
         context.unregister_commands();
         context.unregister_permissions();
+        release_plugin_chunk_tickets(&context.server, name);
         self.pin_owner(&context, owner.as_deref());
 
         // The loader keeps the library, so the record stays as an inactive copy until restart

@@ -467,6 +467,9 @@ impl TrackedEntity {
     }
 
     fn broadcast_to_player(&self, player: &Player) -> bool {
+        if !player.can_see(&self.entity.get_entity().entity_uuid) {
+            return false;
+        }
         self.entity.get_player().is_none_or(|target_player| {
             player.gamemode.load() == GameMode::Spectator
                 || target_player.gamemode.load() != GameMode::Spectator
@@ -1190,6 +1193,36 @@ impl EntityTracker {
             .is_some_and(|t| t.has_viewers())
     }
 
+    #[must_use]
+    pub fn get_tracked_by(&self, entity_id: i32) -> Vec<Arc<Player>> {
+        self.entity_map.get(&entity_id).map_or_else(Vec::new, |t| {
+            t.seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .values()
+                .cloned()
+                .collect()
+        })
+    }
+
+    #[must_use]
+    pub fn get_tracked_by_uuids(&self, entity_id: i32) -> Vec<Uuid> {
+        self.entity_map.get(&entity_id).map_or_else(Vec::new, |t| {
+            t.seen_by
+                .read()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .keys()
+                .copied()
+                .collect()
+        })
+    }
+
+    pub fn update_entity_for_player(&self, entity_id: i32, player: &Arc<Player>, world: &World) {
+        if let Some(tracked) = self.get_tracked_entity(entity_id) {
+            tracked.update_player(player, world);
+        }
+    }
+
     pub fn for_each_entity_tracked_by<F: FnMut(&Arc<dyn EntityBase>)>(
         &self,
         player: &Player,
@@ -1284,6 +1317,17 @@ impl EntityTracker {
 
         if let Some((_, tracked)) = self.entity_map.remove(&entity_id) {
             tracked.broadcast_removed(world);
+        }
+
+        let base = entity.get_entity();
+        if entity.get_player().is_none()
+            && base
+                .removal_reason
+                .load()
+                .is_some_and(|reason| reason.should_destroy())
+            && let Some(server) = world.server.upgrade()
+        {
+            server.for_each_player(|player| player.forget_hidden_entity(&base.entity_uuid));
         }
     }
 

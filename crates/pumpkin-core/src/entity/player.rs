@@ -735,7 +735,9 @@ pub struct Player {
     pub custom_scoreboard: std::sync::Mutex<Option<CustomScoreboard>>,
     pub compass_target: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
     pub respawn_location: AtomicCell<Option<pumpkin_util::math::position::BlockPos>>,
-    pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
+    /// UUIDs of players and entities this player's client is not shown.
+    hidden_entities: Mutex<std::collections::HashSet<uuid::Uuid>>,
+    has_hidden_entities: AtomicBool,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
@@ -1083,7 +1085,8 @@ impl Player {
             custom_scoreboard: std::sync::Mutex::new(None),
             compass_target: AtomicCell::new(None),
             respawn_location: AtomicCell::new(None),
-            hidden_players: Mutex::new(std::collections::HashSet::new()),
+            hidden_entities: Mutex::new(std::collections::HashSet::new()),
+            has_hidden_entities: AtomicBool::new(false),
             fishing_bobber: AtomicI32::new(-1),
             bedrock_skin: ArcSwap::new(Arc::new(bedrock_skin)),
             seen_credits: AtomicBool::new(false),
@@ -1508,8 +1511,31 @@ impl Player {
         }
 
         let cylindrical = self.watched_section.load();
-        if let Ok(mut sender) = self.chunk_sender.lock() {
-            sender.reset();
+        // The player no longer ticks, so its remaining notices are fired here
+        let notices = self
+            .chunk_sender
+            .lock()
+            .map(|mut sender| {
+                let held = sender.reset();
+                sender.queue_notice(&world, false, held);
+                sender.take_notices()
+            })
+            .unwrap_or_default();
+        for notice in notices {
+            use crate::plugin::player::player_chunk::{
+                PlayerChunkLoadEvent, PlayerChunkUnloadEvent,
+            };
+            let Some(server) = notice.world.server.upgrade() else {
+                continue;
+            };
+            let (world, chunks) = (notice.world, notice.chunks);
+            if notice.loaded {
+                let event = PlayerChunkLoadEvent::new(world, self.clone(), chunks);
+                server.plugin_manager.fire(&server, event).await;
+            } else {
+                let event = PlayerChunkUnloadEvent::new(world, self.clone(), chunks);
+                server.plugin_manager.fire(&server, event).await;
+            }
         }
 
         // Radial chunks are all of the chunks the player is theoretically viewing.
@@ -1607,11 +1633,14 @@ impl Player {
             *listener = new_world.level.chunk_listener.add_global_chunk_listener();
         }
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
-        let mut sender = self
-            .chunk_sender
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        sender.reset();
+        {
+            let mut sender = self
+                .chunk_sender
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let held = sender.reset();
+            sender.queue_notice(&self.world(), false, held);
+        };
         // A Bedrock spawn of the old world may have marked the player loaded meanwhile
         self.set_client_loaded(false);
     }
@@ -3016,6 +3045,61 @@ impl Player {
         self.send_block_change(location, state_id.as_u16());
     }
 
+    pub fn send_multi_block_change(&self, changes: &[(BlockPos, u16)]) {
+        if changes.is_empty() {
+            return;
+        }
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                let mut by_section: rustc_hash::FxHashMap<
+                    Vector3<i32>,
+                    Vec<(BlockPos, pumpkin_data::BlockStateId)>,
+                > = rustc_hash::FxHashMap::default();
+                for &(pos, state_id) in changes {
+                    let section = pumpkin_util::math::position::chunk_section_from_pos(&pos);
+                    by_section
+                        .entry(section)
+                        .or_default()
+                        .push((pos, pumpkin_data::BlockStateId::new_or_air(state_id)));
+                }
+                for updates in by_section.values() {
+                    let packet =
+                        pumpkin_protocol::java::client::play::CMultiBlockUpdate::new(updates);
+                    if let Ok(data) = client.serialize_packet(&packet) {
+                        client.try_enqueue_packet(data);
+                    }
+                }
+            }
+            ClientPlatform::Bedrock(client) => {
+                for &(pos, state_id) in changes {
+                    let be_packet =
+                        pumpkin_protocol::bedrock::client::update_block::CUpdateBlock::new(
+                            pos,
+                            pumpkin_data::BlockState::to_be_network_id(
+                                pumpkin_data::BlockStateId::new_or_air(state_id),
+                            ),
+                        );
+                    if let Ok(data) = client.serialize_packet(&be_packet) {
+                        client.try_enqueue_packet(data);
+                    }
+                }
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+    }
+
+    pub fn reset_multi_block_change(&self, positions: &[BlockPos]) {
+        if positions.is_empty() {
+            return;
+        }
+        let world = self.world();
+        let changes: Vec<(BlockPos, u16)> = positions
+            .iter()
+            .map(|&pos| (pos, world.get_block_state_id(&pos).as_u16()))
+            .collect();
+        self.send_multi_block_change(&changes);
+    }
+
     pub fn send_hurt_animation(&self, yaw: f32) {
         let je_packet = CHurtAnimation::new(self.entity_id().into(), yaw);
         let be_packet = SActorEvent {
@@ -3613,7 +3697,10 @@ impl Player {
                         |_| Vec::new(),
                         |mut sender| {
                             sender.cancel_pending(&batch, current_epoch, &cancelled);
-                            sender.commit_batch(&batch, &encoded, &self.client, current_epoch)
+                            let sent =
+                                sender.commit_batch(&batch, &encoded, &self.client, current_epoch);
+                            sender.queue_notice(&world, true, sent.clone());
+                            sent
                         },
                     );
                     self.pair_entities_in_chunks(&world, &sent);
@@ -3633,23 +3720,32 @@ impl Player {
                                 .into_iter()
                                 .map(|c| ((c.position, c.delivery_token), c.chunk))
                                 .unzip();
-                            let outcome = bedrock.send_chunks(&chunks, Some(current_epoch)).await;
-                            let (deliveries, dropped): (Vec<_>, Vec<_>) = deliveries
-                                .into_iter()
-                                .partition(|(pos, _)| outcome.sent.contains(pos));
-                            let dropped: Vec<_> = dropped
-                                .into_iter()
-                                .map(|(pos, token)| (pos, token, outcome.failure(pos)))
-                                .collect();
+                            let mut committed = None;
+                            let outcome = bedrock
+                                .send_chunks(
+                                    &chunks,
+                                    Some(crate::net::chunk_sender::BedrockDispatch {
+                                        epoch: current_epoch,
+                                        tokens: &deliveries,
+                                        commit: &mut |sender, outcome| {
+                                            let (ready, queued) =
+                                                sender.commit_delivery(&deliveries, outcome);
+                                            sender.queue_notice(&world, true, queued);
+                                            committed = Some(ready);
+                                        },
+                                    }),
+                                )
+                                .await;
                             if let Some(player) = world.get_player_by_uuid(uuid) {
-                                // dispatcher sets a reset or a re-enqueue since then holds a newer token.
-                                let mut sender = player
-                                    .chunk_sender
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                let mut ready = sender.fail_delivery(&dropped);
-                                ready.extend(sender.mark_delivered(&deliveries));
-                                drop(sender);
+                                // Without the commit nothing was queued, so no unload can race this one
+                                let ready = committed.unwrap_or_else(|| {
+                                    player
+                                        .chunk_sender
+                                        .lock()
+                                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                        .commit_delivery(&deliveries, &outcome)
+                                        .0
+                                });
                                 player.pair_entities_in_chunks(&world, &ready);
                                 player.try_bedrock_spawn();
                             }
@@ -3661,6 +3757,7 @@ impl Player {
         }
 
         self.try_bedrock_spawn();
+        self.fire_chunk_notices();
         self.tick_counter.fetch_add(1, Ordering::Relaxed);
         self.living_entity
             .entity
@@ -4922,29 +5019,117 @@ impl Player {
     }
 
     pub fn hide_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(other_id);
+        if self.set_hidden(other_id, true) {
+            self.refresh_player_tracking(other_id);
+        }
     }
 
     pub fn show_player(&self, other_id: uuid::Uuid) {
-        self.hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&other_id);
+        if self.set_hidden(other_id, false) {
+            self.refresh_player_tracking(other_id);
+        }
     }
 
+    /// Whether the entity or player with this UUID is not hidden from this player.
     pub fn can_see(&self, other_id: &uuid::Uuid) -> bool {
-        !self
-            .hidden_players
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains(other_id)
+        // Checked for every tracked entity, so skip the lock while nothing is hidden
+        !self.has_hidden_entities.load(Ordering::Acquire)
+            || !self
+                .hidden_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains(other_id)
     }
 
     pub fn can_see_player(&self, other_id: &uuid::Uuid) -> bool {
         self.can_see(other_id)
+    }
+
+    pub fn hide_entity(self: &Arc<Self>, target: &Arc<dyn EntityBase>) {
+        self.set_entity_visibility(target, false);
+    }
+
+    pub fn show_entity(self: &Arc<Self>, target: &Arc<dyn EntityBase>) {
+        self.set_entity_visibility(target, true);
+    }
+
+    /// Drops a destroyed entity from the hidden set so the set does not grow forever.
+    pub(crate) fn forget_hidden_entity(&self, entity_uuid: &uuid::Uuid) {
+        if self.has_hidden_entities.load(Ordering::Acquire) {
+            self.set_hidden(*entity_uuid, false);
+        }
+    }
+
+    /// Returns whether the hidden set changed.
+    fn set_hidden(&self, uuid: uuid::Uuid, hidden: bool) -> bool {
+        let mut hidden_entities = self
+            .hidden_entities
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let changed = if hidden {
+            hidden_entities.insert(uuid)
+        } else {
+            hidden_entities.remove(&uuid)
+        };
+        self.has_hidden_entities
+            .store(!hidden_entities.is_empty(), Ordering::Release);
+        changed
+    }
+
+    fn refresh_player_tracking(&self, other_id: uuid::Uuid) {
+        let world = self.world();
+        if let (Some(self_arc), Some(other)) = (
+            world.get_player_by_uuid(self.gameprofile.id),
+            world.get_player_by_uuid(other_id),
+        ) {
+            world
+                .entity_tracker
+                .update_entity_for_player(other.entity_id(), &self_arc, &world);
+        }
+    }
+
+    fn set_entity_visibility(self: &Arc<Self>, target: &Arc<dyn EntityBase>, visible: bool) {
+        let target_entity = target.get_entity();
+        if target_entity.entity_id == self.entity_id()
+            || self.can_see(&target_entity.entity_uuid) == visible
+        {
+            return;
+        }
+        let world = self.world();
+        if let Some(server) = world.server.upgrade() {
+            let cancelled = if visible {
+                server
+                    .plugin_manager
+                    .fire_blocking(
+                        &server,
+                        crate::plugin::player::player_show_entity::PlayerShowEntityEvent {
+                            player: self.clone(),
+                            entity_id: target_entity.entity_id,
+                            cancelled: false,
+                        },
+                    )
+                    .cancelled
+            } else {
+                server
+                    .plugin_manager
+                    .fire_blocking(
+                        &server,
+                        crate::plugin::player::player_hide_entity::PlayerHideEntityEvent {
+                            player: self.clone(),
+                            entity_id: target_entity.entity_id,
+                            cancelled: false,
+                        },
+                    )
+                    .cancelled
+            };
+            if cancelled {
+                return;
+            }
+        }
+        self.set_hidden(target_entity.entity_uuid, !visible);
+        world
+            .entity_tracker
+            .update_entity_for_player(target_entity.entity_id, self, &world);
     }
 
     // --- Experience & Leveling API ---
@@ -5315,9 +5500,6 @@ impl Player {
     /// Rarly used, for example when waking up the player from a bed or their first time spawn. Otherwise, the `teleport` method should be used.
     /// The player should respond with the `SConfirmTeleport` packet.
     pub fn request_teleport(&self, position: Vector3<f64>, yaw: f32, pitch: f32) {
-        // This is the ultra special magic code used to create the teleport id
-        // This returns the old value
-        // This operation wraps around on overflow.
         let Some(server) = self.world().server.upgrade() else {
             return;
         };
@@ -5334,6 +5516,68 @@ impl Player {
             }
         }
 
+        self.apply_teleport(position, yaw, pitch, (position, yaw, pitch), Vec::new());
+    }
+
+    /// Teleports the player by a relative position and rotation delta while preserving client velocity.
+    pub fn teleport_relative(&self, delta: Vector3<f64>, dyaw: f32, dpitch: f32) {
+        use pumpkin_protocol::PositionFlag as F;
+        let entity = &self.living_entity.entity;
+        let current_pos = entity.pos.load();
+        let requested_pos = current_pos + delta;
+        let mut target_pos = requested_pos;
+        let world = self.world();
+        if let Some(server) = world.server.upgrade()
+            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+        {
+            let event = server.plugin_manager.fire_blocking(
+                &server,
+                PlayerTeleportEvent {
+                    player: player_arc,
+                    from: current_pos,
+                    to: target_pos,
+                    cancelled: false,
+                },
+            );
+            if event.cancelled {
+                return;
+            }
+            target_pos = event.to;
+        }
+
+        let current_pitch = entity.pitch.load();
+        let yaw = entity.yaw.load() + dyaw;
+        let pitch = (current_pitch + dpitch).clamp(-90.0, 90.0);
+        let mut relative = vec![F::YRot, F::XRot, F::DeltaX, F::DeltaY, F::DeltaZ];
+        // A target a plugin moved is sent absolute, so the client lands where the server expects
+        let sent_pos = if target_pos == requested_pos {
+            relative.extend([F::X, F::Y, F::Z]);
+            delta
+        } else {
+            target_pos
+        };
+        self.apply_teleport(
+            target_pos,
+            yaw,
+            pitch,
+            (sent_pos, dyaw, pitch - current_pitch),
+            relative,
+        );
+    }
+
+    /// Moves the player and sends the position packet. `sent` is what the packet carries, read by
+    /// the client as offsets for every axis named in `relative`.
+    fn apply_teleport(
+        &self,
+        position: Vector3<f64>,
+        yaw: f32,
+        pitch: f32,
+        sent: (Vector3<f64>, f32, f32),
+        relative: Vec<pumpkin_protocol::PositionFlag>,
+    ) {
+        // This is the ultra special magic code used to create the teleport id
+        // This returns the old value
+        // This operation wraps around on overflow.
         let i = self.teleport_id_count.fetch_add(1, Ordering::Relaxed);
         self.chunk_send_epoch.fetch_add(1, Ordering::Relaxed);
         let teleport_id = i + 1;
@@ -5354,14 +5598,14 @@ impl Player {
         match self.client.as_ref() {
             ClientPlatform::Java(client) => {
                 client.reset_flying_ticks();
+                let (sent_pos, sent_yaw, sent_pitch) = sent;
                 let packet = CPlayerPosition::new(
                     teleport_id.into(),
-                    position,
+                    sent_pos,
                     Vector3::new(0.0, 0.0, 0.0),
-                    yaw,
-                    pitch,
-                    // TODO
-                    Vec::new(),
+                    sent_yaw,
+                    sent_pitch,
+                    relative,
                 );
                 if let Ok(data) = client.serialize_packet(&packet) {
                     client.try_enqueue_packet(data);
@@ -7177,6 +7421,41 @@ impl Player {
             },
         );
         self.on_handled_screen_closed();
+    }
+
+    /// Fires the chunk load and unload notices queued since the last tick, in queue order.
+    /// Notices stay queued while the player is between worlds.
+    fn fire_chunk_notices(&self) {
+        use crate::plugin::player::player_chunk::{PlayerChunkLoadEvent, PlayerChunkUnloadEvent};
+        // A Bedrock task may hold the sender while queueing; its notices wait for the next tick
+        if !self
+            .chunk_sender
+            .try_lock()
+            .is_ok_and(|sender| sender.has_notices())
+        {
+            return;
+        }
+        let Some(player) = self.world().get_player_by_uuid(self.gameprofile.id) else {
+            return;
+        };
+        let notices = self
+            .chunk_sender
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_notices();
+        for notice in notices {
+            let Some(server) = notice.world.server.upgrade() else {
+                continue;
+            };
+            let (world, chunks) = (notice.world, notice.chunks);
+            if notice.loaded {
+                let event = PlayerChunkLoadEvent::new(world, player.clone(), chunks);
+                server.plugin_manager.fire_blocking(&server, event);
+            } else {
+                let event = PlayerChunkUnloadEvent::new(world, player.clone(), chunks);
+                server.plugin_manager.fire_blocking(&server, event);
+            }
+        }
     }
 
     pub fn on_handled_screen_closed(&self) {

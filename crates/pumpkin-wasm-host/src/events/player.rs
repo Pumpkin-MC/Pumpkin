@@ -31,6 +31,8 @@ use crate::{
             PlayerChangedMainHandEvent as PlayerChangedMainHandEventData,
             PlayerChangedWorldEvent as PlayerChangedWorldEventData,
             PlayerChannelEvent as PlayerChannelEventData, PlayerChatEvent as PlayerChatEventData,
+            PlayerChunkLoadEvent as PlayerChunkLoadEventData,
+            PlayerChunkUnloadEvent as PlayerChunkUnloadEventData,
             PlayerCommandPreprocessEvent as PlayerCommandPreprocessEventData,
             PlayerCommandSendEvent as PlayerCommandSendEventData,
             PlayerCustomPayloadEvent as PlayerCustomPayloadEventData,
@@ -43,7 +45,7 @@ use crate::{
             PlayerFishEvent as PlayerFishEventData, PlayerFishState as WasmPlayerFishState,
             PlayerGamemodeChangeEvent as PlayerGamemodeChangeEventData,
             PlayerHarvestBlockEvent as PlayerHarvestBlockEventData,
-            PlayerHideEntityEvent as PlayerHideEntityEventData,
+            PlayerHideEntityEvent as PlayerHideEntityEventData, PlayerInput as WasmPlayerInput,
             PlayerInputEvent as PlayerInputEventData,
             PlayerInteractAtEntityEvent as PlayerInteractAtEntityEventData,
             PlayerInteractEntityEvent as PlayerInteractEntityEventData,
@@ -114,6 +116,7 @@ use pumpkin_core::plugin::player::{
     player_changed_world::PlayerChangedWorldEvent,
     player_channel::PlayerChannelEvent,
     player_chat::PlayerChatEvent,
+    player_chunk::{PlayerChunkLoadEvent, PlayerChunkUnloadEvent},
     player_command_preprocess::PlayerCommandPreprocessEvent,
     player_command_send::PlayerCommandSendEvent,
     player_custom_payload::PlayerCustomPayloadEvent,
@@ -168,6 +171,8 @@ use pumpkin_core::plugin::player::{
     player_unregister_channel::PlayerUnregisterChannelEvent,
     player_velocity::PlayerVelocityEvent,
 };
+use pumpkin_protocol::java::server::play::SPlayerInput;
+use pumpkin_util::math::vector2::Vector2;
 
 const fn to_wasm_fish_state(state: PlayerFishState) -> WasmPlayerFishState {
     match state {
@@ -2197,22 +2202,123 @@ impl ToFromWasmEvent for PlayerInputEvent {
             .expect("failed to add player resource");
         Self::Wit {
             player,
-            input: self.input.clone(),
+            input: input_to_wit(&self.input),
             cancelled: self.cancelled,
         }
     }
 
     fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
         data.cleanup_event(state);
+        // Movement is client authoritative, so only the cancel flag is taken back
         self.cancelled = data.cancelled;
-        self.input = data.input;
     }
 
     fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
         Self {
             player: consume_player(state, &data.player),
-            input: data.input,
+            input: format!("{:b}", input_from_wit(data.input)),
             cancelled: data.cancelled,
+        }
+    }
+}
+
+/// The core event carries the raw `SPlayerInput` flags formatted as binary.
+fn input_to_wit(input: &str) -> WasmPlayerInput {
+    // Parsed unsigned: a negative byte is formatted with the high bit set, which i8 rejects
+    let bits = i8::from_ne_bytes([u8::from_str_radix(input, 2).unwrap_or_default()]);
+    let has = |flag: i8| bits & flag != 0;
+    WasmPlayerInput {
+        forward: has(SPlayerInput::FORWARD),
+        backward: has(SPlayerInput::BACKWARD),
+        left: has(SPlayerInput::LEFT),
+        right: has(SPlayerInput::RIGHT),
+        jump: has(SPlayerInput::JUMP),
+        sneak: has(SPlayerInput::SNEAK),
+        sprint: has(SPlayerInput::SPRINT),
+    }
+}
+
+fn input_from_wit(input: WasmPlayerInput) -> i8 {
+    [
+        (input.forward, SPlayerInput::FORWARD),
+        (input.backward, SPlayerInput::BACKWARD),
+        (input.left, SPlayerInput::LEFT),
+        (input.right, SPlayerInput::RIGHT),
+        (input.jump, SPlayerInput::JUMP),
+        (input.sneak, SPlayerInput::SNEAK),
+        (input.sprint, SPlayerInput::SPRINT),
+    ]
+    .into_iter()
+    .filter(|(set, _)| *set)
+    .fold(0, |bits, (_, flag)| bits | flag)
+}
+
+impl ToFromWasmEvent for PlayerChunkLoadEvent {
+    type Wit = PlayerChunkLoadEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.target_world.clone())
+            .expect("failed to add world resource");
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            target_world,
+            player,
+            chunks: self.chunks.iter().map(|pos| (pos.x, pos.y)).collect(),
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        // Informational: the chunks were already sent or dropped
+        data.cleanup_event(state);
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            target_world: consume_world(state, &data.target_world),
+            player: consume_player(state, &data.player),
+            chunks: data
+                .chunks
+                .into_iter()
+                .map(|(x, z)| Vector2::new(x, z))
+                .collect(),
+        }
+    }
+}
+
+impl ToFromWasmEvent for PlayerChunkUnloadEvent {
+    type Wit = PlayerChunkUnloadEventData;
+
+    fn to_wasm_event(&self, state: &mut PluginHostState) -> Self::Wit {
+        let target_world = state
+            .add(self.target_world.clone())
+            .expect("failed to add world resource");
+        let player = state
+            .add(self.player.clone())
+            .expect("failed to add player resource");
+        Self::Wit {
+            target_world,
+            player,
+            chunks: self.chunks.iter().map(|pos| (pos.x, pos.y)).collect(),
+        }
+    }
+
+    fn apply_wasm_event(&mut self, data: Self::Wit, state: &mut PluginHostState) {
+        // Informational: the chunks were already sent or dropped
+        data.cleanup_event(state);
+    }
+
+    fn from_wasm_event(data: Self::Wit, state: &mut PluginHostState) -> Self {
+        Self {
+            target_world: consume_world(state, &data.target_world),
+            player: consume_player(state, &data.player),
+            chunks: data
+                .chunks
+                .into_iter()
+                .map(|(x, z)| Vector2::new(x, z))
+                .collect(),
         }
     }
 }

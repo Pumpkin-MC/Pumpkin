@@ -1,5 +1,6 @@
 use super::{AccessorExt, in_active_context, run_blocking};
 use crate::LockIgnorePoison;
+use crate::common::check_batch_len;
 
 use pumpkin_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use pumpkin_data::block_state::PistonBehavior;
@@ -578,6 +579,63 @@ impl pumpkin::plugin::world::Host for PluginHostState {
         }))
     }
 
+    fn rotate_block_state(
+        &mut self,
+        state_id: u16,
+        rotation: crate::pumpkin::plugin::world::BlockRotation,
+    ) -> wasmtime::Result<u16> {
+        let Some(bsid) = BlockStateId::new(state_id) else {
+            return Ok(state_id);
+        };
+        let rot = match rotation {
+            crate::pumpkin::plugin::world::BlockRotation::None => {
+                pumpkin_data::block_rotation::Rotation::None
+            }
+            crate::pumpkin::plugin::world::BlockRotation::Clockwise90 => {
+                pumpkin_data::block_rotation::Rotation::Clockwise90
+            }
+            crate::pumpkin::plugin::world::BlockRotation::Clockwise180 => {
+                pumpkin_data::block_rotation::Rotation::Rotate180
+            }
+            crate::pumpkin::plugin::world::BlockRotation::Counterclockwise90 => {
+                pumpkin_data::block_rotation::Rotation::CounterClockwise90
+            }
+        };
+        let block = pumpkin_data::Block::from_state_id(bsid);
+        let rotated = self.server.as_ref().map_or_else(
+            || block.rotate(bsid, rot),
+            |server| server.block_registry.rotate(block, bsid, rot),
+        );
+        Ok(rotated.id.as_u16())
+    }
+
+    fn mirror_block_state(
+        &mut self,
+        state_id: u16,
+        mirror: crate::pumpkin::plugin::world::BlockMirror,
+    ) -> wasmtime::Result<u16> {
+        let Some(bsid) = BlockStateId::new(state_id) else {
+            return Ok(state_id);
+        };
+        let mir = match mirror {
+            crate::pumpkin::plugin::world::BlockMirror::None => {
+                pumpkin_data::block_rotation::Mirror::None
+            }
+            crate::pumpkin::plugin::world::BlockMirror::LeftRight => {
+                pumpkin_data::block_rotation::Mirror::LeftRight
+            }
+            crate::pumpkin::plugin::world::BlockMirror::FrontBack => {
+                pumpkin_data::block_rotation::Mirror::FrontBack
+            }
+        };
+        let block = pumpkin_data::Block::from_state_id(bsid);
+        let mirrored = self.server.as_ref().map_or_else(
+            || block.mirror(bsid, mir),
+            |server| server.block_registry.mirror(block, bsid, mir),
+        );
+        Ok(mirrored.id.as_u16())
+    }
+
     fn is_block_in_tag(&mut self, block_name: String, tag: String) -> wasmtime::Result<bool> {
         use pumpkin_data::tag::Taggable;
         let Some(block) = pumpkin_data::Block::from_name(&block_name) else {
@@ -673,6 +731,14 @@ impl pumpkin::plugin::world::Host for PluginHostState {
 }
 impl pumpkin::plugin::particles::Host for PluginHostState {}
 impl pumpkin::plugin::sounds::Host for PluginHostState {}
+
+/// Plugin tickets are keyed by name so the unload sweep can release them.
+fn plugin_name(state: &PluginHostState) -> wasmtime::Result<&str> {
+    state
+        .name
+        .as_deref()
+        .ok_or_else(|| wasmtime::Error::msg("plugin name is not known yet"))
+}
 
 impl pumpkin::plugin::world::HostWorld for PluginHostState {
     fn get_id(&mut self, world: Resource<World>) -> wasmtime::Result<String> {
@@ -798,6 +864,45 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(forced.iter().map(|pos| (pos.x, pos.y)).collect())
     }
 
+    fn add_plugin_chunk_ticket(
+        &mut self,
+        world: Resource<World>,
+        x: i32,
+        z: i32,
+    ) -> wasmtime::Result<bool> {
+        let world_ref = self.get(&world)?.clone();
+        let plugin_id = plugin_name(self)?;
+        let server = self
+            .server
+            .as_ref()
+            .ok_or_else(|| wasmtime::Error::msg("server is not available"))?;
+        let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
+        Ok(server
+            .plugin_manager
+            .add_plugin_chunk_ticket(plugin_id, &world_ref, pos))
+    }
+
+    fn remove_plugin_chunk_ticket(
+        &mut self,
+        world: Resource<World>,
+        x: i32,
+        z: i32,
+    ) -> wasmtime::Result<bool> {
+        let world_ref = self.get(&world)?.clone();
+        let plugin_id = plugin_name(self)?;
+        let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
+        Ok(world_ref.remove_plugin_chunk_ticket(plugin_id, pos))
+    }
+
+    fn get_plugin_chunk_tickets(
+        &mut self,
+        world: Resource<World>,
+    ) -> wasmtime::Result<Vec<(i32, i32)>> {
+        let world_ref = self.get(&world)?;
+        let plugin_id = plugin_name(self)?;
+        Ok(world_ref.get_plugin_chunk_tickets(plugin_id))
+    }
+
     fn get_loaded_chunks(
         &mut self,
         world: Resource<World>,
@@ -852,6 +957,20 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let world_ref = self.get(&world)?;
         let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
         Ok(world_ref.get_block_state_id(&internal_pos).as_u16())
+    }
+
+    fn get_blocks_batch(
+        &mut self,
+        world: Resource<World>,
+        positions: Vec<WitBlockPos>,
+    ) -> wasmtime::Result<Vec<u16>> {
+        check_batch_len(positions.len())?;
+        let world_ref = self.get(&world)?;
+        let internal_positions: Vec<BlockPos> = positions
+            .into_iter()
+            .map(|p| BlockPos::new(p.x, p.y, p.z))
+            .collect();
+        Ok(world_ref.get_blocks_batch(&internal_positions))
     }
 
     fn get_block_state(
@@ -1862,6 +1981,29 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         update_flags: WitBlockFlags,
     ) -> wasmtime::Result<()> {
         set_block_state_with_store(accessor, world, pos, state, update_flags).await
+    }
+
+    async fn set_blocks_batch(
+        accessor: &Accessor<PluginHostState, Self>,
+        world: Resource<World>,
+        blocks: Vec<(WitBlockPos, u16)>,
+        update_flags: WitBlockFlags,
+    ) -> wasmtime::Result<()> {
+        check_batch_len(blocks.len())?;
+        let mut internal_blocks = Vec::with_capacity(blocks.len());
+        for (p, state_id) in blocks {
+            let Some(bsid) = BlockStateId::new(state_id) else {
+                return Err(wasmtime::Error::msg("Invalid BlockStateId"));
+            };
+            internal_blocks.push((BlockPos::new(p.x, p.y, p.z), bsid));
+        }
+        let internal_flags = from_wit_block_flags(update_flags);
+        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
+
+        run_blocking(accessor, move || {
+            world.set_blocks_batch(&internal_blocks, internal_flags);
+        })
+        .await
     }
 
     async fn is_chunk_generated(

@@ -15,6 +15,21 @@ interface %world {
 
     use uuid.{uuid};
 
+    /// 90-degree clockwise block state rotation steps.
+    enum block-rotation {
+        none,
+        clockwise-90,
+        clockwise-180,
+        counterclockwise-90,
+    }
+
+    /// Block state mirroring axes.
+    enum block-mirror {
+        none,
+        left-right,
+        front-back,
+    }
+
     /// Equipment slots available on living entities (mobs, armor stands, players).
     enum equipment-slot {
         main-hand,
@@ -561,6 +576,13 @@ interface %world {
         get-pickup-delay: func() -> option<u32>;
         /// If this entity is a dropped item entity, sets its pickup delay in ticks.
         set-pickup-delay: func(ticks: u8) -> bool;
+
+        /// Returns the UUIDs of all players currently tracking this entity.
+        get-tracked-by: func() -> list<uuid>;
+        /// Returns whether this entity is saved to chunk storage on unload/save.
+        is-persistent: func() -> bool;
+        /// Sets whether this entity should be saved to chunk storage on unload/save.
+        set-persistent: func(persistent: bool);
     }
 
     /// Represents a living entity with health, combat stats, attributes, and equipment (mobs, players, armor stands).
@@ -957,14 +979,33 @@ interface %world {
         /// Returns the coordinates `(x, z)` of all force-loaded chunks in this world.
         get-force-loaded-chunks: func() -> list<tuple<s32, s32>>;
 
+        /// Adds a non-persistent chunk ticket scoped to the calling plugin.
+        /// Returns `true` if this plugin did not already hold a ticket for `(x, z)`.
+        add-plugin-chunk-ticket: func(x: s32, z: s32) -> bool;
+
+        /// Removes the calling plugin's chunk ticket for `(x, z)`.
+        /// Returns `true` if this plugin held a ticket for `(x, z)`.
+        remove-plugin-chunk-ticket: func(x: s32, z: s32) -> bool;
+
+        /// Returns the coordinates `(x, z)` of all chunks where the calling plugin holds a ticket.
+        get-plugin-chunk-tickets: func() -> list<tuple<s32, s32>>;
+
         /// Gets the block state ID at the specified position.
         get-block-state-id: func(pos: block-pos) -> u16;
+
+        /// Gets the block state IDs for multiple positions in a single host call.
+        /// Takes at most 65536 entries; split larger edits into several calls.
+        get-blocks-batch: func(positions: list<block-pos>) -> list<u16>;
 
         /// Gets detailed block state information at the specified position.
         get-block-state: func(pos: block-pos) -> block-state;
 
         /// Sets the block state at the specified position.
         set-block-state: async func(pos: block-pos, state: u16, update-flags: block-flags);
+
+        /// Sets multiple block states in a single host call.
+        /// Takes at most 65536 entries; split larger edits into several calls.
+        set-blocks-batch: async func(blocks: list<tuple<block-pos, u16>>, update-flags: block-flags);
 
         /// Breaks the block at the specified position, playing break particles/sounds and optionally dropping its loot.
         break-block: async func(pos: block-pos, drop-items: bool, update-flags: block-flags) -> bool;
@@ -1307,6 +1348,12 @@ interface %world {
 
     /// Gets the detailed block state for a numerical block state ID.
     get-block-state-by-id: func(state-id: u16) -> option<block-state>;
+
+    /// Rotates a block state ID by the given 90-degree step rotation.
+    rotate-block-state: func(state-id: u16, rotation: block-rotation) -> u16;
+
+    /// Mirrors a block state ID across the given axis.
+    mirror-block-state: func(state-id: u16, mirror: block-mirror) -> u16;
 
     /// Returns whether the block with `block-name` (e.g. `"minecraft:diamond_ore"` or `"diamond_ore"`) belongs to `tag` (e.g. `"#c:ores"`, `"c:ores"`, or `"minecraft:mineable/pickaxe"`).
     is-block-in-tag: func(block-name: string, tag: string) -> bool;

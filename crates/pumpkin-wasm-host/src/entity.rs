@@ -866,6 +866,32 @@ impl HostEntity for PluginHostState {
         }))
     }
 
+    fn get_tracked_by(
+        &mut self,
+        this: Resource<Entity>,
+    ) -> wasmtime::Result<Vec<crate::pumpkin::plugin::uuid::Uuid>> {
+        let entity = self.get(&this)?;
+        let base = entity.get_entity();
+        let world = base.world.load();
+        Ok(world
+            .entity_tracker
+            .get_tracked_by_uuids(base.entity_id)
+            .iter()
+            .map(crate::pumpkin::plugin::uuid::Uuid::to_wit)
+            .collect())
+    }
+
+    fn is_persistent(&mut self, this: Resource<Entity>) -> wasmtime::Result<bool> {
+        let entity = self.get(&this)?;
+        Ok(entity.get_entity().is_persistent())
+    }
+
+    fn set_persistent(&mut self, this: Resource<Entity>, persistent: bool) -> wasmtime::Result<()> {
+        let entity = self.get(&this)?;
+        entity.get_entity().set_persistent(persistent);
+        Ok(())
+    }
+
     fn clear_custom_name(&mut self, entity: Resource<Entity>) -> wasmtime::Result<()> {
         let entity = self.get(&entity)?;
         entity.get_entity().clear_custom_name();

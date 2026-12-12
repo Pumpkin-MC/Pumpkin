@@ -1310,10 +1310,35 @@ interface event {
         cancelled: bool
     }
 
+    record player-input {
+        forward: bool,
+        backward: bool,
+        left: bool,
+        right: bool,
+        jump: bool,
+        sneak: bool,
+        sprint: bool,
+    }
+
     record player-input-event {
         player: player,
-        input: string,
+        /// Read only: movement is client authoritative, so changes are ignored.
+        input: player-input,
         cancelled: bool
+    }
+
+    /// Every chunk the player's client received in one batch, as `(x, z)`.
+    record player-chunk-load-event {
+        target-world: %world,
+        player: player,
+        chunks: list<tuple<s32, s32>>,
+    }
+
+    /// Every chunk the player's client dropped in one batch, as `(x, z)`.
+    record player-chunk-unload-event {
+        target-world: %world,
+        player: player,
+        chunks: list<tuple<s32, s32>>,
     }
 
     record player-interact-at-entity-event {
@@ -2325,6 +2350,8 @@ interface event {
         raid-stop,
         raid-trigger,
         lightning-strike,
+        player-chunk-load,
+        player-chunk-unload,
     }
 
     resource event {
@@ -3136,6 +3163,12 @@ interface event {
 
         get-player-input: func() -> result<player-input-event>;
         set-player-input: func(data: player-input-event) -> result;
+
+        get-player-chunk-load: func() -> result<player-chunk-load-event>;
+        set-player-chunk-load: func(data: player-chunk-load-event) -> result;
+
+        get-player-chunk-unload: func() -> result<player-chunk-unload-event>;
+        set-player-chunk-unload: func(data: player-chunk-unload-event) -> result;
 
         get-player-interact-at-entity: func() -> result<player-interact-at-entity-event>;
         set-player-interact-at-entity: func(data: player-interact-at-entity-event) -> result;

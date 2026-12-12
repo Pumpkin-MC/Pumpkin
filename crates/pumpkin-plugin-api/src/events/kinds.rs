@@ -238,6 +238,8 @@ event_kinds! {
         PlayerUnleashEntityEvent => PlayerUnleashEntity, get_player_unleash_entity, set_player_unleash_entity;
         PlayerVelocityEvent => PlayerVelocity, get_player_velocity, set_player_velocity;
         PlayerInputEvent => PlayerInput, get_player_input, set_player_input;
+        PlayerChunkLoadEvent => PlayerChunkLoad, get_player_chunk_load, set_player_chunk_load;
+        PlayerChunkUnloadEvent => PlayerChunkUnload, get_player_chunk_unload, set_player_chunk_unload;
         PlayerInteractAtEntityEvent => PlayerInteractAtEntity, get_player_interact_at_entity, set_player_interact_at_entity;
         PlayerLinksSendEvent => PlayerLinksSend, get_player_links_send, set_player_links_send;
         PlayerPickupArrowEvent => PlayerPickupArrow, get_player_pickup_arrow, set_player_pickup_arrow;
