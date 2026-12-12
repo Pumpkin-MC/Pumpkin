@@ -526,7 +526,7 @@ impl World {
         Self {
             uuid: Uuid::new_v4(),
             level,
-            level_info,
+            level_info: level_info.clone(),
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
@@ -540,7 +540,13 @@ impl World {
                 5,
                 300,
             )),
-            level_time: std::sync::Mutex::new(LevelTime::new()),
+            level_time: std::sync::Mutex::new({
+                let mut level_time = LevelTime::new();
+                if dimension == Dimension::OVERWORLD {
+                    level_time.load_from(level_info.load().day_time, 0);
+                }
+                level_time
+            }),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             block_registry,
