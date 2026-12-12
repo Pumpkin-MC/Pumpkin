@@ -10,11 +10,6 @@ use crate::net::java::JavaClient;
 
 use super::World;
 
-/// The client counts the length of a border transition in game ticks, `speed` is in milliseconds.
-fn lerp_ticks(millis: i64) -> i64 {
-    millis.max(0).saturating_add(49) / 50
-}
-
 pub struct Worldborder {
     pub center_x: f64,
     pub center_z: f64,
@@ -83,7 +78,7 @@ impl Worldborder {
                 world.broadcast_packet_all(&CSetBorderLerpSize::new(
                     self.old_diameter,
                     self.new_diameter,
-                    lerp_ticks(speed).into(),
+                    speed.into(),
                 ));
             }
             None => {
