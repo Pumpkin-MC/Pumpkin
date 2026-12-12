@@ -1,4 +1,5 @@
-use super::BlockEntity;
+﻿use super::BlockEntity;
+use crate::block::blocks::redstone::dispenser::spawn_dispensed_item;
 use crate::entity::EntityBase;
 use crate::world::loot::{LootContextParameters, generate_loot_from_handle};
 use pumpkin_data::Block;
@@ -13,6 +14,7 @@ use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::java::client::play::CBlockEntityData;
 use pumpkin_util::GameMode;
 use pumpkin_util::math::position::BlockPos;
+use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::world::BlockFlags;
 use rand::seq::IndexedRandom;
 use std::sync::atomic::{AtomicI32, AtomicI64, Ordering};
@@ -366,7 +368,16 @@ impl VaultBlockEntity {
     ) {
         if let Some(stack) = self.pop_next_item() {
             let progress = self.ejection_progress();
-            world.drop_stack(&self.position.up(), stack);
+            spawn_dispensed_item(
+                world,
+                stack,
+                2,
+                Vector3::new(0.0, 1.0, 0.0),
+                self.position
+                    .to_centered_f64()
+                    .add(&Vector3::new(0.0, 1.2, 0.0)),
+                0,
+            );
             world.sync_world_event(WorldEvent::AnimationVaultEjectItem, self.position, 0);
             world.play_sound_fine(
                 Sound::BlockVaultEjectItem,
