@@ -276,6 +276,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:goat_snaps_horn_on_block" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/goat_snaps_horn_on_block.json"
         )),
+        "pumpkin:guardian_beam_hurts_squid" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/guardian_beam_hurts_squid.json"
+        )),
+        "pumpkin:guardian_thorns_hurt_a_melee_attacker" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/guardian_thorns_hurt_a_melee_attacker.json"
+        )),
         "pumpkin:hanging_lantern_breaks_when_ceiling_removed" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/hanging_lantern_breaks_when_ceiling_removed.json"
         )),
@@ -823,6 +829,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:goat_milking_adult_and_baby",
         "pumpkin:goat_rams_target_with_damage_and_knockback",
         "pumpkin:goat_snaps_horn_on_block",
+        "pumpkin:guardian_beam_hurts_squid",
+        "pumpkin:guardian_thorns_hurt_a_melee_attacker",
         "pumpkin:hanging_lantern_breaks_when_ceiling_removed",
         "pumpkin:heavy_weighted_pressure_plate_signal_1",
         "pumpkin:hopper_chain_three_hoppers_to_chest",

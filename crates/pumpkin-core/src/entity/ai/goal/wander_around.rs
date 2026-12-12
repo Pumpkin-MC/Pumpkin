@@ -3,6 +3,8 @@ use crate::entity::ai::util::{default_random_pos, land_random_pos};
 use crate::entity::{ai::pathfinder::NavigatorGoal, mob::Mob};
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 type PositionProvider = fn(&dyn Mob) -> Option<Vector3<f64>>;
 
@@ -17,6 +19,7 @@ pub struct WanderAroundGoal {
     interval: i32,
     check_no_action_time: bool,
     force_trigger: bool,
+    external_trigger: Option<Arc<AtomicBool>>,
     water_avoiding_probability: Option<f32>,
     position: Option<PositionProvider>,
     start_condition: Option<fn(&dyn Mob) -> bool>,
@@ -38,6 +41,7 @@ impl WanderAroundGoal {
             interval,
             check_no_action_time: true,
             force_trigger: false,
+            external_trigger: None,
             water_avoiding_probability: None,
             position: None,
             start_condition: None,
@@ -73,6 +77,19 @@ impl WanderAroundGoal {
     #[must_use]
     pub const fn with_check_no_action_time(mut self, check_no_action_time: bool) -> Self {
         self.check_no_action_time = check_no_action_time;
+        self
+    }
+
+    #[must_use]
+    pub const fn with_controls(mut self, controls: Controls) -> Self {
+        self.goal_control = controls;
+        self
+    }
+
+    /// Lets the mob call [`Self::trigger`] on a goal it has already registered.
+    #[must_use]
+    pub fn with_trigger(mut self, trigger: Arc<AtomicBool>) -> Self {
+        self.external_trigger = Some(trigger);
         self
     }
 
@@ -116,6 +133,14 @@ impl Goal for WanderAroundGoal {
             && !start_condition(mob)
         {
             return false;
+        }
+
+        if self
+            .external_trigger
+            .as_ref()
+            .is_some_and(|trigger| trigger.swap(false, Ordering::Relaxed))
+        {
+            self.trigger();
         }
 
         // Every mob that carries a passenger is controlled by it.
