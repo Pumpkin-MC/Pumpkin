@@ -196,6 +196,11 @@ impl Player {
             return ClientMoveOutcome::Rejected;
         }
 
+        // Vanilla `handleMovePlayer` ignores moves while `wonGame`.
+        if self.is_out_of_level() {
+            return ClientMoveOutcome::Ignored;
+        }
+
         // Vanilla `absSnapRotationTo` while awaiting a teleport: look only.
         if self.is_awaiting_teleport() {
             self.apply_and_broadcast_look(requested);

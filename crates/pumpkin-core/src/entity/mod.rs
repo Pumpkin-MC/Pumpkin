@@ -4046,9 +4046,14 @@ impl Entity {
         }
 
         // Vanilla `EndPortalBlock.entityInside`: the End's exit portal rolls the
-        // credits for a player who has not seen them, before any cooldown.
-        if self.world.load().dimension == Dimension::THE_END
+        // credits for a player who has not seen them, before any cooldown. A Nether
+        // portal in the End does not.
+        // TODO: such a Nether portal also gets `PortalType::End` below; vanilla
+        // `NetherPortalBlock.getPortalDestination` sends it to the Nether.
+        let world = self.world.load();
+        if world.dimension == Dimension::THE_END
             && portal_world.dimension != Dimension::THE_END
+            && world.get_block(&pos) == &pumpkin_data::Block::END_PORTAL
             && let Some(player) = caller.get_player()
             && let Some(player) = self.world.load().get_player_by_uuid(player.gameprofile.id)
             && player.start_end_credits()

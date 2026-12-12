@@ -5229,26 +5229,38 @@ impl Player {
         if self.won_game.swap(true, Ordering::Relaxed) {
             return true;
         }
-        match self.client.as_ref() {
+        let queued = match self.client.as_ref() {
             ClientPlatform::Java(client) => {
-                client.try_send_packet(&CGameEvent::new(GameEvent::WinGame, 0.0));
+                client.try_send_packet(&CGameEvent::new(GameEvent::WinGame, 0.0))
             }
-            ClientPlatform::Bedrock(client) => {
-                if let Ok(data) =
-                    client.serialize_packet(&pumpkin_protocol::bedrock::client::CShowCredits {
-                        player_runtime_id: (self.entity_id() as u64).into(),
-                        credits_state: pumpkin_protocol::bedrock::client::CShowCredits::START
-                            .into(),
-                    })
-                {
-                    client.try_enqueue_packet(data);
-                }
-            }
-            ClientPlatform::SimulatedPlayer(_) => {}
+            ClientPlatform::Bedrock(client) => client
+                .serialize_packet(&pumpkin_protocol::bedrock::client::CShowCredits {
+                    player_runtime_id: (self.entity_id() as u64).into(),
+                    credits_state: pumpkin_protocol::bedrock::client::CShowCredits::START.into(),
+                })
+                .is_ok_and(|data| client.try_enqueue_packet_data(data)),
+            ClientPlatform::SimulatedPlayer(_) => false,
+        };
+        // Dropped (a plugin, a full buffer): no client would ever end the credits, so
+        // the player stays and leaves through the portal as usual.
+        if !queued {
+            self.won_game.store(false, Ordering::Relaxed);
+            self.seen_credits.store(false, Ordering::Relaxed);
+            return false;
         }
         // `removePlayerImmediately`
         world.take_player_out_for_credits(self);
         true
+    }
+
+    /// Out of every level for the end credits, until the transfer that ends them, which
+    /// may run after `won_game` was cleared.
+    pub fn is_out_of_level(&self) -> bool {
+        self.world()
+            .players_in_credits
+            .load()
+            .iter()
+            .any(|player| player.gameprofile.id == self.gameprofile.id)
     }
 
     /// Vanilla `handleClientCommand(PERFORM_RESPAWN)` with `wonGame`: the credits are
@@ -5666,7 +5678,7 @@ impl Player {
         let world = self.world();
         if let Some(server) = world.server.upgrade()
             && server.plugin_manager.has_handlers::<PlayerTeleportEvent>()
-            && let Some(player_arc) = world.get_player_by_uuid(self.gameprofile.id)
+            && let Some(player_arc) = world.get_online_player_by_uuid(self.gameprofile.id)
         {
             let mut event = PlayerTeleportEvent {
                 player: player_arc,

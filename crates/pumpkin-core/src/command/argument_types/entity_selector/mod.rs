@@ -244,6 +244,13 @@ impl EntitySelector {
             return;
         }
         for player in players {
+            // A player moving between lists while they are read shows up in both.
+            if list
+                .iter()
+                .any(|listed| listed.gameprofile.id == player.gameprofile.id)
+            {
+                continue;
+            }
             if predicate.test(player.as_ref()) {
                 list.push(player.clone());
                 if list.len() >= limit {

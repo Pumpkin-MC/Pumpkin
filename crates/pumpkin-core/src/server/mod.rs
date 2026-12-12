@@ -1165,12 +1165,16 @@ impl Server {
 
     /// Broadcasts custom server links to all players on the server.
     pub fn broadcast_server_links(&self, links: &[pumpkin_protocol::Link<'_>]) {
+        // TODO: a player watching the end credits misses this, and nothing sends the links
+        // again afterwards; the stale links stay until the next login.
         let packet = pumpkin_protocol::java::client::play::CPlayServerLinks::new(links);
         self.broadcast_packet_all(&packet);
     }
 
     pub fn broadcast_tab_list_header_footer(&self, header: &TextComponent, footer: &TextComponent) {
         let packet = CTabList::new(header, footer);
+        // TODO: also reach `World::players_in_credits`; nothing sends a header or footer
+        // they missed again afterwards.
         for world in self.worlds.load().iter() {
             for player in world.players.load().iter() {
                 *player

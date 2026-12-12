@@ -6141,6 +6141,8 @@ impl World {
             new_list
         });
         self.add_arriving_player(player);
+        // Leaving the level dropped every entity from its client.
+        self.pair_new_player_with_tracked_entities(player);
         true
     }
 

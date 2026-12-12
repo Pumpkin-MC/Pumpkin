@@ -65,6 +65,7 @@ mod tests {
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
     use std::time::Duration;
 
+    use pumpkin_data::Block;
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::packet::CURRENT_MC_VERSION;
     use pumpkin_protocol::java::client::play::{
@@ -79,6 +80,7 @@ mod tests {
         GameMode,
         math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     };
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use uuid::Uuid;
 
     use crate::{
@@ -97,6 +99,7 @@ mod tests {
                     player_change_world::PlayerChangeWorldEvent, player_leave::PlayerLeaveEvent,
                 },
             },
+            server::packet::PacketSentEvent,
         },
         server::Server,
         world::{World, chunker},
@@ -184,6 +187,9 @@ mod tests {
             &world,
             GameMode::Creative,
         ));
+        if let ClientPlatform::Java(client) = player.client.as_ref() {
+            client.set_player(player.clone());
+        }
         world.add_player(&player)?;
         Ok((directory, server, world, player, peer))
     }
@@ -210,6 +216,19 @@ mod tests {
                 return Ok(packets);
             }
             packets.push((packet.id, packet.payload.to_vec()));
+        }
+    }
+
+    /// The id and payload of every packet the client gets up to the first with `id`.
+    async fn packets_through(decoder: &mut Decoder, id: i32) -> TestResult<Vec<(i32, Vec<u8>)>> {
+        let mut packets = Vec::new();
+        loop {
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            packets.push((packet.id, packet.payload.to_vec()));
+            if packet.id == id {
+                return Ok(packets);
+            }
         }
     }
 
@@ -275,6 +294,15 @@ mod tests {
 
     /// The player steps into the End's exit portal on two ticks.
     fn enter_exit_portal(server: &Server, player: &Arc<Player>) {
+        enter_portal_in_the_end(server, player, &Block::END_PORTAL);
+    }
+
+    fn enter_portal_in_the_end(server: &Server, player: &Arc<Player>, portal: &Block) {
+        let end = player.world();
+        end.level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        end.set_block_state(&PORTAL, portal.default_state.id, BlockFlags::empty());
         let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
         for _ in 0..2 {
             player
@@ -343,13 +371,40 @@ mod tests {
 
         // The client closes the credits.
         perform_respawn(&player)?;
-        wait_for(|| in_list(&overworld.players.load(), &player)).await?;
+        let mut packets =
+            packets_through(&mut decoder, CRespawn::to_id(CURRENT_MC_VERSION)).await?;
         assert!(Arc::ptr_eq(&player.world(), &overworld));
         assert!(end.players_in_credits.load().is_empty());
         assert!(!player.won_game.load(Ordering::Relaxed));
-        let packets = received_packets(&player, &mut decoder).await?;
+        packets.extend(received_packets(&player, &mut decoder).await?);
         assert_eq!(win_game(&packets), 0);
         assert_eq!(respawns(&packets), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_nether_portal_in_the_end_rolls_no_credits() -> TestResult<()> {
+        let (_directory, server, _end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+
+        enter_portal_in_the_end(&server, &player, &Block::NETHER_PORTAL);
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        assert!(!player.seen_credits.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_credits_packet_keeps_the_player_in_the_level() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        listen(&server, |event: &mut PacketSentEvent| {
+            if event.packet_id == CGameEvent::to_id(CURRENT_MC_VERSION) {
+                event.cancelled = true;
+            }
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        assert!(in_list(&end.players.load(), &player));
+        assert!(end.players_in_credits.load().is_empty());
         Ok(())
     }
 
