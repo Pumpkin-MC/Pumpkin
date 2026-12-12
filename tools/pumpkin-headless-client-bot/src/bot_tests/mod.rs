@@ -1,6 +1,7 @@
 mod attack_event;
 mod embedded_stop;
 mod login_and_movement;
+mod passenger_chunk_view;
 mod peaceful_despawn;
 mod status_ping;
 
@@ -33,6 +34,8 @@ pub async fn run_bot_tests(
 
     drop(bot1);
     drop(bot2);
+
+    passenger_chunk_view::run_passenger_chunk_view_test(server, addr, summary_lines).await?;
 
     embedded_stop::run_embedded_stop_test(summary_lines).await?;
 
