@@ -1,10 +1,11 @@
+use std::cell::OnceCell;
 use std::sync::atomic::{
     AtomicBool, AtomicU32,
     Ordering::{self, Relaxed},
 };
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
-use bytes::BufMut;
+use bytes::{BufMut, Bytes};
 use crossbeam::atomic::AtomicCell;
 use dashmap::DashMap;
 use pumpkin_data::entity::EntityType;
@@ -19,13 +20,15 @@ use pumpkin_protocol::bedrock::client::remove_actor::CRemoveActor;
 use pumpkin_protocol::codec::item_stack_seralizer::ItemStackSerializer;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_long::VarLong;
-use pumpkin_protocol::codec::var_ulong::VarULong;
+use pumpkin_protocol::codec::{var_uint::VarUInt, var_ulong::VarULong};
 use pumpkin_protocol::java::client::play::{
-    CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack, CRemoveEntities,
-    CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateEntityPos, CUpdateEntityPosRot,
-    CUpdateEntityRot, Metadata, MinecartStep,
+    CEntityPositionSync, CEntityVelocity, CHeadRot, CMoveMinecartAlongTrack, CProjectilePower,
+    CRemoveEntities, CSetEntityMetadata, CSetEquipment, CSetPassengers, CUpdateEntityPos,
+    CUpdateEntityPosRot, CUpdateEntityRot, Metadata, MinecartStep,
 };
-use pumpkin_protocol::{BClientPacket, ClientPacket};
+use pumpkin_protocol::ser::NetworkReadExt;
+use pumpkin_protocol::serial::PacketRead;
+use pumpkin_protocol::{BClientPacket, ClientPacket, Packet, packet::MultiVersionJavaPacket};
 use pumpkin_util::GameMode;
 use pumpkin_util::math::vector2::Vector2;
 use pumpkin_util::math::vector3::Vector3;
@@ -75,13 +78,18 @@ struct PlayerViewSnapshot<'a> {
     view_distance: i32,
 }
 
+struct TrackingViewer {
+    player: Arc<Player>,
+}
+
 pub struct TrackedEntity {
     pub entity: Arc<dyn EntityBase>,
     pub entity_id: i32,
     pub tracking_range: u32,
     pub update_interval: u32,
     pub track_deltas: bool,
-    seen_by: RwLock<FxHashMap<Uuid, Arc<Player>>>,
+    seen_by: RwLock<FxHashMap<Uuid, Arc<TrackingViewer>>>,
+    retired: AtomicBool,
     /// Bedrock players in `seen_by`.
     bedrock_watchers: AtomicU32,
     pub last_section_pos: AtomicCell<Vector3<i32>>,
@@ -127,6 +135,7 @@ impl TrackedEntity {
             update_interval,
             track_deltas,
             seen_by: RwLock::default(),
+            retired: AtomicBool::new(false),
             bedrock_watchers: AtomicU32::new(0),
             last_section_pos: AtomicCell::new(last_section_pos),
             pos_dirty: AtomicBool::new(false),
@@ -194,7 +203,7 @@ impl TrackedEntity {
                 let pos = entity.pos.load();
                 let sync = self.pick_move(entity, pos, tick, rot_changed);
                 if needs_sync || self.track_deltas || entity.is_fall_flying() {
-                    self.send_motion(entity, world);
+                    self.send_motion(entity, world, self.entity.projectile_acceleration_power());
                 }
                 if let Some(sync) = sync {
                     self.send_move(entity, sync, yaw, pitch, world);
@@ -216,7 +225,7 @@ impl TrackedEntity {
         // Vanilla `ServerEntity.sendChanges`: after the needsSync block, `syncVelocity`
         // (`hurtMarked`) sends motion to tracking players (and self, for players).
         if entity.sync_velocity.swap(false, Ordering::SeqCst) {
-            self.send_motion(entity, world);
+            self.send_motion(entity, world, None);
         }
 
         // Java `CHeadRot` is per-tick. Bedrock watchers of this entity get head yaw from
@@ -316,19 +325,54 @@ impl TrackedEntity {
         entity.last_sent_pos.store(pos);
     }
 
-    fn send_motion(&self, entity: &Entity, world: &World) {
+    fn send_motion(&self, entity: &Entity, world: &World, projectile_power: Option<f64>) {
         let velocity = entity.velocity.load();
         if entity.velocity_changed_since_sent() {
             entity.last_sent_velocity.store(velocity);
-            self.send_to_tracking_players_editioned(
-                &CEntityVelocity::new(VarInt(self.entity_id), velocity),
-                &CSetActorMotion {
-                    target_runtime_id: VarULong(self.entity_id as u64),
-                    motion: velocity.to_f32_lossy(),
-                    tick: VarULong(0),
-                },
-                world,
-            );
+            let motion = CEntityVelocity::new(VarInt(self.entity_id), velocity);
+            let bedrock_motion = CSetActorMotion {
+                target_runtime_id: VarULong(self.entity_id as u64),
+                motion: velocity.to_f32_lossy(),
+                tick: VarULong(0),
+            };
+            if let Some(power) = projectile_power {
+                self.send_projectile_motion(&motion, power);
+                self.send_to_tracking_players_bedrock(&bedrock_motion, world);
+            } else {
+                self.send_to_tracking_players_editioned(&motion, &bedrock_motion, world);
+            }
+        }
+    }
+
+    /// Java `ServerEntity.sendChanges` sends motion and acceleration in one bundle.
+    fn send_projectile_motion(&self, motion: &CEntityVelocity, power: f64) {
+        let viewers: Vec<_> = self
+            .seen_by
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .values()
+            .filter(|viewer| viewer.player.client.java().is_some())
+            .cloned()
+            .collect();
+        if viewers.is_empty() {
+            return;
+        }
+        let power = CProjectilePower::new(VarInt(self.entity_id), power, 0.0, 0.0);
+        let (Ok(motion), Ok(power)) = (
+            JavaClient::serialize_packet_for_version(motion, CURRENT_MC_VERSION),
+            JavaClient::serialize_packet_for_version(&power, CURRENT_MC_VERSION),
+        ) else {
+            return;
+        };
+        let packets = [motion, power];
+        for viewer in viewers {
+            if let Some(client) = viewer.player.client.java() {
+                client.enqueue_tracked_bundle(
+                    &packets,
+                    || self.lock_current_viewer(&viewer),
+                    |extra| self.filter_java_pairing_extra(extra, client.version.load()),
+                );
+            }
         }
     }
 
@@ -544,18 +588,7 @@ impl TrackedEntity {
                 {
                     return;
                 }
-                let inserted = self
-                    .seen_by
-                    .write()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .insert(player.gameprofile.id, player.clone())
-                    .is_none();
-                if inserted {
-                    if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                        self.bedrock_watchers.fetch_add(1, Relaxed);
-                    }
-                    self.add_pairing(player);
-                }
+                self.add_pairing(player);
                 return;
             }
         }
@@ -640,9 +673,50 @@ impl TrackedEntity {
         }
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn add_pairing(&self, player: &Arc<Player>) {
-        player.client.try_enqueue_spawn_packet(&self.entity);
+        if let Some(viewer) = self.insert_viewer(player) {
+            self.send_pairing(&viewer);
+        }
+    }
+
+    #[allow(clippy::too_many_lines)]
+    #[expect(
+        clippy::iter_with_drain,
+        reason = "Reuse the packet buffer between pairing sends"
+    )]
+    fn send_pairing(&self, viewer: &Arc<TrackingViewer>) {
+        let player = &viewer.player;
+        let lock_if_current = || self.lock_current_viewer(viewer);
+        let mut enqueue = |data: Bytes| {
+            if lock_if_current().is_none() {
+                return;
+            }
+            match player.client.as_ref() {
+                ClientPlatform::Java(client) => {
+                    client.try_enqueue_packet_data_filtering(data, lock_if_current, |extra| {
+                        self.filter_java_pairing_extra(extra, client.version.load())
+                    });
+                }
+                ClientPlatform::Bedrock(client) => {
+                    client.try_enqueue_packet_data_filtering(data, lock_if_current, |extra| {
+                        (!self.is_bedrock_pairing_actor(&extra)).then_some(extra)
+                    });
+                }
+                ClientPlatform::SimulatedPlayer(_) => {}
+            }
+        };
+        match player.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                self.entity.send_java_spawn_packets(client, &mut enqueue);
+            }
+            ClientPlatform::Bedrock(client) => {
+                self.entity.send_bedrock_spawn_packets(client, &mut enqueue);
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
+        if lock_if_current().is_none() {
+            return;
+        }
         player.try_restore_vehicle(&self.entity);
 
         if let Some(target_player) = self.entity.get_player() {
@@ -670,7 +744,7 @@ impl TrackedEntity {
                 if let Ok(packet_data) =
                     JavaClient::serialize_packet_for_version(&meta_packet, version)
                 {
-                    client.try_enqueue_packet(packet_data);
+                    enqueue(packet_data);
                 }
 
                 let head_yaw = target_entity.head_yaw.load();
@@ -680,7 +754,7 @@ impl TrackedEntity {
                     (head_yaw * 256.0 / 360.0).rem_euclid(256.0) as u8,
                 );
                 if let Ok(data) = client.serialize_packet(&head_rot_packet) {
-                    client.try_enqueue_packet(data);
+                    enqueue(data);
                 }
             }
         } else if self.entity.get_living_entity().is_some()
@@ -693,7 +767,7 @@ impl TrackedEntity {
                 (head_yaw * 256.0 / 360.0).rem_euclid(256.0) as u8,
             );
             if let Ok(data) = client.serialize_packet(&head_rot_packet) {
-                client.try_enqueue_packet(data);
+                enqueue(data);
             }
         }
 
@@ -703,7 +777,7 @@ impl TrackedEntity {
                 ClientPlatform::Java(client) => {
                     let motion = CEntityVelocity::new(self.entity_id.into(), vel);
                     if let Ok(data) = client.serialize_packet(&motion) {
-                        client.try_enqueue_packet(data);
+                        enqueue(data);
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
@@ -714,14 +788,14 @@ impl TrackedEntity {
                             tick: 0u64.into(),
                         };
                     if let Ok(data) = client.serialize_packet(&motion) {
-                        client.try_enqueue_packet(data);
+                        enqueue(data);
                     }
                 }
                 ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
 
-        if let ClientPlatform::Java(client) = player.client.as_ref() {
+        if player.client.java().is_some() {
             let version = CURRENT_MC_VERSION;
             if let Some(non_default) = self
                 .entity
@@ -732,11 +806,13 @@ impl TrackedEntity {
                 let packet = CSetEntityMetadata::new(self.entity_id.into(), non_default);
                 if let Ok(packet_data) = JavaClient::serialize_packet_for_version(&packet, version)
                 {
-                    client.try_enqueue_packet(packet_data);
+                    enqueue(packet_data);
                 }
             }
         }
 
+        // Build packets under entity guards, then let observers run after they are released.
+        let mut pending = Vec::new();
         if let Some(living) = self.entity.get_living_entity() {
             if let Ok(equipment_guard) = living.entity_equipment.try_lock() {
                 let mut equipment_list = Vec::new();
@@ -756,7 +832,7 @@ impl TrackedEntity {
                                 .collect();
                             let packet = CSetEquipment::new(self.entity_id.into(), equipment);
                             if let Ok(data) = client.serialize_packet(&packet) {
-                                client.try_enqueue_packet(data);
+                                pending.push(data);
                             }
                         }
                         ClientPlatform::Bedrock(client) => {
@@ -781,7 +857,7 @@ impl TrackedEntity {
                                     container_id: 0,
                                 };
                                 if let Ok(data) = client.serialize_packet(&pkt) {
-                                    client.try_enqueue_packet(data);
+                                    pending.push(data);
                                 }
                             }
                             if let Some(off_hand) =
@@ -796,7 +872,7 @@ impl TrackedEntity {
                                     container_id: 119,
                                 };
                                 if let Ok(data) = client.serialize_packet(&pkt) {
-                                    client.try_enqueue_packet(data);
+                                    pending.push(data);
                                 }
                             }
                             let get_desc = |slot: &EquipmentSlot| {
@@ -829,7 +905,7 @@ impl TrackedEntity {
                                     body: get_desc(&EquipmentSlot::BODY),
                                 };
                                 if let Ok(data) = client.serialize_packet(&armor) {
-                                    client.try_enqueue_packet(data);
+                                    pending.push(data);
                                 }
                             }
                         }
@@ -838,6 +914,7 @@ impl TrackedEntity {
                 }
             }
 
+            pending.drain(..).for_each(&mut enqueue);
             if let Ok(effects_guard) = living.active_effects.try_lock() {
                 for effect in effects_guard.values() {
                     let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
@@ -846,13 +923,19 @@ impl TrackedEntity {
                         false,
                         pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
                     );
-                    player
-                        .client
-                        .try_enqueue_packet_editioned(&je_packet, &be_packet);
+                    let data = match player.client.as_ref() {
+                        ClientPlatform::Java(client) => client.serialize_packet(&je_packet).ok(),
+                        ClientPlatform::Bedrock(client) => client.serialize_packet(&be_packet).ok(),
+                        ClientPlatform::SimulatedPlayer(_) => None,
+                    };
+                    if let Some(data) = data {
+                        pending.push(data);
+                    }
                 }
             }
         }
 
+        pending.drain(..).for_each(&mut enqueue);
         if let Ok(passengers) = self.entity.get_entity().passengers.try_lock()
             && !passengers.is_empty()
         {
@@ -864,7 +947,7 @@ impl TrackedEntity {
                         .collect();
                     let packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
                     if let Ok(data) = client.serialize_packet(&packet) {
-                        client.try_enqueue_packet(data);
+                        pending.push(data);
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
@@ -880,7 +963,7 @@ impl TrackedEntity {
                             },
                         };
                         if let Ok(data) = client.serialize_packet(&link) {
-                            client.try_enqueue_packet(data);
+                            pending.push(data);
                         }
                     }
                 }
@@ -888,6 +971,7 @@ impl TrackedEntity {
             }
         }
 
+        pending.drain(..).for_each(&mut enqueue);
         if let Ok(vehicle_guard) = self.entity.get_entity().vehicle.try_lock()
             && let Some(vehicle) = vehicle_guard.as_ref().and_then(std::sync::Weak::upgrade)
             && let Ok(vehicle_passengers) = vehicle.get_entity().passengers.try_lock()
@@ -901,7 +985,7 @@ impl TrackedEntity {
                     let packet =
                         CSetPassengers::new(VarInt(vehicle.get_entity().entity_id), &passenger_ids);
                     if let Ok(data) = client.serialize_packet(&packet) {
-                        client.try_enqueue_packet(data);
+                        pending.push(data);
                     }
                 }
                 ClientPlatform::Bedrock(client) => {
@@ -919,7 +1003,7 @@ impl TrackedEntity {
                                 },
                             };
                             if let Ok(data) = client.serialize_packet(&link) {
-                                client.try_enqueue_packet(data);
+                                pending.push(data);
                             }
                         }
                     }
@@ -927,97 +1011,296 @@ impl TrackedEntity {
                 ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
+        pending.into_iter().for_each(enqueue);
     }
 
-    pub fn remove_pairing(&self, player: &Player) {
-        let entity_ids = [self.entity_id.into()];
+    fn java_pairing_actor(
+        mut payload: &[u8],
+        version: pumpkin_util::version::JavaMinecraftVersion,
+    ) -> Option<i32> {
+        use pumpkin_protocol::java::client::play::{
+            CRemoveMobEffect, CSpawnEntity, CUpdateMobEffect,
+        };
+        use pumpkin_util::version::JavaMinecraftVersion;
+
+        let id = payload.get_var_int().ok()?.0;
+        if version <= JavaMinecraftVersion::V_1_7_6
+            && [
+                CSetEntityMetadata::to_id(version),
+                CHeadRot::to_id(version),
+                CEntityVelocity::to_id(version),
+                CUpdateMobEffect::to_id(version),
+                CRemoveMobEffect::to_id(version),
+                CSetEquipment::to_id(version),
+            ]
+            .contains(&id)
+        {
+            payload.get_i32_be().ok()
+        } else if [
+            CSpawnEntity::to_id(version),
+            CSetEntityMetadata::to_id(version),
+            CHeadRot::to_id(version),
+            CEntityVelocity::to_id(version),
+            CProjectilePower::to_id(version),
+            CUpdateMobEffect::to_id(version),
+            CRemoveMobEffect::to_id(version),
+            CSetEquipment::to_id(version),
+        ]
+        .contains(&id)
+        {
+            Some(payload.get_var_int().ok()?.0)
+        } else {
+            None
+        }
+    }
+
+    fn java_link_update_overlaps(
+        &self,
+        mut payload: &[u8],
+        protocol: pumpkin_util::version::JavaMinecraftVersion,
+    ) -> bool {
+        use pumpkin_protocol::{ServerPacket, java::client::play::CSetEntityLink};
+
+        let Ok(packet_id) = payload.get_var_int() else {
+            return false;
+        };
+        if packet_id.0 == CSetEntityLink::to_id(protocol) {
+            return CSetEntityLink::read(&mut payload, &protocol).is_ok_and(|link| {
+                link.holding_entity_id == self.entity_id
+                    || link.attached_entity_id == self.entity_id
+            });
+        }
+        if packet_id.0 != CSetPassengers::to_id(protocol) {
+            return false;
+        }
+        if payload.get_var_int().is_ok_and(|id| id.0 == self.entity_id) {
+            return true;
+        }
+        payload.get_var_int().is_ok_and(|count| {
+            (0..count.0)
+                .map_while(|_| payload.get_var_int().ok())
+                .any(|id| id.0 == self.entity_id)
+        })
+    }
+
+    fn filter_java_pairing_extra(
+        &self,
+        data: Bytes,
+        version: pumpkin_util::version::JavaMinecraftVersion,
+    ) -> Option<Bytes> {
+        (Self::java_pairing_actor(&data, version) != Some(self.entity_id)
+            && !self.java_link_update_overlaps(&data, version))
+        .then_some(data)
+        .and_then(|data| Self::without_java_removal(data, version, self.entity_id))
+    }
+
+    fn without_java_removal(
+        data: Bytes,
+        version: pumpkin_util::version::JavaMinecraftVersion,
+        entity_id: i32,
+    ) -> Option<Bytes> {
+        use pumpkin_util::version::JavaMinecraftVersion;
+
+        let mut payload = data.as_ref();
+        if !payload
+            .get_var_int()
+            .is_ok_and(|id| id.0 == CRemoveEntities::to_id(version))
+        {
+            return Some(data);
+        }
+        if version == JavaMinecraftVersion::V_1_17 {
+            return payload
+                .get_var_int()
+                .is_ok_and(|id| id.0 != entity_id)
+                .then_some(data);
+        }
+        let legacy = version <= JavaMinecraftVersion::V_1_7_6;
+        let count = if legacy {
+            i32::from(payload.get_u8().ok()?)
+        } else {
+            payload.get_var_int().ok()?.0
+        };
+        let mut ids = Vec::new();
+        for _ in 0..count {
+            let id = if legacy {
+                VarInt(payload.get_i32_be().ok()?)
+            } else {
+                payload.get_var_int().ok()?
+            };
+            if id.0 != entity_id {
+                ids.push(id);
+            }
+        }
+        if ids.is_empty() {
+            None
+        } else if ids.len() == count as usize {
+            Some(data)
+        } else {
+            JavaClient::serialize_packet_for_version(&CRemoveEntities::new(&ids), version).ok()
+        }
+    }
+
+    fn is_bedrock_pairing_actor(&self, mut payload: &[u8]) -> bool {
+        use pumpkin_protocol::bedrock::client::{
+            CAddActor, CAddItemActor, CAddPlayer, CMobEffect,
+            mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
+            set_actor_data::CSetActorData,
+        };
+        let Ok(id) = VarUInt::read(&mut payload) else {
+            return false;
+        };
+        let id = id.0 as i32;
+        if id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID {
+            let actor = i64::from(self.entity_id);
+            return (0..2).any(|_| VarLong::read(&mut payload).is_ok_and(|id| id.0 == actor));
+        }
+        if id == CRemoveActor::PACKET_ID {
+            return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id));
+        }
+        if id == CAddPlayer::PACKET_ID {
+            return self.entity.get_player().is_some_and(|player| {
+                Uuid::read(&mut payload).is_ok_and(|uuid| uuid == player.gameprofile.id)
+            });
+        }
+        if id == CAddActor::PACKET_ID || id == CAddItemActor::PACKET_ID {
+            return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id));
+        }
+        [
+            CSetActorMotion::PACKET_ID,
+            CSetActorData::PACKET_ID,
+            CMobEffect::PACKET_ID,
+            CMobEquipment::PACKET_ID,
+            CMobArmorEquipment::PACKET_ID,
+        ]
+        .contains(&id)
+            && VarULong::read(&mut payload).is_ok_and(|id| id.0 == self.entity_id as u64)
+    }
+
+    fn lock_pairing_transitions(&self) -> std::sync::MutexGuard<'_, ()> {
+        self.entity
+            .get_entity()
+            .tracking_pairing_lock
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn send_removal(&self, player: &Player, world: &World, java_data: &OnceCell<Option<Bytes>>) {
+        let lock_if_unpaired = || {
+            let transition = self.lock_pairing_transitions();
+            let uuid = &player.gameprofile.id;
+            let current = world.entity_tracker.get_tracked_entity(self.entity_id);
+            (!self.is_seen_by(uuid) && !current.is_some_and(|tracked| tracked.is_seen_by(uuid)))
+                .then_some(transition)
+        };
         match player.client.as_ref() {
             ClientPlatform::Java(client) => {
-                let packet = CRemoveEntities::new(&entity_ids);
-                if let Ok(data) = client.serialize_packet(&packet) {
-                    client.try_enqueue_packet(data);
+                if let Some(data) = java_data.get_or_init(|| {
+                    client
+                        .serialize_packet(&CRemoveEntities::new(&[self.entity_id.into()]))
+                        .ok()
+                }) {
+                    client.try_enqueue_packet_data_filtering(
+                        data.clone(),
+                        lock_if_unpaired,
+                        |extra| {
+                            Self::without_java_removal(extra, client.version.load(), self.entity_id)
+                        },
+                    );
                 }
             }
             ClientPlatform::Bedrock(client) => {
                 let packet = CRemoveActor::new(VarLong(i64::from(self.entity_id)));
                 if let Ok(data) = client.serialize_packet(&packet) {
-                    client.try_enqueue_packet(data);
+                    client.try_enqueue_packet_data_filtering(data, lock_if_unpaired, |extra| {
+                        let mut payload = extra.as_ref();
+                        let removes_actor = VarUInt::read(&mut payload)
+                            .is_ok_and(|id| id.0 as i32 == CRemoveActor::PACKET_ID)
+                            && VarLong::read(&mut payload)
+                                .is_ok_and(|id| id.0 == i64::from(self.entity_id));
+                        (!removes_actor).then_some(extra)
+                    });
                 }
             }
             ClientPlatform::SimulatedPlayer(_) => {}
         }
     }
 
-    pub fn broadcast_removed(&self, _world: &World) {
-        let had_bedrock = self.bedrock_watchers.swap(0, Relaxed) > 0;
-        let seen_by = {
-            let mut guard = self
-                .seen_by
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            std::mem::take(&mut *guard)
+    pub fn broadcast_removed(&self, world: &World) {
+        let viewers = {
+            let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
+            self.retired.store(true, Relaxed);
+            self.bedrock_watchers.store(0, Relaxed);
+            std::mem::take(&mut *viewers)
         };
-        if seen_by.is_empty() {
-            return;
-        }
-        let entity_ids = [self.entity_id.into()];
-        let je_packet = CRemoveEntities::new(&entity_ids);
-        World::broadcast_java_players(&je_packet, seen_by.values());
-        if had_bedrock {
-            let be_packet = CRemoveActor::new(VarLong(i64::from(self.entity_id)));
-            World::broadcast_bedrock_grouped(
-                &be_packet,
-                seen_by.values().filter_map(|p| match p.client.as_ref() {
-                    ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
-                }),
-            );
+        let java_data = OnceCell::new();
+        for viewer in viewers.values() {
+            self.send_removal(&viewer.player, world, &java_data);
         }
     }
 
     /// Vanilla `TrackedEntity.removePlayer`: despawn on the client, only if it was paired.
     pub fn remove_player(&self, player: &Player) {
-        if !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&player.gameprofile.id)
-        {
-            return;
-        }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
-        if removed {
-            if matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-                self.bedrock_watchers.fetch_sub(1, Relaxed);
-            }
-            self.remove_pairing(player);
+        if self.remove_viewer(player) {
+            self.send_removal(
+                player,
+                &self.entity.get_entity().world.load(),
+                &OnceCell::new(),
+            );
         }
     }
 
     /// Forgets the player as a viewer without a removal packet; the client already dropped it.
     pub fn forget_player(&self, player: &Player) {
-        if !self
-            .seen_by
-            .read()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .contains_key(&player.gameprofile.id)
+        self.remove_viewer(player);
+    }
+
+    fn remove_viewer(&self, player: &Player) -> bool {
+        use std::collections::hash_map::Entry;
+
+        let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
+        if let Entry::Occupied(entry) = viewers.entry(player.gameprofile.id)
+            && std::ptr::eq(entry.get().player.as_ref(), player)
         {
-            return;
+            entry.remove();
+            if player.client.bedrock().is_some() {
+                self.bedrock_watchers.fetch_sub(1, Relaxed);
+            }
+            true
+        } else {
+            false
         }
-        let removed = self
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .remove(&player.gameprofile.id)
-            .is_some();
-        if removed && matches!(player.client.as_ref(), ClientPlatform::Bedrock(_)) {
-            self.bedrock_watchers.fetch_sub(1, Relaxed);
+    }
+
+    fn insert_viewer(&self, player: &Arc<Player>) -> Option<Arc<TrackingViewer>> {
+        use std::collections::hash_map::Entry;
+
+        // Serialize pairing insertion with a removal validated after its packet observers.
+        let _transition = self.lock_pairing_transitions();
+        let mut viewers = self.seen_by.write().unwrap_or_else(PoisonError::into_inner);
+        if self.retired.load(Relaxed) || self.entity.get_entity().is_removed() {
+            return None;
         }
+        let Entry::Vacant(entry) = viewers.entry(player.gameprofile.id) else {
+            return None;
+        };
+        let viewer = Arc::new(TrackingViewer {
+            player: player.clone(),
+        });
+        entry.insert(viewer.clone());
+        if player.client.bedrock().is_some() {
+            self.bedrock_watchers.fetch_add(1, Relaxed);
+        }
+        Some(viewer)
+    }
+
+    fn lock_current_viewer(&self, viewer: &Arc<TrackingViewer>) -> Option<impl Sized + '_> {
+        let seen_by = self.seen_by.read().unwrap_or_else(PoisonError::into_inner);
+        (!self.retired.load(Relaxed)
+            && !self.entity.get_entity().is_removed()
+            && seen_by
+                .get(&viewer.player.gameprofile.id)
+                .is_some_and(|current| Arc::ptr_eq(current, viewer)))
+        .then_some(seen_by)
     }
 
     pub fn send_to_tracking_players<P: ClientPacket + Sync>(&self, packet: &P, _world: &World) {
@@ -1028,7 +1311,7 @@ impl TrackedEntity {
         if seen_by.is_empty() {
             return;
         }
-        World::broadcast_java_players(packet, seen_by.values());
+        World::broadcast_java_players(packet, seen_by.values().map(|viewer| &viewer.player));
     }
 
     pub fn send_to_tracking_players_bedrock<P: BClientPacket + Sync>(
@@ -1043,12 +1326,9 @@ impl TrackedEntity {
             .seen_by
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let recipients = seen_by.values().filter_map(|p| {
-            if let ClientPlatform::Bedrock(client) = p.client.as_ref() {
-                return Some(client);
-            }
-            None
-        });
+        let recipients = seen_by
+            .values()
+            .filter_map(|viewer| viewer.player.client.bedrock());
         World::broadcast_bedrock_grouped(packet, recipients);
     }
 
@@ -1065,14 +1345,13 @@ impl TrackedEntity {
         if seen_by.is_empty() {
             return;
         }
-        World::broadcast_java_players(je_packet, seen_by.values());
+        World::broadcast_java_players(je_packet, seen_by.values().map(|viewer| &viewer.player));
         if self.has_bedrock_watchers() {
             World::broadcast_bedrock_grouped(
                 be_packet,
-                seen_by.values().filter_map(|p| match p.client.as_ref() {
-                    ClientPlatform::Bedrock(be_client) => Some(be_client),
-                    ClientPlatform::Java(_) | ClientPlatform::SimulatedPlayer(_) => None,
-                }),
+                seen_by
+                    .values()
+                    .filter_map(|viewer| viewer.player.client.bedrock()),
             );
         }
     }
@@ -1116,7 +1395,13 @@ impl TrackedEntity {
         if seen_by.is_empty() {
             return;
         }
-        World::broadcast_java_players(packet, seen_by.values().filter(|p| filter(p)));
+        World::broadcast_java_players(
+            packet,
+            seen_by
+                .values()
+                .map(|viewer| &viewer.player)
+                .filter(|p| filter(p)),
+        );
     }
 
     pub fn send_to_tracking_players_filtered_editioned<
@@ -1137,13 +1422,17 @@ impl TrackedEntity {
         if seen_by.is_empty() {
             return;
         }
+        let recipients = seen_by
+            .values()
+            .map(|viewer| &viewer.player)
+            .filter(|p| filter(p));
         if !self.has_bedrock_watchers() {
-            World::broadcast_java_players(je_packet, seen_by.values().filter(|p| filter(p)));
+            World::broadcast_java_players(je_packet, recipients);
             return;
         }
         let mut java_recipients = Vec::new();
         let mut bedrock_recipients = Vec::new();
-        for p in seen_by.values().filter(|p| filter(p)) {
+        for p in recipients {
             match p.client.as_ref() {
                 ClientPlatform::Java(java_client) => java_recipients.push(java_client),
                 ClientPlatform::Bedrock(be_client) => bedrock_recipients.push(be_client),
@@ -1181,6 +1470,18 @@ impl EntityTracker {
     #[must_use]
     pub fn has_entity_with_id(&self, entity_id: i32) -> bool {
         self.entity_map.contains_key(&entity_id)
+    }
+
+    fn tracking_snapshot(
+        &self,
+        filter: impl Fn(&TrackedEntity) -> bool,
+    ) -> Vec<Arc<TrackedEntity>> {
+        // Pairing can fire packet observers that add or remove a tracked entity.
+        self.entity_map
+            .iter()
+            .filter(|entry| filter(entry.value()))
+            .map(|entry| entry.value().clone())
+            .collect()
     }
 
     #[must_use]
@@ -1227,10 +1528,8 @@ impl EntityTracker {
     /// Must only be called after the player's own `CLogin` packet has been sent.
     pub fn pair_new_player_with_tracked_entities(&self, player_arc: &Arc<Player>, world: &World) {
         let entity_id = player_arc.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id {
-                entry.value().update_player(player_arc, world);
-            }
+        for tracked in self.tracking_snapshot(|tracked| tracked.entity_id != entity_id) {
+            tracked.update_player(player_arc, world);
         }
     }
 
@@ -1245,11 +1544,9 @@ impl EntityTracker {
     /// Vanilla `PlayerList.respawn` recreates the player -> forget and re-pair it as a viewer.
     pub fn repair_respawned_player(&self, player: &Arc<Player>, world: &World) {
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id {
-                entry.value().forget_player(player);
-                entry.value().update_player(player, world);
-            }
+        for tracked in self.tracking_snapshot(|tracked| tracked.entity_id != entity_id) {
+            tracked.forget_player(player);
+            tracked.update_player(player, world);
         }
     }
 
@@ -1265,20 +1562,21 @@ impl EntityTracker {
         }
         let chunks: FxHashSet<_> = chunks.iter().copied().collect();
         let entity_id = player.get_entity().entity_id;
-        for entry in &self.entity_map {
-            if *entry.key() != entity_id
-                && chunks.contains(&entry.value().entity.get_entity().chunk_pos.load())
-            {
-                entry.value().update_player(player, world);
-            }
+        for tracked in self.tracking_snapshot(|tracked| {
+            tracked.entity_id != entity_id
+                && chunks.contains(&tracked.entity.get_entity().chunk_pos.load())
+        }) {
+            tracked.update_player(player, world);
         }
     }
 
     pub fn remove_entity(&self, entity: &dyn EntityBase, world: &World) {
         let entity_id = entity.get_entity().entity_id;
         if let Some(player) = entity.get_player() {
-            for entry in &self.entity_map {
-                entry.value().remove_player(player);
+            for tracked in
+                self.tracking_snapshot(|tracked| tracked.is_seen_by(&player.gameprofile.id))
+            {
+                tracked.remove_player(player);
             }
         }
 
@@ -1295,7 +1593,7 @@ impl EntityTracker {
     }
 
     pub fn update_entity_position(&self, entity: &dyn EntityBase, world: &World) {
-        if let Some(tracked) = self.entity_map.get(&entity.get_entity().entity_id) {
+        if let Some(tracked) = self.get_tracked_entity(entity.get_entity().entity_id) {
             let new_pos = chunk_section_from_pos(&entity.get_entity().block_pos.load());
             tracked.last_section_pos.store(new_pos);
             let players = world.players.load();
@@ -1319,11 +1617,7 @@ impl EntityTracker {
             })
             .collect();
 
-        let tracked_entities: Vec<Arc<TrackedEntity>> = self
-            .entity_map
-            .iter()
-            .map(|entry| entry.value().clone())
-            .collect();
+        let tracked_entities = self.tracking_snapshot(|_| true);
 
         let mut entity_moved = vec![false; tracked_entities.len()];
         let moved_player_ids: FxHashSet<i32> = tracked_entities
@@ -1371,5 +1665,373 @@ impl EntityTracker {
                 tracked.entity.get_entity().send_dirty_entity_data();
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        entity::ai::test_support::{java_sound_recipient, server},
+        plugin::{BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent},
+        server::Server,
+    };
+    use pumpkin_data::{
+        data_component_impl::EquipmentSlot, dimension::Dimension, item::Item, item_stack::ItemStack,
+    };
+    use pumpkin_protocol::ServerPacket;
+    use pumpkin_protocol::java::{
+        client::play::{CBundleDelimiter, CKeepAlive, CSpawnEntity},
+        packet_decoder::TCPNetworkDecoder,
+    };
+    use std::time::Duration;
+    use tokio::io::BufReader;
+
+    struct RepairViewer {
+        tracked: Arc<TrackedEntity>,
+        viewer: Uuid,
+        replacing_motion: Uuid,
+        repaired: AtomicBool,
+        replaced_motion: AtomicBool,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for RepairViewer {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let version = CURRENT_MC_VERSION;
+                if event.payload.as_ref().get_var_int().ok() != Some(VarInt(self.tracked.entity_id))
+                {
+                    return;
+                }
+                if event.packet_id == CEntityVelocity::to_id(version)
+                    && event.player.gameprofile.id == self.replacing_motion
+                    && !self.replaced_motion.swap(true, Relaxed)
+                {
+                    event.cancelled = true;
+                    event
+                        .extra_packets
+                        .push((event.packet_id, event.payload.clone()));
+                    return;
+                }
+                if event.packet_id != CProjectilePower::to_id(version)
+                    || event.player.gameprofile.id != self.viewer
+                    || self.repaired.load(Relaxed)
+                    || self.tracked.seen_by.try_write().is_err()
+                {
+                    return;
+                }
+                self.repaired.store(true, Relaxed);
+                self.tracked.forget_player(&event.player);
+                self.tracked.add_pairing(&event.player);
+                event.extra_packets.extend([
+                    (event.packet_id, event.payload.clone()),
+                    (
+                        CKeepAlive::to_id(version),
+                        Bytes::copy_from_slice(&72i64.to_be_bytes()),
+                    ),
+                ]);
+            })
+        }
+    }
+
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    enum ChargePacket {
+        Spawn(i32),
+        Motion,
+        Power,
+        Bundle,
+        Unrelated,
+    }
+
+    async fn read_charge_packets(
+        viewer: &Player,
+        peer: tokio::io::DuplexStream,
+        entity_id: i32,
+    ) -> Result<Vec<ChargePacket>, Box<dyn std::error::Error>> {
+        use ChargePacket::{Bundle, Motion, Power, Spawn, Unrelated};
+
+        let client = viewer.client.java().ok_or("Expected a Java client")?;
+        assert!(client.try_send_packet(&CKeepAlive::new(73)));
+        let version = CURRENT_MC_VERSION;
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let mut packets = Vec::new();
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                let mut payload = packet.payload.as_ref();
+                let id = packet.id;
+                if id == CKeepAlive::to_id(version) {
+                    let marker = payload.get_i64_be()?;
+                    if marker == 73 {
+                        return Ok::<_, Box<dyn std::error::Error>>(packets);
+                    }
+                    assert_eq!(marker, 72);
+                    packets.push(Unrelated);
+                } else if id == CBundleDelimiter::to_id(version) {
+                    assert!(payload.is_empty());
+                    packets.push(Bundle);
+                } else if id == CSpawnEntity::to_id(version) {
+                    let spawn = CSpawnEntity::read_packet_data(payload, &version)?;
+                    if spawn.entity_id.0 == entity_id {
+                        packets.push(Spawn(spawn.data.0));
+                    }
+                } else if id == CEntityVelocity::to_id(version)
+                    && payload.get_var_int()?.0 == entity_id
+                {
+                    packets.push(Motion);
+                } else if id == CProjectilePower::to_id(version)
+                    && payload.get_var_int()?.0 == entity_id
+                {
+                    assert_eq!(payload.get_f64_be()?.to_bits(), 0.1f64.to_bits());
+                    assert!(payload.is_empty());
+                    packets.push(Power);
+                }
+            }
+        })
+        .await?
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn deflected_breeze_charge_sends_current_owner_and_guarded_power()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use ChargePacket::{Bundle, Motion, Power, Spawn, Unrelated};
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (attacker, attacker_peer) = java_sound_recipient(&server, &world, "Deflector")?;
+        let (repaired, repaired_peer) = java_sound_recipient(&server, &world, "ReturningViewer")?;
+        let pos = attacker.get_entity().pos.load();
+        let shooter =
+            crate::entity::r#type::from_type(&EntityType::BREEZE, pos, &world, Uuid::new_v4());
+        let charge = crate::entity::r#type::from_type(
+            &EntityType::BREEZE_WIND_CHARGE,
+            pos,
+            &world,
+            Uuid::new_v4(),
+        );
+        let owner = charge
+            .get_projectile_owner()
+            .ok_or("Expected a projectile owner")?;
+        owner.set_uuid(Some(shooter.get_entity().entity_uuid));
+        assert!(world.add_entity_silent(shooter.clone()));
+        assert!(world.add_entity_silent(charge.clone()));
+        let entity = charge.get_entity();
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+            .ok_or("Expected a tracker for the Breeze charge")?;
+        tracked.add_pairing(&attacker);
+        tracked.add_pairing(&repaired);
+
+        assert_eq!(
+            charge.projectile_acceleration_power().map(f64::to_bits),
+            Some(0.0f64.to_bits())
+        );
+        attacker.attack(&charge);
+        assert_eq!(owner.uuid(), Some(attacker.gameprofile.id));
+
+        let (late, late_peer) = java_sound_recipient(&server, &world, "LateViewer")?;
+        tracked.add_pairing(&late);
+        let observer = Arc::new(RepairViewer {
+            tracked: tracked.clone(),
+            viewer: repaired.gameprofile.id,
+            replacing_motion: late.gameprofile.id,
+            repaired: AtomicBool::new(false),
+            replaced_motion: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+        tracked.send_changes(&world);
+        assert!(observer.repaired.load(Relaxed));
+        assert!(observer.replaced_motion.load(Relaxed));
+        assert!(tracked.is_seen_by(&repaired.gameprofile.id));
+
+        // Drive the next motion synchronization without attacking again.
+        entity.velocity.store(entity.velocity.load() * 1.1);
+        entity.velocity_dirty.store(true, Relaxed);
+        tracked.send_changes(&world);
+
+        let initial_owner = shooter.get_entity().entity_id;
+        let new_owner = attacker.get_entity().entity_id;
+        let update = [Bundle, Motion, Power, Bundle];
+        for (viewer, peer, mut expected, updates) in [
+            (attacker, attacker_peer, vec![Spawn(initial_owner)], 2),
+            (
+                repaired,
+                repaired_peer,
+                vec![Spawn(initial_owner), Spawn(new_owner), Motion, Unrelated],
+                1,
+            ),
+            (
+                late,
+                late_peer,
+                vec![Spawn(new_owner), Motion, Motion, Power],
+                1,
+            ),
+        ] {
+            let packets = read_charge_packets(&viewer, peer, entity.entity_id).await?;
+            expected.extend(update.repeat(updates));
+            assert_eq!(packets, expected);
+        }
+        server.shutdown().await;
+        Ok(())
+    }
+
+    struct ChangePairingDuringSpawnAndRemoval {
+        tracked: Arc<TrackedEntity>,
+        skipped_spawn: AtomicBool,
+        repaired_equipment: AtomicBool,
+        repaired_removal: AtomicBool,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for ChangePairingDuringSpawnAndRemoval {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let version = CURRENT_MC_VERSION;
+                let mut payload = event.payload.as_ref();
+                let actor = Some(VarInt(self.tracked.entity_id));
+                if self.tracked.seen_by.try_write().is_err() {
+                    return;
+                }
+                if event.packet_id == CSpawnEntity::to_id(version)
+                    && payload.get_var_int().ok() == actor
+                    && !self.skipped_spawn.swap(true, Relaxed)
+                {
+                    self.tracked.forget_player(&event.player);
+                } else if event.packet_id == CSetEquipment::to_id(version)
+                    && payload.get_var_int().ok() == actor
+                    && !self.repaired_equipment.swap(true, Relaxed)
+                {
+                    self.tracked.forget_player(&event.player);
+                    self.tracked.add_pairing(&event.player);
+                } else if event.packet_id == CRemoveEntities::to_id(version)
+                    && payload.get_var_int().ok() == Some(VarInt(1))
+                    && payload.get_var_int().ok() == actor
+                    && !self.repaired_removal.swap(true, Relaxed)
+                {
+                    self.tracked.add_pairing(&event.player);
+                } else {
+                    return;
+                }
+                event
+                    .extra_packets
+                    .push((event.packet_id, event.payload.clone()));
+                event.extra_packets.push((
+                    CKeepAlive::to_id(version),
+                    Bytes::copy_from_slice(&72i64.to_be_bytes()),
+                ));
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn stale_spawn_and_removal_keep_only_unrelated_extras()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, peer) = java_sound_recipient(&server, &world, "PairingViewer")?;
+        let client = viewer.client.java().ok_or("Expected a Java client")?;
+        let mob = crate::entity::r#type::from_type(
+            &EntityType::ZOMBIE,
+            viewer.get_entity().pos.load(),
+            &world,
+            Uuid::new_v4(),
+        );
+        let slot = EquipmentSlot::MAIN_HAND;
+        let slot_id = slot.discriminant();
+        mob.get_living_entity()
+            .ok_or("Expected a living entity")?
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .equipment
+            .insert(slot, ItemStack::new(1, &Item::IRON_SWORD));
+        let entity = mob.get_entity();
+        assert!(world.add_entity_silent(mob.clone()));
+        let tracked = world
+            .entity_tracker
+            .get_tracked_entity(entity.entity_id)
+            .ok_or("Expected a tracker for the mob")?;
+        let viewer_id = viewer.gameprofile.id;
+        assert!(!tracked.is_seen_by(&viewer_id));
+
+        let observer = Arc::new(ChangePairingDuringSpawnAndRemoval {
+            tracked: tracked.clone(),
+            skipped_spawn: AtomicBool::new(false),
+            repaired_equipment: AtomicBool::new(false),
+            repaired_removal: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_blocking(observer.clone(), EventPriority::Normal, None);
+
+        tracked.add_pairing(&viewer);
+        assert!(observer.skipped_spawn.load(Relaxed));
+        assert!(!tracked.is_seen_by(&viewer_id));
+        tracked.add_pairing(&viewer);
+        assert!(observer.repaired_equipment.load(Relaxed));
+        assert!(tracked.is_seen_by(&viewer_id));
+        tracked.remove_player(&viewer);
+        assert!(observer.repaired_removal.load(Relaxed));
+        assert!(tracked.is_seen_by(&viewer_id));
+        tracked.remove_player(&viewer);
+        assert!(!tracked.is_seen_by(&viewer_id));
+        assert!(client.try_send_packet(&CKeepAlive::new(73)));
+
+        let version = CURRENT_MC_VERSION;
+        let spawn = CSpawnEntity::to_id(version);
+        let equipment = CSetEquipment::to_id(version);
+        let removal = CRemoveEntities::to_id(version);
+        let keep_alive = CKeepAlive::to_id(version);
+        let mut decoder = TCPNetworkDecoder::new(BufReader::new(peer));
+        let packets = tokio::time::timeout(Duration::from_secs(5), async {
+            let mut observed = Vec::new();
+            loop {
+                let packet = decoder.get_raw_packet().await?;
+                let mut payload = packet.payload.as_ref();
+                if packet.id == keep_alive {
+                    let marker = payload.get_i64_be()?;
+                    if marker == 73 {
+                        return Ok::<_, Box<dyn std::error::Error>>(observed);
+                    }
+                    assert_eq!(marker, 72);
+                } else if packet.id == spawn {
+                    assert_eq!(payload.get_var_int()?.0, entity.entity_id);
+                } else if packet.id == equipment {
+                    let update = CSetEquipment::read(&mut payload, &version)?;
+                    assert_eq!(update.entity_id.0, entity.entity_id);
+                    assert!(update.equipment.iter().any(|(id, stack)| {
+                        *id == slot_id && stack.0.item.id == Item::IRON_SWORD.id
+                    }));
+                } else if packet.id == removal {
+                    assert_eq!(payload.get_var_int()?.0, 1);
+                    assert_eq!(payload.get_var_int()?.0, entity.entity_id);
+                } else {
+                    continue;
+                }
+                observed.push(packet.id);
+            }
+        })
+        .await??;
+        assert_eq!(
+            packets,
+            [
+                keep_alive, spawn, spawn, equipment, keep_alive, spawn, equipment, keep_alive,
+                removal
+            ]
+        );
+        server.shutdown().await;
+        Ok(())
     }
 }

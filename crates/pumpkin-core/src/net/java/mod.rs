@@ -30,7 +30,7 @@ use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
-        client::{config::CConfigDisconnect, login::CLoginDisconnect},
+        client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
     },
@@ -479,17 +479,32 @@ impl JavaClient {
         packet_data: Bytes,
         observe: bool,
     ) -> Option<(Bytes, usize, Vec<Bytes>)> {
+        self.reserve_pending_bytes_guarded(packet_data, observe, || Some(()), |_| None)
+            .map(|(data, len, extras, ())| (data, len, extras))
+    }
+
+    fn reserve_pending_bytes_guarded<T>(
+        &self,
+        packet_data: Bytes,
+        observe: bool,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
+    ) -> Option<(Bytes, usize, Vec<Bytes>, T)> {
         if self.close_token.is_cancelled() {
             return None;
         }
         let (packet_data, extras) = self.translate_outgoing(packet_data, observe);
+        let Some(guard) = lock_if_current() else {
+            self.queue_extra_packets(extras.into_iter().filter_map(filter_stale_extra));
+            return None;
+        };
         let Some(packet_data) = packet_data else {
             // Extra packets still go out when the packet itself was cancelled.
             self.queue_extra_packets(extras);
             return None;
         };
         let packet_len = self.reserve_bytes(packet_data.len())?;
-        Some((packet_data, packet_len, extras))
+        Some((packet_data, packet_len, extras, guard))
     }
 
     /// Adds `packet_len` to the pending bytes. `None` (and the connection closed) on overflow.
@@ -513,7 +528,7 @@ impl JavaClient {
     }
 
     /// Queues packets a `PacketSentEvent` handler added, already in the client's format.
-    fn queue_extra_packets(&self, extras: Vec<Bytes>) {
+    fn queue_extra_packets(&self, extras: impl IntoIterator<Item = Bytes>) {
         for extra in extras {
             let Some(packet_len) = self.reserve_bytes(extra.len()) else {
                 return;
@@ -578,8 +593,21 @@ impl JavaClient {
 
     /// `false` when the packet was dropped instead (cancelled, closed, buffer full).
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
-        let Some((packet_data, packet_len, extras)) = self.reserve_pending_bytes(packet_data, true)
-        else {
+        self.try_enqueue_packet_data_filtering(packet_data, || Some(()), |_| None)
+    }
+
+    pub(crate) fn try_enqueue_packet_data_filtering<T>(
+        &self,
+        packet_data: Bytes,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
+    ) -> bool {
+        let Some((packet_data, packet_len, extras, _guard)) = self.reserve_pending_bytes_guarded(
+            packet_data,
+            true,
+            lock_if_current,
+            filter_stale_extra,
+        ) else {
             return false;
         };
         let queued = self.queue_outgoing(OutgoingPacket::normal(packet_data), packet_len);
@@ -587,6 +615,47 @@ impl JavaClient {
             self.queue_extra_packets(extras);
         }
         queued
+    }
+
+    pub(crate) fn enqueue_tracked_bundle<T>(
+        &self,
+        packets: &[Bytes],
+        lock_if_current: impl Fn() -> Option<T>,
+        filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
+    ) {
+        if self.close_token.is_cancelled() {
+            return;
+        }
+        let mut batch = Vec::with_capacity(packets.len() + 2);
+        let mut extras = Vec::new();
+        for packet in packets {
+            if lock_if_current().is_none() {
+                break;
+            }
+            let (primary, extra) = self.translate_outgoing(packet.clone(), true);
+            batch.extend(primary);
+            batch.extend(extra.iter().cloned());
+            extras.extend(extra);
+        }
+
+        let Some(_guard) = lock_if_current() else {
+            self.queue_extra_packets(extras.into_iter().filter_map(filter_stale_extra));
+            return;
+        };
+        // An observer can insert its own framing or replace a packet using extras.
+        if extras.is_empty()
+            && batch.len() > 1
+            && let Ok(delimiter) =
+                Self::serialize_packet_for_version(&CBundleDelimiter, self.version.load())
+        {
+            batch.insert(0, delimiter.clone());
+            batch.push(delimiter);
+        }
+        if !batch.is_empty()
+            && let Some(len) = self.reserve_bytes(batch.iter().map(Bytes::len).sum())
+        {
+            self.queue_outgoing(OutgoingPacket::Batch(batch), len);
+        }
     }
 
     /// Like [`Self::try_enqueue_packet_data`] but does not fire `PacketSentEvent` for
