@@ -11,12 +11,22 @@ use crate::entity::{EntityBase, mob::Mob};
 use crate::plugin::api::events::entity::entity_target::TargetReason;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
+use pumpkin_util::math::vector3::Vector3;
+
+#[cfg(not(test))]
+use self::random_flee_destination as sample_flee_destination;
+#[cfg(test)]
+use self::tests::sample_flee_destination;
 
 const FAST_DISTANCE_SQ: f64 = 49.0;
 const HORIZONTAL_RANGE: i32 = 16;
 const VERTICAL_RANGE: i32 = 7;
 /// Vanilla only looks this far above and below for threats.
 const THREAT_SEARCH_HEIGHT: f64 = 3.0;
+
+fn random_flee_destination(mob: &dyn Mob, threat_pos: Vector3<f64>) -> Option<Vector3<f64>> {
+    default_random_pos::get_pos_away(mob, HORIZONTAL_RANGE, VERTICAL_RANGE, threat_pos)
+}
 
 /// A check on the threat that was found.
 pub type ThreatFilter = fn(&dyn EntityBase) -> bool;
@@ -204,9 +214,7 @@ impl Goal for AvoidEntityGoal {
         }
 
         let threat_pos = target.get_entity().pos.load();
-        let Some(flee_pos) =
-            default_random_pos::get_pos_away(mob, HORIZONTAL_RANGE, VERTICAL_RANGE, threat_pos)
-        else {
+        let Some(flee_pos) = sample_flee_destination(mob, threat_pos) else {
             return false;
         };
 
@@ -283,6 +291,7 @@ impl Goal for AvoidEntityGoal {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::entity::ai::goal::wander_around::WanderAroundGoal;
     use crate::entity::ai::test_support::world;
     use crate::entity::mob::creeper::CreeperEntity;
     use crate::entity::mob::skeleton::SkeletonEntityBase;
@@ -293,12 +302,32 @@ mod tests {
     use pumpkin_data::Block;
     use pumpkin_util::math::position::BlockPos;
     use pumpkin_util::math::vector2::Vector2;
-    use pumpkin_util::math::vector3::Vector3;
     use pumpkin_world::chunk::ChunkData;
     use pumpkin_world::world::BlockFlags;
+    use std::cell::Cell;
     use std::sync::atomic::Ordering;
 
     type TestResult = Result<(), Box<dyn std::error::Error>>;
+
+    enum FleeSample {
+        Missing,
+        Destination(Vector3<f64>),
+    }
+
+    thread_local! {
+        static NEXT_FLEE_SAMPLE: Cell<Option<FleeSample>> = const { Cell::new(None) };
+    }
+
+    pub(super) fn sample_flee_destination(
+        mob: &dyn Mob,
+        threat_pos: Vector3<f64>,
+    ) -> Option<Vector3<f64>> {
+        match NEXT_FLEE_SAMPLE.take() {
+            Some(FleeSample::Missing) => None,
+            Some(FleeSample::Destination(position)) => Some(position),
+            None => random_flee_destination(mob, threat_pos),
+        }
+    }
 
     fn stone_floor(world: &std::sync::Arc<crate::world::World>) {
         for chunk_x in -2..=1 {
@@ -322,7 +351,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn creeper_starts_fleeing_a_spawned_ocelot_within_vanilla_retry_window() -> TestResult {
+    async fn creeper_retries_fleeing_a_spawned_ocelot_within_two_ticks() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world(&folder);
         stone_floor(&world);
@@ -346,24 +375,58 @@ mod tests {
         ocelot.get_entity().on_ground.store(true, Ordering::Relaxed);
         world.spawn_entity(ocelot);
 
-        let mut started_at = None;
-        for tick in 1..=30 {
-            creeper
-                .get_entity()
-                .tick_count
-                .store(tick, Ordering::Relaxed);
+        let goals = &creeper.mob_entity.goals_selector;
+        // Keep wandering from installing a route after the first failed flee attempt.
+        goals.remove_goal::<WanderAroundGoal>(creeper.as_ref());
+        let entity = creeper.get_entity();
+        let step = |tick| {
+            entity.tick_count.store(tick, Ordering::Relaxed);
             creeper.mob_entity.server_ai_step(&*creeper, &*creeper);
-            if !creeper.is_navigator_idle() {
-                started_at = Some(tick);
-                break;
-            }
-        }
+        };
+
+        // Make tick + ID even for a full pass. The next tick updates only running goals.
+        let start_tick = 2 + entity.entity_id.rem_euclid(2);
+        NEXT_FLEE_SAMPLE.set(Some(FleeSample::Missing));
+        step(start_tick);
+        let sampled_initially = NEXT_FLEE_SAMPLE.take().is_none();
+        let fled_initially = goals.is_running::<AvoidEntityGoal>();
+        let idle_initially = creeper.is_navigator_idle();
+
+        let destination = Vector3::new(-5.5, 64.0, 0.5);
+        NEXT_FLEE_SAMPLE.set(Some(FleeSample::Destination(destination)));
+        let fled = (start_tick + 1..=start_tick + 2).any(|tick| {
+            step(tick);
+            goals.is_running::<AvoidEntityGoal>() && !creeper.is_navigator_idle()
+        });
+        let sampled = NEXT_FLEE_SAMPLE.take().is_none();
+        let path_target = creeper
+            .mob_entity
+            .steered()
+            .navigator()
+            .get_path()
+            .map(Path::get_target);
         world.level.shutdown().await;
 
-        let started_at = started_at.ok_or("creeper never started fleeing the ocelot")?;
         assert!(
-            started_at <= 20,
-            "flee started on tick {started_at}, later than vanilla's retry window"
+            sampled_initially,
+            "flee goal did not sample on the initial tick"
+        );
+        assert!(
+            !fled_initially,
+            "creeper fled without an escape destination"
+        );
+        assert!(
+            idle_initially,
+            "creeper navigated without an escape destination"
+        );
+        assert!(
+            fled && sampled,
+            "expected the creeper to sample and flee within two ticks (sampled: {sampled}, fled: {fled})"
+        );
+        assert_eq!(
+            path_target,
+            Some(BlockPos::floored_v(destination)),
+            "flee path targeted the wrong destination"
         );
         Ok(())
     }

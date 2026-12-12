@@ -190,18 +190,33 @@ impl PistonBlockEntity {
         )
     }
 
+    fn complete(
+        &self,
+        world: &Arc<World>,
+        state: pumpkin_data::BlockStateId,
+        flags: BlockFlags,
+    ) -> bool {
+        world
+            .set_block_state_if(&self.position, state, flags, |current| {
+                current.to_block_id() == Block::MOVING_PISTON.id && self.is_current(world)
+            })
+            .is_some()
+    }
+
+    fn is_current(&self, world: &World) -> bool {
+        world
+            .get_registered_block_entity(&self.position)
+            .is_some_and(|owner| std::ptr::addr_eq(owner.as_ref(), self))
+    }
     pub fn finish(&self, world: &Arc<World>) {
-        if self.last_progress.load() < 1.0 {
-            let pos = self.position;
-            world.remove_block_entity(&pos);
-            if world.get_block(&pos) == &Block::MOVING_PISTON {
-                let state = if self.source {
-                    Block::AIR.default_state.id
-                } else {
-                    world.update_from_neighbor_shapes(self.pushed_block_state.id, &pos)
-                };
-                world.set_block_state(&pos, state, BlockFlags::NOTIFY_ALL);
-                world.update_neighbors(&pos, None);
+        if self.last_progress.load() < 1.0 && self.is_current(world) {
+            let state = if self.source {
+                Block::AIR.default_state.id
+            } else {
+                world.update_from_neighbor_shapes(self.pushed_block_state.id, &self.position)
+            };
+            if self.complete(world, state, BlockFlags::NOTIFY_ALL) {
+                world.update_neighbors(&self.position, None);
             }
         }
     }
@@ -222,27 +237,23 @@ impl BlockEntity for PistonBlockEntity {
     }
 
     fn tick(&self, world: &Arc<World>) {
+        if !self.is_current(world) {
+            return;
+        }
         let current_progress = self.current_progress.load();
         self.last_progress.store(current_progress);
         if current_progress >= 1.0 {
-            let pos = self.position;
-            world.remove_block_entity(&pos);
-            if world.get_block(&pos) == &Block::MOVING_PISTON {
-                if self.pushed_block_state.is_air() {
-                    world.set_block_state(
-                        &pos,
-                        self.pushed_block_state.id,
-                        BlockFlags::FORCE_STATE | BlockFlags::MOVED,
-                    );
-                } else {
-                    let updated_state =
-                        world.update_from_neighbor_shapes(self.pushed_block_state.id, &pos);
-                    world.set_block_state(
-                        &pos,
-                        updated_state,
-                        BlockFlags::NOTIFY_ALL | BlockFlags::MOVED,
-                    );
-                    world.update_neighbors(&pos, None);
+            if self.pushed_block_state.is_air() {
+                self.complete(
+                    world,
+                    self.pushed_block_state.id,
+                    BlockFlags::FORCE_STATE | BlockFlags::MOVED,
+                );
+            } else {
+                let state =
+                    world.update_from_neighbor_shapes(self.pushed_block_state.id, &self.position);
+                if self.complete(world, state, BlockFlags::NOTIFY_ALL | BlockFlags::MOVED) {
+                    world.update_neighbors(&self.position, None);
                 }
             }
             return;

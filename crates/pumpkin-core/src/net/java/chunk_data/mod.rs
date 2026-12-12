@@ -9,7 +9,10 @@ use pumpkin_protocol::ClientPacket;
 use pumpkin_protocol::packet::MultiVersionJavaPacket;
 use pumpkin_protocol::ser::WritingError;
 use pumpkin_util::version::JavaMinecraftVersion;
+use pumpkin_world::biome::cached_chunk_resolver::CachedChunkBiomeResolver;
 use pumpkin_world::chunk::ChunkData;
+use pumpkin_world::chunk::palette::SectionBiomePalette;
+use pumpkin_world::level::Level;
 use std::io::Write;
 
 /// Sent by the server to provide the client with the full data for a chunk.
@@ -17,7 +20,10 @@ use std::io::Write;
 /// This includes heightmaps, the actual block and biome data (organized into sections),
 /// block entities (like signs or chests), and the light level information for both
 /// sky and block light.
-pub struct CChunkData<'a>(pub &'a ChunkData);
+pub struct CChunkData<'a> {
+    pub chunk: &'a ChunkData,
+    pub biomes: &'a [SectionBiomePalette],
+}
 
 impl MultiVersionJavaPacket for CChunkData<'_> {
     fn to_id(version: JavaMinecraftVersion) -> i32 {
@@ -27,9 +33,15 @@ impl MultiVersionJavaPacket for CChunkData<'_> {
 
 impl<'a> CChunkData<'a> {
     #[must_use]
-    pub const fn new(chunk: &'a ChunkData) -> Self {
-        Self(chunk)
+    pub const fn new(chunk: &'a ChunkData, biomes: &'a [SectionBiomePalette]) -> Self {
+        Self { chunk, biomes }
     }
+}
+
+#[must_use]
+pub fn section_biomes(chunk: &ChunkData, level: &Level) -> Box<[SectionBiomePalette]> {
+    CachedChunkBiomeResolver::new(chunk, &level.loaded_chunks, level.biome_zoom_seed())
+        .fill_sections()
 }
 
 impl ClientPacket for CChunkData<'_> {
@@ -38,7 +50,7 @@ impl ClientPacket for CChunkData<'_> {
         write: impl Write,
         version: &JavaMinecraftVersion,
     ) -> Result<(), WritingError> {
-        v1_18::write_chunk_data(self.0, write, version)
+        v1_18::write_chunk_data(self.chunk, self.biomes, write, version)
     }
 }
 
@@ -47,12 +59,17 @@ mod tests {
     use super::*;
     use pumpkin_world::chunk::ChunkData;
 
+    fn test_biomes(chunk: &ChunkData) -> Box<[SectionBiomePalette]> {
+        CachedChunkBiomeResolver::new(chunk, &dashmap::DashMap::default(), 0).fill_sections()
+    }
+
     #[test]
     fn chunk_data_all_versions() {
         let chunk = ChunkData::empty(0, 0);
-        let packet = CChunkData(&chunk);
+        let biomes = test_biomes(&chunk);
+        let packet = CChunkData::new(&chunk, &biomes);
 
-        let versions = [JavaMinecraftVersion::V_26_3];
+        let versions = [JavaMinecraftVersion::V_26_4];
 
         for version in versions {
             let mut buf = Vec::new();
@@ -88,9 +105,10 @@ mod tests {
             nbt,
         );
 
-        let packet = CChunkData(&chunk);
+        let biomes = test_biomes(&chunk);
+        let packet = CChunkData::new(&chunk, &biomes);
 
-        let versions = [JavaMinecraftVersion::V_26_3];
+        let versions = [JavaMinecraftVersion::V_26_4];
 
         for version in versions {
             let mut buf = Vec::new();
@@ -100,6 +118,26 @@ mod tests {
                 packet.write_packet_data(&mut buf, &version).is_ok(),
                 "Failed to serialize populated chunk data for version {version:?}"
             );
+            let mut bed = pumpkin_nbt::compound::NbtCompound::new();
+            bed.put_string("id", "minecraft:bed".into());
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(pumpkin_util::math::position::BlockPos::new(2, 64, 2), bed);
+            let mut unknown = pumpkin_nbt::compound::NbtCompound::new();
+            unknown.put_string("id", "plugin:furnace".into());
+            chunk
+                .pending_block_entities
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(
+                    pumpkin_util::math::position::BlockPos::new(3, 64, 3),
+                    unknown,
+                );
+            let mut with_bed = Vec::new();
+            assert!(packet.write_packet_data(&mut with_bed, &version).is_ok());
+            assert_eq!(buf, with_bed, "Bedrock actors must not reach Java clients");
             assert!(
                 !buf.is_empty(),
                 "Serialized buffer must not be empty for version {version:?}"

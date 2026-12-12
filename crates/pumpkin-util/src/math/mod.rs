@@ -18,18 +18,35 @@ pub mod vertical_surface_type;
 
 const SIN_SCALE: f64 = 10430.378350470453;
 const SIN_MASK: i64 = 65535;
+const QUADRANT_OFFSET: usize = 16384;
+const COS_OFFSET: f64 = 16384.0;
 
-static SIN: LazyLock<[f32; 65536]> =
-    LazyLock::new(|| std::array::from_fn(|i| (f64::from(i as u32) / SIN_SCALE).sin() as f32));
+static SIN: LazyLock<Box<[f32]>> = LazyLock::new(|| {
+    let mut sin: Box<[f32]> = (0..65536u32)
+        .map(|i| (f64::from(i) / SIN_SCALE).sin() as f32)
+        .collect();
+    sin[0] = 0.0;
+    sin[QUADRANT_OFFSET] = 1.0;
+    sin[QUADRANT_OFFSET * 2] = 0.0;
+    sin[QUADRANT_OFFSET * 3] = -1.0;
+    sin
+});
 
 #[must_use]
 pub fn sin(value: f32) -> f32 {
-    SIN[((value as f64 * SIN_SCALE) as i64 & SIN_MASK) as usize]
+    let value = f64::from(value);
+    if value >= 0.0 {
+        SIN[((value * SIN_SCALE + 0.5) as i64 & SIN_MASK) as usize]
+    } else {
+        -SIN[((-value * SIN_SCALE + 0.5) as i64 & SIN_MASK) as usize]
+    }
 }
 
 #[must_use]
 pub fn cos(value: f32) -> f32 {
-    SIN[(((value as f64 * SIN_SCALE) + 16384.0) as i64 & SIN_MASK) as usize]
+    let value = f64::from(value);
+    let value = if value >= 0.0 { value } else { -value };
+    SIN[((value * SIN_SCALE + COS_OFFSET + 0.5) as i64 & SIN_MASK) as usize]
 }
 
 /// Returns the sign of a number while preserving signed zero, like Java's `Math.signum`.

@@ -1,94 +1,83 @@
 # Code owners are requested for review automatically.
+# Teams are managed in https://github.com/Pumpkin-MC/team (team.toml).
 # The last matching pattern takes precedence, so general rules come first and
-# more specific rules (including Bedrock) must stay below the rules they refine.
+# more specific rules (including Redstone and Bedrock) must stay below the rules they refine.
 # A path-specific rule replaces the owners of earlier rules, it does not add to them.
 
+# --- Core server & runtime ---
+/crates/pumpkin-core/src/server/                                            @Pumpkin-MC/core
+
 # --- Networking (Java) ---
-/crates/pumpkin-protocol/                                                   @Snowiiii @xRookieFight
-/crates/pumpkin-core/src/net/                                               @Snowiiii @xRookieFight
+/crates/pumpkin-protocol/                                                   @Pumpkin-MC/networking
+/crates/pumpkin-core/src/net/                                               @Pumpkin-MC/networking
 
 # --- Commands ---
-/crates/pumpkin-core/src/command/                                           @aure31
+/crates/pumpkin-command/                                                    @Pumpkin-MC/commands
+/crates/pumpkin-core/src/command/                                           @Pumpkin-MC/commands
 
-# --- Plugins ---
-/crates/pumpkin-plugin-api/                                                 @yunuservices @Phoenixxo
-/crates/pumpkin-plugin-api-v0_2/                                                 @yunuservices @Phoenixxo
-/crates/pumpkin-api-macros/                                                 @yunuservices @Phoenixxo
-/crates/pumpkin-plugin-runtime/                                             @Phoenixxo
-/crates/pumpkin-plugin-wit/                                                 @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-core/src/plugin/                                            @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-wasm-host/                                                  @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-wasm-host-common/                                           @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-wasm-host-v0_1/                                             @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-wasm-host-v0_2/                                             @yunuservices @Phoenixxo @QuantumSegfault
+# --- Plugins & Scheduler ---
+/crates/pumpkin-plugin-api/                                                 @Pumpkin-MC/plugins
+/crates/pumpkin-api-macros/                                                 @Pumpkin-MC/plugins
+/crates/pumpkin-plugin-runtime/                                             @Pumpkin-MC/plugins
+/crates/pumpkin-plugin-wit/                                                 @Pumpkin-MC/plugins
+/crates/pumpkin-core/src/plugin/                                            @Pumpkin-MC/plugins
+/crates/pumpkin-wasm-host/                                                  @Pumpkin-MC/plugins
+/crates/pumpkin-scheduler/                                                  @Pumpkin-MC/plugins
 
 # --- Documentation ---
-*.md                                                                        @Q2297045667
-/docs/                                                                      @Q2297045667
+*.md                                                                        @Pumpkin-MC/docs
+/docs/                                                                      @Pumpkin-MC/docs
 /README.md                                                                  @Snowiiii
 
-# --- Gameplay ---
-/crates/pumpkin-core/src/block/                                             @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-core/src/item/                                              @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-core/src/entity/projectile/                                 @RoosterBooster007 @MegalithOfficial
+# --- Gameplay, Entities & Mobs ---
+/crates/pumpkin-core/src/block/                                             @Pumpkin-MC/gameplay
+/crates/pumpkin-core/src/item/                                              @Pumpkin-MC/gameplay
+/crates/pumpkin-core/src/entity/                                            @Pumpkin-MC/gameplay
 
-# --- Redstone and block automation (keep below the block/ rule) ---
-/crates/pumpkin-core/src/block/blocks/redstone/                             @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/blocks/piston/                               @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/blocks/hopper.rs                             @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/entities/hopper.rs                           @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/entities/dispenser.rs                        @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/entities/dropper.rs                          @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/entities/crafter.rs                          @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/entities/comparator.rs                       @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/entities/daylight_detector.rs                @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-core/src/block/entities/piston.rs                           @RoosterBooster007 @zinedinp @MegalithOfficial
-/crates/pumpkin-inventory/src/crafter_screen_handler.rs                     @RoosterBooster007 @zinedinp @MegalithOfficial
+# --- Redstone & block automation (keep below the block/ rule) ---
+/crates/pumpkin-core/src/block/blocks/redstone/                             @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/blocks/piston/                               @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/blocks/hopper.rs                             @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/entities/hopper.rs                           @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/entities/dispenser.rs                        @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/entities/dropper.rs                          @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/entities/crafter.rs                          @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/entities/comparator.rs                       @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/entities/daylight_detector.rs                @Pumpkin-MC/redstone
+/crates/pumpkin-core/src/block/entities/piston.rs                           @Pumpkin-MC/redstone
+/crates/pumpkin-inventory/src/crafter_screen_handler.rs                     @Pumpkin-MC/redstone
 
-# --- Mobs ---
-/crates/pumpkin-core/src/entity/mob/                                        @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-core/src/entity/ai/                                         @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-core/src/entity/passive/                                    @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-core/src/entity/boss/                                       @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-core/src/entity/spawn_util.rs                               @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-core/src/world/natural_spawner.rs                           @RoosterBooster007 @MegalithOfficial
+# --- World & generation ---
+/crates/pumpkin-world/                                                      @Pumpkin-MC/world
+/crates/pumpkin-core/src/world/                                             @Pumpkin-MC/world
+/crates/pumpkin-core/src/world/natural_spawner.rs                           @Pumpkin-MC/gameplay
 
-# --- World generation ---
-/crates/pumpkin-world/src/generation/feature/                               @Snowiiii @RoosterBooster007 @MegalithOfficial
-/crates/pumpkin-world/src/generation/noise/                                 @Snowiiii @RoosterBooster007 @MegalithOfficial
-
-# --- Data and codegen ---
-/crates/pumpkin-data/                                                       @Snowiiii @KairuDeibisu @QuantumSegfault
-/crates/pumpkin-core/src/data/datapack/                                     @KairuDeibisu
-/tools/pumpkin-codegen/                                                     @Snowiiii @KairuDeibisu @QuantumSegfault
-
-# --- Scheduler ---
-/crates/pumpkin-scheduler/                                                  @Phoenixxo
-
-# --- Testing ---
-/crates/pumpkin-gametest/                                                   @KairuDeibisu
-/tools/pumpkin-headless-client-bot/                                         @KairuDeibisu
-/crates/pumpkin-core/src/server/server_test_manager.rs                      @KairuDeibisu
-/crates/pumpkin-core/src/server/structure_editor.rs                         @KairuDeibisu
-/crates/pumpkin-core/src/server/test_environment.rs                         @KairuDeibisu
-/crates/pumpkin/src/game_test_server.rs                                     @KairuDeibisu
-/crates/*/tests/                                                            @KairuDeibisu
-/assets/tests/                                                              @KairuDeibisu
+# --- Data, codegen & testing ---
+/crates/pumpkin-data/                                                       @Pumpkin-MC/data
+/crates/pumpkin-core/src/data/datapack/                                     @Pumpkin-MC/data
+/tools/pumpkin-codegen/                                                     @Pumpkin-MC/data
+/crates/pumpkin-gametest/                                                   @Pumpkin-MC/data
+/tools/pumpkin-headless-client-bot/                                         @Pumpkin-MC/data
+/crates/pumpkin-core/src/server/server_test_manager.rs                      @Pumpkin-MC/data
+/crates/pumpkin-core/src/server/structure_editor.rs                         @Pumpkin-MC/data
+/crates/pumpkin-core/src/server/test_environment.rs                         @Pumpkin-MC/data
+/crates/pumpkin/src/game_test_server.rs                                     @Pumpkin-MC/data
+/crates/*/tests/                                                            @Pumpkin-MC/data
+/assets/tests/                                                              @Pumpkin-MC/data
 
 # --- Infrastructure ---
-/.github/workflows/                                                         @Snowiiii @KairuDeibisu
+/.github/workflows/                                                         @Pumpkin-MC/data
 /Dockerfile                                                                 @Snowiiii
 /.dockerignore                                                              @Snowiiii
 /docker-compose.yml                                                         @Snowiiii
 /egg-pumpkin.json                                                           @Snowiiii
 
-# --- Bedrock (keep below the Networking and Plugins rules it refines) ---
-/assets/bedrock/                                                            @xRookieFight @QuantumSegfault
-/assets/en_us_bedrock.lang                                                  @QuantumSegfault
-/crates/pumpkin-config/src/networking/bedrock.rs                            @QuantumSegfault
-/crates/pumpkin-protocol/src/bedrock/                                       @xRookieFight @QuantumSegfault
-/crates/pumpkin-core/src/net/bedrock/                                       @xRookieFight @QuantumSegfault
-/crates/pumpkin-protocol/fuzz/fuzz_targets/*_bedrock.rs                     @Snowiiii @xRookieFight @QuantumSegfault
-/crates/pumpkin-nbt/fuzz/fuzz_targets/deserialize_bedrock.rs                @QuantumSegfault
-/crates/pumpkin-core/src/plugin/api/events/player/bedrock_form_response.rs  @yunuservices @Phoenixxo @QuantumSegfault
-/crates/pumpkin-plugin-api/src/events/player/bedrock_form_response.rs       @yunuservices @Phoenixxo @QuantumSegfault
+# --- Bedrock (keep below Networking and Plugins rules it refines) ---
+/assets/bedrock/                                                            @Pumpkin-MC/bedrock
+/assets/en_us_bedrock.lang                                                  @Pumpkin-MC/bedrock
+/crates/pumpkin-config/src/networking/bedrock.rs                            @Pumpkin-MC/bedrock
+/crates/pumpkin-protocol/src/bedrock/                                       @Pumpkin-MC/bedrock
+/crates/pumpkin-core/src/net/bedrock/                                       @Pumpkin-MC/bedrock
+/crates/pumpkin-protocol/fuzz/fuzz_targets/*_bedrock.rs                     @Pumpkin-MC/bedrock
+/crates/pumpkin-nbt/fuzz/fuzz_targets/deserialize_bedrock.rs                @Pumpkin-MC/bedrock
+/crates/pumpkin-core/src/plugin/api/events/player/bedrock_form_response.rs  @Pumpkin-MC/plugins @Pumpkin-MC/bedrock

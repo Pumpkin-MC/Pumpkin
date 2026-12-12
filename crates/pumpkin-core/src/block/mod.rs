@@ -527,6 +527,7 @@ pub fn collect_loot(
         ),
         ..params.clone()
     };
+    let block_entity = params.block_entity();
     let items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
     if items.is_empty() {
         return items;
@@ -546,9 +547,8 @@ pub fn collect_loot(
         return Vec::new();
     }
 
-    let block_entity = world.get_block_entity(pos);
     let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
+    if let Some(block_entity) = block_entity {
         for stack in &mut items {
             if Block::from_item_id(stack.item.id) == Some(block) {
                 block_entity.collect_item_components(stack);
@@ -693,4 +693,76 @@ pub fn calculate_comparator_output(inventory: &dyn pumpkin_inventory::Inventory)
     let percentage = fill_sum / (size as f32);
     let output = 1.0 + percentage * 14.0;
     output.floor() as u8
+}
+
+pub fn push_entities_up(
+    world: &World,
+    old_state: &BlockState,
+    new_state: &BlockState,
+    pos: &BlockPos,
+) {
+    // Shapes.join(old, new, ONLY_SECOND). Block shapes are boxes, so an old box under a new
+    // box's whole footprint only raises that box's floor.
+    let origin = pos.0.to_f64();
+    let added: Vec<BoundingBox> = new_state
+        .get_block_collision_shapes()
+        .filter_map(|mut shape| {
+            for old in old_state.get_block_collision_shapes() {
+                if old.min.x <= shape.min.x
+                    && old.max.x >= shape.max.x
+                    && old.min.z <= shape.min.z
+                    && old.max.z >= shape.max.z
+                    && old.min.y <= shape.min.y
+                    && old.max.y > shape.min.y
+                {
+                    shape.min.y = old.max.y;
+                }
+            }
+            (shape.max.y > shape.min.y).then(|| shape.shift(origin))
+        })
+        .collect();
+    let Some(bounds) = added.iter().copied().reduce(|a, b| {
+        BoundingBox::new(
+            Vector3::new(
+                a.min.x.min(b.min.x),
+                a.min.y.min(b.min.y),
+                a.min.z.min(b.min.z),
+            ),
+            Vector3::new(
+                a.max.x.max(b.max.x),
+                a.max.y.max(b.max.y),
+                a.max.z.max(b.max.z),
+            ),
+        )
+    }) else {
+        return;
+    };
+
+    let entities = world.get_entities_at_box(&bounds).into_iter().chain(
+        world
+            .get_players_at_box(&bounds)
+            .into_iter()
+            .map(|player| player as Arc<dyn EntityBase>),
+    );
+    for entity in entities {
+        let raised = entity
+            .get_entity()
+            .bounding_box
+            .load()
+            .shift(Vector3::new(0.0, 1.0, 0.0));
+        let offset = added
+            .iter()
+            .filter(|shape| {
+                shape.min.x < raised.max.x
+                    && shape.max.x > raised.min.x
+                    && shape.min.z < raised.max.z
+                    && shape.max.z > raised.min.z
+                    && shape.max.y <= raised.min.y
+            })
+            .map(|shape| shape.max.y - raised.min.y)
+            .fold(-1.0f64, f64::max);
+        let target = entity.get_entity().pos.load() + Vector3::new(0.0, 1.0 + offset, 0.0);
+        let entity_world = entity.get_entity().world.load_full();
+        entity.teleport(target, None, None, entity_world);
+    }
 }

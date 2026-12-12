@@ -7,13 +7,14 @@ use pumpkin_util::math::position::get_local_cord;
 use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::chunk::format::LightContainer;
-use pumpkin_world::chunk::palette::NetworkPalette;
+use pumpkin_world::chunk::palette::{NetworkPalette, SectionBiomePalette};
 use std::io::Write;
 
 /// Serializes chunk data for Minecraft 1.18+ through 26.2+.
 #[expect(clippy::too_many_lines)]
 pub fn write_chunk_data(
     chunk: &ChunkData,
+    section_biomes: &[SectionBiomePalette],
     mut write: impl Write,
     version: &JavaMinecraftVersion,
 ) -> Result<(), WritingError> {
@@ -84,7 +85,9 @@ pub fn write_chunk_data(
 
         let mut zero_bytes_count = 0;
 
-        for (block_palette, biome_palette) in block_sections.iter().zip(biome_sections.iter()) {
+        for (section_index, (block_palette, biome_palette)) in
+            block_sections.iter().zip(biome_sections.iter()).enumerate()
+        {
             let non_empty_block_count = block_palette.non_air_block_count() as i16;
             blocks_and_biomes_buf.write_i16_be(non_empty_block_count)?;
             if version >= &JavaMinecraftVersion::V_26_1 {
@@ -126,7 +129,18 @@ pub fn write_chunk_data(
                 }
             }
 
-            let biome_network = biome_palette.convert_network();
+            let biome_network = if version >= &JavaMinecraftVersion::V_26_4 {
+                section_biomes
+                    .get(section_index)
+                    .ok_or_else(|| {
+                        WritingError::Message(format!(
+                            "no upscaled biomes for section {section_index}"
+                        ))
+                    })?
+                    .convert_network()
+            } else {
+                biome_palette.convert_network()
+            };
             blocks_and_biomes_buf.write_u8(biome_network.bits_per_entry)?;
 
             match biome_network.palette {
@@ -184,20 +198,20 @@ pub fn write_chunk_data(
         .pending_block_entities
         .lock()
         .map_err(|_| WritingError::Message("block_entities lock poisoned".into()))?;
-    write.write_var_int(&VarInt(block_entities.len() as i32))?;
-    for (pos, nbt) in block_entities.iter() {
+    let java_entities = block_entities.iter().filter_map(|(pos, nbt)| {
+        let name = crate::block::entities::block_entity_path(nbt.get_string("id")?)?;
+        let id = pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
+            .iter()
+            .position(|&n| n == name)?;
+        Some((pos, nbt, id))
+    });
+    write.write_var_int(&VarInt(java_entities.clone().count() as i32))?;
+    for (pos, nbt, id) in java_entities {
         let local_xz = ((get_local_cord(pos.0.x) & 0xF) << 4) | (get_local_cord(pos.0.z) & 0xF);
 
         write.write_u8(local_xz as u8)?;
         write.write_i16_be(pos.0.y as i16)?;
 
-        let id = nbt.get_string("id").map_or(0, |id_str| {
-            let name = id_str.split(':').next_back().unwrap_or(id_str);
-            pumpkin_data::block_properties::BLOCK_ENTITY_TYPES
-                .iter()
-                .position(|&n| n == name)
-                .unwrap_or(0)
-        });
         write.write_var_int(&VarInt(id as i32))?;
 
         let mut client_nbt = nbt.clone();
@@ -211,6 +225,8 @@ pub fn write_chunk_data(
         client_nbt.child_tags.remove("BukkitValues");
         write_compound_nbt(&mut write, &client_nbt, *version)?;
     }
+    // Saving takes lighting before sections, and state writes take sections before records.
+    drop(block_entities);
 
     {
         // Light masks include sections from -1 (below world) to num_sections (above world)

@@ -16,6 +16,9 @@ impl PendingConnection {
                 .await;
             return Some(PacketHandlerResult::Stop);
         }
+        if let Some(compression) = self.requested_compression.take() {
+            self.set_compression(&compression);
+        }
         self.connection_state.store(ConnectionState::Config);
         self.send_packet_now(&server.get_branding()).await;
 

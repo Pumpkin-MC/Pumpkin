@@ -1,129 +1,140 @@
-use crate::wit::pumpkin::plugin::biomes::Biome;
-use crate::wit::pumpkin::plugin::world::ChunkBuffer as WitChunkBuffer;
-use std::collections::BTreeMap;
-use std::sync::{Arc, Mutex};
+//! Custom chunk generation
+//!
+//! Register a [`ChunkGenerator`] to get an id, point a world at it, and the host calls
+//! `handle-generate-phase` once per phase and chunk
+//!
+//! The chunk buffer arrives by value, so a generator owns it for the whole phase
 
-pub use crate::wit::pumpkin::plugin::biomes::Biome as PluginBiome;
-pub use crate::wit::pumpkin::plugin::world::GenerationPhase;
+use std::sync::Arc;
 
-/// Wrapper around the WIT `chunk-buffer` resource representing a 16x16 chunk column
-/// being generated.
-pub struct ChunkBuffer {
-    inner: WitChunkBuffer,
+pub use crate::host::biomes::Biome as PluginBiome;
+pub use crate::host::{biomes::Biome, world::GenerationPhase};
+use crate::{
+    host::world::ChunkBuffer,
+    registry::{LocalBoxFuture, Registry},
+};
+
+static CHUNK_GENERATORS: Registry<dyn ErasedChunkGenerator> = Registry::new();
+
+/// Custom world generation logic
+///
+/// Register an implementation with [`register_chunk_generator`]
+///
+/// The phases run in the order biomes, noise, surface and features, and each one is its own
+/// method so you only write the ones you need; every default does nothing
+///
+/// The phase methods are async because the export is, which leaves room to await other host work,
+/// while the buffer methods (`set_block_state_id`, `fill_layer` and friends) are synchronous host
+/// calls
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// struct Flat;
+///
+/// impl ChunkGenerator for Flat {
+///     async fn generate_surface(&self, chunk: ChunkBuffer) {
+///         // fill_layer is a plain import; 1 stands in for a real block state id
+///         chunk.fill_layer(chunk.get_min_y(), 1);
+///     }
+/// }
+/// ```
+#[allow(
+    async_fn_in_trait,
+    unused_variables,
+    reason = "guest futures are intentionally not Send and defaults ignore their arguments"
+)]
+pub trait ChunkGenerator: Send + Sync + 'static {
+    /// Assigns biomes across the chunk column
+    async fn generate_biomes(&self, chunk: ChunkBuffer) {}
+
+    /// Generates the basic terrain shape
+    async fn generate_noise(&self, chunk: ChunkBuffer) {}
+
+    /// Applies surface rules such as the top layers of grass, sand and stone
+    async fn generate_surface(&self, chunk: ChunkBuffer) {}
+
+    /// Places features, structures and decorations
+    async fn generate_features(&self, chunk: ChunkBuffer) {}
+}
+
+trait ErasedChunkGenerator: Send + Sync {
+    fn generate(&self, phase: GenerationPhase, chunk: ChunkBuffer) -> LocalBoxFuture<'_, ()>;
+}
+
+impl<G: ChunkGenerator> ErasedChunkGenerator for G {
+    fn generate(&self, phase: GenerationPhase, chunk: ChunkBuffer) -> LocalBoxFuture<'_, ()> {
+        match phase {
+            GenerationPhase::Biomes => Box::pin(self.generate_biomes(chunk)),
+            GenerationPhase::Noise => Box::pin(self.generate_noise(chunk)),
+            GenerationPhase::Surface => Box::pin(self.generate_surface(chunk)),
+            GenerationPhase::Features => Box::pin(self.generate_features(chunk)),
+        }
+    }
+}
+
+/// Registers a generator and returns the id to pass to a world's `set_chunk_generator`
+///
+/// # Examples
+///
+/// ```rust,ignore
+/// let id = worldgen::register_chunk_generator(Flat);
+/// world.set_chunk_generator(id);
+/// ```
+pub fn register_chunk_generator<G: ChunkGenerator>(generator: G) -> u32 {
+    CHUNK_GENERATORS.register(Arc::new(generator))
+}
+
+pub(crate) async fn dispatch(generator_id: u32, phase: GenerationPhase, chunk: ChunkBuffer) {
+    // The registry lock is released before the generator runs
+    if let Some(generator) = CHUNK_GENERATORS.get(generator_id) {
+        generator.generate(phase, chunk).await;
+    }
+}
+
+/// Registration helpers for custom chunk generators.
+pub struct GeneratorManager;
+
+impl GeneratorManager {
+    /// Registers a generator and returns its host callback ID.
+    pub fn register<G: ChunkGenerator>(generator: G) -> u32 {
+        register_chunk_generator(generator)
+    }
 }
 
 impl ChunkBuffer {
-    /// Creates a new `ChunkBuffer` wrapper.
-    #[must_use]
-    pub const fn new(inner: WitChunkBuffer) -> Self {
-        Self { inner }
-    }
-
     /// Returns the chunk X coordinate.
     #[must_use]
     pub fn x(&self) -> i32 {
-        self.inner.get_x()
+        self.get_x()
     }
 
     /// Returns the chunk Z coordinate.
     #[must_use]
     pub fn z(&self) -> i32 {
-        self.inner.get_z()
+        self.get_z()
     }
 
-    /// Returns the minimum Y coordinate of the world.
+    /// Returns the world's minimum Y coordinate.
     #[must_use]
     pub fn min_y(&self) -> i32 {
-        self.inner.get_min_y()
+        self.get_min_y()
     }
 
-    /// Returns the height of the chunk column in blocks.
+    /// Returns the height of the chunk column.
     #[must_use]
     pub fn height(&self) -> u32 {
-        self.inner.get_height()
+        self.get_height()
     }
 
-    /// Sets the block state ID at local chunk coordinates `(x, y, z)` where `0 <= x < 16` and `0 <= z < 16`.
-    pub fn set_block(&mut self, x: u8, y: i32, z: u8, state_id: u16) {
-        self.inner.set_block_state_id(x, y, z, state_id);
-    }
-
-    /// Gets the block state ID at local chunk coordinates `(x, y, z)`.
+    /// Reads a block state at local chunk coordinates.
     #[must_use]
     pub fn get_block(&self, x: u8, y: i32, z: u8) -> u16 {
-        self.inner.get_block_state_id(x, y, z)
+        self.get_block_state_id(x, y, z)
     }
 
-    /// Fills an entire horizontal 16x16 layer at the given Y level with a block state ID.
-    pub fn fill_layer(&mut self, y: i32, state_id: u16) {
-        self.inner.fill_layer(y, state_id);
-    }
-
-    /// Fills a vertical column from `min_y` to `max_y` at local `(x, z)` with a block state ID.
-    pub fn fill_range(&mut self, x: u8, min_y: i32, max_y: i32, z: u8, state_id: u16) {
-        self.inner.fill_range(x, min_y, max_y, z, state_id);
-    }
-
-    /// Fills a 3D cuboid with a block state ID.
-    pub fn fill_cuboid(
-        &mut self,
-        min_x: u8,
-        min_y: i32,
-        min_z: u8,
-        max_x: u8,
-        max_y: i32,
-        max_z: u8,
-        state_id: u16,
-    ) {
-        self.inner
-            .fill_cuboid(min_x, min_y, min_z, max_x, max_y, max_z, state_id);
-    }
-
-    /// Sets the biome at local chunk coordinates `(x, y, z)`.
-    pub fn set_biome(&mut self, x: u8, y: i32, z: u8, biome: Biome) {
-        self.inner.set_biome(x, y, z, biome);
-    }
-
-    /// Fills the entire chunk column with a single biome.
-    pub fn fill_biome(&mut self, biome: Biome) {
-        self.inner.fill_biome(biome);
-    }
-}
-
-/// Trait for implementing custom world generation logic in plugins.
-#[allow(unused_variables)]
-pub trait ChunkGenerator: Send + Sync + 'static {
-    /// Step 1: Assign biomes across the chunk column.
-    fn generate_biomes(&self, chunk: &mut ChunkBuffer) {}
-
-    /// Step 2: Generate basic terrain / noise shape into the chunk.
-    fn generate_noise(&self, chunk: &mut ChunkBuffer) {}
-
-    /// Step 3: Apply surface rules (e.g. grass, sand, stone layers).
-    fn generate_surface(&self, chunk: &mut ChunkBuffer) {}
-
-    /// Step 4: Populate chunk with features, structures, decorations, ores, etc.
-    fn generate_features(&self, chunk: &mut ChunkBuffer) {}
-}
-
-pub(crate) static GENERATOR_HANDLERS: Mutex<BTreeMap<u32, Arc<dyn ChunkGenerator>>> =
-    Mutex::new(BTreeMap::new());
-static NEXT_GENERATOR_ID: Mutex<u32> = Mutex::new(0);
-
-/// Manager for registering custom chunk generators with the server runtime.
-pub struct GeneratorManager;
-
-impl GeneratorManager {
-    /// Registers a custom chunk generator and returns its unique generator ID.
-    ///
-    /// You can then set this generator on a world using `world.set_chunk_generator(id)`.
-    pub fn register<G: ChunkGenerator>(generator: G) -> u32 {
-        let mut id_lock = NEXT_GENERATOR_ID.lock().unwrap_or_else(|e| e.into_inner());
-        let id = *id_lock;
-        *id_lock += 1;
-
-        let mut handlers = GENERATOR_HANDLERS.lock().unwrap_or_else(|e| e.into_inner());
-        handlers.insert(id, Arc::new(generator));
-        id
+    /// Writes a block state at local chunk coordinates.
+    pub fn set_block(&self, x: u8, y: i32, z: u8, state: u16) {
+        self.set_block_state_id(x, y, z, state);
     }
 }

@@ -6,8 +6,7 @@ use pumpkin_util::math::{cos, position::BlockPos};
 use pumpkin_world::world::BlockFlags;
 
 use crate::block::{
-    BlockActionResult, BlockBehaviour, BrokenArgs, EmitsRedstonePowerArgs, GetRedstonePowerArgs,
-    NormalUseArgs,
+    BlockActionResult, BlockBehaviour, EmitsRedstonePowerArgs, GetRedstonePowerArgs, NormalUseArgs,
 };
 use crate::world::World;
 
@@ -17,10 +16,6 @@ type DaylightDetectorProperties = pumpkin_data::block_properties::DaylightDetect
 pub struct DaylightDetectorBlock;
 
 impl BlockBehaviour for DaylightDetectorBlock {
-    fn broken(&self, args: BrokenArgs<'_>) {
-        args.world.remove_block_entity(args.position);
-    }
-
     fn normal_use(&self, args: NormalUseArgs<'_>) -> BlockActionResult {
         let player_abilities = args
             .player

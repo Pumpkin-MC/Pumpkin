@@ -135,11 +135,39 @@ impl BlockBehaviour for FenceGateBlock {
                 return;
             }
 
+            let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+                args.world,
+                *args.position,
+                block_state.id,
+                fence_gate_props.powered,
+                powered,
+            ) else {
+                return;
+            };
+            if powered == fence_gate_props.powered {
+                return;
+            }
+
+            let open_changed = powered != fence_gate_props.open;
             fence_gate_props.powered = powered;
-
-            if powered != fence_gate_props.open {
+            if open_changed {
                 fence_gate_props.open = powered;
+            }
 
+            if args
+                .world
+                .set_block_state_if(
+                    args.position,
+                    fence_gate_props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                    |current| current == block_state.id,
+                )
+                .is_none()
+            {
+                return;
+            }
+
+            if open_changed {
                 args.world.play_block_sound(
                     get_sound(args.block, powered),
                     SoundCategory::Blocks,
@@ -153,12 +181,6 @@ impl BlockBehaviour for FenceGateBlock {
                 args.world
                     .emit_game_event(game_event.name(), args.position.to_centered_f64());
             }
-
-            args.world.set_block_state(
-                args.position,
-                fence_gate_props.to_state_id(args.block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
         }
     }
 

@@ -36,8 +36,8 @@
           # jar here and hand it to the script. Keep the url and hash in step with
           # MC_VERSION in crates/pumpkin-data/build.rs.
           minecraft-server-jar = pkgs.fetchurl {
-            url = "https://piston-data.mojang.com/v1/objects/33680f5f2ac32864d6d7cf5e56a705fdb3e05f4c/server.jar";
-            hash = "sha256-0FLxTXoXNzT7pVNxHltXAWLi8qMTJn7jGiG5daZ5vmQ=";
+            url = "https://piston-data.mojang.com/v1/objects/61082a6d523bb729ae1e775a0c3c74bdee576c27/server.jar";
+            hash = "sha256-G3EIAi1ziqVYrkg0zDYfn8AIL2O51JYvIbGRhm5iRl0=";
           };
         in
         {

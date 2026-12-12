@@ -14,7 +14,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::tick::TickPriority;
 use pumpkin_world::world::BlockFlags;
 
-use crate::block::entities::decorated_pot::DecoratedPotBlockEntity;
+use crate::block::entities::{BlockEntity, decorated_pot::DecoratedPotBlockEntity};
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, GetComparatorOutputArgs, GetStateForNeighborUpdateArgs, NormalUseArgs,
@@ -39,9 +39,10 @@ impl DecoratedPotBlock {
         broken_block: &Block,
         state: &'static BlockState,
         cause: Option<&Arc<Player>>,
-    ) -> &'static BlockState {
+        owner: &mut Option<Arc<dyn BlockEntity>>,
+    ) -> Option<&'static BlockState> {
         let Some(player) = cause.filter(|_| broken_block == &Block::DECORATED_POT) else {
-            return state;
+            return Some(state);
         };
         let destroyed_with = player.inventory().held_item();
         if destroyed_with
@@ -54,14 +55,19 @@ impl DecoratedPotBlock {
             let mut props = DecoratedPotLikeProperties::from_state_id(state.id);
             props.cracked = true;
             let cracked_id = props.to_state_id(&Block::DECORATED_POT);
-            world.set_block_state(
+            let placement = world.place_block_state_if(
                 position,
                 cracked_id,
                 BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE,
-            );
-            return BlockState::from_id(cracked_id);
+                |current| {
+                    current == state.id
+                        && world.matches_block_entity_owner(position, current, owner.as_ref())
+                },
+            )?;
+            *owner = placement.entity;
+            return Some(BlockState::from_id(cracked_id));
         }
-        state
+        Some(state)
     }
 }
 

@@ -98,7 +98,7 @@ impl HungerManager {
             player.send_health();
         }
         if heal_amount > 0.0 {
-            player.heal(heal_amount);
+            player.heal_naturally(heal_amount);
         }
         if damage_amount > 0.0 {
             player

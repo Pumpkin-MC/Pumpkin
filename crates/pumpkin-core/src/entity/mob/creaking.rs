@@ -519,4 +519,8 @@ impl Mob for CreakingEntity {
         }
         true
     }
+
+    fn mob_can_use_portal(&self) -> bool {
+        !self.is_heart_bound() && self.default_can_use_portal()
+    }
 }

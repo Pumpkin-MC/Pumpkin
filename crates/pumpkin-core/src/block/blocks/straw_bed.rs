@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use crate::block::entities::bed::BedBlockEntity;
 use pumpkin_data::block_properties::BedPart;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::translation;
@@ -87,22 +86,7 @@ impl BlockBehaviour for StrawBedBlock {
     }
 
     fn placed(&self, args: PlacedArgs<'_>) {
-        let bed_entity = BedBlockEntity::new(*args.position);
-        args.world.add_block_entity(Arc::new(bed_entity));
-
-        let mut bed_head_props = BedProperties::default(args.block);
-        bed_head_props.facing = BedProperties::from_state_id(args.state_id).facing;
-        bed_head_props.part = BedPart::Head;
-
-        let bed_head_pos = args.position.offset(bed_head_props.facing.to_offset());
-        args.world.set_block_state(
-            &bed_head_pos,
-            bed_head_props.to_state_id(args.block),
-            BlockFlags::NOTIFY_ALL | BlockFlags::SKIP_BLOCK_ADDED_CALLBACK,
-        );
-
-        let bed_head_entity = BedBlockEntity::new(bed_head_pos);
-        args.world.add_block_entity(Arc::new(bed_head_entity));
+        super::bed::BedBlock.placed(args);
     }
 
     fn broken(&self, args: BrokenArgs<'_>) {
@@ -190,38 +174,16 @@ impl BlockBehaviour for StrawBedBlock {
 }
 
 impl StrawBedBlock {
-    pub fn destroy_after_use(world: &Arc<World>, bed_head_pos: BlockPos) {
-        let (block, state) = world.get_block_and_state_id(&bed_head_pos);
-        if block != &Block::STRAW_BED {
+    pub fn destroy_after_use(world: &Arc<World>, bed_pos: BlockPos) {
+        if world.get_block(&bed_pos) != &Block::STRAW_BED {
             return;
         }
-        let bed_props = BedProperties::from_state_id(state);
-        let (head_pos, foot_pos) = if bed_props.part == BedPart::Head {
-            (
-                bed_head_pos,
-                bed_head_pos.offset(bed_props.facing.opposite().to_offset()),
-            )
-        } else {
-            (
-                bed_head_pos.offset(bed_props.facing.to_offset()),
-                bed_head_pos,
-            )
-        };
         world.play_block_sound(
             Sound::BlockStrawBedBreakLeave,
             SoundCategory::Blocks,
-            head_pos,
+            bed_pos,
         );
-        world.break_block(
-            &head_pos,
-            None,
-            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
-        );
-        world.break_block(
-            &foot_pos,
-            None,
-            BlockFlags::SKIP_DROPS | BlockFlags::NOTIFY_ALL,
-        );
+        world.set_block_state(&bed_pos, BlockStateId::AIR, BlockFlags::NOTIFY_ALL);
     }
 
     /// Returns the message to show the player when they cannot sleep here, or

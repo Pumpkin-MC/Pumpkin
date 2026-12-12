@@ -68,6 +68,7 @@ impl EntityBase for SmallFireballEntity {
             HurtingProjectile::LIQUID_INERTIA,
             true,
             |_| true,
+            || {},
         );
     }
 
@@ -99,7 +100,7 @@ impl EntityBase for SmallFireballEntity {
                 } else {
                     DamageType::UNATTRIBUTED_FIREBALL
                 };
-                if !entity.damage_with_context(
+                if entity.damage_with_context(
                     entity.as_ref(),
                     5.0,
                     damage_type,
@@ -107,6 +108,13 @@ impl EntityBase for SmallFireballEntity {
                     Some(self),
                     owner.as_deref(),
                 ) {
+                    crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                        entity.as_ref(),
+                        owner.as_deref(),
+                        Some(self),
+                        damage_type,
+                    );
+                } else {
                     target.fire_ticks.store(fire_ticks, Ordering::Relaxed);
                 }
             }

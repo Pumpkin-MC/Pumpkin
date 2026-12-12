@@ -5,7 +5,7 @@ use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::chunk::ChunkHeightmapType;
 use pumpkin_world::generation::structure::template::BlockPlacer;
-use pumpkin_world::level::Level;
+use pumpkin_world::world::BlockFlags;
 
 use crate::world::World;
 
@@ -30,6 +30,7 @@ impl World {
 pub struct WorldBlockPlacer<'a> {
     world: &'a World,
     pub block_entity_nbts: Vec<NbtCompound>,
+    pub structure_entity_nbts: Vec<(NbtCompound, bool)>,
     pub changed_positions: Vec<(BlockPos, BlockStateId)>,
 }
 
@@ -39,6 +40,7 @@ impl<'a> WorldBlockPlacer<'a> {
         Self {
             world,
             block_entity_nbts: Vec::new(),
+            structure_entity_nbts: Vec::new(),
             changed_positions: Vec::new(),
         }
     }
@@ -48,6 +50,11 @@ impl<'a> WorldBlockPlacer<'a> {
         for nbt in &self.block_entity_nbts {
             if let Some(block_entity) = crate::block::entities::block_entity_from_nbt(nbt) {
                 self.world.add_block_entity(block_entity);
+            }
+        }
+        if let Some(world) = self.world.weak_self().and_then(|weak| weak.upgrade()) {
+            for (nbt, finalize) in &self.structure_entity_nbts {
+                world.spawn_structure_entity(nbt.clone(), None, *finalize);
             }
         }
     }
@@ -61,12 +68,27 @@ impl BlockPlacer for WorldBlockPlacer<'_> {
 
     fn set_block_state(&mut self, pos: &Vector3<i32>, state: &BlockState) {
         let block_pos = BlockPos::new(pos.x, pos.y, pos.z);
-        Level::set_block_state(&self.world.level, &block_pos, state.id);
-        self.changed_positions.push((block_pos, state.id));
+        if let Some(change) = self.world.write_block_state_if(
+            &block_pos,
+            state.id,
+            BlockFlags::SKIP_BLOCK_ENTITY_REPLACED_CALLBACK,
+            |_| true,
+        ) {
+            if change.previous.to_block_id() != state.id.to_block_id()
+                && change.previous.to_state().has_block_entity()
+            {
+                self.world.close_container_screens_at(&block_pos);
+            }
+            self.changed_positions.push((block_pos, state.id));
+        }
     }
 
     fn add_block_entity(&mut self, nbt: NbtCompound) {
         self.block_entity_nbts.push(nbt);
+    }
+
+    fn add_template_entity(&mut self, nbt: NbtCompound, finalize: bool) {
+        self.structure_entity_nbts.push((nbt, finalize));
     }
 
     fn get_height(&self, heightmap: HeightMap, x: i32, z: i32) -> Option<i32> {

@@ -1,3 +1,4 @@
+use pumpkin_data::command_registry::context_key_set;
 use std::cell::Cell;
 use std::sync::Arc;
 
@@ -59,6 +60,16 @@ pub enum TargetType {
     Default,
     Block,
     Entity,
+}
+
+impl TargetType {
+    const fn context_key_set(self) -> i32 {
+        match self {
+            Self::Default => context_key_set::COMMAND_COMPUTE_DEFAULT,
+            Self::Block => context_key_set::COMMAND_COMPUTE_POSITION,
+            Self::Entity => context_key_set::COMMAND_COMPUTE_ENTITY,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -1154,7 +1165,9 @@ fn add_provider_nodes<B: ArgumentBuilder>(builder: B, target_type: TargetType) -
                     ARG_INT_PROVIDER,
                     ClientParsed::new(
                         ProviderArgumentType,
-                        JavaClientArgumentType::ContextIntProvider,
+                        JavaClientArgumentType::ContextIntProvider {
+                            context: target_type.context_key_set(),
+                        },
                     ),
                 )
                 .suggests(ContextIntProviderSuggestionProvider)
@@ -1167,7 +1180,9 @@ fn add_provider_nodes<B: ArgumentBuilder>(builder: B, target_type: TargetType) -
                     ARG_FLOAT_PROVIDER,
                     ClientParsed::new(
                         ProviderArgumentType,
-                        JavaClientArgumentType::ContextFloatProvider,
+                        JavaClientArgumentType::ContextFloatProvider {
+                            context: target_type.context_key_set(),
+                        },
                     ),
                 )
                 .suggests(ContextFloatProviderSuggestionProvider)

@@ -462,6 +462,26 @@ macro_rules! impl_inventory_for_cooking {
 #[macro_export]
 macro_rules! impl_block_entity_for_cooking {
     ($struct_name:ty,$recipe_kind:expr) => {
+        impl $struct_name {
+            fn cooking_timers(&self) -> [(&'static str, i16); 4] {
+                [
+                    ("cooking_total_time", self.get_cooking_total_time() as i16),
+                    ("cooking_time_spent", self.get_cooking_time_spent() as i16),
+                    ("lit_total_time", self.get_lit_total_time() as i16),
+                    ("lit_time_remaining", self.get_lit_time_remaining() as i16),
+                ]
+            }
+
+            pub(crate) fn cooking_timers_changed(
+                &self,
+                saved: &pumpkin_nbt::compound::NbtCompound,
+            ) -> bool {
+                self.cooking_timers()
+                    .into_iter()
+                    .any(|(name, value)| saved.get_short(name).unwrap_or(0) != value)
+            }
+        }
+
         impl $crate::block::entities::BlockEntity for $struct_name {
             #[expect(clippy::too_many_lines)]
             fn tick(
@@ -672,8 +692,9 @@ macro_rules! impl_block_entity_for_cooking {
                 let mut recipes_used_map = HashMap::new();
                 if let Some(recipes_compound) = nbt.get_compound("RecipesUsed") {
                     for (recipe_id, tag) in &recipes_compound.child_tags {
-                        if let pumpkin_nbt::tag::NbtTag::Int(count) = tag
-                            && let Ok(count) = u32::try_from(*count)
+                        if let Some(count) = tag.as_numeric_int()
+                            && let Ok(count) = u32::try_from(count)
+                            && let Ok(recipe_id) = pumpkin_util::identifier::Identifier::parse(recipe_id)
                         {
                             recipes_used_map.insert(recipe_id.to_string(), count);
                         }
@@ -698,10 +719,9 @@ macro_rules! impl_block_entity_for_cooking {
             }
 
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-                nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
-                nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                for (name, value) in self.cooking_timers() {
+                    nbt.put_short(name, value);
+                }
 
                 // Save RecipesUsed in vanilla format (map of recipe ID -> craft count)
                 {
@@ -790,12 +810,15 @@ macro_rules! impl_block_entity_for_cooking {
                 self.dirty.load(Ordering::Relaxed)
             }
 
+            fn clear_dirty(&self) {
+                self.dirty.store(false, Ordering::Relaxed);
+            }
+
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-                nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
-                nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                for (name, value) in self.cooking_timers() {
+                    nbt.put_short(name, value);
+                }
 
                 if let Ok(recipes) = self.recipes_used.lock() {
                     if !recipes.is_empty() {
@@ -903,17 +926,17 @@ mod tests {
     }
 
     #[test]
-    fn cooking_experience_ignores_negative_saved_counts() {
+    fn cooking_experience_normalizes_saved_ids_and_ignores_negative_counts() {
         use crate::block::entities::furnace::FurnaceBlockEntity;
         use pumpkin_nbt::compound::NbtCompound;
 
         let mut recipes = NbtCompound::new();
-        recipes.put_int("minecraft:iron_ingot_from_smelting_iron_ore", -1);
-        recipes.put_int("minecraft:gold_ingot_from_smelting_gold_ore", 2);
+        recipes.put_int("minecraft:gold_ingot_from_smelting_gold_ore", -1);
+        recipes.put_short("iron_ingot_from_smelting_iron_ore", 20);
         let mut nbt = NbtCompound::new();
         nbt.put_compound("RecipesUsed", recipes);
         let furnace = FurnaceBlockEntity::from_nbt(&nbt, BlockPos::new(0, 64, 0));
-        assert_eq!(furnace.extract_experience_from_recipes(), 2);
+        assert_eq!(furnace.extract_experience_from_recipes(), 14);
     }
 
     #[test]

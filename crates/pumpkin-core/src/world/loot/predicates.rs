@@ -540,14 +540,11 @@ pub(super) fn matches_block(predicate: &Value, params: &LootContextParameters<'_
                     })
             }),
             "nbt" => {
-                if let (Some(world), Some(pos)) = (params.world, params.position) {
-                    let block_pos = BlockPos::containing(pos.x, pos.y, pos.z);
-                    if let Some(block_entity) = world.get_block_entity(&block_pos) {
-                        let mut actual_nbt = NbtCompound::new();
-                        block_entity.write_nbt(&mut actual_nbt);
-                        if let Some(expected_tag) = json_to_nbt(expected) {
-                            return matches_nbt(&expected_tag, &NbtTag::Compound(actual_nbt));
-                        }
+                if let Some(block_entity) = params.block_entity() {
+                    let mut actual_nbt = NbtCompound::new();
+                    block_entity.write_nbt(&mut actual_nbt);
+                    if let Some(expected_tag) = json_to_nbt(expected) {
+                        return matches_nbt(&expected_tag, &NbtTag::Compound(actual_nbt));
                     }
                 }
                 false

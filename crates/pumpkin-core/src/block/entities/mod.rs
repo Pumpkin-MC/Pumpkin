@@ -68,7 +68,6 @@ pub mod vault;
 pub use furnace_like_block_entity::ExperienceContainer;
 pub use pumpkin_inventory::PropertyDelegate;
 
-//TODO: We need a mark_dirty for chests
 pub trait BlockEntity: Any + Send + Sync {
     fn write_nbt(&self, nbt: &mut NbtCompound);
     fn from_nbt(nbt: &NbtCompound, position: BlockPos) -> Self
@@ -169,6 +168,7 @@ pub trait BlockEntity: Any + Send + Sync {
     /// applied to a live block entity in a world.
     fn on_nbt_loaded(&self, _world: &Arc<World>, _previous: Option<&dyn BlockEntity>) {}
 
+    /// The outgoing entity is already detached. Use `self` because the position may have a new owner.
     fn on_block_replaced(self: Arc<Self>, world: &Arc<World>, position: &BlockPos) {
         if let Some(inventory) = self.get_inventory() {
             world.scatter_inventory(position, &inventory);
@@ -206,6 +206,33 @@ pub trait BlockEntity: Any + Send + Sync {
     fn to_experience_container(self: Arc<Self>) -> Option<Arc<dyn ExperienceContainer>> {
         None
     }
+}
+
+pub(crate) fn has_unsaved_changes(entity: &dyn BlockEntity, saved: &NbtCompound) -> bool {
+    if entity.is_dirty() {
+        return true;
+    }
+
+    // Compare timers only at save boundaries to keep timer-only ticks off the dirty flush path.
+    let entity = entity.as_any();
+    entity
+        .downcast_ref::<furnace::FurnaceBlockEntity>()
+        .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<blasting_furnace::BlastingFurnaceBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<smoker::SmokerBlockEntity>()
+            .is_some_and(|furnace| furnace.cooking_timers_changed(saved))
+        || entity
+            .downcast_ref::<jukebox::JukeboxBlockEntity>()
+            .is_some_and(|jukebox| jukebox.playback_position_changed(saved))
+        || entity
+            .downcast_ref::<hopper::HopperBlockEntity>()
+            .is_some_and(|hopper| hopper.cooldown_changed(saved))
+        || entity
+            .downcast_ref::<mob_spawner::MobSpawnerBlockEntity>()
+            .is_some_and(|spawner| spawner.delay_changed(saved))
 }
 
 /// Shared `BaseContainerBlockEntity` / `BeaconBlockEntity` `CustomName` + `lock` state (`26.3`).
@@ -348,10 +375,26 @@ pub fn block_entity_from_generic<T: BlockEntity>(nbt: &NbtCompound) -> T {
     T::from_nbt(nbt, BlockPos::new(x, y, z))
 }
 
+pub(crate) fn block_entity_path(id: &str) -> Option<&str> {
+    let path = id
+        .strip_prefix("minecraft:")
+        .or_else(|| id.strip_prefix(':'))
+        .unwrap_or(id);
+    (!path.contains(':')).then_some(path)
+}
+
 #[must_use]
 #[allow(clippy::too_many_lines)]
 pub fn block_entity_from_nbt(nbt: &NbtCompound) -> Option<Arc<dyn BlockEntity>> {
     let id = nbt.get_string("id")?;
+    let qualified;
+    let id = if id.starts_with("minecraft:") {
+        id
+    } else {
+        let id = block_entity_path(id)?;
+        qualified = format!("minecraft:{id}");
+        &qualified
+    };
     let x = nbt.get_int("x")?;
     let y = nbt.get_int("y")?;
     let z = nbt.get_int("z")?;
