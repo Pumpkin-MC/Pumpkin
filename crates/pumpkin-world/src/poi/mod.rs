@@ -947,6 +947,11 @@ impl PoiStorage {
     /// Shared-read version of [`Self::sections_to_village`]; returns `None` on unloaded region or cache miss.
     #[must_use]
     pub fn try_sections_to_village(&self, section: SectionPos) -> Option<i32> {
+        if self.regions.contains_key(&(section.x >> 5, section.z >> 5))
+            && self.village_centers.contains(&section)
+        {
+            return Some(0);
+        }
         if Self::village_search_regions(section).any(|key| !self.regions.contains_key(&key)) {
             return None;
         }
@@ -1176,6 +1181,11 @@ impl PoiStorage {
 
     pub fn sections_to_village(&mut self, section: SectionPos) -> i32 {
         const MAX_VILLAGE_DISTANCE_CACHE_ENTRIES: usize = 4096;
+        // A village center in the section itself answers 0 without reading neighbor regions.
+        self.ensure_region_loaded(section.x >> 5, section.z >> 5);
+        if self.village_centers.contains(&section) {
+            return 0;
+        }
         for (rx, rz) in Self::village_search_regions(section) {
             self.ensure_region_loaded(rx, rz);
         }
