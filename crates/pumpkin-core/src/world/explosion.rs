@@ -25,7 +25,7 @@ use rand::seq::SliceRandom;
 use rustc_hash::FxHashSet;
 
 use crate::{
-    block::{ExplodeArgs, blocks::infested::InfestedBlock, collect_loot},
+    block::{ExplodeArgs, collect_loot},
     entity::{Entity, EntityBase, item::ItemEntity, projectile::is_redirectable, tnt::TNTEntity},
     world::loot::LootContextParameters,
 };
@@ -1016,7 +1016,7 @@ impl<'a> Explosion<'a> {
                 for pos in &blocks {
                     // Vanilla reads the live state: updates from earlier blocks may have broken or replaced this one.
                     let (block, state) = world.get_block_and_state(pos);
-                    let infested = InfestedBlock::IDS.contains(&block.id);
+                    let infested = block.id.host_by_infested().is_some();
                     if state.is_air()
                         || (infested
                             && world

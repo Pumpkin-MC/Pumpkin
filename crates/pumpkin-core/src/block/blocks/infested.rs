@@ -20,15 +20,17 @@ use crate::{
 pub struct InfestedBlock;
 
 impl InfestedBlock {
-    pub(crate) const IDS: [BlockId; 7] = [
-        BlockId::INFESTED_STONE,
-        BlockId::INFESTED_COBBLESTONE,
-        BlockId::INFESTED_STONE_BRICKS,
-        BlockId::INFESTED_MOSSY_STONE_BRICKS,
-        BlockId::INFESTED_CRACKED_STONE_BRICKS,
-        BlockId::INFESTED_CHISELED_STONE_BRICKS,
-        BlockId::INFESTED_DEEPSLATE,
-    ];
+    pub(crate) fn infested_state_by_host(state: &BlockState) -> Option<BlockStateId> {
+        let block = state.id.to_block();
+        let infested = block.id.infested_by_host()?.to_block();
+        Some(infested.with_properties_of(block, state.id))
+    }
+
+    pub(crate) fn host_state_by_infested(state: &BlockState) -> Option<BlockStateId> {
+        let block = state.id.to_block();
+        let host = block.id.host_by_infested()?.to_block();
+        Some(host.with_properties_of(block, state.id))
+    }
 
     pub(crate) fn spawn_after_break(world: &Arc<World>, pos: &BlockPos, tool: &ItemStack) {
         let kind = &EntityType::SILVERFISH;
@@ -53,7 +55,7 @@ impl InfestedBlock {
 
 impl BlockMetadata for InfestedBlock {
     fn ids() -> Box<[BlockId]> {
-        Self::IDS.into()
+        BlockId::INFESTED_BLOCKS.into()
     }
 }
 
