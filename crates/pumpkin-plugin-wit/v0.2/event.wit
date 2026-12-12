@@ -1741,16 +1741,6 @@ interface event {
         cancelled: bool
     }
 
-    /// Fired when a custom phase of the world's weather profile starts or ends.
-    record weather-phase-change-event {
-        target-world: %world,
-        /// The phase id from the weather profile.
-        phase: string,
-        to-active: bool,
-        cause: weather-cause,
-        cancelled: bool
-    }
-
     record world-load-event {
         target-world: %world
     }
@@ -2169,7 +2159,6 @@ interface event {
         tnt-prime,
         weather-change,
         thunder-change,
-        weather-phase-change,
         world-load,
         world-unload,
         async-structure-generate,
@@ -2662,9 +2651,6 @@ interface event {
 
         get-thunder-change: func() -> result<thunder-change-event>;
         set-thunder-change: func(data: thunder-change-event) -> result;
-
-        get-weather-phase-change: func() -> result<weather-phase-change-event>;
-        set-weather-phase-change: func(data: weather-phase-change-event) -> result;
 
         get-world-load: func() -> result<world-load-event>;
         set-world-load: func(data: world-load-event) -> result;

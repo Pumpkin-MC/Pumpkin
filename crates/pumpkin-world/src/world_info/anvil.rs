@@ -443,7 +443,6 @@ impl WorldInfoReader for AnvilLevelInfo {
             level_data.rain_time = weather.rain_time;
             level_data.thundering = weather.thundering;
             level_data.thunder_time = weather.thunder_time;
-            level_data.weather_phases = weather.custom_phases;
         }
 
         if find_overworld_data_file(level_folder, "wandering_trader.dat").is_some() {
@@ -529,7 +528,6 @@ impl WorldInfoWriter for AnvilLevelInfo {
         weather.rain_time = info.rain_time;
         weather.thundering = info.thundering;
         weather.thunder_time = info.thunder_time;
-        weather.custom_phases.clone_from(&info.weather_phases);
         weather.data_version = data_version;
         if let Err(e) = write_weather(level_folder, &weather) {
             error!("Failed to write weather.dat: {e}");
@@ -1099,7 +1097,6 @@ mod test {
             rain_time: 0,
             thundering: false,
             thunder_time: 0,
-            weather_phases: Vec::new(),
             wandering_trader_spawn_delay: 24_000,
             wandering_trader_spawn_chance: 25,
             data_packs: DataPacks {
@@ -1276,11 +1273,6 @@ mod test {
         level_data.rain_time = 4321;
         level_data.thundering = true;
         level_data.thunder_time = 1234;
-        level_data.weather_phases = vec![crate::world_info::data_files::SavedWeatherPhase {
-            id: "blood_moon".to_owned(),
-            time: 55,
-            active: true,
-        }];
         level_data.world_gen_settings = WorldGenSettings::new(Seed(9999));
 
         AnvilLevelInfo
@@ -1326,7 +1318,6 @@ mod test {
         assert!(reloaded.raining && reloaded.thundering);
         assert_eq!(reloaded.rain_time, 4321);
         assert_eq!(reloaded.thunder_time, 1234);
-        assert_eq!(reloaded.weather_phases, level_data.weather_phases);
 
         // Verify world_clocks.dat read
         let loaded_clocks = crate::world_info::data_files::read_world_clocks(temp_dir.path());

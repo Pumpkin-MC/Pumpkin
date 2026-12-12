@@ -293,7 +293,6 @@ impl Server {
         let mut weather_data = WeatherData::from_level_data(&level_info);
         if let Some(profile) = weather_profiles.get(DEFAULT_WEATHER_PROFILE) {
             weather_data = weather_data.with_profile(profile);
-            weather_data.restore_phases(&level_info.weather_phases);
         }
         let weather_data = Arc::new(std::sync::Mutex::new(weather_data));
         let level_info = Arc::new(ArcSwap::new(Arc::new(level_info)));
@@ -790,16 +789,13 @@ impl Server {
         match weather.cycle {
             WeatherCycle::Shared => self.weather_data.clone(),
             WeatherCycle::Own | WeatherCycle::Fixed { .. } => {
-                let saved = (weather.cycle == WeatherCycle::Own)
-                    .then(|| read_weather(&own_weather_folder(level, dimension)));
-                let mut data = saved
-                    .as_ref()
-                    .map_or_else(WeatherData::default, WeatherData::from_file);
+                let mut data = if weather.cycle == WeatherCycle::Own {
+                    WeatherData::from_file(&read_weather(&own_weather_folder(level, dimension)))
+                } else {
+                    WeatherData::default()
+                };
                 if let Some(profile) = profile {
                     data = data.with_profile(profile);
-                    if let Some(saved) = &saved {
-                        data.restore_phases(&saved.custom_phases);
-                    }
                 }
                 if let WeatherCycle::Fixed {
                     raining,

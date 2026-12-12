@@ -117,10 +117,6 @@ pub struct LevelData {
     #[serde(skip_serializing, default)]
     pub thunder_time: i32,
 
-    /// The state of the custom weather phases of the server's weather profile.
-    /// Persisted to `data/minecraft/weather.dat`.
-    #[serde(skip_serializing, default)]
-    pub weather_phases: Vec<data_files::SavedWeatherPhase>,
     /// Persisted to `data/minecraft/wandering_trader.dat`.
     #[serde(
         rename = "WanderingTraderSpawnDelay",
@@ -619,7 +615,6 @@ impl LevelData {
             rain_time: 0,
             thundering: false,
             thunder_time: 0,
-            weather_phases: Vec::new(),
             wandering_trader_spawn_delay: data_files::DEFAULT_WANDERING_TRADER_SPAWN_DELAY,
             wandering_trader_spawn_chance: data_files::DEFAULT_WANDERING_TRADER_SPAWN_CHANCE,
         }

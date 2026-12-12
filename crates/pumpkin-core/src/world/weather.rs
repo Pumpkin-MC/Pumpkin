@@ -1,11 +1,11 @@
 use super::{
     World,
-    weather_profile::{ClientEffect, PhaseTiming, WeatherCycle, WeatherProfile},
+    weather_profile::{PhaseTiming, WeatherCycle, WeatherProfile},
 };
 use crate::entity::player::Player;
 use crate::net::ClientPlatform;
 use crate::plugin::api::events::world::weather_change::{
-    ThunderChangeEvent, WeatherCause, WeatherChangeEvent, WeatherPhaseChangeEvent,
+    ThunderChangeEvent, WeatherCause, WeatherChangeEvent,
 };
 use pumpkin_data::dimension::Dimension;
 use pumpkin_protocol::bedrock::client::level_event::{CLevelEvent, LevelEvent};
@@ -15,7 +15,7 @@ use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::level::{Level, canonical_dimension_folder};
 use pumpkin_world::world_info::{
     LevelData, MAXIMUM_SUPPORTED_WORLD_DATA_VERSION, WorldInfoError,
-    data_files::{SavedWeatherPhase, WeatherData as WeatherFile, write_weather},
+    data_files::{WeatherData as WeatherFile, write_weather},
 };
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
@@ -38,14 +38,7 @@ pub fn can_have_weather(dimension: &Dimension) -> bool {
         && dimension.minecraft_name != Dimension::THE_END.minecraft_name
 }
 
-/// A custom phase's running state.
-#[derive(Clone, Copy, Default)]
-pub struct PhaseState {
-    pub time: i32,
-    pub active: bool,
-}
-
-/// A weather cycle (vanilla `WeatherData`), plus the custom phases of its profile.
+/// A weather cycle (vanilla `WeatherData`), timed by its profile.
 #[derive(Clone, Default)]
 pub struct WeatherData {
     pub clear_weather_time: i32,
@@ -54,8 +47,6 @@ pub struct WeatherData {
     pub thundering: bool,
     pub thunder_time: i32,
     pub profile: Arc<WeatherProfile>,
-    /// The state of each of `profile.phases`.
-    pub phases: Vec<PhaseState>,
     writes: Writes,
 }
 
@@ -69,7 +60,6 @@ struct Writes {
     clear: u64,
     rain: u64,
     thunder: u64,
-    phases: u64,
 }
 
 impl Writes {
@@ -121,10 +111,9 @@ impl WeatherData {
         }
     }
 
-    /// Switches to another profile; custom phases start inactive.
+    /// Switches to another profile.
     #[must_use]
     pub fn with_profile(mut self, profile: Arc<WeatherProfile>) -> Self {
-        self.phases = vec![PhaseState::default(); profile.phases.len()];
         self.profile = profile;
         self
     }
@@ -147,8 +136,7 @@ impl WeatherData {
     }
 
     /// Copies the weather into `data`, for the world to be saved with it.
-    pub fn store_in(&self, data: &mut LevelData) {
-        data.weather_phases = self.saved_phases();
+    pub const fn store_in(&self, data: &mut LevelData) {
         data.clear_weather_time = self.clear_weather_time;
         data.raining = self.raining;
         data.rain_time = self.rain_time;
@@ -172,59 +160,16 @@ impl WeatherData {
     }
 
     /// Vanilla `ServerLevel.resetWeatherCycle`; the clear time is kept.
-    pub fn reset_weather_cycle(&mut self) {
+    pub const fn reset_weather_cycle(&mut self) {
         self.rain_time = 0;
         self.raining = false;
         self.thunder_time = 0;
         self.thundering = false;
-        self.phases.fill(PhaseState::default());
-    }
-
-    /// Starts or ends a custom phase. Without `ticks` it lasts its profile's duration,
-    /// or waits its delay when ended.
-    pub fn set_phase(&mut self, id: &str, active: bool, ticks: Option<i32>) -> Result<(), String> {
-        let index = self
-            .profile
-            .phases
-            .iter()
-            .position(|phase| phase.id == id)
-            .ok_or_else(|| format!("unknown weather phase '{id}'"))?;
-        let timing = self.profile.phases[index].timing();
-        let range = if active {
-            timing.duration
-        } else {
-            timing.delay
-        };
-        self.phases[index] = PhaseState {
-            time: ticks.map_or_else(|| range.sample(&mut rand::rng()), |ticks| ticks.max(0)),
-            active,
-        };
-        Ok(())
-    }
-
-    /// What clients should see: the cycle's rain and storm, plus any active phase's effect.
-    #[must_use]
-    pub fn effective(&self) -> (bool, bool) {
-        let (mut raining, mut thundering) = (self.raining, self.thundering);
-        for (phase, state) in self.profile.phases.iter().zip(&self.phases) {
-            if !state.active {
-                continue;
-            }
-            match phase.client_effect {
-                ClientEffect::None => {}
-                ClientEffect::Rain => raining = true,
-                ClientEffect::Thunder => {
-                    raining = true;
-                    thundering = true;
-                }
-            }
-        }
-        (raining, thundering)
     }
 
     /// The cycle as its `weather.dat` holds it.
     #[must_use]
-    pub fn to_file(&self) -> WeatherFile {
+    pub const fn to_file(&self) -> WeatherFile {
         WeatherFile {
             clear_weather_time: self.clear_weather_time,
             raining: self.raining,
@@ -232,32 +177,6 @@ impl WeatherData {
             thundering: self.thundering,
             thunder_time: self.thunder_time,
             data_version: MAXIMUM_SUPPORTED_WORLD_DATA_VERSION,
-            custom_phases: self.saved_phases(),
-        }
-    }
-
-    fn saved_phases(&self) -> Vec<SavedWeatherPhase> {
-        self.profile
-            .phases
-            .iter()
-            .zip(&self.phases)
-            .map(|(phase, state)| SavedWeatherPhase {
-                id: phase.id.clone(),
-                time: state.time,
-                active: state.active,
-            })
-            .collect()
-    }
-
-    /// Takes the saved state of the phases the profile still has.
-    pub fn restore_phases(&mut self, saved: &[SavedWeatherPhase]) {
-        for (phase, state) in self.profile.phases.iter().zip(&mut self.phases) {
-            if let Some(saved) = saved.iter().find(|saved| saved.id == phase.id) {
-                *state = PhaseState {
-                    time: saved.time.max(0),
-                    active: saved.active,
-                };
-            }
         }
     }
 
@@ -297,10 +216,6 @@ impl WeatherData {
                 &mut rng,
             );
         }
-
-        for (phase, state) in self.profile.phases.iter().zip(&mut self.phases) {
-            Self::advance_phase(&mut state.time, &mut state.active, phase.timing(), &mut rng);
-        }
     }
 
     /// Counts a timer down and flips the state when it runs out; an expired timer is re-rolled.
@@ -332,8 +247,6 @@ pub struct WeatherState {
     pub thundering: bool,
     pub rain_level: f32,
     pub thunder_level: f32,
-    /// The custom phases, by id.
-    pub phases: Vec<(String, PhaseState)>,
 }
 
 /// Bedrock's intensity for a level from 0 to 1.
@@ -397,10 +310,13 @@ impl Weather {
     /// The levels a saved world resumes with (vanilla `prepareWeather`): a rain or
     /// storm already under way is at full strength.
     #[must_use]
-    pub fn prepared(data: &WeatherData) -> Self {
-        let (raining, thundering) = data.effective();
-        let rain_level = if raining { 1.0 } else { 0.0 };
-        let thunder_level = if raining && thundering { 1.0 } else { 0.0 };
+    pub const fn prepared(data: &WeatherData) -> Self {
+        let rain_level = if data.raining { 1.0 } else { 0.0 };
+        let thunder_level = if data.raining && data.thundering {
+            1.0
+        } else {
+            0.0
+        };
         Self {
             rain_level,
             old_rain_level: rain_level,
@@ -437,9 +353,8 @@ impl Weather {
                 (level - WEATHER_TRANSITION_SPEED).max(0.0)
             }
         };
-        let (raining, thundering) = data.effective();
-        self.rain_level = step(self.rain_level, raining);
-        self.thunder_level = step(self.thunder_level, thundering);
+        self.rain_level = step(self.rain_level, data.raining);
+        self.thunder_level = step(self.thunder_level, data.thundering);
 
         WeatherTick {
             rain_level: self.rain_level,
@@ -451,41 +366,36 @@ impl Weather {
     }
 }
 
-/// What changed in a weather cycle: rain, thunder or one custom phase.
+/// What changed in a weather cycle: rain or thunder.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Flag {
     Rain,
     Thunder,
-    Phase(usize),
 }
 
 /// The on/off states of a weather cycle, to see what a change flipped.
 struct Flags {
     raining: bool,
     thundering: bool,
-    phases: Vec<bool>,
     clear_weather_time: i32,
     rain_time: i32,
     thunder_time: i32,
-    phase_times: Vec<i32>,
 }
 
 impl WeatherData {
-    fn flags(&self) -> Flags {
+    const fn flags(&self) -> Flags {
         Flags {
             raining: self.raining,
             thundering: self.thundering,
-            phases: self.phases.iter().map(|phase| phase.active).collect(),
             clear_weather_time: self.clear_weather_time,
             rain_time: self.rain_time,
             thunder_time: self.thunder_time,
-            phase_times: self.phases.iter().map(|phase| phase.time).collect(),
         }
     }
 
     /// Marks what a change wrote. Only a flip counts as a write of the whole cycle, so a
     /// tick that just counted down does not stop a cancelled change from being put back.
-    fn stamp_changes(&mut self, before: &Flags, mark: u64, flipped: bool) {
+    const fn stamp_changes(&mut self, before: &Flags, mark: u64, flipped: bool) {
         if flipped {
             self.writes.all = mark;
             return;
@@ -499,14 +409,6 @@ impl WeatherData {
         if self.thunder_time != before.thunder_time {
             self.writes.thunder = mark;
         }
-        if self
-            .phases
-            .iter()
-            .map(|phase| phase.time)
-            .ne(before.phase_times.iter().copied())
-        {
-            self.writes.phases = mark;
-        }
     }
 
     fn flips_since(&self, before: &Flags) -> Vec<(Flag, bool)> {
@@ -517,25 +419,13 @@ impl WeatherData {
         if self.thundering != before.thundering {
             flips.push((Flag::Thunder, self.thundering));
         }
-        for (i, (phase, was)) in self.phases.iter().zip(&before.phases).enumerate() {
-            if phase.active != *was {
-                flips.push((Flag::Phase(i), phase.active));
-            }
-        }
         flips
     }
 
     /// Puts a flag back to how it was before a cancelled change. With `timer`, the
     /// countdown the change set for it is put back too. Anything written after `mark`
-    /// is kept, and phases only while the profile is still `profile`.
-    fn restore(
-        &mut self,
-        flag: Flag,
-        before: &Flags,
-        mark: u64,
-        timer: bool,
-        profile: &Arc<WeatherProfile>,
-    ) {
+    /// is kept.
+    fn restore(&mut self, flag: Flag, before: &Flags, mark: u64, timer: bool) {
         let writes = self.writes;
         let kept = |field: u64| writes.all.max(field) > mark;
         match flag {
@@ -555,24 +445,11 @@ impl WeatherData {
                     self.thunder_time = before.thunder_time;
                 }
             }
-            Flag::Phase(i) => {
-                if kept(0) || !Arc::ptr_eq(&self.profile, profile) {
-                    return;
-                }
-                if let (Some(phase), Some(&was)) = (self.phases.get_mut(i), before.phases.get(i)) {
-                    phase.active = was;
-                    if let (true, false, Some(&time)) =
-                        (timer, kept(writes.phases), before.phase_times.get(i))
-                    {
-                        phase.time = time;
-                    }
-                }
-            }
         }
     }
 
     /// Puts back every countdown a fully cancelled change set, unless written after `mark`.
-    fn restore_timers(&mut self, before: &Flags, mark: u64, profile: &Arc<WeatherProfile>) {
+    fn restore_timers(&mut self, before: &Flags, mark: u64) {
         let writes = self.writes;
         let kept = |field: u64| writes.all.max(field) > mark;
         if !kept(writes.clear) {
@@ -583,11 +460,6 @@ impl WeatherData {
         }
         if !kept(writes.thunder) {
             self.thunder_time = before.thunder_time;
-        }
-        if !kept(writes.phases) && Arc::ptr_eq(&self.profile, profile) {
-            for (phase, &time) in self.phases.iter_mut().zip(&before.phase_times) {
-                phase.time = time;
-            }
         }
     }
 }
@@ -681,7 +553,7 @@ impl World {
         cause: WeatherCause,
         edit: impl FnOnce(&mut WeatherData),
     ) {
-        let (before, mark, flips, profile, cancellable) = {
+        let (before, mark, flips, cancellable) = {
             let mut data = self.lock_weather_data();
             let cancellable = cause != WeatherCause::Natural || data.clear_weather_time <= 0;
             let before = data.flags();
@@ -689,7 +561,7 @@ impl World {
             let flips = data.flips_since(&before);
             let mark = data.writes.next();
             data.stamp_changes(&before, mark, !flips.is_empty());
-            (before, mark, flips, data.profile.clone(), cancellable)
+            (before, mark, flips, cancellable)
         };
         let Some(server) = self.server.upgrade().filter(|_| !flips.is_empty()) else {
             return;
@@ -709,24 +581,15 @@ impl World {
                     event = server.plugin_manager.fire_blocking(&server, event);
                     event.cancelled
                 }
-                Flag::Phase(i) => {
-                    let Some(phase) = profile.phases.get(i) else {
-                        continue;
-                    };
-                    let mut event =
-                        WeatherPhaseChangeEvent::new(self.clone(), phase.id.clone(), to, cause);
-                    event = server.plugin_manager.fire_blocking(&server, event);
-                    event.cancelled
-                }
             };
             if cancelled && cancellable {
                 // Natural timers already re-rolled; putting them back would flip again every tick.
                 let timer = cause != WeatherCause::Natural;
                 let mut data = self.lock_weather_data();
-                data.restore(flag, &before, mark, timer, &profile);
+                data.restore(flag, &before, mark, timer);
                 restored += 1;
                 if timer && restored == total {
-                    data.restore_timers(&before, mark, &profile);
+                    data.restore_timers(&before, mark);
                 }
             }
         }
@@ -744,20 +607,6 @@ impl World {
         self.change_weather(cause, |data| {
             data.set_weather_parameters(clear_time, rain_time, raining, thundering);
         });
-    }
-
-    /// Starts or ends one of the weather profile's custom phases.
-    pub fn set_weather_phase(
-        self: &Arc<Self>,
-        id: &str,
-        active: bool,
-        ticks: Option<i32>,
-    ) -> Result<(), String> {
-        let mut result = Ok(());
-        self.change_weather(WeatherCause::Plugin, |data| {
-            result = data.set_phase(id, active, ticks);
-        });
-        result
     }
 
     /// Sets the ticks left until the clear sky ends, the rain flips or the thunder flips.
@@ -783,13 +632,6 @@ impl World {
             thundering: data.thundering,
             rain_level,
             thunder_level,
-            phases: data
-                .profile
-                .phases
-                .iter()
-                .zip(&data.phases)
-                .map(|(phase, state)| (phase.id.clone(), *state))
-                .collect(),
         }
     }
 
@@ -1050,57 +892,20 @@ mod tests {
         assert!(weather.is_raining());
     }
 
-    fn blood_moon() -> WeatherData {
-        let profile = WeatherProfile::from_json(
-            r#"{"phases":[{"id":"blood_moon","delay":[5,5],"duration":[3,3],"client_effect":"thunder"}]}"#,
-        )
-        .unwrap();
-        WeatherData::default().with_profile(Arc::new(profile))
-    }
-
-    #[test]
-    fn custom_phase_runs_its_own_cycle() {
-        let mut data = blood_moon();
-        data.advance_weather_cycle(); // rolls the delay
-        assert_eq!(data.phases[0].time, 5);
-        for _ in 0..5 {
-            data.advance_weather_cycle();
-        }
-        assert!(data.phases[0].active);
-        // The storm shows to clients although the vanilla cycle is dry.
-        assert_eq!(data.effective(), (true, true));
-        assert!(!data.raining && !data.thundering);
-        for _ in 0..4 {
-            data.advance_weather_cycle();
-        }
-        assert!(!data.phases[0].active);
-    }
-
-    #[test]
-    fn phases_can_be_set_by_hand() {
-        let mut data = blood_moon();
-        data.set_phase("blood_moon", true, Some(100)).unwrap();
-        assert_eq!((data.phases[0].active, data.phases[0].time), (true, 100));
-        assert!(data.set_phase("nope", true, None).is_err());
-        data.reset_weather_cycle();
-        assert!(!data.phases[0].active);
-    }
-
     #[test]
     fn flips_are_seen_and_restored() {
-        let mut data = blood_moon();
+        let mut data = WeatherData::default();
         let before = data.flags();
         data.raining = true;
         data.rain_time = 99;
-        data.phases[0].active = true;
+        data.thundering = true;
         let flips = data.flips_since(&before);
         let mark = data.writes.next();
-        let profile = data.profile.clone();
         assert_eq!(flips.len(), 2);
         for (flag, _) in flips {
-            data.restore(flag, &before, mark, true, &profile);
+            data.restore(flag, &before, mark, true);
         }
-        assert!(!data.raining && !data.phases[0].active);
+        assert!(!data.raining && !data.thundering);
         assert_eq!(data.rain_time, before.rain_time);
     }
 
@@ -1110,41 +915,14 @@ mod tests {
         let before = data.flags();
         data.set_weather_parameters(0, 99, true, false);
         let mark = data.writes.next();
-        let profile = data.profile.clone();
         // A handler sets the same duration the command did while the event runs.
         data.set_durations(None, Some(99), None);
-        data.restore(Flag::Rain, &before, mark, true, &profile);
-        data.restore_timers(&before, mark, &profile);
+        data.restore(Flag::Rain, &before, mark, true);
+        data.restore_timers(&before, mark);
         assert!(!data.raining);
         assert_eq!(data.rain_time, 99);
         // The thunder countdown the command set is put back.
         assert_eq!(data.thunder_time, before.thunder_time);
-    }
-
-    #[test]
-    fn restore_skips_phases_of_another_profile() {
-        let mut data = blood_moon();
-        let before = data.flags();
-        data.phases[0].active = true;
-        let mark = data.writes.next();
-        let other = Arc::new(WeatherProfile::clone(&data.profile));
-        data.restore(Flag::Phase(0), &before, mark, true, &other);
-        assert!(data.phases[0].active);
-    }
-
-    #[test]
-    fn phases_survive_a_save() {
-        let mut data = blood_moon();
-        data.set_phase("blood_moon", true, Some(77)).unwrap();
-        let file = data.to_file();
-
-        let mut loaded = WeatherData::from_file(&file).with_profile(data.profile.clone());
-        loaded.restore_phases(&file.custom_phases);
-        assert_eq!((loaded.phases[0].active, loaded.phases[0].time), (true, 77));
-        // A phase the profile no longer has is dropped quietly.
-        let mut other = WeatherData::default();
-        other.restore_phases(&file.custom_phases);
-        assert!(other.phases.is_empty());
     }
 
     #[test]
@@ -1220,9 +998,8 @@ mod tests {
     #[test]
     fn saved_cycle_reads_back() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
-        let mut data = blood_moon();
+        let mut data = WeatherData::default();
         data.set_weather_parameters(5, 300, true, false);
-        data.set_phase("blood_moon", true, Some(40))?;
         save_cycle(&Mutex::new(data), folder.path())?;
 
         let file = read_weather(folder.path());
@@ -1232,7 +1009,6 @@ mod tests {
             (5, 300, 300)
         );
         assert!(file.raining && !file.thundering);
-        assert_eq!(file.custom_phases[0].time, 40);
         // The temporary file is renamed over `weather.dat`, so none is left behind.
         let leftovers = std::fs::read_dir(folder.path().join("data").join("minecraft"))?
             .filter(|entry| {

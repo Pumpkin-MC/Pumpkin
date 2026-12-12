@@ -66,37 +66,3 @@ impl ThunderChangeEvent {
         }
     }
 }
-
-/// An event that occurs when a custom weather phase of a world starts or ends.
-#[cancellable]
-#[derive(Event, Clone)]
-pub struct WeatherPhaseChangeEvent {
-    /// The world where the phase is changing.
-    pub world: Arc<World>,
-
-    /// The phase id from the weather profile.
-    pub phase: String,
-
-    /// The new state (true = active).
-    pub to_active: bool,
-
-    pub cause: WeatherCause,
-}
-
-impl WeatherPhaseChangeEvent {
-    #[must_use]
-    pub const fn new(
-        world: Arc<World>,
-        phase: String,
-        to_active: bool,
-        cause: WeatherCause,
-    ) -> Self {
-        Self {
-            world,
-            phase,
-            to_active,
-            cause,
-            cancelled: false,
-        }
-    }
-}

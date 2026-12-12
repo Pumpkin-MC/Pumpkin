@@ -57,46 +57,12 @@ impl PhaseTiming {
     }
 }
 
-/// What clients see while a custom phase is active.
-#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ClientEffect {
-    #[default]
-    None,
-    Rain,
-    Thunder,
-}
-
-/// A custom weather state with a cycle of its own, such as a blood moon.
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct PhaseDefinition {
-    pub id: String,
-    pub delay: TickRange,
-    pub duration: TickRange,
-    #[serde(default)]
-    pub client_effect: ClientEffect,
-}
-
-impl PhaseDefinition {
-    #[must_use]
-    pub const fn timing(&self) -> PhaseTiming {
-        PhaseTiming {
-            delay: self.delay,
-            duration: self.duration,
-        }
-    }
-}
-
 /// A weather cycle's timings. Everything left out of the JSON keeps vanilla's values.
 ///
 /// ```json
 /// {
 ///   "rain": { "delay": [12000, 180000], "duration": [12000, 24000] },
-///   "phases": [
-///     { "id": "blood_moon", "delay": [24000, 96000], "duration": [6000, 12000],
-///       "client_effect": "thunder" }
-///   ]
+///   "thunder": { "delay": [12000, 180000], "duration": [3600, 15600] }
 /// }
 /// ```
 #[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
@@ -104,7 +70,6 @@ impl PhaseDefinition {
 pub struct WeatherProfile {
     pub rain: PhaseTiming,
     pub thunder: PhaseTiming,
-    pub phases: Vec<PhaseDefinition>,
 }
 
 impl Default for WeatherProfile {
@@ -112,7 +77,6 @@ impl Default for WeatherProfile {
         Self {
             rain: PhaseTiming::RAIN,
             thunder: PhaseTiming::THUNDER,
-            phases: Vec::new(),
         }
     }
 }
@@ -123,12 +87,6 @@ impl WeatherProfile {
         let profile: Self = serde_json::from_str(json).map_err(|e| e.to_string())?;
         profile.rain.validate("rain")?;
         profile.thunder.validate("thunder")?;
-        for (i, phase) in profile.phases.iter().enumerate() {
-            if phase.id.is_empty() || profile.phases[..i].iter().any(|p| p.id == phase.id) {
-                return Err(format!("phase id '{}' is empty or repeated", phase.id));
-            }
-            phase.timing().validate(&format!("phase '{}'", phase.id))?;
-        }
         Ok(profile)
     }
 }
@@ -216,23 +174,11 @@ mod test {
     }
 
     #[test]
-    fn phases_are_parsed() {
-        let profile = WeatherProfile::from_json(
-            r#"{"phases":[{"id":"blood_moon","delay":[10,20],"duration":[5,6],"client_effect":"thunder"}]}"#,
-        )
-        .unwrap();
-        assert_eq!(profile.phases[0].client_effect, ClientEffect::Thunder);
-        assert_eq!(profile.phases[0].delay, TickRange(10, 20));
-    }
-
-    #[test]
     fn bad_profiles_are_rejected() {
         for json in [
             r#"{"rain":{"delay":[9,1],"duration":[1,2]}}"#,
             r#"{"thunder":{"delay":[0,5],"duration":[1,2]}}"#,
-            r#"{"phases":[{"id":"a","delay":[1,2],"duration":[1,2]},{"id":"a","delay":[1,2],"duration":[1,2]}]}"#,
             r#"{"unknown":1}"#,
-            r#"{"phases":[{"id":"a","delay":[1,2],"duration":[1,2],"typo":true}]}"#,
             r#"{"rain":{"delay":[1,2],"duration":[1,2],"typo":1}}"#,
         ] {
             assert!(WeatherProfile::from_json(json).is_err(), "{json}");

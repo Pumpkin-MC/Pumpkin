@@ -943,15 +943,6 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
             thundering: state.thundering,
             rain_level: state.rain_level,
             thunder_level: state.thunder_level,
-            phases: state
-                .phases
-                .into_iter()
-                .map(|(id, phase)| pumpkin::plugin::world::WeatherPhaseState {
-                    id,
-                    active: phase.active,
-                    ticks_left: phase.time,
-                })
-                .collect(),
         })
     }
 
@@ -1782,20 +1773,6 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
                 raining,
                 thundering,
             );
-        })
-        .await
-    }
-
-    async fn set_weather_phase(
-        accessor: &Accessor<PluginHostState, Self>,
-        world: Resource<World>,
-        id: String,
-        active: bool,
-        ticks: Option<i32>,
-    ) -> wasmtime::Result<Result<(), String>> {
-        let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
-        run_blocking(accessor, move || {
-            world.set_weather_phase(&id, active, ticks)
         })
         .await
     }
