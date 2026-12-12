@@ -1,4 +1,7 @@
+use pumpkin_data::dimension::Dimension;
 use pumpkin_protocol::{bedrock::client::set_time::CSetTime, java::client::play::CUpdateTime};
+
+use pumpkin_world::world_info::LevelData;
 
 use super::World;
 
@@ -99,6 +102,15 @@ impl LevelTime {
             rate: 1.0,
             paused: false,
         }
+    }
+
+    #[must_use]
+    pub fn for_dimension(dimension: &Dimension, level_data: &LevelData) -> Self {
+        let mut level_time = Self::new();
+        if *dimension == Dimension::OVERWORLD {
+            level_time.load_from(level_data.day_time, 0);
+        }
+        level_time
     }
 
     pub const fn load_from(&mut self, time_of_day: i64, world_age: i64) {
