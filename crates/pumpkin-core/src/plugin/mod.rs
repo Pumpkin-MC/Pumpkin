@@ -1,5 +1,5 @@
 use arc_swap::ArcSwap;
-use futures::{FutureExt, future::join_all};
+use futures::{FutureExt, StreamExt, future::join_all, stream};
 use loader::{LoaderError, PluginLoader, native::NativePluginLoader};
 use std::{
     any::Any,
@@ -66,6 +66,40 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const PLUGIN_API_VERSION: u32 = 11;
 
 const PLUGIN_DIR: &str = "./plugins";
+
+type PreparedPlugin = (
+    Arc<dyn PluginLoader>,
+    Result<(Arc<dyn Plugin>, PluginMetadata, PendingLibrary), LoaderError>,
+    bool,
+);
+
+async fn prepare_plugin(
+    path: PathBuf,
+    loaders: Vec<Arc<dyn PluginLoader>>,
+    needs_signature: impl FnOnce(&PluginMetadata) -> bool + Send + 'static,
+) -> Result<(PathBuf, Option<PreparedPlugin>), tokio::task::JoinError> {
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let prepared = loaders
+            .into_iter()
+            .find(|loader| loader.can_load(&path))
+            .map(|loader| {
+                let result =
+                    runtime
+                        .block_on(loader.load(&path))
+                        .map(|(instance, metadata, data)| {
+                            (instance, metadata, PendingLibrary::new(&loader, data))
+                        });
+                let signed = match &result {
+                    Ok((_, metadata, _)) => !needs_signature(metadata) || loader.is_signed(&path),
+                    Err(_) => true,
+                };
+                (loader, result, signed)
+            });
+        (path, prepared)
+    })
+    .await
+}
 
 /// Access to an event whose handler can continue running after its caller stops waiting.
 pub struct QueuedEvent(QueuedEventInner);
@@ -1275,102 +1309,101 @@ impl PluginManager {
         let mut prepared_plugins = Vec::new();
         let loaders = self.usable_loaders().await;
 
+        let mut paths = Vec::new();
+        let mut scan_error = None;
         for entry in std::fs::read_dir(path)? {
             let entry = match entry {
                 Ok(entry) => entry,
-                Err(e) => {
-                    self.discard_prepared(prepared_plugins, &e.to_string())
-                        .await;
-                    return Err(e.into());
+                Err(error) => {
+                    scan_error = Some(error);
+                    break;
                 }
             };
             let path = entry.path();
-
-            if path.is_dir() {
-                continue;
-            }
-
-            if path
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("deactivated"))
+            if path.is_dir()
+                || path
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("deactivated"))
+                || self.is_path_resident(&path)
             {
                 continue;
             }
-
-            // Loading a resident file again would build a second instance and loader handle
-            if self.is_path_resident(&path) {
+            let Some(loader) = loaders.iter().find(|loader| loader.can_load(&path)) else {
+                self.unloaded_files.write().await.insert(path);
+                continue;
+            };
+            if Self::is_rejected_before_load(server, loader, &path) {
+                error!(
+                    "Plugin file {:?} is unsigned or invalid and allow_unsigned is disabled in configuration, skipping.",
+                    path
+                );
+                self.mark_inactive(&path, None, PluginStatus::Unsigned);
                 continue;
             }
-
-            // Find a loader that can handle this file
-            let mut loader_found = false;
-            for loader in &loaders {
-                if loader.can_load(&path) {
-                    if Self::is_rejected_before_load(server, loader, &path) {
-                        error!(
-                            "Plugin file {:?} is unsigned or invalid and allow_unsigned is disabled in configuration, skipping.",
-                            path
-                        );
-                        self.mark_inactive(&path, None, PluginStatus::Unsigned);
-                        loader_found = true;
-                        break;
-                    }
-                    match loader.load(&path).await {
-                        Ok((instance, metadata, loader_data)) => {
-                            let library = PendingLibrary::new(loader, loader_data);
-                            let instance = instance;
-                            // A rescan must not register a second copy of something still resident
-                            if self.is_plugin_loaded(&metadata.name) {
-                                library.discard(instance).await;
-                                loader_found = true;
-                                break;
-                            }
-
-                            let plugin_override =
-                                server.advanced_config.plugins.overrides.get(&metadata.name);
-
-                            if plugin_override.is_some_and(|o| !o.enabled) {
-                                info!(
-                                    "Plugin \"{}\" is disabled in configuration, skipping.",
-                                    metadata.name
-                                );
-                                self.mark_inactive(&path, Some(&metadata), PluginStatus::Disabled);
-                                library.discard(instance).await;
-                                loader_found = true;
-                                break;
-                            }
-
-                            let allow_unsigned = plugin_override
-                                .and_then(|o| o.allow_unsigned)
-                                .unwrap_or(server.advanced_config.plugins.allow_unsigned);
-
-                            if !allow_unsigned && !loader.is_signed(&path) {
-                                error!(
-                                    "Plugin \"{}\" ({:?}) is unsigned or invalid and allow_unsigned is disabled in configuration, skipping.",
-                                    metadata.name, path
-                                );
-                                self.mark_inactive(&path, Some(&metadata), PluginStatus::Unsigned);
-                                library.discard(instance).await;
-                                loader_found = true;
-                                break;
-                            }
-
-                            prepared_plugins.push((instance, metadata, library, path.clone()));
-                            loader_found = true;
+            paths.push((path, loader.clone()));
+        }
+        let mut preparations = stream::iter(paths.into_iter().map(|(path, loader)| {
+            let server = server.clone();
+            prepare_plugin(path, vec![loader], move |metadata| {
+                let config = &server.advanced_config.plugins;
+                !config
+                    .overrides
+                    .get(&metadata.name)
+                    .and_then(|o| o.allow_unsigned)
+                    .unwrap_or(config.allow_unsigned)
+            })
+        }))
+        .buffered(rayon::current_num_threads());
+        while let Some(preparation) = preparations.next().await {
+            let (path, prepared) = match preparation {
+                Ok(prepared) => prepared,
+                Err(error) => {
+                    scan_error.get_or_insert_with(|| std::io::Error::other(error));
+                    continue;
+                }
+            };
+            if let Some((_, result, signed)) = prepared {
+                match result {
+                    Ok((instance, metadata, library)) => {
+                        if self.is_plugin_loaded(&metadata.name) {
+                            library.discard(instance).await;
+                            continue;
                         }
-                        Err(err) => {
-                            error!("Failed to load plugin from {:?}: {}", path, err);
-                            self.mark_load_failed(&path, &err);
-                            loader_found = true;
+                        if server
+                            .advanced_config
+                            .plugins
+                            .overrides
+                            .get(&metadata.name)
+                            .is_some_and(|o| !o.enabled)
+                        {
+                            info!(
+                                "Plugin \"{}\" is disabled in configuration, skipping.",
+                                metadata.name
+                            );
+                            self.mark_inactive(&path, Some(&metadata), PluginStatus::Disabled);
+                            library.discard(instance).await;
+                        } else if !signed {
+                            error!(
+                                "Plugin \"{}\" ({:?}) is unsigned or invalid and allow_unsigned is disabled in configuration, skipping.",
+                                metadata.name, path
+                            );
+                            self.mark_inactive(&path, Some(&metadata), PluginStatus::Unsigned);
+                            library.discard(instance).await;
+                        } else {
+                            prepared_plugins.push((instance, metadata, library, path));
                         }
                     }
-                    break;
+                    Err(error) => {
+                        error!("Failed to load plugin from {:?}: {}", path, error);
+                        self.mark_load_failed(&path, &error);
+                    }
                 }
             }
-
-            if !loader_found {
-                self.unloaded_files.write().await.insert(path.clone());
-            }
+        }
+        if let Some(error) = scan_error {
+            self.discard_prepared(prepared_plugins, &error.to_string())
+                .await;
+            return Err(error.into());
         }
 
         // Files declaring a name another file of this scan declared: released through their
