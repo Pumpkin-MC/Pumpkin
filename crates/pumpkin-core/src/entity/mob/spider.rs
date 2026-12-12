@@ -245,6 +245,10 @@ impl Mob for SpiderEntity {
         ))
     }
 
+    fn has_audited_tick(&self) -> bool {
+        self.mob_entity.get_target().is_none()
+    }
+
     fn get_mob_entity(&self) -> &MobEntity {
         &self.mob_entity
     }

@@ -514,6 +514,64 @@ impl ChunkSections {
         }
     }
 
+    /// Visit every block in a chunk-local `[min_rx..=max_rx, min_y..=max_y, min_rz..=max_rz]`
+    /// box while holding `block_sections` read lock once, skipping homogeneous sections
+    /// that match `skip_homogeneous`.
+    pub fn visit_blocks_in_chunk_bounds(
+        &self,
+        min: (usize, i32, usize),
+        max: (usize, i32, usize),
+        skip_homogeneous: impl Fn(BlockStateId) -> bool,
+        mut on_block: impl FnMut(usize, i32, usize, BlockStateId) -> std::ops::ControlFlow<()>,
+    ) {
+        let (min_rx, min_y, min_rz) = min;
+        let (max_rx, max_y, max_rz) = max;
+        if min_rx > max_rx || min_rz > max_rz || min_y > max_y {
+            return;
+        }
+        // Widen before subtracting so bounds past i32 range clamp instead of skipping the scan.
+        let Ok(max_rel_y) = usize::try_from(i64::from(max_y) - i64::from(self.min_y)) else {
+            return;
+        };
+        let min_rel_y = usize::try_from(i64::from(min_y) - i64::from(self.min_y)).unwrap_or(0);
+
+        let sections = self
+            .block_sections
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if sections.is_empty() {
+            return;
+        }
+        let min_sec = min_rel_y / BlockPalette::SIZE;
+        let max_sec = (max_rel_y / BlockPalette::SIZE).min(sections.len() - 1);
+        if min_sec > max_sec {
+            return;
+        }
+
+        for (sec_offset, section) in sections[min_sec..=max_sec].iter().enumerate() {
+            if let BlockPalette::Homogeneous(state_id) = section
+                && skip_homogeneous(*state_id)
+            {
+                continue;
+            }
+            let sec_idx = min_sec + sec_offset;
+            let sec_base_rel_y = sec_idx * BlockPalette::SIZE;
+            let ry_start = min_rel_y.saturating_sub(sec_base_rel_y);
+            let ry_end = (max_rel_y - sec_base_rel_y).min(BlockPalette::SIZE - 1);
+            for ry in ry_start..=ry_end {
+                let abs_y = self.min_y + i32::try_from(sec_base_rel_y + ry).unwrap_or(0);
+                for rz in min_rz..=max_rz {
+                    for rx in min_rx..=max_rx {
+                        let state_id = section.get(rx, ry, rz);
+                        if on_block(rx, abs_y, rz, state_id).is_break() {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     pub fn set_block_absolute_y(
         &self,
         relative_x: usize,

@@ -37,7 +37,8 @@ impl RecipeManager {
         recipes.extend(new_recipes);
     }
 
-    pub fn set_recipes(&self, new_recipes: Vec<DynamicRecipe>) {
+    pub fn set_recipes(&self, mut new_recipes: Vec<DynamicRecipe>) {
+        new_recipes.shrink_to_fit();
         let mut recipes = self
             .dynamic_recipes
             .write()

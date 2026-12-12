@@ -37,7 +37,7 @@ pub fn load_tags_from_dir<S1: std::hash::BuildHasher + Default, S2: std::hash::B
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if !path.is_dir() {
+        if !super::entry_is_dir(&entry) {
             continue;
         }
 
@@ -47,7 +47,7 @@ pub fn load_tags_from_dir<S1: std::hash::BuildHasher + Default, S2: std::hash::B
             if let Ok(wg_entries) = fs::read_dir(&path) {
                 for wg_entry in wg_entries.flatten() {
                     let wg_path = wg_entry.path();
-                    if wg_path.is_dir() {
+                    if super::entry_is_dir(&wg_entry) {
                         let sub_cat =
                             format!("worldgen/{}", wg_entry.file_name().to_string_lossy());
                         let category_map = tags.entry(sub_cat).or_default();
@@ -80,7 +80,7 @@ fn load_tag_category_recursive<S: std::hash::BuildHasher>(
 
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_tag_category_recursive(namespace, base_dir, &path, category_map);
         } else if path
             .extension()

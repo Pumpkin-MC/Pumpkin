@@ -24,6 +24,9 @@ impl Sensor for GolemSensor {
     }
 
     fn do_tick(&mut self, tick: &mut BrainTick<'_>) {
+        if tick.world.entity_type_count(&EntityType::IRON_GOLEM) == 0 {
+            return;
+        }
         let Some(living_entities) = tick.state.get(types::NEAREST_LIVING_ENTITIES) else {
             return;
         };

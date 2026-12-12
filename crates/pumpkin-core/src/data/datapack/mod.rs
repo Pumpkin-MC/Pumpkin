@@ -16,7 +16,7 @@ pub mod test_loader;
 pub mod trade_loader;
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -26,7 +26,8 @@ use pumpkin_world::world_info::{
     DEFAULT_ENABLED_DATA_PACK, Dimensions, GeneratorSettings, LevelData, WorldInfoError,
     feature_flags,
 };
-use std::sync::{Arc, RwLock};
+use rayon::prelude::*;
+use std::sync::{Arc, Mutex, RwLock};
 use tracing::{info, warn};
 
 use pumpkin_data::damage::DamageType;
@@ -395,6 +396,14 @@ impl DatapackManager {
             .trade_registry
             .write()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = all_trade_registry;
+        for def in all_advancements.values_mut() {
+            def.criteria.shrink_to_fit();
+        }
+        all_advancements.shrink_to_fit();
+        all_predicates.shrink_to_fit();
+        all_item_modifiers.shrink_to_fit();
+        all_slot_sources.shrink_to_fit();
+        all_tags.shrink_to_fit();
         *self
             .advancements
             .write()
@@ -2050,21 +2059,29 @@ fn load_pack_contents(
 ) -> PackContentCounts {
     let data_dir = pack_path.join("data");
     let mut counts = PackContentCounts::default();
+    prefetch_json(&data_dir);
 
     if data_dir.is_dir()
         && let Ok(ns_entries) = fs::read_dir(&data_dir)
     {
         for ns_entry in ns_entries.flatten() {
             let ns_path = ns_entry.path();
-            if !ns_path.is_dir() {
+            if !entry_is_dir(&ns_entry) {
                 continue;
             }
             let namespace = ns_entry.file_name().to_string_lossy().to_string();
+            // One listing answers every subfolder probe below; a stat per probe dominated pack loading.
+            let subdirs = child_dirs(&ns_path);
+            let has_subdir = |name: &str, path: &Path| {
+                subdirs
+                    .as_ref()
+                    .map_or_else(|| path.is_dir(), |set| set.contains(name))
+            };
 
             // Load recipes
             for recipe_sub in ["recipe", "recipes"] {
                 let recipe_dir = ns_path.join(recipe_sub);
-                if recipe_dir.is_dir() {
+                if has_subdir(recipe_sub, &recipe_dir) {
                     load_recipes_from_dir(
                         &namespace,
                         &recipe_dir,
@@ -2077,7 +2094,7 @@ fn load_pack_contents(
             // Load functions
             for fn_sub in ["function", "functions"] {
                 let fn_dir = ns_path.join(fn_sub);
-                if fn_dir.is_dir() {
+                if has_subdir(fn_sub, &fn_dir) {
                     let before = acc.functions.len();
                     function_loader::load_functions_from_dir(&namespace, &fn_dir, acc.functions);
                     counts.functions += acc.functions.len() - before;
@@ -2086,7 +2103,7 @@ fn load_pack_contents(
 
             // Load tags
             let tags_dir = ns_path.join("tags");
-            if tags_dir.is_dir() {
+            if has_subdir("tags", &tags_dir) {
                 function_loader::load_function_tags_from_dir(
                     &namespace,
                     &tags_dir,
@@ -2096,7 +2113,7 @@ fn load_pack_contents(
             }
             // Load game test instances
             let test_instance_dir = ns_path.join("test_instance");
-            if test_instance_dir.is_dir() {
+            if has_subdir("test_instance", &test_instance_dir) {
                 counts.test_instances += load_test_instances_from_dir(
                     &namespace,
                     &test_instance_dir,
@@ -2107,7 +2124,7 @@ fn load_pack_contents(
             // Load damage types
             for dt_sub in ["damage_type", "damage_types"] {
                 let dt_dir = ns_path.join(dt_sub);
-                if dt_dir.is_dir() {
+                if has_subdir(dt_sub, &dt_dir) {
                     counts.damage_types += damage_type_loader::load_damage_types_from_dir(
                         &namespace,
                         &dt_dir,
@@ -2119,7 +2136,7 @@ fn load_pack_contents(
             // Load context int providers
             for int_sub in ["context_int_provider", "context_int_providers"] {
                 let provider_dir = ns_path.join(int_sub);
-                if provider_dir.is_dir() {
+                if has_subdir(int_sub, &provider_dir) {
                     counts.int_providers +=
                         context_provider_loader::load_context_providers_from_dir(
                             &namespace,
@@ -2132,7 +2149,7 @@ fn load_pack_contents(
             // Load context float providers
             for float_sub in ["context_float_provider", "context_float_providers"] {
                 let provider_dir = ns_path.join(float_sub);
-                if provider_dir.is_dir() {
+                if has_subdir(float_sub, &provider_dir) {
                     counts.float_providers +=
                         context_provider_loader::load_context_providers_from_dir(
                             &namespace,
@@ -2145,7 +2162,7 @@ fn load_pack_contents(
             // Load loot tables
             for lt_sub in ["loot_table", "loot_tables"] {
                 let lt_dir = ns_path.join(lt_sub);
-                if lt_dir.is_dir() {
+                if has_subdir(lt_sub, &lt_dir) {
                     counts.loot_tables += loot_table_loader::load_loot_tables_from_dir(
                         &namespace,
                         &lt_dir,
@@ -2157,7 +2174,7 @@ fn load_pack_contents(
             // Load advancements
             for adv_sub in ["advancement", "advancements"] {
                 let adv_dir = ns_path.join(adv_sub);
-                if adv_dir.is_dir() {
+                if has_subdir(adv_sub, &adv_dir) {
                     counts.advancements += advancement_loader::load_advancements_from_dir(
                         &namespace,
                         &adv_dir,
@@ -2169,7 +2186,7 @@ fn load_pack_contents(
             // Load predicates
             for pred_sub in ["predicate", "predicates"] {
                 let pred_dir = ns_path.join(pred_sub);
-                if pred_dir.is_dir() {
+                if has_subdir(pred_sub, &pred_dir) {
                     counts.predicates += predicate_loader::load_predicates_from_dir(
                         &namespace,
                         &pred_dir,
@@ -2181,7 +2198,7 @@ fn load_pack_contents(
             // Load item modifiers
             for im_sub in ["item_modifier", "item_modifiers"] {
                 let im_dir = ns_path.join(im_sub);
-                if im_dir.is_dir() {
+                if has_subdir(im_sub, &im_dir) {
                     counts.item_modifiers += item_modifier_loader::load_item_modifiers_from_dir(
                         &namespace,
                         &im_dir,
@@ -2193,7 +2210,7 @@ fn load_pack_contents(
             // Load slot sources
             for ss_sub in ["slot_source", "slot_sources"] {
                 let ss_dir = ns_path.join(ss_sub);
-                if ss_dir.is_dir() {
+                if has_subdir(ss_sub, &ss_dir) {
                     counts.slot_sources += slot_source_loader::load_slot_sources_from_dir(
                         &namespace,
                         &ss_dir,
@@ -2205,7 +2222,7 @@ fn load_pack_contents(
             // Load structure templates
             for st_sub in ["structure", "structures"] {
                 let st_dir = ns_path.join(st_sub);
-                if st_dir.is_dir() {
+                if has_subdir(st_sub, &st_dir) {
                     counts.structures +=
                         structure_loader::load_structures_from_dir(&namespace, &st_dir);
                 }
@@ -2213,7 +2230,7 @@ fn load_pack_contents(
 
             // Load worldgen template pools and processor lists
             let worldgen_dir = ns_path.join("worldgen");
-            if worldgen_dir.is_dir() {
+            if has_subdir("worldgen", &worldgen_dir) {
                 let pool_dir = worldgen_dir.join("template_pool");
                 if pool_dir.is_dir() {
                     counts.template_pools +=
@@ -2238,7 +2255,7 @@ fn load_pack_contents(
             // Load trade sets
             for ts_sub in ["trade_set", "trade_sets"] {
                 let ts_dir = ns_path.join(ts_sub);
-                if ts_dir.is_dir() {
+                if has_subdir(ts_sub, &ts_dir) {
                     counts.trade_sets += trade_loader::load_trade_sets_from_dir(
                         &namespace,
                         &ts_dir,
@@ -2250,7 +2267,7 @@ fn load_pack_contents(
             // Load villager trades
             for vt_sub in ["villager_trade", "villager_trades"] {
                 let vt_dir = ns_path.join(vt_sub);
-                if vt_dir.is_dir() {
+                if has_subdir(vt_sub, &vt_dir) {
                     counts.trades += trade_loader::load_trades_from_dir(
                         &namespace,
                         &vt_dir,
@@ -2261,7 +2278,7 @@ fn load_pack_contents(
 
             // Load villager trade tags
             let tags_dir = ns_path.join("tags");
-            if tags_dir.is_dir() {
+            if has_subdir("tags", &tags_dir) {
                 for vt_tag_sub in ["villager_trade", "villager_trades"] {
                     let vt_tag_dir = tags_dir.join(vt_tag_sub);
                     if vt_tag_dir.is_dir() {
@@ -2275,8 +2292,36 @@ fn load_pack_contents(
             }
         }
     }
+    // Files no loader asked for stay unread; drop them with the pack.
+    *PREFETCHED_JSON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
 
     counts
+}
+
+/// Whether a listed entry is a directory, following symlinks like `Path::is_dir`. The listing
+/// already carries the type, so this avoids opening every entry on Windows.
+fn entry_is_dir(entry: &fs::DirEntry) -> bool {
+    match entry.file_type() {
+        Ok(kind) if !kind.is_symlink() => kind.is_dir(),
+        _ => entry.path().is_dir(),
+    }
+}
+
+/// The names of the directories directly inside `dir`, or `None` if listing failed at any
+/// entry, so callers fall back to probing paths instead of trusting an incomplete set.
+fn child_dirs(dir: &Path) -> Option<HashSet<String>> {
+    let mut dirs = HashSet::new();
+    for entry in fs::read_dir(dir).ok()? {
+        let entry = entry.ok()?;
+        if entry_is_dir(&entry)
+            && let Ok(name) = entry.file_name().into_string()
+        {
+            dirs.insert(name);
+        }
+    }
+    Some(dirs)
 }
 
 #[must_use]
@@ -2333,10 +2378,89 @@ pub fn merge_damage_type_entries<S: std::hash::BuildHasher>(
     merged
 }
 
+/// The JSON files of the pack being loaded, read ahead on the Rayon pool.
+static PREFETCHED_JSON: Mutex<Option<HashMap<PathBuf, String>>> = Mutex::new(None);
+
 fn read_json_file(path: impl AsRef<Path>) -> std::io::Result<String> {
-    let mut json = fs::read_to_string(path)?;
+    let path = path.as_ref();
+    let prefetched = PREFETCHED_JSON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .as_mut()
+        .and_then(|files| files.remove(path));
+    let mut json = match prefetched {
+        Some(json) => json,
+        None => fs::read_to_string(path)?,
+    };
     strip_json_bom(&mut json);
     Ok(json)
+}
+
+/// Reads JSON files below `data_dir` in parallel up to a bounded memory budget. A modded pack
+/// has thousands of small files, and opening them one at a time dominated pack loading; files
+/// beyond the budget or in ignored subtrees fall back to on-demand reads.
+fn prefetch_json(data_dir: &Path) {
+    const MAX_PREFETCH_BYTES: u64 = 64 * 1024 * 1024;
+    const MAX_PREFETCH_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+    fn collect(dir: &Path, depth: usize, files: &mut Vec<PathBuf>, total_bytes: &mut u64) {
+        if *total_bytes >= MAX_PREFETCH_BYTES {
+            return;
+        }
+        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+            if *total_bytes >= MAX_PREFETCH_BYTES {
+                return;
+            }
+            let path = entry.path();
+            match entry.file_type() {
+                Ok(kind) if kind.is_dir() => {
+                    if depth == 1
+                        && entry.file_name().to_str().is_some_and(|name| {
+                            matches!(
+                                name,
+                                "datapacks" | "function" | "functions" | "structure" | "structures"
+                            )
+                        })
+                    {
+                        continue;
+                    }
+                    collect(&path, depth + 1, files, total_bytes);
+                }
+                Ok(kind)
+                    if kind.is_file()
+                        && path
+                            .extension()
+                            .is_some_and(|ext| ext.eq_ignore_ascii_case("json")) =>
+                {
+                    let Ok(meta) = entry.metadata() else {
+                        continue;
+                    };
+                    let len = meta.len();
+                    if len > MAX_PREFETCH_FILE_BYTES
+                        || total_bytes.saturating_add(len) > MAX_PREFETCH_BYTES
+                    {
+                        continue;
+                    }
+                    *total_bytes += len;
+                    files.push(path);
+                }
+                _ => {}
+            }
+        }
+    }
+    let mut files = Vec::new();
+    let mut total_bytes = 0;
+    collect(data_dir, 0, &mut files, &mut total_bytes);
+    let read = files
+        .into_par_iter()
+        .filter_map(|path| {
+            let json = fs::read_to_string(&path).ok()?;
+            Some((path, json))
+        })
+        .collect();
+    *PREFETCHED_JSON
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(read);
 }
 
 // Gson's `JsonReader` skips one leading byte order mark.
@@ -2757,7 +2881,7 @@ fn load_recipes_recursive(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if entry_is_dir(&entry) {
             load_recipes_recursive(namespace, base_dir, &path, all_recipes, count);
         } else if path
             .extension()

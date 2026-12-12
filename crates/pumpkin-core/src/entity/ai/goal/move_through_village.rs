@@ -193,4 +193,11 @@ impl Goal for MoveThroughVillageGoal {
     fn controls(&self) -> Controls {
         Controls::MOVE
     }
+
+    fn tick_reach(&self, _mob: &dyn Mob, _running: bool) -> Option<super::GoalReach> {
+        Some(super::GoalReach {
+            speed: self.speed_modifier,
+            ..Default::default()
+        })
+    }
 }

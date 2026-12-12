@@ -23,10 +23,34 @@ impl ZombieEntity {
         let zombie = Self { entity };
         Arc::new(zombie)
     }
+
+    /// Daylight wear can break a nearly broken helmet mid-tick. Dropping its attribute
+    /// modifiers can raise speed after the audited reach was measured.
+    fn sun_protection_may_break(&self) -> bool {
+        let stack = self
+            .get_mob_entity()
+            .living_entity
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&self.sun_protection_slot());
+        stack.is_damageable()
+            && stack
+                .get_max_damage()
+                .is_some_and(|max| stack.get_damage().saturating_add(1) >= max)
+    }
 }
 
 impl Mob for ZombieEntity {
     crate::zombie_mob_hooks!(entity);
+
+    fn has_audited_tick(&self) -> bool {
+        !self.entity.can_break_doors()
+            && !self.entity.is_converting()
+            && !self.get_entity().is_submerged_in_water()
+            && !self.entity.has_global_tick_reach()
+            && !self.sun_protection_may_break()
+    }
 
     fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
         super::wants_to_pick_up(self, stack)

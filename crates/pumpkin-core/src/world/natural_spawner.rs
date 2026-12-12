@@ -3,7 +3,6 @@ use crate::entity::EntityBase;
 use crate::entity::mob::spawn::{SpawnRuleLevel, finalize_spawn};
 use crate::entity::r#type::{check_spawn_rules, from_type};
 use crate::world::World;
-use arc_swap::ArcSwap;
 use dashmap::DashMap;
 use pumpkin_data::biome::Spawner;
 use pumpkin_data::chunk::Biome;
@@ -241,14 +240,9 @@ impl LocalMobCapCalculator {
         }
     }
 
-    pub fn can_spawn(
-        &self,
-        category: &'static MobCategory,
-        world: &World,
-        chunk_pos: Vector2<i32>,
-    ) -> bool {
-        let players = self.get_players_near(world, chunk_pos);
-        for &player in players.iter() {
+    #[must_use]
+    pub fn can_spawn_for_players(&self, category: &'static MobCategory, players: &[i32]) -> bool {
+        for &player in players {
             if let Some(count) = self.player_mob_counts.get(&player) {
                 if count.can_spawn(category) {
                     return true;
@@ -258,6 +252,16 @@ impl LocalMobCapCalculator {
             }
         }
         false
+    }
+
+    pub fn can_spawn(
+        &self,
+        category: &'static MobCategory,
+        world: &World,
+        chunk_pos: Vector2<i32>,
+    ) -> bool {
+        let players = self.get_players_near(world, chunk_pos);
+        self.can_spawn_for_players(category, &players)
     }
 }
 
@@ -432,11 +436,7 @@ impl SpawnState {
         self.mob_category_counts.remove(entity_type.category);
     }
 
-    pub fn new(
-        chunk_count: i32,
-        entities: &ArcSwap<Vec<Arc<dyn EntityBase>>>,
-        world: &World,
-    ) -> Self {
+    pub fn new(chunk_count: i32, entities: &super::EntityStore, world: &World) -> Self {
         let potential = PotentialCalculator::default();
         let local_mob_cap = LocalMobCapCalculator::for_world(world);
         let counter = MobCounts::default();
@@ -543,9 +543,20 @@ pub fn spawn_for_chunk(
     spawn_list: &Vec<&'static MobCategory>,
     is_thundering: bool,
 ) {
+    let players_near = spawn_state
+        .local_mob_cap_calculator
+        .get_players_near(world, chunk_pos);
+    if players_near.is_empty() {
+        return;
+    }
+    let mut rand_gen = rng();
     for category in spawn_list {
-        if spawn_state.can_spawn_for_category_local(world, category, chunk_pos) {
-            let random_pos = get_random_pos_within(world.min_y, &chunk_pos, chunk);
+        if spawn_state
+            .local_mob_cap_calculator
+            .can_spawn_for_players(category, &players_near)
+        {
+            let random_pos =
+                get_random_pos_within_with_rng(world.min_y, chunk_pos, chunk, &mut rand_gen);
             if random_pos.0.y > world.min_y {
                 spawn_category_for_position(
                     category,
@@ -558,6 +569,28 @@ pub fn spawn_for_chunk(
             }
         }
     }
+}
+
+fn get_random_pos_within_with_rng(
+    min_y: i32,
+    chunk_pos: Vector2<i32>,
+    chunk: &Arc<ChunkData>,
+    rng: &mut impl rand::Rng,
+) -> BlockPos {
+    let x = (chunk_pos.x << 4) + rng.random_range(0..16);
+    let z = (chunk_pos.y << 4) + rng.random_range(0..16);
+    let temp_y = chunk
+        .heightmap
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(ChunkHeightmapType::WorldSurface, x, z, chunk.section.min_y)
+        + 1;
+    let y = if temp_y <= min_y {
+        min_y
+    } else {
+        rng.random_range(min_y..=temp_y)
+    };
+    BlockPos::new(x, y, z)
 }
 
 pub fn get_random_pos_within(
@@ -1334,7 +1367,8 @@ mod tests {
             &world,
             Uuid::new_v4(),
         );
-        let entities = ArcSwap::from_pointee(vec![entity]);
+        let entities = super::super::EntityStore::new();
+        entities.store(Arc::new(vec![entity]));
 
         let state = SpawnState::new(289, &entities, &world);
 

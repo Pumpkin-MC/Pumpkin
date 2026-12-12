@@ -170,6 +170,31 @@ impl Default for BaseNodeEvaluator {
     }
 }
 
+thread_local! {
+    static EVAL_NODES_SCRATCH: std::cell::RefCell<Option<FxHashMap<Vector3<i32>, Node>>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn take_eval_nodes_scratch() -> FxHashMap<Vector3<i32>, Node> {
+    let mut map = EVAL_NODES_SCRATCH
+        .with(|cell| cell.borrow_mut().take())
+        .unwrap_or_default();
+    map.clear();
+    map
+}
+
+pub(crate) fn return_eval_nodes_scratch(mut map: FxHashMap<Vector3<i32>, Node>) {
+    if map.capacity() == 0 {
+        return;
+    }
+    map.clear();
+    let _ = EVAL_NODES_SCRATCH.try_with(|cell| {
+        if let Ok(mut slot) = cell.try_borrow_mut() {
+            *slot = Some(map);
+        }
+    });
+}
+
 impl BaseNodeEvaluator {
     #[must_use]
     pub fn new() -> Self {
@@ -203,7 +228,7 @@ impl BaseNodeEvaluator {
     }
 
     pub fn reset(&mut self) {
-        self.nodes.clear();
+        return_eval_nodes_scratch(std::mem::take(&mut self.nodes));
         self.context = None;
         self.mob_data = None;
     }

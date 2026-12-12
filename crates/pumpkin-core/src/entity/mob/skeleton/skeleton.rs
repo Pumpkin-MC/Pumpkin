@@ -59,6 +59,10 @@ impl Mob for SkeletonEntity {
         );
     }
 
+    fn has_audited_tick(&self) -> bool {
+        !self.get_entity().is_in_powder_snow() && !self.freezing.is_converting()
+    }
+
     fn mob_can_freeze(&self) -> bool {
         false
     }

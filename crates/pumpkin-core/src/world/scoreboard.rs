@@ -113,15 +113,51 @@ impl ScoreboardTarget for NoTarget {
     fn send_je<J: ClientPacket + Sync>(&self, _je_packet: &J) {}
 }
 
-#[derive(Clone, Debug, Default)]
+#[derive(Debug)]
 pub struct Scoreboard {
     objectives: FxHashMap<String, ScoreboardObjective>,
     display_slots: FxHashMap<ScoreboardDisplaySlot, String>,
     scores: FxHashMap<String, FxHashMap<String, ScoreboardScore>>,
     teams: FxHashMap<String, Team>,
+    has_teams: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl Default for Scoreboard {
+    fn default() -> Self {
+        Self {
+            objectives: FxHashMap::default(),
+            display_slots: FxHashMap::default(),
+            scores: FxHashMap::default(),
+            teams: FxHashMap::default(),
+            has_teams: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        }
+    }
+}
+
+impl Clone for Scoreboard {
+    fn clone(&self) -> Self {
+        Self {
+            objectives: self.objectives.clone(),
+            display_slots: self.display_slots.clone(),
+            scores: self.scores.clone(),
+            teams: self.teams.clone(),
+            has_teams: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(
+                !self.teams.is_empty(),
+            )),
+        }
+    }
 }
 
 impl Scoreboard {
+    #[must_use]
+    pub fn has_teams_flag(&self) -> std::sync::Arc<std::sync::atomic::AtomicBool> {
+        self.has_teams.clone()
+    }
+
+    fn sync_has_teams(&self) {
+        self.has_teams
+            .store(!self.teams.is_empty(), std::sync::atomic::Ordering::Release);
+    }
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -486,6 +522,7 @@ impl Scoreboard {
         });
 
         self.teams.insert(team.name.clone(), team);
+        self.sync_has_teams();
     }
 
     pub fn create_team(&mut self, target: &impl ScoreboardTarget, team: Team) {
@@ -516,6 +553,7 @@ impl Scoreboard {
         });
 
         self.teams.insert(team.name.clone(), team);
+        self.sync_has_teams();
     }
 
     pub fn remove_team(&mut self, target: &impl ScoreboardTarget, name: &str) {
@@ -532,6 +570,7 @@ impl Scoreboard {
         });
 
         self.teams.remove(name);
+        self.sync_has_teams();
     }
 
     pub fn add_player_to_team(
@@ -1261,6 +1300,7 @@ impl ScoreboardBuilder {
     #[must_use]
     pub fn team(mut self, team: Team) -> Self {
         self.scoreboard.teams.insert(team.name.clone(), team);
+        self.scoreboard.sync_has_teams();
         self
     }
 

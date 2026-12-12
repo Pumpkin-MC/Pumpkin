@@ -26,7 +26,7 @@ fn load_slot_sources_recursive<S: std::hash::BuildHasher>(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_slot_sources_recursive(namespace, base_dir, &path, slot_sources, loaded);
         } else if path
             .extension()

@@ -51,4 +51,8 @@ impl Goal for SpiderAttackGoal {
     fn controls(&self) -> Controls {
         self.melee_attack_goal.controls()
     }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<super::GoalReach> {
+        self.melee_attack_goal.tick_reach(mob, running)
+    }
 }

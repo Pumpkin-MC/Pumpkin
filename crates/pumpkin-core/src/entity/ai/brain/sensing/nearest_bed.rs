@@ -50,28 +50,18 @@ impl Sensor for NearestBedSensor {
                 true
             };
             let center = tick.mob.get_entity().block_pos.load();
-            tick.world
-                .portal_poi
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .find_all_closest_first_with_type(
-                    &|poi| poi == PoiType::Home,
-                    &cache_test,
-                    center,
-                    SCAN_RANGE,
-                    Occupancy::Any,
-                )
+            tick.world.poi_find_all_closest_first_with_type(
+                &|poi| poi == PoiType::Home,
+                &cache_test,
+                center,
+                SCAN_RANGE,
+                Occupancy::Any,
+            )
         };
         let path = find_path_to_pois(tick.mob, &pois).filter(Path::can_reach);
         if let Some(path) = path {
             let target = path.get_target();
-            let has_type = tick
-                .world
-                .portal_poi
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .get_type(&target)
-                .is_some();
+            let has_type = tick.world.poi_get_type(&target).is_some();
             if has_type {
                 tick.state.set(types::NEAREST_BED, target);
             }

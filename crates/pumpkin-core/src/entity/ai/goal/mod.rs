@@ -133,6 +133,8 @@ pub struct GoalReach {
     /// Highest speed modifier it passes to navigation.
     pub speed: f64,
     pub changes_blocks: bool,
+    /// Largest vertical speed it sets on the mob directly, bypassing movement.
+    pub vertical_impulse: f64,
     /// Entities and players touched at any distance.
     pub links: Vec<i32>,
 }
@@ -143,6 +145,7 @@ impl GoalReach {
         self.players = self.players.max(other.players);
         self.speed = self.speed.max(other.speed);
         self.changes_blocks |= other.changes_blocks;
+        self.vertical_impulse = self.vertical_impulse.max(other.vertical_impulse);
         self.links.extend(other.links);
     }
 }

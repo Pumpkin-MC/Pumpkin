@@ -242,4 +242,11 @@ impl Goal for SpearUseGoal {
     fn controls(&self) -> Controls {
         Controls::MOVE | Controls::LOOK
     }
+
+    fn tick_reach(&self, mob: &dyn Mob, running: bool) -> Option<super::GoalReach> {
+        if running || Self::kinetic_weapon(mob).is_some() {
+            return None;
+        }
+        Some(super::GoalReach::default())
+    }
 }

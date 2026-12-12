@@ -26,7 +26,7 @@ fn load_predicates_recursive<S: std::hash::BuildHasher>(
     };
     for entry in entries.flatten() {
         let path = entry.path();
-        if path.is_dir() {
+        if super::entry_is_dir(&entry) {
             load_predicates_recursive(namespace, base_dir, &path, predicates, loaded);
         } else if path
             .extension()
