@@ -5098,6 +5098,7 @@ impl Entity {
         }
 
         self.apply_teleport_transform(position, yaw, pitch);
+        world.widen_navigating_mob(self.entity_id);
         let chunk_pos = self.chunk_pos.load();
         world.broadcast_to_chunk(
             chunk_pos,
@@ -6380,7 +6381,9 @@ impl Entity {
             return false;
         }
 
-        passenger_entity.set_vehicle_ref(Arc::downgrade(&vehicle));
+        if !passenger_entity.try_set_vehicle_ref(Arc::downgrade(&vehicle)) {
+            return false;
+        }
 
         if let Some(player) = passenger.get_player() {
             let other_passenger_type = passengers
@@ -6505,7 +6508,9 @@ impl Entity {
                 .get_entity()
                 .remove_passenger_sync(passenger_entity.entity_id);
         }
-        passenger_entity.set_vehicle_ref(Arc::downgrade(&vehicle));
+        if !passenger_entity.try_set_vehicle_ref(Arc::downgrade(&vehicle)) {
+            return;
+        }
         let mut passengers = self
             .passengers
             .lock()
@@ -6543,15 +6548,20 @@ impl Entity {
         }
     }
 
-    /// Points this entity at `vehicle`, updating the lock-free flag under the same lock so a
-    /// concurrent dismount cannot leave the two out of step.
-    fn set_vehicle_ref(&self, vehicle: Weak<dyn EntityBase>) {
+    /// Points this entity at `vehicle` if it is not riding anything, updating the lock-free
+    /// flag under the same lock. Returns `false` when a concurrent mount claimed it first, so
+    /// two mounts can never both succeed and a dismount always finds its own vehicle.
+    fn try_set_vehicle_ref(&self, vehicle: Weak<dyn EntityBase>) -> bool {
         let mut slot = self
             .vehicle
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if slot.as_ref().and_then(Weak::upgrade).is_some() {
+            return false;
+        }
         *slot = Some(vehicle);
         self.has_vehicle_flag.store(true, Ordering::Release);
+        true
     }
 
     /// Clears the vehicle pointer and flag, but only while they still refer to `vehicle_id`:

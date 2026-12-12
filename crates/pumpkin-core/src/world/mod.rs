@@ -2619,6 +2619,15 @@ impl World {
         }
     }
 
+    /// A teleport moves a mob away from the route bounds it registered. Until its next
+    /// navigation tick stores fresh bounds, every block change is offered to it.
+    pub(crate) fn widen_navigating_mob(&self, entity_id: i32) {
+        if let Some(mut entry) = self.navigating_mobs_map.get_mut(&entity_id) {
+            entry.0[3] = f64::INFINITY;
+            self.navigating_mobs_version.fetch_add(1, Ordering::Release);
+        }
+    }
+
     pub(crate) fn unregister_navigating_mob(&self, entity_id: i32) {
         if self.navigating_mobs_map.remove(&entity_id).is_some() {
             self.navigating_mobs_version.fetch_add(1, Ordering::Release);
