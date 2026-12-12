@@ -7048,10 +7048,17 @@ impl World {
         if chunks_set.is_empty() {
             return;
         }
-        let entities_to_remove = self.entities.retain_and_collect(|entity| {
-            let pos = saved_chunk_pos(entity.as_ref());
-            !chunks_set.contains(&pos)
-        });
+        // Resolve save chunks (which may lock vehicles) before taking the entity-store lock.
+        let unloading: FxHashSet<i32> = self
+            .entities
+            .load()
+            .iter()
+            .filter(|entity| chunks_set.contains(&saved_chunk_pos(entity.as_ref())))
+            .map(|entity| entity.get_entity().entity_id)
+            .collect();
+        let entities_to_remove = self
+            .entities
+            .retain_and_collect(|entity| !unloading.contains(&entity.get_entity().entity_id));
         for entity in &entities_to_remove {
             self.on_entity_detached(entity.as_ref());
         }
