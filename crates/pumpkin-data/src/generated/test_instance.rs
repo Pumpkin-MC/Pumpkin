@@ -561,6 +561,15 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:sign_authorization_click_commands_and_applicators" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sign_authorization_click_commands_and_applicators.json"
         )),
+        "pumpkin:silverfish_merges_with_deepslate" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/silverfish_merges_with_deepslate.json"
+        )),
+        "pumpkin:silverfish_wakes_friends" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/silverfish_wakes_friends.json"
+        )),
+        "pumpkin:silverfish_wakes_friends_without_griefing" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/silverfish_wakes_friends_without_griefing.json"
+        )),
         "pumpkin:simulated_player_actions" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/simulated_player_actions.json"
         )),
@@ -921,6 +930,9 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shulker_box_open_blocked",
         "pumpkin:sign_authorization_click_commands_and_applicators",
+        "pumpkin:silverfish_merges_with_deepslate",
+        "pumpkin:silverfish_wakes_friends",
+        "pumpkin:silverfish_wakes_friends_without_griefing",
         "pumpkin:simulated_player_actions",
         "pumpkin:simulated_player_is_ephemeral",
         "pumpkin:simulated_player_lifecycle",
