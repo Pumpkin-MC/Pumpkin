@@ -620,7 +620,7 @@ impl EntityBase for BoatEntity {
     }
 
     fn interact(&self, player: &Arc<Player>, _item_stack: &mut ItemStack) -> bool {
-        let can_add_passenger = self.ticks_underwater.load() < 60.0
+        let can_add_passenger = self.out_of_control_ticks.load() < MAX_OUT_OF_CONTROL_TICKS
             && !player.get_entity().has_vehicle()
             && self
                 .vehicle

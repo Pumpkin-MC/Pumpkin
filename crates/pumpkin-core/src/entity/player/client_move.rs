@@ -389,18 +389,20 @@ impl Player {
         let last_pos = entity.pos.load();
         let pos = last_pos + movement;
         entity.set_pos(pos);
-        // Vanilla `Entity.move`: ground and support follow the push, so the piston's block
-        // effects use the block the player stands on now.
-        entity
-            .on_ground
-            .store(collision.vertical && requested_y < 0.0, Ordering::SeqCst);
-        entity.supporting_block_pos.store(collision.supporting);
         entity
             .horizontal_collision
             .store(collision.horizontal, Ordering::SeqCst);
-        entity
-            .vertical_collision
-            .store(collision.vertical, Ordering::SeqCst);
+        // Vanilla `Entity.move`: the client owns the player's ground state, so only a vertical
+        // push changes ground and support. A sideways push keeps them for honey drags.
+        if requested_y != 0.0 {
+            entity
+                .on_ground
+                .store(collision.vertical && requested_y < 0.0, Ordering::SeqCst);
+            entity.supporting_block_pos.store(collision.supporting);
+            entity
+                .vertical_collision
+                .store(collision.vertical, Ordering::SeqCst);
+        }
         self.broadcast_client_move(
             last_pos,
             pos,

@@ -3515,6 +3515,8 @@ impl Entity {
                 return;
             }
         }
+        // TODO: vanilla keeps ground and support on a sideways move of a vehicle a player
+        // controls (`isLocalInstanceAuthoritative`), collision here always rewrites them.
 
         let movement_multiplier = self.movement_multiplier.swap(Vector3::default());
 

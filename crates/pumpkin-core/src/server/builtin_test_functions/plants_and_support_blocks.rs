@@ -317,30 +317,45 @@ pub(super) async fn test_honey_block_supports_attached_blocks(
     test.set_block_default(&side_honey, &Block::STONE).await?;
     test.set_block_default(&column_honey, &Block::STONE).await?;
 
+    // `set_block` turns positions with the test, the facing has to turn too.
+    let rotation = test.placement().rotation();
+
     let wall_torch = BlockPos::new(2, 2, 1);
     let mut torch_props = WallTorchLikeProperties::default(&Block::WALL_TORCH);
     torch_props.facing = HorizontalFacing::North;
-    test.set_block(&wall_torch, torch_props.to_state_id(&Block::WALL_TORCH))
+    let state = test
+        .world()
+        .rotate_block_state(torch_props.to_state_id(&Block::WALL_TORCH), rotation)
         .await?;
+    test.set_block(&wall_torch, state).await?;
 
     let ladder = BlockPos::new(2, 2, 3);
     let mut ladder_props = LadderLikeProperties::default(&Block::LADDER);
     ladder_props.facing = HorizontalFacing::South;
-    test.set_block(&ladder, ladder_props.to_state_id(&Block::LADDER))
+    let state = test
+        .world()
+        .rotate_block_state(ladder_props.to_state_id(&Block::LADDER), rotation)
         .await?;
+    test.set_block(&ladder, state).await?;
 
     let button = BlockPos::new(3, 2, 2);
     let mut button_props = LeverLikeProperties::default(&Block::STONE_BUTTON);
     button_props.face = AttachFace::Wall;
     button_props.facing = HorizontalFacing::East;
-    test.set_block(&button, button_props.to_state_id(&Block::STONE_BUTTON))
+    let state = test
+        .world()
+        .rotate_block_state(button_props.to_state_id(&Block::STONE_BUTTON), rotation)
         .await?;
+    test.set_block(&button, state).await?;
 
     let lichen = BlockPos::new(1, 2, 2);
     let mut lichen_props = GlowLichenLikeProperties::default(&Block::GLOW_LICHEN);
     lichen_props.east = true;
-    test.set_block(&lichen, lichen_props.to_state_id(&Block::GLOW_LICHEN))
+    let state = test
+        .world()
+        .rotate_block_state(lichen_props.to_state_id(&Block::GLOW_LICHEN), rotation)
         .await?;
+    test.set_block(&lichen, state).await?;
 
     let wire = BlockPos::new(2, 3, 2);
     test.set_block_default(&wire, &Block::REDSTONE_WIRE).await?;
@@ -353,8 +368,11 @@ pub(super) async fn test_honey_block_supports_attached_blocks(
     let lever = BlockPos::new(0, 1, 4);
     let mut lever_props = LeverLikeProperties::default(&Block::LEVER);
     lever_props.face = AttachFace::Ceiling;
-    test.set_block(&lever, lever_props.to_state_id(&Block::LEVER))
+    let state = test
+        .world()
+        .rotate_block_state(lever_props.to_state_id(&Block::LEVER), rotation)
         .await?;
+    test.set_block(&lever, state).await?;
 
     test.set_block_default(&side_honey, &Block::HONEY_BLOCK)
         .await?;
