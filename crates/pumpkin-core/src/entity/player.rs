@@ -273,6 +273,7 @@ use pumpkin_macros::send_cancellable;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_nbt::tag::NbtTag;
 use pumpkin_protocol::IdOr;
+use pumpkin_protocol::PositionFlag;
 use pumpkin_protocol::SoundEvent;
 use pumpkin_protocol::bedrock::client::container_open::CContainerOpen;
 use pumpkin_protocol::bedrock::client::{CUpdateEquip, HORSE_CONTAINER_TYPE};
@@ -5479,6 +5480,77 @@ impl Player {
         }
     }
 
+    /// Vanilla `ServerPlayer.teleportRelative`: a relative position packet that is not
+    /// cancellable and does not broadcast a rejected target.
+    pub fn teleport_relative(&self, dx: f64, dy: f64, dz: f64) {
+        let entity = &self.living_entity.entity;
+        let target = entity.pos.load() + Vector3::new(dx, dy, dz);
+        let i = self.teleport_id_count.fetch_add(1, Ordering::Relaxed);
+        let teleport_id = i + 1;
+        self.living_entity.entity.set_pos(target);
+        let yaw = entity.yaw.load();
+        let pitch = entity.pitch.load();
+
+        if !matches!(
+            self.client.as_ref(),
+            ClientPlatform::Java(c) if c.version.load() < JavaMinecraftVersion::V_1_9
+        ) {
+            *self
+                .awaiting_teleport
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) =
+                Some((teleport_id.into(), target));
+        }
+
+        match self.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                client.reset_flying_ticks();
+                let packet = CPlayerPosition::new(
+                    teleport_id.into(),
+                    Vector3::new(dx, dy, dz),
+                    Vector3::new(0.0, 0.0, 0.0),
+                    0.0,
+                    0.0,
+                    vec![
+                        PositionFlag::X,
+                        PositionFlag::Y,
+                        PositionFlag::Z,
+                        PositionFlag::YRot,
+                        PositionFlag::XRot,
+                        PositionFlag::DeltaX,
+                        PositionFlag::DeltaY,
+                        PositionFlag::DeltaZ,
+                        PositionFlag::RotateDelta,
+                    ],
+                );
+                if let Ok(data) = client.serialize_packet(&packet) {
+                    client.try_enqueue_packet(data);
+                }
+            }
+            ClientPlatform::Bedrock(client) => self.send_bedrock_teleport(client),
+            ClientPlatform::SimulatedPlayer(_) => {
+                *self
+                    .awaiting_teleport
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+        }
+
+        entity.world.load().broadcast_to_chunk_except(
+            entity.chunk_pos.load(),
+            &[entity.entity_uuid],
+            &CEntityPositionSync::new(
+                entity.entity_id.into(),
+                target,
+                Vector3::new(0.0, 0.0, 0.0),
+                yaw,
+                pitch,
+                entity.head_yaw.load(),
+                entity.on_ground.load(Ordering::SeqCst),
+            ),
+        );
+    }
+
     /// `MovePlayer` at the current position and rotation, for the own client and watchers
     pub fn bedrock_move_packet(&self, mode: u8, on_ground: bool, tick: u64) -> CBedrockMovePlayer {
         let entity = &self.living_entity.entity;
@@ -8675,6 +8747,10 @@ impl EntityBase for Player {
                 player_arc.teleport_world(world, position, yaw, pitch).await;
             });
         }
+    }
+
+    fn teleport_relative(&self, dx: f64, dy: f64, dz: f64) {
+        Self::teleport_relative(self, dx, dy, dz);
     }
 
     fn get_entity(&self) -> &Entity {
