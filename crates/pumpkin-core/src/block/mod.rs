@@ -510,6 +510,16 @@ pub fn collect_loot(
     pos: &BlockPos,
     params: &LootContextParameters,
 ) -> Vec<ItemStack> {
+    collect_loot_for_player(world, block, pos, params, None)
+}
+
+pub(crate) fn collect_loot_for_player(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    params: &LootContextParameters,
+    player: Option<&Arc<Player>>,
+) -> Vec<ItemStack> {
     let Some(loot_table) = block.loot_table.and_then(|key| world.get_loot_table(key)) else {
         return Vec::new();
     };
@@ -525,15 +535,23 @@ pub fn collect_loot(
         ),
         ..params.clone()
     };
-    let items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
+    let mut items = crate::world::loot::generate_loot_from_handle(&loot_table, seed, &params);
     if items.is_empty() {
         return items;
+    }
+
+    if let Some(block_entity) = world.get_block_entity(pos) {
+        for stack in &mut items {
+            if Block::from_item_id(stack.item.id) == Some(block) {
+                block_entity.collect_item_components(stack);
+            }
+        }
     }
 
     let mut event = crate::plugin::block::block_drop_item::BlockDropItemEvent {
         block_pos: *pos,
         world: world.clone(),
-        player: None,
+        player: player.cloned(),
         items,
         cancelled: false,
     };
@@ -544,16 +562,7 @@ pub fn collect_loot(
         return Vec::new();
     }
 
-    let block_entity = world.get_block_entity(pos);
-    let mut items = event.items;
-    if let Some(block_entity) = &block_entity {
-        for stack in &mut items {
-            if Block::from_item_id(stack.item.id) == Some(block) {
-                block_entity.collect_item_components(stack);
-            }
-        }
-    }
-    items
+    event.items
 }
 
 pub fn drop_loot(
@@ -563,7 +572,18 @@ pub fn drop_loot(
     experience: bool,
     params: &LootContextParameters,
 ) {
-    for stack in collect_loot(world, block, pos, params) {
+    drop_loot_for_player(world, block, pos, experience, params, None);
+}
+
+pub(crate) fn drop_loot_for_player(
+    world: &Arc<World>,
+    block: &Block,
+    pos: &BlockPos,
+    experience: bool,
+    params: &LootContextParameters,
+    player: Option<&Arc<Player>>,
+) {
+    for stack in collect_loot_for_player(world, block, pos, params, player) {
         world.drop_stack(pos, stack);
     }
 

@@ -6759,7 +6759,7 @@ impl World {
                 killed_by_player: Some(cause.is_some()),
                 ..Default::default()
             };
-            crate::block::drop_loot(self, broken_block, position, true, &params);
+            crate::block::drop_loot_for_player(self, broken_block, position, true, &params, cause);
         }
 
         let block_entity = cause
