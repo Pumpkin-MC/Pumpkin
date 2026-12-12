@@ -947,18 +947,23 @@ impl PoiStorage {
     /// Shared-read version of [`Self::sections_to_village`]; returns `None` on unloaded region or cache miss.
     #[must_use]
     pub fn try_sections_to_village(&self, section: SectionPos) -> Option<i32> {
-        if self.regions.contains_key(&(section.x >> 5, section.z >> 5))
-            && self.village_centers.contains(&section)
-        {
-            return Some(0);
+        let mut best = Self::MAX_VILLAGE_DISTANCE + 1;
+        for (distance, key) in Self::village_search_regions(section) {
+            if distance >= best {
+                break;
+            }
+            if !self.regions.contains_key(&key) {
+                return None;
+            }
+            best = if self.village_centers.is_empty() {
+                Self::MAX_VILLAGE_DISTANCE + 1
+            } else if self.village_centers.contains(&section) {
+                0
+            } else {
+                *self.village_distance_cache.get(&section)?
+            };
         }
-        if Self::village_search_regions(section).any(|key| !self.regions.contains_key(&key)) {
-            return None;
-        }
-        if self.village_centers.is_empty() {
-            return Some(Self::MAX_VILLAGE_DISTANCE + 1);
-        }
-        self.village_distance_cache.get(&section).copied()
+        Some(best)
     }
 
     pub fn get_type(&mut self, pos: &BlockPos) -> Option<PoiType> {
@@ -1157,9 +1162,9 @@ impl PoiStorage {
 
     pub const MAX_VILLAGE_DISTANCE: i32 = 6;
 
-    /// Regions with at least one section within `MAX_VILLAGE_DISTANCE` (Manhattan) of `section`.
-    /// Farther regions cannot change the result, so the village lookup never reads them.
-    fn village_search_regions(section: SectionPos) -> impl Iterator<Item = (i32, i32)> {
+    /// Regions with at least one section within `MAX_VILLAGE_DISTANCE` (Manhattan) of `section`,
+    /// nearest first, each with the Manhattan distance to its closest section.
+    fn village_search_regions(section: SectionPos) -> Vec<(i32, (i32, i32))> {
         let gap = |s: i32, region: i32| {
             let lo = region << 5;
             let hi = lo + 31;
@@ -1172,23 +1177,31 @@ impl PoiStorage {
             }
         };
         let r = Self::MAX_VILLAGE_DISTANCE;
-        ((section.x - r) >> 5..=(section.x + r) >> 5)
-            .flat_map(move |rx| {
-                ((section.z - r) >> 5..=(section.z + r) >> 5).map(move |rz| (rx, rz))
-            })
-            .filter(move |&(rx, rz)| gap(section.x, rx) + gap(section.z, rz) <= r)
+        let mut regions: Vec<_> = ((section.x - r) >> 5..=(section.x + r) >> 5)
+            .flat_map(|rx| ((section.z - r) >> 5..=(section.z + r) >> 5).map(move |rz| (rx, rz)))
+            .map(|(rx, rz)| (gap(section.x, rx) + gap(section.z, rz), (rx, rz)))
+            .filter(|&(distance, _)| distance <= r)
+            .collect();
+        regions.sort_by_key(|&(distance, _)| distance);
+        regions
     }
 
     pub fn sections_to_village(&mut self, section: SectionPos) -> i32 {
-        const MAX_VILLAGE_DISTANCE_CACHE_ENTRIES: usize = 4096;
-        // A village center in the section itself answers 0 without reading neighbor regions.
-        self.ensure_region_loaded(section.x >> 5, section.z >> 5);
-        if self.village_centers.contains(&section) {
-            return 0;
-        }
-        for (rx, rz) in Self::village_search_regions(section) {
+        // Read regions nearest first, and only while one could still hold a closer center.
+        let mut best = Self::MAX_VILLAGE_DISTANCE + 1;
+        for (distance, (rx, rz)) in Self::village_search_regions(section) {
+            if distance >= best {
+                break;
+            }
             self.ensure_region_loaded(rx, rz);
+            best = self.loaded_sections_to_village(section);
         }
+        best
+    }
+
+    /// Distance to the nearest village center among the regions loaded so far.
+    fn loaded_sections_to_village(&mut self, section: SectionPos) -> i32 {
+        const MAX_VILLAGE_DISTANCE_CACHE_ENTRIES: usize = 4096;
         if self.village_centers.is_empty() {
             return Self::MAX_VILLAGE_DISTANCE + 1;
         }
@@ -1648,9 +1661,8 @@ mod tests {
         let mut storage = PoiStorage::new(dir);
 
         // Only regions with a section within the search radius are read.
-        let regions: Vec<_> =
-            PoiStorage::village_search_regions(SectionPos::new(4, 4, 4)).collect();
-        assert_eq!(regions, vec![(-1, 0), (0, -1), (0, 0)]);
+        let regions: Vec<_> = PoiStorage::village_search_regions(SectionPos::new(4, 4, 4));
+        assert_eq!(regions, vec![(0, (0, 0)), (5, (-1, 0)), (5, (0, -1))]);
 
         let home = BlockPos(Vector3::new(0, 96, 0));
         assert!(storage.add_poi(home, PoiType::Home));
@@ -1667,6 +1679,20 @@ mod tests {
             storage.sections_to_village(SectionPos::of(&home)),
             PoiStorage::MAX_VILLAGE_DISTANCE + 1
         );
+    }
+
+    #[test]
+    fn poi_village_lookup_skips_regions_that_cannot_be_closer() {
+        let dir = std::env::temp_dir().join("pumpkin_poi_village_nearest_test");
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut storage = PoiStorage::new(dir);
+        // An occupied home in section (31, 4, 16), the last column of region (0, 0).
+        let home = BlockPos(Vector3::new(31 * 16, 64, 16 * 16));
+        assert!(storage.add_poi(home, PoiType::Home));
+        assert!(storage.acquire_ticket(&home));
+        assert_eq!(storage.sections_to_village(SectionPos::new(30, 4, 16)), 1);
+        // Region (1, 0) is two sections away, so it cannot beat 1 and is never read.
+        assert!(!storage.regions.contains_key(&(1, 0)));
     }
 
     #[test]
