@@ -1713,15 +1713,31 @@ interface event {
         cancelled: bool
     }
 
+    /// What caused a weather change.
+    enum weather-cause {
+        /// The weather cycle ran out a timer.
+        natural,
+        /// The `/weather` command.
+        command,
+        /// A plugin changed the weather.
+        plugin,
+        /// Players slept through the night.
+        sleep,
+    }
+
+    /// Fired when rain starts or stops. A natural change caused by a `/weather clear`
+    /// countdown can not be cancelled.
     record weather-change-event {
         target-world: %world,
         to-weather-state: bool,
+        cause: weather-cause,
         cancelled: bool
     }
 
     record thunder-change-event {
         target-world: %world,
         to-thunder-state: bool,
+        cause: weather-cause,
         cancelled: bool
     }
 

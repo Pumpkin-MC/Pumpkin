@@ -11,8 +11,10 @@ use serde_json::Value;
 use tracing::error;
 
 use crate::command::{CommandSender, CommandSource};
+use crate::plugin::api::events::world::weather_change::WeatherCause;
 use crate::server::Server;
 use crate::world::World;
+use crate::world::weather::WeatherData;
 
 enum Environment {
     AllOf(Vec<Self>),
@@ -50,17 +52,19 @@ impl WeatherKind {
         }
     }
 
-    fn apply(self, world: &World) {
+    fn apply(self, world: &Arc<World>) {
         let (clear_time, rain_time, raining, thundering) = match self {
             Self::Clear => (100_000, 0, false, false),
             Self::Rain => (0, 100_000, true, false),
             Self::Thunder => (0, 100_000, true, true),
         };
-        world
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .set_weather_parameters(world, clear_time, rain_time, raining, thundering);
+        world.set_weather(
+            WeatherCause::Command,
+            clear_time,
+            rain_time,
+            raining,
+            thundering,
+        );
     }
 
     fn current(world: &World) -> Self {
@@ -292,11 +296,7 @@ impl SavedEnvironment {
                 }
             }
             Self::Weather(previous) => {
-                world
-                    .weather
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .reset_weather_cycle(world);
+                world.change_weather(WeatherCause::Command, WeatherData::reset_weather_cycle);
                 previous.apply(world);
             }
             Self::Function(teardown) => {

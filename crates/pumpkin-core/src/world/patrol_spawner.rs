@@ -125,11 +125,7 @@ impl PatrolSpawner {
         if !is_valid_empty_spawn_block(world.as_ref(), state, &EntityType::PILLAGER) {
             return false;
         }
-        let is_thundering = world
-            .weather
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .thundering;
+        let is_thundering = world.is_thundering();
         if !check_spawn_rules(
             &EntityType::PILLAGER,
             world.as_ref(),

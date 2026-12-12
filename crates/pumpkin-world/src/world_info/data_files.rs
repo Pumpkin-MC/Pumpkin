@@ -25,7 +25,8 @@ pub struct DataFileRoot<T> {
     pub data: T,
 }
 
-#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
+/// Vanilla `WeatherData`, which starts all zero.
+#[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug, Default)]
 pub struct WeatherData {
     #[serde(rename = "rain_time", default)]
     pub rain_time: i32,
@@ -39,19 +40,6 @@ pub struct WeatherData {
     pub clear_weather_time: i32,
     #[serde(rename = "DataVersion", default)]
     pub data_version: i32,
-}
-
-impl Default for WeatherData {
-    fn default() -> Self {
-        Self {
-            rain_time: 0,
-            raining: false,
-            thundering: false,
-            thunder_time: 0,
-            clear_weather_time: -1,
-            data_version: 0,
-        }
-    }
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Eq, Debug)]
@@ -176,7 +164,11 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
                     thunder_time: c.get_int("thunder_time").unwrap_or(0),
                     raining: c.get_bool("raining").unwrap_or(false),
                     thundering: c.get_bool("thundering").unwrap_or(false),
-                    data_version: c.get_int("DataVersion").unwrap_or(0),
+                    // `DataVersion` sits next to `data`, not in it.
+                    data_version: compound
+                        .get_int("DataVersion")
+                        .or_else(|| c.get_int("DataVersion"))
+                        .unwrap_or(0),
                 }
             }
             Err(e) => {
@@ -191,10 +183,11 @@ pub fn read_weather(level_folder: &Path) -> WeatherData {
     }
 }
 
+/// Saves `weather.dat` through a temporary file, so a crash mid-write keeps the old one.
 pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), WorldInfoError> {
     let dir = ensure_minecraft_data_dir(level_folder)?;
     let path = dir.join("weather.dat");
-    let file = File::create(&path)?;
+    let temporary = dir.join(format!("weather.dat.{}.tmp", uuid::Uuid::new_v4()));
     let mut data_comp = NbtCompound::new();
     data_comp.put_int("clear_weather_time", data.clear_weather_time);
     data_comp.put_int("rain_time", data.rain_time);
@@ -204,8 +197,21 @@ pub fn write_weather(level_folder: &Path, data: &WeatherData) -> Result<(), Worl
     let mut root = NbtCompound::new();
     root.put_int("DataVersion", data.data_version);
     root.put_compound("data", data_comp);
-    pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, BufWriter::new(file))
-        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))
+
+    let write_result = (|| -> Result<(), WorldInfoError> {
+        let mut writer = BufWriter::new(File::create(&temporary)?);
+        pumpkin_nbt::nbt_compress::write_gzip_compound_tag(root, &mut writer)
+            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+        writer.flush()?;
+        writer.get_ref().sync_all()?;
+        drop(writer);
+        fs::rename(&temporary, &path)?;
+        Ok(())
+    })();
+    if write_result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    write_result
 }
 
 /// Reads persistent `/forceload` chunks for one dimension.
