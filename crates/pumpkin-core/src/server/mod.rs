@@ -1098,6 +1098,8 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
+        // Break the Arc cycle between the player and its client.
+        player.client.clear_player();
     }
 
     /// Adds player to `world` unless shutdown already closed admission.
@@ -1744,6 +1746,36 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         },
     };
+
+    #[tokio::test]
+    async fn disconnect_releases_player_and_inventory() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let (player, _peer) = java_sound_recipient(&server, &world, "disconnect")?;
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        let weak = Arc::downgrade(&player);
+        let client = player.client.java().ok_or("expected Java client")?;
+        client.close();
+        client.await_tasks().await;
+        player.remove().await;
+        server.remove_player(&player);
+        drop(player);
+        assert!(weak.upgrade().is_none());
+        for world in server.worlds.load().iter() {
+            world.shutdown().await;
+        }
+        Ok(())
+    }
 
     struct ReopenRegionOnUnload {
         pos: Vector2<i32>,
