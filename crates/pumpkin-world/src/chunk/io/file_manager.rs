@@ -27,7 +27,7 @@ use crate::{
     level::LevelFolder,
 };
 
-use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_blocking};
+use super::{FileIO, LoadedData, RegionFile, region_chunk_index, region_of, run_cpu, run_io};
 
 /// A region nobody touched for this long is closed, once its staged chunks are written.
 const REGION_IDLE_TIMEOUT: Duration = Duration::from_secs(60);
@@ -39,6 +39,8 @@ pub(crate) trait PathFromLevelFolder {
 struct RegionState<R> {
     file: R,
     staged_since: Option<Instant>,
+    /// Set on a save or deletion and cleared only by a successful syncing flush.
+    needs_sync: bool,
 }
 
 struct RegionEntry<R, D> {
@@ -72,14 +74,13 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             .get_or_try_init(|| async {
                 let path = self.path.clone();
                 let region = self.region;
-                let file = run_blocking(move || R::open(&path, region))
-                    .await
-                    .map_err(|_| {
-                        ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
-                    })??;
+                let file = run_io(move || R::open(&path, region)).await.map_err(|_| {
+                    ChunkReadingError::IoError(std::io::Error::other("region open task failed"))
+                })??;
                 Ok(RwLock::new(RegionState {
                     file,
                     staged_since: None,
+                    needs_sync: false,
                 }))
             })
             .await
@@ -91,7 +92,7 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
         self.state.get()
     }
 
-    fn has_staged(&self) -> bool {
+    fn has_pending_writes(&self, include_unsynced: bool) -> bool {
         let pending = !self
             .pending
             .lock()
@@ -99,11 +100,10 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             .is_empty();
         pending
             || self.state().is_some_and(|state| {
-                state
+                let state = state
                     .read()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner)
-                    .file
-                    .has_staged()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                state.file.has_staged() || (include_unsynced && state.needs_sync)
             })
     }
 
@@ -122,6 +122,9 @@ impl<R: RegionFile, D> RegionEntry<R, D> {
             return Ok(());
         }
         state.file.flush(sync)?;
+        if sync {
+            state.needs_sync = false;
+        }
         state.staged_since = None;
         Ok(())
     }
@@ -150,7 +153,7 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
             return Vec::new();
         }
         let positions: Vec<_> = pending_chunks.iter().map(|(pos, _)| *pos).collect();
-        run_blocking(move || {
+        run_cpu(move || {
             pending_chunks
                 .into_par_iter()
                 .map(|(pos, chunk)| {
@@ -203,8 +206,8 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
         );
         let retry = chunks.clone();
         let entry = self.clone();
-        let result = run_blocking(move || {
-            let encoded: Vec<_> = chunks
+        let encoded = run_cpu(move || {
+            chunks
                 .into_par_iter()
                 .map(|(index, chunk)| {
                     // A mutation during serialization must mark the chunk dirty again.
@@ -217,42 +220,52 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> RegionEntry<R, D> {
                     }
                     R::encode_chunk(nbt, &config).map(|chunk| Some((index, hash, chunk)))
                 })
-                .collect();
-            let Some(state) = entry.state() else {
-                return Ok(());
-            };
-            let mut state = state
-                .write()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let mut error = None;
-            let mut staged = false;
-            for chunk in encoded {
-                match chunk {
-                    Ok(Some((index, hash, chunk))) => {
-                        state.file.stage_chunk(index, chunk);
-                        entry.hashes[index].store(hash, Ordering::Relaxed);
-                        staged = true;
-                    }
-                    Ok(None) => {}
-                    Err(err) => {
-                        error.get_or_insert(err);
-                    }
-                }
-            }
-            if staged {
-                state.staged_since.get_or_insert_with(Instant::now);
-                if R::FLUSH_DELAY.is_zero() {
-                    state
-                        .file
-                        .flush(false)
-                        .map_err(ChunkWritingError::IoError)?;
-                    state.staged_since = None;
-                }
-            }
-            error.map_or(Ok(()), Err)
+                .collect::<Vec<_>>()
         })
-        .await
-        .unwrap_or_else(|_| {
+        .await;
+        let entry = self.clone();
+        let staged = match encoded {
+            Ok(encoded) => {
+                run_io(move || {
+                    let Some(state) = entry.state() else {
+                        return Ok(());
+                    };
+                    let mut state = state
+                        .write()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let mut error = None;
+                    let mut staged = false;
+                    for chunk in encoded {
+                        match chunk {
+                            Ok(Some((index, hash, chunk))) => {
+                                state.file.stage_chunk(index, chunk);
+                                entry.hashes[index].store(hash, Ordering::Relaxed);
+                                staged = true;
+                            }
+                            Ok(None) => {}
+                            Err(err) => {
+                                error.get_or_insert(err);
+                            }
+                        }
+                    }
+                    if staged {
+                        state.needs_sync = true;
+                        state.staged_since.get_or_insert_with(Instant::now);
+                        if R::FLUSH_DELAY.is_zero() {
+                            state
+                                .file
+                                .flush(false)
+                                .map_err(ChunkWritingError::IoError)?;
+                            state.staged_since = None;
+                        }
+                    }
+                    error.map_or(Ok(()), Err)
+                })
+                .await
+            }
+            Err(err) => Err(err),
+        };
+        let result = staged.unwrap_or_else(|_| {
             Err(ChunkWritingError::IoError(std::io::Error::other(
                 "chunk save task failed",
             )))
@@ -321,55 +334,77 @@ impl<R: RegionFile, D: SingleChunkDataSerializer> ChunkFileManager<R, D> {
             .collect()
     }
 
-    /// Closes regions that are idle or over the cache capacity. Regions with staged chunks or
-    /// an operation in flight stay open.
-    fn evict(&self) {
+    /// Idle or over-capacity regions with no staged chunks or operation in flight.
+    fn eviction_candidates(&self) -> Vec<Arc<RegionEntry<R, D>>> {
         let now = self.now();
         let idle_ms = REGION_IDLE_TIMEOUT.as_millis() as u64;
-        let mut regions = self
+        let regions = self
             .regions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
 
         // The map holds the only reference while nothing uses the entry, and new references are
         // only handed out under this lock.
-        let mut closable: Vec<(Vector2<i32>, u64)> = regions
-            .iter()
-            .filter(|(_, entry)| Arc::strong_count(entry) == 1 && !entry.has_staged())
-            .map(|(pos, entry)| (*pos, entry.last_used.load(Ordering::Relaxed)))
+        let mut closable: Vec<_> = regions
+            .values()
+            .filter(|entry| Arc::strong_count(entry) == 1 && !entry.has_pending_writes(false))
+            .map(|entry| (entry, entry.last_used.load(Ordering::Relaxed)))
             .collect();
         closable.sort_unstable_by_key(|(_, last_used)| *last_used);
 
-        let mut over_capacity = regions.len().saturating_sub(R::CACHE_CAPACITY);
-        for (pos, last_used) in closable {
-            if over_capacity > 0 {
-                over_capacity -= 1;
-            } else if now.saturating_sub(last_used) < idle_ms {
-                break;
+        let over_capacity = regions.len().saturating_sub(R::CACHE_CAPACITY);
+        closable
+            .into_iter()
+            .enumerate()
+            .take_while(|(i, (_, last_used))| {
+                *i < over_capacity || now.saturating_sub(*last_used) >= idle_ms
+            })
+            .map(|(_, (entry, _))| entry.clone())
+            .collect()
+    }
+
+    fn close_flushed(&self, flushed: Vec<Arc<RegionEntry<R, D>>>) {
+        let mut regions = self
+            .regions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        for entry in flushed {
+            // A save may have finished after the sync and released its reference.
+            if Arc::strong_count(&entry) == 2 && !entry.has_pending_writes(true) {
+                regions.remove(&entry.region);
             }
-            regions.remove(&pos);
         }
     }
 
-    async fn flush_entries(&self, sync: bool, only_due: bool) {
-        let entries = self.entries();
+    async fn flush_entries(
+        &self,
+        mut entries: Vec<Arc<RegionEntry<R, D>>>,
+        sync: bool,
+    ) -> Vec<Arc<RegionEntry<R, D>>> {
+        if entries.is_empty() {
+            return entries;
+        }
         join_all(entries.iter().map(|entry| async {
             if let Err(err) = entry.save_pending(self.config.clone()).await {
                 error!("Failed saving pending chunks: {err}");
             }
         }))
         .await;
-        let result = run_blocking(move || {
-            for entry in entries {
-                if let Err(err) = entry.flush(sync, only_due) {
+        run_io(move || {
+            entries.retain(|entry| match entry.flush(sync, !sync) {
+                Ok(()) => sync,
+                Err(err) => {
                     error!("Failed writing region file: {err}");
+                    false
                 }
-            }
+            });
+            entries
         })
-        .await;
-        if result.is_err() {
+        .await
+        .unwrap_or_else(|_| {
             error!("Region flush task failed");
-        }
+            Vec::new()
+        })
     }
 }
 
@@ -420,7 +455,7 @@ where
                 }
 
                 let read_entry = entry.clone();
-                let Ok(raw_chunks) = run_blocking(move || {
+                let Ok(raw_chunks) = run_io(move || {
                     let Some(state) = read_entry.state() else {
                         return Vec::new();
                     };
@@ -507,13 +542,14 @@ where
     }
 
     async fn flush_due(&self) {
-        self.flush_entries(false, true).await;
-        self.evict();
+        self.flush_entries(self.entries(), false).await;
+        let flushed = self.flush_entries(self.eviction_candidates(), true).await;
+        self.close_flushed(flushed);
     }
 
     async fn flush_all(&self) {
-        self.flush_entries(true, false).await;
-        self.evict();
+        let flushed = self.flush_entries(self.entries(), true).await;
+        self.close_flushed(flushed);
     }
 
     async fn is_chunk_generated(&self, folder: &LevelFolder, coord: Vector2<i32>) -> bool {
@@ -608,14 +644,16 @@ where
         }
 
         let delete_entry = entry.clone();
-        let deleted_from_file = run_blocking(move || {
+        let deleted_from_file = run_io(move || {
             let Some(state) = delete_entry.state() else {
                 return false;
             };
             let mut state = state
                 .write()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match state.file.delete_chunk(index) {
+            let result = state.file.delete_chunk(index);
+            state.needs_sync |= !matches!(result, Ok(false));
+            match result {
                 Ok(deleted) => {
                     if deleted && state.file.has_staged() {
                         state.staged_since.get_or_insert_with(Instant::now);
@@ -774,6 +812,59 @@ mod tests {
         fn position(&self) -> (i32, i32) {
             self.chunk.position()
         }
+    }
+
+    #[tokio::test]
+    async fn writes_after_sync_keep_region_open_until_next_sync() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let manager =
+            ChunkFileManager::<AnvilRegion, ChunkEntityData>::new(AnvilChunkConfig::default());
+        let save = |x| {
+            manager.save_chunks(
+                &folder,
+                vec![(Vector2::new(x, 0), Arc::new(entity_chunk(x)))],
+            )
+        };
+
+        save(0).await.unwrap();
+        let flushed = manager.flush_entries(manager.entries(), true).await;
+        save(1).await.unwrap();
+        manager.close_flushed(flushed);
+        assert_eq!(manager.entries().len(), 1);
+
+        let flushed = manager.flush_entries(manager.entries(), true).await;
+        assert!(manager.delete_chunk(&folder, Vector2::new(1, 0)).await);
+        manager.close_flushed(flushed);
+        assert_eq!(manager.entries().len(), 1);
+
+        manager.flush_all().await;
+        assert!(manager.entries().is_empty());
+    }
+
+    #[tokio::test]
+    async fn failed_idle_sync_keeps_region_open_for_retry() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let folder = folder(dir.path());
+        let mut manager = ChunkFileManager::<LinearV2File, ChunkEntityData>::new(());
+        let pos = Vector2::new(0, 0);
+        manager
+            .save_chunks(&folder, vec![(pos, Arc::new(entity_chunk(0)))])
+            .await
+            .unwrap();
+        // Write the staged chunk, as a periodic flush would once it is due.
+        manager.entries()[0].flush(false, false).unwrap();
+        manager.created -= REGION_IDLE_TIMEOUT;
+
+        let path = folder.entities_folder.join(LinearV2File::file_name(pos));
+        let moved = dir.path().join("moved");
+        std::fs::rename(&path, &moved).unwrap();
+        manager.flush_due().await;
+        assert_eq!(manager.entries().len(), 1);
+
+        std::fs::rename(moved, path).unwrap();
+        manager.flush_due().await;
+        assert!(manager.entries().is_empty());
     }
 
     #[tokio::test]

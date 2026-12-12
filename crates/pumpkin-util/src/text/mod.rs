@@ -66,7 +66,7 @@ impl TextComponentBase {
     /// Converts this component to an NBT compound tag for the latest Minecraft version.
     #[must_use]
     pub fn to_nbt_compound(&self) -> pumpkin_nbt::NbtCompound {
-        self.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3)
+        self.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4)
     }
 
     /// Converts this component to an NBT compound tag for a specific Minecraft version.
@@ -1623,7 +1623,7 @@ impl TextComponent {
     /// A boxed byte slice containing the NBT-encoded component.
     #[must_use]
     pub fn encode(&self) -> Box<[u8]> {
-        self.encode_for_version(&JavaMinecraftVersion::V_26_3)
+        self.encode_for_version(&JavaMinecraftVersion::V_26_4)
     }
 
     /// Encodes this component into a byte array using NBT serialization for a specific Minecraft version.
@@ -2363,7 +2363,7 @@ mod test {
         assert_eq!(from_json, show);
         let nbt = show
             .0
-            .to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
+            .to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4);
         let from_nbt = TextComponent::from_nbt(&pumpkin_nbt::tag::NbtTag::Compound(nbt));
         assert_eq!(from_nbt, show);
 
@@ -2376,7 +2376,7 @@ mod test {
         assert_eq!(from_json, custom);
         let nbt = custom
             .0
-            .to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
+            .to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4);
         let from_nbt = TextComponent::from_nbt(&pumpkin_nbt::tag::NbtTag::Compound(nbt));
         assert_eq!(from_nbt, custom);
     }
@@ -2410,7 +2410,7 @@ mod test {
         ] {
             let head: TextComponent = serde_json::from_str(json).unwrap();
             assert_eq!(
-                &*head.encode_for_version(&JavaMinecraftVersion::V_26_3),
+                &*head.encode_for_version(&JavaMinecraftVersion::V_26_4),
                 vanilla,
                 "{json}"
             );
@@ -2429,7 +2429,7 @@ mod test {
             serde_json::from_str(&serde_json::to_string(&head).unwrap()).unwrap();
         assert_eq!(back, head);
 
-        let nbt = head.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
+        let nbt = head.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4);
         assert_eq!(nbt.get_bool("hat"), Some(false));
         let profile = nbt.get_compound("player").unwrap();
         assert_eq!(profile.get_int_array("id"), Some(&[1, 2, 3, 4][..]));
@@ -2437,7 +2437,7 @@ mod test {
 
         // NBT has no booleans, so `hat` comes back from it as the byte 0.
         for component in [head.clone(), TextComponent::text("a").add_child(head)] {
-            let nbt = component.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
+            let nbt = component.to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4);
             let from_nbt = TextComponent::from_nbt(&pumpkin_nbt::tag::NbtTag::Compound(nbt));
             assert_eq!(from_nbt, component);
         }
@@ -2472,7 +2472,7 @@ mod test {
         let mut profile = pumpkin_nbt::NbtCompound::new();
         profile.put_byte("properties", 5);
         let nbt = TextComponent::player_sprite(profile, true)
-            .to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_3);
+            .to_nbt_compound_for_version(&JavaMinecraftVersion::V_26_4);
         let from_nbt = TextComponent::from_nbt(&pumpkin_nbt::tag::NbtTag::Compound(nbt));
         assert_eq!(from_nbt, TextComponent::empty());
     }
@@ -2751,7 +2751,7 @@ mod custom_name_nbt_tests {
     fn plain_text_round_trips_as_string_tag() {
         let tag = TextComponent::text("Bob")
             .0
-            .to_nbt_tag_for_version(&crate::version::JavaMinecraftVersion::V_26_3);
+            .to_nbt_tag_for_version(&crate::version::JavaMinecraftVersion::V_26_4);
         assert!(matches!(tag, NbtTag::String(ref s) if &**s == "Bob"));
     }
 }

@@ -481,6 +481,13 @@ impl CommandExecutor for PlaceStructureExecutor {
                             ));
 
                             for piece in &mut collector.pieces {
+                                if piece
+                                    .as_any()
+                                    .downcast_ref::<PoolElementStructurePiece>()
+                                    .is_some()
+                                {
+                                    continue;
+                                }
                                 if piece.bounding_box().intersects(&chunk_box) {
                                     piece.place(
                                         &mut chunk,
@@ -504,6 +511,12 @@ impl CommandExecutor for PlaceStructureExecutor {
 
                             for nbt in chunk.pending_block_entities.drain(..) {
                                 placer.block_entity_nbts.push(nbt);
+                            }
+                            for nbt in chunk.take_pending_structure_entities() {
+                                placer.structure_entity_nbts.push((nbt, true));
+                            }
+                            for (nbt, finalize) in chunk.take_pending_template_entities() {
+                                placer.structure_entity_nbts.push((nbt, finalize));
                             }
                         }
                     }

@@ -239,7 +239,7 @@ impl EntityBase for MannequinEntity {
             if description != default_description() {
                 nbt.put(
                     "description",
-                    description.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_3),
+                    description.to_nbt_tag_for_version(&JavaMinecraftVersion::V_26_4),
                 );
             }
         } else {

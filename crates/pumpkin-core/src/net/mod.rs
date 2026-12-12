@@ -532,6 +532,12 @@ pub enum EncryptionError {
     NoPendingVerifyToken,
     #[error("verify token does not match")]
     VerifyTokenMismatch,
+    #[error("no key exchange is pending")]
+    NoPendingKeyExchange,
+    #[error("client sent an invalid public key")]
+    InvalidClientKey,
+    #[error("key exchange signature does not match")]
+    SignatureMismatch,
 }
 
 fn is_valid_player_name(name: &str) -> bool {

@@ -1,9 +1,9 @@
-//! Concurrent (`StoreMode::Concurrent`) runtime bridge for native WIT v0.2 plugins.
+//! Concurrent runtime bridge for native WIT plugins.
 //!
-//! Unlike sequential v0.1 plugins, concurrent v0.2 plugins execute synchronous native exports on
-//! Tokio's blocking pool while the Wasmtime `Store` stays inside `Store::run_concurrent`. Host
-//! imports from both export threads and arbitrary plugin background threads (such as JVM threads)
-//! dispatch onto the `Store`'s `Accessor` event loop through [`ConcurrentStoreRunner`].
+//! Executes synchronous native exports on  Tokio's blocking pool while the Wasmtime `Store` stays
+//! inside `Store::run_concurrent`. Host imports from both export threads and arbitrary plugin
+//! background threads (such as JVM threads) dispatch onto the `Store`'s `Accessor` event loop
+//! through [`ConcurrentStoreRunner`].
 
 use std::any::{Any, TypeId};
 use std::cell::RefCell;

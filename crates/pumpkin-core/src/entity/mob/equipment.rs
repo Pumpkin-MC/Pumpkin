@@ -806,7 +806,11 @@ pub fn equip_on_target(mob: &dyn Mob, player: &Player, stack: &mut ItemStack) ->
         let pos = entity.pos.load();
         match mob.get_equip_sound(slot) {
             Some(sound) => world.play_sound(sound, SoundCategory::Neutral, &pos),
-            None => world.play_sound_event(&equip_sound, SoundCategory::Neutral, &pos),
+            None => {
+                if let Some(equip_sound) = &equip_sound {
+                    world.play_sound_event(equip_sound, SoundCategory::Neutral, &pos);
+                }
+            }
         }
     }
     entity

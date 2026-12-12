@@ -353,6 +353,14 @@ impl BlockEntity for BeaconBlockEntity {
         }
     }
 
+    fn is_dirty(&self) -> bool {
+        self.dirty.load(Ordering::Relaxed)
+    }
+
+    fn clear_dirty(&self) {
+        self.dirty.store(false, Ordering::Relaxed);
+    }
+
     fn chunk_data_nbt(&self) -> Option<NbtCompound> {
         let mut nbt = NbtCompound::new();
         let primary = self.primary_effect.load(Ordering::Relaxed);

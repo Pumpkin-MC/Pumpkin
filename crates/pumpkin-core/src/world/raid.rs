@@ -12,6 +12,7 @@ use pumpkin_util::difficulty::Difficulty;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::text::TextComponent;
+use pumpkin_world::world_info::data_files::{RaidSaveEntry, RaidsData};
 
 use crate::entity::EntityBase;
 use crate::entity::mob::raider::create_ominous_banner;
@@ -36,6 +37,17 @@ impl RaidStatus {
             Self::Victory => "victory",
             Self::Loss => "loss",
             Self::Stopped => "stopped",
+        }
+    }
+
+    #[must_use]
+    pub fn from_serialized_name(name: &str) -> Option<Self> {
+        match name {
+            "ongoing" => Some(Self::Ongoing),
+            "victory" => Some(Self::Victory),
+            "loss" => Some(Self::Loss),
+            "stopped" => Some(Self::Stopped),
+            _ => None,
         }
     }
 }
@@ -101,7 +113,11 @@ pub struct Raid {
     pub heroes_of_the_village: HashSet<Uuid>,
     pub players_in_raid: HashSet<Uuid>,
     pub wave_spawn_pos: Option<BlockPos>,
+    /// True after loading a started raid from disk until entity chunks in raid range are loaded.
+    pub restoring_entities: bool,
 }
+
+pub(crate) const RAID_CHUNK_RADIUS: i32 = 7;
 
 impl Raid {
     pub const VALID_RAID_RADIUS: f64 = 96.0;
@@ -110,12 +126,17 @@ impl Raid {
     pub const MAX_RAID_OMEN_LEVEL: i32 = 5;
 
     #[must_use]
-    pub fn new(id: i32, center: BlockPos, difficulty: Difficulty) -> Self {
+    fn default_bossbar() -> Bossbar {
         let mut bossbar = Bossbar::new(TextComponent::translate("event.minecraft.raid", []));
         bossbar.color = BossbarColor::Red;
         bossbar.division = BossbarDivisions::Notches10;
         bossbar.health = 0.0;
+        bossbar
+    }
 
+    #[must_use]
+    pub fn new(id: i32, center: BlockPos, difficulty: Difficulty) -> Self {
+        let bossbar = Self::default_bossbar();
         let num_groups = Self::get_num_groups(difficulty);
 
         Self {
@@ -138,6 +159,55 @@ impl Raid {
             heroes_of_the_village: HashSet::new(),
             players_in_raid: HashSet::new(),
             wave_spawn_pos: None,
+            restoring_entities: false,
+        }
+    }
+
+    #[must_use]
+    pub fn from_save_entry(entry: RaidSaveEntry) -> Option<Self> {
+        let status = RaidStatus::from_serialized_name(&entry.status)?;
+        Some(Self {
+            id: entry.id,
+            center: BlockPos::new(entry.center[0], entry.center[1], entry.center[2]),
+            status,
+            active: entry.active,
+            started: entry.started,
+            ticks_active: u64::try_from(entry.ticks_active).unwrap_or(0),
+            raid_omen_level: entry.raid_omen_level.clamp(0, Self::MAX_RAID_OMEN_LEVEL),
+            groups_spawned: entry.groups_spawned.max(0),
+            num_groups: entry.group_count.max(0),
+            raid_cooldown_ticks: entry.cooldown_ticks.max(0),
+            post_raid_ticks: entry.post_raid_ticks.max(0),
+            celebration_ticks: 0,
+            total_health: entry.total_health.max(0.0),
+            bossbar: Self::default_bossbar(),
+            group_to_leader_map: HashMap::new(),
+            group_raider_map: HashMap::new(),
+            heroes_of_the_village: entry.heroes_of_the_village.into_iter().collect(),
+            players_in_raid: HashSet::new(),
+            wave_spawn_pos: None,
+            restoring_entities: entry.started
+                && entry.groups_spawned > 0
+                && entry.total_health > 0.0,
+        })
+    }
+
+    #[must_use]
+    pub fn to_save_entry(&self) -> RaidSaveEntry {
+        RaidSaveEntry {
+            id: self.id,
+            started: self.started,
+            active: self.active,
+            ticks_active: i64::try_from(self.ticks_active).unwrap_or(i64::MAX),
+            raid_omen_level: self.raid_omen_level,
+            groups_spawned: self.groups_spawned,
+            cooldown_ticks: self.raid_cooldown_ticks,
+            post_raid_ticks: self.post_raid_ticks,
+            total_health: self.total_health,
+            group_count: self.num_groups,
+            status: self.status.get_serialized_name().to_string(),
+            center: [self.center.0.x, self.center.0.y, self.center.0.z],
+            heroes_of_the_village: self.heroes_of_the_village.iter().copied().collect(),
         }
     }
 
@@ -193,6 +263,17 @@ impl Raid {
 
     pub fn set_raid_omen_level(&mut self, level: i32) {
         self.raid_omen_level = level.clamp(0, Self::MAX_RAID_OMEN_LEVEL);
+    }
+
+    #[must_use]
+    pub const fn get_enchant_odds(&self) -> f32 {
+        match self.raid_omen_level {
+            2 => 0.1,
+            3 => 0.25,
+            4 => 0.5,
+            5 => 0.75,
+            _ => 0.0,
+        }
     }
 
     #[must_use]
@@ -276,6 +357,61 @@ impl Raid {
         self.heroes_of_the_village.insert(killer_uuid);
     }
 
+    #[must_use]
+    pub fn get_leader(&self, wave: i32) -> Option<Uuid> {
+        self.group_to_leader_map.get(&wave).copied()
+    }
+
+    pub fn set_leader(&mut self, wave: i32, uuid: Uuid) {
+        self.group_to_leader_map.insert(wave, uuid);
+    }
+
+    pub fn remove_leader(&mut self, wave: i32) {
+        self.group_to_leader_map.remove(&wave);
+    }
+
+    pub fn remove_from_raid(
+        &mut self,
+        world: &World,
+        uuid: Uuid,
+        raider: &dyn crate::entity::mob::raider::Raider,
+        remove_from_total_health: bool,
+    ) {
+        let wave = raider.get_wave();
+        if let Some(raiders) = self.group_raider_map.get_mut(&wave)
+            && raiders.remove(&uuid)
+        {
+            if remove_from_total_health {
+                self.total_health = (self.total_health
+                    - raider.get_mob_entity().living_entity.health.load())
+                .max(0.0);
+            }
+            if self.group_to_leader_map.get(&wave) == Some(&uuid) {
+                self.group_to_leader_map.remove(&wave);
+            }
+            self.update_bossbar(world);
+        }
+        raider.get_raider_data().raid_id.store(None);
+    }
+
+    pub fn join_existing_raider(
+        &mut self,
+        wave: i32,
+        uuid: Uuid,
+        raider: &dyn crate::entity::mob::raider::Raider,
+    ) {
+        if self.group_raider_map.entry(wave).or_default().insert(uuid) {
+            raider.get_raider_data().raid_id.store(Some(self.id));
+            raider.set_wave(wave);
+            raider.set_can_join_raid(true);
+            raider
+                .get_raider_data()
+                .ticks_outside_raid
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+            self.total_health += raider.get_mob_entity().living_entity.health.load();
+        }
+    }
+
     const fn get_default_num_spawns(
         &self,
         raider_type: RaiderType,
@@ -351,18 +487,14 @@ impl Raid {
                 {
                     if !leader_set && raider.can_be_leader() {
                         raider.set_patrol_leader(true);
-                        let banner = create_ominous_banner();
-                        let living = &mob.get_mob_entity().living_entity;
-                        if let Ok(mut equipment) = living.entity_equipment.try_lock() {
-                            equipment.put(&EquipmentSlot::HEAD, banner.clone());
-                        }
-                        living.send_equipment_changes(&[(EquipmentSlot::HEAD, banner)]);
+                        mob.get_mob_entity().set_item_slot_and_drop_when_killed(
+                            &EquipmentSlot::HEAD,
+                            create_ominous_banner(),
+                        );
                         self.group_to_leader_map.insert(group_number, uuid);
                         leader_set = true;
                     }
-                    raider.set_wave(group_number);
-                    raider.set_can_join_raid(true);
-                    raider.apply_raid_buffs(group_number, false);
+                    raider.apply_raid_buffs(self, group_number, false);
                 }
 
                 self.join_raid(group_number, uuid, &entity_base);
@@ -387,12 +519,13 @@ impl Raid {
                         if let Some(mob) = rider_base.get_mob()
                             && let Some(raider) = mob.as_raider()
                         {
-                            raider.set_wave(group_number);
-                            raider.set_can_join_raid(true);
-                            raider.apply_raid_buffs(group_number, false);
+                            raider.apply_raid_buffs(self, group_number, false);
                         }
                         self.join_raid(group_number, rider_uuid, &rider_base);
-                        world.spawn_entity_non_save(rider_base);
+                        world.spawn_entity_non_save(rider_base.clone());
+                        entity_base
+                            .get_entity()
+                            .add_passenger(entity_base.clone(), rider_base);
                     }
                 }
             }
@@ -403,8 +536,19 @@ impl Raid {
         self.update_bossbar(world);
     }
 
+    /// Vanilla `Raid.joinRaid` for a raider that is, or is about to be, in the world.
     pub fn join_raid(&mut self, wave: i32, uuid: Uuid, entity_base: &Arc<dyn EntityBase>) {
         self.group_raider_map.entry(wave).or_default().insert(uuid);
+
+        if let Some(raider) = entity_base.get_mob().and_then(|mob| mob.as_raider()) {
+            raider.get_raider_data().raid_id.store(Some(self.id));
+            raider.set_wave(wave);
+            raider.set_can_join_raid(true);
+            raider
+                .get_raider_data()
+                .ticks_outside_raid
+                .store(0, std::sync::atomic::Ordering::Relaxed);
+        }
 
         if let Some(living) = entity_base.get_living_entity() {
             self.total_health += living.health.load();
@@ -477,7 +621,7 @@ impl Raid {
         let center_f64 = self.center.to_f64();
         let entities = world.entities.load();
 
-        for raiders in self.group_raider_map.values_mut() {
+        for (&wave, raiders) in &mut self.group_raider_map {
             let mut wave_dead = Vec::new();
             for &raider_uuid in raiders.iter() {
                 let entity = entities
@@ -486,12 +630,19 @@ impl Raid {
 
                 match entity {
                     Some(e) => {
-                        let is_dead = e
+                        let health = e
                             .get_living_entity()
-                            .is_none_or(|living| living.health.load() <= 0.0);
+                            .map_or(0.0, |living| living.health.load());
+                        let is_dead = health <= 0.0;
                         let pos = e.get_entity().pos.load();
                         let dist_sq = pos.squared_distance_to_vec(&center_f64);
                         if is_dead || dist_sq >= Self::RAID_REMOVAL_THRESHOLD_SQR {
+                            if !is_dead {
+                                self.total_health = (self.total_health - health).max(0.0);
+                            }
+                            if let Some(raider) = e.get_mob().and_then(|mob| mob.as_raider()) {
+                                raider.get_raider_data().raid_id.store(None);
+                            }
                             wave_dead.push(raider_uuid);
                         }
                     }
@@ -503,6 +654,9 @@ impl Raid {
 
             for uuid in wave_dead {
                 raiders.remove(&uuid);
+                if self.group_to_leader_map.get(&wave) == Some(&uuid) {
+                    self.group_to_leader_map.remove(&wave);
+                }
             }
         }
     }
@@ -540,6 +694,49 @@ impl Raid {
         health
     }
 
+    fn are_raid_entity_chunks_loaded(&self, world: &Arc<World>) -> bool {
+        const REQUIRED_CHUNK_RADIUS: i32 = 2;
+        let is_entity_chunk_live = |pos: &pumpkin_util::math::vector2::Vector2<i32>| {
+            world
+                .level
+                .get_entity_chunk_sync(pos)
+                .is_some_and(|chunk| chunk.live.load(std::sync::atomic::Ordering::Acquire))
+        };
+        let center_chunk = self.center.chunk_position();
+        if !world.level.is_chunk_loaded(&center_chunk) {
+            return false;
+        }
+        if !is_entity_chunk_live(&center_chunk) {
+            world.request_raid_entity_chunk(center_chunk);
+            return false;
+        }
+        if !self.restoring_entities {
+            return true;
+        }
+        // Require the 5x5 chunks around the raid center to have both block and live entity
+        // chunks loaded (and explicitly request/activate entity chunks for any loaded chunk
+        // in raid range so low client view distance cannot stall restoration).
+        let mut all_ready = true;
+        for dx in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
+            for dz in -RAID_CHUNK_RADIUS..=RAID_CHUNK_RADIUS {
+                let cp = pumpkin_util::math::vector2::Vector2::new(
+                    center_chunk.x + dx,
+                    center_chunk.y + dz,
+                );
+                let in_core =
+                    dx.abs() <= REQUIRED_CHUNK_RADIUS && dz.abs() <= REQUIRED_CHUNK_RADIUS;
+                let loaded = world.level.is_chunk_loaded(&cp);
+                if in_core && !loaded {
+                    all_ready = false;
+                } else if loaded && !is_entity_chunk_live(&cp) {
+                    world.request_raid_entity_chunk(cp);
+                    all_ready = false;
+                }
+            }
+        }
+        all_ready
+    }
+
     #[allow(clippy::too_many_lines)]
     pub fn tick(&mut self, world: &Arc<World>) {
         if self.is_stopped() {
@@ -547,9 +744,23 @@ impl Raid {
         }
 
         if self.status == RaidStatus::Ongoing {
+            let was_active = self.active;
+            self.active = self.are_raid_entity_chunks_loaded(world);
             if world.level_info.load().difficulty == Difficulty::Peaceful {
                 self.stop(world);
                 return;
+            }
+            if was_active && !self.active {
+                self.remove_all_players(world);
+                if self.started && self.groups_spawned > 0 && self.total_health > 0.0 {
+                    self.restoring_entities = true;
+                }
+            }
+            if !self.active {
+                return;
+            }
+            if self.restoring_entities {
+                self.restoring_entities = false;
             }
 
             self.ticks_active += 1;
@@ -668,6 +879,35 @@ pub struct Raids {
 }
 
 impl Raids {
+    #[must_use]
+    pub fn from_save_data(data: RaidsData) -> Self {
+        let mut raid_map = HashMap::with_capacity(data.raids.len());
+        let mut max_id = 0;
+        for entry in data.raids {
+            if let Some(raid) = Raid::from_save_entry(entry) {
+                max_id = max_id.max(raid.id);
+                raid_map.insert(raid.id, raid);
+            }
+        }
+        Self {
+            raid_map,
+            next_id: data.next_id.max(max_id).max(1),
+            tick_counter: u64::try_from(data.tick).unwrap_or(0),
+        }
+    }
+
+    #[must_use]
+    pub fn to_save_data(&self) -> RaidsData {
+        let mut raids: Vec<RaidSaveEntry> =
+            self.raid_map.values().map(Raid::to_save_entry).collect();
+        raids.sort_unstable_by_key(|entry| entry.id);
+        RaidsData {
+            raids,
+            next_id: self.next_id,
+            tick: i32::try_from(self.tick_counter).unwrap_or(i32::MAX),
+        }
+    }
+
     #[must_use]
     pub fn get(&self, raid_id: i32) -> Option<&Raid> {
         self.raid_map.get(&raid_id)
