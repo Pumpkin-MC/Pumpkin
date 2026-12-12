@@ -8,6 +8,9 @@ use pumpkin_util::math::float_provider::FloatProvider;
 use quote::{format_ident, quote};
 use serde::Deserialize;
 
+use crate::enchantments::{parse_entity_effect, parse_requirements};
+use crate::loot_table::Generator as LootConditionGenerator;
+
 #[derive(Deserialize)]
 struct SulfurCubeArchetypeJson {
     items: String,
@@ -18,6 +21,8 @@ struct SulfurCubeArchetypeJson {
     contact_damage: Option<ContactDamageJson>,
     knockback_modifiers: KnockbackModifiersJson,
     sound_settings: SoundSettingsJson,
+    #[serde(default)]
+    location_based_effects: Vec<serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -50,8 +55,8 @@ struct KnockbackModifiersJson {
 
 #[derive(Deserialize)]
 struct SoundSettingsJson {
-    hit_sound: String,
-    push_sound: String,
+    hit_sound: Option<String>,
+    push_sound: Option<String>,
     push_sound_impulse_threshold: f32,
     push_sound_cooldown: f32,
 }
@@ -83,6 +88,7 @@ pub fn build() -> TokenStream {
 
     let mut const_defs = Vec::new();
     let mut all_archetypes = Vec::new();
+    let mut requirements_generator = LootConditionGenerator::default();
 
     for (name, json) in &archetypes {
         let const_ident = format_ident!("{}", name.to_shouty_snake_case());
@@ -160,22 +166,23 @@ pub fn build() -> TokenStream {
         let vertical_power = knockback_modifiers.vertical_power;
 
         let sound_settings = &json.sound_settings;
-        let hit_sound = sound_settings
-            .hit_sound
-            .strip_prefix("minecraft:")
-            .unwrap_or(&sound_settings.hit_sound)
-            .to_pascal_case();
-        let hit_sound = format_ident!("{}", hit_sound);
-        let push_sound = sound_settings
-            .push_sound
-            .strip_prefix("minecraft:")
-            .unwrap_or(&sound_settings.push_sound)
-            .to_pascal_case();
-        let push_sound = format_ident!("{}", push_sound);
+        let hit_sound = optional_sound_tokens(sound_settings.hit_sound.as_deref());
+        let push_sound = optional_sound_tokens(sound_settings.push_sound.as_deref());
         let push_sound_impulse_threshold = sound_settings.push_sound_impulse_threshold;
         let push_sound_cooldown = sound_settings.push_sound_cooldown;
 
         let buoyant = json.buoyant;
+
+        let location_based_effects = json.location_based_effects.iter().map(|item| {
+            let effect = parse_entity_effect(item.get("effect").expect("location effect"));
+            let requirements = parse_requirements(item, &mut requirements_generator);
+            quote! {
+                SulfurCubeLocationEffect {
+                    effect: #effect,
+                    requirements: #requirements,
+                }
+            }
+        });
 
         const_defs.push(quote! {
             pub const #const_ident: Self = Self {
@@ -190,24 +197,36 @@ pub fn build() -> TokenStream {
                     vertical_power: #vertical_power,
                 },
                 sound_settings: SulfurCubeSoundSettings {
-                    hit_sound: Sound::#hit_sound,
-                    push_sound: Sound::#push_sound,
+                    hit_sound: #hit_sound,
+                    push_sound: #push_sound,
                     push_sound_impulse_threshold: #push_sound_impulse_threshold,
                     push_sound_cooldown: #push_sound_cooldown,
                 },
+                location_based_effects: &[#(#location_based_effects),*],
             };
         });
     }
+
+    let requirements_predicates = requirements_generator.predicates;
 
     quote! {
         /* This file is generated. Do not edit manually. */
 
         use crate::attributes::Attributes;
         use crate::damage::DamageType;
+        use crate::enchantment::{EnchantmentEntityEffect, LevelBasedValue, ReplaceDiskPredicate};
         use crate::data_component_impl::Operation;
         use crate::sound::Sound;
         use crate::tag::Tag;
+        use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
         use pumpkin_util::math::float_provider::FloatProvider;
+
+        #requirements_predicates
+
+        pub struct SulfurCubeLocationEffect {
+            pub effect: EnchantmentEntityEffect,
+            pub requirements: Option<LootCondition>,
+        }
 
         pub struct SulfurCubeAttributeModifier {
             pub attribute: &'static Attributes,
@@ -236,8 +255,8 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Copy)]
         pub struct SulfurCubeSoundSettings {
-            pub hit_sound: Sound,
-            pub push_sound: Sound,
+            pub hit_sound: Option<Sound>,
+            pub push_sound: Option<Sound>,
             pub push_sound_impulse_threshold: f32,
             pub push_sound_cooldown: f32,
         }
@@ -251,6 +270,7 @@ pub fn build() -> TokenStream {
             pub contact_damage: Option<SulfurCubeContactDamage>,
             pub knockback_modifiers: SulfurCubeKnockbackModifiers,
             pub sound_settings: SulfurCubeSoundSettings,
+            pub location_based_effects: &'static [SulfurCubeLocationEffect],
         }
 
         impl SulfurCubeArchetype {
@@ -262,4 +282,20 @@ pub fn build() -> TokenStream {
             }
         }
     }
+}
+
+fn optional_sound_tokens(sound: Option<&str>) -> TokenStream {
+    sound.map_or_else(
+        || quote! { None },
+        |sound| {
+            let variant = format_ident!(
+                "{}",
+                sound
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(sound)
+                    .to_pascal_case()
+            );
+            quote! { Some(Sound::#variant) }
+        },
+    )
 }

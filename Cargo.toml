@@ -17,15 +17,11 @@ members = [
     "crates/pumpkin-native-wit",
     "crates/pumpkin-native-wit-macro",
     "crates/pumpkin-plugin-api",
-    "crates/pumpkin-plugin-api-v0_2",
     "crates/pumpkin-plugin-runtime",
     "crates/pumpkin-plugin-utils",
     "crates/pumpkin-protocol",
     "crates/pumpkin-util",
     "crates/pumpkin-wasm-host",
-    "crates/pumpkin-wasm-host-common",
-    "crates/pumpkin-wasm-host-v0_1",
-    "crates/pumpkin-wasm-host-v0_2",
     "crates/pumpkin-world",
     "tools/pumpkin-codegen",
     "tools/pumpkin-fuzzer",
@@ -122,7 +118,7 @@ unused_async_trait_impl = "allow"
 assert_is_empty = "allow"
 
 [workspace.package]
-version = "0.2.2+26.3-26.63"
+version = "0.3.0+26.4-26.70"
 edition = "2024"
 rust-version = "1.97"
 license = "GPL-3.0"
@@ -149,15 +145,6 @@ codegen-units = 16
 [profile.release.package.pumpkin-wasm-host]
 codegen-units = 16
 
-[profile.release.package.pumpkin-wasm-host-common]
-codegen-units = 16
-
-[profile.release.package.pumpkin-wasm-host-v0_1]
-codegen-units = 16
-
-[profile.release.package.pumpkin-wasm-host-v0_2]
-codegen-units = 16
-
 [profile.bench]
 debug = true
 
@@ -171,19 +158,37 @@ debug = false
 
 [workspace.dependencies]
 tokio = { version = "1.54", default-features = false }
-syn = { version = "3.0", default-features = false, features = ["full", "parsing", "printing", "proc-macro", "clone-impls", "derive"] }
+syn = { version = "3.0", default-features = false, features = [
+    "full",
+    "parsing",
+    "printing",
+    "proc-macro",
+    "clone-impls",
+    "derive",
+] }
 
 thiserror = { version = "2.0", default-features = false }
 
-bytes = { version = "1.12", default-features = false, features = ["serde", "std"] }
+bytes = { version = "1.12", default-features = false, features = [
+    "serde",
+    "std",
+] }
 
 # Concurrency/Parallelism and Synchronization
 futures = { version = "0.3", default-features = false, features = ["std"] }
 rayon = { version = "1.12", default-features = false }
 crossbeam = { version = "0.8", default-features = false, features = ["std"] }
 
-uuid = { version = "1.29", default-features = false, features = ["serde", "v3", "v4", "std"] }
-serde = { version = "1.0", default-features = false, features = ["derive", "std"] }
+uuid = { version = "1.29", default-features = false, features = [
+    "serde",
+    "v3",
+    "v4",
+    "std",
+] }
+serde = { version = "1.0", default-features = false, features = [
+    "derive",
+    "std",
+] }
 serde_repr = { version = "0.1", default-features = false }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 
@@ -193,26 +198,44 @@ aes = { version = "0.9", default-features = false }
 base64 = { version = "0.23.1", default-features = false, features = ["std"] }
 bitflags = { version = "2.13.2", default-features = false, features = ["std"] }
 cfb8 = { version = "0.9", default-features = false }
-clap = { version = "4.6.7", default-features = false, features = ["derive", "std", "help", "usage", "error-context"] }
+clap = { version = "4.6.10", default-features = false, features = [
+    "derive",
+    "std",
+    "help",
+    "usage",
+    "error-context",
+] }
 colored = { version = "3.1", default-features = false }
 console-subscriber = { version = "0.5.0", default-features = false }
 crc32c = { version = "0.6.9", default-features = false }
 criterion = { version = "0.8", default-features = false }
-crypto-bigint = { version = "0.7.11", default-features = false }
+crypto-bigint = { version = "0.7.12", default-features = false }
+data-encoding = { version = "2.11", default-features = false, features = ["alloc"] }
 dashmap = { version = "6.2", default-features = false }
-ecdsa = { version = "0.17.0", default-features = false, features = ["std"] }
-flate2 = { version = "1.1.11", default-features = false, features = ["zlib-rs"] }
+ecdsa = { version = "0.17.1", default-features = false, features = ["std"] }
+flate2 = { version = "1.1.11", default-features = false, features = [
+    "zlib-rs",
+] }
 heck = { version = "0.5", default-features = false }
+hkdf = { version = "0.13", default-features = false }
 hmac = { version = "=0.13.0", default-features = false }
 indexmap = { version = "2.14", default-features = false, features = ["std"] }
 libc = { version = "0.2", default-features = false }
 libloading = { version = "0.9", default-features = false, features = ["std"] }
-lz4-java-wrc = { version = "0.2.0", default-features = false, features = ["lz4_flex"] }
+lz4-java-wrc = { version = "0.2.0", default-features = false, features = [
+    "lz4_flex",
+] }
 md5 = { version = "0.8", default-features = false }
 num-traits = { version = "0.2", default-features = false, features = ["std"] }
-p384 = { version = "0.14.0", default-features = false, features = ["std", "arithmetic", "pkcs8"] }
+p384 = { version = "0.14.0", default-features = false, features = [
+    "std",
+    "arithmetic",
+    "pkcs8",
+] }
 phf = { version = "0.14.0", default-features = false, features = ["std"] }
-proc-macro2 = { version = "1.0", default-features = false, features = ["proc-macro"] }
+proc-macro2 = { version = "1.0", default-features = false, features = [
+    "proc-macro",
+] }
 pumpkin-auth = { path = "crates/pumpkin-auth", default-features = false }
 pumpkin-codecs = { path = "crates/pumpkin-codecs", default-features = false }
 pumpkin-command = { path = "crates/pumpkin-command", default-features = false }
@@ -230,21 +253,37 @@ pumpkin-plugin-runtime = { path = "crates/pumpkin-plugin-runtime", default-featu
 pumpkin-protocol = { path = "crates/pumpkin-protocol", default-features = false }
 pumpkin-util = { path = "crates/pumpkin-util", default-features = false }
 pumpkin-wasm-host = { path = "crates/pumpkin-wasm-host", default-features = false }
-pumpkin-wasm-host-common = { path = "crates/pumpkin-wasm-host-common", default-features = false }
-pumpkin-wasm-host-v0_1 = { path = "crates/pumpkin-wasm-host-v0_1", default-features = false }
-pumpkin-wasm-host-v0_2 = { path = "crates/pumpkin-wasm-host-v0_2", default-features = false }
 pumpkin-world = { path = "crates/pumpkin-world", default-features = false }
 quote = { version = "1.0", default-features = false, features = ["proc-macro"] }
-rand = { version = "0.10.3", default-features = false, features = ["std", "std_rng", "thread_rng"] }
-rsa = { version = "0.10", default-features = false, features = ["std", "encoding", "pkcs1v15"] }
-ed25519-dalek = { version = "3.0", default-features = false, features = ["fast"] }
+rand = { version = "0.10.5", default-features = false, features = [
+    "std",
+    "std_rng",
+    "thread_rng",
+] }
+rsa = { version = "0.10", default-features = false, features = [
+    "std",
+    "encoding",
+    "pkcs1v15",
+] }
+ed25519-dalek = { version = "3.0", default-features = false, features = [
+    "fast",
+] }
+x25519-dalek = { version = "3.0", default-features = false }
 hex = { version = "0.4", default-features = false, features = ["std"] }
-rustc-hash = { version = "2.1.3", default-features = false, features = ["std"] }
-rustyline = { version = "19.0.0", default-features = false, features = ["with-file-history"] }
-zrip = { version = "0.8.24", default-features = false, features = ["std", "simd"] }
+rustc-hash = { version = "2.1.4", default-features = false, features = ["std"] }
+rustyline = { version = "19.0.0", default-features = false, features = [
+    "with-file-history",
+] }
+zrip = { version = "0.8.35", default-features = false, features = [
+    "std",
+    "simd",
+] }
 sha1 = { version = "=0.11.0", default-features = false, features = ["oid"] }
 sha2 = { version = "0.11", default-features = false, features = ["oid"] }
-tracing = { version = "0.1.44", default-features = false, features = ["std", "attributes"] }
+tracing = { version = "0.1.44", default-features = false, features = [
+    "std",
+    "attributes",
+] }
 tracing-subscriber = { version = "0.3.23", default-features = false, features = [
     "env-filter",
     "fmt",
@@ -256,37 +295,93 @@ slotmap = { version = "1.1", default-features = false, features = ["std"] }
 time = { version = "0.3", default-features = false, features = ["std"] }
 arc-swap = { version = "1.9", default-features = false }
 tokio-util = { version = "0.7.20", default-features = false }
-toml-spanner = { version = "1.0.3", default-features = false, features = ["derive", "from-toml", "serde"] }
-toml = { version = "1.2", default-features = false, features = ["parse", "display", "serde"] }
-reqwest = { version = "0.13.5", default-features = false, features = ["rustls-no-provider", "json"] }
-notify = { version = "8.2.2", default-features = false, features = ["macos_fsevent"] }
+toml-spanner = { version = "1.0.3", default-features = false, features = [
+    "derive",
+    "from-toml",
+    "serde",
+] }
+toml = { version = "1.2", default-features = false, features = [
+    "parse",
+    "display",
+    "serde",
+] }
+reqwest = { version = "0.13.5", default-features = false, features = [
+    "rustls-no-provider",
+    "json",
+] }
+notify = { version = "9.0.0", default-features = false, features = [
+    "macos_fsevent",
+] }
 
 sysinfo = { version = "0.40", default-features = false, features = ["system"] }
-xxhash-rust = { version = "0.8", default-features = false, features = ["xxh64"] }
+xxhash-rust = { version = "0.8", default-features = false, features = [
+    "xxh64",
+] }
 
-wasmtime = { version = "51.0.0", default-features = false, features = ["runtime", "component-model", "component-model-async", "async", "cache", "cranelift", "gc", "gc-drc", "threads", "std"] }
-wasmtime-wasi = { version = "51.0.0", default-features = false, features = ["p2", "p3"] }
-wasmtime-wasi-http = { version = "51.0.0", default-features = false, features = ["p2", "p3", "default-send-request"] }
+wasmtime = { version = "51.0.1", default-features = false, features = [
+    "runtime",
+    "component-model",
+    "component-model-async",
+    "async",
+    "cache",
+    "cranelift",
+    "gc",
+    "gc-drc",
+    "threads",
+    "std",
+] }
+wasmtime-wasi = { version = "51.0.1", default-features = false, features = [
+    "p3",
+] }
+wasmtime-wasi-http = { version = "51.0.1", default-features = false, features = [
+    "p3",
+    "default-send-request",
+] }
 
 # needed for interacting with wasmtime-wasi-http - keep in sync
-hyper = { version = "^1.12", default-features = false }
-axum = { version = "0.8.9", default-features = false, features = ["http1", "tokio", "ws"] }
+hyper = { version = "^1.13", default-features = false }
+axum = { version = "0.8.9", default-features = false, features = [
+    "http1",
+    "tokio",
+    "ws",
+] }
 subtle = { version = "2.6", default-features = false }
-webrtc = { version = "0.21.1" }
+webrtc = { version = "0.21.3" }
 async-trait = "0.1"
-wit-bindgen = { version = "0.64.0", default-features = false, features = ["macros"] }
-wit-bindgen-core = { version = "0.64.0", default-features = false }
+wit-bindgen = { version = "0.64.1", default-features = false, features = [
+    "macros",
+] }
+wit-bindgen-core = { version = "0.64.1", default-features = false }
 wit-component = { version = "0.264.0", default-features = false }
-wit-parser = { version = "0.264.0", default-features = false, features = ["decoding"] }
-object = { version = "0.40.0", default-features = false, features = ["read_core", "elf", "macho", "pe"] }
-anyhow = { version = "1.0.104", default-features = false, features = ["std"] }
+wit-parser = { version = "0.264.0", default-features = false, features = [
+    "decoding",
+] }
+object = { version = "0.41.1", default-features = false, features = [
+    "read_core",
+    "elf",
+    "macho",
+    "pe",
+] }
+anyhow = { version = "1.0.105", default-features = false, features = ["std"] }
 
-postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+postcard = { version = "1.2", default-features = false, features = ["alloc"] }
 tracing-serde-structured = { version = "0.4", default-features = false }
-wasmparser = { version = "0.264", default-features = false, features = ["component-model", "std"] }
-wasm-encoder = { version = "0.264", default-features = false, features = ["component-model", "std"] }
-webpki-root-certs = { version = "1.0.11", default-features = false }
-# ring-only: must match the provider the rest of the tree (wasmtime-wasi-http, rtc) uses
-rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
-zip = { version = "9.5", default-features = false, features = ["deflate-flate2"] }
-
+wasmparser = { version = "0.264", default-features = false, features = [
+    "component-model",
+    "std",
+] }
+wasm-encoder = { version = "0.264", default-features = false, features = [
+    "component-model",
+    "std",
+] }
+webpki-root-certs = { version = "1.0.12", default-features = false }
+# Install AWS-LC explicitly because dependencies can also enable the ring provider.
+rustls = { version = "0.23.49", default-features = false, features = [
+    "aws_lc_rs",
+    "std",
+    "tls12",
+    "logging",
+] }
+zip = { version = "9.9", default-features = false, features = [
+    "deflate-flate2",
+] }

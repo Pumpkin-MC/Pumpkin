@@ -856,7 +856,11 @@ mod test {
         assert_eq!(data.world_version.name, "1.21.9");
         assert_eq!(data.world_version.id, MINIMUM_SUPPORTED_WORLD_DATA_VERSION);
         assert_eq!(data.world_version.series, "main");
-        assert!(!data.world_version.snapshot);
+        // Vanilla reads a missing `Snapshot` as `!stable()` of the running version.
+        assert_eq!(
+            data.world_version.snapshot,
+            !pumpkin_data::game_version::STABLE
+        );
         assert_eq!(data.data_packs.enabled, vec!["vanilla".to_string()]);
         assert!(data.data_packs.disabled.is_empty());
     }
@@ -1032,7 +1036,10 @@ mod test {
             version.get_int("Id"),
             Some(MAXIMUM_SUPPORTED_WORLD_DATA_VERSION)
         );
-        assert_eq!(version.get_bool("Snapshot"), Some(false));
+        assert_eq!(
+            version.get_bool("Snapshot"),
+            Some(!pumpkin_data::game_version::STABLE)
+        );
         assert_eq!(version.get_string("Series"), Some("main"));
 
         let data_packs = data.get_compound("DataPacks").unwrap();

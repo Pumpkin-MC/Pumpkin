@@ -41,7 +41,10 @@ use crate::{
         can_not_join,
     },
     plugin::server::packet::{JavaConnectionPacketReceivedEvent, JavaConnectionPacketSentEvent},
-    server::Server,
+    server::{
+        Server,
+        session_key_exchange::{SessionKeyExchange, StreamKeys},
+    },
 };
 
 use super::{JavaClient, JavaReadHalf, JavaWriteHalf};
@@ -72,6 +75,7 @@ pub struct PendingConnection {
     pub brand: Option<String>,
     pub packet_limiter: PacketRateLimiter,
     pub verify_token: Option<[u8; 4]>,
+    pub session_key_exchange: Option<SessionKeyExchange>,
     pub vine_challenge: Option<[u8; 16]>,
     pub velocity_message_id: Option<i32>,
     /// Whether a login was started. Used to reject a second `SLoginStart`, which
@@ -80,6 +84,10 @@ pub struct PendingConnection {
     /// Whether `CLoginSuccess` has been sent, mirroring vanilla's
     /// `State::PROTOCOL_SWITCHING`. Login acknowledgement is only valid after it.
     pub login_success_sent: bool,
+    /// The verified stream keys, switched on once the client answers `CApplyOptions`.
+    pub pending_stream_keys: Option<StreamKeys>,
+    /// Compression announced to the client, switched on at login acknowledgement.
+    pub requested_compression: Option<CompressionInfo>,
     /// For the connection packet events.
     server: Weak<Server>,
 }
@@ -129,7 +137,10 @@ impl PendingConnection {
             packet_limiter,
             login_started: false,
             login_success_sent: false,
+            pending_stream_keys: None,
+            requested_compression: None,
             verify_token: None,
+            session_key_exchange: None,
             vine_challenge: None,
             velocity_message_id: None,
             server,
@@ -148,10 +159,7 @@ impl PendingConnection {
         self.close_token.cancelled().await;
     }
 
-    pub async fn set_encryption(&mut self, shared_secret: &[u8]) -> Result<(), EncryptionError> {
-        let crypt_key: [u8; 16] = shared_secret
-            .try_into()
-            .map_err(|_| EncryptionError::SharedWrongLength)?;
+    pub async fn set_encryption(&mut self, keys: &StreamKeys) -> Result<(), EncryptionError> {
         // Drain all unencrypted outgoing bytes before switching the wire cipher.
         // A failed flush is fatal; the client must not see mixed wire modes.
         self.network_writer
@@ -159,10 +167,10 @@ impl PendingConnection {
             .await
             .map_err(|err| EncryptionError::UnencryptedFlushFailed(err.to_string()))?;
         self.network_writer
-            .set_encryption(&crypt_key)
+            .set_encryption(&keys.outbound_key, &keys.outbound_iv)
             .map_err(|_| EncryptionError::AlreadyEncrypted)?;
         self.network_reader
-            .set_encryption(&crypt_key)
+            .set_encryption(&keys.inbound_key, &keys.inbound_iv)
             .map_err(|_| EncryptionError::AlreadyEncrypted)?;
         Ok(())
     }
@@ -570,6 +578,9 @@ impl PendingConnection {
                     )?,
                 );
                 Ok(None)
+            }
+            id if id == pumpkin_protocol::java::server::login::SOptionsApplied::to_id(version) => {
+                Ok(self.handle_options_applied(server).await)
             }
             id if id
                 == pumpkin_protocol::java::server::login::SLoginAcknowledged::to_id(version) =>

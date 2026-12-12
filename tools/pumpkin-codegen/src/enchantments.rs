@@ -291,7 +291,7 @@ fn parse_status_effect_list(v: Option<&serde_json::Value>) -> TokenStream {
     }
 }
 
-fn parse_entity_effect(val: &serde_json::Value) -> TokenStream {
+pub(crate) fn parse_entity_effect(val: &serde_json::Value) -> TokenStream {
     if let Some(obj) = val.as_object() {
         let eff_type = obj.get("type").and_then(|t| t.as_str()).unwrap_or("");
         match eff_type {
@@ -766,7 +766,7 @@ fn parse_conditional_entity_effects(val: Option<&serde_json::Value>) -> TokenStr
     quote! { &[#(#effects),*] }
 }
 
-fn parse_requirements(
+pub(crate) fn parse_requirements(
     item: &serde_json::Value,
     generator: &mut LootConditionGenerator,
 ) -> TokenStream {
@@ -890,7 +890,8 @@ fn parse_block_state(v: &serde_json::Value) -> TokenStream {
         v
     };
     let name = state_val
-        .get("Name")
+        .get("id")
+        .or_else(|| state_val.get("Name"))
         .and_then(|n| n.as_str())
         .unwrap_or("minecraft:air");
     let name_stripped = name.strip_prefix("minecraft:").unwrap_or(name);
@@ -991,10 +992,16 @@ fn parse_single_replace_disk_predicate(v: &serde_json::Value) -> TokenStream {
                 }
                 _ => quote! { &[] },
             };
+            let source_only = v
+                .get("state")
+                .and_then(|state| state.get("source"))
+                .and_then(|source| source.as_str())
+                == Some("true");
             quote! {
                 ReplaceDiskPredicate::MatchingFluids {
                     offset: pumpkin_util::math::vector3::Vector3::new(#offset_x, #offset_y, #offset_z),
                     fluids: #fluids_token,
+                    source_only: #source_only,
                 }
             }
         }
@@ -1368,6 +1375,7 @@ pub fn build() -> TokenStream {
             MatchingFluids {
                 offset: pumpkin_util::math::vector3::Vector3<i32>,
                 fluids: &'static [&'static str],
+                source_only: bool,
             },
             Unobstructed,
             AllOf(&'static [ReplaceDiskPredicate]),

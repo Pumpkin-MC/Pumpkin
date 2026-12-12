@@ -31,10 +31,10 @@ pub mod world_info;
 
 pub use clip::{BlockHitResult, ClipBlock, ClipContext, ClipFluid};
 
-pub const CURRENT_MC_VERSION: &str = "26.3";
-pub const CURRENT_MC_DATA_VERSION: i32 = 5023;
-pub const CURRENT_BEDROCK_MC_VERSION: &str = "1.26.63";
-pub const CURRENT_BEDROCK_MC_PROTOCOL: u32 = 2225;
+pub const CURRENT_MC_VERSION: &str = pumpkin_data::game_version::NAME;
+pub const CURRENT_MC_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
+pub const CURRENT_BEDROCK_MC_VERSION: &str = "1.26.70";
+pub const CURRENT_BEDROCK_MC_PROTOCOL: u32 = 2259;
 
 #[macro_export]
 macro_rules! global_path {

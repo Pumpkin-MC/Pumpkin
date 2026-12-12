@@ -10,7 +10,7 @@ use serde::Deserialize;
 use crate::version::JavaMinecraftVersion;
 
 /// The newest protocol version used as the fallback for unknown versions in `TrackedId::get`.
-const LATEST_VERSION: JavaMinecraftVersion = JavaMinecraftVersion::V_26_3;
+const LATEST_VERSION: JavaMinecraftVersion = JavaMinecraftVersion::V_26_4;
 
 #[derive(Deserialize)]
 struct RawTrackedField {
@@ -22,7 +22,7 @@ struct RawTrackedField {
 
 /// Generates the `TokenStream` for `TrackedId`, `TrackedData`, and all per-entity tracking modules.
 pub(crate) fn build() -> TokenStream {
-    let assets = [(JavaMinecraftVersion::V_26_3, "26_3_tracked_data.json")];
+    let assets = [(JavaMinecraftVersion::V_26_4, "26_4_tracked_data.json")];
 
     let mut raw_versions = BTreeMap::new();
     for (ver, file) in assets {
@@ -87,7 +87,7 @@ pub(crate) fn build() -> TokenStream {
     }
 }
 
-/// Generates the `TrackedId` struct definition for Minecraft 26.3.
+/// Generates the `TrackedId` struct definition for Minecraft 26.4.
 fn generate_tracked_id_struct() -> TokenStream {
     quote! {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
