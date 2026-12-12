@@ -3,15 +3,22 @@
 //! then `Connection.flushChannel` once so `CBlockEvent` and entity motion share a tick.
 
 use std::collections::VecDeque;
+use std::future::Future;
+use std::pin::Pin;
 use std::sync::{
     Arc,
-    atomic::{AtomicBool, AtomicUsize, Ordering},
+    atomic::{AtomicBool, AtomicU16, AtomicUsize, Ordering},
 };
 use std::time::Duration;
 
 use bytes::Bytes;
+use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
-    MAX_PACKET_SIZE, PacketEncodeError, java::packet_encoder::TCPNetworkEncoder,
+    MAX_PACKET_SIZE, PacketEncodeError,
+    java::{
+        client::play::CChunkBatchEnd,
+        packet_encoder::{TCPNetworkEncoder, serialize_packet},
+    },
 };
 use tokio::io::AsyncWrite;
 use tokio::sync::{
@@ -22,7 +29,7 @@ use tokio::time::{Instant, MissedTickBehavior};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
-use crate::net::decrement_pending_bytes;
+use crate::net::{MAX_PENDING_BYTES, decrement_pending_bytes};
 
 /// Max wait for the disconnect flush (`kick_explicit`, writer drain on close).
 pub const DISCONNECT_FLUSH_TIMEOUT: Duration = Duration::from_secs(5);
@@ -58,18 +65,96 @@ impl FlushRequest {
     }
 }
 
+/// Each completion gets `true` once the packet is written, or `false` at once when a
+/// [`Transform`] dropped it (a cancelled `PacketSentEvent`).
 pub enum Completion {
     /// After `write_frame` into the `BufWriter`.
-    Framed(oneshot::Sender<()>),
+    Framed(oneshot::Sender<bool>),
     /// After the TCP flush. Disconnect: `close()` follows, so the flush must be done.
     /// Flushes also while suspended, else a kick awaited inside the tick waits on its own barrier.
-    Flushed(oneshot::Sender<()>),
+    Flushed(oneshot::Sender<bool>),
 }
 
-pub enum OutgoingPacket {
+/// What a [`Transform`] decided for its packet.
+pub struct Transformed {
+    /// The packet to send; `None` drops it.
+    pub packet: Option<Bytes>,
+    /// Packets to send right after it, already in the client's format. Sent even
+    /// when the packet itself is dropped.
+    pub extras: Vec<Bytes>,
+}
+
+type TransformFuture = Pin<Box<dyn Future<Output = Transformed> + Send>>;
+
+/// Rewrites a queued packet just before it is framed.
+///
+/// Built where the packet is queued and run here, on the writer task, so a
+/// plugin call (`PacketSentEvent`) never blocks the code that queued the
+/// packet. That code is often the tick, holding world locks.
+pub type Transform = Box<dyn FnOnce(Bytes) -> TransformFuture + Send>;
+
+pub(in crate::net) struct ChunkBatch {
+    started: AtomicBool,
+    dropped_chunks: AtomicU16,
+}
+
+impl ChunkBatch {
+    pub(super) const fn new(started: bool) -> Self {
+        Self {
+            started: AtomicBool::new(started),
+            dropped_chunks: AtomicU16::new(0),
+        }
+    }
+
+    pub(super) fn has_started(&self) -> bool {
+        self.started.load(Ordering::Relaxed)
+    }
+}
+
+pub(super) enum ChunkBatchPacket {
+    Start(Arc<ChunkBatch>),
+    Chunk(Arc<ChunkBatch>),
+    End(Arc<ChunkBatch>, u16),
+}
+
+impl ChunkBatchPacket {
+    pub(super) fn has_started(&self) -> bool {
+        match self {
+            Self::Start(batch) | Self::Chunk(batch) | Self::End(batch, _) => batch.has_started(),
+        }
+    }
+
+    fn prepare(&self, data: &mut Bytes) -> bool {
+        match self {
+            Self::Start(_) => true,
+            Self::Chunk(batch) => batch.has_started(),
+            Self::End(batch, queued) => {
+                if !batch.has_started() {
+                    return false;
+                }
+                let dropped = batch.dropped_chunks.load(Ordering::Relaxed);
+                if dropped > 0 {
+                    let end = CChunkBatchEnd::new(queued - dropped);
+                    let Ok(updated) = serialize_packet(&end, &CURRENT_MC_VERSION) else {
+                        return false;
+                    };
+                    *data = updated;
+                }
+                true
+            }
+        }
+    }
+}
+
+pub(super) enum OutgoingPacket {
     Data {
         data: Bytes,
+        /// Bytes counted in `pending_bytes` when the packet was queued. Released
+        /// once it is written or dropped, whatever size a `Transform` gives it.
+        reserved: usize,
+        transform: Option<Transform>,
         completion: Option<Completion>,
+        chunk_batch: Option<ChunkBatchPacket>,
     },
     /// End-of-tick barrier (`Connection.flushChannel`).
     Flush,
@@ -77,44 +162,218 @@ pub enum OutgoingPacket {
 
 struct FramePacket {
     data: Bytes,
+    reserved: usize,
+    transform: Option<Transform>,
     completion: Option<Completion>,
+    chunk_batch: Option<ChunkBatchPacket>,
+}
+
+impl FramePacket {
+    fn discard(self, ctx: &WriterCtx) {
+        if let Some(ChunkBatchPacket::Chunk(batch)) = self.chunk_batch {
+            batch.dropped_chunks.fetch_add(1, Ordering::Relaxed);
+        }
+        decrement_pending_bytes(&ctx.pending_bytes, self.reserved);
+        complete_dropped(self.completion);
+    }
 }
 
 impl OutgoingPacket {
-    pub const fn normal(data: Bytes) -> Self {
+    pub fn normal(data: Bytes) -> Self {
         Self::Data {
+            reserved: data.len(),
             data,
+            transform: None,
             completion: None,
+            chunk_batch: None,
         }
     }
 
-    pub const fn high_priority(data: Bytes, completion: oneshot::Sender<()>) -> Self {
+    pub fn high_priority(data: Bytes, completion: oneshot::Sender<bool>) -> Self {
         Self::Data {
+            reserved: data.len(),
             data,
+            transform: None,
             completion: Some(Completion::Framed(completion)),
+            chunk_batch: None,
         }
     }
 
-    pub const fn flushed(data: Bytes, completion: oneshot::Sender<()>) -> Self {
+    pub fn flushed(data: Bytes, completion: oneshot::Sender<bool>) -> Self {
         Self::Data {
+            reserved: data.len(),
             data,
+            transform: None,
             completion: Some(Completion::Flushed(completion)),
+            chunk_batch: None,
         }
+    }
+
+    /// Runs `transform` on the writer before the packet is framed.
+    #[must_use]
+    pub fn with_transform(mut self, transform: Option<Transform>) -> Self {
+        if let Self::Data {
+            transform: slot, ..
+        } = &mut self
+        {
+            *slot = transform;
+        }
+        self
+    }
+
+    pub(super) fn with_chunk_batch(mut self, batch: ChunkBatchPacket) -> Self {
+        if let Self::Data { chunk_batch, .. } = &mut self {
+            *chunk_batch = Some(batch);
+        }
+        self
     }
 
     fn ingest(self, flush_request: &mut FlushRequest, packets: &mut VecDeque<FramePacket>) {
         match self {
             Self::Flush => *flush_request = flush_request.merge(FlushRequest::Always),
-            Self::Data { data, completion } => {
-                *flush_request = flush_request.merge(match completion {
-                    Some(Completion::Flushed(_)) => FlushRequest::Always,
-                    // off-tick sends flush at once -> mid-tick ones wait for `Flush`.
-                    Some(Completion::Framed(_)) | None => FlushRequest::IfNotSuspended,
+            Self::Data {
+                data,
+                reserved,
+                transform,
+                completion,
+                chunk_batch,
+            } => {
+                *flush_request = flush_request.merge(FlushRequest::IfNotSuspended);
+                packets.push_back(FramePacket {
+                    data,
+                    reserved,
+                    transform,
+                    completion,
+                    chunk_batch,
                 });
-                packets.push_back(FramePacket { data, completion });
             }
         }
     }
+}
+
+/// The writer's answer for a packet queued with a completion. `reentrant`: the
+/// writer was already running a `Transform` when the packet was queued, so this is
+/// that transform's handler sending to its own player. The writer only gets to the
+/// packet after the handler returns, so it counts as written once queued.
+pub async fn wait_for_write(
+    reentrant: bool,
+    completion: oneshot::Receiver<bool>,
+) -> Result<bool, oneshot::error::RecvError> {
+    if reentrant {
+        return Ok(true);
+    }
+    completion.await
+}
+
+/// Written: `Framed` releases now, `Flushed` waits for the TCP flush.
+fn complete(completion: Option<Completion>, on_flush: &mut Vec<oneshot::Sender<bool>>) {
+    match completion {
+        Some(Completion::Framed(completion)) => {
+            let _ = completion.send(true);
+        }
+        Some(Completion::Flushed(completion)) => on_flush.push(completion),
+        None => {}
+    }
+}
+
+/// Dropped: nothing to write or flush, so both release now.
+fn complete_dropped(completion: Option<Completion>) {
+    if let Some(Completion::Framed(completion) | Completion::Flushed(completion)) = completion {
+        let _ = completion.send(false);
+    }
+}
+
+/// Keeps the flag set while the writer runs a packet handler, including during close.
+struct ActiveTransform<'a>(&'a AtomicBool);
+
+impl<'a> ActiveTransform<'a> {
+    fn new(flag: &'a AtomicBool) -> Self {
+        flag.store(true, Ordering::Release);
+        Self(flag)
+    }
+}
+
+impl Drop for ActiveTransform<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+async fn transform_packet<W: AsyncWrite + Unpin>(
+    mut packet: FramePacket,
+    transform: Transform,
+    ready: &mut VecDeque<FramePacket>,
+    writer: &mut TCPNetworkEncoder<W>,
+    state: &mut FlushState,
+    ctx: &WriterCtx,
+) -> Option<()> {
+    // A handler sending to this client cannot wait on its own writer.
+    let active = ActiveTransform::new(&ctx.in_transform);
+    let transformed = transform(std::mem::take(&mut packet.data));
+    tokio::pin!(transformed);
+    let Transformed {
+        packet: data,
+        extras,
+    } = tokio::select! {
+        biased;
+        () = ctx.close_token.cancelled() => {
+            // The close deadline still bounds the handler, but the completed prefix can flush now.
+            state.flush_pending(writer, ctx).await.ok()?;
+            transformed.await
+        }
+        result = &mut transformed => result,
+    };
+    drop(active);
+    if let Some(data) = data {
+        // A bigger replacement counts its growth, under the same limit.
+        let growth = data.len().saturating_sub(packet.reserved);
+        if growth > 0 && reserve(growth, ctx).is_none() {
+            packet.discard(ctx);
+            return Some(());
+        }
+        packet.reserved += growth;
+        packet.data = data;
+        if let Some(ChunkBatchPacket::Start(batch)) = &packet.chunk_batch {
+            batch.started.store(true, Ordering::Relaxed);
+        }
+        ready.push_back(packet);
+    } else {
+        packet.discard(ctx);
+    }
+    for extra in extras {
+        let Some(reserved) = reserve(extra.len(), ctx) else {
+            break;
+        };
+        ready.push_back(FramePacket {
+            data: extra,
+            reserved,
+            transform: None,
+            completion: None,
+            chunk_batch: None,
+        });
+    }
+    Some(())
+}
+
+/// Counts bytes a `Transform` added in `pending_bytes` like any queued packet, under
+/// the same `MAX_PENDING_BYTES` limit. `None` (and the connection closed) on overflow.
+fn reserve(len: usize, ctx: &WriterCtx) -> Option<usize> {
+    let new_bytes = ctx
+        .pending_bytes
+        .fetch_add(len, Ordering::AcqRel)
+        .saturating_add(len);
+    if new_bytes <= MAX_PENDING_BYTES {
+        return Some(len);
+    }
+    decrement_pending_bytes(&ctx.pending_bytes, len);
+    if !ctx.close_token.is_cancelled() {
+        warn!(
+            "Client {} outbound packet buffer overflow ({} bytes > {} bytes). Closing connection.",
+            ctx.id, new_bytes, MAX_PENDING_BYTES
+        );
+        ctx.close_token.cancel();
+    }
+    None
 }
 
 /// A single oversized packet is framed alone.
@@ -185,6 +444,8 @@ struct WriterCtx {
     close_token: CancellationToken,
     suspend_flushing: Arc<AtomicBool>,
     pending_bytes: Arc<AtomicUsize>,
+    /// Set while a `Transform` runs. Shared with the client's `send_and_wait`.
+    in_transform: Arc<AtomicBool>,
     id: u64,
 }
 
@@ -200,7 +461,7 @@ enum FlushExit {
 /// drain on close / stop on socket error.
 macro_rules! flush_or_exit {
     ($state:expr, $writer:expr, $ctx:expr) => {
-        match $state.flush_and_stamp(&mut $writer, $ctx).await {
+        match $state.flush_until_close(&mut $writer, $ctx).await {
             Ok(()) => {}
             Err(FlushExit::Closing) => break,
             Err(FlushExit::Failed) => {
@@ -218,7 +479,7 @@ struct FlushState {
     /// Tokio clock so paused-time tests drive the 50ms fallback.
     last_tcp_flush: Instant,
     /// `Completion::Flushed` of written frames. Sent after the next successful flush.
-    on_flush: Vec<oneshot::Sender<()>>,
+    on_flush: Vec<oneshot::Sender<bool>>,
 }
 
 impl FlushState {
@@ -230,45 +491,42 @@ impl FlushState {
         }
     }
 
-    /// `Ok(true)` if TCP flush ran.
-    async fn flush<W: AsyncWrite + Unpin>(
+    async fn flush_pending<W: AsyncWrite + Unpin>(
         &mut self,
         writer: &mut TCPNetworkEncoder<W>,
         ctx: &WriterCtx,
-    ) -> Result<bool, FlushExit> {
-        let did_flush = self.unflushed;
-        if did_flush {
-            // Flush first: a `try_kick` racing this flush still gets out on a healthy socket.
-            let flushed = tokio::select! {
-                biased;
-                res = writer.flush() => res,
-                // Stalled flush: `drain_on_close` resumes it
-                // bounded by DISCONNECT_FLUSH_TIMEOUT
-                () = ctx.close_token.cancelled() => return Err(FlushExit::Closing),
-            };
-            if let Err(err) = flushed {
+    ) -> Result<(), PacketEncodeError> {
+        if self.unflushed {
+            if let Err(err) = writer.flush().await {
                 if !ctx.close_token.is_cancelled() {
                     warn!("Failed to flush packets for client {}: {err}", ctx.id);
                 }
-                return Err(FlushExit::Failed);
+                return Err(err);
             }
             self.unflushed = false;
+            self.last_tcp_flush = Instant::now();
             for completion in self.on_flush.drain(..) {
-                let _ = completion.send(());
+                let _ = completion.send(true);
             }
         }
-        Ok(did_flush)
+        Ok(())
     }
 
-    async fn flush_and_stamp<W: AsyncWrite + Unpin>(
+    async fn flush_until_close<W: AsyncWrite + Unpin>(
         &mut self,
         writer: &mut TCPNetworkEncoder<W>,
         ctx: &WriterCtx,
     ) -> Result<(), FlushExit> {
-        if self.flush(writer, ctx).await? {
-            self.last_tcp_flush = Instant::now();
+        if !self.unflushed {
+            return Ok(());
         }
-        Ok(())
+        // Flush first: a `try_kick` racing this flush still gets out on a healthy socket.
+        tokio::select! {
+            biased;
+            res = self.flush_pending(writer, ctx) => res.map_err(|_| FlushExit::Failed),
+            // A stalled flush resumes in `drain_on_close` under the disconnect deadline.
+            () = ctx.close_token.cancelled() => Err(FlushExit::Closing),
+        }
     }
 
     fn should_flush_now(
@@ -280,7 +538,10 @@ impl FlushState {
         let suspended = ctx.suspend_flushing.load(Ordering::Acquire);
         let fallback_due =
             self.unflushed && !suspended && self.last_tcp_flush.elapsed() >= TICK_FLUSH_INTERVAL;
-        flush_request.should_flush(suspended) || disconnected || fallback_due
+        !self.on_flush.is_empty()
+            || flush_request.should_flush(suspended)
+            || disconnected
+            || fallback_due
     }
 }
 
@@ -317,8 +578,8 @@ fn drain_until_barrier(
     let mut disconnected = false;
     match first {
         OutgoingPacket::Flush => flush_request = FlushRequest::Always,
-        data @ OutgoingPacket::Data { .. } => {
-            data.ingest(&mut flush_request, &mut packets);
+        packet @ OutgoingPacket::Data { .. } => {
+            packet.ingest(&mut flush_request, &mut packets);
             loop {
                 match packet_receiver.try_recv() {
                     Ok(OutgoingPacket::Flush) => {
@@ -340,13 +601,41 @@ fn drain_until_barrier(
 
 async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
     mut writer: TCPNetworkEncoder<W>,
-    mut packets_to_frame: VecDeque<FramePacket>,
-    on_flush: &mut Vec<oneshot::Sender<()>>,
+    packets: VecDeque<FramePacket>,
+    state: &mut FlushState,
+    ctx: &WriterCtx,
+) -> Option<TCPNetworkEncoder<W>> {
+    let mut ready = VecDeque::with_capacity(packets.len());
+    for mut packet in packets {
+        // The writer resolves batch packets in order, even across flush barriers.
+        if let Some(batch) = &packet.chunk_batch
+            && !batch.prepare(&mut packet.data)
+        {
+            packet.discard(ctx);
+            continue;
+        }
+        if let Some(transform) = packet.transform.take() {
+            writer = write_ready_frames(writer, &mut ready, state, ctx).await?;
+            if !state.on_flush.is_empty() {
+                state.flush_pending(&mut writer, ctx).await.ok()?;
+            }
+            transform_packet(packet, transform, &mut ready, &mut writer, state, ctx).await?;
+        } else {
+            ready.push_back(packet);
+        }
+    }
+    write_ready_frames(writer, &mut ready, state, ctx).await
+}
+
+async fn write_ready_frames<W: AsyncWrite + Unpin + Send + 'static>(
+    mut writer: TCPNetworkEncoder<W>,
+    ready: &mut VecDeque<FramePacket>,
+    state: &mut FlushState,
     ctx: &WriterCtx,
 ) -> Option<TCPNetworkEncoder<W>> {
     let (close_token, id) = (&ctx.close_token, ctx.id);
-    while !packets_to_frame.is_empty() {
-        let frame_batch = take_frame_batch(&mut packets_to_frame);
+    while !ready.is_empty() {
+        let frame_batch = take_frame_batch(ready);
         let (returned_writer, returned_batch, mut frame, frame_err) =
             match frame_batch_maybe_offload(writer, frame_batch).await {
                 Ok(result) => result,
@@ -373,20 +662,13 @@ async fn write_queued_frames<W: AsyncWrite + Unpin + Send + 'static>(
             return None;
         }
 
-        let written_bytes: usize = returned_batch.iter().map(|packet| packet.data.len()).sum();
+        let written_bytes: usize = returned_batch.iter().map(|packet| packet.reserved).sum();
         decrement_pending_bytes(&ctx.pending_bytes, written_bytes);
 
         // The frame is in the `BufWriter`
-        // `Framed` releases now
-        // `Flushed` waits for the TCP flush
+        state.unflushed = true;
         for packet in returned_batch {
-            match packet.completion {
-                Some(Completion::Framed(completion)) => {
-                    let _ = completion.send(());
-                }
-                Some(Completion::Flushed(completion)) => on_flush.push(completion),
-                None => {}
-            }
+            complete(packet.completion, &mut state.on_flush);
         }
     }
 
@@ -405,10 +687,10 @@ enum WriteOutcome<W: AsyncWrite + Unpin> {
 async fn write_or_close<W: AsyncWrite + Unpin + Send + 'static>(
     writer: TCPNetworkEncoder<W>,
     packets: VecDeque<FramePacket>,
-    on_flush: &mut Vec<oneshot::Sender<()>>,
+    state: &mut FlushState,
     ctx: &WriterCtx,
 ) -> WriteOutcome<W> {
-    let write = write_queued_frames(writer, packets, on_flush, ctx);
+    let write = write_queued_frames(writer, packets, state, ctx);
     tokio::pin!(write);
     tokio::select! {
         biased;
@@ -424,18 +706,20 @@ async fn write_or_close<W: AsyncWrite + Unpin + Send + 'static>(
     }
 }
 
-pub async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 'static>(
+pub(super) async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 'static>(
     mut packet_receiver: UnboundedReceiver<OutgoingPacket>,
     mut writer: TCPNetworkEncoder<W>,
     close_token: CancellationToken,
     suspend_flushing: Arc<AtomicBool>,
     pending_bytes: Arc<AtomicUsize>,
     id: u64,
+    in_transform: Arc<AtomicBool>,
 ) {
     let ctx = WriterCtx {
         close_token,
         suspend_flushing,
         pending_bytes,
+        in_transform,
         id,
     };
     let mut state = FlushState::new();
@@ -463,10 +747,9 @@ pub async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 'static>(
             drain_until_barrier(first, &mut packet_receiver);
 
         if !packets_to_frame.is_empty() {
-            match write_or_close(writer, packets_to_frame, &mut state.on_flush, &ctx).await {
+            match write_or_close(writer, packets_to_frame, &mut state, &ctx).await {
                 WriteOutcome::Open(returned) => writer = returned,
                 WriteOutcome::Closing(returned, deadline) => {
-                    state.unflushed = true;
                     drain_on_close(packet_receiver, returned, state, &ctx, deadline).await;
                     return;
                 }
@@ -475,7 +758,6 @@ pub async fn run_outgoing_packet_writer<W: AsyncWrite + Unpin + Send + 'static>(
                     return;
                 }
             }
-            state.unflushed = true;
         }
 
         if state.should_flush_now(flush_request, disconnected, &ctx) {
@@ -513,15 +795,9 @@ async fn drain_on_close<W: AsyncWrite + Unpin + Send + 'static>(
     // Stalled peer give up like `kick_explicit`.
     let _ = tokio::time::timeout_at(deadline, async move {
         if !packets.is_empty() {
-            writer = write_queued_frames(writer, packets, &mut state.on_flush, ctx).await?;
-            state.unflushed = true;
+            writer = write_queued_frames(writer, packets, &mut state, ctx).await?;
         }
-        if state.unflushed && writer.flush().await.is_ok() {
-            for completion in state.on_flush.drain(..) {
-                let _ = completion.send(());
-            }
-        }
-        Some(())
+        state.flush_pending(&mut writer, ctx).await.ok()
     })
     .await;
 }
@@ -678,6 +954,7 @@ mod tests {
             suspend,
             Arc::new(AtomicUsize::new(0)),
             0,
+            Arc::new(AtomicBool::new(false)),
         )
         .await;
     }
@@ -695,6 +972,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
             0,
+            Arc::new(AtomicBool::new(false)),
         ))
     }
 
@@ -706,6 +984,543 @@ mod tests {
         close: CancellationToken,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(run_writer(rx, writes, flushes, suspend, close))
+    }
+
+    fn transform(packet: Option<&'static [u8]>, extras: &'static [&'static [u8]]) -> Transform {
+        Box::new(move |_| {
+            Box::pin(async move {
+                // A plugin call yields to the runtime before it answers.
+                tokio::task::yield_now().await;
+                Transformed {
+                    packet: packet.map(Bytes::from_static),
+                    extras: extras
+                        .iter()
+                        .map(|extra| Bytes::from_static(extra))
+                        .collect(),
+                }
+            })
+        })
+    }
+
+    #[tokio::test]
+    async fn transforms_rewrite_packets_in_queue_order_before_framing() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pending = Arc::new(AtomicUsize::new(3));
+
+        tx.send(packet(1).with_transform(Some(transform(Some(&[9]), &[]))))
+            .unwrap();
+        tx.send(packet(2)).unwrap();
+        tx.send(packet(3).with_transform(Some(transform(Some(&[7]), &[]))))
+            .unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        // Each frame is a length prefix and the packet.
+        assert_eq!(*writes.lock().unwrap(), vec![1, 9, 1, 2, 1, 7]);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_stalled_transform_leaves_the_completed_prefix_ready_to_flush() {
+        for (explicit_flush, close_while_stalled) in [(true, false), (false, false), (false, true)]
+        {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let flushes = Arc::new(AtomicUsize::new(0));
+            let close = CancellationToken::new();
+            let in_transform = Arc::new(AtomicBool::new(false));
+            let (framed_tx, mut framed_rx) = oneshot::channel();
+            let (entered_tx, entered_rx) = oneshot::channel();
+            let (release_tx, release_rx) = oneshot::channel();
+
+            tx.send(
+                OutgoingPacket::high_priority(Bytes::from_static(&[1]), framed_tx)
+                    .with_transform(Some(transform(Some(&[1]), &[&[5]]))),
+            )
+            .unwrap();
+            let mut flushed = if explicit_flush {
+                let (flushed_tx, flushed_rx) = oneshot::channel();
+                tx.send(OutgoingPacket::flushed(
+                    Bytes::from_static(&[2]),
+                    flushed_tx,
+                ))
+                .unwrap();
+                Some(flushed_rx)
+            } else {
+                tx.send(packet(2)).unwrap();
+                None
+            };
+            tx.send(packet(3).with_transform(Some(Box::new(move |data| {
+                Box::pin(async move {
+                    let _ = entered_tx.send(());
+                    let _ = release_rx.await;
+                    Transformed {
+                        packet: Some(data),
+                        extras: vec![Bytes::from_static(&[6])],
+                    }
+                })
+            }))))
+            .unwrap();
+            tx.send(OutgoingPacket::Flush).unwrap();
+            tx.send(packet(4)).unwrap();
+            drop(tx);
+
+            let writer = tokio::spawn(run_outgoing_packet_writer(
+                rx,
+                TCPNetworkEncoder::new(tokio::io::BufWriter::new(RecordingWriter {
+                    writes: writes.clone(),
+                    flushes: flushes.clone(),
+                })),
+                close.clone(),
+                Arc::new(AtomicBool::new(true)),
+                Arc::new(AtomicUsize::new(4)),
+                0,
+                in_transform.clone(),
+            ));
+
+            entered_rx.await.unwrap();
+            assert_eq!(framed_rx.try_recv(), Ok(true));
+            assert!(in_transform.load(Ordering::Acquire));
+            if let Some(flushed) = &mut flushed {
+                assert_eq!(flushed.try_recv(), Ok(true));
+                assert_eq!(writes.lock().unwrap().as_slice(), &[1, 1, 1, 5, 1, 2]);
+            } else {
+                assert!(writes.lock().unwrap().is_empty());
+            }
+
+            if close_while_stalled {
+                close.cancel();
+            } else {
+                release_tx.send(()).unwrap();
+            }
+            writer.await.unwrap();
+            assert!(!in_transform.load(Ordering::Acquire));
+
+            let expected: &[u8] = if close_while_stalled {
+                &[1, 1, 1, 5, 1, 2]
+            } else {
+                &[1, 1, 1, 5, 1, 2, 1, 3, 1, 6, 1, 4]
+            };
+            assert_eq!(writes.lock().unwrap().as_slice(), expected);
+            assert_eq!(
+                flushes.load(Ordering::SeqCst),
+                if close_while_stalled {
+                    1
+                } else {
+                    2 + usize::from(explicit_flush)
+                }
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn dropped_packet_releases_its_bytes_and_completes() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pending = Arc::new(AtomicUsize::new(3));
+        let (done_tx, done_rx) = oneshot::channel();
+
+        tx.send(packet(1)).unwrap();
+        let cancelled = transform(None, &[]);
+        tx.send(
+            OutgoingPacket::flushed(Bytes::from_static(&[2]), done_tx)
+                .with_transform(Some(cancelled)),
+        )
+        .unwrap();
+        tx.send(packet(3)).unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert_eq!(*writes.lock().unwrap(), vec![1, 1, 1, 3]);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+        assert_eq!(
+            done_rx.await,
+            Ok(false),
+            "a dropped packet must still complete, as not written"
+        );
+    }
+
+    #[tokio::test]
+    async fn chunk_data_and_end_require_their_batch_start() {
+        for keep_start in [false, true] {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let pending = Arc::new(AtomicUsize::new(4));
+            let start = Arc::new(ChunkBatch::new(false));
+            let (chunk_tx, chunk_rx) = oneshot::channel();
+            let (end_tx, end_rx) = oneshot::channel();
+
+            tx.send(
+                packet(1)
+                    .with_transform(Some(transform(keep_start.then_some(&[1]), &[&[5]])))
+                    .with_chunk_batch(ChunkBatchPacket::Start(start.clone())),
+            )
+            .unwrap();
+            tx.send(OutgoingPacket::Flush).unwrap();
+            tx.send(
+                OutgoingPacket::high_priority(Bytes::from_static(&[2]), chunk_tx)
+                    .with_transform(Some(transform(Some(&[2]), &[&[6]])))
+                    .with_chunk_batch(ChunkBatchPacket::Chunk(start.clone())),
+            )
+            .unwrap();
+            tx.send(
+                OutgoingPacket::high_priority(Bytes::from_static(&[3]), end_tx)
+                    .with_chunk_batch(ChunkBatchPacket::End(start, 1)),
+            )
+            .unwrap();
+            tx.send(packet(4)).unwrap();
+            drop(tx);
+
+            run_outgoing_packet_writer(
+                rx,
+                TCPNetworkEncoder::new(RecordingWriter {
+                    writes: writes.clone(),
+                    flushes: Arc::new(AtomicUsize::new(0)),
+                }),
+                CancellationToken::new(),
+                Arc::new(AtomicBool::new(false)),
+                pending.clone(),
+                0,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+
+            let expected = if keep_start {
+                vec![1, 1, 1, 5, 1, 2, 1, 6, 1, 3, 1, 4]
+            } else {
+                vec![1, 5, 1, 4]
+            };
+            assert_eq!(*writes.lock().unwrap(), expected);
+            assert_eq!(chunk_rx.await, Ok(keep_start));
+            assert_eq!(end_rx.await, Ok(keep_start));
+            assert_eq!(pending.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn batch_end_counts_only_chunks_the_writer_keeps() {
+        use pumpkin_data::packet::clientbound::play::CHUNK_BATCH_FINISHED;
+
+        for keep_second_chunk in [false, true] {
+            let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+            let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+            let batch = Arc::new(ChunkBatch::new(true));
+            let end = serialize_packet(&CChunkBatchEnd::new(2), &CURRENT_MC_VERSION).unwrap();
+            let pending = Arc::new(AtomicUsize::new(3 + end.len()));
+            let expected_count = u8::from(keep_second_chunk);
+            let end_id = CHUNK_BATCH_FINISHED.0 as u8;
+
+            tx.send(packet(1)).unwrap();
+            tx.send(
+                packet(2)
+                    .with_transform(Some(transform(None, &[])))
+                    .with_chunk_batch(ChunkBatchPacket::Chunk(batch.clone())),
+            )
+            .unwrap();
+            tx.send(OutgoingPacket::Flush).unwrap();
+            tx.send(
+                packet(3)
+                    .with_transform(Some(transform(keep_second_chunk.then_some(&[3]), &[])))
+                    .with_chunk_batch(ChunkBatchPacket::Chunk(batch.clone())),
+            )
+            .unwrap();
+            tx.send(
+                OutgoingPacket::normal(end)
+                    .with_chunk_batch(ChunkBatchPacket::End(batch, 2))
+                    .with_transform(Some(Box::new(move |data| {
+                        Box::pin(async move {
+                            assert_eq!(data.as_ref(), &[end_id, expected_count]);
+                            Transformed {
+                                packet: Some(data),
+                                extras: Vec::new(),
+                            }
+                        })
+                    }))),
+            )
+            .unwrap();
+            drop(tx);
+
+            run_outgoing_packet_writer(
+                rx,
+                TCPNetworkEncoder::new(RecordingWriter {
+                    writes: writes.clone(),
+                    flushes: Arc::new(AtomicUsize::new(0)),
+                }),
+                CancellationToken::new(),
+                Arc::new(AtomicBool::new(false)),
+                pending.clone(),
+                0,
+                Arc::new(AtomicBool::new(false)),
+            )
+            .await;
+
+            let mut expected = vec![1, 1];
+            if keep_second_chunk {
+                expected.extend([1, 3]);
+            }
+            expected.extend([2, end_id, expected_count]);
+            assert_eq!(*writes.lock().unwrap(), expected);
+            assert_eq!(pending.load(Ordering::SeqCst), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn extra_packets_follow_their_packet_even_when_it_is_dropped() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pending = Arc::new(AtomicUsize::new(3));
+
+        tx.send(packet(1).with_transform(Some(transform(Some(&[1]), &[&[5]]))))
+            .unwrap();
+        tx.send(packet(2).with_transform(Some(transform(None, &[&[6]]))))
+            .unwrap();
+        tx.send(packet(3)).unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert_eq!(*writes.lock().unwrap(), vec![1, 1, 1, 5, 1, 6, 1, 3]);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn extra_packets_over_the_buffer_limit_close_the_connection() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // The queued packet's byte fills the buffer.
+        let pending = Arc::new(AtomicUsize::new(MAX_PENDING_BYTES));
+        let close = CancellationToken::new();
+        let (done_tx, done_rx) = oneshot::channel();
+
+        tx.send(
+            OutgoingPacket::high_priority(Bytes::from_static(&[1]), done_tx)
+                .with_transform(Some(transform(Some(&[1]), &[&[5], &[6]]))),
+        )
+        .unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            close.clone(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert!(close.is_cancelled(), "overflow closes the connection");
+        assert_eq!(*writes.lock().unwrap(), vec![1, 1]);
+        assert_eq!(pending.load(Ordering::SeqCst), MAX_PENDING_BYTES - 1);
+        assert_eq!(done_rx.await, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn bigger_replacement_over_the_buffer_limit_closes_the_connection() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        // The queued packet's byte fills the buffer; its replacement is two bytes.
+        let pending = Arc::new(AtomicUsize::new(MAX_PENDING_BYTES));
+        let close = CancellationToken::new();
+        let (done_tx, done_rx) = oneshot::channel();
+
+        tx.send(
+            OutgoingPacket::high_priority(Bytes::from_static(&[1]), done_tx)
+                .with_transform(Some(transform(Some(&[1, 2]), &[]))),
+        )
+        .unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            close.clone(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert!(close.is_cancelled(), "overflow closes the connection");
+        assert!(writes.lock().unwrap().is_empty());
+        assert_eq!(pending.load(Ordering::SeqCst), MAX_PENDING_BYTES - 1);
+        assert_eq!(done_rx.await, Ok(false));
+    }
+
+    #[tokio::test]
+    async fn bigger_replacement_is_counted_until_written() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let writes = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let pending = Arc::new(AtomicUsize::new(1));
+
+        tx.send(packet(1).with_transform(Some(transform(Some(&[1, 2, 3]), &[]))))
+            .unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: writes.clone(),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            pending.clone(),
+            0,
+            Arc::new(AtomicBool::new(false)),
+        )
+        .await;
+
+        assert_eq!(*writes.lock().unwrap(), vec![3, 1, 2, 3]);
+        assert_eq!(pending.load(Ordering::SeqCst), 0);
+    }
+
+    #[tokio::test]
+    async fn a_send_sees_its_own_packet_cancelled_while_the_writer_runs_it() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let in_transform = Arc::new(AtomicBool::new(false));
+        let (started_tx, started_rx) = oneshot::channel::<()>();
+        let (release_tx, release_rx) = oneshot::channel::<()>();
+
+        // Read before queueing, as `send_and_wait` does.
+        let reentrant = in_transform.load(Ordering::Acquire);
+        let (done_tx, done_rx) = oneshot::channel();
+        tx.send(
+            OutgoingPacket::high_priority(Bytes::from_static(&[1]), done_tx).with_transform(Some(
+                Box::new(move |_| {
+                    Box::pin(async move {
+                        let _ = started_tx.send(());
+                        let _ = release_rx.await;
+                        Transformed {
+                            packet: None,
+                            extras: Vec::new(),
+                        }
+                    })
+                }),
+            )),
+        )
+        .unwrap();
+        drop(tx);
+
+        let writer = tokio::spawn(run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: Arc::new(std::sync::Mutex::new(Vec::new())),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(1)),
+            0,
+            in_transform.clone(),
+        ));
+
+        // The writer is now running this packet's own transform.
+        started_rx.await.unwrap();
+        assert!(in_transform.load(Ordering::Acquire));
+        let wait = tokio::spawn(wait_for_write(reentrant, done_rx));
+        release_tx.send(()).unwrap();
+
+        assert_eq!(
+            wait.await.unwrap(),
+            Ok(false),
+            "the cancel reaches the caller"
+        );
+        writer.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_send_from_a_running_handler_does_not_wait_on_the_writer() {
+        let (_done_tx, done_rx) = oneshot::channel();
+        // Queued while the writer runs a transform: never completed until it returns.
+        let written = tokio::time::timeout(Duration::from_secs(1), wait_for_write(true, done_rx))
+            .await
+            .expect("must not wait on the writer");
+        assert_eq!(written, Ok(true));
+    }
+
+    #[tokio::test]
+    async fn writer_flags_a_running_transform() {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let in_transform = Arc::new(AtomicBool::new(false));
+        let seen = Arc::new(AtomicBool::new(false));
+
+        let (flag, seen_in) = (in_transform.clone(), seen.clone());
+        tx.send(packet(1).with_transform(Some(Box::new(move |_| {
+            Box::pin(async move {
+                seen_in.store(flag.load(Ordering::Acquire), Ordering::Release);
+                Transformed {
+                    packet: Some(Bytes::from_static(&[1])),
+                    extras: Vec::new(),
+                }
+            })
+        }))))
+        .unwrap();
+        drop(tx);
+
+        run_outgoing_packet_writer(
+            rx,
+            TCPNetworkEncoder::new(RecordingWriter {
+                writes: Arc::new(std::sync::Mutex::new(Vec::new())),
+                flushes: Arc::new(AtomicUsize::new(0)),
+            }),
+            CancellationToken::new(),
+            Arc::new(AtomicBool::new(false)),
+            Arc::new(AtomicUsize::new(1)),
+            0,
+            in_transform.clone(),
+        )
+        .await;
+
+        assert!(seen.load(Ordering::Acquire), "set while the transform runs");
+        assert!(!in_transform.load(Ordering::Acquire), "cleared after it");
     }
 
     #[tokio::test(start_paused = true)]
@@ -840,6 +1655,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
             0,
+            Arc::new(AtomicBool::new(false)),
         ));
 
         let (done_tx, done_rx) = oneshot::channel();
@@ -881,6 +1697,7 @@ mod tests {
             Arc::new(AtomicBool::new(false)),
             Arc::new(AtomicUsize::new(0)),
             0,
+            Arc::new(AtomicBool::new(false)),
         ));
 
         let (done_tx, mut done_rx) = oneshot::channel();
