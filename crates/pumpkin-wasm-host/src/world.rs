@@ -1190,6 +1190,17 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         Ok(())
     }
 
+    fn get_biome_raw_id(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<u8>> {
+        Ok(self
+            .get(&world)?
+            .level
+            .get_rough_biome_id(&BlockPos::new(pos.x, pos.y, pos.z)))
+    }
+
     fn get_biome(
         &mut self,
         world: Resource<World>,
@@ -2048,7 +2059,9 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
         if !generate && !world.level.is_chunk_generated(pos).await {
             return Ok(None);
         }
-        let chunk = world.level.get_or_fetch_chunk(pos, Arc::clone).await;
+        let Some(chunk) = world.level.try_get_or_fetch_chunk(pos, Arc::clone).await else {
+            return Ok(None);
+        };
         let res = accessor.add_res((world, Arc::downgrade(&chunk)))?;
         Ok(Some(res))
     }
@@ -2061,7 +2074,11 @@ impl pumpkin::plugin::world::HostWorldWithStore<PluginHostState> for HasSelf<Plu
     ) -> wasmtime::Result<Resource<WitChunk>> {
         let world = accessor.with(|mut host| world_from_state(host.get(), &world))?;
         let pos = pumpkin_util::math::vector2::Vector2::new(x, z);
-        let chunk = world.level.get_or_fetch_chunk(pos, Arc::clone).await;
+        let chunk = world
+            .level
+            .try_get_or_fetch_chunk(pos, Arc::clone)
+            .await
+            .ok_or_else(|| wasmtime::Error::msg("chunk could not be loaded"))?;
         accessor.add_res((world, Arc::downgrade(&chunk)))
     }
 
@@ -2550,6 +2567,16 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
         Ok(())
     }
 
+    fn get_biome_raw_id(
+        &mut self,
+        chunk: Resource<WitChunk>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<u8>> {
+        Ok(loaded_chunk_data(self, &chunk)?
+            .section
+            .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize))
+    }
+
     fn get_biome(
         &mut self,
         chunk: Resource<WitChunk>,
@@ -2560,8 +2587,8 @@ impl pumpkin::plugin::world::HostChunk for PluginHostState {
             .section
             .get_rough_biome_absolute_y(pos.x as usize, pos.y, pos.z as usize)
             .unwrap_or(0);
-        let biome = pumpkin_data::biome::Biome::from_id(id)
-            .unwrap_or(&pumpkin_data::biome::Biome::THE_VOID);
+        let biome =
+            pumpkin_data::biome::Biome::from_id(id).unwrap_or(&pumpkin_data::biome::Biome::PLAINS);
 
         Self::get_wit_biome(biome)
     }

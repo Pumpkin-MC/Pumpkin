@@ -771,7 +771,11 @@ interface %world {
 
         /// Gets the biome at the specified position relative to the chunk.
         /// X and Z must be in the range [0, 15].
+        /// Custom biomes use plains for vanilla-only gameplay and enum lookups.
         get-biome: func(pos: block-pos) -> biome;
+
+        /// Returns the actual network ID, including custom biomes, when loaded.
+        get-biome-raw-id: func(pos: block-pos) -> option<u8>;
 
         /// Sets the 4x4x4 biome cell containing the specified position relative to the chunk.
         /// X and Z must be in the range [0, 15].
@@ -1105,7 +1109,11 @@ interface %world {
         set-block-light: func(pos: block-pos, level: u8);
 
         /// Returns the biome at the specified position.
+        /// Custom biomes use plains for vanilla-only gameplay and enum lookups.
         get-biome: func(pos: block-pos) -> biome;
+
+        /// Returns the actual network ID, including custom biomes, when loaded.
+        get-biome-raw-id: func(pos: block-pos) -> option<u8>;
 
         /// Sets the 4x4x4 biome cell containing the specified position (if the chunk is loaded).
         set-biome: func(pos: block-pos, biome: biome);

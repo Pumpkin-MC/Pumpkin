@@ -1095,6 +1095,33 @@ impl GenerationSchedule {
             }
             false
         });
+
+        if self.waiting_for_biomes.is_empty()
+            || !crate::biome::custom::startup_complete()
+            || !self.listener.has_pending_requests()
+        {
+            return;
+        }
+        // Keep the saved chunks parked for a later registration. Release requests for
+        // them and their dependants without making the scheduler generate replacements.
+        let mut pending: Vec<_> = self.waiting_for_biomes.keys().copied().collect();
+        let mut seen = HashSetType::default();
+        let mut blocked = HashSetType::default();
+        while let Some(task) = pending.pop() {
+            let Some(node) = self.graph.nodes.get(task) else {
+                continue;
+            };
+            if !seen.insert(task) {
+                continue;
+            }
+            blocked.insert(node.pos);
+            let mut edge = node.edge;
+            while let Some(next) = self.graph.edges.get(edge) {
+                pending.push(next.to);
+                edge = next.next;
+            }
+        }
+        self.listener.cancel_blocked(&blocked);
     }
 
     fn drop_node(&mut self, node: NodeKey) {
@@ -1767,7 +1794,11 @@ impl GenerationSchedule {
                         debug_assert!(self.debug_check());
                     }
                     debug_assert_eq!(self.running_task_count, 0);
-                    if self.resort_work(self.send_level.wait_and_get(level)) {
+                    let changes = self.send_level.wait_and_get(level);
+                    if matches!(changes, (None, None)) {
+                        level.world_gen().trim_idle_workers();
+                    }
+                    if self.resort_work(changes) {
                         self.check_waiting_tasks();
                     }
                 }

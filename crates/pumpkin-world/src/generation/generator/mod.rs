@@ -42,6 +42,8 @@ pub struct FlatLayer {
 pub trait CustomChunkGenerator: Send + Sync {
     fn dimension(&self) -> &Dimension;
     fn seed(&self) -> u64;
+    /// Drop spare instances when the generation queue has stayed idle.
+    fn trim_idle_workers(&self) {}
     fn default_block(&self) -> &'static BlockState {
         pumpkin_data::Block::AIR.default_state
     }
@@ -745,6 +747,21 @@ impl WorldGenerator {
         }
     }
 
+    pub(crate) fn trim_idle_workers(&self) {
+        match self {
+            Self::Custom(worker) => worker.trim_idle_workers(),
+            Self::Hybrid(hybrid) => {
+                if let Some(base) = &hybrid.base {
+                    base.trim_idle_workers();
+                }
+                for overlay in &hybrid.overlays {
+                    overlay.generator.trim_idle_workers();
+                }
+            }
+            _ => {}
+        }
+    }
+
     /// The vanilla generator of a noise or hybrid world, to share when the world gets a new one.
     #[must_use]
     pub fn vanilla(&self) -> Option<&Arc<VanillaGenerator>> {
@@ -1134,6 +1151,30 @@ mod tests {
         assert!(mixed.carvers.is_skip());
         assert!(mixed.features.is_custom());
         assert!(mixed.vanilla_structures);
+    }
+
+    #[test]
+    fn worldgen_snapshot_only_copies_edited_sections() {
+        use crate::generation::proto_chunk::WorldgenPhaseSnapshot;
+        let generator = WorldGenerator::Noise(Arc::new(VanillaGenerator::new(
+            Seed(0),
+            Dimension::OVERWORLD,
+        )));
+        let mut chunk = ProtoChunk::new(0, 0, &generator);
+        let stone = pumpkin_data::Block::STONE.default_state;
+        let air = pumpkin_data::Block::AIR.default_state;
+        chunk.set_block_state(0, 80, 0, stone);
+        let mut snapshot = WorldgenPhaseSnapshot::new(&chunk);
+        snapshot.set_block_state(&mut chunk, 0, 80, 0, air);
+        snapshot.set_block_state(&mut chunk, 1, 80, 0, stone);
+        snapshot.set_block_state(&mut chunk, 0, 160, 0, stone);
+        assert_eq!(snapshot.sections.iter().flatten().count(), 1);
+        snapshot.restore(&mut chunk, None);
+        assert_eq!(chunk.top_block_height_exclusive(0, 0), 81);
+        let bottom = i32::from(chunk.bottom_y());
+        assert_eq!(chunk.get_block_state_raw(0, 80 - bottom, 0), stone.id);
+        assert_eq!(chunk.get_block_state_raw(1, 80 - bottom, 0), air.id);
+        assert_eq!(chunk.get_block_state_raw(0, 160 - bottom, 0), air.id);
     }
 
     #[test]

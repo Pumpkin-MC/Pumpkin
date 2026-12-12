@@ -206,6 +206,16 @@ impl DynamicRegistryManager {
             }
         }
 
+        if let Some(biomes) = reg_guard.get("minecraft:worldgen/biome") {
+            pumpkin_world::biome::custom::replace(biomes.entries.iter().enumerate().filter_map(
+                |(index, entry)| {
+                    let id = u8::try_from(index).ok()?;
+                    pumpkin_data::biome::Biome::from_id(id)
+                        .is_none()
+                        .then_some((id, entry.entry_id.as_str()))
+                },
+            ));
+        }
         publish(custom_registries);
     }
 
@@ -255,6 +265,11 @@ impl DynamicRegistryManager {
         )
         .ok_or(RegisterEntryError::RawIdLimit)?;
 
+        if reg_id == "minecraft:worldgen/biome"
+            && let Ok(id) = u8::try_from(raw_id)
+        {
+            pumpkin_world::biome::custom::register(id, &normalized_entry);
+        }
         self.has_runtime_entries.store(true, Ordering::Relaxed);
         Ok(raw_id)
     }

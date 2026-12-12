@@ -478,7 +478,7 @@ impl SurfacePainter {
     }
 
     /// Places snow layers above `snow_y` on sky-exposed dry surfaces and freezes sky-exposed
-    /// `water_state` at `sea_level` into `ice_state` when `sea_level >= snow_y`, writing everything
+    /// `water_state` at `sea_level - 1` into `ice_state` when exposed above the snow line, writing everything
     /// in a single `set_blocks_batch` call.
     ///
     /// `heights` must be solid terrain heights (e.g. noise heights or `HeightmapKind::OceanFloor`).
@@ -501,7 +501,8 @@ impl SurfacePainter {
         // Sky exposure is checked per candidate column: the host scans one column per
         // `get_top_y_by_kind` call but all 256 for a full heightmap read.
         let sky_exposed = |x, z, y| chunk.get_top_y_by_kind(x, z, HeightmapKind::WorldSurface) == y;
-        let can_freeze = sea_level >= snow_y && sea_level >= min_y && sea_level <= max_y;
+        let water_y = sea_level.saturating_sub(1);
+        let can_freeze = water_y >= snow_y && water_y >= min_y && water_y <= max_y;
         let mut sea_section: Option<SectionWriter> = None;
         let mut entries = Vec::with_capacity(256);
 
@@ -513,14 +514,13 @@ impl SurfacePainter {
                     if sky_exposed(x, z, h) {
                         entries.push(BlockEntry::new(x, h.saturating_add(1), z, snow_layer));
                     }
-                } else if h < sea_level && can_freeze {
+                } else if h < water_y && can_freeze {
                     let sec = sea_section.get_or_insert_with(|| {
-                        SectionWriter::from_chunk(chunk, sea_level.div_euclid(16))
+                        SectionWriter::from_chunk(chunk, water_y.div_euclid(16))
                     });
-                    if sec.get(x, local_y(sea_level), z) == water_state
-                        && sky_exposed(x, z, sea_level)
+                    if sec.get(x, local_y(water_y), z) == water_state && sky_exposed(x, z, water_y)
                     {
-                        entries.push(BlockEntry::new(x, sea_level, z, ice_state));
+                        entries.push(BlockEntry::new(x, water_y, z, ice_state));
                     }
                 }
             }

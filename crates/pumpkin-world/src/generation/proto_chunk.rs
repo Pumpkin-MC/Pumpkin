@@ -191,13 +191,17 @@ pub struct ProtoChunk {
 
 /// The chunk state a Wasm phase can change, including any vanilla work it delegates to.
 pub struct WorldgenPhaseSnapshot {
-    blocks: Vec<BlockStateId>,
+    pub(super) sections: Vec<Option<Box<[BlockStateId]>>>,
     biomes: Box<[u8]>,
     heightmaps: [[i16; CHUNK_AREA]; 6],
     stage: StagedChunkEnum,
     block_entity_count: usize,
     entity_count: usize,
     fluid_tick_count: usize,
+    vanilla_cache: Option<VanillaPhaseCache>,
+}
+
+struct VanillaPhaseCache {
     surface_height_cache: FxHashMap<u64, i32>,
     aquifer_sampler: Option<Box<crate::generation::noise::aquifer_sampler::WorldAquiferSampler>>,
 }
@@ -216,7 +220,7 @@ impl WorldgenPhaseSnapshot {
     #[must_use]
     pub fn new(chunk: &ProtoChunk) -> Self {
         Self {
-            blocks: chunk.flat_block_map.clone(),
+            sections: vec![None; chunk.flat_block_map.len() / BlockPalette::VOLUME],
             biomes: chunk.flat_biome_map.clone(),
             heightmaps: [
                 chunk.flat_surface_height_map,
@@ -230,9 +234,42 @@ impl WorldgenPhaseSnapshot {
             block_entity_count: chunk.pending_block_entities.len(),
             entity_count: chunk.pending_structure_entities.len(),
             fluid_tick_count: chunk.fluid_ticks.len(),
+            vanilla_cache: None,
+        }
+    }
+
+    // New sections only need truncating. Copy existing sections once, on their first edit.
+    fn save_section(&mut self, chunk: &ProtoChunk, index: usize) {
+        if let Some(saved) = self.sections.get_mut(index)
+            && saved.is_none()
+        {
+            let start = index * BlockPalette::VOLUME;
+            *saved = Some(chunk.flat_block_map[start..start + BlockPalette::VOLUME].into());
+        }
+    }
+
+    pub fn set_block_state(
+        &mut self,
+        chunk: &mut ProtoChunk,
+        x: i32,
+        y: i32,
+        z: i32,
+        state: &BlockState,
+    ) {
+        let local_y = y - i32::from(chunk.bottom_y());
+        self.save_section(chunk, (local_y >> 4) as usize);
+        chunk.set_block_state(x, y, z, state);
+    }
+
+    /// A delegated vanilla phase can edit any section and consumes the generation caches.
+    pub fn before_vanilla(&mut self, chunk: &ProtoChunk) {
+        for index in 0..self.sections.len() {
+            self.save_section(chunk, index);
+        }
+        self.vanilla_cache = Some(VanillaPhaseCache {
             surface_height_cache: chunk.surface_height_cache.clone(),
             aquifer_sampler: chunk.aquifer_sampler.clone(),
-        }
+        });
     }
 
     /// Records vanilla writes so a trap can discard guest edits without repeating decoration.
@@ -252,7 +289,20 @@ impl WorldgenPhaseSnapshot {
 
     /// Restores the checkpoint and retains any already completed vanilla decoration.
     pub fn restore(self, chunk: &mut ProtoChunk, vanilla: Option<VanillaFeatureEdits>) {
-        chunk.flat_block_map = self.blocks;
+        chunk
+            .flat_block_map
+            .truncate(self.sections.len() * BlockPalette::VOLUME);
+        for (dest, saved) in chunk
+            .flat_block_map
+            .as_chunks_mut::<{ BlockPalette::VOLUME }>()
+            .0
+            .iter_mut()
+            .zip(self.sections)
+        {
+            if let Some(blocks) = saved {
+                dest.copy_from_slice(&blocks);
+            }
+        }
         chunk.flat_biome_map = self.biomes;
         [
             chunk.flat_surface_height_map,
@@ -268,8 +318,10 @@ impl WorldgenPhaseSnapshot {
             .truncate(self.block_entity_count);
         chunk.pending_structure_entities.truncate(self.entity_count);
         chunk.fluid_ticks.truncate(self.fluid_tick_count);
-        chunk.surface_height_cache = self.surface_height_cache;
-        chunk.aquifer_sampler = self.aquifer_sampler;
+        if let Some(cache) = self.vanilla_cache {
+            chunk.surface_height_cache = cache.surface_height_cache;
+            chunk.aquifer_sampler = cache.aquifer_sampler;
+        }
 
         if let Some(vanilla) = vanilla {
             if chunk.flat_surface_wg_height_map[0] == i16::MIN {

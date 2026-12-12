@@ -785,16 +785,27 @@ impl Level {
         pos: Vector2<i32>,
         f: F,
     ) -> R {
-        // Check if already in memory
+        // Preserve the infallible API without publishing or saving a replacement chunk.
+        self.try_get_or_fetch_chunk(pos, &f)
+            .await
+            .unwrap_or_else(|| f(&ChunkData::empty_sync(pos.x, pos.y)))
+    }
+
+    /// Returns None if a saved chunk cannot load, for example when its biome is unavailable.
+    pub async fn try_get_or_fetch_chunk<R, F: Fn(&SyncChunk) -> R>(
+        self: &Arc<Self>,
+        pos: Vector2<i32>,
+        f: F,
+    ) -> Option<R> {
         if let Some(res) = self.read_chunk_sync(&pos, &f) {
-            return res;
+            return Some(res);
         }
-        let chunk = self.fetch_chunk(pos).await;
+        let chunk = self.fetch_chunk(pos).await?;
         if self.loaded_chunks.insert(pos, chunk.clone()).is_none() {
             self.loaded_chunk_changes
                 .push(LoadedChunkChange::Loaded(pos));
         }
-        f(&chunk)
+        Some(f(&chunk))
     }
 
     /// Returns whether the chunk at `pos` is currently loaded in memory or exists on disk.
@@ -825,7 +836,7 @@ impl Level {
         std::iter::from_fn(|| self.loaded_chunk_changes.pop())
     }
 
-    async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> SyncChunk {
+    async fn fetch_chunk(self: &Arc<Self>, pos: Vector2<i32>) -> Option<SyncChunk> {
         let recv = self.chunk_listener.add_single_chunk_listener(pos);
 
         {
@@ -837,9 +848,7 @@ impl Level {
             lock.send_change();
         };
 
-        let chunk = recv
-            .await
-            .unwrap_or_else(|_| ChunkData::empty_sync(pos.x, pos.y));
+        let chunk = recv.await.ok();
 
         {
             let mut lock = self
@@ -1083,6 +1092,13 @@ impl Level {
     }
 
     pub fn get_rough_biome(&self, position: &BlockPos) -> &'static Biome {
+        self.get_rough_biome_id(position)
+            .map_or(&Biome::THE_VOID, |id| {
+                Biome::from_id(id).unwrap_or(&Biome::PLAINS)
+            })
+    }
+
+    pub fn get_rough_biome_id(&self, position: &BlockPos) -> Option<u8> {
         let (chunk_coordinate, relative) = position.chunk_and_chunk_relative_position();
         let id = self.read_chunk_sync(&chunk_coordinate, |chunk| {
             chunk.section.get_rough_biome_absolute_y(
@@ -1091,7 +1107,7 @@ impl Level {
                 relative.z as usize,
             )
         });
-        Biome::from_id(id.flatten().unwrap_or(0)).unwrap_or(&Biome::THE_VOID)
+        id.flatten()
     }
 
     pub fn with_structure_spawn_bounds<R>(
@@ -1328,7 +1344,7 @@ mod tests {
         level.chunk_saver.flush_all().await;
 
         custom::register(old_id, "pumpkin_test:late_pump_reused_id");
-        let chunk = level.get_or_fetch_chunk(pos, Arc::clone);
+        let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);
         tokio::pin!(chunk);
         assert!(
             tokio::time::timeout(Duration::from_millis(300), &mut chunk)
@@ -1336,10 +1352,22 @@ mod tests {
                 .is_err()
         );
 
+        custom::finish_startup();
+        assert!(
+            tokio::time::timeout(Duration::from_secs(5), &mut chunk)
+                .await
+                .expect("a missing plugin must not keep a force ticket alive")
+                .is_none()
+        );
+        assert!(!level.is_chunk_loaded(&pos));
+
         custom::register(new_id, name);
-        let loaded = tokio::time::timeout(Duration::from_secs(5), &mut chunk)
-            .await
-            .expect("saved chunk loads after its biome is registered");
+        let loaded = tokio::time::timeout(
+            Duration::from_secs(5),
+            level.get_or_fetch_chunk(pos, Arc::clone),
+        )
+        .await
+        .expect("saved chunk loads after its biome is registered");
         assert_eq!(loaded.section.get_block_absolute_y(0, 64, 0), Some(marker));
         assert_eq!(
             loaded.section.get_rough_biome_absolute_y(0, -64, 0),

@@ -488,6 +488,7 @@ impl PumpkinServer {
 
     pub async fn init_plugins(&self) -> std::time::Duration {
         if !self.server.advanced_config.plugins.enabled {
+            pumpkin_world::biome::custom::finish_startup();
             info!("Plugin system is disabled in configuration.");
             return std::time::Duration::ZERO;
         }
@@ -500,6 +501,7 @@ impl PumpkinServer {
             }
         };
 
+        pumpkin_world::biome::custom::finish_startup();
         if self.server.advanced_config.plugins.hot_reload {
             if let Err(err) = self.server.plugin_manager.start_watcher(&self.server).await {
                 error!("Failed to start plugin hot-reloading watcher: {err}");

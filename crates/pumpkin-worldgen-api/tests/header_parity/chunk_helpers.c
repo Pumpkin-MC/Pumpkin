@@ -25,11 +25,11 @@ uint32_t pumpkin_get_height(void) {
     return HEIGHT;
 }
 
-int32_t pumpkin_get_section_blocks(int32_t section_y, pumpkin_section_blocks *out) {
+size_t pumpkin_get_section_blocks(int32_t section_y, pumpkin_section_blocks *out) {
     int32_t idx = section_y - MIN_SECTION;
     if (idx < 0 || idx >= (int32_t)SECTIONS) return 0;
     *out = chunk[idx];
-    return (int32_t)PUMPKIN_SECTION_VOLUME;
+    return PUMPKIN_SECTION_VOLUME;
 }
 
 void pumpkin_set_section_blocks(int32_t section_y, const uint16_t *states, size_t count) {

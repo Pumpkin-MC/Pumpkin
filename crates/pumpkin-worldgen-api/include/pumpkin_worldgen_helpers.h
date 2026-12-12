@@ -190,7 +190,7 @@ typedef uint16_t (*pumpkin_column_block_fn)(void *user, uint8_t x, int32_t world
 /* State for (x, world_y, z), e.g. from a density sample; 0 leaves air. */
 typedef uint16_t (*pumpkin_block_fn)(void *user, uint8_t x, int32_t world_y, uint8_t z);
 
-/* Fills one section with stone for world_y <= height, fluid for height < world_y <= sea_level,
+/* Fills one section with stone for world_y <= height, fluid for height < world_y < sea_level,
  * and bedrock at world_y == min_y when has_bedrock. min_y must be a multiple of 16, as every
  * dimension's is. Returns true if any non-air block was written. */
 static inline bool pumpkin_fill_section_from_heightmap(pumpkin_section_writer *section,
@@ -207,7 +207,7 @@ static inline bool pumpkin_fill_section_from_heightmap(pumpkin_section_writer *s
     for (size_t i = 1; i < 256u; ++i) {
         if (heights->y[i] > max_fill) max_fill = heights->y[i];
     }
-    if (fluid != 0u && sea_level > max_fill) max_fill = sea_level;
+    if (fluid != 0u && sea_level > max_fill) max_fill = sea_level - 1;
     if (top_y < min_y || (base_y > max_fill && (!has_bedrock || base_y > min_y))) {
         return false;
     }
@@ -229,7 +229,7 @@ static inline bool pumpkin_fill_section_from_heightmap(pumpkin_section_writer *s
             }
             continue;
         }
-        bool below_sea = world_y <= sea_level;
+        bool below_sea = world_y < sea_level;
         for (size_t z = 0; z < 16u; ++z) {
             size_t row_offset = y_offset | (z << 4);
             for (size_t x = 0; x < 16u; ++x) {
@@ -834,12 +834,12 @@ static inline void pumpkin_apply_column_surface(uint8_t x, uint8_t z, int32_t su
     if (band_min < min_y) band_min = min_y;
     uint16_t column[256];
     size_t requested = (size_t)((int64_t)surface_y - (int64_t)band_min + 1);
-    int32_t count =
-        pumpkin_get_column_blocks((int32_t)x, (int32_t)z, band_min, surface_y, column, requested);
-    if (count <= 0) return;
-    size_t len = (size_t)count < requested ? (size_t)count : requested;
+    size_t count =
+        pumpkin_get_column_blocks(x, z, band_min, surface_y, column, requested);
+    if (count == 0) return;
+    size_t len = count < requested ? count : requested;
     if (pumpkin_paint_column_slice(column, len, band_min, surface_y, sea_level, slope, surface)) {
-        pumpkin_set_column_blocks((int32_t)x, (int32_t)z, band_min, column, len);
+        pumpkin_set_column_blocks(x, z, band_min, column, len);
     }
 }
 
@@ -871,7 +871,7 @@ static inline void pumpkin_apply_bedrock_floor(int32_t min_y, uint8_t thickness,
 }
 
 /* Places snow_layer on sky-exposed dry surfaces at or above snow_y and freezes sky-exposed
- * water_state at sea_level into ice_state when sea_level >= snow_y. heights must be solid
+ * water_state at sea_level - 1 into ice_state when exposed above the snow line. heights must be solid
  * terrain heights (noise heights or OCEAN_FLOOR). */
 static inline void pumpkin_apply_snow_and_ice(const pumpkin_heightmap *heights, int32_t sea_level,
                                               int32_t snow_y, uint16_t snow_layer,
@@ -880,7 +880,8 @@ static inline void pumpkin_apply_snow_and_ice(const pumpkin_heightmap *heights, 
     if (height == 0u) return;
     int32_t min_y = pumpkin_get_min_y();
     int32_t max_y = pumpkin__sat_i32((int64_t)min_y + (int64_t)(height - 1u));
-    bool can_freeze = sea_level >= snow_y && sea_level >= min_y && sea_level <= max_y;
+    int32_t water_y = pumpkin__sat_sub(sea_level, 1);
+    bool can_freeze = water_y >= snow_y && water_y >= min_y && water_y <= max_y;
 
     pumpkin_section_writer sea_section;
     bool sea_loaded = false;
@@ -891,7 +892,7 @@ static inline void pumpkin_apply_snow_and_ice(const pumpkin_heightmap *heights, 
             int32_t h = heights->y[(x << 4) | z];
             if (h >= snow_y && h >= sea_level && h >= min_y && h < max_y) {
                 /* One column scan per candidate; a full heightmap read scans all 256. */
-                if (pumpkin_get_top_y_by_kind((int32_t)x, (int32_t)z,
+                if (pumpkin_get_top_y_by_kind((uint8_t)x, (uint8_t)z,
                                               PUMPKIN_HEIGHTMAP_WORLD_SURFACE) == h) {
                     entries[n].x = (uint8_t)x;
                     entries[n].z = (uint8_t)z;
@@ -899,20 +900,20 @@ static inline void pumpkin_apply_snow_and_ice(const pumpkin_heightmap *heights, 
                     entries[n].y = pumpkin__sat_add(h, 1);
                     n += 1u;
                 }
-            } else if (h < sea_level && can_freeze) {
+            } else if (h < water_y && can_freeze) {
                 if (!sea_loaded) {
-                    pumpkin_section_writer_load(&sea_section, pumpkin__div_euclid(sea_level, 16));
+                    pumpkin_section_writer_load(&sea_section, pumpkin__div_euclid(water_y, 16));
                     sea_loaded = true;
                 }
-                uint8_t local_y = (uint8_t)pumpkin__rem_euclid(sea_level, 16);
+                uint8_t local_y = (uint8_t)pumpkin__rem_euclid(water_y, 16);
                 if (pumpkin_section_writer_get(&sea_section, (uint8_t)x, local_y, (uint8_t)z) ==
                         water_state &&
-                    pumpkin_get_top_y_by_kind((int32_t)x, (int32_t)z,
-                                              PUMPKIN_HEIGHTMAP_WORLD_SURFACE) == sea_level) {
+                    pumpkin_get_top_y_by_kind((uint8_t)x, (uint8_t)z,
+                                              PUMPKIN_HEIGHTMAP_WORLD_SURFACE) == water_y) {
                     entries[n].x = (uint8_t)x;
                     entries[n].z = (uint8_t)z;
                     entries[n].state_id = ice_state;
-                    entries[n].y = sea_level;
+                    entries[n].y = water_y;
                     n += 1u;
                 }
             }
@@ -1263,7 +1264,7 @@ static inline void pumpkin_for_each_surface_candidate(pumpkin_heightmap_kind kin
         int32_t lz = pumpkin__sat_sub(points[i].z, base_z);
         if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16) continue;
         /* One column scan per point; a full heightmap read scans all 256. */
-        int32_t top_y = pumpkin_get_top_y_by_kind(lx, lz, kind);
+        int32_t top_y = pumpkin_get_top_y_by_kind((uint8_t)lx, (uint8_t)lz, kind);
         if (top_y >= min_y) f(user, points[i].x, top_y, points[i].z);
     }
 }

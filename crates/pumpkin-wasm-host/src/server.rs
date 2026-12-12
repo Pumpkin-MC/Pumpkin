@@ -403,6 +403,9 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
     ) -> wasmtime::Result<Result<u8, String>> {
         let server = self.require_server()?;
         let id = config.id.trim().to_string();
+        if id.len() > u16::MAX as usize {
+            return Ok(Err("custom biome ID is too long to save".to_string()));
+        }
         let Some((namespace, _)) = id.split_once(':').filter(|(namespace, path)| {
             !namespace.is_empty()
                 && !path.is_empty()
@@ -457,7 +460,7 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         // Chunks store biomes as `u8`, so the registry cannot grow past 256 entries.
         let raw_id = server.datapack_manager.register_dynamic_registry_entry(
             "minecraft:worldgen/biome",
-            id.clone(),
+            id,
             nbt_bytes,
             u32::from(u8::MAX),
         );
@@ -474,7 +477,6 @@ impl pumpkin::plugin::server::HostServer for PluginHostState {
         let Some(raw_id) = raw_id else {
             return Ok(Err("biome registry is full (256 biomes)".to_string()));
         };
-        pumpkin_world::biome::custom::register(raw_id, &id);
         Ok(Ok(raw_id))
     }
 

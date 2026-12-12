@@ -273,15 +273,13 @@ fn resolve_block_state(name: &str, properties: &str) -> Option<u16> {
     if properties.is_empty() {
         return Some(block.default_state.id.as_u16());
     }
-    let props: Vec<pumpkin_data::Property> = properties
-        .split(',')
-        .filter_map(|pair| pair.split_once('='))
-        .filter_map(|(k, v)| pumpkin_data::Property::from_str_pair(k, v))
-        .collect();
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        block.from_properties(&props).to_state_id(block).as_u16()
-    }))
-    .ok()
+    let mut state = block.default_state.id;
+    for pair in properties.split(',') {
+        let (key, value) = pair.split_once('=')?;
+        let property = block.parse_property(key, value).ok()?;
+        state = block.with_property(state, property)?;
+    }
+    Some(state.as_u16())
 }
 
 fn is_block_in_tag(state_id: u32, tag: &str) -> bool {
@@ -327,7 +325,7 @@ impl HostWorldgenChunkBuffer {
         }
     }
 
-    fn center_chunk_mut(&mut self) -> &mut ProtoChunk {
+    fn center_chunk_mut(&mut self) -> (&mut ProtoChunk, &mut WorldgenPhaseSnapshot) {
         let (index, chunk) = match self.borrows.target_mut() {
             Target::Single(chunk, _) => (0, chunk),
             Target::Region(cache, _) => {
@@ -335,11 +333,11 @@ impl HostWorldgenChunkBuffer {
                 (mid, cache.chunks[mid].get_proto_chunk_mut())
             }
         };
-        self.undo.entry(index).or_insert_with(|| ChunkRollback {
+        let undo = self.undo.entry(index).or_insert_with(|| ChunkRollback {
             snapshot: WorldgenPhaseSnapshot::new(chunk),
             vanilla: None,
         });
-        chunk
+        (chunk, &mut undo.snapshot)
     }
 
     /// Index of the chunk at `(offset_cx, offset_cz)` from the center inside the 3x3 region.
@@ -375,7 +373,11 @@ impl HostWorldgenChunkBuffer {
         }
     }
 
-    fn neighbor_chunk_mut(&mut self, offset_cx: i32, offset_cz: i32) -> Option<&mut ProtoChunk> {
+    fn neighbor_chunk_mut(
+        &mut self,
+        offset_cx: i32,
+        offset_cz: i32,
+    ) -> Option<(&mut ProtoChunk, &mut WorldgenPhaseSnapshot)> {
         let (index, chunk) = match self.borrows.target_mut() {
             Target::Single(chunk, _) if offset_cx == 0 && offset_cz == 0 => (0, chunk),
             Target::Single(..) => return None,
@@ -387,11 +389,11 @@ impl HostWorldgenChunkBuffer {
                 (idx, chunk.as_mut())
             }
         };
-        self.undo.entry(index).or_insert_with(|| ChunkRollback {
+        let undo = self.undo.entry(index).or_insert_with(|| ChunkRollback {
             snapshot: WorldgenPhaseSnapshot::new(chunk),
             vanilla: None,
         });
-        Some(chunk)
+        Some((chunk, &mut undo.snapshot))
     }
 
     fn run_vanilla(&mut self) -> bool {
@@ -400,7 +402,10 @@ impl HostWorldgenChunkBuffer {
         }
         match self.borrows.target_mut() {
             Target::Single(chunk, Some(run_vanilla)) => {
-                self.replay_vanilla_on_failure = !self.undo.is_empty();
+                if let Some(undo) = self.undo.get_mut(&0) {
+                    undo.snapshot.before_vanilla(chunk);
+                    self.replay_vanilla_on_failure = true;
+                }
                 run_vanilla(chunk);
             }
             Target::Region(cache, Some(run_vanilla)) => {
@@ -452,9 +457,9 @@ impl HostWorldgenChunkBuffer {
         }
         let world_x = chunk_pos::start_block_x(self.x) + x;
         let world_z = chunk_pos::start_block_z(self.z) + z;
-        let proto = self.center_chunk_mut();
+        let (proto, snapshot) = self.center_chunk_mut();
         if local_y(proto, y).is_some() {
-            proto.set_block_state(world_x, y, world_z, block_state(state_id));
+            snapshot.set_block_state(proto, world_x, y, world_z, block_state(state_id));
         }
     }
 
@@ -530,12 +535,18 @@ impl HostWorldgenChunkBuffer {
         }
         let world_x = chunk_pos::start_block_x(self.x) + x;
         let world_z = chunk_pos::start_block_z(self.z) + z;
-        let proto = self.center_chunk_mut();
+        let (proto, snapshot) = self.center_chunk_mut();
         for (y, state_id) in (i64::from(min_y)..).zip(le_u16s(states)) {
             if let Ok(y) = i32::try_from(y)
                 && local_y(proto, y).is_some()
             {
-                proto.set_block_state(world_x, y, world_z, block_state(u32::from(state_id)));
+                snapshot.set_block_state(
+                    proto,
+                    world_x,
+                    y,
+                    world_z,
+                    block_state(u32::from(state_id)),
+                );
             }
         }
     }
@@ -543,13 +554,14 @@ impl HostWorldgenChunkBuffer {
     fn set_blocks_batch(&mut self, entries: &[u8]) {
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
-        let proto = self.center_chunk_mut();
+        let (proto, snapshot) = self.center_chunk_mut();
         for &[x, z, s0, s1, y0, y1, y2, y3] in entries.as_chunks::<BLOCK_ENTRY_SIZE>().0 {
             let (x, z) = (i32::from(x), i32::from(z));
             let state_id = u16::from_le_bytes([s0, s1]);
             let y = i32::from_le_bytes([y0, y1, y2, y3]);
             if in_chunk(x) && in_chunk(z) && local_y(proto, y).is_some() {
-                proto.set_block_state(
+                snapshot.set_block_state(
+                    proto,
                     start_x + x,
                     y,
                     start_z + z,
@@ -592,10 +604,11 @@ impl HostWorldgenChunkBuffer {
         };
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
-        let proto = self.center_chunk_mut();
+        let (proto, snapshot) = self.center_chunk_mut();
         for (i, state_id) in le_u16s(states).enumerate() {
             let (x, z, dy) = ((i % 16) as i32, ((i / 16) % 16) as i32, (i / 256) as i32);
-            proto.set_block_state(
+            snapshot.set_block_state(
+                proto,
                 start_x + x,
                 base_y + dy,
                 start_z + z,
@@ -608,7 +621,7 @@ impl HostWorldgenChunkBuffer {
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
         let state = block_state(state_id);
-        let proto = self.center_chunk_mut();
+        let (proto, snapshot) = self.center_chunk_mut();
         let (xs, ys, zs) = (
             min.0.max(0)..=max.0.min(15),
             clip_y(proto, min.1, max.1),
@@ -620,7 +633,7 @@ impl HostWorldgenChunkBuffer {
         for x in xs {
             for y in ys.clone() {
                 for z in zs.clone() {
-                    proto.set_block_state(start_x + x, y, start_z + z, state);
+                    snapshot.set_block_state(proto, start_x + x, y, start_z + z, state);
                 }
             }
         }
@@ -636,6 +649,7 @@ impl HostWorldgenChunkBuffer {
         compound.put_int("y", y);
         compound.put_int("z", chunk_pos::start_block_z(self.z) + z);
         self.center_chunk_mut()
+            .0
             .pending_block_entities
             .push(compound);
         Ok(())
@@ -666,7 +680,7 @@ impl HostWorldgenChunkBuffer {
                 NbtTag::Double(pos.2),
             ],
         );
-        self.center_chunk_mut().add_structure_entity(compound);
+        self.center_chunk_mut().0.add_structure_entity(compound);
         Ok(())
     }
 
@@ -688,7 +702,7 @@ impl HostWorldgenChunkBuffer {
         if let Some(biome_id) = known_biome_id(biome_id)
             && let Some(index) = self.biome_index(x, y, z)
         {
-            self.center_chunk_mut().flat_biome_map[index] = biome_id;
+            self.center_chunk_mut().0.flat_biome_map[index] = biome_id;
         }
     }
 
@@ -696,10 +710,11 @@ impl HostWorldgenChunkBuffer {
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
         // A neighbor only exists for offsets inside the 3x3 region, so the sums below can't overflow.
-        if let Some(proto) = self.neighbor_chunk_mut(dx.div_euclid(16), dz.div_euclid(16))
+        if let Some((proto, snapshot)) =
+            self.neighbor_chunk_mut(dx.div_euclid(16), dz.div_euclid(16))
             && local_y(proto, y).is_some()
         {
-            proto.set_block_state(start_x + dx, y, start_z + dz, block_state(state_id));
+            snapshot.set_block_state(proto, start_x + dx, y, start_z + dz, block_state(state_id));
         }
     }
 
@@ -724,27 +739,28 @@ impl HostWorldgenChunkBuffer {
     ) -> u32 {
         let start_x = chunk_pos::start_block_x(self.x);
         let start_z = chunk_pos::start_block_z(self.z);
-        // Offsets from the center chunk's origin, or `None` when they don't fit.
         let offset = |pos: Vector3<i32>| {
+            // Reject positions outside the template before transforming them.
+            if !(0..template.size.x).contains(&pos.x)
+                || !(0..template.size.y).contains(&pos.y)
+                || !(0..template.size.z).contains(&pos.z)
+            {
+                return None;
+            }
+            let pos =
+                StructureTemplate::transform_block_pos(pos, mirror, rotation, Vector3::default());
             Some((
-                i32::try_from(i64::from(dx) + i64::from(pos.x)).ok()?,
+                dx.checked_add(pos.x)?,
                 y.checked_add(pos.y)?,
-                i32::try_from(i64::from(dz) + i64::from(pos.z)).ok()?,
+                dz.checked_add(pos.z)?,
             ))
-        };
-        let inside = |pos: Vector3<i32>| {
-            (0..template.size.x).contains(&pos.x)
-                && (0..template.size.y).contains(&pos.y)
-                && (0..template.size.z).contains(&pos.z)
         };
 
         let mut placed = 0u32;
         for block in &template.blocks {
-            // Positions outside the template's size aren't valid, and skipping them keeps the
-            // transform from overflowing.
-            if !inside(block.pos) {
+            let Some((rel_x, target_y, rel_z)) = offset(block.pos) else {
                 continue;
-            }
+            };
             let Some(palette) = template.palette.get(block.state as usize) else {
                 continue;
             };
@@ -754,21 +770,13 @@ impl HostWorldgenChunkBuffer {
             let Some(block_state) = BlockStateResolver::resolve(palette, rotation, mirror) else {
                 continue;
             };
-            let pos = StructureTemplate::transform_block_pos(
-                block.pos,
-                mirror,
-                rotation,
-                Vector3::default(),
-            );
-            let Some((rel_x, target_y, rel_z)) = offset(pos) else {
-                continue;
-            };
-            if let Some(proto) = self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
+            if let Some((proto, snapshot)) =
+                self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
                 && local_y(proto, target_y).is_some()
             {
                 let world_x = start_x + rel_x;
                 let world_z = start_z + rel_z;
-                proto.set_block_state(world_x, target_y, world_z, block_state);
+                snapshot.set_block_state(proto, world_x, target_y, world_z, block_state);
                 if let Some(be_nbt) = &block.nbt {
                     let mut nbt = be_nbt.clone();
                     nbt.put_int("x", world_x);
@@ -782,19 +790,11 @@ impl HostWorldgenChunkBuffer {
 
         // `StructureTemplate.placeEntities`, with the 3x3 region as its bounding box.
         for entity in &template.entity_info_list {
-            if !inside(entity.block_pos) {
-                continue;
-            }
-            let block_pos = StructureTemplate::transform_block_pos(
-                entity.block_pos,
-                mirror,
-                rotation,
-                Vector3::default(),
-            );
-            let Some((rel_x, block_y, rel_z)) = offset(block_pos) else {
+            let Some((rel_x, block_y, rel_z)) = offset(entity.block_pos) else {
                 continue;
             };
-            let Some(proto) = self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
+            let Some((proto, _)) =
+                self.neighbor_chunk_mut(rel_x.div_euclid(16), rel_z.div_euclid(16))
             else {
                 continue;
             };
@@ -1398,7 +1398,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             if let Some(biome_id) = known_biome_id(biome_id)
                 && let Some(buf) = chunk_mut(&mut caller)
             {
-                buf.center_chunk_mut().flat_biome_map.fill(biome_id);
+                buf.center_chunk_mut().0.flat_biome_map.fill(biome_id);
             }
         },
     )?;
@@ -1419,7 +1419,7 @@ fn add_host_functions(linker: &mut Linker<WorkerState>) -> wasmtime::Result<()> 
             let (mem, buf) = memory_and_chunk(&mut caller)?;
             let biomes = guest_bytes(mem, ptr, len as usize)?;
             if let Some(buf) = buf {
-                let map = &mut buf.center_chunk_mut().flat_biome_map;
+                let map = &mut buf.center_chunk_mut().0.flat_biome_map;
                 if biomes.len() == map.len() && biomes.iter().all(|&id| is_known_biome_id(id)) {
                     map.copy_from_slice(biomes);
                 }
@@ -1970,6 +1970,13 @@ impl SyncWasmWorldgen {
 }
 
 impl CustomChunkGenerator for SyncWasmWorldgen {
+    fn trim_idle_workers(&self) {
+        // Keep one initialized store for the next request.
+        while self.pool.len() > 1 {
+            self.pool.pop();
+        }
+    }
+
     fn dimension(&self) -> &Dimension {
         &self.dimension
     }
@@ -2193,6 +2200,32 @@ mod tests {
 
     fn chunk(worker: &Arc<SyncWasmWorldgen>) -> ProtoChunk {
         ProtoChunk::new(0, 0, &WorldGenerator::Custom(worker.clone()))
+    }
+
+    #[test]
+    fn resolve_properties_against_the_requested_block() {
+        assert_eq!(resolve_block_state("oak_log", "axis=typo"), None);
+        assert_eq!(resolve_block_state("stone", "axis=x"), None);
+        assert_eq!(resolve_block_state("oak_log", "axis=x,bad"), None);
+        assert_ne!(
+            resolve_block_state("oak_log", "axis=x"),
+            resolve_block_state("oak_log", "")
+        );
+        assert!(resolve_block_state("oak_log", "axis=x").is_some());
+    }
+
+    #[test]
+    fn idle_pool_reuses_one_instance() -> wasmtime::Result<()> {
+        let worker = worker()?;
+        let first = worker.checkout()?;
+        let second = worker.checkout()?;
+        worker.release(first);
+        worker.release(second);
+        worker.trim_idle_workers();
+        assert_eq!(worker.pool.len(), 1);
+        let _warm = worker.checkout()?;
+        assert_eq!(worker.workers_created(), 2);
+        Ok(())
     }
 
     #[test]

@@ -638,7 +638,7 @@ impl Server {
                 .with_dimension_type_attributes(dimension);
             let level =
                 Level::from_root_folder(&self.advanced_config.world, path, seed, dimension.clone());
-            self.publish_world(level, dimension)
+            self.publish_world(level, dimension, self.level_info.clone())
         };
         self.fire_world_init(&world);
         world
@@ -676,12 +676,35 @@ impl Server {
             let default_generator =
                 Level::configured_generator(Seed(seed as u64), dimension.clone(), generator);
             let world_gen = build_generator(&default_generator)?;
+            // A worker world owns its spawn. Never replace the primary world's spawn or
+            // recompute a saved spawn when a worker is reinstalled.
+            let info = if path.join(LEVEL_DAT_FILE_NAME).exists() {
+                AnvilLevelInfo
+                    .read_world_info(&path)
+                    .map_err(|err| err.to_string())?
+            } else {
+                let mut info = LevelData::default(Seed(seed as u64));
+                if let Some(settings) = saved {
+                    info.world_gen_settings = settings;
+                } else if !path.exists()
+                    || std::fs::read_dir(&path).is_ok_and(|mut entries| entries.next().is_none())
+                {
+                    let spawn = world_gen.find_spawn_position();
+                    info.spawn_x = spawn.0.x;
+                    info.spawn_y = spawn.0.y;
+                    info.spawn_z = spawn.0.z;
+                    self.world_info_writer
+                        .write_world_info(&info, &path)
+                        .map_err(|err| err.to_string())?;
+                }
+                info
+            };
             let level = Level::from_root_folder_with_world_generator(
                 &self.advanced_config.world,
                 path,
                 world_gen,
             );
-            self.publish_world(level, dimension)
+            self.publish_world(level, dimension, Arc::new(ArcSwap::from_pointee(info)))
         };
         self.fire_world_init(&world);
         Ok(world)
@@ -702,9 +725,13 @@ impl Server {
     }
 
     /// Publishes a world under the creation lock. Fire `WorldInitEvent` after releasing it.
-    fn publish_world(self: &Arc<Self>, level: Arc<Level>, dimension: Dimension) -> Arc<World> {
+    fn publish_world(
+        self: &Arc<Self>,
+        level: Arc<Level>,
+        dimension: Dimension,
+        l_info: Arc<ArcSwap<LevelData>>,
+    ) -> Arc<World> {
         let registry = self.block_registry.clone();
-        let l_info = self.level_info.clone();
         let weak = Arc::downgrade(self);
         let world = Arc::new(World::load(level, l_info, dimension, registry, weak));
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
@@ -1937,6 +1964,57 @@ mod worldgen_tests {
             .ok_or("missing top-level world")?;
         assert!(Arc::ptr_eq(&found, &top));
         assert!(!folder.path().join("bad").exists());
+        server.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn worker_world_has_its_own_saved_seed_and_spawn()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use pumpkin_data::dimension::Dimension;
+        use pumpkin_util::math::position::BlockPos;
+        use pumpkin_world::generation::generator::{CustomChunkGenerator, WorldGenerator};
+        use pumpkin_world::world_info::{
+            WorldInfoReader, anvil::AnvilLevelInfo, data_files::read_world_gen_settings,
+        };
+        use std::sync::Arc;
+
+        struct Worker;
+        impl CustomChunkGenerator for Worker {
+            fn dimension(&self) -> &Dimension {
+                &Dimension::OVERWORLD
+            }
+            fn seed(&self) -> u64 {
+                1234
+            }
+            fn find_spawn_position(&self) -> Option<BlockPos> {
+                Some(BlockPos::new(42, 80, -10))
+            }
+        }
+        let folder = tempfile::tempdir()?;
+        let server = crate::entity::ai::test_support::server(&folder).await?;
+        let primary = server.level_info.load_full();
+        let world = tokio::task::spawn_blocking({
+            let server = server.clone();
+            move || {
+                server.create_world_with_generator(
+                    "worker".into(),
+                    Dimension::OVERWORLD,
+                    Some(1234),
+                    |_| Ok(Arc::new(WorldGenerator::Custom(Arc::new(Worker)))),
+                )
+            }
+        })
+        .await??;
+        assert_eq!(world.get_spawn_location().0, BlockPos::new(42, 80, -10));
+        assert!(Arc::ptr_eq(&primary, &server.level_info.load_full()));
+        let path = folder.path().join("worker");
+        assert_eq!(
+            read_world_gen_settings(&path).ok_or("missing seed")?.seed,
+            1234
+        );
+        let saved = AnvilLevelInfo.read_world_info(&path)?;
+        assert_eq!((saved.spawn_x, saved.spawn_y, saved.spawn_z), (42, 80, -10));
         server.shutdown().await;
         Ok(())
     }

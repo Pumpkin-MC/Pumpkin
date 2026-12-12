@@ -200,7 +200,7 @@ impl HeightmapChunkBuilder {
     /// Populates a single section buffer from a `[x * 16 + z]` 2D heightmap.
     ///
     /// Columns are filled with `stone` for `world_y <= height`, `fluid` for
-    /// `height < world_y <= sea_level`, and `bedrock` (when `Some`) at `world_y == min_y`.
+    /// `height < world_y < sea_level`, and `bedrock` (when `Some`) at `world_y == min_y`.
     /// `min_y` must be a multiple of 16, as every dimension's is. Returns `true` if at least one
     /// non-air block was written.
     #[expect(clippy::too_many_arguments, reason = "explicit terrain palette inputs")]
@@ -224,7 +224,7 @@ impl HeightmapChunkBuilder {
             .max()
             .unwrap_or(min_y.saturating_sub(1));
         if fluid != 0 {
-            max_fill = max_fill.max(sea_level);
+            max_fill = max_fill.max(sea_level.saturating_sub(1));
         }
         if top_y < min_y || (base_y > max_fill && bedrock.is_none_or(|_| base_y > min_y)) {
             return false;
@@ -247,7 +247,7 @@ impl HeightmapChunkBuilder {
                 }
                 continue;
             }
-            let below_sea = world_y <= sea_level;
+            let below_sea = world_y < sea_level;
             for z in 0usize..16 {
                 let row_offset = y_offset | (z << 4);
                 for x in 0usize..16 {
@@ -366,7 +366,7 @@ impl HeightmapChunkBuilder {
 
     /// Populates a single section buffer from a [`TrilinearCellGrid3D`].
     ///
-    /// Positive density (`> 0.0`) places `stone`; non-positive density at or below `sea_level`
+    /// Positive density (`> 0.0`) places `stone`; non-positive density below `sea_level`
     /// places `fluid`. Returns `true` if at least one non-air block was written.
     pub fn fill_section_from_density_3d(
         section: &mut SectionWriter,
@@ -379,7 +379,7 @@ impl HeightmapChunkBuilder {
         Self::fill_section_from_density_3d_with(section, section_y, grid, |_x, world_y, _z, d| {
             if d > 0.0 {
                 stone
-            } else if world_y <= sea_level {
+            } else if world_y < sea_level {
                 fluid
             } else {
                 0
@@ -435,7 +435,7 @@ impl HeightmapChunkBuilder {
         Self::fill_from_density_3d_with(chunk, grid, |_x, world_y, _z, d| {
             if d > 0.0 {
                 stone
-            } else if world_y <= sea_level {
+            } else if world_y < sea_level {
                 fluid
             } else {
                 0
@@ -514,7 +514,7 @@ mod tests {
         assert_eq!(section.get(2, 3, 4), 0); // y=67
         assert_eq!(section.get(0, 0, 0), 0); // h=60 < 64
 
-        // Section 3 covers Y = 48..=63: (0, 0) has stone <= 60, fluid 61..=63.
+        // Section 3 covers Y = 48..=63: (0, 0) has stone <= 60, fluid 61..=62.
         let wrote = HeightmapChunkBuilder::fill_section_from_heightmap(
             &mut section,
             3,
@@ -528,7 +528,8 @@ mod tests {
         assert!(wrote);
         assert_eq!(section.get(0, 12, 0), 1); // y=60
         assert_eq!(section.get(0, 13, 0), 2); // y=61
-        assert_eq!(section.get(0, 15, 0), 2); // y=63
+        assert_eq!(section.get(0, 14, 0), 2); // y=62
+        assert_eq!(section.get(0, 15, 0), 0); // y=63
 
         // Section -4 covers Y = -64..=-49: bedrock at y=-64.
         let wrote = HeightmapChunkBuilder::fill_section_from_heightmap(
