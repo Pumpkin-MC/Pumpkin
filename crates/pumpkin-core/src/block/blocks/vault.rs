@@ -109,6 +109,11 @@ impl BlockBehaviour for VaultBlock {
         }
 
         vault_entity.mark_rewarded(player_uuid);
+        args.player.increment_stat(
+            pumpkin_data::statistic::StatisticCategory::Used,
+            args.item_stack.item.id as i32,
+            1,
+        );
         args.item_stack
             .decrement_unless_creative(args.player.gamemode.load(), key_item.item_count);
 
