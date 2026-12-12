@@ -583,7 +583,7 @@ mod tests {
 
     #[test]
     fn reads_fields_from_a_serialized_metadata_update() -> Result<(), Error> {
-        const PROTOCOL: u32 = 2225;
+        const PROTOCOL: u32 = 2259;
         let actor = VarULong(300);
         let long_fields = [
             (entity_data_key::FLAGS, i64::MIN),

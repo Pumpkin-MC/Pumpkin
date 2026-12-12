@@ -1,9 +1,12 @@
-// Last verified for v2225.
+// Last verified for v2259.
 
 use pumpkin_macros::packet;
 use pumpkin_util::math::vector3::Vector3;
 
-use crate::{codec::var_int::VarInt, serial::PacketWrite};
+use crate::{
+    codec::{var_int::VarInt, var_ulong::VarULong},
+    serial::PacketWrite,
+};
 
 /// Plays a resource pack sound at the specified position.
 #[derive(PacketWrite)]
@@ -19,6 +22,8 @@ pub struct CPlaySound<'a> {
     bypass_listener_range_check: bool,
     server_sound_handle: Option<u64>,
     playback_position_seconds: Option<f32>,
+    start_delay_seconds: Option<f32>,
+    attach_to_entity: Option<VarULong>,
 }
 
 impl<'a> CPlaySound<'a> {
@@ -35,6 +40,8 @@ impl<'a> CPlaySound<'a> {
             bypass_listener_range_check: false,
             server_sound_handle: None,
             playback_position_seconds: None,
+            start_delay_seconds: None,
+            attach_to_entity: None,
         }
     }
 }
@@ -44,7 +51,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn one_shot_sound_matches_protocol_2225() -> Result<(), Box<dyn std::error::Error>> {
+    fn one_shot_sound_matches_protocol_2259() -> Result<(), Box<dyn std::error::Error>> {
         use crate::serial::PacketRead;
 
         let packet = CPlaySound::once("note", &Vector3::new(1.25, -0.5, 0.125), 1.0, 0.5);
@@ -55,7 +62,7 @@ mod tests {
             [
                 4, b'n', b'o', b't', b'e', 20, 7, 2, // Name and zigzag coordinates.
                 0, 0, 128, 63, 0, 0, 0, 63, // Volume and pitch.
-                0, 0, 0, 0, // Loop count, bypass, and both option markers.
+                0, 0, 0, 0, 0, 0, // Loop count, bypass, handle, playback, delay, attachment.
             ],
         );
         let mut data = &bytes[5..];
@@ -68,6 +75,8 @@ mod tests {
         assert!(!bool::read(&mut data)?);
         assert_eq!(Option::<u64>::read(&mut data)?, None);
         assert_eq!(Option::<f32>::read(&mut data)?, None);
+        assert_eq!(Option::<f32>::read(&mut data)?, None);
+        assert_eq!(Option::<VarULong>::read(&mut data)?, None);
         assert!(data.is_empty());
         Ok(())
     }

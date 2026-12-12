@@ -36,7 +36,7 @@ use crate::plugin::api::events::entity::{
     entity_breed::EntityBreedEvent, entity_dismount::EntityDismountEvent,
     entity_mount::EntityMountEvent, entity_pose_change::EntityPoseChangeEvent,
     entity_target::EntityTargetEvent, entity_toggle_sit::EntityToggleSitEvent,
-    pig_zombie_anger::PigZombieAngerEvent,
+    item_spawn::ItemSpawnEvent, pig_zombie_anger::PigZombieAngerEvent,
     strider_temperature_change::StriderTemperatureChangeEvent,
 };
 use crate::plugin::api::events::{
@@ -619,6 +619,7 @@ impl EntityReach {
                         || plugins.has_handlers::<crate::plugin::api::events::entity::entity_combust::EntityCombustEvent>()
                         || plugins.has_handlers::<PacketSentEvent>()
                         || plugins.has_handlers::<crate::plugin::api::events::world::generic_game::GenericGameEvent>()
+                        || plugins.has_handlers::<ItemSpawnEvent>()
                         || plugins.has_handlers::<crate::plugin::api::events::entity::entity_spawn::EntitySpawnEvent>()
                         || plugins.has_handlers::<crate::plugin::api::events::entity::entity_portal::EntityPortalEvent>()
                         || plugins.has_handlers::<crate::plugin::api::events::vehicle::vehicle_damage::VehicleDamageEvent>()
@@ -1871,6 +1872,42 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn boat_drops_require_serial_ticks_with_an_item_spawn_listener()
+    -> super::super::vehicle_tests::TestResult {
+        use crate::plugin::{BoxFuture, EventPriority, EventRwHandler};
+        use crate::world::vehicle_tests::{CENTER, vehicle_world};
+
+        struct ObserveDrops;
+        impl EventRwHandler<ItemSpawnEvent> for ObserveDrops {
+            fn handle<'a>(
+                &'a self,
+                _: &'a Arc<Server>,
+                _: &'a mut ItemSpawnEvent,
+            ) -> BoxFuture<'a, ()> {
+                Box::pin(async {})
+            }
+        }
+
+        let folder = tempfile::tempdir()?;
+        let (server, world) = vehicle_world(&folder).await?;
+        let boat = BoatEntity::new(Entity::new(world, CENTER, &EntityType::OAK_BOAT));
+        let config = EntityIslandsConfig::default();
+        let plan = || resolve(vec![EntityReach::of(&boat, &config)], &config);
+        assert!(plan().is_some());
+        server
+            .plugin_manager
+            .register_blocking::<ItemSpawnEvent, _>(
+                Arc::new(ObserveDrops),
+                EventPriority::Normal,
+                None,
+            );
+        assert!(!plugins_observe_entity_ticks(&server));
+        assert!(plan().is_none());
+        server.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn boat_pickup_fallback_requires_a_potential_contact_and_an_available_seat()
     -> super::super::vehicle_tests::TestResult {
@@ -2594,23 +2631,112 @@ mod tests {
         Ok(())
     }
 
+    fn load_contact_chunks(world: &World) -> Arc<pumpkin_world::chunk::ChunkData> {
+        let chunk = pumpkin_world::chunk::ChunkData::empty_sync(0, 0);
+        for x in -1..=1 {
+            for z in -1..=1 {
+                let neighbour = if x == 0 && z == 0 {
+                    chunk.clone()
+                } else {
+                    pumpkin_world::chunk::ChunkData::empty_sync(x, z)
+                };
+                world
+                    .level
+                    .loaded_chunks
+                    .insert(Vector2::new(x, z), neighbour);
+            }
+        }
+        chunk
+    }
+
+    #[tokio::test]
+    async fn chest_cart_writes_only_bridge_elevated_readers_when_a_contact_block_is_near()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::Entity;
+        use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
+
+        let folder = tempfile::tempdir()?;
+        let world = crate::entity::ai::test_support::world(&folder);
+        let chunk = load_contact_chunks(&world);
+        let pos = BlockPos::new(8, 40, 8);
+        let cart = AbstractMinecart::new(
+            world.clone(),
+            Vector3::new(8.5, 40.0, 8.5),
+            MinecartType::Chest,
+        );
+        let config = EntityIslandsConfig::default();
+        let custom = Entity::new(
+            world.clone(),
+            cart.get_entity().pos.load(),
+            &EntityType::CHEST_MINECART,
+        );
+        assert!(matches!(
+            EntityReach::of(&custom, &config).block_write_check(&custom),
+            BlockWriteCheck::Unconditional
+        ));
+        let report = EntityReach::of(&cart, &config);
+        assert!(matches!(report, EntityReach::Conservative(_)));
+        let check = report.block_write_check(&cart);
+        let mut reader = node(1, 8.0, 0.0).1;
+        reader.body =
+            BoundingBox::new(Vector3::new(8.0, 200.0, 8.0), Vector3::new(9.0, 201.0, 9.0));
+        reader.entities = reader.body;
+        reader.players = reader.body;
+        reader.block_reads = reader.body;
+        reader.block_reads.min.y = f64::NEG_INFINITY;
+        reader.block_reads.max.y = f64::INFINITY;
+        let mut original = resolve(vec![report], &config).ok_or("unexpected serial fallback")?;
+        original.push(reader);
+        assert_eq!(partition_test_reaches(&original), [vec![0, 1]]);
+        let prune = |reaches: &mut [TickReach]| {
+            prune_block_writes(&world, reaches, &[check, BlockWriteCheck::Unconditional])
+                .ok_or("unexpected pruning budget exhaustion")
+        };
+        let mut reaches = original.clone();
+        prune(&mut reaches)?;
+        assert_eq!(partition_test_reaches(&reaches), [vec![0], vec![1]]);
+        assert_box(&reaches[0].body, &original[0].body);
+        assert_box(&reaches[0].entities, &original[0].entities);
+        assert_box(&reaches[0].block_reads, &original[0].block_reads);
+
+        chunk.set_block_absolute_y(8, 39, 8, Block::DETECTOR_RAIL.default_state.id);
+        let mut reaches = original.clone();
+        prune(&mut reaches)?;
+        assert_eq!(partition_test_reaches(&reaches), [vec![0, 1]]);
+
+        chunk.set_block_absolute_y(8, 39, 8, Block::AIR.default_state.id);
+        let mut reaches = original.clone();
+        let mut writer = node(2, 100.0, 0.0).1;
+        writer.block_writes = Some(BoundingBox::from_block(&pos.down()));
+        reaches.push(writer);
+        prune_block_writes(
+            &world,
+            &mut reaches,
+            &[
+                check,
+                BlockWriteCheck::Unconditional,
+                BlockWriteCheck::Unconditional,
+            ],
+        )
+        .ok_or("unexpected pruning budget exhaustion")?;
+        assert!(reaches[0].block_writes.is_some());
+
+        world.level.loaded_chunks.remove(&Vector2::new(0, 0));
+        let mut reaches = original;
+        prune(&mut reaches)?;
+        assert!(reaches[0].block_writes.is_some());
+        world.level.shutdown().await;
+        Ok(())
+    }
+
     #[tokio::test]
     async fn vehicle_contact_planner_covers_history_and_remote_tripwire_hooks()
     -> Result<(), Box<dyn std::error::Error>> {
         use crate::{entity::Entity, world::vehicle_tests::TestContactVehicle};
-        use pumpkin_world::chunk::ChunkData;
 
         let folder = tempfile::tempdir()?;
         let world = crate::entity::ai::test_support::world(&folder);
-        let center = ChunkData::empty_sync(0, 0);
-        for (x, z) in (-1..=1).flat_map(|x| (-1..=1).map(move |z| (x, z))) {
-            let chunk = if (x, z) == (0, 0) {
-                center.clone()
-            } else {
-                ChunkData::empty_sync(x, z)
-            };
-            world.level.loaded_chunks.insert(Vector2::new(x, z), chunk);
-        }
+        let center = load_contact_chunks(&world);
         let position = Vector3::new(8.5, 64.0, 8.5);
         let vehicle =
             TestContactVehicle(Entity::new(world.clone(), position, &EntityType::MINECART));

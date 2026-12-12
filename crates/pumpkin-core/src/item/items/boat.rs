@@ -3,14 +3,16 @@ use std::sync::Arc;
 use crate::entity::Entity;
 use crate::entity::EntityBase;
 use crate::entity::player::Player;
-use crate::entity::vehicle::boat::BoatEntity;
+use crate::entity::vehicle::boat::{BoatEntity, is_chest_boat};
 use crate::item::{ItemBehaviour, ItemMetadata};
 use crate::world::World;
+use pumpkin_data::data_component_impl::EntityDataImpl;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::statistic::StatisticCategory;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::clip::{BlockHitResult, ClipBlock, ClipContext, ClipFluid};
@@ -22,67 +24,9 @@ use super::vehicle_placement::{
 
 pub struct BoatItem;
 
-impl BoatItem {
-    /// Maps boat item to corresponding entity type
-    pub(crate) fn item_to_entity(item: &Item) -> &'static EntityType {
-        match item.id {
-            val if val == Item::OAK_BOAT.id => &EntityType::OAK_BOAT,
-            val if val == Item::OAK_CHEST_BOAT.id => &EntityType::OAK_CHEST_BOAT,
-            val if val == Item::SPRUCE_BOAT.id => &EntityType::SPRUCE_BOAT,
-            val if val == Item::SPRUCE_CHEST_BOAT.id => &EntityType::SPRUCE_CHEST_BOAT,
-            val if val == Item::BIRCH_BOAT.id => &EntityType::BIRCH_BOAT,
-            val if val == Item::BIRCH_CHEST_BOAT.id => &EntityType::BIRCH_CHEST_BOAT,
-            val if val == Item::JUNGLE_BOAT.id => &EntityType::JUNGLE_BOAT,
-            val if val == Item::JUNGLE_CHEST_BOAT.id => &EntityType::JUNGLE_CHEST_BOAT,
-            val if val == Item::ACACIA_BOAT.id => &EntityType::ACACIA_BOAT,
-            val if val == Item::ACACIA_CHEST_BOAT.id => &EntityType::ACACIA_CHEST_BOAT,
-            val if val == Item::DARK_OAK_BOAT.id => &EntityType::DARK_OAK_BOAT,
-            val if val == Item::DARK_OAK_CHEST_BOAT.id => &EntityType::DARK_OAK_CHEST_BOAT,
-            val if val == Item::MANGROVE_BOAT.id => &EntityType::MANGROVE_BOAT,
-            val if val == Item::MANGROVE_CHEST_BOAT.id => &EntityType::MANGROVE_CHEST_BOAT,
-            val if val == Item::CHERRY_BOAT.id => &EntityType::CHERRY_BOAT,
-            val if val == Item::CHERRY_CHEST_BOAT.id => &EntityType::CHERRY_CHEST_BOAT,
-            val if val == Item::PALE_OAK_BOAT.id => &EntityType::PALE_OAK_BOAT,
-            val if val == Item::PALE_OAK_CHEST_BOAT.id => &EntityType::PALE_OAK_CHEST_BOAT,
-            val if val == Item::POPLAR_BOAT.id => &EntityType::POPLAR_BOAT,
-            val if val == Item::POPLAR_CHEST_BOAT.id => &EntityType::POPLAR_CHEST_BOAT,
-            val if val == Item::BAMBOO_RAFT.id => &EntityType::BAMBOO_RAFT,
-            val if val == Item::BAMBOO_CHEST_RAFT.id => &EntityType::BAMBOO_CHEST_RAFT,
-            _ => {
-                tracing::error!("Unknown boat item ID: {}", item.id);
-                &EntityType::OAK_BOAT
-            }
-        }
-    }
-}
-
 impl ItemMetadata for BoatItem {
     fn ids() -> Box<[u16]> {
-        [
-            Item::OAK_BOAT.id,
-            Item::OAK_CHEST_BOAT.id,
-            Item::SPRUCE_BOAT.id,
-            Item::SPRUCE_CHEST_BOAT.id,
-            Item::BIRCH_BOAT.id,
-            Item::BIRCH_CHEST_BOAT.id,
-            Item::JUNGLE_BOAT.id,
-            Item::JUNGLE_CHEST_BOAT.id,
-            Item::ACACIA_BOAT.id,
-            Item::ACACIA_CHEST_BOAT.id,
-            Item::DARK_OAK_BOAT.id,
-            Item::DARK_OAK_CHEST_BOAT.id,
-            Item::MANGROVE_BOAT.id,
-            Item::MANGROVE_CHEST_BOAT.id,
-            Item::CHERRY_BOAT.id,
-            Item::CHERRY_CHEST_BOAT.id,
-            Item::PALE_OAK_BOAT.id,
-            Item::PALE_OAK_CHEST_BOAT.id,
-            Item::POPLAR_BOAT.id,
-            Item::POPLAR_CHEST_BOAT.id,
-            Item::BAMBOO_RAFT.id,
-            Item::BAMBOO_CHEST_RAFT.id,
-        ]
-        .into()
+        tag::Item::MINECRAFT_BOATS.1.into()
     }
 }
 
@@ -105,6 +49,14 @@ impl ItemBehaviour for BoatItem {
 }
 
 impl BoatItem {
+    pub(crate) fn entity_type(stack: &ItemStack) -> Option<&'static EntityType> {
+        let entity_type = stack
+            .get_data_component::<EntityDataImpl>()?
+            .get_entity_type()?;
+        (entity_type.has_tag(&tag::EntityType::MINECRAFT_BOAT) || is_chest_boat(entity_type))
+            .then_some(entity_type)
+    }
+
     /// Vanilla: `BoatItem.use()` - raycasts to find placement position
     pub(crate) fn place_from_hand(
         &self,
@@ -155,7 +107,10 @@ impl BoatItem {
             return false;
         }
 
-        let entity = Entity::new(world.clone(), hit_vec, Self::item_to_entity(item));
+        let Some(entity_type) = Self::entity_type(&stack) else {
+            return false;
+        };
+        let entity = Entity::new(world.clone(), hit_vec, entity_type);
         let boat_entity: Arc<dyn EntityBase> = Arc::new(BoatEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(
             &stack,

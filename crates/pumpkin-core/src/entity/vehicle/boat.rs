@@ -29,6 +29,7 @@ use pumpkin_data::game_event::GameEvent;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::tracked_data::boat::{ID_PADDLE_LEFT, ID_PADDLE_RIGHT};
 use pumpkin_data::translation;
 use pumpkin_inventory::Inventory;
 use pumpkin_nbt::compound::NbtCompound;
@@ -39,7 +40,6 @@ use pumpkin_protocol::bedrock::client::set_actor_data::{
 use pumpkin_protocol::bedrock::server::actor_event::ActorEventID;
 use pumpkin_protocol::codec::var_int::VarInt;
 use pumpkin_protocol::codec::var_ulong::VarULong;
-use pumpkin_protocol::java::client::play::Metadata;
 use pumpkin_protocol::packet::Packet;
 use pumpkin_protocol::serial::PacketRead;
 use pumpkin_util::math::position::BlockPos;
@@ -881,13 +881,9 @@ impl BoatEntity {
         self.left_paddle_moving.store(left, Ordering::Relaxed);
         self.right_paddle_moving.store(right, Ordering::Relaxed);
 
-        self.vehicle.entity.send_meta_data(
-            &[
-                Metadata::new(pumpkin_data::tracked_data::boat::ID_PADDLE_LEFT, left),
-                Metadata::new(pumpkin_data::tracked_data::boat::ID_PADDLE_RIGHT, right),
-            ],
-            None,
-        );
+        let entity = self.get_entity();
+        entity.set_synced_data(ID_PADDLE_LEFT, left);
+        entity.set_synced_data(ID_PADDLE_RIGHT, right);
     }
 
     fn tick_contacts(&self, world: &crate::world::World, still_current: impl Fn() -> bool) {
@@ -1178,12 +1174,8 @@ impl EntityBase for BoatEntity {
                 || self.right_paddle_moving.load(Ordering::Relaxed))
         {
             self.set_paddles(false, false);
-            if !still_at_start() {
-                return;
-            }
         }
         let (paddles, prediction);
-        // A paddle packet observer can mount a driver without moving the boat.
         let row_driver = self.driver_state();
         if row_driver.is_some_and(|driver| !driver.bedrock) {
             self.bedrock_motion_frame.store(None);

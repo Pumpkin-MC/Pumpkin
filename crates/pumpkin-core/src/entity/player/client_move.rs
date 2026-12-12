@@ -342,8 +342,7 @@ impl Player {
         }
 
         let pos_changed = delta.length_squared() > 0.0;
-        let rot_changed = self.look_changed(requested);
-        self.apply_look(requested);
+        let rot_changed = self.apply_look(requested);
 
         if pos_changed || rot_changed {
             self.broadcast_client_move(
@@ -397,17 +396,20 @@ impl Player {
 
     /// Look without position: teleport pending, movement locked or riding.
     pub(super) fn apply_and_broadcast_look(&self, requested: ClientMove) {
-        let rot_changed = self.look_changed(requested);
-        self.apply_look(requested);
-        if rot_changed {
-            let entity = self.get_entity();
-            let pos = entity.pos.load();
-            let on_ground = entity.on_ground.load(Ordering::Relaxed);
-            self.broadcast_client_move(pos, pos, on_ground, false, true);
+        if self.apply_look(requested) {
+            self.broadcast_look();
         }
     }
 
-    fn apply_look(&self, requested: ClientMove) {
+    pub(crate) fn broadcast_look(&self) {
+        let entity = self.get_entity();
+        let pos = entity.pos.load();
+        let on_ground = entity.on_ground.load(Ordering::Relaxed);
+        self.broadcast_client_move(pos, pos, on_ground, false, true);
+    }
+
+    pub(crate) fn apply_look(&self, requested: ClientMove) -> bool {
+        let changed = self.look_changed(requested);
         let entity = self.get_entity();
         match (requested.yaw, requested.pitch) {
             (Some(yaw), Some(pitch)) => {
@@ -424,6 +426,7 @@ impl Player {
         if let Some(head_yaw) = requested.head_yaw {
             entity.head_yaw.store(wrap_degrees(head_yaw) % 360.0);
         }
+        changed
     }
 
     fn kick_invalid_movement(&self) {

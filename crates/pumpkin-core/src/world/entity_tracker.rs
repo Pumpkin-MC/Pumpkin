@@ -2594,19 +2594,19 @@ mod tests {
             CENTER,
             &EntityType::OAK_BOAT,
         )));
-        let tracker = TrackedEntity::new(boat.clone(), 32, 3, true);
-        tracker
-            .seen_by
-            .write()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .insert(
-                viewer.gameprofile.id,
-                TrackingViewer {
-                    player: viewer.clone(),
-                    generation: 1,
-                },
-            );
         let actor = boat.get_entity();
+        viewer.watched_section.store(Cylindrical::new(
+            actor.chunk_pos.load(),
+            get_view_distance(&viewer),
+        ));
+        world
+            .entity_tracker
+            .add_entity(&(boat.clone() as Arc<dyn EntityBase>), &world);
+        let tracker = world
+            .entity_tracker
+            .get_tracked_entity(actor.entity_id)
+            .ok_or("Missing boat tracker")?;
+        tracker.add_pairing(&viewer);
         let displaced = CENTER.add_raw(0.125, 0.0, 0.0);
         let position_body = |id| {
             let mut body = Vec::new();
@@ -2640,6 +2640,13 @@ mod tests {
         assert!(tracker.java_move_needs_repair.load(Relaxed));
 
         tracker.send_changes(&world);
+        tracker.send_changes(&world);
+        assert_eq!(absolute_updates.load(Relaxed), 2);
+        assert!(!tracker.java_move_needs_repair.load(Relaxed));
+
+        absolute_updates.store(0, Relaxed);
+        boat.teleport(CENTER.add_raw(1.0, 0.0, 0.0), None, None, world.clone());
+        assert_eq!(absolute_updates.load(Relaxed), 1);
         tracker.send_changes(&world);
         assert_eq!(absolute_updates.load(Relaxed), 2);
         assert!(!tracker.java_move_needs_repair.load(Relaxed));

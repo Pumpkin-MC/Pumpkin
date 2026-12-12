@@ -210,6 +210,10 @@ fn boat_prediction_input(
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
+    use pumpkin_data::{
+        meta_data_type::MetaDataType, packet::CURRENT_MC_VERSION, tracked_data::boat,
+    };
+
     let directory = tempfile::tempdir()?;
     let (server, world) = vehicle_world(&directory).await?;
     let chunk = ChunkData::empty_sync(0, 0);
@@ -237,6 +241,16 @@ async fn bedrock_boat_driver_input_updates_the_hull() -> TestResult {
     client.handle_player_auth_input(&driver, input(1, Some(InputData::Up)), &server);
     assert_eq!(hull.pos.load(), start);
     boat.tick(boat.as_ref(), &server);
+    hull.send_dirty_entity_data();
+    let pairing = hull
+        .synched_data
+        .get_non_default_values_for_version(&CURRENT_MC_VERSION)
+        .ok_or("Missing Java metadata for a late viewer")?;
+    let boolean = u8::try_from(MetaDataType::BOOLEAN.id(CURRENT_MC_VERSION))?;
+    for paddle in [boat::ID_PADDLE_LEFT, boat::ID_PADDLE_RIGHT] {
+        let active = [paddle.get(&CURRENT_MC_VERSION), boolean, 1];
+        assert!(pairing.windows(active.len()).any(|entry| entry == active));
+    }
     assert!((hull.pos.load().x - 8.433175).abs() < 0.0001);
     assert!((hull.pos.load().z - start.z).abs() < 0.0001);
     assert_eq!(hull.yaw.load().to_bits(), 90.0f32.to_bits());
@@ -601,7 +615,9 @@ async fn a_player_boarding_an_occupied_boat_takes_the_controls() -> TestResult {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn boat_placement_rejects_a_replaced_stack_of_the_same_item() -> TestResult {
     use pumpkin_data::{
-        data_component_impl::UseCooldownImpl, item::Item, item_stack::ItemStack,
+        data_component_impl::{EntityDataImpl, UseCooldownImpl},
+        item::Item,
+        item_stack::ItemStack,
         statistic::StatisticCategory,
     };
     use pumpkin_util::Hand;
@@ -611,7 +627,11 @@ async fn boat_placement_rejects_a_replaced_stack_of_the_same_item() -> TestResul
     boat_placement_platform(&world);
     let (player, _peer) = java_rider(&server, &world, "Notch")?;
     player.get_entity().set_pos(BOAT_PLACEMENT_OFFSET);
-    let mut captured = ItemStack::new(1, &Item::OAK_BOAT);
+    let mut captured = ItemStack::new(1, &Item::BIRCH_BOAT);
+    captured.set_data_component(EntityDataImpl {
+        entity_type: Some(&EntityType::OAK_BOAT),
+        nbt: None,
+    });
     captured.set_data_component(UseCooldownImpl {
         seconds: 5.0,
         cooldown_group: Some("minecraft:test_boat".to_owned()),
@@ -630,7 +650,7 @@ async fn boat_placement_rejects_a_replaced_stack_of_the_same_item() -> TestResul
     place(&captured);
     assert!(boat_placement_actors(&world).is_empty());
     assert_eq!(player.inventory().held_item().uid, replacement.uid);
-    let uses = || player.get_stat(StatisticCategory::Used, i32::from(Item::OAK_BOAT.id));
+    let uses = || player.get_stat(StatisticCategory::Used, i32::from(Item::BIRCH_BOAT.id));
     assert_eq!(uses(), 0);
     assert!(!player.is_on_cooldown("minecraft:test_boat"));
 

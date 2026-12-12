@@ -5836,13 +5836,20 @@ impl Entity {
                 continue;
             };
             // A packet observer can teleport the entity again before this enqueue.
-            client.try_enqueue_entity_motion(packet, data.clone(), self.entity_id, || {
-                let history = lock_if_current().or_else(|| {
-                    invalidated = true;
-                    None
-                })?;
-                is_watching(recipient).then_some(history)
-            });
+            let sent =
+                client.try_enqueue_entity_motion(packet, data.clone(), self.entity_id, || {
+                    let history = lock_if_current().or_else(|| {
+                        invalidated = true;
+                        None
+                    })?;
+                    is_watching(recipient).then_some(history)
+                });
+            invalidated |= !sent
+                && !client.is_closed()
+                && world
+                    .entity_tracker
+                    .get_tracked_entity(self.entity_id)
+                    .is_some_and(|tracked| tracked.is_seen_by(&recipient.gameprofile.id));
         }
         if (invalidated || lock_if_current().is_none())
             && let Some(tracked) = world.entity_tracker.get_tracked_entity(self.entity_id)
@@ -7074,14 +7081,18 @@ impl Entity {
     }
 
     fn restore_player_passenger(&self, vehicle: Arc<dyn EntityBase>, player: Arc<Player>) {
-        // Pumpkin restores onto an already loaded boat, which another rider may have
-        // boarded since logout. Java instead loads the saved vehicle tree before attaching.
-        // Keep forced restoration for other vehicles.
-        let capacity = if self.entity_type.boat.is_some() {
-            vehicle.max_passengers()
-        } else {
-            usize::MAX
-        };
+        // Java forces the saved ride, bypassing ordinary boarding rules. Pumpkin
+        // resolves a live UUID, so a different rider may already occupy the seat.
+        let capacity = vehicle.max_passengers();
+        if self
+            .passengers
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .len()
+            >= capacity
+        {
+            return;
+        }
         self.attach_passenger(
             vehicle,
             player,
@@ -8595,6 +8606,9 @@ impl Entity {
                                 queued
                             }
                             ClientPlatform::Bedrock(client) => {
+                                if self.entity_type.boat.is_some() {
+                                    sync_observers(dismount_pos);
+                                }
                                 client.try_send_dismount_position(player, id.into(), || {
                                     still_current(dismount_pos)
                                 })

@@ -1,5 +1,5 @@
 use crate::entity::projectile::owner::ProjectileOwner;
-use pumpkin_data::data_component_impl::{DispenseBehaviorImpl, EntityDataImpl};
+use pumpkin_data::data_component_impl::DispenseBehaviorImpl;
 use pumpkin_data::dispense_behavior::{
     DEFAULT_PROJECTILE, DispenseBehaviorKind, ShootProjectile, behavior_kinds, shoot_projectile,
 };
@@ -38,9 +38,10 @@ use crate::entity::projectile::splash_potion::SplashPotionEntity;
 use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEntity};
 use crate::entity::tnt::TNTEntity;
 use crate::entity::r#type::from_type;
-use crate::entity::vehicle::boat::{BoatEntity, is_chest_boat};
+use crate::entity::vehicle::boat::BoatEntity;
 use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase};
+use crate::item::items::boat::BoatItem;
 use crate::item::items::bone_meal::BoneMealItem;
 use crate::item::items::bucket::{dispense_filled_bucket_at, try_pickup_fluid_at};
 use crate::item::items::honeycomb::try_wax_block;
@@ -778,12 +779,7 @@ impl DispenserBlock {
             return None;
         };
 
-        let entity_type = item
-            .get_data_component::<EntityDataImpl>()?
-            .get_entity_type()?;
-        if !entity_type.has_tag(&tag::EntityType::MINECRAFT_BOAT) && !is_chest_boat(entity_type) {
-            return None;
-        }
+        let entity_type = BoatItem::entity_type(item)?;
         // PlaceBoatDispenseBehavior offsets the hull from the dispenser center.
         let horizontal = f64::from(entity_type.dimension[0]) / 2.0 + 0.5625;
         let facing = to_normal(ctx.facing);
