@@ -55,8 +55,8 @@ struct KnockbackModifiersJson {
 
 #[derive(Deserialize)]
 struct SoundSettingsJson {
-    hit_sound: String,
-    push_sound: String,
+    hit_sound: Option<String>,
+    push_sound: Option<String>,
     push_sound_impulse_threshold: f32,
     push_sound_cooldown: f32,
 }
@@ -166,18 +166,8 @@ pub fn build() -> TokenStream {
         let vertical_power = knockback_modifiers.vertical_power;
 
         let sound_settings = &json.sound_settings;
-        let hit_sound = sound_settings
-            .hit_sound
-            .strip_prefix("minecraft:")
-            .unwrap_or(&sound_settings.hit_sound)
-            .to_pascal_case();
-        let hit_sound = format_ident!("{}", hit_sound);
-        let push_sound = sound_settings
-            .push_sound
-            .strip_prefix("minecraft:")
-            .unwrap_or(&sound_settings.push_sound)
-            .to_pascal_case();
-        let push_sound = format_ident!("{}", push_sound);
+        let hit_sound = optional_sound_tokens(sound_settings.hit_sound.as_deref());
+        let push_sound = optional_sound_tokens(sound_settings.push_sound.as_deref());
         let push_sound_impulse_threshold = sound_settings.push_sound_impulse_threshold;
         let push_sound_cooldown = sound_settings.push_sound_cooldown;
 
@@ -207,8 +197,8 @@ pub fn build() -> TokenStream {
                     vertical_power: #vertical_power,
                 },
                 sound_settings: SulfurCubeSoundSettings {
-                    hit_sound: Sound::#hit_sound,
-                    push_sound: Sound::#push_sound,
+                    hit_sound: #hit_sound,
+                    push_sound: #push_sound,
                     push_sound_impulse_threshold: #push_sound_impulse_threshold,
                     push_sound_cooldown: #push_sound_cooldown,
                 },
@@ -265,8 +255,8 @@ pub fn build() -> TokenStream {
 
         #[derive(Clone, Copy)]
         pub struct SulfurCubeSoundSettings {
-            pub hit_sound: Sound,
-            pub push_sound: Sound,
+            pub hit_sound: Option<Sound>,
+            pub push_sound: Option<Sound>,
             pub push_sound_impulse_threshold: f32,
             pub push_sound_cooldown: f32,
         }
@@ -292,4 +282,20 @@ pub fn build() -> TokenStream {
             }
         }
     }
+}
+
+fn optional_sound_tokens(sound: Option<&str>) -> TokenStream {
+    sound.map_or_else(
+        || quote! { None },
+        |sound| {
+            let variant = format_ident!(
+                "{}",
+                sound
+                    .strip_prefix("minecraft:")
+                    .unwrap_or(sound)
+                    .to_pascal_case()
+            );
+            quote! { Some(Sound::#variant) }
+        },
+    )
 }

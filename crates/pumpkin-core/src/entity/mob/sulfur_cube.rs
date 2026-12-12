@@ -76,8 +76,8 @@ const DEFAULT_KNOCKBACK_MODIFIERS: SulfurCubeKnockbackModifiers = SulfurCubeKnoc
 };
 
 const DEFAULT_SOUND_SETTINGS: SulfurCubeSoundSettings = SulfurCubeSoundSettings {
-    hit_sound: Sound::EntitySulfurCubeRegularHit,
-    push_sound: Sound::EntitySulfurCubeRegularPush,
+    hit_sound: Some(Sound::EntitySulfurCubeRegularHit),
+    push_sound: Some(Sound::EntitySulfurCubeRegularPush),
     push_sound_impulse_threshold: 0.2,
     push_sound_cooldown: 0.5,
 };
@@ -707,14 +707,15 @@ impl SulfurCubeEntity {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .sound_settings;
         let threshold = f64::from(sound_settings.push_sound_impulse_threshold);
-        if push.length_squared() > threshold * threshold
+        if let Some(push_sound) = sound_settings.push_sound
+            && push.length_squared() > threshold * threshold
             && self.push_sound_cooldown.load(Ordering::Relaxed) <= 0
         {
             self.push_sound_cooldown.store(
                 (sound_settings.push_sound_cooldown * 20.0) as i32,
                 Ordering::Relaxed,
             );
-            self.play_sound(sound_settings.push_sound);
+            self.play_sound(push_sound);
         }
         entity.velocity.store(entity.velocity.load() + push);
         self.apply_contact_damage(player);
@@ -1102,7 +1103,9 @@ impl Mob for SulfurCubeEntity {
             velocity.z - push.z,
         ));
         entity.velocity_dirty.store(true, Ordering::SeqCst);
-        self.play_sound(hit_sound);
+        if let Some(hit_sound) = hit_sound {
+            self.play_sound(hit_sound);
+        }
         true
     }
 

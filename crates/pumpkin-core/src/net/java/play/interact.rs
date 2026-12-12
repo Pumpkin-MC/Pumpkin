@@ -53,6 +53,9 @@ impl JavaClient {
                 );
 
                 'after: {
+                    if event.target.get_entity().is_removed() {
+                        return;
+                    }
                     match event.action {
                         ActionType::Attack => {
                             let config = &server.advanced_config.pvp;
