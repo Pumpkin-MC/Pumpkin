@@ -477,6 +477,7 @@ impl World {
     ) -> Self {
         // TODO
         let generation_settings = NoiseSettings::from_dimension(&dimension);
+        let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
 
         // POI regions are loaded from disk when queried.
         let portal_poi = portal::PortalPoiStorage::new(level.level_folder.poi_folder.clone());
@@ -526,7 +527,7 @@ impl World {
         Self {
             uuid: Uuid::new_v4(),
             level,
-            level_info: level_info.clone(),
+            level_info,
             players: ArcSwap::new(Arc::new(Vec::new())),
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
@@ -540,13 +541,7 @@ impl World {
                 5,
                 300,
             )),
-            level_time: std::sync::Mutex::new({
-                let mut level_time = LevelTime::new();
-                if dimension == Dimension::OVERWORLD {
-                    level_time.load_from(level_info.load().day_time, 0);
-                }
-                level_time
-            }),
+            level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(Weather::new()),
             block_registry,
