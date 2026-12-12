@@ -2,6 +2,7 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tag;
+use pumpkin_protocol::VarInt;
 use pumpkin_util::math::vector3::Vector3;
 use std::sync::LazyLock;
 use std::{
@@ -138,8 +139,19 @@ impl EntityBase for WindChargeEntity {
         Some(&self.thrown_item_entity.owner)
     }
 
+    fn java_spawn_data(&self) -> VarInt {
+        VarInt(
+            self.get_owner_entity()
+                .map_or(0, |owner| owner.get_entity().entity_id),
+        )
+    }
+
     fn on_deflection(&self, by_attack: bool) {
         self.thrown_item_entity.on_deflection(by_attack);
+    }
+
+    fn projectile_acceleration_power(&self) -> Option<f64> {
+        Some(self.thrown_item_entity.acceleration_power())
     }
 
     fn tick(&self, caller: &dyn EntityBase, server: &Server) {

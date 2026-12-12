@@ -735,6 +735,11 @@ impl BedrockClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn take_test_outgoing(&self) -> Option<UnboundedReceiver<OutgoingPacket>> {
+        self.outgoing_packet_queue_recv.lock().await.take()
+    }
+
     pub fn set_player(&self, player: Arc<Player>) {
         self.player.store(Arc::new(Some(player)));
     }
@@ -892,7 +897,7 @@ impl BedrockClient {
         true
     }
 
-    fn queue_extra_packets(&self, extras: Vec<Bytes>) -> bool {
+    fn queue_extra_packets(&self, extras: impl IntoIterator<Item = Bytes>) -> bool {
         for extra in extras {
             let Some(packet_len) = self.reserve_bytes(extra.len()) else {
                 return false;
@@ -943,17 +948,34 @@ impl BedrockClient {
 
     /// `false` when the packet was dropped instead of queued.
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, true, false)
+        self.try_enqueue_packet_data_inner(packet_data, true, false, || Some(()), |_| None)
+    }
+
+    /// Validate after packet observers and hold the guard until the batch is queued.
+    pub(crate) fn try_enqueue_packet_data_filtering<T>(
+        &self,
+        packet_data: Bytes,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
+    ) -> bool {
+        self.try_enqueue_packet_data_inner(
+            packet_data,
+            true,
+            false,
+            lock_if_current,
+            filter_stale_extra,
+        )
     }
 
     /// Like [`Self::try_enqueue_packet_data`] without firing `PacketSentEvent` on current-version
     /// clients, while still running version translation for legacy clients.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, false, false)
+        self.try_enqueue_packet_data_inner(packet_data, false, false, || Some(()), |_| None)
     }
 
     /// Queues an already-formatted raw Bedrock packet (`packet_id` + client-version `payload`)
     /// directly onto the wire queue without firing `PacketSentEvent`.
+    /// Use this for packets independent of a tracking event.
     pub fn try_enqueue_raw_packet_direct(&self, packet_id: u16, payload: &[u8]) -> bool {
         let Some(packet_data) = frame_raw_packet(i32::from(packet_id), payload) else {
             return false;
@@ -969,19 +991,29 @@ impl BedrockClient {
 
     /// Reports whether the primary packet was queued, even if a hook queued extra packets.
     pub(super) fn try_queue_packet_data(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, true, true)
+        self.try_enqueue_packet_data_inner(packet_data, true, true, || Some(()), |_| None)
     }
 
-    fn try_enqueue_packet_data_inner(
+    fn try_enqueue_packet_data_inner<T>(
         &self,
         packet_data: Bytes,
         observe: bool,
         require_primary: bool,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
         if self.is_closed() {
             return false;
         }
         let (packet_data, extras) = self.translate_outgoing(packet_data, observe);
+        let Some(_guard) = lock_if_current() else {
+            self.queue_extra_packets(super::stale_tracking_extras(
+                self.is_current_protocol(),
+                extras,
+                filter_stale_extra,
+            ));
+            return false;
+        };
         match packet_data {
             Some(packet_data) => self.queue_translated_packet(packet_data, extras),
             None => self.queue_extra_packets(extras) && !require_primary,
@@ -1159,7 +1191,7 @@ impl BedrockClient {
     }
 
     pub fn enqueue_spawn_packet(&self, entity: &dyn crate::entity::EntityBase) {
-        entity.send_bedrock_spawn_packet(self);
+        entity.send_bedrock_spawn_packets(self, &mut |data| self.try_enqueue_packet(data));
     }
 
     async fn process_batch(

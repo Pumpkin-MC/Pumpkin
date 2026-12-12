@@ -32,7 +32,7 @@ use pumpkin_protocol::{
     ClientPacket, ConnectionState, PacketDecodeError, RawPacket, ServerPacket,
     codec::var_int::VarInt,
     java::{
-        client::{config::CConfigDisconnect, login::CLoginDisconnect},
+        client::{config::CConfigDisconnect, login::CLoginDisconnect, play::CBundleDelimiter},
         packet_decoder::TCPNetworkDecoder,
         packet_encoder::TCPNetworkEncoder,
     },
@@ -71,8 +71,8 @@ pub mod versions;
 
 pub use chunk_data::{CChunkData, ChunkLightExt};
 use outgoing::{
-    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, Transform, Transformed,
-    reserve_bytes, run_outgoing_packet_writer, wait_for_write,
+    ChunkBatch, ChunkBatchPacket, DISCONNECT_FLUSH_TIMEOUT, OutgoingPacket, PacketGroup, Transform,
+    Transformed, reserve_bytes, run_outgoing_packet_writer, wait_for_write,
 };
 pub use versions::JavaVersions;
 
@@ -636,6 +636,104 @@ impl JavaClient {
         }))
     }
 
+    /// Keep a projectile's motion and power in one writer turn. A plugin can
+    /// replace the viewer during either event, invalidating both packets.
+    pub(crate) fn enqueue_entity_packets(
+        &self,
+        data: Bytes,
+        power: Option<Bytes>,
+        mut current: impl FnMut() -> bool + Send + 'static,
+        filter_stale: impl Fn(Bytes) -> Option<Bytes> + Send + 'static,
+    ) {
+        if self.close_token.is_cancelled() {
+            return;
+        }
+        let first = self.outgoing_transform(true);
+        if first.is_none() && power.is_none() {
+            if let Some(len) = self.reserve_bytes(data.len()) {
+                self.queue_outgoing(OutgoingPacket::normal(data), len);
+            }
+            return;
+        }
+        let version = self.version.load();
+        let second = power.as_ref().and_then(|_| self.outgoing_transform(true));
+        let group = if power.is_some() {
+            PacketGroup::Bundle {
+                observed: first.is_some() || second.is_some(),
+            }
+        } else {
+            PacketGroup::Single
+        };
+        let Some(reserved) = self.reserve_bytes(data.len() + power.as_ref().map_or(0, Bytes::len))
+        else {
+            return;
+        };
+        let transform: Transform = Box::new(move |data| {
+            Box::pin(async move {
+                let mut packets = Vec::new();
+                let mut extras = Vec::new();
+                for (data, transform) in
+                    std::iter::once((data, first)).chain(power.map(|p| (p, second)))
+                {
+                    if !current() {
+                        break;
+                    }
+                    if let Some(transform) = transform {
+                        let result = transform(data).await;
+                        packets.extend(result.packet);
+                        packets.extend(result.extras.iter().cloned());
+                        extras.extend(result.extras);
+                    } else {
+                        packets.push(data);
+                    }
+                }
+                if !current() {
+                    return Transformed {
+                        packet: None,
+                        extras: super::stale_tracking_extras(
+                            version == CURRENT_MC_VERSION,
+                            extras,
+                            filter_stale,
+                        )
+                        .collect(),
+                    };
+                }
+                // Plugin extras may supply their own framing or replace a cancelled packet.
+                if packets.len() == 2
+                    && extras.is_empty()
+                    && version >= JavaMinecraftVersion::V_1_19_4
+                    && let Ok(delimiter) =
+                        Self::serialize_packet_for_version(&CBundleDelimiter, version)
+                {
+                    packets.insert(0, delimiter.clone());
+                    packets.push(delimiter);
+                }
+                let mut packets = packets.into_iter();
+                Transformed {
+                    packet: packets.next(),
+                    extras: packets.collect(),
+                }
+            })
+        });
+        self.queue_outgoing(
+            OutgoingPacket::Data {
+                data,
+                reserved,
+                group,
+                transform: Some(transform),
+                completion: None,
+                chunk_batch: None,
+            },
+            reserved,
+        );
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn wait_for_packet(&self, packet: Bytes) -> bool {
+        self.send_and_wait(packet, OutgoingPacket::high_priority, false)
+            .await
+    }
+
     pub(super) fn try_enqueue_transfer(&self, host: &str, port: u16) -> Enqueued {
         let Ok(data) = self.serialize_packet(&CTransfer::new(host, VarInt(i32::from(port)))) else {
             return Enqueued::Dropped;
@@ -742,6 +840,7 @@ impl JavaClient {
 
     /// Queues an already-formatted raw Java packet (`packet_id` + client-version `payload`)
     /// directly onto the wire queue without firing `PacketSentEvent`.
+    /// Use this for packets independent of a tracking event.
     pub fn try_enqueue_raw_packet_direct(&self, packet_id: i32, payload: &[u8]) -> bool {
         if self.close_token.is_cancelled() {
             return false;
@@ -1558,12 +1657,121 @@ mod tests {
     };
     use crate::plugin::{BoxFuture, EventRwHandler, api::events::EventPriority};
     use pumpkin_data::{dimension::Dimension, packet::clientbound::play::KEEP_ALIVE};
-    use pumpkin_protocol::java::{client::play::CKeepAlive, packet_decoder::TCPNetworkDecoder};
+    use pumpkin_protocol::java::{
+        client::play::{CEntityVelocity, CKeepAlive, CProjectilePower},
+        packet_decoder::TCPNetworkDecoder,
+    };
     use pumpkin_world::chunk::ChunkData;
     use std::time::Duration;
     use tokio::{sync::Notify, time::timeout};
 
     const BLOCKING_KEEP_ALIVE_ID: i64 = 1;
+
+    // Mimic a multiversion plugin. The generated registry only contains current IDs.
+    #[derive(Default)]
+    struct TranslateProjectile {
+        powers: AtomicUsize,
+        marker_queued: AtomicBool,
+        marker_attempted: Notify,
+    }
+
+    impl EventRwHandler<PacketSentEvent> for TranslateProjectile {
+        fn handle<'a>(
+            &'a self,
+            _: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                if event.packet_id == CEntityVelocity::to_id(CURRENT_MC_VERSION) {
+                    event.packet_id = 11;
+                    event.payload = Bytes::from_static(&[7, 0, 0, 0, 0, 0, 0]);
+                } else if event.packet_id == CProjectilePower::to_id(CURRENT_MC_VERSION) {
+                    let previous = self.powers.fetch_add(1, Ordering::Relaxed);
+                    if previous > 0 {
+                        event.cancelled = true;
+                        event.extra_packets.push((13, Bytes::from_static(&[7])));
+                        if previous == 2 {
+                            // An independent packet survives even when this event becomes stale.
+                            let queued = event.player.client.java().is_some_and(|client| {
+                                client.try_enqueue_raw_packet_direct(14, &[43])
+                            });
+                            self.marker_queued.store(queued, Ordering::Release);
+                            self.marker_attempted.notify_one();
+                        }
+                    } else {
+                        event.packet_id = 12;
+                        event.payload = Bytes::from_static(&[7]);
+                    }
+                }
+            })
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn projectile_bundles_distinguish_internal_assembly_from_legacy_translation()
+    -> Result<(), Box<dyn std::error::Error>> {
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (viewer, mut peer) = java_sound_recipient(&server, &world, "LegacyViewer")?;
+        let client = viewer.client.java().ok_or("Expected Java client")?;
+        let motion = CEntityVelocity::new(
+            VarInt(7),
+            pumpkin_util::math::vector3::Vector3::new(0.0, 0.0, 0.0),
+        );
+        let power = CProjectilePower::new(VarInt(7), 0.1, 0.0, 0.0);
+        let flag = client.writer_in_transform.clone();
+        // Fail if the writer never checks the session.
+        let saw_handler = Arc::new(AtomicBool::new(true));
+        let observed = saw_handler.clone();
+        client.enqueue_entity_packets(
+            client.serialize_packet(&motion)?,
+            Some(client.serialize_packet(&power)?),
+            move || {
+                observed.store(flag.load(Ordering::Acquire), Ordering::Release);
+                true
+            },
+            Some,
+        );
+        wait_for_java_packets(&viewer, &mut peer).await?;
+        assert!(!saw_handler.load(Ordering::Acquire));
+
+        let legacy = JavaMinecraftVersion::V_1_19_3;
+        client.version.store(legacy);
+        let translator = Arc::new(TranslateProjectile::default());
+        server
+            .plugin_manager
+            .register_blocking(translator.clone(), EventPriority::Normal, None);
+        // Rewrite both packets, replace power with an extra, then invalidate that replacement.
+        for _ in 0..3 {
+            let handler = translator.clone();
+            client.enqueue_entity_packets(
+                client.serialize_packet(&motion)?,
+                Some(client.serialize_packet(&power)?),
+                move || handler.powers.load(Ordering::Relaxed) < 3,
+                Some,
+            );
+        }
+        let deadline = Duration::from_secs(5);
+        timeout(deadline, translator.marker_attempted.notified()).await?;
+        assert!(translator.marker_queued.load(Ordering::Acquire));
+        let mut decoder = TCPNetworkDecoder::new(&mut peer);
+        for power_id in [12, 13] {
+            let motion = timeout(deadline, decoder.get_raw_packet()).await??;
+            assert_eq!(motion.id, 11);
+            assert_eq!(motion.payload.as_ref(), &[7, 0, 0, 0, 0, 0, 0]);
+            let power = timeout(deadline, decoder.get_raw_packet()).await??;
+            assert_eq!(power.id, power_id);
+            assert_eq!(power.payload.as_ref(), &[7]);
+        }
+        let end = timeout(deadline, decoder.get_raw_packet()).await??;
+        assert_eq!(translator.powers.load(Ordering::Relaxed), 3);
+        assert_eq!(end.id, 14);
+        assert_eq!(end.payload.as_ref(), &[43]);
+        assert_eq!(client.pending_bytes.load(Ordering::Acquire), 0);
+        server.shutdown().await;
+        Ok(())
+    }
 
     struct CenterChunkHandler {
         entered: Notify,
