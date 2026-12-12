@@ -24,7 +24,7 @@ static ERROR_LOOP: CommandErrorType<0> = CommandErrorType::new(
     translation::java::COMMANDS_RIDE_MOUNT_FAILURE_LOOP,
     "Cannot ride recursively",
 );
-static ERROR_MOUNT_FAILED: CommandErrorType<0> = CommandErrorType::new(
+static ERROR_MOUNT_FAILED: CommandErrorType<2> = CommandErrorType::new(
     translation::java::COMMANDS_RIDE_MOUNT_FAILURE_GENERIC,
     "Couldn't start riding",
 );
@@ -73,7 +73,8 @@ impl CommandExecutor for RideMountExecutor {
             .get_entity()
             .add_passenger_forced(vehicle.clone(), target.clone())
         {
-            return Err(ERROR_MOUNT_FAILED.create_without_context());
+            return Err(ERROR_MOUNT_FAILED
+                .create_without_context(target.get_display_name(), vehicle.get_display_name()));
         }
 
         let msg = TextComponent::translate_cross(
