@@ -3,7 +3,6 @@ use std::sync::Arc;
 use pumpkin_data::data_component_impl::EquipmentSlot;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
-use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_util::Hand;
 use rand::RngExt;
 
@@ -32,7 +31,6 @@ pub struct RangedCrossbowAttackGoal {
     see_time: i32,
     attack_delay: i32,
     update_path_delay: i32,
-    charge_ticks: i32,
 }
 
 impl RangedCrossbowAttackGoal {
@@ -49,7 +47,6 @@ impl RangedCrossbowAttackGoal {
             see_time: 0,
             attack_delay: 0,
             update_path_delay: 0,
-            charge_ticks: 0,
         }
     }
 
@@ -100,7 +97,6 @@ impl Goal for RangedCrossbowAttackGoal {
         self.see_time = 0;
         self.attack_delay = 0;
         self.update_path_delay = 0;
-        self.charge_ticks = 0;
     }
 
     fn stop(&mut self, mob: &dyn Mob) {
@@ -113,7 +109,6 @@ impl Goal for RangedCrossbowAttackGoal {
         mob.get_mob_entity().set_attacking(false);
         mob.get_mob_entity().living_entity.clear_active_hand();
         self.state = CrossbowState::Uncharged;
-        self.charge_ticks = 0;
         mob.get_mob_entity().steered().navigator().stop();
     }
 
@@ -181,40 +176,39 @@ impl Goal for RangedCrossbowAttackGoal {
                         CrossbowItem::USE_DURATION,
                     );
                     self.state = CrossbowState::Charging;
-                    self.charge_ticks = 0;
                     if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
                         crossbow_mob.set_charging_crossbow(true);
                     }
-                    mob.get_entity().world.load().play_sound(
-                        Sound::ItemCrossbowLoadingStart,
-                        SoundCategory::Hostile,
-                        &mob_pos,
-                    );
                 }
             }
             CrossbowState::Charging => {
-                let charge_duration = Self::crossbow_hand(mob)
-                    .map_or(25, |(_, stack)| CrossbowItem::get_charge_duration(&stack));
-                self.charge_ticks += 1;
-                if self.charge_ticks == 10 {
-                    mob.get_entity().world.load().play_sound(
-                        Sound::ItemCrossbowLoadingMiddle,
-                        SoundCategory::Hostile,
-                        &mob_pos,
-                    );
+                let living = &mob.get_mob_entity().living_entity;
+                let remaining = living
+                    .item_use_time
+                    .load(std::sync::atomic::Ordering::Relaxed);
+                if remaining <= 0 {
+                    self.state = CrossbowState::Uncharged;
+                    if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                        crossbow_mob.set_charging_crossbow(false);
+                    }
+                    return;
                 }
-                if self.charge_ticks >= charge_duration {
-                    mob.get_mob_entity().living_entity.clear_active_hand();
+                let pull_time = CrossbowItem::USE_DURATION - remaining;
+                let Some((_, _, current)) = CrossbowItem::read_charging_stack(mob) else {
+                    living.clear_active_hand();
+                    self.state = CrossbowState::Uncharged;
+                    if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
+                        crossbow_mob.set_charging_crossbow(false);
+                    }
+                    return;
+                };
+                if pull_time >= CrossbowItem::get_charge_duration(&current) {
+                    CrossbowItem::release_using_mob(mob);
                     self.state = CrossbowState::Charged;
                     self.attack_delay = 20 + mob.get_random().random_range(0..20);
                     if let Some(crossbow_mob) = mob.as_crossbow_attack_mob() {
                         crossbow_mob.set_charging_crossbow(false);
                     }
-                    mob.get_entity().world.load().play_sound(
-                        Sound::ItemCrossbowLoadingEnd,
-                        SoundCategory::Hostile,
-                        &mob_pos,
-                    );
                 }
             }
             CrossbowState::Charged => {

@@ -79,9 +79,13 @@ impl Behavior for SpearAttack {
         );
         tick.state.erase(types::SPEAR_CHARGE_POSITION.id());
         let stack = mob_entity.living_entity.held_item(tick.mob);
-        mob_entity
-            .living_entity
-            .set_active_hand(Hand::Right, stack, SPEAR_USE_DURATION);
+        tick.defer(move |mob| {
+            mob.get_mob_entity().living_entity.set_active_hand(
+                Hand::Right,
+                stack,
+                SPEAR_USE_DURATION,
+            );
+        });
     }
 
     fn can_still_use(&mut self, tick: &mut BrainTick<'_>) -> bool {
@@ -154,7 +158,9 @@ impl Behavior for SpearAttack {
     fn stop(&mut self, tick: &mut BrainTick<'_>, _timed_out: bool) {
         let mob_entity = tick.mob.get_mob_entity();
         mob_entity.steered().navigator().stop();
-        mob_entity.living_entity.clear_active_hand();
+        tick.defer(|mob| {
+            mob.get_mob_entity().living_entity.clear_active_hand();
+        });
         tick.state.erase(types::SPEAR_CHARGE_POSITION.id());
         tick.state.erase(types::SPEAR_ENGAGE_TIME.id());
         if able_to_attack(tick) {

@@ -6229,9 +6229,7 @@ impl Entity {
     }
 
     pub fn try_add_passenger(&self, vehicle: Arc<dyn EntityBase>, passenger: Arc<dyn EntityBase>) {
-        if vehicle.can_add_passenger(passenger.as_ref()) {
-            self.add_passenger(vehicle, passenger);
-        }
+        let _ = self.add_passenger(vehicle, passenger);
     }
 
     pub fn add_passenger(
@@ -6261,6 +6259,11 @@ impl Entity {
         passenger: Arc<dyn EntityBase>,
         force: bool,
     ) -> bool {
+        let vehicle = match passenger.get_mob() {
+            Some(mob) => mob.resolve_ride_target(vehicle),
+            None => vehicle,
+        };
+        let vehicle_entity = vehicle.get_entity();
         let passenger_id = passenger.get_entity().entity_id;
         let mut carrier = Some(vehicle.clone());
         while let Some(current) = carrier {
@@ -6275,14 +6278,14 @@ impl Entity {
         let mut mount_event =
             crate::plugin::api::events::entity::entity_mount::EntityMountEvent::new(
                 passenger.get_entity().entity_id,
-                self.entity_id,
+                vehicle_entity.entity_id,
             );
         let mut vehicle_enter =
             crate::plugin::api::events::vehicle::vehicle_enter::VehicleEnterEvent::new(
-                self.entity_id,
+                vehicle_entity.entity_id,
                 passenger.get_entity().entity_id,
             );
-        if let Some(server) = self.world.load().server.upgrade() {
+        if let Some(server) = vehicle_entity.world.load().server.upgrade() {
             mount_event = server.plugin_manager.fire_blocking(&server, mount_event);
             vehicle_enter = server.plugin_manager.fire_blocking(&server, vehicle_enter);
         }
@@ -6295,7 +6298,7 @@ impl Entity {
 
         // Detach from previous vehicle if currently riding another entity, matching vanilla startRiding
         if let Some(old_vehicle) = passenger_entity.get_vehicle() {
-            if old_vehicle.get_entity().entity_id == self.entity_id {
+            if old_vehicle.get_entity().entity_id == vehicle_entity.entity_id {
                 return false;
             }
             old_vehicle
@@ -6312,7 +6315,7 @@ impl Entity {
         {
             return false;
         }
-        let mut passengers = self
+        let mut passengers = vehicle_entity
             .passengers
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -6337,7 +6340,10 @@ impl Entity {
                 .map(|p| format!("minecraft:{}", p.get_entity().entity_type.resource_name));
             player.trigger_advancement(
                 crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
-                    vehicle_type: Some(format!("minecraft:{}", self.entity_type.resource_name)),
+                    vehicle_type: Some(format!(
+                        "minecraft:{}",
+                        vehicle_entity.entity_type.resource_name
+                    )),
                     passenger_type: other_passenger_type,
                 },
             );
@@ -6348,7 +6354,7 @@ impl Entity {
                         crate::entity::player::advancement::trigger::AdvancementTrigger::StartedRiding {
                             vehicle_type: Some(format!(
                                 "minecraft:{}",
-                                self.entity_type.resource_name
+                                vehicle_entity.entity_type.resource_name
                             )),
                             passenger_type: Some(format!(
                                 "minecraft:{}",
@@ -6414,7 +6420,7 @@ impl Entity {
 
         let be_link = pumpkin_protocol::bedrock::client::CSetActorLink {
             link: pumpkin_protocol::bedrock::client::common::ActorLink {
-                ridden_unique_id: VarLong(i64::from(self.entity_id)),
+                ridden_unique_id: VarLong(i64::from(vehicle_entity.entity_id)),
                 rider_unique_id: VarLong(i64::from(passenger_entity_id)),
                 link_type,
                 immediate: true,
@@ -6423,11 +6429,11 @@ impl Entity {
             },
         };
 
-        let world = self.world.load();
-        let chunk_pos = self.chunk_pos.load();
+        let world = vehicle_entity.world.load();
+        let chunk_pos = vehicle_entity.chunk_pos.load();
         world.broadcast_to_chunk_editioned(
             chunk_pos,
-            &CSetPassengers::new(VarInt(self.entity_id), &passenger_ids),
+            &CSetPassengers::new(VarInt(vehicle_entity.entity_id), &passenger_ids),
             &be_link,
         );
 

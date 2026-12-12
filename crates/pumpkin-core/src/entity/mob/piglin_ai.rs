@@ -9,6 +9,7 @@ use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::Sound;
 use pumpkin_data::tag::{self, Taggable};
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::random::{RandomImpl, legacy_rand::LegacyRand};
 use rand::RngExt;
 
 use crate::entity::EntityBase;
@@ -349,11 +350,11 @@ impl PiglinAi {
     }
 
     #[must_use]
-    pub fn wants_to_dance(killed_target_type: &EntityType) -> bool {
+    pub fn wants_to_dance(game_time: i64, killed_target_type: &EntityType) -> bool {
         if killed_target_type.id != EntityType::HOGLIN.id {
             return false;
         }
-        rand::random::<f32>() < Self::PROBABILITY_OF_CELEBRATION_DANCE
+        LegacyRand::from_seed(game_time as u64).next_f32() < Self::PROBABILITY_OF_CELEBRATION_DANCE
     }
 
     #[must_use]
@@ -1230,7 +1231,12 @@ fn init_core_activity() -> ActivityData {
             Box::new(start_admiring_item_if_seen(PiglinAi::ADMIRE_DURATION)),
             Box::new(start_celebrating_if_target_dead::create(
                 PiglinAi::CELEBRATION_TIME,
-                |_tick, target| PiglinAi::wants_to_dance(target.get_entity().entity_type),
+                |tick, target| {
+                    PiglinAi::wants_to_dance(
+                        tick.world.get_world_age(),
+                        target.get_entity().entity_type,
+                    )
+                },
             )),
             Box::new(stop_being_angry_if_target_dead::create()),
         ],
@@ -2865,5 +2871,20 @@ mod tests {
 
         srv.shutdown().await;
         Ok(())
+    }
+
+    #[test]
+    fn celebration_dance_uses_world_game_time_seed() {
+        let mut saw_dance = false;
+        let mut saw_no_dance = false;
+        for tick in (0..30_000).step_by(500) {
+            let first = PiglinAi::wants_to_dance(tick, &EntityType::HOGLIN);
+            let second = PiglinAi::wants_to_dance(tick, &EntityType::HOGLIN);
+            assert_eq!(first, second);
+            assert!(!PiglinAi::wants_to_dance(tick, &EntityType::PLAYER));
+            saw_dance |= first;
+            saw_no_dance |= !first;
+        }
+        assert!(saw_dance && saw_no_dance);
     }
 }

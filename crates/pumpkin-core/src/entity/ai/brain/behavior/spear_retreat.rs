@@ -132,7 +132,9 @@ impl Behavior for SpearRetreat {
         let mob_entity = tick.mob.get_mob_entity();
         mob_entity.steered().navigator().stop();
         mob_entity.set_attacking(false);
-        mob_entity.living_entity.clear_active_hand();
+        tick.defer(|mob| {
+            mob.get_mob_entity().living_entity.clear_active_hand();
+        });
         tick.state.erase(types::SPEAR_FLEEING_TIME.id());
         tick.state.erase(types::SPEAR_FLEEING_POSITION.id());
         tick.state.erase(types::SPEAR_STATUS.id());

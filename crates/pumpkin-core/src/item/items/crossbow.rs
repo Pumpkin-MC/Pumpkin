@@ -59,56 +59,43 @@ impl ItemBehaviour for CrossbowItem {
         user: &dyn crate::entity::EntityBase,
         remaining_use_ticks: i32,
     ) {
-        let Some(player) = user.get_player() else {
+        let Some((hand, slot, mut stack)) = Self::read_charging_stack(user) else {
             return;
         };
-        let hand = (*player
-            .living_entity
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))
-        .unwrap_or(Hand::Right);
-        let mut stack = player.inventory().get_stack_in_hand(hand);
-        if stack.item.id != Item::CROSSBOW.id {
-            return;
-        }
-
+        let entity = user.get_entity();
+        let world = entity.world.load_full();
+        let pos = entity.pos.load();
         let use_ticks = Self::USE_DURATION - remaining_use_ticks;
-        let world = player.world();
-        let pos = player.position();
         Self::play_charging_progress_sounds(&world, &pos, &stack, use_ticks);
 
         if use_ticks >= Self::get_charge_duration(&stack)
             && !Self::is_charged(&stack)
-            && Self::try_load_projectiles(player, hand, &mut stack)
+            && Self::try_load_projectiles_for_living(user, hand, &slot, &mut stack)
         {
-            Self::play_loading_end_sound(&world, &pos, SoundCategory::Players);
+            Self::play_loading_end_sound(&world, &pos, user.sound_source());
+        }
+        if user.get_player().is_none()
+            && let Some(living) = user.get_living_entity()
+        {
+            *living
+                .item_in_use
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(stack);
         }
     }
 
     fn on_stopped_using(&self, _stack: &ItemStack, player: &Player) {
-        let use_ticks = player.living_entity.item_use_time.load(Ordering::Relaxed);
-        let use_ticks = Self::USE_DURATION - use_ticks;
-
-        let hand = (*player
-            .living_entity
-            .active_hand
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner))
-        .unwrap_or(Hand::Right);
-        let mut stack = player.inventory().get_stack_in_hand(hand);
-        let charge_time =
-            crate::enchantment::EnchantmentHelper::modify_crossbow_charge_time(&stack, 25).max(1);
-
-        let f = (use_ticks as f32 / charge_time as f32).min(1.0);
-        if f >= 1.0
+        let remaining_use_ticks = player.living_entity.item_use_time.load(Ordering::Relaxed);
+        let use_ticks = Self::USE_DURATION - remaining_use_ticks;
+        if let Some((hand, slot, mut stack)) = Self::read_charging_stack(player)
+            && use_ticks >= Self::get_charge_duration(&stack)
             && !Self::is_charged(&stack)
-            && Self::try_load_projectiles(player, hand, &mut stack)
+            && Self::try_load_projectiles_for_living(player, hand, &slot, &mut stack)
         {
-            player.world().play_sound(
-                Sound::ItemCrossbowLoadingEnd,
-                SoundCategory::Players,
+            Self::play_loading_end_sound(
+                &player.world(),
                 &player.position(),
+                player.sound_source(),
             );
         }
         player.living_entity.clear_active_hand();
@@ -195,10 +182,12 @@ impl CrossbowItem {
             .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
     }
 
-    /// Loads default mob ammo (arrows, scaled by Multishot) into `stack`.
-    pub fn load_mob_default_projectiles(stack: &mut ItemStack) -> bool {
-        let projectile = ItemStack::new(1, &Item::ARROW);
-        let drawn = ProjectileWeaponItem::draw(stack, &projectile, false);
+    fn load_projectiles_into_stack(
+        stack: &mut ItemStack,
+        projectile: &ItemStack,
+        is_creative: bool,
+    ) -> bool {
+        let drawn = ProjectileWeaponItem::draw(stack, projectile, is_creative);
         if drawn.is_empty() {
             return false;
         }
@@ -211,6 +200,138 @@ impl CrossbowItem {
             })),
         ));
         true
+    }
+
+    /// Loads default mob ammo (arrows, scaled by Multishot) into `stack`.
+    pub fn load_mob_default_projectiles(stack: &mut ItemStack) -> bool {
+        Self::load_projectiles_into_stack(stack, &ItemStack::new(1, &Item::ARROW), false)
+    }
+
+    #[must_use]
+    pub fn read_charging_stack(
+        user: &dyn crate::entity::EntityBase,
+    ) -> Option<(Hand, EquipmentSlot, ItemStack)> {
+        let living = user.get_living_entity()?;
+        let active_hand = *living
+            .active_hand
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hand = if user.get_player().is_some() {
+            active_hand.unwrap_or(Hand::Right)
+        } else {
+            active_hand?
+        };
+        let slot = if hand == Hand::Left {
+            EquipmentSlot::OFF_HAND
+        } else {
+            EquipmentSlot::MAIN_HAND
+        };
+        if let Some(player) = user.get_player() {
+            let stack = player.inventory().get_stack_in_hand(hand);
+            return (!stack.is_empty() && stack.item.id == Item::CROSSBOW.id)
+                .then_some((hand, slot, stack));
+        }
+        let used_id = living
+            .item_in_use
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .as_ref()
+            .filter(|item| !item.is_empty())
+            .map(|item| item.item.id)?;
+        if used_id != Item::CROSSBOW.id {
+            return None;
+        }
+        let current = living
+            .entity_equipment
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&slot);
+        (!current.is_empty() && current.item.id == Item::CROSSBOW.id)
+            .then_some((hand, slot, current))
+    }
+
+    fn try_load_projectiles_for_living(
+        user: &dyn crate::entity::EntityBase,
+        hand: Hand,
+        slot: &EquipmentSlot,
+        stack: &mut ItemStack,
+    ) -> bool {
+        if let Some(player) = user.get_player() {
+            return Self::try_load_projectiles(player, hand, stack);
+        }
+        let Some(mob) = user.get_mob() else {
+            return false;
+        };
+        Self::try_load_mob_projectiles(mob, hand, slot, stack)
+    }
+
+    fn try_load_mob_projectiles(
+        mob: &dyn Mob,
+        hand: Hand,
+        slot: &EquipmentSlot,
+        out_stack: &mut ItemStack,
+    ) -> bool {
+        let living = &mob.get_mob_entity().living_entity;
+        let loaded = {
+            let mut equipment = living
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut current = equipment.get(slot);
+            if current.is_empty()
+                || current.item.id != Item::CROSSBOW.id
+                || Self::is_charged(&current)
+            {
+                None
+            } else {
+                let offhand = if hand == Hand::Right {
+                    equipment.get(&EquipmentSlot::OFF_HAND)
+                } else {
+                    ItemStack::EMPTY.clone()
+                };
+                let projectile = if !offhand.is_empty()
+                    && ProjectileWeaponItem::is_arrow_or_firework(offhand.item)
+                {
+                    offhand
+                } else {
+                    ItemStack::new(1, &Item::ARROW)
+                };
+                Self::load_projectiles_into_stack(&mut current, &projectile, false).then(|| {
+                    equipment.put(slot, current.clone());
+                    current
+                })
+            }
+        };
+        let Some(stack) = loaded else {
+            return false;
+        };
+        living.send_equipment_changes(&[(slot.clone(), stack.clone())]);
+        *out_stack = stack;
+        true
+    }
+
+    /// Mirrors vanilla `LivingEntity.releaseUsingItem` completion for crossbow mobs.
+    pub fn release_using_mob(user: &dyn crate::entity::EntityBase) {
+        let Some(living) = user.get_living_entity() else {
+            return;
+        };
+        let remaining_use_ticks = living.item_use_time.load(Ordering::Relaxed);
+        if remaining_use_ticks > 0
+            && let Some((hand, slot, mut stack)) = Self::read_charging_stack(user)
+        {
+            let use_ticks = Self::USE_DURATION - remaining_use_ticks;
+            let entity = user.get_entity();
+            let world = entity.world.load_full();
+            let pos = entity.pos.load();
+            Self::play_charging_progress_sounds(&world, &pos, &stack, use_ticks);
+            if use_ticks >= Self::get_charge_duration(&stack)
+                && !Self::is_charged(&stack)
+                && Self::try_load_projectiles_for_living(user, hand, &slot, &mut stack)
+            {
+                Self::play_loading_end_sound(&world, &pos, user.sound_source());
+            }
+        }
+        living.clear_active_hand();
     }
 
     fn read_mob_crossbow_ammo(
@@ -501,22 +622,9 @@ impl CrossbowItem {
             |slot| player.inventory().get_slot(slot).copy_with_count(1),
         );
 
-        let drawn = ProjectileWeaponItem::draw(stack, &projectile, is_creative);
-        if drawn.is_empty() {
+        if !Self::load_projectiles_into_stack(stack, &projectile, is_creative) {
             return false;
         }
-
-        let charged_nbts: Vec<_> = drawn.iter().filter_map(ItemStack::to_nbt).collect();
-
-        stack
-            .patch
-            .retain(|(id, _)| *id != DataComponent::ChargedProjectiles);
-        stack.patch.push((
-            DataComponent::ChargedProjectiles,
-            Some(Box::new(ChargedProjectilesImpl {
-                projectiles: charged_nbts,
-            })),
-        ));
         player.inventory().set_stack_in_hand(hand, stack.clone());
 
         if let Some(slot) = arrow_slot
@@ -809,6 +917,73 @@ mod tests {
         assert_eq!(shooter.main_hand_item().item.id, Item::GOLDEN_SWORD.id);
         assert_eq!(shooter.main_hand_item().get_damage(), 0);
         assert_eq!(arrow_count(&world), 1);
+
+        srv.shutdown().await;
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn pillager_goal_shares_crossbow_on_use_tick_charging() -> TestResult {
+        use std::borrow::Cow;
+
+        use pumpkin_data::Enchantment;
+        use pumpkin_data::data_component_impl::EnchantmentsImpl;
+
+        use crate::entity::ai::test_support::server;
+        use crate::entity::mob::pillager::PillagerEntity;
+
+        let folder = tempfile::tempdir()?;
+        let srv = server(&folder).await?;
+        let world = srv.get_world_from_dimension(&Dimension::OVERWORLD);
+        world
+            .level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+
+        let pillager = PillagerEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(0.5, 64.0, 0.5),
+            &EntityType::PILLAGER,
+        ));
+        let target: Arc<dyn EntityBase> = CowEntity::new(Entity::new(
+            world.clone(),
+            Vector3::new(3.5, 64.0, 0.5),
+            &EntityType::COW,
+        ));
+        assert!(world.spawn_entity(pillager.clone()));
+        assert!(world.spawn_entity(target.clone()));
+
+        let mut crossbow = ItemStack::new(1, &Item::CROSSBOW);
+        crossbow.set_data_component(EnchantmentsImpl {
+            enchantment: Cow::Owned(vec![
+                (&Enchantment::QUICK_CHARGE, 2),
+                (&Enchantment::MULTISHOT, 1),
+            ]),
+        });
+        pillager
+            .mob_entity
+            .set_item_slot(&EquipmentSlot::MAIN_HAND, crossbow);
+        pillager.mob_entity.set_target(Some(target));
+
+        for _ in 0..25 {
+            pillager.tick(pillager.as_ref(), &srv);
+            let held = pillager
+                .mob_entity
+                .living_entity
+                .held_item(pillager.as_ref());
+            if CrossbowItem::is_charged(&held) {
+                break;
+            }
+        }
+
+        let charged_held = pillager
+            .mob_entity
+            .living_entity
+            .held_item(pillager.as_ref());
+        let charged = charged_held
+            .get_data_component::<ChargedProjectilesImpl>()
+            .ok_or("Expected Pillager crossbow to charge through shared on_use_tick")?;
+        assert_eq!(charged.projectiles.len(), 3);
 
         srv.shutdown().await;
         Ok(())

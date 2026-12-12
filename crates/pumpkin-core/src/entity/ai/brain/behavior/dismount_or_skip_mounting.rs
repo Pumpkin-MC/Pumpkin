@@ -31,8 +31,9 @@ pub fn create(
         vec![(types::RIDE_TARGET.id(), MemoryStatus::Registered)],
         move |tick| {
             let current_vehicle = tick.mob.get_entity().get_vehicle();
+            let is_mounted = current_vehicle.is_some();
             let possible_vehicle = tick.state.get(types::RIDE_TARGET).cloned();
-            if current_vehicle.is_none() && possible_vehicle.is_none() {
+            if !is_mounted && possible_vehicle.is_none() {
                 return false;
             }
             let Some(vehicle) = current_vehicle.or(possible_vehicle) else {
@@ -41,7 +42,17 @@ pub fn create(
             if !is_vehicle_valid(tick.mob, vehicle.as_ref(), max_dist_sq)
                 || dont_ride_if(tick, &vehicle)
             {
-                if tick.mob.get_entity().stop_riding() {
+                if is_mounted {
+                    // `stop_riding()` fires dismount events while plugins may access the Brain.
+                    tick.defer_with_update(
+                        |mob| mob.get_entity().stop_riding(),
+                        |tick, dismounted| {
+                            if dismounted {
+                                tick.state.erase(types::RIDE_TARGET.id());
+                            }
+                        },
+                    );
+                } else {
                     tick.state.erase(types::RIDE_TARGET.id());
                 }
                 return true;
@@ -76,7 +87,10 @@ mod tests {
     };
     use crate::server::Server;
 
-    struct CancelDismount(Arc<AtomicBool>);
+    struct CancelDismount {
+        cancel: Arc<AtomicBool>,
+        rider: Arc<PiglinEntity>,
+    }
 
     impl EventRwHandler<EntityDismountEvent> for CancelDismount {
         fn handle<'a>(
@@ -85,7 +99,15 @@ mod tests {
             event: &'a mut EntityDismountEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if self.0.load(Ordering::Relaxed) {
+                // Reading the rider's Brain inside the event must not deadlock.
+                assert!(
+                    self.rider
+                        .mob_entity
+                        .with_brain(self.rider.as_ref(), |brain| {
+                            brain.has_memory_value(types::RIDE_TARGET.id())
+                        })
+                );
+                if self.cancel.load(Ordering::Relaxed) {
                     event.cancelled = true;
                 }
             })
@@ -123,7 +145,10 @@ mod tests {
 
         let cancel = Arc::new(AtomicBool::new(true));
         srv.plugin_manager.register_blocking(
-            Arc::new(CancelDismount(Arc::clone(&cancel))),
+            Arc::new(CancelDismount {
+                cancel: Arc::clone(&cancel),
+                rider: Arc::clone(&rider),
+            }),
             EventPriority::Highest,
             None,
         );
@@ -135,15 +160,20 @@ mod tests {
             vec![Box::new(create(8, |_, _| true))],
         ));
         brain.set(types::RIDE_TARGET, vehicle.clone());
+        rider.mob_entity.set_brain(brain);
 
-        brain.tick(&world, rider.as_ref(), 1);
+        rider.mob_entity.tick_brain(rider.as_ref());
         assert!(rider.get_entity().has_vehicle());
-        assert!(brain.has_memory_value(types::RIDE_TARGET.id()));
+        assert!(rider.mob_entity.with_brain(rider.as_ref(), |b| {
+            b.has_memory_value(types::RIDE_TARGET.id())
+        }));
 
         cancel.store(false, Ordering::Relaxed);
-        brain.tick(&world, rider.as_ref(), 2);
+        rider.mob_entity.tick_brain(rider.as_ref());
         assert!(!rider.get_entity().has_vehicle());
-        assert!(!brain.has_memory_value(types::RIDE_TARGET.id()));
+        assert!(!rider.mob_entity.with_brain(rider.as_ref(), |b| {
+            b.has_memory_value(types::RIDE_TARGET.id())
+        }));
 
         srv.shutdown().await;
         Ok(())

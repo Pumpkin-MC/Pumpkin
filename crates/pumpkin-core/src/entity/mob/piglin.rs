@@ -1061,7 +1061,7 @@ mod tests {
         piglin.set_dancing(true);
         assert_eq!(piglin.get_arm_pose(), PiglinArmPose::Dancing);
 
-        // Vanilla `PiglinAi.getTopPassenger` stacks up to depth 3: hoglin -> p1 -> p2 -> stop.
+        // Vanilla `Piglin.startRiding` stacks baby piglins up to depth 3 for any mount path.
         let hoglin = crate::entity::r#type::from_type(
             &EntityType::HOGLIN,
             Vector3::new(0.5, 64.0, 0.5),
@@ -1074,25 +1074,49 @@ mod tests {
         p2.set_baby(true);
         let p3 = piglin_in(&world);
         p3.set_baby(true);
-
-        let t1 = p1.resolve_ride_target(hoglin.clone());
-        assert_eq!(t1.get_entity().entity_id, hoglin.get_entity().entity_id);
-        let _ = hoglin
-            .get_entity()
-            .add_passenger(hoglin.clone(), p1.clone());
-
-        let t2 = p2.resolve_ride_target(hoglin.clone());
-        assert_eq!(t2.get_entity().entity_id, p1.get_entity().entity_id);
-        let _ = p1.get_entity().add_passenger(p1.clone(), p2.clone());
-
-        let t3 = p3.resolve_ride_target(hoglin.clone());
-        assert_eq!(t3.get_entity().entity_id, p2.get_entity().entity_id);
-        let _ = p2.get_entity().add_passenger(p2.clone(), p3.clone());
-
         let p4 = piglin_in(&world);
         p4.set_baby(true);
-        let t4 = p4.resolve_ride_target(hoglin.clone());
-        assert_eq!(t4.get_entity().entity_id, p2.get_entity().entity_id);
+
+        assert!(
+            hoglin
+                .get_entity()
+                .add_passenger(hoglin.clone(), p1.clone())
+        );
+        assert!(
+            hoglin
+                .get_entity()
+                .add_passenger(hoglin.clone(), p2.clone())
+        );
+        assert!(
+            hoglin
+                .get_entity()
+                .add_passenger_forced(hoglin.clone(), p3.clone())
+        );
+        assert!(
+            !hoglin
+                .get_entity()
+                .add_passenger(hoglin.clone(), p4.clone())
+        );
+
+        assert_eq!(
+            p1.get_entity()
+                .get_vehicle()
+                .map(|v| v.get_entity().entity_id),
+            Some(hoglin.get_entity().entity_id)
+        );
+        assert_eq!(
+            p2.get_entity()
+                .get_vehicle()
+                .map(|v| v.get_entity().entity_id),
+            Some(p1.get_entity().entity_id)
+        );
+        assert_eq!(
+            p3.get_entity()
+                .get_vehicle()
+                .map(|v| v.get_entity().entity_id),
+            Some(p2.get_entity().entity_id)
+        );
+        assert!(!p4.get_entity().has_vehicle());
 
         world.level.shutdown().await;
         Ok(())

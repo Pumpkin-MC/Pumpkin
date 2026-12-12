@@ -37,13 +37,9 @@ pub fn create(speed_modifier: f32) -> OneShot {
                 let world = tick.world.clone();
                 tick.defer(move |_| {
                     if let Some(passenger) = world.get_entity_by_id(passenger_id) {
-                        let resolved = match passenger.get_mob() {
-                            Some(mob) => mob.resolve_ride_target(ride_target),
-                            None => ride_target,
-                        };
-                        let _ = resolved
+                        let _ = ride_target
                             .get_entity()
-                            .add_passenger(resolved.clone(), passenger);
+                            .add_passenger(ride_target.clone(), passenger);
                     }
                 });
             } else {
@@ -57,9 +53,8 @@ pub fn create(speed_modifier: f32) -> OneShot {
                     WalkTarget::new(
                         Arc::new(EntityTracker::new(ride_target, false)),
                         speed_modifier,
-                        0,
-                    )
-                    .with_exact_reach(f64::from(CLOSE_ENOUGH_TO_START_RIDING_DIST)),
+                        CLOSE_ENOUGH_TO_START_RIDING_DIST,
+                    ),
                 );
             }
             true
