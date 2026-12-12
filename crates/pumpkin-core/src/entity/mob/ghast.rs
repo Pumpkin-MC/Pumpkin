@@ -127,12 +127,15 @@ impl Mob for GhastEntity {
         false
     }
 
-    fn get_mob_gravity(&self) -> f64 {
-        0.0 // Ghasts fly, no gravity applied in standard travel
+    fn should_check_fall_damage(&self) -> bool {
+        false
     }
 
-    fn get_mob_y_velocity_drag(&self) -> Option<f64> {
-        Some(0.95)
+    fn travel(&self, caller: &dyn EntityBase) -> bool {
+        self.mob_entity
+            .living_entity
+            .travel_flying_with_speed(caller, 0.02);
+        true
     }
 
     fn mob_init_data_tracker(&self) {
