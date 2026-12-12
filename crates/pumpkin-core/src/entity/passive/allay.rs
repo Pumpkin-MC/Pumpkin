@@ -520,7 +520,7 @@ impl Mob for AllayEntity {
         let entity = self.get_entity();
         let tick = entity.tick_count.load(Ordering::Relaxed);
         if !self.mob_entity.living_entity.is_dead_or_dying() && tick % 10 == 0 {
-            self.mob_entity.living_entity.heal(1.0);
+            self.mob_entity.living_entity.heal_naturally(1.0);
         }
         if self.is_dancing()
             && tick % 20 == 0

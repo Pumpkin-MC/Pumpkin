@@ -17,15 +17,11 @@
 
 # --- Plugins & Scheduler ---
 /crates/pumpkin-plugin-api/                                                 @Pumpkin-MC/plugins
-/crates/pumpkin-plugin-api-v0_2/                                            @Pumpkin-MC/plugins
 /crates/pumpkin-api-macros/                                                 @Pumpkin-MC/plugins
 /crates/pumpkin-plugin-runtime/                                             @Pumpkin-MC/plugins
 /crates/pumpkin-plugin-wit/                                                 @Pumpkin-MC/plugins
 /crates/pumpkin-core/src/plugin/                                            @Pumpkin-MC/plugins
 /crates/pumpkin-wasm-host/                                                  @Pumpkin-MC/plugins
-/crates/pumpkin-wasm-host-common/                                           @Pumpkin-MC/plugins
-/crates/pumpkin-wasm-host-v0_1/                                             @Pumpkin-MC/plugins
-/crates/pumpkin-wasm-host-v0_2/                                             @Pumpkin-MC/plugins
 /crates/pumpkin-scheduler/                                                  @Pumpkin-MC/plugins
 
 # --- Documentation ---
@@ -85,4 +81,3 @@
 /crates/pumpkin-protocol/fuzz/fuzz_targets/*_bedrock.rs                     @Pumpkin-MC/bedrock
 /crates/pumpkin-nbt/fuzz/fuzz_targets/deserialize_bedrock.rs                @Pumpkin-MC/bedrock
 /crates/pumpkin-core/src/plugin/api/events/player/bedrock_form_response.rs  @Pumpkin-MC/plugins @Pumpkin-MC/bedrock
-/crates/pumpkin-plugin-api/src/events/player/bedrock_form_response.rs       @Pumpkin-MC/plugins @Pumpkin-MC/bedrock

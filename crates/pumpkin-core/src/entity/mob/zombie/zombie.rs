@@ -57,6 +57,11 @@ impl Mob for ZombieEntity {
     fn post_tick(&self) {
         self.entity
             .tick_drowning(self, &EntityType::DROWNED, WorldEvent::SoundZombieToDrowned);
+        self.entity.tick_freezing(
+            self,
+            &EntityType::FROSTBITE,
+            WorldEvent::SoundZombieToFrostbite,
+        );
     }
 
     fn populate_default_equipment_slots(

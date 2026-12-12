@@ -67,9 +67,12 @@ impl Goal for DestroyEggGoal {
 }
 
 impl Stepping for DestroyEggGoal {
-    fn tick_stepping(&self, world: Arc<World>, block_pos: BlockPos) {
+    fn tick_stepping(&self, mob: &dyn Mob, world: Arc<World>, block_pos: BlockPos) {
+        if mob.get_entity().is_silent() {
+            return;
+        }
         let random = rng().random::<f32>();
-        let pos_f64 = (block_pos.0).to_f64();
+        let pos_f64 = block_pos.to_centered_f64();
         world.play_sound_raw(
             Sound::EntityZombieDestroyEgg as u16,
             SoundCategory::Hostile,
@@ -79,9 +82,12 @@ impl Stepping for DestroyEggGoal {
         );
     }
 
-    fn on_destroy_block(&self, world: Arc<World>, block_pos: BlockPos) {
+    fn on_destroy_block(&self, mob: &dyn Mob, world: Arc<World>, block_pos: BlockPos) {
+        if mob.get_entity().is_silent() {
+            return;
+        }
         let random = rng().random::<f32>();
-        let pos_f64 = (block_pos.0).to_f64();
+        let pos_f64 = block_pos.to_centered_f64();
         world.play_sound_raw(
             Sound::EntityTurtleEggBreak as u16,
             SoundCategory::Blocks,

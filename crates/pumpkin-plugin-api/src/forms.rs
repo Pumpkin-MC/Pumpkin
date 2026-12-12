@@ -5,6 +5,7 @@ use crate::wit::pumpkin::plugin::forms::{
 };
 
 /// Builder for creating a Bedrock simple form.
+#[must_use]
 pub struct SimpleFormBuilder {
     title: TextComponent,
     content: TextComponent,
@@ -41,6 +42,7 @@ impl SimpleFormBuilder {
 }
 
 /// Builder for creating a Bedrock modal form (two-button dialog).
+#[must_use]
 pub struct ModalFormBuilder {
     title: TextComponent,
     content: TextComponent,
@@ -83,6 +85,7 @@ impl ModalFormBuilder {
 }
 
 /// Builder for creating a Bedrock custom form with multiple input elements.
+#[must_use]
 pub struct CustomFormBuilder {
     title: TextComponent,
     elements: Vec<CustomFormElement>,
@@ -209,32 +212,37 @@ impl FormResponse {
     /// Parses a JSON response payload string into a `FormResponse`.
     #[must_use]
     pub fn parse(data: Option<String>) -> Self {
-        match data {
-            None => Self::Closed,
-            Some(s) => {
-                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&s) {
-                    if let Some(num) = val.as_u64() {
-                        Self::Simple(num as u32)
-                    } else if let Some(b) = val.as_bool() {
-                        Self::Modal(b)
-                    } else if let Some(arr) = val.as_array() {
-                        Self::Custom(arr.clone())
-                    } else {
-                        Self::Closed // Or some error state
-                    }
-                } else {
-                    // Fallback for some clients that might send raw strings for simple/modal
-                    if s == "true" {
-                        Self::Modal(true)
-                    } else if s == "false" {
-                        Self::Modal(false)
-                    } else if let Ok(idx) = s.parse::<u32>() {
-                        Self::Simple(idx)
-                    } else {
-                        Self::Closed
-                    }
-                }
-            }
+        let Some(s) = data else {
+            return Self::Closed;
+        };
+        match serde_json::from_str::<serde_json::Value>(&s) {
+            Ok(serde_json::Value::Number(number)) => number
+                .as_u64()
+                .and_then(|index| u32::try_from(index).ok())
+                .map_or(Self::Closed, Self::Simple),
+            Ok(serde_json::Value::Bool(value)) => Self::Modal(value),
+            Ok(serde_json::Value::Array(values)) => Self::Custom(values),
+            Ok(_) => Self::Closed,
+            Err(_) => s.parse::<u32>().map_or(Self::Closed, Self::Simple),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::FormResponse;
+
+    #[test]
+    fn simple_form_indexes_must_fit_in_u32() {
+        assert!(matches!(
+            FormResponse::parse(Some(u32::MAX.to_string())),
+            FormResponse::Simple(u32::MAX)
+        ));
+        for input in ["4294967296", "18446744073709551615", "-1", "1.5"] {
+            assert!(matches!(
+                FormResponse::parse(Some(input.into())),
+                FormResponse::Closed
+            ));
         }
     }
 }

@@ -448,6 +448,7 @@ impl Player {
                     Vector3::new(0.0, 0.0, 0.0),
                     entity.yaw.load(),
                     entity.pitch.load(),
+                    entity.head_yaw.load(),
                     on_ground,
                 ),
                 &self.bedrock_move_packet(CMovePlayer::MODE_TELEPORT, on_ground, 0),

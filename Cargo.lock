@@ -464,9 +464,9 @@ checksum = "37b2a672a2cb129a2e41c10b1224bb368f9f37a2b16b612598138befd7b37eb5"
 
 [[package]]
 name = "cc"
-version = "1.13.0"
+version = "1.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "53b4e5299ae8fd0d9e848f3efafd5b4feed729b8c731df9d62375cb1efdc3f4e"
+checksum = "e2c83b047f9bcb5587644e37662f4d130495e397921920a78a9f7508bb9f9fc9"
 dependencies = [
  "find-msvc-tools",
  "jobserver",
@@ -1454,9 +1454,9 @@ checksum = "64cd1e32ddd350061ae6edb1b082d7c54915b5c672c389143b9a63403a109f24"
 
 [[package]]
 name = "find-msvc-tools"
-version = "0.1.17"
+version = "0.1.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f35b0b9b788e7109a8eb0607f5c8a13495edee3ef8e246f60f0664a7cd25b277"
+checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
 name = "flate2"
@@ -1754,6 +1754,15 @@ name = "hex"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
+name = "hkdf"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4aaa26c720c68b866f2c96ef5c1264b3e6f473fe5d4ce61cd44bbe913e553018"
+dependencies = [
+ "hmac 0.13.0",
+]
 
 [[package]]
 name = "hmac"
@@ -2386,9 +2395,9 @@ dependencies = [
 
 [[package]]
 name = "mio"
-version = "1.2.5"
+version = "1.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "20521a903f02b0a573cd6840e9d0a5a0cc043d361fe924092cd70f8556cc9c4a"
+checksum = "2cdc282e00476816b4c0672d24e3cbf09caf9fef4916d8910fd9ffcefaebdc0b"
 dependencies = [
  "libc",
  "log",
@@ -2468,9 +2477,9 @@ dependencies = [
 
 [[package]]
 name = "notify"
-version = "8.2.2"
+version = "9.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c41a04a5f59df9322cc657286dd2d79f90816119b22c5f847607c850110205ab"
+checksum = "5482d5bd11b91a337521980e5d52fe115bdccfb4c217099daaf0abd69159dc4e"
 dependencies = [
  "bitflags 2.13.2",
  "inotify",
@@ -2483,6 +2492,7 @@ dependencies = [
  "objc2-core-services",
  "walkdir",
  "windows-sys 0.61.2",
+ "xxhash-rust",
 ]
 
 [[package]]
@@ -2593,6 +2603,15 @@ dependencies = [
  "crc32fast",
  "hashbrown 0.17.2",
  "indexmap",
+ "memchr",
+]
+
+[[package]]
+name = "object"
+version = "0.41.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
+dependencies = [
  "memchr",
 ]
 
@@ -3020,7 +3039,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "clap",
  "console-subscriber",
@@ -3042,7 +3061,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-api-macros"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "proc-macro-error2",
  "proc-macro2",
@@ -3052,7 +3071,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-auth"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "base64 0.23.1",
  "crypto-bigint",
@@ -3072,7 +3091,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-codecs"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "serde_json",
  "tracing",
@@ -3080,7 +3099,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-codegen"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "base64 0.23.1",
  "flate2",
@@ -3103,7 +3122,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-command"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "pumpkin-codecs",
  "pumpkin-data",
@@ -3118,7 +3137,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-config"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "pumpkin-util",
  "rand 0.10.5",
@@ -3132,7 +3151,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-core"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "aes 0.9.4",
  "arc-swap",
@@ -3144,10 +3163,12 @@ dependencies = [
  "colored",
  "crossbeam",
  "dashmap",
+ "data-encoding",
  "ed25519-dalek",
  "flate2",
  "futures",
  "hex",
+ "hkdf",
  "hmac 0.13.0",
  "indexmap",
  "libc",
@@ -3189,12 +3210,13 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "webrtc",
+ "x25519-dalek",
  "xxhash-rust",
 ]
 
 [[package]]
 name = "pumpkin-data"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "crc32c",
  "criterion",
@@ -3213,7 +3235,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-fuzzer"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "clap",
  "colored",
@@ -3223,7 +3245,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-gametest"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "async-trait",
  "pumpkin-data",
@@ -3239,7 +3261,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-headless-client-bot"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "bytes",
  "pumpkin-config",
@@ -3258,7 +3280,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-inventory"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "pumpkin-data",
  "pumpkin-nbt",
@@ -3272,7 +3294,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-macros"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "heck",
  "proc-macro-error2",
@@ -3283,10 +3305,10 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-native-wit"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "libloading",
- "object",
+ "object 0.41.1",
  "pumpkin-native-wit-macro",
  "tokio",
  "tracing",
@@ -3297,7 +3319,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-native-wit-macro"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "anyhow",
  "heck",
@@ -3311,7 +3333,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-nbt"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "bytes",
  "criterion",
@@ -3325,18 +3347,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-api"
-version = "0.2.2+26.3-26.70"
-dependencies = [
- "postcard",
- "serde_json",
- "tracing",
- "tracing-serde-structured",
- "wit-bindgen 0.64.0",
-]
-
-[[package]]
-name = "pumpkin-plugin-api-v0_2"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "postcard",
  "serde_json",
@@ -3344,12 +3355,12 @@ dependencies = [
  "tracing",
  "tracing-serde-structured",
  "wasmtime",
- "wit-bindgen 0.64.0",
+ "wit-bindgen 0.64.1",
 ]
 
 [[package]]
 name = "pumpkin-plugin-runtime"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -3361,7 +3372,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-plugin-utils"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "ed25519-dalek",
  "hex",
@@ -3379,7 +3390,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-protocol"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "aes 0.9.4",
  "base64 0.23.1",
@@ -3400,7 +3411,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-scheduler"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "futures",
  "thiserror 2.0.21",
@@ -3410,7 +3421,7 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-util"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "bytes",
  "colored",
@@ -3431,44 +3442,36 @@ dependencies = [
 
 [[package]]
 name = "pumpkin-wasm-host"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
- "pumpkin-core",
- "pumpkin-native-wit",
- "pumpkin-plugin-runtime",
- "pumpkin-wasm-host-common",
- "pumpkin-wasm-host-v0_1",
- "pumpkin-wasm-host-v0_2",
- "tempfile",
- "tokio",
- "tracing",
- "wasm-encoder 0.264.0",
- "wasmtime",
- "wasmtime-wasi",
- "wasmtime-wasi-http",
-]
-
-[[package]]
-name = "pumpkin-wasm-host-common"
-version = "0.2.2+26.3-26.70"
-dependencies = [
+ "bytes",
  "ed25519-dalek",
  "hex",
  "hyper",
  "postcard",
  "pumpkin-auth",
+ "pumpkin-config",
  "pumpkin-core",
  "pumpkin-data",
  "pumpkin-inventory",
+ "pumpkin-macros",
+ "pumpkin-native-wit",
+ "pumpkin-nbt",
  "pumpkin-plugin-runtime",
+ "pumpkin-protocol",
  "pumpkin-util",
  "pumpkin-world",
+ "rand 0.10.5",
  "serde",
  "serde_json",
+ "sysinfo",
+ "tempfile",
  "thiserror 2.0.21",
+ "time",
  "tokio",
  "tracing",
  "tracing-serde-structured",
+ "uuid",
  "wasm-encoder 0.264.0",
  "wasmparser 0.264.0",
  "wasmtime",
@@ -3477,59 +3480,8 @@ dependencies = [
 ]
 
 [[package]]
-name = "pumpkin-wasm-host-v0_1"
-version = "0.2.2+26.3-26.70"
-dependencies = [
- "bytes",
- "pumpkin-config",
- "pumpkin-core",
- "pumpkin-data",
- "pumpkin-inventory",
- "pumpkin-macros",
- "pumpkin-nbt",
- "pumpkin-protocol",
- "pumpkin-util",
- "pumpkin-wasm-host-common",
- "pumpkin-world",
- "rand 0.10.5",
- "serde_json",
- "sysinfo",
- "time",
- "tokio",
- "tracing",
- "uuid",
- "wasmtime",
-]
-
-[[package]]
-name = "pumpkin-wasm-host-v0_2"
-version = "0.2.2+26.3-26.70"
-dependencies = [
- "bytes",
- "pumpkin-config",
- "pumpkin-core",
- "pumpkin-data",
- "pumpkin-inventory",
- "pumpkin-macros",
- "pumpkin-native-wit",
- "pumpkin-nbt",
- "pumpkin-protocol",
- "pumpkin-util",
- "pumpkin-wasm-host-common",
- "pumpkin-world",
- "rand 0.10.5",
- "serde_json",
- "sysinfo",
- "time",
- "tokio",
- "tracing",
- "uuid",
- "wasmtime",
-]
-
-[[package]]
 name = "pumpkin-world"
-version = "0.2.2+26.3-26.70"
+version = "0.3.0+26.4-26.70"
 dependencies = [
  "arc-swap",
  "bitflags 2.13.2",
@@ -4194,9 +4146,9 @@ dependencies = [
 
 [[package]]
 name = "rustls"
-version = "0.23.48"
+version = "0.23.49"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "86c8de8f13bac4bb046743409c751e2343621c0293a805c143ede57c5c95c3f8"
+checksum = "4f50569e424c72a5b49c9f321ca3ecde65f8eb362d4e4c97d651575eb6bec11f"
 dependencies = [
  "aws-lc-rs",
  "log",
@@ -4573,9 +4525,9 @@ dependencies = [
 
 [[package]]
 name = "socket2"
-version = "0.6.5"
+version = "0.6.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3d1e2c7f27f8d4cb10542a02c49005dbd6e93095799d6f3be745fae9f8fedd4"
+checksum = "72eb374a00caee87801f0a1743c2bd95da0118975f115310ed9a40e5c269f589"
 dependencies = [
  "libc",
  "windows-sys 0.61.2",
@@ -5070,22 +5022,21 @@ dependencies = [
 
 [[package]]
 name = "tracing-attributes"
-version = "0.1.31"
+version = "0.1.32"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7490cfa5ec963746568740651ac6781f701c9c5ea257c58e057f3ba8cf69e8da"
+checksum = "a1bf18edb3c3149ac77584ae2b04ad490ff938f9acf35a61296cf105509fef64"
 dependencies = [
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "tracing-core"
-version = "0.1.36"
+version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db97caf9d906fbde555dd62fa95ddba9eecfd14cb388e4f491a66d74cd5fb79a"
+checksum = "35ce68ad442924d0ecb5b35745e9f6c4acff2825ebb76cfccafacef9eed5315f"
 dependencies = [
- "once_cell",
  "valuable",
 ]
 
@@ -5438,7 +5389,7 @@ dependencies = [
  "log",
  "mach2",
  "memfd",
- "object",
+ "object 0.40.0",
  "once_cell",
  "postcard",
  "pulley-interpreter",
@@ -5478,7 +5429,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "indexmap",
  "log",
- "object",
+ "object 0.40.0",
  "postcard",
  "rustc-demangle",
  "semver",
@@ -5559,7 +5510,7 @@ dependencies = [
  "gimli",
  "itertools 0.14.0",
  "log",
- "object",
+ "object 0.40.0",
  "pulley-interpreter",
  "smallvec",
  "target-lexicon",
@@ -5614,7 +5565,7 @@ checksum = "2f4f72e4d5be23320ee4dd70c8020e6ce861a0fb2851e91be91cbc842debddf8"
 dependencies = [
  "cranelift-codegen",
  "log",
- "object",
+ "object 0.40.0",
  "wasmtime-environ",
 ]
 
@@ -6003,18 +5954,18 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "wit-bindgen"
-version = "0.64.0"
+version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d21697886cf446ab875ae73f86177a988995a70b3b64f630564bcfb5a332f8e1"
+checksum = "6e39ee55f27363e394170791f507cfad3e6168c0ac7bd14a243c08f410855b46"
 dependencies = [
  "wit-bindgen-rust-macro",
 ]
 
 [[package]]
 name = "wit-bindgen-core"
-version = "0.64.0"
+version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c6867b6847414aa0a615dde361dacb9b575ea1feff3934e90a9c55b363a36d1"
+checksum = "f47b523ab185873fcbfdad6782663bbf88288a54629c54b98e469d47e8b5e72a"
 dependencies = [
  "anyhow",
  "heck",
@@ -6023,9 +5974,9 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-rust"
-version = "0.64.0"
+version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "94333f13cee499930e21d577ba3c7b8b223358481c33f287ff28733c30ce8037"
+checksum = "060be78dcf606c34c6bdd867382a5684d9b5a1b1d458ec4e2f6681b7fafd0eb9"
 dependencies = [
  "anyhow",
  "heck",
@@ -6039,9 +5990,9 @@ dependencies = [
 
 [[package]]
 name = "wit-bindgen-rust-macro"
-version = "0.64.0"
+version = "0.64.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0abcc527a511256e40d3f998e3cebd0bf545f155851eb8a8e0ba63d8659573eb"
+checksum = "cc90abd5838a3af8dadb5555ab4cf5cc779668f7933663f8a0426e60825e839e"
 dependencies = [
  "anyhow",
  "prettyplease",
@@ -6092,14 +6043,14 @@ dependencies = [
 
 [[package]]
 name = "wit-encoder"
-version = "0.263.0"
+version = "0.264.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6bbc5333d48bce7f285f9deb0a2de6221a935218ac9f79504829167e447e6016"
+checksum = "816bd22d93435c9d21ea9f174d5b40733f5ab1e59909e0932f946000f8083a3c"
 dependencies = [
  "id-arena",
  "semver",
  "serde",
- "wit-parser 0.263.0",
+ "wit-parser 0.264.0",
 ]
 
 [[package]]
@@ -6157,6 +6108,16 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "x25519-dalek"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e7e8131a03190127fb2263afc72b322ecadae46b6ff8c6f399ff5d02f5559af6"
+dependencies = [
+ "curve25519-dalek",
+ "rand_core 0.10.1",
+]
 
 [[package]]
 name = "x509-parser"
