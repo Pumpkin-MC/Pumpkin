@@ -106,6 +106,9 @@ pub struct PoiRegion {
     load_failed: bool,
     /// Positions removed from a stand-in, re-applied to the region once it reads.
     pending_removals: FxHashSet<(i32, i32, i32)>,
+    /// Sections rescanned on a stand-in; once the region reads, their known-type entries
+    /// match the scan exactly, so ones the scan did not find are removed.
+    refreshed_sections: FxHashSet<SectionPos>,
     /// Track which chunks are dirty
     dirty_chunks: rustc_hash::FxHashSet<(i32, i32)>,
     dirty: bool,
@@ -676,6 +679,25 @@ impl PoiStorage {
                 }
                 if self.village_centers.remove(&section) {
                     self.village_distance_cache.clear();
+                }
+            }
+            for &section in &stand_in.refreshed_sections {
+                let scanned = stand_in.sections.get(&section);
+                let stale: Vec<(i32, i32, i32)> = region
+                    .section_entries(section)
+                    .map(|entries| {
+                        entries
+                            .iter()
+                            .filter(|(key, entry)| {
+                                PoiType::from_name(&entry.poi_type).is_some()
+                                    && !scanned.is_some_and(|found| found.contains_key(key))
+                            })
+                            .map(|(key, _)| *key)
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                for (x, y, z) in stale {
+                    region.remove(&BlockPos(Vector3::new(x, y, z)));
                 }
             }
             for &(x, y, z) in &stand_in.pending_removals {
@@ -1319,6 +1341,10 @@ impl PoiStorage {
     pub fn refresh_section(&mut self, section: SectionPos, found: &[(BlockPos, PoiType)]) {
         let (removed_entries, added_entries) = {
             let region = self.get_or_load_region(section.x >> 5, section.z >> 5);
+            if region.load_failed {
+                region.refreshed_sections.insert(section);
+                region.mark_dirty(section.x, section.z);
+            }
 
             let found_positions: FxHashMap<(i32, i32, i32), PoiType> = found
                 .iter()
@@ -1774,6 +1800,10 @@ mod tests {
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].pos, neighbor);
 
+        // A removal of a position the stand-in never held is still an unsaved change.
+        assert!(!storage.remove(&BlockPos(Vector3::new(2, 64, 2))));
+        assert!(storage.save_all().is_err());
+
         let pos = BlockPos(Vector3::new(1, 64, 1));
         assert!(storage.add_poi(pos, PoiType::Home));
         // Shared reads report the stand-in as not loaded, so callers fall back and retry.
@@ -1781,10 +1811,6 @@ mod tests {
         // The unsaved stand-in is reported, and the unreadable file is left alone.
         assert!(storage.save_all().is_err());
         assert!(region_path.is_dir());
-
-        // A removal of a position the stand-in never held is still an unsaved change.
-        assert!(!storage.remove(&BlockPos(Vector3::new(2, 64, 2))));
-        assert!(storage.save_all().is_err());
 
         // Once the file reads, the change accepted meanwhile is kept and saved normally.
         std::fs::remove_dir(&region_path).unwrap();
@@ -1825,6 +1851,17 @@ mod tests {
         let occupied = storage.get_records_in_range(&|_| true, home, 1, Occupancy::IsOccupied);
         assert_eq!(occupied.len(), 1);
         assert_eq!(occupied[0].pos, home);
+        storage.save_all().unwrap();
+
+        // An empty rescan while the file is unreadable removes the saved entry on recovery.
+        std::fs::rename(&region_path, &saved).unwrap();
+        std::fs::create_dir(&region_path).unwrap();
+        let mut storage = PoiStorage::new(region_path.parent().unwrap().to_path_buf());
+        storage.refresh_section(SectionPos::of(&home), &[]);
+        std::fs::remove_dir(&region_path).unwrap();
+        std::fs::rename(&saved, &region_path).unwrap();
+        storage.failed_reads.clear();
+        assert_eq!(storage.get_type(&home), None);
     }
 
     #[test]
