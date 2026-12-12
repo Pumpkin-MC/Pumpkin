@@ -1884,17 +1884,7 @@ impl Player {
             world.broadcast_editioned(&je_packet, &be_packet);
         }
 
-        self.living_entity.last_attacking_id.store(
-            victim_entity.entity_id,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        self.living_entity.last_attack_time.store(
-            self.living_entity
-                .entity
-                .tick_count
-                .load(std::sync::atomic::Ordering::Relaxed),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.living_entity.set_last_hurt_mob(victim.as_ref());
 
         if victim.get_living_entity().is_some() {
             // Vanilla `Player.attack` adds `LivingEntity.getKnockback()` - ATTACK_KNOCKBACK

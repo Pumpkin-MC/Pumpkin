@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use pumpkin_data::Block;
@@ -16,6 +17,10 @@ use pumpkin_util::math::vector3::Vector3;
 use crate::entity::ageable::AgeableMob;
 use crate::entity::mob::Mob;
 use crate::entity::passive::fox::FoxEntity;
+use crate::entity::player::Player;
+use crate::entity::projectile::ThrownItemEntity;
+use crate::entity::projectile::arrow::ArrowEntity;
+use crate::entity::projectile::wind_charge::{WIND_CHARGE_GRAVITY, WindChargeEntity};
 use crate::entity::{Entity, EntityBase};
 use crate::server::server_test_manager::server_world;
 
@@ -40,6 +45,20 @@ async fn build_walls(test: &GameTestContext, w: i32, h: i32, d: i32) -> GameTest
         }
     }
     Ok(())
+}
+
+async fn spawn_survival_player(
+    test: &GameTestContext,
+    name: &str,
+    pos: Vector3<f64>,
+) -> GameTestResult<Arc<Player>> {
+    let player_id = test
+        .spawn_simulated_player(name, pos, GameMode::Survival)
+        .await?
+        .entity_id();
+    server_world(test)?
+        .get_player_by_id(player_id)
+        .ok_or_else(|| GameTestError::World("Simulated player not in world".to_string()))
 }
 
 pub(super) async fn test_fox_eating_pickup_and_death_drop(
@@ -198,18 +217,8 @@ pub(super) async fn test_fox_trust_and_breeding_inheritance(
     test.build_floor(7, 7, &Block::GRASS_BLOCK).await?;
     build_walls(&test, 7, 4, 7).await?;
 
-    let sim_player = test
-        .spawn_simulated_player("FoxTamer", Vector3::new(1.5, 1.0, 3.5), GameMode::Survival)
-        .await?;
+    let player = spawn_survival_player(&test, "FoxTamer", Vector3::new(1.5, 1.0, 3.5)).await?;
     let world = server_world(&test)?;
-    let player_id = sim_player.entity_id();
-    let player = world
-        .players
-        .load_full()
-        .iter()
-        .find(|p| p.entity_id() == player_id)
-        .cloned()
-        .ok_or_else(|| GameTestError::World("Simulated player not in world".to_string()))?;
     let parent1 = FoxEntity::new(Entity::new(
         world.clone(),
         test.absolute_vec(Vector3::new(3.2, 1.0, 3.5)),
@@ -279,4 +288,90 @@ pub(super) async fn test_fox_trust_and_breeding_inheritance(
         .then_succeed();
 
     Ok(())
+}
+
+/// The skeleton never melees, so only its projectile can make it the fox's target.
+async fn assert_fox_defends_trusted_player_from_projectile(
+    test: GameTestContext,
+    projectile: impl FnOnce(Entity, &Entity, Vector3<f64>) -> Arc<dyn EntityBase>,
+    projectile_type: &'static EntityType,
+) -> GameTestResult<()> {
+    test.set_dimensions(9, 5, 5).await?;
+    test.build_floor(9, 5, &Block::STONE).await?;
+    build_walls(&test, 9, 4, 5).await?;
+    // Shade, so the skeleton does not burn.
+    test.set_block_default(&BlockPos::new(7, 3, 2), &Block::STONE)
+        .await?;
+
+    let player = spawn_survival_player(&test, "FoxFriend", Vector3::new(1.5, 1.0, 2.5)).await?;
+    let world = server_world(&test)?;
+    let fox = FoxEntity::new(Entity::new(
+        world.clone(),
+        test.absolute_vec(Vector3::new(2.5, 1.0, 1.5)),
+        &EntityType::FOX,
+    ));
+    fox.add_trusted(player.gameprofile.id);
+    test.assert_true(world.spawn_entity(fox.clone()), "Could not spawn fox")?;
+
+    let skeleton = test
+        .spawn_entity("minecraft:skeleton", Vector3::new(7.5, 1.0, 2.5))
+        .await?;
+    skeleton.set_no_ai(true)?;
+    let skeleton_id = skeleton.entity_id();
+    let skeleton = world
+        .get_entity_by_id(skeleton_id)
+        .ok_or_else(|| GameTestError::World("Spawned skeleton is missing".to_string()))?;
+
+    let start = test.absolute_vec(Vector3::new(4.5, 2.2, 2.5));
+    let flight = test.absolute_vec(Vector3::new(1.5, 2.2, 2.5)) - start;
+    let projectile = projectile(
+        Entity::new(world.clone(), start, projectile_type),
+        skeleton.get_entity(),
+        flight,
+    );
+    test.assert_true(world.spawn_entity(projectile), "Could not spawn projectile")?;
+
+    test.succeed_when(move |test| {
+        let fox = fox.clone();
+        async move {
+            test.assert_true(
+                fox.mob_entity
+                    .get_target()
+                    .is_some_and(|target| target.get_entity().entity_id == skeleton_id),
+                "Fox did not defend its trusted player from the skeleton",
+            )
+        }
+    })?;
+
+    Ok(())
+}
+
+pub(super) async fn test_fox_defends_trusted_player_from_arrow(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    assert_fox_defends_trusted_player_from_projectile(
+        test,
+        |entity, owner, flight| {
+            let arrow = ArrowEntity::new(entity, Some(owner));
+            arrow.set_velocity(flight.x, flight.y, flight.z, 1.6, 0.0);
+            Arc::new(arrow)
+        },
+        &EntityType::ARROW,
+    )
+    .await
+}
+
+pub(super) async fn test_fox_defends_trusted_player_from_wind_charge(
+    test: GameTestContext,
+) -> GameTestResult<()> {
+    assert_fox_defends_trusted_player_from_projectile(
+        test,
+        |entity, owner, flight| {
+            let wind_charge = ThrownItemEntity::owned(entity, owner, WIND_CHARGE_GRAVITY);
+            wind_charge.set_velocity(flight.x, flight.y, flight.z, 1.5, 0.0);
+            Arc::new(WindChargeEntity::new_normal(wind_charge))
+        },
+        &EntityType::WIND_CHARGE,
+    )
+    .await
 }

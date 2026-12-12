@@ -129,7 +129,7 @@ pub struct LivingEntity {
     last_damage_attacker: AtomicI32,
     last_damage_stamp: std::sync::atomic::AtomicI64,
 
-    /// The entity ID of the entity this living entity last attacked.
+    /// The entity ID of the living entity this one last hurt, 0 when there is none.
     pub last_attacking_id: AtomicI32,
     /// The tick at which this entity last attacked something (entity age).
     pub last_attack_time: AtomicI32,
@@ -611,6 +611,16 @@ impl LivingEntity {
             }
         }));
         self.last_hurt_by_mob_timestamp
+            .store(self.entity.tick_count.load(Relaxed), Relaxed);
+    }
+
+    /// Remembers `target` as the last mob this entity hurt, or none when it is not living.
+    pub fn set_last_hurt_mob(&self, target: &dyn EntityBase) {
+        let target_id = target
+            .get_living_entity()
+            .map_or(0, |living| living.entity.entity_id);
+        self.last_attacking_id.store(target_id, Relaxed);
+        self.last_attack_time
             .store(self.entity.tick_count.load(Relaxed), Relaxed);
     }
 

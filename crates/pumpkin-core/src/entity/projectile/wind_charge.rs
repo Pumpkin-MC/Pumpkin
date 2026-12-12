@@ -186,11 +186,11 @@ impl EntityBase for WindChargeEntity {
                 ..
             } => {
                 let world = self.get_entity().world.load();
-                let owner = self
-                    .thrown_item_entity
-                    .owner
-                    .get(&world)
-                    .filter(|owner| owner.get_living_entity().is_some());
+                let owner = self.thrown_item_entity.owner.get(&world).and_then(|owner| {
+                    let living_owner = owner.get_living_entity()?;
+                    living_owner.set_last_hurt_mob(entity.as_ref());
+                    Some(owner)
+                });
                 if entity.damage_with_context(
                     entity.as_ref(),
                     1.0,
