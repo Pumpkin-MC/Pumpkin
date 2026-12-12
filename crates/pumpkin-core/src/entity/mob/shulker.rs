@@ -364,7 +364,7 @@ impl Mob for ShulkerEntity {
             if block == &Block::BRITTLE_ICE {
                 world
                     .block_registry
-                    .on_entity_step(block, &world, caller, &below, state, false);
+                    .on_entity_step(block, &world, caller, &below, state);
             }
         }
     }

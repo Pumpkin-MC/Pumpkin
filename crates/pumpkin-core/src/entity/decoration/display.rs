@@ -1,3 +1,4 @@
+use pumpkin_data::block_state::PistonBehavior;
 use std::sync::{
     Arc, Mutex,
     atomic::{AtomicI8, AtomicI32, AtomicU8, Ordering},
@@ -691,6 +692,10 @@ impl BlockDisplayEntity {
 }
 
 impl EntityBase for BlockDisplayEntity {
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
         nbt.put_int("block_state", self.block_state.load(Ordering::Relaxed));
@@ -800,6 +805,10 @@ impl ItemDisplayEntity {
 }
 
 impl EntityBase for ItemDisplayEntity {
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
         let display_mode_str = match self.item_display.load(Ordering::Relaxed) {
@@ -1049,6 +1058,10 @@ impl TextDisplayEntity {
 }
 
 impl EntityBase for TextDisplayEntity {
+    fn piston_push_reaction(&self) -> PistonBehavior {
+        PistonBehavior::Ignore
+    }
+
     fn write_custom_nbt(&self, nbt: &mut NbtCompound) {
         self.display.write_display_nbt(nbt);
         let text_json_res = pumpkin_util::serde_json::to_string(
