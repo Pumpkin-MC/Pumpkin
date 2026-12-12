@@ -486,6 +486,7 @@ impl World {
     ) -> Self {
         // TODO
         let generation_settings = NoiseSettings::from_dimension(&dimension);
+        let level_time = LevelTime::for_dimension(&dimension, &level_info.load());
 
         // POI regions are loaded from disk when queried.
         let portal_poi = portal::PortalPoiStorage::new(level.level_folder.poi_folder.clone());
@@ -551,7 +552,7 @@ impl World {
                 5,
                 300,
             )),
-            level_time: std::sync::Mutex::new(LevelTime::new()),
+            level_time: std::sync::Mutex::new(level_time),
             dimension,
             weather: std::sync::Mutex::new(weather),
             weather_data: weather_setup.data,
@@ -5925,8 +5926,8 @@ impl World {
             .level
             .get_or_fetch_chunk(center_chunk, std::clone::Clone::clone)
             .await;
-        // A cancelled `ChunkSend` keeps the chunk pending -> the batch path fires it again,
-        // and parks it for a later retry if cancelled there too.
+        // A cancelled or deferred center send keeps the chunk pending. The batch path
+        // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
         if java_client
             .send_chunks(&[chunk])
             .await

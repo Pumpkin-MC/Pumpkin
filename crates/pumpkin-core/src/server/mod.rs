@@ -822,7 +822,15 @@ impl Server {
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
         // Taken before the snapshot, so no autosave of the weather can write an older one later.
         let _weather_save = lock_weather_save();
-        let level_data = self.level_data_to_save();
+        let mut level_data = self.level_data_to_save();
+        if let Some(world) = self
+            .worlds
+            .load()
+            .iter()
+            .find(|world| world.dimension == Dimension::OVERWORLD)
+        {
+            level_data.day_time = world.get_time_of_day();
+        }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
@@ -1261,7 +1269,6 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.shutdown().await;
         }
-        // then lets save the world info
         if let Err(err) = self.save_world_info() {
             error!("Failed to save level.dat: {err}");
         }
