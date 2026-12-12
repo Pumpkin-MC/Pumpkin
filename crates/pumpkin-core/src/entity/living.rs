@@ -1,3 +1,4 @@
+use crate::plugin::api::events::player::player_teleport::TeleportCause;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -5448,9 +5449,15 @@ impl LivingEntity {
                     };
                     let (yaw, pitch) = (self.entity.yaw.load(), self.entity.pitch.load());
                     let world = self.entity.world.load_full();
-                    caller.teleport(pos, Some(yaw), Some(pitch), world.clone());
-
-                    let destination = self.entity.pos.load();
+                    let Some(destination) = caller.teleport_with_cause(
+                        pos,
+                        Some(yaw),
+                        Some(pitch),
+                        world.clone(),
+                        TeleportCause::ConsumableEffect,
+                    ) else {
+                        continue;
+                    };
                     if destination != center {
                         self.entity.fall_distance.store(0.0);
                         self.reset_current_impulse_context();
@@ -5461,13 +5468,16 @@ impl LivingEntity {
                             ActorEventID::None,
                         );
                         world.emit_game_event("teleport", center);
-                        let (sound, category) =
-                            if caller.get_entity().entity_type == &EntityType::FOX {
-                                (Sound::EntityFoxTeleport, SoundCategory::Neutral)
-                            } else {
-                                (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
-                            };
-                        world.play_sound(sound, category, &destination);
+                        // Since 26.4 (MC-313358) a silent entity makes no teleport sound.
+                        if !self.entity.is_silent() {
+                            let (sound, category) =
+                                if caller.get_entity().entity_type == &EntityType::FOX {
+                                    (Sound::EntityFoxTeleport, SoundCategory::Neutral)
+                                } else {
+                                    (Sound::ItemChorusFruitTeleport, SoundCategory::Players)
+                                };
+                            world.play_sound(sound, category, &destination);
+                        }
                     }
                 }
                 ConsumeEffect::PlaySound(sound) => {

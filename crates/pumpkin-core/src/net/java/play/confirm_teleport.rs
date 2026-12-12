@@ -3,48 +3,84 @@ use super::*;
 
 impl JavaClient {
     pub fn handle_confirm_teleport(&self, player: &Player, confirm_teleport: &SConfirmTeleport) {
-        let confirm_id = confirm_teleport.teleport_id;
-        {
+        // Vanilla `handleAcceptTeleportPacket`: only the id of the latest
+        // teleport counts. Older ids are stale and ignored.
+        if confirm_teleport.teleport_id.0 != player.teleport_id_count.load(Ordering::Relaxed) {
+            return;
+        }
+        let invalid = {
             let mut awaiting_teleport = player
                 .awaiting_teleport
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            match *awaiting_teleport {
-                Some((id, position)) if id == confirm_id => {
-                    player.get_entity().set_pos(position);
-                    *awaiting_teleport = None;
-                    drop(awaiting_teleport);
-                    // Vanilla `handleAcceptTeleportPacket` -> `getChunkSource().move(player)`.
-                    // Without it the view only follows the next client move, which never comes
-                    // while the client stands in chunks it does not have.
-                    if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
-                        chunker::update_position(&player);
-                    }
-                    return;
-                }
-                Some(_) => return,
-                None if confirm_id.0 != player.teleport_id_count.load(Ordering::Relaxed) => return,
-                None => {}
+            // A newer teleport may have been issued since the id check.
+            if confirm_teleport.teleport_id.0 != player.teleport_id_count.load(Ordering::Relaxed)
+                || awaiting_teleport
+                    .as_ref()
+                    .is_some_and(|(id, _)| *id != confirm_teleport.teleport_id)
+            {
+                return;
             }
+            match awaiting_teleport.take() {
+                Some((_, position))
+                    if !confirm_teleport.position.x.is_nan()
+                        && !confirm_teleport.position.y.is_nan()
+                        && !confirm_teleport.position.z.is_nan()
+                        && confirm_teleport.yaw.is_finite()
+                        && confirm_teleport.pitch.is_finite() =>
+                {
+                    player.get_entity().set_pos(position);
+                    player.is_changing_dimension.store(false, Ordering::Relaxed);
+                    false
+                }
+                _ => true,
+            }
+        };
+        if invalid {
+            self.try_kick(&TextComponent::translate_cross(
+                translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
+                translation::java::MULTIPLAYER_DISCONNECT_INVALID_PLAYER_MOVEMENT,
+                [],
+            ));
+            return;
         }
-        self.try_kick(&TextComponent::text(
-            "Send Teleport confirm, but we did not teleport",
-        ));
+        // Vanilla `handlePlayerPositionChange` -> `getChunkSource().move(player)`.
+        // Without it the view only follows the next client move, which never comes
+        // while the client stands in chunks it does not have.
+        // TODO: the rest of `handlePlayerPositionChange` for the packet's position
+        if let Some(player) = player.world().get_player_by_uuid(player.gameprofile.id) {
+            chunker::update_position(&player);
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::{Arc, atomic::Ordering};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
     use arc_swap::ArcSwap;
     use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
-    use pumpkin_protocol::java::server::play::SConfirmTeleport;
+    use std::time::Duration;
+
+    use pumpkin_data::Block;
+    use pumpkin_data::dimension::Dimension;
+    use pumpkin_data::packet::CURRENT_MC_VERSION;
+    use pumpkin_protocol::java::client::play::{
+        CGameEvent, CKeepAlive, CPlayerPosition, CRespawn, GameEvent,
+    };
+    use pumpkin_protocol::java::packet_decoder::TCPNetworkDecoder;
+    use pumpkin_protocol::java::server::play::{SClientCommand, SConfirmTeleport};
+    use pumpkin_protocol::packet::MultiVersionJavaPacket;
+    use pumpkin_protocol::ser::NetworkReadExt;
     use pumpkin_protocol::{ConnectionState, codec::var_int::VarInt};
     use pumpkin_util::{
         GameMode,
-        math::{vector2::Vector2, vector3::Vector3},
+        math::{position::BlockPos, vector2::Vector2, vector3::Vector3},
     };
+    use pumpkin_world::{chunk::ChunkData, world::BlockFlags};
     use uuid::Uuid;
 
     use crate::{
@@ -54,13 +90,54 @@ mod tests {
             ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig,
             java::{JavaClient, pending::PendingConnection},
         },
+        plugin::{
+            BoxFuture, EventRwHandler, Payload,
+            api::events::{
+                EventPriority,
+                entity::entity_portal::EntityPortalEvent,
+                player::{
+                    player_change_world::PlayerChangeWorldEvent, player_leave::PlayerLeaveEvent,
+                },
+            },
+            server::packet::PacketSentEvent,
+        },
         server::Server,
-        world::chunker,
+        world::{World, chunker},
     };
 
-    #[tokio::test(flavor = "multi_thread")]
-    async fn a_teleport_moves_the_view_once_confirmed_without_a_client_move()
-    -> Result<(), Box<dyn std::error::Error>> {
+    type TestResult<T> = Result<T, Box<dyn std::error::Error>>;
+
+    type Peer = tokio::io::DuplexStream;
+
+    /// A server with one logged-in Java player. The directory holds the world.
+    async fn java_player() -> TestResult<(tempfile::TempDir, Arc<Server>, Arc<World>, Arc<Player>)>
+    {
+        let (directory, server, world, player, _peer) = java_player_with_peer().await?;
+        Ok((directory, server, world, player))
+    }
+
+    /// [`java_player`] with the other end of the player's connection, which reads what
+    /// the client would receive.
+    async fn java_player_with_peer() -> TestResult<(
+        tempfile::TempDir,
+        Arc<Server>,
+        Arc<World>,
+        Arc<Player>,
+        Peer,
+    )> {
+        java_player_in(&Dimension::OVERWORLD).await
+    }
+
+    /// [`java_player_with_peer`] in the world of `dimension`.
+    async fn java_player_in(
+        dimension: &Dimension,
+    ) -> TestResult<(
+        tempfile::TempDir,
+        Arc<Server>,
+        Arc<World>,
+        Arc<Player>,
+        Peer,
+    )> {
         let directory = tempfile::tempdir()?;
         let basic = BasicConfiguration {
             default_level_name: directory
@@ -69,7 +146,7 @@ mod tests {
                 .to_string_lossy()
                 .into_owned(),
             allow_nether: false,
-            allow_end: false,
+            allow_end: *dimension == Dimension::THE_END,
             ..Default::default()
         };
         let mut advanced = AdvancedConfiguration::default();
@@ -82,8 +159,8 @@ mod tests {
             vec![],
         )
         .await?;
-        let world = server.worlds.load().first().cloned().ok_or("No world")?;
-        let (transport, _peer) = tokio::io::duplex(1 << 20);
+        let world = server.get_loaded_world(dimension).ok_or("No world")?;
+        let (transport, peer) = tokio::io::duplex(1 << 20);
         let (read, write) = tokio::io::split(transport);
         let pending = PendingConnection::from_transport(
             Box::new(read),
@@ -110,7 +187,296 @@ mod tests {
             &world,
             GameMode::Creative,
         ));
+        if let ClientPlatform::Java(client) = player.client.as_ref() {
+            client.set_player(player.clone());
+        }
         world.add_player(&player)?;
+        Ok((directory, server, world, player, peer))
+    }
+
+    type Decoder = TCPNetworkDecoder<tokio::io::BufReader<Peer>>;
+
+    /// The id and payload of every packet the client gets until the keep-alive marker
+    /// sent after them.
+    async fn received_packets(
+        player: &Player,
+        decoder: &mut Decoder,
+    ) -> TestResult<Vec<(i32, Vec<u8>)>> {
+        const MARKER: i64 = 0x7e1e_9047;
+        let ClientPlatform::Java(java) = player.client.as_ref() else {
+            return Err("not a Java client".into());
+        };
+        java.try_send_packet(&CKeepAlive::new(MARKER));
+        let keep_alive_id = CKeepAlive::to_id(CURRENT_MC_VERSION);
+        let mut packets = Vec::new();
+        loop {
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            if packet.id == keep_alive_id && packet.payload.as_ref().get_i64_be()? == MARKER {
+                return Ok(packets);
+            }
+            packets.push((packet.id, packet.payload.to_vec()));
+        }
+    }
+
+    /// The id and payload of every packet the client gets up to the first with `id`.
+    async fn packets_through(decoder: &mut Decoder, id: i32) -> TestResult<Vec<(i32, Vec<u8>)>> {
+        let mut packets = Vec::new();
+        loop {
+            let packet =
+                tokio::time::timeout(Duration::from_secs(10), decoder.get_raw_packet()).await??;
+            packets.push((packet.id, packet.payload.to_vec()));
+            if packet.id == id {
+                return Ok(packets);
+            }
+        }
+    }
+
+    /// The teleport id and target of every position packet the client gets until the
+    /// keep-alive marker sent after them.
+    async fn received_teleports(
+        player: &Player,
+        peer: Peer,
+    ) -> TestResult<Vec<(i32, Vector3<f64>)>> {
+        let position_id = CPlayerPosition::to_id(CURRENT_MC_VERSION);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let mut teleports = Vec::new();
+        for (id, payload) in received_packets(player, &mut decoder).await? {
+            if id == position_id {
+                let mut payload = payload.as_slice();
+                let id = payload.get_var_int()?.0;
+                let x = payload.get_f64_be()?;
+                let y = payload.get_f64_be()?;
+                let z = payload.get_f64_be()?;
+                teleports.push((id, Vector3::new(x, y, z)));
+            }
+        }
+        Ok(teleports)
+    }
+
+    /// Waits up to ten seconds for `done`.
+    async fn wait_for(mut done: impl FnMut() -> bool) -> TestResult<()> {
+        for _ in 0..1000 {
+            if done() {
+                return Ok(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Err("timed out".into())
+    }
+
+    struct Listener<F>(F);
+
+    impl<E: Payload, F: Fn(&mut E) + Send + Sync> EventRwHandler<E> for Listener<F> {
+        fn handle<'a>(&'a self, _server: &'a Arc<Server>, event: &'a mut E) -> BoxFuture<'a, ()> {
+            Box::pin(async move { (self.0)(event) })
+        }
+    }
+
+    fn listen<E: Payload + Send + Sync + 'static>(
+        server: &Server,
+        handler: impl Fn(&mut E) + Send + Sync + 'static,
+    ) {
+        server.plugin_manager.register_blocking(
+            Arc::new(Listener(handler)),
+            EventPriority::Normal,
+            None,
+        );
+    }
+
+    fn in_list(players: &[Arc<Player>], player: &Player) -> bool {
+        players
+            .iter()
+            .any(|p| p.gameprofile.id == player.gameprofile.id)
+    }
+
+    const PORTAL: BlockPos = BlockPos::new(0, 63, 0);
+
+    /// The player steps into the End's exit portal on two ticks.
+    fn enter_exit_portal(server: &Server, player: &Arc<Player>) {
+        enter_portal_in_the_end(server, player, &Block::END_PORTAL);
+    }
+
+    fn enter_portal_in_the_end(server: &Server, player: &Arc<Player>, portal: &Block) {
+        let end = player.world();
+        end.level
+            .loaded_chunks
+            .insert(Vector2::new(0, 0), ChunkData::empty_sync(0, 0));
+        end.set_block_state(&PORTAL, portal.default_state.id, BlockFlags::empty());
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        for _ in 0..2 {
+            player
+                .get_entity()
+                .try_use_portal(player.as_ref(), overworld.clone(), PORTAL);
+        }
+    }
+
+    fn perform_respawn(player: &Arc<Player>) -> TestResult<()> {
+        let ClientPlatform::Java(java) = player.client.as_ref() else {
+            return Err("not a Java client".into());
+        };
+        java.handle_client_status(
+            player,
+            &SClientCommand {
+                action_id: VarInt(SClientCommand::PERFORM_RESPAWN),
+            },
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_first_end_exit_rolls_the_credits_out_of_the_level_until_they_end() -> TestResult<()>
+    {
+        let (_directory, server, end, player, peer) = java_player_in(&Dimension::THE_END).await?;
+        let overworld = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let mut decoder = TCPNetworkDecoder::new(tokio::io::BufReader::new(peer));
+        let portal_events = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let portal_events = portal_events.clone();
+            move |event: &mut EntityPortalEvent| {
+                assert_eq!(event.portal_pos, PORTAL);
+                portal_events.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        let win_game = |packets: &[(i32, Vec<u8>)]| {
+            packets
+                .iter()
+                .filter(|(id, payload)| {
+                    *id == CGameEvent::to_id(CURRENT_MC_VERSION)
+                        && payload.first() == Some(&(GameEvent::WinGame as u8))
+                })
+                .count()
+        };
+        let respawns = |packets: &[(i32, Vec<u8>)]| {
+            packets
+                .iter()
+                .filter(|(id, _)| *id == CRespawn::to_id(CURRENT_MC_VERSION))
+                .count()
+        };
+
+        // Stepping into the portal fires the event and rolls the credits, once.
+        enter_exit_portal(&server, &player);
+        assert_eq!(portal_events.load(Ordering::Relaxed), 1);
+        assert!(player.won_game.load(Ordering::Relaxed));
+        assert!(player.seen_credits.load(Ordering::Relaxed));
+        assert!(player.get_entity().portal_manager.lock().unwrap().is_none());
+        // Out of the level, but still online.
+        assert!(!in_list(&end.players.load(), &player));
+        assert!(in_list(&end.players_in_credits.load(), &player));
+        assert!(server.get_player_by_uuid(player.gameprofile.id).is_some());
+        assert!(in_list(&server.get_all_players(), &player));
+        let packets = received_packets(&player, &mut decoder).await?;
+        assert_eq!(win_game(&packets), 1);
+        assert_eq!(respawns(&packets), 0);
+
+        // The client closes the credits.
+        perform_respawn(&player)?;
+        let mut packets =
+            packets_through(&mut decoder, CRespawn::to_id(CURRENT_MC_VERSION)).await?;
+        assert!(Arc::ptr_eq(&player.world(), &overworld));
+        assert!(end.players_in_credits.load().is_empty());
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        packets.extend(received_packets(&player, &mut decoder).await?);
+        assert_eq!(win_game(&packets), 0);
+        assert_eq!(respawns(&packets), 1);
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_nether_portal_in_the_end_rolls_no_credits() -> TestResult<()> {
+        let (_directory, server, _end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+
+        enter_portal_in_the_end(&server, &player, &Block::NETHER_PORTAL);
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        assert!(!player.seen_credits.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_dropped_credits_packet_keeps_the_player_in_the_level() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        listen(&server, |event: &mut PacketSentEvent| {
+            if event.packet_id == CGameEvent::to_id(CURRENT_MC_VERSION) {
+                event.cancelled = true;
+            }
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        assert!(in_list(&end.players.load(), &player));
+        assert!(end.players_in_credits.load().is_empty());
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_cancelled_entity_portal_event_rolls_no_credits() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        listen(&server, |event: &mut EntityPortalEvent| {
+            event.cancelled = true;
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        assert!(!player.seen_credits.load(Ordering::Relaxed));
+        assert!(in_list(&end.players.load(), &player));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_kept_in_the_end_after_the_credits_is_back_in_the_level() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        listen(&server, |event: &mut PlayerChangeWorldEvent| {
+            event.cancelled = true;
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(in_list(&end.players_in_credits.load(), &player));
+        perform_respawn(&player)?;
+        wait_for(|| in_list(&end.players.load(), &player)).await?;
+        assert!(Arc::ptr_eq(&player.world(), &end));
+        assert!(end.players_in_credits.load().is_empty());
+        assert!(!player.won_game.load(Ordering::Relaxed));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_player_leaving_during_the_credits_leaves_the_game() -> TestResult<()> {
+        let (_directory, server, end, player, _peer) = java_player_in(&Dimension::THE_END).await?;
+        let left = Arc::new(AtomicUsize::new(0));
+        listen(&server, {
+            let left = left.clone();
+            move |_: &mut PlayerLeaveEvent| {
+                left.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+
+        enter_exit_portal(&server, &player);
+        assert!(end.remove_player(&player, true).await.is_some());
+        assert_eq!(left.load(Ordering::Relaxed), 1);
+        assert!(end.players_in_credits.load().is_empty());
+        assert!(server.get_player_by_uuid(player.gameprofile.id).is_none());
+        Ok(())
+    }
+
+    fn confirm(player: &Player, teleport_id: i32, position: Vector3<f64>) -> TestResult<()> {
+        let ClientPlatform::Java(java) = player.client.as_ref() else {
+            return Err("not a Java client".into());
+        };
+        java.handle_confirm_teleport(
+            player,
+            &SConfirmTeleport {
+                teleport_id: VarInt(teleport_id),
+                position,
+                yaw: 0.0,
+                pitch: 0.0,
+            },
+        );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_teleport_moves_the_view_once_confirmed_without_a_client_move() -> TestResult<()> {
+        let (_directory, _server, world, player) = java_player().await?;
         player.get_entity().set_pos(Vector3::new(0.5, 100.0, 0.5));
         chunker::update_position(&player);
         assert_eq!(player.watched_section.load().center, Vector2::new(0, 0));
@@ -120,20 +486,55 @@ mod tests {
         player.teleport(target, None, None, world);
         assert_eq!(player.watched_section.load().center, Vector2::new(0, 0));
 
-        let ClientPlatform::Java(java) = player.client.as_ref() else {
-            return Err("not a Java client".into());
-        };
-        java.handle_confirm_teleport(
+        confirm(
             &player,
-            &SConfirmTeleport {
-                teleport_id: VarInt(player.teleport_id_count.load(Ordering::Relaxed)),
-                position: target,
-                yaw: 0.0,
-                pitch: 0.0,
-            },
-        );
+            player.teleport_id_count.load(Ordering::Relaxed),
+            target,
+        )?;
         assert!(player.awaiting_teleport.lock().unwrap().is_none());
         assert_eq!(player.watched_section.load().center, Vector2::new(62, 62));
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_teleport_overtaken_by_a_newer_one_leaves_the_client_at_the_newer_one()
+    -> TestResult<()> {
+        let (_directory, _server, _world, player, peer) = java_player_with_peer().await?;
+        let older = Vector3::new(10.5, 100.0, 10.5);
+        let newer = Vector3::new(20.5, 100.0, 20.5);
+
+        // The newer teleport starts and queues its packet before the older one's goes out.
+        let older_id = player.start_teleport(older);
+        let newer_id = player.start_teleport(newer);
+        player.send_teleport_packet(&CPlayerPosition::new(
+            newer_id.into(),
+            newer,
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            0.0,
+            Vec::new(),
+        ));
+        player.send_teleport_packet(&CPlayerPosition::new(
+            older_id.into(),
+            older,
+            Vector3::new(0.0, 0.0, 0.0),
+            0.0,
+            0.0,
+            Vec::new(),
+        ));
+
+        // The older position must not reach the client after the newer one.
+        let teleports = received_teleports(&player, peer).await?;
+        let &(last_id, last_position) = teleports.last().ok_or("no position packet")?;
+        assert_eq!(last_position, newer);
+        assert!(teleports.iter().all(|&(_, position)| position == newer));
+
+        // Only the confirmation of the last packet the client got ends the teleport.
+        confirm(&player, older_id, older)?;
+        assert!(player.awaiting_teleport.lock().unwrap().is_some());
+        confirm(&player, last_id, newer)?;
+        assert!(player.awaiting_teleport.lock().unwrap().is_none());
+        assert_eq!(player.get_entity().pos.load(), newer);
         Ok(())
     }
 }

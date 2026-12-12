@@ -897,7 +897,16 @@ async fn teleport_entity(
         ));
     }
     let pos = Vector3::new(pos.0, pos.1, pos.2);
-    run_blocking(accessor, move || entity.teleport(pos, yaw, pitch, world)).await
+    run_blocking(accessor, move || {
+        entity.teleport_with_cause(
+            pos,
+            yaw,
+            pitch,
+            world,
+            pumpkin_core::plugin::player::player_teleport::TeleportCause::Plugin,
+        );
+    })
+    .await
 }
 
 impl HostEntityWithStore<PluginHostState> for HasSelf<PluginHostState> {
