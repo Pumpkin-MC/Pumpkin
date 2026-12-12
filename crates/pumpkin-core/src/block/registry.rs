@@ -198,6 +198,7 @@ use pumpkin_protocol::java::server::play::SUseItemOn;
 use pumpkin_util::math::boundingbox::BoundingBox;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
+use pumpkin_util::{GameMode, Hand};
 use pumpkin_world::world::{BlockAccessor, BlockFlags};
 use rustc_hash::FxHashMap;
 use std::sync::Arc;
@@ -537,6 +538,21 @@ pub enum BlockPlacingError {
     BlockOutOfWorld,
 }
 
+struct PlacementTarget {
+    position: BlockPos,
+    face: BlockDirection,
+    replacing: BlockIsReplacing,
+    state: BlockStateId,
+}
+
+fn adventure_can_place_on(stack: Option<&ItemStack>, block: &Block) -> bool {
+    stack
+        .and_then(|stack| {
+            stack.get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
+        })
+        .is_some_and(|predicate| predicate.matches_block(block))
+}
+
 pub(crate) fn can_replace_with_other_block(block: &Block, state: &BlockState) -> bool {
     // Vanilla SnowLayerBlock.canBeReplaced: only a single layer gives way to another item.
     if block == &Block::SNOW {
@@ -643,6 +659,19 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Option<(BlockPos, BlockDirection, BlockIsReplacing)> {
+        self.select_placement_target(world, player, placed_block, use_item_on, location, face)
+            .map(|target| (target.position, target.face, target.replacing))
+    }
+
+    fn select_placement_target(
+        &self,
+        world: &World,
+        player: &Player,
+        placed_block: &Block,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+    ) -> Option<PlacementTarget> {
         let clicked_block_pos = BlockPos(location.0);
         let (clicked_block, clicked_block_state) = world.get_block_and_state(&clicked_block_pos);
 
@@ -670,7 +699,12 @@ impl BlockRegistry {
         };
 
         if let Some(replacing) = replace_clicked_block {
-            return Some((clicked_block_pos, face.opposite(), replacing));
+            return Some(PlacementTarget {
+                position: clicked_block_pos,
+                face: face.opposite(),
+                replacing,
+                state: clicked_block_state.id,
+            });
         }
 
         let block_pos = BlockPos(location.0 + face.to_offset());
@@ -699,10 +733,14 @@ impl BlockRegistry {
             })
         };
 
-        replace_previous_block.map(|replacing| (block_pos, face.opposite(), replacing))
+        replace_previous_block.map(|replacing| PlacementTarget {
+            position: block_pos,
+            face: face.opposite(),
+            replacing,
+            state: previous_block_state.id,
+        })
     }
 
-    #[expect(clippy::too_many_lines)]
     pub fn place_block(
         &self,
         player: &Arc<Player>,
@@ -712,28 +750,46 @@ impl BlockRegistry {
         location: BlockPos,
         face: BlockDirection,
     ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
-        let entity = &player.get_entity();
-        let held_stack = pumpkin_util::Hand::from_packet_id(use_item_on.hand.0)
-            .ok()
-            .map(|hand| player.inventory().get_stack_in_hand(hand));
-        let clicked_block_pos = BlockPos(location.0);
-        let world = entity.world.load_full();
+        self.place_block_with_commit(
+            player,
+            placed_block,
+            server,
+            use_item_on,
+            location,
+            face,
+            None,
+            || true,
+        )
+    }
+
+    /// Commits the source item under the chunk lock after confirming the destination state.
+    /// The commit must avoid plugin callbacks and world access.
+    #[expect(clippy::too_many_lines, clippy::too_many_arguments)]
+    pub(crate) fn place_block_with_commit(
+        &self,
+        player: &Arc<Player>,
+        placed_block: &'static Block,
+        server: &Arc<Server>,
+        use_item_on: &SUseItemOn,
+        location: BlockPos,
+        face: BlockDirection,
+        source_stack: Option<&ItemStack>,
+        commit_item: impl Fn() -> bool,
+    ) -> Result<Option<(BlockPos, BlockStateId)>, BlockPlacingError> {
+        let hand = source_stack
+            .is_none()
+            .then(|| Hand::from_packet_id(use_item_on.hand.0).ok())
+            .flatten();
+        let live_hand = hand.map(|hand| player.inventory().get_stack_in_hand(hand));
+        let held_stack = source_stack.or(live_hand.as_ref());
+        let clicked_block_pos = location;
+        let world = player.world();
         let clicked_block = world.get_block(&clicked_block_pos);
 
         match player.gamemode.load() {
-            pumpkin_util::GameMode::Spectator => {
+            GameMode::Spectator => return Err(BlockPlacingError::InvalidGamemode),
+            GameMode::Adventure if !adventure_can_place_on(held_stack, clicked_block) => {
                 return Err(BlockPlacingError::InvalidGamemode);
-            }
-            pumpkin_util::GameMode::Adventure => {
-                let can_place = held_stack
-                    .as_ref()
-                    .and_then(|s| {
-                        s.get_data_component::<pumpkin_data::data_component_impl::CanPlaceOnImpl>()
-                    })
-                    .is_some_and(|comp| comp.matches_block(clicked_block));
-                if !can_place {
-                    return Err(BlockPlacingError::InvalidGamemode);
-                }
             }
             _ => {}
         }
@@ -757,8 +813,13 @@ impl BlockRegistry {
             return Err(BlockPlacingError::BlockOutOfWorld);
         }
 
-        let Some((final_block_pos, final_face, replacing)) =
-            self.placement_target(&world, player, placed_block, use_item_on, location, face)
+        let Some(PlacementTarget {
+            position: final_block_pos,
+            face: final_face,
+            replacing,
+            state: admitted_state,
+        }) =
+            self.select_placement_target(&world, player, placed_block, use_item_on, location, face)
         else {
             return Ok(None);
         };
@@ -799,7 +860,7 @@ impl BlockRegistry {
             use_item_on,
         );
 
-        if let Some(ref stack) = held_stack
+        if let Some(stack) = held_stack
             && let Some(block_state_comp) =
                 stack.get_data_component::<pumpkin_data::data_component_impl::BlockStateImpl>()
             && let Some(props) = placed_block.properties(new_state)
@@ -860,12 +921,47 @@ impl BlockRegistry {
             true,
         );
         event = server.plugin_manager.fire_blocking(server, event);
-        if event.cancelled {
+        if event.cancelled || !Arc::ptr_eq(&world, &player.world()) {
             return Ok(None);
         }
 
-        let _replaced_id =
-            world.set_block_state(&final_block_pos, new_state, BlockFlags::NOTIFY_ALL);
+        let commit_mode = player.gamemode.load();
+        match commit_mode {
+            GameMode::Spectator => return Ok(None),
+            GameMode::Adventure => {
+                // Public calls can only use the original hand stack's current permission.
+                let current_hand = hand
+                    .map(|hand| player.inventory().get_stack_in_hand(hand))
+                    .filter(|current| {
+                        !current.is_empty()
+                            && live_hand.as_ref().is_some_and(|original| {
+                                current.uid == original.uid && current.item.id == original.item.id
+                            })
+                    });
+                let clicked_block = world.get_block(&clicked_block_pos);
+                if !adventure_can_place_on(source_stack.or(current_hand.as_ref()), clicked_block) {
+                    return Ok(None);
+                }
+            }
+            _ => {}
+        }
+
+        if world
+            .set_block_state_if(
+                &final_block_pos,
+                new_state,
+                BlockFlags::NOTIFY_ALL,
+                |current| {
+                    current == admitted_state
+                        && Arc::ptr_eq(&world, &player.world())
+                        && player.gamemode.load() == commit_mode
+                        && commit_item()
+                },
+            )
+            .is_none()
+        {
+            return Ok(None);
+        }
 
         world.play_bedrock_level_sound(
             "place",
@@ -873,7 +969,7 @@ impl BlockRegistry {
             BlockState::to_be_network_id(new_state) as i32,
         );
 
-        if let Some(ref stack) = held_stack
+        if let Some(stack) = held_stack
             && placed_block.default_state.has_block_entity()
         {
             if let Some(block_entity_data) =
