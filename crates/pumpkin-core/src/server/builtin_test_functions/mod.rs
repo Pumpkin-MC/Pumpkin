@@ -24,6 +24,7 @@ mod lamps_bulbs_and_noteblocks_extended;
 mod leashed_bucket;
 mod loot_tables;
 mod note_and_comparators;
+mod piglin;
 mod pistons;
 mod pistons_extended;
 mod plants_and_support_blocks;
@@ -346,5 +347,6 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:iron_golem_pattern_clears_all_four_blocks", commands_and_entities_extended::test_iron_golem_clears_all_four_pattern_blocks);
         register_test_function("pumpkin:different_item_entities_do_not_merge", commands_and_entities_extended::test_item_entities_different_types_do_not_merge);
         register_test_function("pumpkin:item_entities_stack_up_to_combined_count", commands_and_entities_extended::test_falling_anvil_lands_and_preserves_block);
+        register_test_function("pumpkin:piglin_parity", piglin::test_piglin_parity);
     });
 }

@@ -57,6 +57,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, AtomicI64, AtomicU8, Ordering};
 use std::sync::{Arc, LazyLock, Weak};
 use uuid::Uuid;
 
+pub mod abstract_piglin;
 pub mod bat;
 pub mod blaze;
 pub mod breeze;
@@ -1002,6 +1003,7 @@ impl MobEntity {
             if !self.living_entity.entity.is_removed()
                 && let Some(brain) = slot.as_mut()
             {
+                brain.attack_target_is_plugin_override = target.is_some();
                 brain.set_optional(types::ATTACK_TARGET, target);
             }
         } else {
@@ -1567,7 +1569,7 @@ pub(crate) fn pick_up_nearby_items(mob: &dyn Mob) {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .clone();
-        if !stack.is_empty() && mob.wants_to_pick_up(&stack) {
+        if !stack.is_empty() && mob.wants_to_pick_up(&stack, None) {
             mob.pick_up_item(item);
         }
     }
@@ -2353,7 +2355,11 @@ pub trait Mob: EntityBase + Send + Sync {
         true
     }
 
-    fn wants_to_pick_up(&self, stack: &ItemStack) -> bool {
+    fn wants_to_pick_up(
+        &self,
+        stack: &ItemStack,
+        _brain: Option<&crate::entity::ai::brain::BrainState>,
+    ) -> bool {
         self.can_hold_item(stack)
     }
 
@@ -2820,6 +2826,19 @@ pub trait Mob: EntityBase + Send + Sync {
 
     fn as_crossbow_attack_mob(&self) -> Option<&dyn crossbow_attack_mob::CrossbowAttackMob> {
         None
+    }
+
+    fn as_hoglin(&self) -> Option<&crate::entity::mob::hoglin::HoglinEntity> {
+        None
+    }
+
+    fn as_piglin(&self) -> Option<&crate::entity::mob::piglin::PiglinEntity> {
+        None
+    }
+
+    /// Resolves the actual mount target before riding starts (e.g., baby piglin stacking).
+    fn resolve_ride_target(&self, vehicle: Arc<dyn EntityBase>) -> Arc<dyn EntityBase> {
+        vehicle
     }
 
     /// Vanilla `Mob.finalizeSpawn`, run before the mob enters the world on spawns that

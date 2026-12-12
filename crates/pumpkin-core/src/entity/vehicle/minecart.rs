@@ -457,14 +457,8 @@ impl AbstractMinecart {
             return;
         }
         self.vehicle.kill();
-        if !entity
-            .world
-            .load()
-            .level_info
-            .load()
-            .game_rules
-            .entity_drops
-        {
+        let world = entity.world.load();
+        if !world.level_info.load().game_rules.entity_drops {
             return;
         }
         let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
@@ -474,7 +468,12 @@ impl AbstractMinecart {
             });
         }
         // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
-        entity.world.load().spawn_item_at(entity.pos.load(), stack);
+        world.spawn_item_at(entity.pos.load(), stack);
+        if self.container().is_some()
+            && let Some(player) = source.and_then(EntityBase::get_player)
+        {
+            crate::entity::mob::piglin_ai::PiglinAi::anger_nearby_piglins(&world, player, true);
+        }
     }
 }
 

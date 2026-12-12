@@ -3819,6 +3819,51 @@ impl LivingEntity {
         true
     }
 
+    /// Checks that `slot` still holds `expected` and damages it when `amount > 0`.
+    /// Updates `expected` to the resulting stack and returns `false` if the slot no longer
+    /// matches `expected`, broke, or is now empty.
+    pub fn damage_equipped_item_matching(
+        &self,
+        world: &crate::world::World,
+        slot: &EquipmentSlot,
+        expected: &mut ItemStack,
+        amount: i32,
+    ) -> bool {
+        let (matched, result, updated) = {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let mut stack = equipment.get(slot);
+            if stack.is_empty() || !stack.are_items_and_components_equal(expected) {
+                (false, DamageResult::Untouched, stack)
+            } else if amount <= 0 {
+                (true, DamageResult::Untouched, stack)
+            } else {
+                let result = stack.damage_item(amount);
+                if result != DamageResult::Untouched {
+                    equipment.put(slot, stack.clone());
+                }
+                (true, result, stack)
+            }
+        };
+        if !matched {
+            return false;
+        }
+        if result != DamageResult::Untouched {
+            self.send_equipment_changes(&[(slot.clone(), updated.clone())]);
+            if result == DamageResult::Broken {
+                world.send_entity_status(
+                    &self.entity,
+                    super::equipment_break_status(slot),
+                    ActorEventID::None,
+                );
+            }
+        }
+        *expected = updated;
+        result != DamageResult::Broken && !expected.is_empty()
+    }
+
     pub fn held_item(&self, caller: &dyn EntityBase) -> ItemStack {
         if let Some(player) = caller.get_player() {
             return player.inventory.held_item();
