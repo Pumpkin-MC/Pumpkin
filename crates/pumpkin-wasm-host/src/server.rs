@@ -755,9 +755,10 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
 
         let internal_dim = to_internal_dimension(dimension);
         let world = run_blocking(accessor, move || {
-            server.create_world_with_seed(name, internal_dim, seed)
+            server.try_create_world_with_seed(name, internal_dim, seed)
         })
-        .await?;
+        .await?
+        .map_err(wasmtime::Error::msg)?;
 
         accessor
             .add_res(world)

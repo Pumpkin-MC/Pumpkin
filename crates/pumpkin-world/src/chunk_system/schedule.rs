@@ -1096,10 +1096,7 @@ impl GenerationSchedule {
             false
         });
 
-        if self.waiting_for_biomes.is_empty()
-            || !crate::biome::custom::startup_complete()
-            || !self.listener.has_pending_requests()
-        {
+        if self.waiting_for_biomes.is_empty() || !self.listener.has_pending_requests() {
             return;
         }
         // Keep the saved chunks parked for a later registration. Release requests for

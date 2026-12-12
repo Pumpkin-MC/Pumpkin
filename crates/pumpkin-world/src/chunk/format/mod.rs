@@ -71,7 +71,10 @@ fn write_pump_biome_names(
     Ok(())
 }
 
-fn read_pump_biome_names(buf: &mut &[u8]) -> Result<PumpBiomeIds, ChunkParsingError> {
+fn read_pump_biome_names(
+    buf: &mut &[u8],
+    mut resolve: impl FnMut(u8, &str) -> Option<u8>,
+) -> Result<PumpBiomeIds, ChunkParsingError> {
     let invalid =
         || ChunkParsingError::ErrorDeserializingChunk("Invalid Pump biome name table".into());
     let count = usize::from(buf.try_get_u16().map_err(|_| invalid())?);
@@ -89,7 +92,7 @@ fn read_pump_biome_names(buf: &mut &[u8]) -> Result<PumpBiomeIds, ChunkParsingEr
         }
         let name = std::str::from_utf8(&buf[..len]).map_err(|_| invalid())?;
         buf.advance(len);
-        ids[id] = crate::biome::custom::id(name)
+        ids[id] = resolve(id as u8, name)
             .ok_or_else(|| ChunkParsingError::MissingCustomBiome(name.into()))?;
     }
     Ok(ids)
@@ -707,8 +710,12 @@ impl ChunkData {
         })
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn internal_to_bytes(&self) -> Bytes {
+        self.to_anvil_bytes(crate::biome::custom::name)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn to_anvil_bytes(&self, biome_name: impl Fn(u8) -> Option<Box<str>>) -> Bytes {
         use pumpkin_nbt::tag::NbtTag;
 
         fn extract_light_ref(light: Option<&LightContainer>) -> Option<&[u8]> {
@@ -848,7 +855,7 @@ impl ChunkData {
                 .palette
                 .iter()
                 .map(|&val| {
-                    if let Some(custom) = crate::biome::custom::name(val) {
+                    if let Some(custom) = biome_name(val) {
                         return NbtTag::String(custom);
                     }
                     let name = pumpkin_data::biome::Biome::from_id(val)
@@ -1130,10 +1137,33 @@ impl ChunkData {
         Ok(out.into())
     }
 
-    #[allow(clippy::too_many_lines)]
     pub fn internal_from_pump_bytes(
         chunk_data: &[u8],
         position: Vector2<i32>,
+    ) -> Result<Self, ChunkParsingError> {
+        Self::decode_pump(chunk_data, position, |_, name| {
+            crate::biome::custom::id(name)
+        })
+    }
+
+    /// Conversion runs before plugins register biomes. Keep the IDs local to this chunk.
+    pub(crate) fn pump_to_anvil_bytes(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+    ) -> Result<Bytes, ChunkParsingError> {
+        let mut names = std::collections::HashMap::new();
+        let chunk = Self::decode_pump(chunk_data, position, |id, name| {
+            names.insert(id, Box::<str>::from(name));
+            Some(id)
+        })?;
+        Ok(chunk.to_anvil_bytes(|id| names.get(&id).cloned()))
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn decode_pump(
+        chunk_data: &[u8],
+        position: Vector2<i32>,
+        resolve: impl FnMut(u8, &str) -> Option<u8>,
     ) -> Result<Self, ChunkParsingError> {
         const HEADER_MIN_LEN: usize = 4 + 1 + 4 + 4 + 4 + 4 + 1 + 1 + 8;
         const MAX_SECTIONS: usize = 256;
@@ -1211,7 +1241,7 @@ impl ChunkData {
         };
 
         let biome_ids = (version == PUMP_CHUNK_VERSION_NAMED_BIOMES)
-            .then(|| read_pump_biome_names(&mut buf))
+            .then(|| read_pump_biome_names(&mut buf, resolve))
             .transpose()?;
 
         if buf.remaining() < 2 {
@@ -1871,7 +1901,15 @@ mod tests {
             Err(ChunkParsingError::MissingCustomBiome(missing)) if &*missing == name
         ));
 
+        let converted = ChunkData::pump_to_anvil_bytes(&bytes, Vector2::new(0, 0))
+            .expect("offline conversion preserves unregistered biomes");
         custom::register(new_id, name);
+        let anvil = ChunkData::internal_from_bytes(&converted, Vector2::new(0, 0))
+            .expect("converted chunk loads under the new registry");
+        assert_eq!(
+            anvil.section.get_rough_biome_absolute_y(0, -64, 0),
+            Some(new_id)
+        );
         let chunk = ChunkData::internal_from_pump_bytes(&bytes, Vector2::new(0, 0))
             .expect("chunk loads under the new registry");
         let sections = chunk.section.biome_sections.read().unwrap();
@@ -1884,7 +1922,7 @@ mod tests {
     fn pump_biome_table_rejects_truncated_names() {
         let mut table: &[u8] = &[0, 1, 245, 0, 4, b'a'];
         assert!(matches!(
-            read_pump_biome_names(&mut table),
+            read_pump_biome_names(&mut table, |id, _| Some(id)),
             Err(ChunkParsingError::ErrorDeserializingChunk(_))
         ));
     }

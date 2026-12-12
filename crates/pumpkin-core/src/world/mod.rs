@@ -5975,10 +5975,13 @@ impl World {
         };
         let center_chunk = player.get_entity().chunk_pos.load();
         let epoch = player.chunk_send_epoch.load(Ordering::Relaxed);
-        let chunk = self
+        let Some(chunk) = self
             .level
-            .get_or_fetch_chunk(center_chunk, std::clone::Clone::clone)
-            .await;
+            .try_get_or_fetch_chunk(center_chunk, Arc::clone)
+            .await
+        else {
+            return;
+        };
         // A cancelled or deferred center send keeps the chunk pending. The batch path
         // fires `ChunkSend` again and parks the chunk for a later retry if cancelled there.
         if java_client

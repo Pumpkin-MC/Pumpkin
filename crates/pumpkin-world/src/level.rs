@@ -226,6 +226,37 @@ impl Level {
         ))
     }
 
+    /// Resolves the actual storage directory, including pre-26.2 layouts.
+    #[must_use]
+    pub fn dimension_folder(root_folder: &std::path::Path, dimension: &Dimension) -> PathBuf {
+        let (namespace, name) = match dimension.minecraft_name.split_once(':') {
+            Some((ns, n)) => (ns, n),
+            None => ("minecraft", dimension.minecraft_name),
+        };
+
+        // 26.2 canonical layout: root_folder/dimensions/<namespace>/<name>
+        let canonical_dim_folder = root_folder.join("dimensions").join(namespace).join(name);
+
+        // Check if canonical 26.2 folder exists, or fall back to pre-26.2 legacy folders
+        if canonical_dim_folder.exists() {
+            canonical_dim_folder
+        } else if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
+            && root_folder.join("region").exists()
+        {
+            root_folder.to_path_buf()
+        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
+            && root_folder.join("DIM-1").join("region").exists()
+        {
+            root_folder.join("DIM-1")
+        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name
+            && root_folder.join("DIM1").join("region").exists()
+        {
+            root_folder.join("DIM1")
+        } else {
+            canonical_dim_folder
+        }
+    }
+
     /// Opens world storage and starts its chunk scheduler with the resolved generator.
     #[must_use]
     #[expect(clippy::too_many_lines)]
@@ -237,33 +268,7 @@ impl Level {
         let dimension = world_gen.dimension();
         let seed = Seed(world_gen.seed());
         crate::chunk::io::init_io_pool(level_config.chunk_io_threads);
-        let (namespace, name) = match dimension.minecraft_name.split_once(':') {
-            Some((ns, n)) => (ns, n),
-            None => ("minecraft", dimension.minecraft_name),
-        };
-
-        // 26.2 canonical layout: root_folder/dimensions/<namespace>/<name>
-        let canonical_dim_folder = root_folder.join("dimensions").join(namespace).join(name);
-
-        // Check if canonical 26.2 folder exists, or fall back to pre-26.2 legacy folders
-        let dim_folder = if canonical_dim_folder.exists() {
-            canonical_dim_folder
-        } else if dimension.minecraft_name == Dimension::OVERWORLD.minecraft_name
-            && root_folder.join("region").exists()
-        {
-            root_folder.clone()
-        } else if dimension.minecraft_name == Dimension::THE_NETHER.minecraft_name
-            && root_folder.join("DIM-1").join("region").exists()
-        {
-            root_folder.join("DIM-1")
-        } else if dimension.minecraft_name == Dimension::THE_END.minecraft_name
-            && root_folder.join("DIM1").join("region").exists()
-        {
-            root_folder.join("DIM1")
-        } else {
-            canonical_dim_folder
-        };
-
+        let dim_folder = Self::dimension_folder(&root_folder, dimension);
         let region_folder = dim_folder.join("region");
         let entities_folder = dim_folder.join("entities");
         let poi_folder = dim_folder.join("poi");
@@ -1345,16 +1350,8 @@ mod tests {
 
         custom::register(old_id, "pumpkin_test:late_pump_reused_id");
         let chunk = level.try_get_or_fetch_chunk(pos, Arc::clone);
-        tokio::pin!(chunk);
         assert!(
-            tokio::time::timeout(Duration::from_millis(300), &mut chunk)
-                .await
-                .is_err()
-        );
-
-        custom::finish_startup();
-        assert!(
-            tokio::time::timeout(Duration::from_secs(5), &mut chunk)
+            tokio::time::timeout(Duration::from_secs(5), chunk)
                 .await
                 .expect("a missing plugin must not keep a force ticket alive")
                 .is_none()

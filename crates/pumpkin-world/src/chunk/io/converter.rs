@@ -110,9 +110,8 @@ fn transcode_payload(
         }
         RegionFormat::Anvil | RegionFormat::Linear => {
             if payload.starts_with(&PUMP_CHUNK_MAGIC) {
-                let chunk = ChunkData::internal_from_pump_bytes(&payload, chunk_pos)
-                    .map_err(ChunkReadingError::ParsingError)?;
-                return Ok(chunk.internal_to_bytes());
+                return Ok(ChunkData::pump_to_anvil_bytes(&payload, chunk_pos)
+                    .map_err(ChunkReadingError::ParsingError)?);
             }
         }
     }

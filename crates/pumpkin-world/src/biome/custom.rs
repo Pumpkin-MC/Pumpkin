@@ -9,7 +9,6 @@ use std::sync::{LazyLock, RwLock};
 
 #[derive(Default)]
 struct CustomBiomes {
-    startup_complete: bool,
     names: HashMap<u8, Box<str>>,
     ids: HashMap<Box<str>, u8>,
 }
@@ -30,26 +29,9 @@ pub fn replace<'a>(entries: impl Iterator<Item = (u8, &'a str)>) {
     for (id, name) in entries {
         insert(&mut biomes, id, name);
     }
-    let mut current = CUSTOM_BIOMES
+    *CUSTOM_BIOMES
         .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    biomes.startup_complete = current.startup_complete;
-    *current = biomes;
-}
-
-/// After initial plugin loading, callers must not wait for a missing plugin forever.
-pub fn finish_startup() {
-    CUSTOM_BIOMES
-        .write()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .startup_complete = true;
-}
-
-pub(crate) fn startup_complete() -> bool {
-    CUSTOM_BIOMES
-        .read()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .startup_complete
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = biomes;
 }
 
 pub(crate) fn direct_bits() -> u8 {

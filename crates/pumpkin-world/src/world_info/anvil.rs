@@ -333,9 +333,19 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_long("LastPlayed", info.last_played);
     data.put_string("LevelName", info.level_name.clone());
 
+    put_spawn(info, data);
+    data.put_compound("Version", world_version_to_nbt(&info.world_version));
+    data.put_int("version", info.level_version);
+    data.put_int("map_id", info.map_id);
+    put_world_gen_settings_seed(data, info.world_gen_settings.seed);
+}
+
+fn put_spawn(info: &LevelData, data: &mut NbtCompound) {
     // 26.2 spawn
-    let mut spawn_comp = NbtCompound::new();
-    spawn_comp.put_string("dimension", "minecraft:overworld".to_string());
+    let mut spawn_comp = data.get_compound("spawn").cloned().unwrap_or_default();
+    if !spawn_comp.has("dimension") {
+        spawn_comp.put_string("dimension", "minecraft:overworld".to_string());
+    }
     spawn_comp.put(
         "pos",
         NbtTag::IntArray(vec![info.spawn_x, info.spawn_y, info.spawn_z]),
@@ -349,10 +359,6 @@ fn level_data_to_nbt(info: &LevelData, data: &mut NbtCompound) {
     data.put_int("SpawnZ", info.spawn_z);
     data.put_float("SpawnAngle", info.spawn_yaw);
     data.put_float("SpawnPitch", info.spawn_pitch);
-    data.put_compound("Version", world_version_to_nbt(&info.world_version));
-    data.put_int("version", info.level_version);
-    data.put_int("map_id", info.map_id);
-    put_world_gen_settings_seed(data, info.world_gen_settings.seed);
 }
 
 fn stamp_current_version(level_data: &mut LevelData) {
@@ -439,6 +445,49 @@ impl WorldInfoReader for AnvilLevelInfo {
     }
 }
 
+fn update_level_dat(
+    level_folder: &Path,
+    update: impl FnOnce(&mut NbtCompound),
+) -> Result<(), WorldInfoError> {
+    let path = level_folder.join(LEVEL_DAT_FILE_NAME);
+    let path_new = level_folder.join("level.dat_new");
+    let path_old = level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME);
+
+    let mut root = existing_level_dat_root(&path)?;
+    let mut data_comp = root
+        .get_compound(LEVEL_DATA_TAG)
+        .cloned()
+        .unwrap_or_default();
+    update(&mut data_comp);
+    if root.get_compound(LEVEL_DATA_TAG) == Some(&data_comp) {
+        return Ok(());
+    }
+    root.put_compound(LEVEL_DATA_TAG, data_comp);
+
+    write_gzip_compound_tag(root, File::create(&path_new)?)
+        .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
+
+    if path.exists() {
+        fs::copy(&path, &path_old)?;
+    }
+    fs::rename(&path_new, &path)?;
+
+    Ok(())
+}
+
+impl AnvilLevelInfo {
+    /// Preserve imported generator settings and clocks when only the spawn changed.
+    pub fn write_spawn(info: &LevelData, level_folder: &Path) -> Result<(), WorldInfoError> {
+        update_level_dat(level_folder, |data| {
+            if data.is_empty() {
+                level_data_to_nbt(info, data);
+            } else {
+                put_spawn(info, data);
+            }
+        })
+    }
+}
+
 impl WorldInfoWriter for AnvilLevelInfo {
     fn write_world_info(
         &self,
@@ -454,25 +503,7 @@ impl WorldInfoWriter for AnvilLevelInfo {
         stamp_current_version(&mut level_data);
 
         // ── Write level.dat ───────────────────────────────────────────────────
-        let path = level_folder.join(LEVEL_DAT_FILE_NAME);
-        let path_new = level_folder.join("level.dat_new");
-        let path_old = level_folder.join(LEVEL_DAT_BACKUP_FILE_NAME);
-
-        let mut root = existing_level_dat_root(&path)?;
-        let mut data_comp = root
-            .get_compound(LEVEL_DATA_TAG)
-            .cloned()
-            .unwrap_or_default();
-        level_data_to_nbt(&level_data, &mut data_comp);
-        root.put_compound(LEVEL_DATA_TAG, data_comp);
-
-        write_gzip_compound_tag(root, File::create(&path_new)?)
-            .map_err(|e| WorldInfoError::SerializationError(e.to_string()))?;
-
-        if path.exists() {
-            fs::copy(&path, &path_old)?;
-        }
-        fs::rename(&path_new, &path)?;
+        update_level_dat(level_folder, |data| level_data_to_nbt(&level_data, data))?;
 
         let data_version = level_data.data_version;
 
