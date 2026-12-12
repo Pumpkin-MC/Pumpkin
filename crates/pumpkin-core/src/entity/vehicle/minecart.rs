@@ -432,29 +432,8 @@ impl AbstractMinecart {
         );
     }
 
-    /// Vanilla `AbstractMinecartContainer.remove` with a destroying reason: a container cart
-    /// spills its items, whatever `doEntityDrops` says (MC-312690).
-    fn spill_contents(&self) {
-        let Some(container) = self.container() else {
-            return;
-        };
-        if !container.claim_drops() {
-            return;
-        }
-        let entity = &self.vehicle.entity;
-        let world = entity.world.load();
-        container.unpack_loot(&crate::world::loot::LootContextParameters {
-            world: Some(&world),
-            position: Some(entity.pos.load()),
-            ..Default::default()
-        });
-        let inventory: Arc<dyn Inventory> = container.clone();
-        world.scatter_inventory(&entity.block_pos.load(), &inventory);
-    }
-
     /// Vanilla `discard`.
     fn discard(&self) {
-        self.spill_contents();
         self.vehicle.entity.remove();
     }
 
@@ -477,7 +456,6 @@ impl AbstractMinecart {
         if !self.vehicle.destroy_event_allows(source) {
             return;
         }
-        self.spill_contents();
         self.vehicle.kill();
         if !entity
             .world
@@ -507,6 +485,12 @@ impl EntityBase for AbstractMinecart {
             IN_WATER_GRAVITY
         } else {
             super::DEFAULT_GRAVITY
+        }
+    }
+
+    fn on_remove(&self, reason: crate::entity::RemovalReason) {
+        if let Some(container) = self.container() {
+            container.drop_on_removal(&self.vehicle.entity, reason);
         }
     }
 
@@ -617,11 +601,12 @@ impl EntityBase for AbstractMinecart {
     }
 
     /// Vanilla `MinecartTNT.causeFallDamage`: a long fall sets the cart off.
-    fn cause_fall_damage(
+    fn cause_fall_damage_from(
         &self,
         caller: &dyn EntityBase,
         fall_distance: f64,
         damage_modifier: f32,
+        damage_type: DamageType,
     ) -> bool {
         if let MinecartKind::Tnt(minecart) = &self.kind
             && fall_distance >= tnt::FALL_EXPLODE_DISTANCE
@@ -632,7 +617,7 @@ impl EntityBase for AbstractMinecart {
         // Passengers take the fall too, even when the cart lands off the rails (MC-275743).
         self.vehicle
             .entity
-            .cause_fall_damage(fall_distance, damage_modifier)
+            .cause_fall_damage(fall_distance, damage_modifier, damage_type)
     }
 
     fn get_entity(&self) -> &Entity {
@@ -782,9 +767,8 @@ impl EntityBase for AbstractMinecart {
         true
     }
 
-    /// Vanilla `Entity.kill`, which a container cart's `remove` spills.
+    /// Vanilla `Entity.kill`; a container cart's contents drop in `on_remove`.
     fn kill(&self, _caller: &dyn EntityBase) {
-        self.spill_contents();
         self.vehicle.kill();
     }
 

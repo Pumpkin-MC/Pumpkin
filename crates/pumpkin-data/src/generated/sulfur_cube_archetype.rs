@@ -2,9 +2,39 @@
 use crate::attributes::Attributes;
 use crate::damage::DamageType;
 use crate::data_component_impl::Operation;
+use crate::enchantment::{EnchantmentEntityEffect, LevelBasedValue, ReplaceDiskPredicate};
 use crate::sound::Sound;
 use crate::tag::Tag;
+use pumpkin_util::loot_table::{LootCondition, LootEntityTarget, LootPredicateValue};
 use pumpkin_util::math::float_provider::FloatProvider;
+static LOOT_PREDICATE_0: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:flags".to_owned(),
+            LootPredicateValue::Object(
+                [("is_on_ground".to_owned(), LootPredicateValue::Bool(true))]
+                    .into_iter()
+                    .collect(),
+            ),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+static LOOT_PREDICATE_1: std::sync::LazyLock<LootPredicateValue> = std::sync::LazyLock::new(|| {
+    LootPredicateValue::Object(
+        [(
+            "minecraft:vehicle".to_owned(),
+            LootPredicateValue::Object([].into_iter().collect()),
+        )]
+        .into_iter()
+        .collect(),
+    )
+});
+pub struct SulfurCubeLocationEffect {
+    pub effect: EnchantmentEntityEffect,
+    pub requirements: Option<LootCondition>,
+}
 pub struct SulfurCubeAttributeModifier {
     pub attribute: &'static Attributes,
     pub id: &'static str,
@@ -28,8 +58,8 @@ pub struct SulfurCubeKnockbackModifiers {
 }
 #[derive(Clone, Copy)]
 pub struct SulfurCubeSoundSettings {
-    pub hit_sound: Sound,
-    pub push_sound: Sound,
+    pub hit_sound: Option<Sound>,
+    pub push_sound: Option<Sound>,
     pub push_sound_impulse_threshold: f32,
     pub push_sound_cooldown: f32,
 }
@@ -42,6 +72,7 @@ pub struct SulfurCubeArchetype {
     pub contact_damage: Option<SulfurCubeContactDamage>,
     pub knockback_modifiers: SulfurCubeKnockbackModifiers,
     pub sound_settings: SulfurCubeSoundSettings,
+    pub location_based_effects: &'static [SulfurCubeLocationEffect],
 }
 impl SulfurCubeArchetype {
     pub const BOUNCY: Self = Self {
@@ -87,11 +118,98 @@ impl SulfurCubeArchetype {
             vertical_power: 0.105f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeBouncyHit,
-            push_sound: Sound::EntitySulfurCubeBouncyPush,
+            hit_sound: Some(Sound::EntitySulfurCubeBouncyHit),
+            push_sound: Some(Sound::EntitySulfurCubeBouncyPush),
             push_sound_impulse_threshold: 0.3f32,
             push_sound_cooldown: 0.7f32,
         },
+        location_based_effects: &[],
+    };
+    pub const COLD: Self = Self {
+        name: "cold",
+        items: &crate::tag::Item::MINECRAFT_SULFUR_CUBE_ARCHETYPE_COLD,
+        attribute_modifiers: &[
+            SulfurCubeAttributeModifier {
+                attribute: &Attributes::KNOCKBACK_RESISTANCE,
+                id: "minecraft:cold_add_knockback_resistance",
+                amount: 0.5f64,
+                operation: Operation::AddValue,
+            },
+            SulfurCubeAttributeModifier {
+                attribute: &Attributes::EXPLOSION_KNOCKBACK_RESISTANCE,
+                id: "minecraft:cold_add_explosion_knockback_resistance",
+                amount: 0.5f64,
+                operation: Operation::AddValue,
+            },
+            SulfurCubeAttributeModifier {
+                attribute: &Attributes::BOUNCINESS,
+                id: "minecraft:cold_add_bounciness",
+                amount: 0.10000000149011612f64,
+                operation: Operation::AddValue,
+            },
+            SulfurCubeAttributeModifier {
+                attribute: &Attributes::FRICTION_MODIFIER,
+                id: "minecraft:cold_mul_friction_modifier",
+                amount: -0.9499999992549419f64,
+                operation: Operation::AddMultipliedTotal,
+            },
+            SulfurCubeAttributeModifier {
+                attribute: &Attributes::AIR_DRAG_MODIFIER,
+                id: "minecraft:cold_mul_air_drag_modifier",
+                amount: -0.9900000002235174f64,
+                operation: Operation::AddMultipliedTotal,
+            },
+        ],
+        buoyant: false,
+        explosion: None,
+        contact_damage: None,
+        knockback_modifiers: SulfurCubeKnockbackModifiers {
+            horizontal_power: 0.6625f32,
+            vertical_power: 0.09f32,
+        },
+        sound_settings: SulfurCubeSoundSettings {
+            hit_sound: Some(Sound::EntitySulfurCubeFastSlidingHit),
+            push_sound: Some(Sound::EntitySulfurCubeFastSlidingPush),
+            push_sound_impulse_threshold: 0.05f32,
+            push_sound_cooldown: 1f32,
+        },
+        location_based_effects: &[SulfurCubeLocationEffect {
+            effect: EnchantmentEntityEffect::ReplaceDisk {
+                radius: LevelBasedValue::Constant(3f32),
+                height: LevelBasedValue::Constant(1f32),
+                offset_x: 0i32,
+                offset_y: -1i32,
+                offset_z: 0i32,
+                predicate: Some(ReplaceDiskPredicate::AllOf(&[
+                    ReplaceDiskPredicate::MatchingBlockTag {
+                        offset: pumpkin_util::math::vector3::Vector3::new(0i32, 1i32, 0i32),
+                        tag: &crate::tag::Block::MINECRAFT_AIR,
+                    },
+                    ReplaceDiskPredicate::MatchingBlocks {
+                        offset: pumpkin_util::math::vector3::Vector3::new(0i32, 0i32, 0i32),
+                        blocks: &["minecraft:water"],
+                    },
+                    ReplaceDiskPredicate::MatchingFluids {
+                        offset: pumpkin_util::math::vector3::Vector3::new(0i32, 0i32, 0i32),
+                        fluids: &["minecraft:water"],
+                        source_only: true,
+                    },
+                    ReplaceDiskPredicate::Unobstructed,
+                ])),
+                block_state: crate::Block::FROSTED_ICE.default_state,
+                trigger_game_event: Some(crate::game_event::GameEvent::BlockPlace),
+            },
+            requirements: Some(LootCondition::AllOf(&[
+                LootCondition::EntityProperties {
+                    target: LootEntityTarget::This,
+                    predicate: &LOOT_PREDICATE_0,
+                },
+                LootCondition::Inverted(&LootCondition::EntityProperties {
+                    target: LootEntityTarget::This,
+                    predicate: &LOOT_PREDICATE_1,
+                }),
+            ])),
+        }],
     };
     pub const EXPLOSIVE: Self = Self {
         name: "explosive",
@@ -140,11 +258,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeExplosiveHit,
-            push_sound: Sound::EntitySulfurCubeExplosivePush,
+            hit_sound: Some(Sound::EntitySulfurCubeExplosiveHit),
+            push_sound: Some(Sound::EntitySulfurCubeExplosivePush),
             push_sound_impulse_threshold: 0.1f32,
             push_sound_cooldown: 0.7f32,
         },
+        location_based_effects: &[],
     };
     pub const FAST_FLAT: Self = Self {
         name: "fast_flat",
@@ -189,11 +308,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeFastFlatHit,
-            push_sound: Sound::EntitySulfurCubeFastFlatPush,
+            hit_sound: Some(Sound::EntitySulfurCubeFastFlatHit),
+            push_sound: Some(Sound::EntitySulfurCubeFastFlatPush),
             push_sound_impulse_threshold: 0.03f32,
             push_sound_cooldown: 0.9f32,
         },
+        location_based_effects: &[],
     };
     pub const FAST_SLIDING: Self = Self {
         name: "fast_sliding",
@@ -238,11 +358,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeFastSlidingHit,
-            push_sound: Sound::EntitySulfurCubeFastSlidingPush,
+            hit_sound: Some(Sound::EntitySulfurCubeFastSlidingHit),
+            push_sound: Some(Sound::EntitySulfurCubeFastSlidingPush),
             push_sound_impulse_threshold: 0.05f32,
             push_sound_cooldown: 1f32,
         },
+        location_based_effects: &[],
     };
     pub const HIGH_RESISTANCE: Self = Self {
         name: "high_resistance",
@@ -287,11 +408,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeHighResistanceHit,
-            push_sound: Sound::EntitySulfurCubeHighResistancePush,
+            hit_sound: Some(Sound::EntitySulfurCubeHighResistanceHit),
+            push_sound: Some(Sound::EntitySulfurCubeHighResistancePush),
             push_sound_impulse_threshold: 0.03f32,
             push_sound_cooldown: 0.7f32,
         },
+        location_based_effects: &[],
     };
     pub const HOT: Self = Self {
         name: "hot",
@@ -340,11 +462,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeHotHit,
-            push_sound: Sound::EntitySulfurCubeHotPush,
+            hit_sound: Some(Sound::EntitySulfurCubeHotHit),
+            push_sound: Some(Sound::EntitySulfurCubeHotPush),
             push_sound_impulse_threshold: 0.2f32,
             push_sound_cooldown: 0.7f32,
         },
+        location_based_effects: &[],
     };
     pub const LIGHT: Self = Self {
         name: "light",
@@ -389,11 +512,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.18f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeLightHit,
-            push_sound: Sound::EntitySulfurCubeLightPush,
+            hit_sound: Some(Sound::EntitySulfurCubeLightHit),
+            push_sound: Some(Sound::EntitySulfurCubeLightPush),
             push_sound_impulse_threshold: 0.2f32,
             push_sound_cooldown: 0.7f32,
         },
+        location_based_effects: &[],
     };
     pub const REGULAR: Self = Self {
         name: "regular",
@@ -438,11 +562,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeRegularHit,
-            push_sound: Sound::EntitySulfurCubeRegularPush,
+            hit_sound: Some(Sound::EntitySulfurCubeRegularHit),
+            push_sound: Some(Sound::EntitySulfurCubeRegularPush),
             push_sound_impulse_threshold: 0.2f32,
             push_sound_cooldown: 0.5f32,
         },
+        location_based_effects: &[],
     };
     pub const SLOW_BOUNCY: Self = Self {
         name: "slow_bouncy",
@@ -487,11 +612,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.24f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeSlowBouncyHit,
-            push_sound: Sound::EntitySulfurCubeSlowBouncyPush,
+            hit_sound: Some(Sound::EntitySulfurCubeSlowBouncyHit),
+            push_sound: Some(Sound::EntitySulfurCubeSlowBouncyPush),
             push_sound_impulse_threshold: 0.05f32,
             push_sound_cooldown: 0.5f32,
         },
+        location_based_effects: &[],
     };
     pub const SLOW_FLAT: Self = Self {
         name: "slow_flat",
@@ -536,11 +662,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.105f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeSlowFlatHit,
-            push_sound: Sound::EntitySulfurCubeSlowFlatPush,
+            hit_sound: Some(Sound::EntitySulfurCubeSlowFlatHit),
+            push_sound: Some(Sound::EntitySulfurCubeSlowFlatPush),
             push_sound_impulse_threshold: 0.03f32,
             push_sound_cooldown: 0.9f32,
         },
+        location_based_effects: &[],
     };
     pub const SLOW_SLIDING: Self = Self {
         name: "slow_sliding",
@@ -585,11 +712,12 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeSlowSlidingHit,
-            push_sound: Sound::EntitySulfurCubeSlowSlidingPush,
+            hit_sound: Some(Sound::EntitySulfurCubeSlowSlidingHit),
+            push_sound: Some(Sound::EntitySulfurCubeSlowSlidingPush),
             push_sound_impulse_threshold: 0.02f32,
             push_sound_cooldown: 1f32,
         },
+        location_based_effects: &[],
     };
     pub const STICKY: Self = Self {
         name: "sticky",
@@ -634,16 +762,18 @@ impl SulfurCubeArchetype {
             vertical_power: 0.09f32,
         },
         sound_settings: SulfurCubeSoundSettings {
-            hit_sound: Sound::EntitySulfurCubeStickyHit,
-            push_sound: Sound::EntitySulfurCubeStickyPush,
+            hit_sound: Some(Sound::EntitySulfurCubeStickyHit),
+            push_sound: Some(Sound::EntitySulfurCubeStickyPush),
             push_sound_impulse_threshold: 0.05f32,
             push_sound_cooldown: 0.5f32,
         },
+        location_based_effects: &[],
     };
     #[must_use]
     pub const fn all() -> &'static [&'static Self] {
         &[
             &Self::BOUNCY,
+            &Self::COLD,
             &Self::EXPLOSIVE,
             &Self::FAST_FLAT,
             &Self::FAST_SLIDING,

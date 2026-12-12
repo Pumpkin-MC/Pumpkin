@@ -109,7 +109,7 @@ impl ChickenSoundVariant {
                 if is_baby {
                     crate::sound::Sound::EntityBabyChickenStep
                 } else {
-                    crate::sound::Sound::EntityChickenStep
+                    crate::sound::Sound::EntityChickenPickyStep
                 }
             }
         }

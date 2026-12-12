@@ -1490,10 +1490,10 @@ mod tests {
         assert_eq!(entry_with_props.properties.len(), 2);
     }
 
-    /// Loads a real template from the shipped 26.3 datapack, which names the palette keys id and
+    /// Loads a real template from the shipped 26.4 datapack, which names the palette keys id and
     /// properties instead of Name and Properties.
     #[test]
-    fn load_26_3_template() {
+    fn load_template() {
         let bytes = include_bytes!(
             "../../../../../../assets/datapack/data/minecraft/structure/igloo/top.nbt"
         );

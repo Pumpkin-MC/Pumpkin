@@ -87,6 +87,7 @@ impl EntityBase for DragonFireballEntity {
             HurtingProjectile::LIQUID_INERTIA,
             false,
             |other| !self.is_owned_entity(other),
+            || {},
         );
     }
 

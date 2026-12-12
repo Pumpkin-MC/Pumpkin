@@ -2,7 +2,7 @@ use core::f32;
 
 use pumpkin_data::{BlockDirection, BlockState, BlockStateId};
 use pumpkin_util::{
-    math::{lerp, position::BlockPos, vector3::Vector3},
+    math::{lerp, position::BlockPos},
     random::{RandomGenerator, RandomImpl},
 };
 
@@ -44,16 +44,17 @@ impl OreFeature {
         let l = pos.0.y as f64 + random.next_bounded_i32(3) as f64 - 2.0;
         let m = pos.0.y as f64 + random.next_bounded_i32(3) as f64 - 2.0;
 
-        let n = pos.0.x - g.ceil() as i32 - i;
-        let o = pos.0.y - 2 - i;
-        let p = pos.0.z - g.ceil() as i32 - i;
-        let q = 2 * (g.ceil() as i32 + i);
-        let r = 2 * (2 + i);
+        let x_start = pos.0.x - g.ceil() as i32 - i;
+        let y_start = pos.0.y - 2 - i;
+        let z_start = pos.0.z - g.ceil() as i32 - i;
+        let size_xz = 2 * (g.ceil() as i32 + i);
 
-        for xprobe in n..=(n + q) {
-            for zprobe in p..=(p + q) {
-                if o <= chunk.ocean_floor_wg_height_exclusive(xprobe, zprobe) {
-                    return self.generate_vein_part(chunk, random, d, e, h, j, l, m, n, o, p, q, r);
+        for x_probe in x_start..x_start + size_xz {
+            for z_probe in z_start..z_start + size_xz {
+                if chunk.ocean_floor_wg_height_exclusive(x_probe, z_probe) >= y_start {
+                    return self.generate_vein_part(
+                        chunk, random, d, e, h, j, l, m, x_start, z_start, size_xz,
+                    );
                 }
             }
         }
@@ -72,152 +73,165 @@ impl OreFeature {
         end_z: f64,
         start_y: f64,
         end_y: f64,
-        x_bound: i32,
-        y_bound: i32,
-        z_bound: i32,
-        horizontal_size: i32,
-        vertical_size: i32,
+        x_start: i32,
+        z_start: i32,
+        size_xz: i32,
     ) -> bool {
-        let mut placed_blocks_count = 0;
-        let bitset_size = (horizontal_size * vertical_size * horizontal_size) as usize;
-        let mut bit_set = vec![false; bitset_size];
-        let mut mutable_pos = BlockPos::ZERO;
-        let j = self.size;
-        let mut ds = vec![0.0; (j * 4) as usize];
-        for k in 0..j {
-            let f = k as f32 / j as f32;
-            let d = lerp(f as f64, start_x, end_x);
-            let e = lerp(f as f64, start_y, end_y);
-            let g = lerp(f as f64, start_z, end_z);
-            let h = random.next_f64() * j as f64 / 16.0;
-            let l = f64::midpoint(
-                (pumpkin_util::math::sin(f32::consts::PI * f) + 1.0) as f64 * h,
+        const STRIDE: usize = 4;
+        const X_INDEX: usize = 0;
+        const Y_INDEX: usize = 1;
+        const Z_INDEX: usize = 2;
+        const RADIUS_INDEX: usize = 3;
+
+        let size = self.size as usize;
+        let mut data = vec![0.0f64; size * STRIDE];
+        let mut max_radius = 0.0f64;
+        for i in 0..size {
+            let step = i as f32 / self.size as f32;
+            let ss = random.next_f64() * f64::from(self.size) / 16.0;
+            let r = f64::midpoint(
+                f64::from(pumpkin_util::math::sin(f32::consts::PI * step) + 1.0) * ss,
                 1.0,
             );
-
-            ds[k as usize * 4] = d;
-            ds[k as usize * 4 + 1] = e;
-            ds[k as usize * 4 + 2] = g;
-            ds[k as usize * 4 + 3] = l;
+            data[i * STRIDE + X_INDEX] = lerp(f64::from(step), start_x, end_x);
+            data[i * STRIDE + Y_INDEX] = lerp(f64::from(step), start_y, end_y);
+            data[i * STRIDE + Z_INDEX] = lerp(f64::from(step), start_z, end_z);
+            data[i * STRIDE + RADIUS_INDEX] = r;
+            max_radius = max_radius.max(r);
         }
 
-        for k in 0..(j - 1) {
-            if ds[k as usize * 4 + 3] <= 0.0 {
+        let (dx, dy, dz) = (end_x - start_x, end_y - start_y, end_z - start_z);
+        let step_dist = (dx * dx + dy * dy + dz * dz).sqrt() / f64::from(self.size);
+        for i in 0..size.saturating_sub(1) {
+            let radius = data[i * STRIDE + RADIUS_INDEX];
+            if radius <= 0.0 {
                 continue;
             }
-            for m in (k + 1)..j {
-                if ds[m as usize * 4 + 3] <= 0.0 {
+            for j in i + 1..size {
+                let other_radius = data[j * STRIDE + RADIUS_INDEX];
+                if other_radius <= 0.0 {
                     continue;
                 }
-                let h_val = ds[k as usize * 4 + 3] - ds[m as usize * 4 + 3];
-                let d_val = ds[k as usize * 4] - ds[m as usize * 4];
-                let e_val = ds[k as usize * 4 + 1] - ds[m as usize * 4 + 1];
-                let g_val = ds[k as usize * 4 + 2] - ds[m as usize * 4 + 2];
-
-                if h_val * h_val > d_val * d_val + e_val * e_val + g_val * g_val {
-                    if h_val > 0.0 {
-                        ds[m as usize * 4 + 3] = -1.0;
-                        continue;
+                let dist = (j - i) as f64 * step_dist;
+                let dr = radius - other_radius;
+                if dr * dr > dist * dist {
+                    if dr <= 0.0 {
+                        data[i * STRIDE + RADIUS_INDEX] = -1.0;
+                        break;
                     }
-                    ds[k as usize * 4 + 3] = -1.0;
+                    data[j * STRIDE + RADIUS_INDEX] = -1.0;
+                }
+                if dist > max_radius {
+                    break;
                 }
             }
         }
 
-        for m_idx in 0..j {
-            let d_val = ds[m_idx as usize * 4 + 3];
-            if d_val < 0.0 {
+        let lowest_allowed_y = i32::from(chunk.bottom_y());
+        let highest_allowed_y = lowest_allowed_y + i32::from(chunk.height()) - 1;
+        let grid_max_x = x_start + size_xz - 1;
+        let grid_max_z = z_start + size_xz - 1;
+        let columns = (size_xz * size_xz) as usize;
+        let mut column_min_y = vec![i32::MAX; columns];
+        let mut column_max_y = vec![i32::MIN; columns];
+        let mut touched_min_x = size_xz;
+        let mut touched_max_x = -1;
+        let mut touched_min_z = size_xz;
+        let mut touched_max_z = -1;
+
+        for i in 0..size {
+            let r = data[i * STRIDE + RADIUS_INDEX];
+            if r < 0.0 {
                 continue;
             }
-            let e_val = ds[m_idx as usize * 4];
-            let g_val = ds[m_idx as usize * 4 + 1];
-            let h_val = ds[m_idx as usize * 4 + 2];
+            let r_sq = r * r;
+            let xx = data[i * STRIDE + X_INDEX];
+            let yy = data[i * STRIDE + Y_INDEX];
+            let zz = data[i * STRIDE + Z_INDEX];
+            let x_min = ((xx - r).floor() as i32).max(x_start);
+            let z_min = ((zz - r).floor() as i32).max(z_start);
+            let x_max = ((xx + r).floor() as i32).clamp(x_min, grid_max_x);
+            let z_max = ((zz + r).floor() as i32).clamp(z_min, grid_max_z);
+            touched_min_x = touched_min_x.min(x_min - x_start);
+            touched_max_x = touched_max_x.max(x_max - x_start);
+            touched_min_z = touched_min_z.min(z_min - z_start);
+            touched_max_z = touched_max_z.max(z_max - z_start);
 
-            let n_bound = ((e_val - d_val).floor() as i32).max(x_bound);
-            let o_bound = ((g_val - d_val).floor() as i32).max(y_bound);
-            let p_bound = ((h_val - d_val).floor() as i32).max(z_bound);
-            let q_bound = ((e_val + d_val).floor() as i32).max(n_bound);
-            let r_bound = ((g_val + d_val).floor() as i32).max(o_bound);
-            let s_bound = ((h_val + d_val).floor() as i32).max(p_bound);
-
-            for t_val in n_bound..=q_bound {
-                let u_val = (t_val as f64 + 0.5 - e_val) / d_val;
-                if u_val * u_val >= 1.0 {
+            for x in x_min..=x_max {
+                let dx = f64::from(x) + 0.5 - xx;
+                let remaining_after_x = r_sq - dx * dx;
+                if remaining_after_x <= 0.0 {
                     continue;
                 }
-                for v_val in o_bound..=r_bound {
-                    let w_val = (v_val as f64 + 0.5 - g_val) / d_val;
-                    if u_val * u_val + w_val * w_val >= 1.0 {
+                let row_offset = (x - x_start) * size_xz - z_start;
+                for z in z_min..=z_max {
+                    let dz = f64::from(z) + 0.5 - zz;
+                    let remaining = remaining_after_x - dz * dz;
+                    if remaining <= 0.0 {
                         continue;
                     }
-                    let base_idx = (t_val - x_bound) + (v_val - y_bound) * horizontal_size;
-
-                    for aa_val in p_bound..=s_bound {
-                        let ab_val = (aa_val as f64 + 0.5 - h_val) / d_val;
-                        if u_val * u_val + w_val * w_val + ab_val * ab_val >= 1.0 {
-                            continue;
-                        }
-                        if chunk.out_of_height(v_val as i16) {
-                            continue;
-                        }
-
-                        let ac = (base_idx + (aa_val - z_bound) * horizontal_size * vertical_size)
-                            as usize;
-
-                        if bit_set[ac] {
-                            continue;
-                        }
-                        bit_set[ac] = true;
-
-                        mutable_pos.0.x = t_val;
-                        mutable_pos.0.y = v_val;
-                        mutable_pos.0.z = aa_val;
-
-                        // if !world.is_valid_for_set_block(&mutable_pos) {
-                        //     continue;
-                        // }
-
-                        // let ad = t_val;
-                        // let ae = v_val;
-                        let pos_vec = Vector3::new(t_val, v_val, aa_val);
-                        let block_state = GenerationCache::get_block_state(chunk, &pos_vec);
-
-                        for target in &self.targets {
-                            if Self::should_place(
-                                self.discard_chance_on_air_exposure,
-                                chunk,
-                                block_state,
-                                random,
-                                target,
-                                &mutable_pos,
-                            ) {
-                                chunk.set_block_state(&pos_vec, target.state);
-                                placed_blocks_count += 1;
-                                break; // Equivalent to 'continue block11;'
-                            }
-                        }
+                    let half_span = remaining.sqrt();
+                    let y_low = ((yy - 0.5 - half_span).floor() as i32 + 1).max(lowest_allowed_y);
+                    let y_high = ((yy - 0.5 + half_span).ceil() as i32 - 1).min(highest_allowed_y);
+                    if y_low <= y_high {
+                        let index = (row_offset + z) as usize;
+                        column_min_y[index] = column_min_y[index].min(y_low);
+                        column_max_y[index] = column_max_y[index].max(y_high);
                     }
                 }
             }
         }
-        placed_blocks_count > 0
+
+        let mut placed = 0;
+        for grid_x in touched_min_x..=touched_max_x {
+            let x = x_start + grid_x;
+            let row_offset = grid_x * size_xz;
+            for grid_z in touched_min_z..=touched_max_z {
+                let index = (row_offset + grid_z) as usize;
+                let y_min = column_min_y[index];
+                if y_min == i32::MAX {
+                    continue;
+                }
+                let z = z_start + grid_z;
+                for y in y_min..=column_max_y[index] {
+                    let ore_pos = BlockPos::new(x, y, z);
+                    let block_state = GenerationCache::get_block_state(chunk, &ore_pos.0);
+                    if let Some(target) =
+                        Self::matching_target(&self.targets, block_state, random, y)
+                        && Self::check_air_exposure(
+                            self.discard_chance_on_air_exposure,
+                            chunk,
+                            random,
+                            &ore_pos,
+                        )
+                    {
+                        chunk.set_block_state(&ore_pos.0, target.state);
+                        placed += 1;
+                    }
+                }
+            }
+        }
+        placed > 0
     }
 
-    pub fn should_place<T: GenerationCache>(
-        discard_chance: f32,
-        chunk: &T,
+    pub fn matching_target<'t>(
+        targets: &'t [OreTarget],
         state: BlockStateId,
         random: &mut RandomGenerator,
-        target: &OreTarget,
+        y: i32,
+    ) -> Option<&'t OreTarget> {
+        targets
+            .iter()
+            .find(|target| target.target.test(state, y, random))
+    }
+
+    pub fn check_air_exposure<T: GenerationCache>(
+        discard_chance: f32,
+        chunk: &T,
+        random: &mut RandomGenerator,
         pos: &BlockPos,
     ) -> bool {
-        if !target.target.test(state, pos.0.y, random) {
-            return false;
-        }
-        if Self::should_not_discard(random, discard_chance) {
-            return true;
-        }
-        !Self::is_exposed_to_air(chunk, pos)
+        Self::should_not_discard(random, discard_chance) || !Self::is_exposed_to_air(chunk, pos)
     }
 
     pub fn should_not_discard(random: &mut RandomGenerator, chance: f32) -> bool {
