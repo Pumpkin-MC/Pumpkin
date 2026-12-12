@@ -80,6 +80,40 @@ pub use server_test_manager::{GameTestBatchReport, GameTestRetryOptions, GameTes
 
 use crate::data::advancement_data::AdvancementManager;
 
+/// Metadata for a player who may be online or offline.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OfflinePlayerInfo {
+    pub uuid: uuid::Uuid,
+    pub name: Option<String>,
+    pub is_online: bool,
+    pub has_played_before: bool,
+    pub first_played: u64,
+    pub last_played: u64,
+}
+
+impl OfflinePlayerInfo {
+    #[must_use]
+    pub fn from_online_player(player: &Player) -> Self {
+        let first_played = player
+            .first_played
+            .load(Ordering::Relaxed)
+            .max(0)
+            .cast_unsigned();
+        // An online player is being seen right now
+        let last_played = crate::data::player_server::now_unix_ms()
+            .max(0)
+            .cast_unsigned();
+        Self {
+            uuid: player.gameprofile.id,
+            name: Some(player.gameprofile.name.clone()),
+            is_online: true,
+            has_played_before: player.has_played_before.load(Ordering::Relaxed),
+            first_played,
+            last_played,
+        }
+    }
+}
+
 /// Represents a Minecraft server instance.
 #[repr(C)]
 pub struct Server {
@@ -136,6 +170,7 @@ pub struct Server {
     pub defaultgamemode: std::sync::Mutex<DefaultGamemode>,
     /// Manages player data storage
     pub player_data_storage: ServerPlayerData,
+    departing_players: dashmap::DashMap<uuid::Uuid, OfflinePlayerInfo>,
     /// Command storage for `/data` command
     pub command_storage:
         std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
@@ -374,6 +409,7 @@ impl Server {
             map_manager: MapManager::new(),
             defaultgamemode,
             player_data_storage,
+            departing_players: dashmap::DashMap::new(),
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
@@ -843,6 +879,9 @@ impl Server {
             // sessions could persist HasPlayedBefore as false and mask a valid Pos.
             player.has_played_before.store(true, Ordering::Relaxed);
         }
+        // Also after a failed read: the file's own times still date a returning player
+        self.player_data_storage
+            .restore_legacy_first_played(&player);
 
         // Wrap in Arc after data is loaded
         let player = Arc::new(player);
@@ -891,6 +930,15 @@ impl Server {
                     return None;
                 }
                 Some({
+                    let now_ms = crate::data::player_server::now_unix_ms();
+                    let _ = player.first_played.compare_exchange(
+                        0,
+                        now_ms,
+                        Ordering::Relaxed,
+                        Ordering::Relaxed,
+                    );
+                    player.last_played.store(now_ms, Ordering::Relaxed);
+
                     if player.client.should_persist_player_data() {
                         let mut user_cache = self
                             .data
@@ -1005,6 +1053,9 @@ impl Server {
                     if let Ok(Some(mut data)) = server.player_data_storage.load_data(&id) {
                         player.read_nbt(&mut data);
                     }
+                    server
+                        .player_data_storage
+                        .restore_legacy_first_played(&player);
                     let mut advancements = player
                         .advancements
                         .lock()
@@ -1373,6 +1424,118 @@ impl Server {
             }
         }
         None
+    }
+
+    /// The world has removed this player, but the final save follows the leave event.
+    pub(crate) fn track_departure(&self, player: &Player) -> impl Drop + '_ {
+        struct Departure<'a>(&'a Server, uuid::Uuid);
+        impl Drop for Departure<'_> {
+            fn drop(&mut self) {
+                self.0.departing_players.remove(&self.1);
+            }
+        }
+        let mut info = OfflinePlayerInfo::from_online_player(player);
+        info.is_online = false;
+        info.has_played_before = true;
+        self.departing_players.insert(info.uuid, info);
+        Departure(self, player.gameprofile.id)
+    }
+
+    /// Looks up online or offline player metadata by UUID.
+    ///
+    /// Checks online players first, then falls back to `usercache.json` and saved playerdata.
+    /// May perform disk I/O when the player is offline.
+    #[must_use]
+    pub fn get_offline_player_by_uuid(&self, id: uuid::Uuid) -> Option<OfflinePlayerInfo> {
+        if let Some(player) = self.get_player_by_uuid(id) {
+            return Some(OfflinePlayerInfo::from_online_player(&player));
+        }
+
+        if let Some(info) = self.departing_players.get(&id) {
+            return Some(info.clone());
+        }
+
+        let cached_name = self
+            .data
+            .user_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .peek_by_uuid(id)
+            .map(|entry| entry.name);
+
+        // An existing file that fails to load still proves the player joined before
+        let file_ts = self.player_data_storage.file_timestamps(&id);
+        if file_ts.is_some() {
+            let nbt = self.player_data_storage.load_data(&id).ok().flatten();
+            let saved_ms = |key: &str| {
+                nbt.as_ref()
+                    .and_then(|nbt| nbt.get_long(key))
+                    .and_then(|v| u64::try_from(v).ok())
+                    .filter(|&v| v > 0)
+            };
+            let first_played = saved_ms("FirstPlayed")
+                .or_else(|| file_ts.map(|(created, _)| created))
+                .unwrap_or(0);
+            let last_played = saved_ms("LastPlayed")
+                .or_else(|| file_ts.map(|(_, modified)| modified))
+                .unwrap_or(0);
+            let name = cached_name.or_else(|| {
+                nbt.as_ref()
+                    .and_then(|nbt| nbt.get_string("LastKnownName"))
+                    .map(str::to_string)
+            });
+            return Some(OfflinePlayerInfo {
+                uuid: id,
+                name,
+                is_online: false,
+                has_played_before: true,
+                first_played,
+                last_played,
+            });
+        }
+
+        cached_name.map(|name| OfflinePlayerInfo {
+            uuid: id,
+            name: Some(name),
+            is_online: false,
+            has_played_before: false,
+            first_played: 0,
+            last_played: 0,
+        })
+    }
+
+    /// Looks up online or offline player metadata by username (case-insensitive).
+    ///
+    /// May perform disk I/O when the player is offline.
+    #[must_use]
+    pub fn get_offline_player_by_name(&self, name: &str) -> Option<OfflinePlayerInfo> {
+        if let Some(player) = self.get_player_by_name(name) {
+            return Some(OfflinePlayerInfo::from_online_player(&player));
+        }
+
+        if let Some(info) = self.departing_players.iter().find(|info| {
+            info.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        }) {
+            return Some(info.value().clone());
+        }
+
+        let cached = self
+            .data
+            .user_cache
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .peek_by_name(name);
+        let id = cached
+            .map(|entry| entry.uuid)
+            .or_else(|| self.player_data_storage.saved_uuid_by_name(name))?;
+        // The saved name may predate a rename in this session.
+        self.get_offline_player_by_uuid(id).filter(|info| {
+            info.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
     }
 
     /// Counts connected players across all worlds, excluding simulated players.

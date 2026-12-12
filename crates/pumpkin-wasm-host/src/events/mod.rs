@@ -696,7 +696,7 @@ impl pumpkin::plugin::event::HostEvent for PluginHostState {
         set_generic_game
     );
     impl_event_getter_setter!(
-        pumpkin_core::plugin::events::world::LootGenerateEvent,
+        pumpkin_core::plugin::events::world::LootGenerateItemsEvent,
         get_loot_generate,
         set_loot_generate
     );

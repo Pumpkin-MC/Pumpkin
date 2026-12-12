@@ -1,6 +1,7 @@
 interface %world {
     use common.{position, entity-pose, block-pos, nbt-tree, hand};
     use block-entity.{block-entity, command-block-entity, block-entity-type};
+    use inventory.{inventory};
     use text.{text-component};
     use scoreboard.{scoreboard};
     use particles.{particle};
@@ -905,6 +906,18 @@ interface %world {
         east,
     }
 
+    /// Pairing information for a connected double chest.
+    record double-chest-info {
+        /// The block position of the left half (`ChestType::Left`, slots 27-53 of the combined inventory).
+        left-pos: block-pos,
+        /// The block position of the right half (`ChestType::Right`, slots 0-26 of the combined inventory).
+        right-pos: block-pos,
+        /// The block position of the connected half opposite to the queried position.
+        other-pos: block-pos,
+        /// The horizontal direction the double chest faces.
+        facing: block-direction,
+    }
+
     /// Represents a Minecraft world (dimension).
     resource %world {
         /// Returns the unique identifier of this world.
@@ -1195,6 +1208,14 @@ interface %world {
 
         /// Removes the block entity at the specified position, if any.
         remove-block-entity: func(pos: block-pos);
+
+        /// Returns double chest pairing info if the block at `pos` is part of a connected double chest.
+        get-double-chest: func(pos: block-pos) -> option<double-chest-info>;
+
+        /// Returns the combined 54-slot inventory if `pos` is a connected double chest, or the 27-slot
+        /// inventory if `pos` is a single chest or the other half has no block entity, without
+        /// unpacking deferred loot tables. The right half holds slots 0-26 of a combined inventory.
+        get-chest-inventory: func(pos: block-pos) -> option<inventory>;
 
         /// Plays a sound with an explicit random seed for audible players in the world (Java Edition only).
         play-sound-with-seed: func(sound: sound, category: sound-category, pos: position, volume: f32, pitch: f32, seed: s64);

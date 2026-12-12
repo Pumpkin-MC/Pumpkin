@@ -1231,3 +1231,52 @@ async fn topological_sort_skips_only_the_broken_plugin() {
         )]
     );
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn offline_lookup_during_leave_sees_the_departing_session() {
+    use crate::plugin::events::player::player_leave::PlayerLeaveEvent;
+    use pumpkin_util::{GameMode, math::vector3::Vector3};
+    use std::sync::atomic::Ordering;
+
+    struct Lookup(AtomicBool);
+
+    impl EventRwHandler<PlayerLeaveEvent> for Lookup {
+        fn handle<'a>(
+            &'a self,
+            server: &'a Arc<Server>,
+            event: &'a mut PlayerLeaveEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let id = event.player.gameprofile.id;
+                let info = server.get_offline_player_by_uuid(id).unwrap();
+                assert_eq!(
+                    server.get_offline_player_by_name("aLeX"),
+                    Some(info.clone())
+                );
+                assert!(!info.is_online && info.has_played_before);
+                assert!(info.first_played > 0 && info.last_played >= info.first_played);
+                self.0.store(true, Ordering::Relaxed);
+            })
+        }
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let server = test_server(&dir, Arc::new(TestLoader::default())).await;
+    let lookup = Arc::new(Lookup(AtomicBool::new(false)));
+    server
+        .plugin_manager
+        .register_blocking(lookup.clone(), EventPriority::Normal, None);
+    let world = server.worlds.load()[0].clone();
+    let player = server
+        .spawn_simulated_player(
+            &world,
+            "Alex",
+            Vector3::new(0.0, 64.0, 0.0),
+            GameMode::Survival,
+        )
+        .await
+        .unwrap();
+    player.disconnect().await.unwrap();
+    assert!(lookup.0.load(Ordering::Relaxed));
+    assert!(server.get_offline_player_by_name("Alex").is_none());
+}

@@ -25,8 +25,9 @@ use crate::{
             player::{BanIpOptions, BanPlayerOptions, Player},
             server::{
                 BanManager as WitBanManager, BannedIpEntry, BannedPlayerEntry, Difficulty,
-                Dimension, OpEntry, OpManager as WitOpManager, Server, SysInfo,
-                WhitelistEntry as WitWhitelistEntry, WhitelistManager as WitWhitelistManager,
+                Dimension, OfflinePlayer as WitOfflinePlayer, OpEntry, OpManager as WitOpManager,
+                Server, SysInfo, WhitelistEntry as WitWhitelistEntry,
+                WhitelistManager as WitWhitelistManager,
             },
             uuid::Uuid as WitUuid,
         },
@@ -35,6 +36,17 @@ use crate::{
 };
 use pumpkin_core::data::SaveJSONConfiguration;
 use pumpkin_core::plugin::permissions;
+
+fn to_wit_offline_player(info: pumpkin_core::server::OfflinePlayerInfo) -> WitOfflinePlayer {
+    WitOfflinePlayer {
+        uuid: WitUuid::to_wit(&info.uuid),
+        name: info.name,
+        is_online: info.is_online,
+        has_played_before: info.has_played_before,
+        first_played: info.first_played,
+        last_played: info.last_played,
+    }
+}
 
 impl pumpkin::plugin::server::Host for PluginHostState {}
 
@@ -567,6 +579,29 @@ impl pumpkin::plugin::server::HostServerWithStore<PluginHostState> for HasSelf<P
             server.set_difficulty(internal_diff, true);
         })
         .await
+    }
+
+    async fn get_offline_player_by_uuid(
+        accessor: &Accessor<PluginHostState, Self>,
+        _rep: Resource<Server>,
+        id: WitUuid,
+    ) -> wasmtime::Result<Option<WitOfflinePlayer>> {
+        let server = accessor.server()?;
+        let uuid = WitUuid::from_wit(&id);
+        // Reads usercache and playerdata from disk when the player is offline
+        let info = run_blocking(accessor, move || server.get_offline_player_by_uuid(uuid)).await?;
+        Ok(info.map(to_wit_offline_player))
+    }
+
+    async fn get_offline_player_by_name(
+        accessor: &Accessor<PluginHostState, Self>,
+        _rep: Resource<Server>,
+        name: String,
+    ) -> wasmtime::Result<Option<WitOfflinePlayer>> {
+        let server = accessor.server()?;
+        // Reads usercache and playerdata from disk when the player is offline
+        let info = run_blocking(accessor, move || server.get_offline_player_by_name(&name)).await?;
+        Ok(info.map(to_wit_offline_player))
     }
 
     async fn set_difficulty_locked(

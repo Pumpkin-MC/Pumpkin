@@ -149,6 +149,9 @@ pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
         || plugins.has_handlers::<VehicleUpdateEvent>()
         || plugins.has_handlers::<EntityMountEvent>()
         || plugins.has_handlers::<VehicleEnterEvent>()
+        // Copper golems unpack chest loot tables during entity ticks.
+        || plugins.has_handlers::<crate::plugin::api::events::world::loot_generate::LootGenerateEvent>()
+        || plugins.has_handlers::<crate::plugin::api::events::world::loot_generate::LootGenerateItemsEvent>()
 }
 
 /// What one entity can read or change next tick.

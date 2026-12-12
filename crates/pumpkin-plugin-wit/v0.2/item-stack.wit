@@ -156,6 +156,12 @@ interface item-stack {
         /// Deserializes an item stack from an NBT compound tree.
         from-nbt: static func(nbt-data: nbt-tree) -> option<item-stack>;
 
+        /// Serializes this item stack into binary unnamed NBT bytes (empty list for an empty stack).
+        serialize-bytes: async func() -> result<list<u8>, string>;
+
+        /// Deserializes an item stack from binary unnamed NBT bytes produced by `serialize-bytes`.
+        deserialize-bytes: static func(data: list<u8>) -> result<item-stack, string>;
+
         /// Returns the `minecraft:custom_data` NBT compound tree, if present.
         get-raw-custom-data: async func() -> option<nbt-tree>;
 

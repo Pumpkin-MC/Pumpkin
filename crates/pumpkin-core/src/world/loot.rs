@@ -567,6 +567,7 @@ pub fn place_items_in_slots(slots: &mut [ItemStack], items_to_place: Vec<ItemSta
 // not a fresh generator from the same seed.
 pub fn unpack_loot_into_slots<const N: usize>(
     loot_table: &std::sync::Mutex<Option<String>>,
+    generating: &std::sync::Mutex<Option<String>>,
     seed: i64,
     items: &std::sync::RwLock<[ItemStack; N]>,
     generate: impl FnOnce(String, i64) -> Vec<ItemStack>,
@@ -575,13 +576,21 @@ pub fn unpack_loot_into_slots<const N: usize>(
         let mut loot = loot_table
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        loot.take()?
+        let key = loot.take()?;
+        *generating
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(key.clone());
+        key
     };
     let generated = generate(key.clone(), seed);
+    let mut in_flight = generating
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let mut slots = items
         .write()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     place_items_in_slots(&mut *slots, generated, seed);
+    *in_flight = None;
     Some(key)
 }
 

@@ -3,7 +3,9 @@ use crate::LockIgnorePoison;
 
 use pumpkin_data::block_properties::NoteblockInstrument as InternalNoteblockInstrument;
 use pumpkin_data::block_state::PistonBehavior;
-use pumpkin_data::{BlockDirection as InternalBlockDirection, BlockId, BlockStateId};
+use pumpkin_data::{
+    BlockDirection as InternalBlockDirection, BlockId, BlockStateId, HorizontalFacingExt,
+};
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_world::chunk::ChunkHeightmapType;
 use pumpkin_world::chunk::io::Dirtiable;
@@ -1707,6 +1709,50 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         world_res.remove_block_entity(&internal_pos);
         world_res.close_container_screens_at(&internal_pos);
         Ok(())
+    }
+
+    fn get_double_chest(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<crate::pumpkin::plugin::world::DoubleChestInfo>> {
+        let world_res = self.get(&world)?;
+        let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
+        Ok(world_res.get_double_chest(&internal_pos).map(|info| {
+            crate::pumpkin::plugin::world::DoubleChestInfo {
+                left_pos: WitBlockPos {
+                    x: info.left_pos.0.x,
+                    y: info.left_pos.0.y,
+                    z: info.left_pos.0.z,
+                },
+                right_pos: WitBlockPos {
+                    x: info.right_pos.0.x,
+                    y: info.right_pos.0.y,
+                    z: info.right_pos.0.z,
+                },
+                other_pos: WitBlockPos {
+                    x: info.other_pos.0.x,
+                    y: info.other_pos.0.y,
+                    z: info.other_pos.0.z,
+                },
+                facing: to_wasm_block_direction(info.facing.to_block_direction()),
+            }
+        }))
+    }
+
+    fn get_chest_inventory(
+        &mut self,
+        world: Resource<World>,
+        pos: WitBlockPos,
+    ) -> wasmtime::Result<Option<Resource<crate::pumpkin::plugin::inventory::Inventory>>> {
+        let world_res = self.get(&world)?.clone();
+        let internal_pos = BlockPos::new(pos.x, pos.y, pos.z);
+        match world_res.get_chest_inventory(&internal_pos) {
+            Some(inv) => Ok(Some(
+                self.add(crate::state::InventoryProvider::Generic(inv))?,
+            )),
+            None => Ok(None),
+        }
     }
 
     fn drop(&mut self, rep: Resource<World>) -> wasmtime::Result<()> {

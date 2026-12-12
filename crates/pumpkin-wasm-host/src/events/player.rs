@@ -204,6 +204,8 @@ impl ToFromWasmEvent for InventoryCloseEvent {
         Self::Wit {
             player,
             window_type: self.window_type.map(to_wit_screen),
+            gui_id: self.gui_id,
+            block_pos: self.block_pos.map(to_wasm_block_position),
         }
     }
 
@@ -211,6 +213,8 @@ impl ToFromWasmEvent for InventoryCloseEvent {
         Self {
             player: consume_player(state, &data.player),
             window_type: data.window_type.map(from_wit_screen),
+            gui_id: data.gui_id,
+            block_pos: data.block_pos.map(from_wasm_block_position),
         }
     }
 }
@@ -226,6 +230,8 @@ impl ToFromWasmEvent for InventoryClickEvent {
         Self::Wit {
             player,
             window_type: self.window_type.map(to_wit_screen),
+            gui_id: self.gui_id,
+            block_pos: self.block_pos.map(to_wasm_block_position),
             click_type: to_wasm_click_type(self.click_type),
             slot: self.slot,
             raw_slot: self.raw_slot,
@@ -248,6 +254,8 @@ impl ToFromWasmEvent for InventoryClickEvent {
         Self {
             player: consume_player(state, &data.player),
             window_type: data.window_type.map(from_wit_screen),
+            gui_id: data.gui_id,
+            block_pos: data.block_pos.map(from_wasm_block_position),
             click_type: from_wasm_click_type(data.click_type),
             slot: data.slot,
             raw_slot: data.raw_slot,

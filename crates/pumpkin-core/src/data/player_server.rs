@@ -6,12 +6,14 @@ use crossbeam::atomic::AtomicCell;
 use pumpkin_inventory::screen_handler::ScreenHandler;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_world::data::player_data::{PlayerDataError, PlayerDataStorage};
-use std::sync::Arc;
+use rustc_hash::FxHashMap;
+use std::sync::{Arc, OnceLock};
 use std::{
     path::PathBuf,
     time::{Duration, Instant},
 };
 use tracing::{debug, error};
+use uuid::Uuid;
 
 /// Helper for managing player data in the server context.
 ///
@@ -21,6 +23,7 @@ pub struct ServerPlayerData {
     storage: Arc<PlayerDataStorage>,
     save_interval: Duration,
     last_save: AtomicCell<Instant>,
+    saved_names: OnceLock<FxHashMap<String, Uuid>>,
 }
 
 impl ServerPlayerData {
@@ -30,6 +33,7 @@ impl ServerPlayerData {
             storage: Arc::new(PlayerDataStorage::new(data_path, enabled)),
             save_interval,
             last_save: AtomicCell::new(Instant::now()),
+            saved_names: OnceLock::new(),
         }
     }
 
@@ -52,6 +56,11 @@ impl ServerPlayerData {
             .on_closed(player.as_ref());
         player.on_handled_screen_closed();
 
+        let now_ms = now_unix_ms();
+        player
+            .last_played
+            .store(now_ms, std::sync::atomic::Ordering::Relaxed);
+
         self.extract_data_and_save_player(player)
     }
 
@@ -70,11 +79,15 @@ impl ServerPlayerData {
             self.last_save.store(now);
             // Snapshot all online players periodically across all worlds
             let mut snapshots = Vec::new();
+            let now_ms = now_unix_ms();
             for world in server.worlds.load().iter() {
                 for player in world.players.load().iter() {
                     if !player.client.should_persist_player_data() {
                         continue;
                     }
+                    player
+                        .last_played
+                        .store(now_ms, std::sync::atomic::Ordering::Relaxed);
                     let mut nbt = NbtCompound::new();
                     player.write_nbt(&mut nbt);
                     snapshots.push((player.gameprofile.id, nbt));
@@ -105,6 +118,7 @@ impl ServerPlayerData {
     /// Useful for server shutdown or backup operations.
     pub fn save_all_players(&self, server: &Server) -> Result<(), PlayerDataError> {
         let mut total_players = 0;
+        let now_ms = now_unix_ms();
 
         // Save players from all worlds
         for world in server.worlds.load().iter() {
@@ -114,6 +128,9 @@ impl ServerPlayerData {
                 .iter()
                 .filter(|player| player.client.should_persist_player_data())
             {
+                player
+                    .last_played
+                    .store(now_ms, std::sync::atomic::Ordering::Relaxed);
                 self.extract_data_and_save_player(player)?;
                 total_players += 1;
             }
@@ -160,6 +177,81 @@ impl ServerPlayerData {
         }
     }
 
+    /// Index older saves on the first cache miss. New logins already update the user cache.
+    pub(crate) fn saved_uuid_by_name(&self, name: &str) -> Option<Uuid> {
+        if !self.storage.is_save_enabled() {
+            return None;
+        }
+        let names = self.saved_names.get_or_init(|| {
+            let mut names = FxHashMap::default();
+            let Ok(files) = std::fs::read_dir(self.storage.get_data_path()) else {
+                return FxHashMap::default();
+            };
+            for file in files.flatten() {
+                let path = file.path();
+                if path.extension().is_none_or(|ext| ext != "dat") {
+                    continue;
+                }
+                let Some(id) = path
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .and_then(|stem| Uuid::parse_str(stem).ok())
+                else {
+                    continue;
+                };
+                let Ok(Some(data)) = self.load_data(&id) else {
+                    continue;
+                };
+                if let Some(name) = data.get_string("LastKnownName") {
+                    let last_seen = data.get_long("LastPlayed").unwrap_or_default();
+                    let entry = names
+                        .entry(name.to_ascii_lowercase())
+                        .or_insert((last_seen, id));
+                    *entry = (*entry).max((last_seen, id));
+                }
+            }
+            names
+                .into_iter()
+                .map(|(name, (_, id))| (name, id))
+                .collect()
+        });
+        names.get(&name.to_ascii_lowercase()).copied()
+    }
+
+    /// Sets `first_played` from the `.dat` file's creation time when the saved data has no
+    /// `FirstPlayed`, as files written before it was stored lack it.
+    pub fn restore_legacy_first_played(&self, player: &crate::entity::player::Player) {
+        if player
+            .first_played
+            .load(std::sync::atomic::Ordering::Relaxed)
+            > 0
+        {
+            return;
+        }
+        if let Some((created, _)) = self.file_timestamps(&player.gameprofile.id)
+            && created > 0
+        {
+            player.first_played.store(
+                i64::try_from(created).unwrap_or(i64::MAX),
+                std::sync::atomic::Ordering::Relaxed,
+            );
+        }
+    }
+
+    /// Returns `(created_ms, modified_ms)` Unix timestamps for a player's `.dat` file if it exists.
+    #[must_use]
+    pub fn file_timestamps(&self, uuid: &uuid::Uuid) -> Option<(u64, u64)> {
+        let meta = std::fs::metadata(self.storage.get_player_data_path(uuid)).ok()?;
+        let to_ms = |time: std::io::Result<std::time::SystemTime>| -> u64 {
+            time.ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+        };
+        let modified = to_ms(meta.modified());
+        let created = to_ms(meta.created());
+        Some((if created > 0 { created } else { modified }, modified))
+    }
+
     /// Extracts and saves data from a player.
     ///
     /// This function extracts NBT data from a player and saves it to disk.
@@ -185,6 +277,12 @@ impl ServerPlayerData {
     }
 }
 
+pub(crate) fn now_unix_ms() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+}
+
 #[cfg(test)]
 mod test {
     use crate::data::player_server::ServerPlayerData;
@@ -194,6 +292,22 @@ mod test {
     use std::time::Instant;
     use tempfile::tempdir;
     use uuid::Uuid;
+
+    #[test]
+    fn saved_name_lookup_prefers_the_latest_owner() {
+        let dir = tempdir().unwrap();
+        let players = ServerPlayerData::new(dir.path(), Duration::from_mins(5), true);
+        let old = Uuid::new_v4();
+        let current = Uuid::new_v4();
+        for (id, last_seen) in [(current, 200), (old, 100)] {
+            let mut data = NbtCompound::new();
+            data.put_string("LastKnownName", "Alex".into());
+            data.put_long("LastPlayed", last_seen);
+            players.storage.save_player_data(&id, data).unwrap();
+        }
+        assert_eq!(players.saved_uuid_by_name("aLeX"), Some(current));
+        assert_eq!(players.saved_uuid_by_name("Steve"), None);
+    }
 
     #[tokio::test]
     async fn player_data_storage_new() {

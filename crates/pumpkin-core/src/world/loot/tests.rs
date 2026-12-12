@@ -1008,7 +1008,8 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
         ItemStack::EMPTY.clone(),
         ItemStack::EMPTY.clone(),
     ]);
-    let key = unpack_loot_into_slots(&loot_table, 1, &items, |key, _seed| {
+    let generating = Mutex::new(None);
+    let key = unpack_loot_into_slots(&loot_table, &generating, 1, &items, |key, _seed| {
         assert_eq!(key, "minecraft:chests/simple_dungeon");
         vec![ItemStack::new(1, &Item::STONE)]
     });
@@ -1024,7 +1025,7 @@ fn unpack_loot_into_slots_preserves_concurrent_inserts() {
         1
     );
     assert!(
-        unpack_loot_into_slots(&loot_table, 1, &items, |_, _| {
+        unpack_loot_into_slots(&loot_table, &generating, 1, &items, |_, _| {
             vec![ItemStack::new(1, &Item::GOLD_INGOT)]
         })
         .is_none()

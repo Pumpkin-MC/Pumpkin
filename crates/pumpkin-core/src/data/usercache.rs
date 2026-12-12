@@ -124,6 +124,20 @@ impl UserCache {
         Some(entry)
     }
 
+    /// Looks up a cached entry by username without mutating MRU state or evicting expired entries.
+    #[must_use]
+    pub fn peek_by_name(&self, name: &str) -> Option<UserCacheEntry> {
+        self.profiles_by_name
+            .get(&name.to_ascii_lowercase())
+            .cloned()
+    }
+
+    /// Looks up a cached entry by UUID without mutating MRU state.
+    #[must_use]
+    pub fn peek_by_uuid(&self, uuid: Uuid) -> Option<UserCacheEntry> {
+        self.profiles_by_uuid.get(&uuid).cloned()
+    }
+
     fn add_internal(&mut self, uuid: Uuid, name: String) -> UserCacheEntry {
         let expiration_date = one_month_from_now();
         let entry = UserCacheEntry {
@@ -140,8 +154,16 @@ impl UserCache {
 
     fn safe_add(&mut self, mut entry: UserCacheEntry) {
         entry.last_access = self.next_operation();
-        self.profiles_by_name
-            .insert(entry.name.to_ascii_lowercase(), entry.clone());
+        if let Some(previous) = self.profiles_by_uuid.get(&entry.uuid) {
+            self.profiles_by_name
+                .remove(&previous.name.to_ascii_lowercase());
+        }
+        if let Some(previous) = self
+            .profiles_by_name
+            .insert(entry.name.to_ascii_lowercase(), entry.clone())
+        {
+            self.profiles_by_uuid.remove(&previous.uuid);
+        }
         self.profiles_by_uuid.insert(entry.uuid, entry);
     }
 
@@ -219,4 +241,35 @@ fn is_expired(expiration_date: OffsetDateTime) -> bool {
 
 fn one_month_from_now() -> OffsetDateTime {
     OffsetDateTime::now_utc() + Duration::days(30)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rename_and_reassignment_remove_stale_mappings() {
+        let mut cache = UserCache::default();
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let entry = UserCacheEntry {
+            uuid: first,
+            name: "Old".into(),
+            expiration_date: one_month_from_now(),
+            last_access: 0,
+        };
+        cache.safe_add(entry.clone());
+        cache.safe_add(UserCacheEntry {
+            name: "New".into(),
+            ..entry
+        });
+        assert!(cache.peek_by_name("old").is_none());
+        cache.safe_add(UserCacheEntry {
+            uuid: second,
+            name: "NEW".into(),
+            ..entry
+        });
+        assert!(cache.get_by_uuid(first).is_none());
+        assert_eq!(cache.peek_by_name("new").unwrap().uuid, second);
+    }
 }
