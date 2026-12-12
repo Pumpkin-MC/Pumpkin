@@ -84,7 +84,7 @@ impl ScoreboardTarget for Player {
         if self.can_receive_scoreboard_updates()
             && let Some(client) = self.client.bedrock()
         {
-            client.try_enqueue_client_packet(be_packet);
+            client.try_enqueue_scoreboard_packet(be_packet);
         }
     }
 }
@@ -119,13 +119,15 @@ impl ScoreboardTarget for crate::server::Server {
     }
 
     fn send_bedrock<B: BClientPacket + Sync>(&self, be_packet: &B) {
-        World::broadcast_bedrock_grouped(
-            be_packet,
-            self.players
-                .load()
-                .iter()
-                .filter_map(|player| player.client.bedrock()),
-        );
+        for client in self
+            .players
+            .load()
+            .iter()
+            .filter(|player| player.uses_shared_bedrock_scoreboard())
+            .filter_map(|player| player.client.bedrock())
+        {
+            client.try_enqueue_scoreboard_packet(be_packet);
+        }
     }
 }
 
@@ -246,7 +248,9 @@ impl Scoreboard {
 
         target.send_je(&je_update);
 
-        self.objectives.insert(objective.name.clone(), objective);
+        let name = objective.name.clone();
+        self.objectives.insert(name.clone(), objective);
+        self.refresh_bedrock_objective(target, &name);
     }
 
     pub fn update_objective(
@@ -273,19 +277,23 @@ impl Scoreboard {
         let name = objective.name.clone();
         target.send_je(&je_update);
         self.objectives.insert(name.clone(), objective);
+        self.refresh_bedrock_objective(target, &name);
+    }
+
+    fn refresh_bedrock_objective(&self, target: &impl ScoreboardTarget, name: &str) {
         let mut displays = self
             .bedrock_displays()
             .filter(|packet| packet.objective_name == name)
             .peekable();
         if displays.peek().is_some() {
             target.send_bedrock(&BRemoveObjective {
-                objective_name: name.clone(),
+                objective_name: name.to_owned(),
             });
             for display in displays {
                 target.send_bedrock(&display);
             }
-            for score in self.bedrock_score_updates(&name) {
-                target.send_bedrock(&score);
+            if let Some(scores) = self.bedrock_score_update(name) {
+                target.send_bedrock(&scores);
             }
         }
     }
@@ -314,8 +322,8 @@ impl Scoreboard {
                 });
             }
             target.send_bedrock(&display);
-            for score in self.bedrock_score_updates(name) {
-                target.send_bedrock(&score);
+            if let Some(scores) = self.bedrock_score_update(name) {
+                target.send_bedrock(&scores);
             }
         }
     }
@@ -351,11 +359,15 @@ impl Scoreboard {
         })
     }
 
-    fn bedrock_score_updates(&self, name: &str) -> impl Iterator<Item = BSetScore> {
-        self.scores
-            .get(name)
-            .into_iter()
-            .flat_map(|scores| scores.values().map(bedrock_score_update))
+    fn bedrock_score_update(&self, name: &str) -> Option<BSetScore> {
+        let scores = self.scores.get(name).filter(|scores| !scores.is_empty())?;
+        Some(BSetScore {
+            action: VarInt(0),
+            entries: scores
+                .values()
+                .map(|score| bedrock_score_entry(&score.entity_name, name, score.value.0))
+                .collect(),
+        })
     }
 
     pub fn clear_display_objective(
@@ -678,6 +690,19 @@ impl Scoreboard {
         }
     }
 
+    pub(crate) fn remove_from_bedrock_client(&self, client: &BedrockClient) {
+        let displayed: FxHashSet<_> = self
+            .display_slots
+            .iter()
+            .filter_map(|(slot, name)| BedrockDisplaySlot::from_java(*slot).map(|_| name))
+            .collect();
+        for name in displayed {
+            client.try_enqueue_scoreboard_packet(&BRemoveObjective {
+                objective_name: name.clone(),
+            });
+        }
+    }
+
     pub fn send_to_player(&self, player: &Player) {
         if let Some(client) = player.client.bedrock() {
             for packet in self.bedrock_snapshot() {
@@ -736,7 +761,7 @@ impl Scoreboard {
             .scores
             .keys()
             .filter(|name| self.is_displayed_on_bedrock(name))
-            .flat_map(|name| self.bedrock_score_updates(name))
+            .filter_map(|name| self.bedrock_score_update(name))
             .map(BedrockObjectivePacket::Scores);
         displays.chain(scores)
     }
@@ -958,9 +983,9 @@ enum BedrockObjectivePacket {
 impl BedrockObjectivePacket {
     fn send(&self, client: &BedrockClient) {
         match self {
-            Self::Remove(packet) => client.try_enqueue_client_packet(packet),
-            Self::Display(packet) => client.try_enqueue_client_packet(packet),
-            Self::Scores(packet) => client.try_enqueue_client_packet(packet),
+            Self::Remove(packet) => client.try_enqueue_scoreboard_packet(packet),
+            Self::Display(packet) => client.try_enqueue_scoreboard_packet(packet),
+            Self::Scores(packet) => client.try_enqueue_scoreboard_packet(packet),
         }
     }
 }
@@ -973,7 +998,7 @@ impl BedrockScoreboard {
             .chain(self.display_slots.values())
             .collect();
         for name in names {
-            client.try_enqueue_client_packet(&BRemoveObjective {
+            client.try_enqueue_scoreboard_packet(&BRemoveObjective {
                 objective_name: name.clone(),
             });
         }
@@ -1068,7 +1093,7 @@ impl BedrockScoreboard {
     }
 
     fn set_objective(&mut self, player: &Player, objective: BedrockObjective, mode: Mode) {
-        player.try_send_client_packet(&CUpdateObjectives::new(
+        player.send_je(&CUpdateObjectives::new(
             objective.name.clone(),
             mode,
             TextComponent::text(objective.display_name.clone()),
@@ -1076,7 +1101,9 @@ impl BedrockScoreboard {
             None,
         ));
         let name = self.insert_objective(objective);
-        if let Some(client) = player.client.bedrock() {
+        if player.can_receive_scoreboard_updates()
+            && let Some(client) = player.client.bedrock()
+        {
             for packet in self.objective_packets(&name) {
                 packet.send(client);
             }
@@ -1087,7 +1114,8 @@ impl BedrockScoreboard {
         let be_remove = BRemoveObjective {
             objective_name: name.to_string(),
         };
-        player.try_enqueue_packet_editioned(
+        ScoreboardTarget::send_editioned(
+            player,
             &pumpkin_protocol::java::client::play::CUpdateObjectives::new(
                 name.to_string(),
                 pumpkin_protocol::java::client::play::Mode::Remove,
@@ -1111,7 +1139,7 @@ impl BedrockScoreboard {
         slot: BedrockDisplaySlot,
         objective_name: Option<&str>,
     ) {
-        player.try_send_client_packet(&CDisplayObjective::new(
+        player.send_je(&CDisplayObjective::new(
             match slot {
                 BedrockDisplaySlot::PlayerList => ScoreboardDisplaySlot::List,
                 BedrockDisplaySlot::Sidebar => ScoreboardDisplaySlot::Sidebar,
@@ -1122,13 +1150,17 @@ impl BedrockScoreboard {
 
         self.set_display_slot(slot, objective_name);
         if let Some(name) = objective_name {
-            if let Some(client) = player.client.bedrock() {
+            if player.can_receive_scoreboard_updates()
+                && let Some(client) = player.client.bedrock()
+            {
                 for packet in self.objective_packets(name) {
                     packet.send(client);
                 }
             }
-        } else if let Some(client) = player.client.bedrock() {
-            client.try_enqueue_client_packet(&BSetDisplayObjective {
+        } else if player.can_receive_scoreboard_updates()
+            && let Some(client) = player.client.bedrock()
+        {
+            client.try_enqueue_scoreboard_packet(&BSetDisplayObjective {
                 display_slot_name: slot.to_str().to_owned(),
                 objective_name: String::new(),
                 objective_display_name: String::new(),
@@ -1160,7 +1192,8 @@ impl BedrockScoreboard {
             action: VarInt(0),
             entries: vec![bedrock_score_entry(entity_name, objective_name, value)],
         };
-        player.try_enqueue_packet_editioned(
+        ScoreboardTarget::send_editioned(
+            player,
             &pumpkin_protocol::java::client::play::CUpdateScore::new(
                 score.entity_name.clone(),
                 score.objective_name.clone(),
@@ -1199,7 +1232,8 @@ impl BedrockScoreboard {
             action: VarInt(1),
             entries: vec![bedrock_score_entry(entity_name, objective_name, 0)],
         };
-        player.try_enqueue_packet_editioned(
+        ScoreboardTarget::send_editioned(
+            player,
             &pumpkin_protocol::java::client::play::CResetScore::new(
                 entity_name.to_string(),
                 Some(objective_name.to_string()),
@@ -1220,7 +1254,8 @@ impl BedrockScoreboard {
                 .map(|((entity, objective), value)| bedrock_score_entry(entity, objective, *value))
                 .collect(),
         };
-        player.try_enqueue_packet_editioned(
+        ScoreboardTarget::send_editioned(
+            player,
             &pumpkin_protocol::java::client::play::CResetScore::new(entity_name.to_string(), None),
             &be_score,
         );

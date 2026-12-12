@@ -34,13 +34,47 @@ mod scoreboard_tests {
     use crate::entity::player::Player;
     use crate::net::bedrock::{BedrockClient, OutgoingPacket};
     use crate::net::{ClientPlatform, GameProfile, PacketRateLimiter, PlayerConfig};
+    use crate::plugin::{
+        BoxFuture, EventPriority, EventRwHandler, server::packet::PacketSentEvent,
+    };
     use crate::server::Server;
-    use crate::world::scoreboard::{BedrockScoreboardBuilder, BedrockSortOrder};
+    use crate::world::scoreboard::{
+        BedrockScoreboardBuilder, BedrockSortOrder, ScoreboardObjective,
+    };
+    use pumpkin_data::scoreboard::ScoreboardDisplaySlot;
+    use pumpkin_protocol::java::client::play::RenderType;
+    use pumpkin_util::text::TextComponent;
 
     struct TestPeerHandler;
 
     #[async_trait::async_trait]
     impl PeerConnectionEventHandler for TestPeerHandler {}
+
+    struct InspectScoreboard(tokio::sync::mpsc::UnboundedSender<bool>);
+
+    impl EventRwHandler<PacketSentEvent> for InspectScoreboard {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a mut PacketSentEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let private = event
+                    .player
+                    .as_bedrock()
+                    .and_then(|player| player.get_scoreboard())
+                    .is_some();
+                let world = event.player.world();
+                let shared = world
+                    .scoreboard
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let _ = self
+                    .0
+                    .send(!private && shared.get_objective("kills").is_some());
+            })
+        }
+    }
 
     async fn test_client(
         server: &Arc<Server>,
@@ -90,6 +124,13 @@ mod scoreboard_tests {
             .objective("private", "Private", BedrockSortOrder::Ascending)
             .build();
         bedrock.set_scoreboard(Some(private));
+        let removal = queue.try_recv()?;
+        let mut payload = removal.data.as_ref();
+        assert_eq!(
+            VarUInt::read(&mut payload)?.0 as i32,
+            CRemoveObjective::PACKET_ID
+        );
+        assert_eq!(String::read(&mut payload)?, "kills");
         let mut sidebar_seen = false;
         while let Ok(packet) = queue.try_recv() {
             let mut payload = packet.data.as_ref();
@@ -101,6 +142,14 @@ mod scoreboard_tests {
             }
         }
         assert!(sidebar_seen);
+
+        let world = player.world();
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_score_value(world.as_ref(), "Steve", "kills", 7);
+        assert!(queue.try_recv().is_err());
 
         player.reset_scoreboard();
         let packet = queue.try_recv()?;
@@ -119,6 +168,58 @@ mod scoreboard_tests {
         );
         assert_eq!(String::read(&mut payload)?, "list");
         assert_eq!(String::read(&mut payload)?, "kills");
+        let score = queue.try_recv()?;
+        let mut payload = score.data.as_ref();
+        assert_eq!(VarUInt::read(&mut payload)?.0 as i32, CSetScore::PACKET_ID);
+        assert_eq!(read_kills_score(payload)?.1, 7);
+        Ok(())
+    }
+
+    fn assert_late_title_is_refreshed(
+        world: &crate::world::World,
+        queue: &mut tokio::sync::mpsc::UnboundedReceiver<OutgoingPacket>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let mut scoreboard = world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        scoreboard.set_display_objective(world, ScoreboardDisplaySlot::BelowName, Some("late"));
+        let fallback = queue.try_recv()?;
+        let mut payload = fallback.data.as_ref();
+        assert_eq!(
+            VarUInt::read(&mut payload)?.0 as i32,
+            CSetDisplayObjective::PACKET_ID
+        );
+        assert_eq!(String::read(&mut payload)?, "belowname");
+        assert_eq!(String::read(&mut payload)?, "late");
+        assert_eq!(String::read(&mut payload)?, "late");
+
+        scoreboard.add_objective(
+            world,
+            ScoreboardObjective::new(
+                "late",
+                TextComponent::text("Late Objective"),
+                RenderType::Integer,
+                None,
+                "dummy",
+            ),
+        );
+        let removal = queue.try_recv()?;
+        let mut payload = removal.data.as_ref();
+        assert_eq!(
+            VarUInt::read(&mut payload)?.0 as i32,
+            CRemoveObjective::PACKET_ID
+        );
+        assert_eq!(String::read(&mut payload)?, "late");
+        let corrected = queue.try_recv()?;
+        let mut payload = corrected.data.as_ref();
+        assert_eq!(
+            VarUInt::read(&mut payload)?.0 as i32,
+            CSetDisplayObjective::PACKET_ID
+        );
+        assert_eq!(String::read(&mut payload)?, "belowname");
+        assert_eq!(String::read(&mut payload)?, "late");
+        assert_eq!(String::read(&mut payload)?, "Late Objective");
         Ok(())
     }
 
@@ -203,6 +304,22 @@ mod scoreboard_tests {
         assert_eq!(String::read(&mut payload)?, "kills");
 
         run("scoreboard players set Steve kills 6")?;
+        assert_snapshot_and_live_score(&mut queue)?;
+        run("scoreboard objectives setdisplay sidebar")?;
+        run("scoreboard objectives setdisplay list kills")?;
+        while queue.try_recv().is_ok() {}
+        assert_private_scoreboard_reset(&player, &mut queue)?;
+        assert_late_title_is_refreshed(&world, &mut queue)?;
+
+        assert_callbacks_are_deferred(&server, &client, player, &mut queue).await?;
+        client.session.close().await;
+        world.level.shutdown().await;
+        Ok(())
+    }
+
+    fn assert_snapshot_and_live_score(
+        queue: &mut tokio::sync::mpsc::UnboundedReceiver<OutgoingPacket>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
         let mut scores = Vec::new();
         while let Ok(packet) = queue.try_recv() {
             let mut payload = packet.data.as_ref();
@@ -220,11 +337,37 @@ mod scoreboard_tests {
             return Err(format!("expected snapshot and live scores, got {scores:?}").into());
         };
         assert_eq!(snapshot_id, live_id);
-        run("scoreboard objectives setdisplay sidebar")?;
-        run("scoreboard objectives setdisplay list kills")?;
-        assert_private_scoreboard_reset(&player, &mut queue)?;
-        client.session.close().await;
-        world.level.shutdown().await;
+        Ok(())
+    }
+
+    async fn assert_callbacks_are_deferred(
+        server: &Server,
+        client: &BedrockClient,
+        player: Arc<Player>,
+        queue: &mut tokio::sync::mpsc::UnboundedReceiver<OutgoingPacket>,
+    ) -> Result<(), Box<dyn std::error::Error>> {
+        let (sent, mut observed) = tokio::sync::mpsc::unbounded_channel();
+        server.plugin_manager.register_blocking(
+            Arc::new(InspectScoreboard(sent)),
+            EventPriority::Normal,
+            None,
+        );
+        let world = player.world();
+        client.set_player(player);
+        world
+            .scoreboard
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .set_score_value(world.as_ref(), "Steve", "kills", 8);
+        assert!(observed.try_recv().is_err());
+        let packet = queue.try_recv()?;
+        tokio::time::timeout(
+            std::time::Duration::from_secs(10),
+            client.prepare_queued_packet(&packet),
+        )
+        .await?;
+        assert!(observed.try_recv()?);
+        client.clear_player();
         Ok(())
     }
 }
