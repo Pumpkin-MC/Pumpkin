@@ -3070,6 +3070,8 @@ impl World {
             }
         }
 
+        // TODO: a saved moving block is indexed only once its chunk turns active and restores
+        // it, so a loaded but inactive chunk gives no moving block collisions until then.
         for pos in self.moving_blocks.near(&bounding_box) {
             let mut collided = false;
             for shape in self.moving_piston_collision_shapes(&pos) {

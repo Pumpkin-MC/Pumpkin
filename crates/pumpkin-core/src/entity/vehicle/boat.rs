@@ -546,6 +546,11 @@ impl EntityBase for BoatEntity {
         // Like minecarts: the tracker syncs the velocity, `velocity_dirty` marks pushes.
         entity.update_last_pos();
         self.vehicle.tick();
+        // Vanilla `baseTick`: a boat that fell out of the world is removed before it moves.
+        entity.check_out_of_world(caller);
+        if entity.is_removed() {
+            return;
+        }
 
         if self.is_server_driven() {
             self.float_boat();

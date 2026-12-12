@@ -383,10 +383,24 @@ impl Player {
         if movement == Vector3::default() {
             return;
         }
-        let movement = entity.collide(movement, self).movement;
+        let collision = entity.collide(movement, self);
+        let requested_y = movement.y;
+        let movement = collision.movement;
         let last_pos = entity.pos.load();
         let pos = last_pos + movement;
         entity.set_pos(pos);
+        // Vanilla `Entity.move`: ground and support follow the push, so the piston's block
+        // effects use the block the player stands on now.
+        entity
+            .on_ground
+            .store(collision.vertical && requested_y < 0.0, Ordering::SeqCst);
+        entity.supporting_block_pos.store(collision.supporting);
+        entity
+            .horizontal_collision
+            .store(collision.horizontal, Ordering::SeqCst);
+        entity
+            .vertical_collision
+            .store(collision.vertical, Ordering::SeqCst);
         self.broadcast_client_move(
             last_pos,
             pos,

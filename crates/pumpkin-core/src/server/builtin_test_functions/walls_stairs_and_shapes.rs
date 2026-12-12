@@ -6,7 +6,7 @@ use pumpkin_data::{
         WhiteWoolStairsLikeProperties,
     },
 };
-use pumpkin_gametest::{GameTestContext, GameTestResult};
+use pumpkin_gametest::{GameTestContext, GameTestResult, GameTestRotation};
 use pumpkin_util::math::position::BlockPos;
 
 pub(super) async fn test_cobblestone_wall_connects_north_south_straight(
@@ -336,7 +336,16 @@ pub(super) async fn test_wall_under_honey_block_turns_tall(
     test.set_block_default(&BlockPos::new(2, 2, 2), &Block::HONEY_BLOCK)
         .await?;
 
-    let props = SnowBrickWallLikeProperties::from_state_id(test.block_state_id(&c).await);
+    // Back into test axes: the wall runs along the test's x axis at every rotation.
+    let rotation = test.placement().rotation();
+    let state = test
+        .world()
+        .rotate_block_state(
+            test.block_state_id(&c).await,
+            GameTestRotation::from_steps(-rotation.steps()),
+        )
+        .await?;
+    let props = SnowBrickWallLikeProperties::from_state_id(state);
     test.assert_true(
         props.east == EastWall::Tall && props.west == WestWall::Tall,
         "Expected wall sides under a honey block to become Tall",
