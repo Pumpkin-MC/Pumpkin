@@ -111,7 +111,7 @@ impl FrostbiteEntity {
         (20.0 * seconds) as i32
     }
 
-    fn main_hand_is_ice_ball(&self) -> bool {
+    fn main_hand_item(&self) -> ItemStack {
         self.entity
             .mob_entity
             .living_entity
@@ -119,12 +119,10 @@ impl FrostbiteEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .get(&EquipmentSlot::MAIN_HAND)
-            .item
-            == &Item::ICE_BALL
     }
 
     fn should_do_ranged_attack(&self) -> bool {
-        if !self.main_hand_is_ice_ball() {
+        if self.main_hand_item().item != &Item::ICE_BALL {
             return false;
         }
         let mob_entity = &self.entity.mob_entity;
@@ -180,10 +178,17 @@ impl RangedAttackMob for FrostbiteEntity {
         let entity = self.get_entity();
         let world = entity.world.load_full();
 
+        let main_hand = self.main_hand_item();
+        let item_stack = if main_hand.item == &Item::ICE_BALL {
+            main_hand
+        } else {
+            ItemStack::new(1, &Item::ICE_BALL)
+        };
         let projectile = IceBallEntity::new_shot(
             Entity::new(world.clone(), entity.pos.load(), &EntityType::ICE_BALL),
             entity,
         );
+        projectile.set_item_stack(item_stack.copy_with_count(1));
         let mob_pos = entity.pos.load();
         let target_entity = target.get_entity();
         let target_pos = target_entity.pos.load();
