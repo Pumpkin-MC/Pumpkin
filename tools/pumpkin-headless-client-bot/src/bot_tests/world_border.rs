@@ -1,6 +1,6 @@
-use std::{sync::Arc, time::Duration};
+use std::sync::Arc;
 
-use pumpkin_core::server::Server;
+use pumpkin_core::{command::CommandSender, server::Server};
 use pumpkin_data::packet::CURRENT_MC_VERSION;
 use pumpkin_protocol::{
     codec::var_long::VarLong, java::client::play::CSetBorderLerpSize,
@@ -18,20 +18,17 @@ pub async fn run_world_border_test(
         .get_player_by_name(&bot.name)
         .ok_or("Missing world border test player")?;
     let world = player.world();
-    let (from, to) = {
-        let mut border = world
-            .worldborder
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let from = border.new_diameter;
-        let to = from - 1000.0;
-        border.set_diameter(&world, to, Some(30_000));
-        (from, to)
-    };
-    for _ in 0..20 {
-        server.tick();
-        tokio::time::sleep(Duration::from_millis(5)).await;
-    }
+    let from = world
+        .worldborder
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .new_diameter;
+    let to = from - 1000.0;
+    let source = CommandSender::Console.into_source(server);
+    server
+        .command_dispatcher
+        .load()
+        .handle_command(&source, &format!("worldborder set {to} 30s"));
 
     let lerp_id = CSetBorderLerpSize::to_id(CURRENT_MC_VERSION);
     let packet = loop {
@@ -41,8 +38,13 @@ pub async fn run_world_border_test(
         }
     };
     // Payload: old diameter, new diameter, then the time as a VarLong.
-    let ticks = VarLong::decode(&mut &packet.payload[16..])
-        .map_err(|err| format!("world_border: unreadable lerp packet: {err}"))?;
+    let ticks = VarLong::decode(
+        &mut packet
+            .payload
+            .get(16..)
+            .ok_or("world_border: short lerp packet")?,
+    )
+    .map_err(|err| format!("world_border: unreadable lerp packet: {err}"))?;
     world
         .worldborder
         .lock()
