@@ -2,7 +2,8 @@ use crate::entity::projectile::owner::ProjectileOwner;
 use std::sync::RwLock;
 
 use crate::entity::projectile::splash_potion::{
-    affect_entities_around, extinguish_fire_if_water_potion, rehydrate_axolotls_around,
+    affect_entities_around, extinguish_fire_if_water_potion, play_break_sound,
+    rehydrate_axolotls_around,
 };
 use crate::{
     entity::{Entity, EntityBase, projectile::ThrownItemEntity},
@@ -101,6 +102,7 @@ impl EntityBase for LingeringPotionEntity {
         self
     }
 
+    #[expect(clippy::too_many_lines)]
     fn on_hit(&self, hit: crate::entity::projectile::ProjectileHit) {
         let world = self.get_entity().world.load();
         let hit_pos = hit.hit_pos();
@@ -183,6 +185,7 @@ impl EntityBase for LingeringPotionEntity {
             chunk_pos,
             &CWorldEvent::new(event_id, block_pos, color, false),
         );
+        play_break_sound(self.get_entity(), &world, has_instant, block_pos);
 
         // Spawn and configure an `AreaEffectCloud` entity
         extinguish_fire_if_water_potion(&world, hit_pos, &stack);
