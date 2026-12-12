@@ -11,9 +11,10 @@ use crate::entity::effect::add_effect_to_players_around;
 use crate::entity::mob::Mob;
 
 const EFFECT_INTERVAL: i32 = 1200;
-const EFFECT_RADIUS: f64 = 50.0;
+pub(super) const EFFECT_RADIUS: f64 = 50.0;
 const EFFECT_DURATION: i32 = 6000;
 const EFFECT_AMPLIFIER: u8 = 2;
+const EFFECT_DISPLAY_LIMIT: i32 = 1200;
 const HOME_RADIUS: i32 = 16;
 
 /// Vanilla `ElderGuardian.customServerAiStep`.
@@ -40,7 +41,7 @@ pub fn custom_server_ai_step(guardian: &dyn Mob) {
             entity.pos.load(),
             EFFECT_RADIUS,
             &mining_fatigue,
-            EFFECT_INTERVAL,
+            EFFECT_DISPLAY_LIMIT,
         );
         let packet = CGameEvent::new(
             GameEvent::PlayElderGuardianMobAppearance,

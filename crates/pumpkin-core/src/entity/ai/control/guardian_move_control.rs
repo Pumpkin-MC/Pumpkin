@@ -67,7 +67,7 @@ impl MoveControlTrait for GuardianMoveControl {
 
         let phase = f64::from(entity.tick_count.load(Relaxed) + entity.entity_id);
         let push = (phase * 0.5).sin() * SWAY;
-        let (sin, cos) = f64::from(yaw).to_radians().sin_cos();
+        let (sin, cos) = f64::from(yaw.to_radians()).sin_cos();
         let y_push = (phase * 0.75).sin() * SWAY;
         entity.velocity.store(entity.velocity.load().add_raw(
             push * cos,
@@ -82,11 +82,15 @@ impl MoveControlTrait for GuardianMoveControl {
                 eye_y + direction.y / length,
                 pos.z + direction.z * 2.0,
             );
+            // Lock order: `move_control` (held by the caller), then `look_control`.
             let mut look_control = mob_entity
                 .look_control
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            let old_look = look_control.wanted_position().unwrap_or(new_look);
+            let old_look = look_control
+                .wanted_position()
+                .filter(|_| look_control.is_looking_at_target())
+                .unwrap_or(new_look);
             let look = old_look + (new_look - old_look) * LOOK_LERP;
             look_control.look_at_with_range(look.x, look.y, look.z, 10.0, 40.0);
         }

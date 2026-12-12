@@ -2,31 +2,40 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 
 use pumpkin_data::damage::DamageType;
-use pumpkin_data::entity::{EntityStatus, EntityType};
+use pumpkin_data::entity::EntityStatus;
 use pumpkin_protocol::bedrock::server::ActorEventID;
 use pumpkin_util::Difficulty;
 
 use super::{Controls, Goal};
 use crate::entity::EntityBase;
+use crate::entity::living::LivingEntity;
 use crate::entity::mob::{Mob, guardian::GuardianState};
 
 const ATTACK_TIME: i32 = 80;
 const ELDER_ATTACK_TIME: i32 = 60;
 /// Ticks of aiming before the beam locks on and shows.
 const WARMUP_TICKS: i32 = 10;
-const MIN_TARGET_DISTANCE_SQ: f64 = 9.0;
+pub(crate) const MIN_TARGET_DISTANCE_SQ: f64 = 9.0;
+
+fn is_living(target: &dyn EntityBase) -> bool {
+    target
+        .get_living_entity()
+        .is_some_and(LivingEntity::is_alive)
+}
 
 /// Vanilla `Guardian.GuardianAttackGoal`.
 pub struct GuardianAttackGoal {
     state: Arc<GuardianState>,
+    elder: bool,
     attack_time: i32,
 }
 
 impl GuardianAttackGoal {
     #[must_use]
-    pub const fn new(state: Arc<GuardianState>) -> Self {
+    pub const fn new(state: Arc<GuardianState>, elder: bool) -> Self {
         Self {
             state,
+            elder,
             attack_time: 0,
         }
     }
@@ -39,13 +48,13 @@ impl GuardianAttackGoal {
             .look_at_entity_with_range(target, 90.0, 90.0);
     }
 
-    fn hit(mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
+    fn hit(&self, mob: &dyn Mob, target: &Arc<dyn EntityBase>) {
         let entity = mob.get_entity();
         let mut magic_damage = 1.0;
         if entity.world.load().level_info.load().difficulty == Difficulty::Hard {
             magic_damage += 2.0;
         }
-        if entity.entity_type == &EntityType::ELDER_GUARDIAN {
+        if self.elder {
             magic_damage += 2.0;
         }
         let attacker: &dyn EntityBase = mob;
@@ -65,14 +74,14 @@ impl Goal for GuardianAttackGoal {
     fn can_start(&mut self, mob: &dyn Mob) -> bool {
         mob.get_mob_entity()
             .get_target()
-            .is_some_and(|target| target.get_entity().is_alive())
+            .is_some_and(|target| is_living(target.as_ref()))
     }
 
     fn should_continue(&mut self, mob: &dyn Mob) -> bool {
         let entity = mob.get_entity();
         mob.get_mob_entity().get_target().is_some_and(|target| {
-            target.get_entity().is_alive()
-                && (entity.entity_type == &EntityType::ELDER_GUARDIAN
+            is_living(target.as_ref())
+                && (self.elder
                     || entity
                         .pos
                         .load()
@@ -115,7 +124,7 @@ impl Goal for GuardianAttackGoal {
 
         self.attack_time += 1;
         let entity = mob.get_entity();
-        let duration = if entity.entity_type == &EntityType::ELDER_GUARDIAN {
+        let duration = if self.elder {
             ELDER_ATTACK_TIME
         } else {
             ATTACK_TIME
@@ -131,7 +140,7 @@ impl Goal for GuardianAttackGoal {
                 );
             }
         } else if self.attack_time >= duration {
-            Self::hit(mob, &target);
+            self.hit(mob, &target);
             mob_entity.set_target(None);
         }
     }

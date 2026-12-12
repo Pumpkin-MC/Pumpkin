@@ -50,6 +50,7 @@ pub trait LookControlTrait: Control {
         None
     }
     fn tick(&mut self, mob: &dyn Mob);
+    fn is_looking_at_target(&self) -> bool;
 
     fn look_at_with_range(
         &mut self,

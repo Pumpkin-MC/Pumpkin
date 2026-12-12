@@ -12,15 +12,20 @@ use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::control::guardian_move_control::GuardianMoveControl;
 use crate::entity::ai::pathfinder::{Navigator, node::PathType};
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::breath::MAX_AIR;
 use crate::entity::custom_sound::CustomSound;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::elder_guardian;
 use crate::entity::mob::spawn::SpawnRuleLevel;
+use crate::entity::passive::abstract_fish::{SINK_SPEED, WATER_FRICTION};
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{
-        Controls, guardian_attack::GuardianAttackGoal, look_around::RandomLookAroundGoal,
-        look_at_entity::LookAtEntityGoal, move_towards_restriction::MoveTowardsRestrictionGoal,
+        Controls,
+        guardian_attack::{GuardianAttackGoal, MIN_TARGET_DISTANCE_SQ},
+        look_around::RandomLookAroundGoal,
+        look_at_entity::LookAtEntityGoal,
+        move_towards_restriction::MoveTowardsRestrictionGoal,
         wander_around::WanderAroundGoal,
     },
     mob::{Mob, MobEntity},
@@ -30,12 +35,8 @@ use crate::world::World;
 const STROLL_INTERVAL: i32 = 80;
 const ELDER_STROLL_INTERVAL: i32 = 400;
 const AMBIENT_SOUND_INTERVAL: i32 = 160;
-const XP_REWARD: u32 = 10;
 const MAX_HEAD_X_ROT: f32 = 180.0;
-const MAX_AIR_SUPPLY: i32 = 300;
-const WATER_ACCELERATION: f64 = 0.1;
-const WATER_FRICTION: f64 = 0.9;
-const SINK_SPEED: f64 = 0.005;
+const WATER_ACCELERATION: f32 = 0.1;
 const FLOP_HORIZONTAL: f32 = 0.4;
 const FLOP_VERTICAL: f64 = 0.5;
 const THORNS_DAMAGE: f32 = 2.0;
@@ -58,11 +59,10 @@ fn outside_melee_range(hunter: &dyn Mob, target: &LivingEntity, _world: &World) 
         .pos
         .load()
         .squared_distance_to_vec(&hunter_pos)
-        > 9.0
+        > MIN_TARGET_DISTANCE_SQ
 }
 
-pub const GUARDIAN_HUNTS: &[Hunt] =
-    &[Hunt::new(1, GUARDIAN_PREY, true).matching(outside_melee_range)];
+const GUARDIAN_HUNTS: &[Hunt] = &[Hunt::new(1, GUARDIAN_PREY, true).matching(outside_melee_range)];
 
 /// What the goals and the move control share with the guardian.
 #[derive(Default)]
@@ -126,14 +126,17 @@ impl GuardianEntity {
 
         {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
-            let move_and_look = Controls::MOVE.union(Controls::LOOK);
+            let move_and_look = Controls::MOVE | Controls::LOOK;
             let stroll_interval = if is_elder {
                 ELDER_STROLL_INTERVAL
             } else {
                 STROLL_INTERVAL
             };
 
-            goal_selector.add_goal(4, Box::new(GuardianAttackGoal::new(mob_arc.state.clone())));
+            goal_selector.add_goal(
+                4,
+                Box::new(GuardianAttackGoal::new(mob_arc.state.clone(), is_elder)),
+            );
             goal_selector.add_goal(
                 5,
                 Box::new(MoveTowardsRestrictionGoal::new(1.0).with_controls(move_and_look)),
@@ -192,7 +195,7 @@ impl CustomSound for GuardianEntity {
     }
 }
 
-pub fn guardian_walk_target_value(
+fn guardian_walk_target_value(
     level: &dyn SpawnRuleLevel,
     pos: &pumpkin_util::math::position::BlockPos,
 ) -> f32 {
@@ -238,22 +241,27 @@ impl Mob for GuardianEntity {
         AMBIENT_SOUND_INTERVAL
     }
 
-    fn xp_reward(&self) -> u32 {
-        XP_REWARD
-    }
-
     fn get_max_look_pitch_change(&self) -> f32 {
         MAX_HEAD_X_ROT
     }
 
+    fn player_tick_range(&self) -> f64 {
+        // The elder's curse changes players this far away.
+        if self.is_elder() {
+            elder_guardian::EFFECT_RADIUS
+        } else {
+            0.0
+        }
+    }
+
     /// The server side of vanilla `Guardian.aiStep`.
-    fn mob_tick(&self, _caller: &dyn EntityBase) {
+    fn before_mob_ai_step(&self) {
         let entity = self.get_entity();
-        if !entity.is_alive() {
+        if !self.mob_entity.living_entity.is_alive() {
             return;
         }
         if entity.is_in_water() {
-            entity.set_air_supply(MAX_AIR_SUPPLY);
+            entity.set_air_supply(MAX_AIR);
         } else if entity.on_ground.load(Relaxed) {
             let mut rng = self.get_random();
             let hop = Vector3::new(
@@ -274,7 +282,10 @@ impl Mob for GuardianEntity {
     fn travel_in_water(&self, caller: &dyn EntityBase, _gravity: f64, _falling: bool) {
         let living = &self.mob_entity.living_entity;
         let entity = &living.entity;
-        entity.update_velocity_from_input(living.movement_input.load(), WATER_ACCELERATION);
+        entity.update_velocity_from_input(
+            living.movement_input.load(),
+            f64::from(WATER_ACCELERATION),
+        );
         living.make_move(caller);
         let mut velocity = entity.velocity.load() * WATER_FRICTION;
         if !self.state.moving.load(Relaxed) && self.mob_entity.get_target().is_none() {
