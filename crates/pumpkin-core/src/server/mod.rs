@@ -169,6 +169,7 @@ pub struct Server {
     pub defaultgamemode: std::sync::Mutex<DefaultGamemode>,
     /// Manages player data storage
     pub player_data_storage: ServerPlayerData,
+    departing_players: dashmap::DashMap<uuid::Uuid, OfflinePlayerInfo>,
     /// Command storage for `/data` command
     pub command_storage:
         std::sync::Mutex<std::collections::HashMap<String, pumpkin_nbt::compound::NbtCompound>>,
@@ -407,6 +408,7 @@ impl Server {
             map_manager: MapManager::new(),
             defaultgamemode,
             player_data_storage,
+            departing_players: dashmap::DashMap::new(),
             command_storage: std::sync::Mutex::new(std::collections::HashMap::new()),
             stopwatches: std::sync::Mutex::new(crate::world::stopwatches::Stopwatches::new()),
             random_sequences: std::sync::Mutex::new(
@@ -1419,6 +1421,21 @@ impl Server {
         None
     }
 
+    /// The world has removed this player, but the final save follows the leave event.
+    pub(crate) fn track_departure(&self, player: &Player) -> impl Drop + '_ {
+        struct Departure<'a>(&'a Server, uuid::Uuid);
+        impl Drop for Departure<'_> {
+            fn drop(&mut self) {
+                self.0.departing_players.remove(&self.1);
+            }
+        }
+        let mut info = OfflinePlayerInfo::from_online_player(player);
+        info.is_online = false;
+        info.has_played_before = true;
+        self.departing_players.insert(info.uuid, info);
+        Departure(self, player.gameprofile.id)
+    }
+
     /// Looks up online or offline player metadata by UUID.
     ///
     /// Checks online players first, then falls back to `usercache.json` and saved playerdata.
@@ -1427,6 +1444,10 @@ impl Server {
     pub fn get_offline_player_by_uuid(&self, id: uuid::Uuid) -> Option<OfflinePlayerInfo> {
         if let Some(player) = self.get_player_by_uuid(id) {
             return Some(OfflinePlayerInfo::from_online_player(&player));
+        }
+
+        if let Some(info) = self.departing_players.get(&id) {
+            return Some(info.clone());
         }
 
         let cached_name = self
@@ -1487,14 +1508,29 @@ impl Server {
             return Some(OfflinePlayerInfo::from_online_player(&player));
         }
 
-        let entry = self
+        if let Some(info) = self.departing_players.iter().find(|info| {
+            info.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        }) {
+            return Some(info.value().clone());
+        }
+
+        let cached = self
             .data
             .user_cache
             .read()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
-            .peek_by_name(name)?;
-
-        self.get_offline_player_by_uuid(entry.uuid)
+            .peek_by_name(name);
+        let id = cached
+            .map(|entry| entry.uuid)
+            .or_else(|| self.player_data_storage.saved_uuid_by_name(name))?;
+        // The saved name may predate a rename in this session.
+        self.get_offline_player_by_uuid(id).filter(|info| {
+            info.name
+                .as_deref()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
     }
 
     /// Counts connected players across all worlds, excluding simulated players.

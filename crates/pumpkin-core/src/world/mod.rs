@@ -6087,6 +6087,7 @@ impl World {
                 let mut event = PlayerLeaveEvent::new(player.clone(), msg_comp);
 
                 if let Some(server) = self.server.upgrade() {
+                    let _departure = server.track_departure(player);
                     event = server.plugin_manager.fire(&server, event).await;
 
                     if !event.cancelled {

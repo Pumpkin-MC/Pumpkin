@@ -1093,6 +1093,51 @@ mod tests {
     use pumpkin_data::item::Item;
     use pumpkin_data::item_stack::ItemStack;
 
+    fn serialize(stack: ItemStack) -> Result<Vec<u8>, String> {
+        let mut config = wasmtime::Config::new();
+        config
+            .wasm_component_model_async(true)
+            .concurrency_support(true);
+        let engine = wasmtime::Engine::new(&config).unwrap();
+        let mut store = wasmtime::Store::new(&engine, PluginHostState::new());
+        let handle = store.data_mut().add(Arc::new(Mutex::new(stack))).unwrap();
+        tokio::runtime::Builder::new_current_thread()
+            .build()
+            .unwrap()
+            .block_on(store.run_concurrent(async |accessor| {
+                HasSelf::<PluginHostState>::serialize_bytes(accessor, handle).await
+            }))
+            .unwrap()
+            .unwrap()
+    }
+
+    #[test]
+    fn serialize_rejects_unreadable_item_bytes() {
+        let mut stack = ItemStack::new(1, &Item::STONE);
+        stack.set_custom_data(
+            "test",
+            &"x".repeat(usize::from(u16::MAX) + 1),
+            NbtTag::Int(1),
+        );
+        assert!(serialize(stack).is_err());
+
+        let mut stack = ItemStack::new(1, &Item::STONE);
+        stack.set_custom_data(
+            "test",
+            "array",
+            NbtTag::ByteArray(vec![0; pumpkin_nbt::MAX_ARRAY_LENGTH + 1].into()),
+        );
+        assert!(serialize(stack).is_err());
+
+        let mut stack = ItemStack::new(1, &Item::STONE);
+        stack.set_custom_data(
+            "test",
+            "large",
+            NbtTag::LongArray(vec![0; MAX_SERIALIZED_ITEM_BYTES / size_of::<i64>()]),
+        );
+        assert!(serialize(stack).is_err());
+    }
+
     #[test]
     fn serialize_and_deserialize_bytes_round_trip_and_rejects_malformed() {
         let mut state = PluginHostState::new();
@@ -1113,8 +1158,7 @@ mod tests {
         let mut stack = ItemStack::new(3, &Item::DIAMOND_SWORD);
         stack.set_damage(42);
         stack.set_custom_data("smp", "price", NbtTag::Int(500));
-        let compound = stack.to_nbt().expect("non-empty stack to_nbt");
-        let bytes = pumpkin_nbt::Nbt::from(compound).write_unnamed().to_vec();
+        let bytes = serialize(stack).expect("serialize bytes");
         assert!(!bytes.is_empty());
 
         let restored_res = HostItemStack::deserialize_bytes(&mut state, bytes)

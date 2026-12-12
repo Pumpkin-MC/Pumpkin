@@ -30,6 +30,7 @@ macro_rules! impl_block_entity_for_chest {
                     dirty: std::sync::atomic::AtomicBool::new(false),
                     comparator_dirty: std::sync::atomic::AtomicBool::new(false),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
+                    generating_loot: StdMutex::new(None),
                     loot_table: StdMutex::new(loot_table_key),
                     loot_table_seed,
                     metadata: $crate::block::entities::ContainerMetadata::from_nbt(nbt),
@@ -48,26 +49,34 @@ macro_rules! impl_block_entity_for_chest {
             }
 
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-                use pumpkin_inventory::Inventory;
-
-                let loot_table_key = {
-                    let guard = self
+                // Until placement commits, a save must still be able to replay the pending loot.
+                let (key, items) = {
+                    let pending = self
                         .loot_table
                         .lock()
                         .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    guard.clone()
+                    let generating = self
+                        .generating_loot
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    let items = self
+                        .items
+                        .read()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                    (
+                        pending.as_ref().or(generating.as_ref()).cloned(),
+                        items.clone(),
+                    )
                 };
 
-                if let Some(key) = loot_table_key {
-                    // Persist deferred loot, plus any items a plugin put in before it unpacks
+                pumpkin_inventory::sync_write_items_to_nbt(&items, nbt);
+                if let Some(key) = key {
                     nbt.put_string("LootTable", key);
                     if self.loot_table_seed != 0 {
                         nbt.put_long("LootTableSeed", self.loot_table_seed);
                     }
-                    self.write_inventory_nbt(nbt, false);
-                } else {
-                    // Loot has already been generated, so persist the actual items.
-                    self.write_inventory_nbt(nbt, true);
+                } else if !nbt.child_tags.contains_key("Items") {
+                    nbt.put_list("Items", Vec::new());
                 }
                 self.metadata.write_nbt(nbt);
             }
@@ -140,6 +149,7 @@ macro_rules! impl_block_entity_for_chest {
             ) {
                 if $crate::world::loot::unpack_loot_into_slots(
                     &self.loot_table,
+                    &self.generating_loot,
                     self.loot_table_seed,
                     &self.items,
                     |key, seed| generate(key, seed),
@@ -386,6 +396,7 @@ macro_rules! impl_chest_helper_methods {
                     dirty: AtomicBool::new(false),
                     comparator_dirty: AtomicBool::new(false),
                     viewers: $crate::block::viewer::ViewerCountTracker::new(),
+                    generating_loot: StdMutex::new(None),
                     loot_table: StdMutex::new(None),
                     loot_table_seed: 0,
                     metadata: $crate::block::entities::ContainerMetadata::default(),
@@ -528,6 +539,11 @@ mod tests {
             assert!(chest.items.try_write().is_ok());
             assert!(chest.loot_table.try_lock().is_ok());
             chest.set_stack(0, ItemStack::new(1, &Item::DIAMOND));
+            let mut snapshot = pumpkin_nbt::compound::NbtCompound::new();
+            chest.write_nbt(&mut snapshot);
+            let restored = ChestBlockEntity::from_nbt(&snapshot, chest.position);
+            assert!(restored.has_loot_table());
+            assert_eq!(restored.get_stack(0).item.id, Item::DIAMOND.id);
             vec![
                 ItemStack::new(1, &Item::STONE),
                 ItemStack::new(1, &Item::DIRT),
