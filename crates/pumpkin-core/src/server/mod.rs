@@ -23,7 +23,9 @@ use crate::{
 use arc_swap::ArcSwap;
 use connection_cache::{CachedBranding, CachedStatus};
 use key_store::KeyStore;
-use pumpkin_config::{AdvancedConfiguration, BasicConfiguration, TelemetryConfig};
+use pumpkin_config::{
+    AdvancedConfiguration, BasicConfiguration, LoadConfiguration, PumpkinConfig, TelemetryConfig,
+};
 use pumpkin_data::dimension::Dimension;
 use pumpkin_util::permission::PermissionManager;
 use pumpkin_util::text::color::NamedColor;
@@ -147,6 +149,8 @@ pub struct Server {
     pub advancement_manager: Arc<AdvancementManager>,
     // Whether the server whitelist is on or off
     pub white_list: AtomicBool,
+    /// The `white_list` value in `pumpkin.toml`, as last loaded or saved
+    saved_white_list: std::sync::Mutex<bool>,
     /// Manages the server's tick rate, freezing, and sprinting
     pub tick_rate_manager: Arc<ServerTickRateManager>,
     /// Stores the duration of the last 100 ticks for performance analysis
@@ -299,6 +303,7 @@ impl Server {
             advanced_config.advancement.save_advancements,
         ));
         let white_list = AtomicBool::new(basic_config.white_list);
+        let saved_white_list = std::sync::Mutex::new(basic_config.white_list);
 
         let tick_rate_manager = Arc::new(ServerTickRateManager::new(basic_config.tps));
 
@@ -381,6 +386,7 @@ impl Server {
             ),
             advancement_manager,
             white_list,
+            saved_white_list,
             tick_rate_manager,
             tick_times_nanos: std::sync::Mutex::new([0; 100]),
             aggregated_tick_times_nanos: AtomicI64::new(0),
@@ -696,6 +702,23 @@ impl Server {
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
 
+    /// Saves `white_list` to `pumpkin.toml` if it changed since it was last loaded or saved.
+    /// A failed save is tried again on the next one.
+    fn save_white_list(&self) -> std::io::Result<()> {
+        let mut saved_white_list = self
+            .saved_white_list
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let white_list = self.white_list.load(Ordering::Relaxed);
+        if *saved_white_list == white_list {
+            return Ok(());
+        }
+        let config_dir = std::env::current_dir().unwrap_or_else(|_| std::path::PathBuf::from("."));
+        PumpkinConfig::update(&config_dir, |config| config.basic.white_list = white_list)?;
+        *saved_white_list = white_list;
+        Ok(())
+    }
+
     pub fn reload_datapacks(&self, server: &Arc<Self>) {
         let enabled_packs = self.level_info.load().data_packs.enabled.clone();
         let world_path = self.basic_config.get_world_path();
@@ -765,6 +788,11 @@ impl Server {
 
         for world in self.worlds.load().iter() {
             world.save().await;
+        }
+
+        if let Err(err) = self.save_white_list() {
+            error!("Failed to save white_list to pumpkin.toml: {err}");
+            return Err(format!("Failed to save white_list to pumpkin.toml: {err}"));
         }
 
         self.management_hub.broadcast_server_saved();
@@ -1140,6 +1168,10 @@ impl Server {
             error!("Failed to save level.dat: {err}");
         }
         info!("Completed worlds");
+
+        if let Err(err) = self.save_white_list() {
+            error!("Failed to save white_list to pumpkin.toml: {err}");
+        }
     }
 
     /// Broadcasts a packet to all players in all worlds.
