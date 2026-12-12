@@ -24,6 +24,15 @@ pub struct WitherSkullEntity {
 }
 
 impl WitherSkullEntity {
+    fn explode(&self) {
+        self.get_entity().world.load().explode_from(
+            self,
+            self.get_entity().pos.load(),
+            1.0,
+            ExplosionInteraction::Mob,
+        );
+    }
+
     #[must_use]
     pub const fn new(entity: Entity) -> Self {
         let thrown = ThrownItemEntity {
@@ -71,6 +80,10 @@ impl WitherSkullEntity {
 }
 
 impl EntityBase for WitherSkullEntity {
+    fn is_on_fire(&self) -> bool {
+        false
+    }
+
     fn get_block_explosion_resistance(&self, block: &Block, resistance: f32) -> f32 {
         if self.is_dangerous() && WitherEntity::can_destroy(block) {
             resistance.min(0.8)
@@ -120,6 +133,7 @@ impl EntityBase for WitherSkullEntity {
             HurtingProjectile::LIQUID_INERTIA,
             false,
             |_| true,
+            || self.explode(),
         );
     }
 
@@ -156,8 +170,17 @@ impl EntityBase for WitherSkullEntity {
                     Some(self),
                     Some(owner.as_ref()),
                 );
-                if hurt && !entity.get_entity().is_alive() {
-                    living_owner.heal(5.0);
+                if hurt {
+                    if entity.get_entity().is_alive() {
+                        crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                            entity.as_ref(),
+                            Some(owner.as_ref()),
+                            Some(self),
+                            DamageType::WITHER_SKULL,
+                        );
+                    } else {
+                        living_owner.heal(5.0);
+                    }
                 }
                 hurt
             } else {
@@ -191,11 +214,6 @@ impl EntityBase for WitherSkullEntity {
             }
         }
 
-        world.explode_from(
-            self,
-            self.get_entity().pos.load(),
-            1.0,
-            ExplosionInteraction::Mob,
-        );
+        self.explode();
     }
 }

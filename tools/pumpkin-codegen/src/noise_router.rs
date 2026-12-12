@@ -2790,6 +2790,38 @@ fn parse_vanilla_df(base_df_dir: &std::path::Path, val: &serde_json::Value) -> D
                 }
                 "end_islands" | "end_outer_islands" => DensityFunctionRepr::EndIslands,
                 "beardifier" => DensityFunctionRepr::Beardifier,
+                // Linear `upscale` with matching x/z cells is trilinear cell interpolation, the
+                // only form vanilla uses.
+                "upscale" => {
+                    let input =
+                        parse_vanilla_df(base_df_dir, obj.get("input").expect("Missing input"));
+                    let axis = |name: &str| {
+                        let axis = obj
+                            .get(name)
+                            .unwrap_or_else(|| panic!("Missing upscale axis {name}"));
+                        let mode = axis.get("mode").and_then(|v| v.as_str());
+                        assert_eq!(
+                            mode,
+                            Some("interpolate_linear"),
+                            "Unsupported upscale mode on axis {name}"
+                        );
+                        axis.get("cell_size")
+                            .and_then(|v| v.as_i64())
+                            .expect("Missing cell_size") as i32
+                    };
+                    let (cell_size_x, cell_size_y, cell_size_z) = (axis("x"), axis("y"), axis("z"));
+                    assert_eq!(
+                        cell_size_x, cell_size_z,
+                        "Upscale with different x and z cell sizes is not supported"
+                    );
+                    DensityFunctionRepr::Wrapper {
+                        input: Box::new(input),
+                        wrapper: WrapperType::Interpolated {
+                            cell_size_xz: cell_size_x,
+                            cell_size_y,
+                        },
+                    }
+                }
                 "cache" | "interpolated" | "flat_cache" | "cache_flat" | "cache_2d"
                 | "cache_once" | "cache_all_in_cell" => {
                     let input = parse_vanilla_df(

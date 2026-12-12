@@ -112,7 +112,7 @@ fn particle_tokens(particle: &str) -> TokenStream {
     match particle {
         "scrape" => quote! { Some(crate::world::WorldEvent::ParticlesScrape) },
         "wax_off" => quote! { Some(crate::world::WorldEvent::ParticlesWaxOff) },
-        "wax_on" => quote! { Some(crate::world::WorldEvent::ParticlesAndSoundWaxOn) },
+        "wax_on" => quote! { Some(crate::world::WorldEvent::ParticlesWaxOn) },
         _ => quote! { None },
     }
 }
@@ -255,6 +255,7 @@ pub fn build() -> TokenStream {
 
     let mut generated_transformers = Vec::new();
     let mut lookup_arms = Vec::new();
+    let mut registry_keys = Vec::new();
     let mut scrape_prev_arms = Vec::new();
     let mut scrape_next_arms = Vec::new();
     let mut wax_off_arms = Vec::new();
@@ -393,6 +394,7 @@ pub fn build() -> TokenStream {
         lookup_arms.push(quote! {
             #full_key | #stem => Some(&#const_ident),
         });
+        registry_keys.push(full_key);
     }
 
     quote! {
@@ -532,6 +534,17 @@ pub fn build() -> TokenStream {
                 #(#lookup_arms)*
                 _ => None,
             }
+        }
+
+        pub static BLOCK_TRANSFORMER_KEYS: &[&str] = &[#(#registry_keys),*];
+
+        #[must_use]
+        pub fn block_transformer_id(key: &str) -> Option<i32> {
+            let key = key.strip_prefix("minecraft:").unwrap_or(key);
+            BLOCK_TRANSFORMER_KEYS
+                .iter()
+                .position(|k| k.strip_prefix("minecraft:") == Some(key))
+                .map(|id| id as i32)
         }
 
         #[must_use]

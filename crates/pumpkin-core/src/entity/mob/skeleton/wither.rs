@@ -55,10 +55,6 @@ impl Mob for WitherSkeletonEntity {
         crate::entity::mob::copy_steered_vehicle_body_yaw(self);
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        crate::entity::mob::monster_walk_target_value(self, pos)
-    }
-
     fn can_use_non_melee_weapon(&self, stack: &ItemStack) -> bool {
         super::can_use_non_melee_weapon(stack)
     }

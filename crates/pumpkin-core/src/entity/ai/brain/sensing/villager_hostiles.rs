@@ -12,6 +12,7 @@ const REQUIRES: [MemoryModuleId; 2] = [
 const ACCEPTABLE_DISTANCE_FROM_HOSTILES: &[(&EntityType, f32)] = &[
     (&EntityType::DROWNED, 8.0),
     (&EntityType::EVOKER, 12.0),
+    (&EntityType::FROSTBITE, 8.0),
     (&EntityType::HUSK, 8.0),
     (&EntityType::ILLUSIONER, 12.0),
     (&EntityType::PILLAGER, 15.0),

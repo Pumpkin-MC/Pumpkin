@@ -176,7 +176,7 @@ fn perform_ram_impact(
             Some(mob),
         );
         if both_present() {
-            let blocking_factor = if blocked_damage > 0.0 { 0.5 } else { 1.0 };
+            let blocking_factor = if blocked_damage.is_some() { 0.5 } else { 1.0 };
             let knockback_force =
                 f64::from(blocking_factor * speed_factor) * get_knockback_force(mob);
             target_living.knockback(

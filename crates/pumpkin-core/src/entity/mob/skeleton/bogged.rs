@@ -2,6 +2,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pumpkin_data::BlockState;
+use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::item::Item;
 use pumpkin_data::item_stack::ItemStack;
@@ -22,6 +23,7 @@ use crate::entity::{
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
     player::Player,
+    projectile::arrow::ArrowEntity,
     shearable::{Shearable, shear_by_player, shearing_loot},
 };
 use crate::world::World;
@@ -109,10 +111,6 @@ impl Mob for BoggedSkeletonEntity {
         super::finalize_skeleton_spawn(self, world, group_data)
     }
 
-    fn get_walk_target_value(&self, pos: &BlockPos) -> f32 {
-        crate::entity::mob::monster_walk_target_value(self, pos)
-    }
-
     fn can_use_non_melee_weapon(&self, stack: &ItemStack) -> bool {
         super::can_use_non_melee_weapon(stack)
     }
@@ -131,6 +129,11 @@ impl Mob for BoggedSkeletonEntity {
 
     fn as_custom_sound(&self) -> Option<&dyn CustomSound> {
         Some(self)
+    }
+
+    fn get_arrow(&self, arrow: ArrowEntity) -> ArrowEntity {
+        // Vanilla `Bogged.getArrow`.
+        super::arrow_with_effect(arrow, &StatusEffect::POISON, 100)
     }
 
     fn get_mob_entity(&self) -> &MobEntity {

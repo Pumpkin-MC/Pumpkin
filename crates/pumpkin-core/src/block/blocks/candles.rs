@@ -67,7 +67,7 @@ impl BlockBehaviour for CandleBlock {
 
     fn on_projectile_hit(&self, args: OnProjectileHitArgs<'_>) {
         let mut properties = CandleLikeProperties::from_state_id(args.state.id);
-        if args.projectile.get_entity().is_on_fire() && !properties.waterlogged && !properties.lit {
+        if args.projectile.is_on_fire() && !properties.waterlogged && !properties.lit {
             properties.lit = true;
             args.world.set_block_state(
                 args.position,

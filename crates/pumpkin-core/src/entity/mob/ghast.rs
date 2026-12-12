@@ -110,6 +110,10 @@ impl GhastEntity {
 }
 
 impl Mob for GhastEntity {
+    fn is_monster_class(&self) -> bool {
+        false
+    }
+
     fn mob_support_quad_leash_as_holder(&self) -> bool {
         true
     }

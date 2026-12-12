@@ -17,6 +17,7 @@ use crate::entity::ai::goal::zombie_attack::ZombieAttackGoal;
 use crate::entity::ai::pathfinder::node::PathType;
 use crate::entity::ai::util::goal_utils;
 use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::mob::spawn::SpawnRuleLevel;
 use crate::entity::{
     Entity, EntityBase,
     ai::behavior::neutral::apply_targets,
@@ -181,9 +182,9 @@ impl Mob for ZombifiedPiglinEntity {
         self.is_angry_at(player, &self.get_entity().world.load())
     }
 
-    fn check_spawn_obstruction(&self, world: &World) -> bool {
-        world.is_unobstructed(self.get_entity())
-            && !world.contains_any_liquid(self.get_entity().bounding_box.load())
+    fn check_spawn_obstruction(&self, level: &dyn SpawnRuleLevel) -> bool {
+        level.world().is_unobstructed(self.get_entity())
+            && !level.contains_any_liquid(self.get_entity().bounding_box.load())
     }
 
     fn finalize_spawn(

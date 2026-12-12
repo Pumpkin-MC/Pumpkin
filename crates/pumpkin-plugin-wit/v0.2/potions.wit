@@ -48,5 +48,7 @@ interface potions {
     weaving,
     oozing,
     infested,
+    freezing,
+    long-freezing,
   }
 }

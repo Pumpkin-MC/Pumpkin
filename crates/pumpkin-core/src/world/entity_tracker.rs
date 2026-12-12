@@ -350,17 +350,24 @@ impl TrackedEntity {
                 &CUpdateEntityPosRot::new(id, delta, yaw, pitch, on_ground),
                 world,
             ),
-            MoveSync::Absolute => self.send_to_tracking_players(
-                &CEntityPositionSync::new(
-                    id,
-                    entity.pos.load(),
-                    entity.velocity.load(),
-                    entity.yaw.load(),
-                    entity.pitch.load(),
-                    on_ground,
-                ),
-                world,
-            ),
+            MoveSync::Absolute => {
+                let head_yaw = entity.head_yaw.load();
+                self.send_to_tracking_players(
+                    &CEntityPositionSync::new(
+                        id,
+                        entity.pos.load(),
+                        entity.velocity.load(),
+                        entity.yaw.load(),
+                        entity.pitch.load(),
+                        head_yaw,
+                        on_ground,
+                    ),
+                    world,
+                );
+                entity
+                    .last_sent_head_yaw
+                    .store(pack_degrees(head_yaw), Relaxed);
+            }
         }
     }
 

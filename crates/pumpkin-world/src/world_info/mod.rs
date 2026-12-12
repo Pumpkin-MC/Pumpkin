@@ -13,7 +13,7 @@ pub mod data_files;
 
 // Constraint: disk biome palette serialization changed in 1.21.5
 pub const MINIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 4435; // 1.21.9
-pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = 5023; // 26.3
+pub const MAXIMUM_SUPPORTED_WORLD_DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 
 pub const MINIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19132; // 1.21.9
 pub const MAXIMUM_SUPPORTED_LEVEL_VERSION: i32 = 19133; // 1.21.9
@@ -128,7 +128,7 @@ const DEFAULT_LEVEL_NAME: &str = "world";
 const DEFAULT_SPAWN_Y: i32 = 200;
 /// Vanilla `BuiltInPackSource.VANILLA_ID`.
 pub const DEFAULT_ENABLED_DATA_PACK: &str = "vanilla";
-const DEFAULT_WORLD_VERSION_SERIES: &str = "main";
+const DEFAULT_WORLD_VERSION_SERIES: &str = pumpkin_data::game_version::SERIES;
 
 const fn default_border_damage_per_block() -> f64 {
     DEFAULT_BORDER_DAMAGE_PER_BLOCK
@@ -556,7 +556,7 @@ impl Default for WorldVersion {
         Self {
             name: default_world_version_name(),
             id: default_world_version_id(),
-            snapshot: false,
+            snapshot: !pumpkin_data::game_version::STABLE,
             series: default_world_version_series(),
         }
     }

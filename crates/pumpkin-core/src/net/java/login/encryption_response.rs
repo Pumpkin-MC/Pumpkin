@@ -1,6 +1,7 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use pumpkin_util::version::JavaMinecraftVersion;
+use tracing::warn;
 
 impl PendingConnection {
     /// Checks the client's decrypted verify token against the one sent with the request.
@@ -21,37 +22,51 @@ impl PendingConnection {
         }
     }
 
-    /// Decrypts the shared secret, enables encryption and authenticates the client.
+    async fn accept_shared_secret(
+        &mut self,
+        server: &Server,
+        shared_secret: &[u8],
+        verify_token: &[u8],
+    ) -> Result<(StreamKeys, String), EncryptionError> {
+        self.verify_encryption_token(server, verify_token).await?;
+        let secret: [u8; 16] = server
+            .decrypt(shared_secret)
+            .await?
+            .try_into()
+            .map_err(|_| EncryptionError::SharedWrongLength)?;
+        Ok((
+            StreamKeys::from_shared_secret(secret),
+            server.digest_secret(&secret),
+        ))
+    }
+
+    fn accept_key_exchange(
+        &mut self,
+        client_key: &[u8],
+        signature: &[u8],
+        client_name: &str,
+    ) -> Result<(StreamKeys, String), EncryptionError> {
+        let exchange = self
+            .session_key_exchange
+            .take()
+            .ok_or(EncryptionError::NoPendingKeyExchange)?;
+        let keys = exchange.create_session_keys(client_key, client_name)?;
+        if let Err(error) = keys.verify_integrity(signature) {
+            warn!("Signature mismatch, potential tampering detected!");
+            return Err(error);
+        }
+        Ok((
+            keys.stream_keys(signature),
+            keys.keys_authentication_digest()?,
+        ))
+    }
+
     pub async fn handle_encryption_response(
         &mut self,
         server: &Arc<Server>,
         encryption_response: SEncryptionResponse,
     ) -> Option<PacketHandlerResult> {
         debug!("Handling encryption");
-        if let Err(error) = self
-            .verify_encryption_token(server, &encryption_response.verify_token)
-            .await
-        {
-            debug!(
-                "Rejecting encryption response from '{}': {error}",
-                self.address
-            );
-            self.kick(TextComponent::text("Failed to verify encryption token"))
-                .await;
-            return Some(PacketHandlerResult::Stop);
-        }
-
-        let Ok(shared_secret) = server.decrypt(&encryption_response.shared_secret).await else {
-            self.kick(TextComponent::text("Failed to decrypt shared secret"))
-                .await;
-            return Some(PacketHandlerResult::Stop);
-        };
-
-        if let Err(error) = self.set_encryption(&shared_secret).await {
-            self.kick(TextComponent::text(error.to_string())).await;
-            return Some(PacketHandlerResult::Stop);
-        }
-
         let profile_name = {
             let Some(profile) = self.gameprofile.as_ref() else {
                 self.kick(TextComponent::text("No `GameProfile`")).await;
@@ -60,11 +75,47 @@ impl PendingConnection {
             profile.name.clone()
         };
 
+        let accepted = match &encryption_response {
+            SEncryptionResponse::Rsa {
+                shared_secret,
+                verify_token,
+            } => {
+                self.accept_shared_secret(server, shared_secret, verify_token)
+                    .await
+            }
+            SEncryptionResponse::KeyExchange {
+                client_key,
+                signature,
+            } => self.accept_key_exchange(client_key, signature, &profile_name),
+        };
+        let (stream_keys, server_hash) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                debug!(
+                    "Rejecting encryption response from '{}': {error}",
+                    self.address
+                );
+                let reason = match error {
+                    EncryptionError::NoPendingVerifyToken
+                    | EncryptionError::VerifyTokenMismatch => {
+                        "Failed to verify encryption token".to_owned()
+                    }
+                    EncryptionError::FailedDecrypt => "Failed to decrypt shared secret".to_owned(),
+                    error => error.to_string(),
+                };
+                self.kick(TextComponent::text(reason)).await;
+                return Some(PacketHandlerResult::Stop);
+            }
+        };
+
+        let confirms_options = self.version.load() >= JavaMinecraftVersion::V_26_4;
+        if !confirms_options && let Err(error) = self.set_encryption(&stream_keys).await {
+            self.kick(TextComponent::text(error.to_string())).await;
+            return Some(PacketHandlerResult::Stop);
+        }
+
         if server.advanced_config.networking.java.online_mode {
-            match self
-                .authenticate(server, &shared_secret, &profile_name)
-                .await
-            {
+            match self.authenticate(server, &server_hash, &profile_name).await {
                 Ok(new_profile) => self.gameprofile = Some(new_profile),
                 Err(error) => {
                     self.kick(match error {
@@ -86,6 +137,35 @@ impl PendingConnection {
             }
         }
 
+        if !confirms_options {
+            return self.finish_encrypted_login(server).await;
+        }
+        self.pending_stream_keys = Some(stream_keys);
+        self.send_packet_now(&CApplyOptions::new(FLAG_ENCRYPTION))
+            .await;
+        None
+    }
+
+    pub async fn handle_options_applied(
+        &mut self,
+        server: &Arc<Server>,
+    ) -> Option<PacketHandlerResult> {
+        let Some(stream_keys) = self.pending_stream_keys.take() else {
+            self.kick(TextComponent::text("Unexpected acknowledgement packet"))
+                .await;
+            return Some(PacketHandlerResult::Stop);
+        };
+        if let Err(error) = self.set_encryption(&stream_keys).await {
+            self.kick(TextComponent::text(error.to_string())).await;
+            return Some(PacketHandlerResult::Stop);
+        }
+        self.finish_encrypted_login(server).await
+    }
+
+    async fn finish_encrypted_login(
+        &mut self,
+        server: &Arc<Server>,
+    ) -> Option<PacketHandlerResult> {
         let Some(profile) = self.gameprofile.clone() else {
             return Some(PacketHandlerResult::Stop);
         };
@@ -121,25 +201,6 @@ impl PendingConnection {
         self.finish_login(server, &profile).await
     }
 
-    /// Tells the client to enable compression and applies it to the connection.
-    pub(super) async fn enable_compression(&mut self, server: &Server) {
-        if self.version.load() < JavaMinecraftVersion::V_1_8 {
-            return;
-        }
-        let compression = server
-            .advanced_config
-            .networking
-            .java
-            .compression
-            .info
-            .clone();
-        self.send_packet_now(&CSetCompression::new(
-            pumpkin_protocol::codec::var_int::VarInt(compression.threshold as i32),
-        ))
-        .await;
-        self.set_compression(&compression);
-    }
-
     /// Fires the pre login event and sends the login success packet.
     pub(super) async fn finish_login(
         &mut self,
@@ -160,6 +221,23 @@ impl PendingConnection {
             return Some(PacketHandlerResult::Stop);
         }
 
+        let version = self.version.load();
+        let mut options = 0;
+        if let Some(compression) = self.requested_compression.take()
+            && version >= JavaMinecraftVersion::V_1_8
+        {
+            self.send_packet_now(&CSetCompression::new(
+                pumpkin_protocol::codec::var_int::VarInt(compression.threshold as i32),
+            ))
+            .await;
+            if version >= JavaMinecraftVersion::V_26_4 {
+                options |= FLAG_COMPRESSION;
+                self.requested_compression = Some(compression);
+            } else {
+                self.set_compression(&compression);
+            }
+        }
+
         let props = profile.properties.load();
         let packet = CLoginSuccess::new(
             &profile.id,
@@ -167,6 +245,7 @@ impl PendingConnection {
             &props,
             false,
             uuid::Uuid::new_v4(),
+            options,
         );
         self.send_packet_now(&packet).await;
         self.login_success_sent = true;
@@ -189,14 +268,13 @@ impl PendingConnection {
     async fn authenticate(
         &self,
         server: &Server,
-        shared_secret: &[u8],
+        hash: &str,
         username: &str,
     ) -> Result<GameProfile, AuthError> {
-        let hash = server.digest_secret(shared_secret);
         let ip = self.address.ip();
         let mut profile = authentication::authenticate(
             username,
-            &hash,
+            hash,
             &ip,
             &server.advanced_config.networking.java.authentication,
         )
