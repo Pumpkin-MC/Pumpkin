@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
 use pumpkin_data::damage::DamageType;
@@ -6,20 +6,19 @@ use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::{Sound, SoundCategory};
 use pumpkin_data::tracked_data;
 use pumpkin_nbt::compound::NbtCompound;
-use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 
 use crate::entity::ai::behavior::hunting::{self, Hunt};
 use crate::entity::ai::control::ghast_move_control::GhastMoveControl;
 use crate::entity::ai::goal::random_float_around::RandomFloatAroundGoal;
 use crate::entity::ai::target_match::TargetMatch;
+use crate::entity::custom_sound::CustomSound;
 use crate::entity::projectile::fireball::FireballEntity;
 use crate::entity::{
     Entity, EntityBase,
     ai::goal::{Controls, Goal},
     mob::{Mob, MobEntity},
 };
-use crate::world::World;
 
 const GHAST_HUNTS: &[Hunt] = &[Hunt::new(1, TargetMatch::Type(&EntityType::PLAYER), true)
     .matching(hunting::within_four_blocks_height)];
@@ -27,20 +26,18 @@ const GHAST_HUNTS: &[Hunt] = &[Hunt::new(1, TargetMatch::Type(&EntityType::PLAYE
 pub struct GhastEntity {
     pub mob_entity: MobEntity,
     pub is_charging: AtomicBool,
-    pub explosion_power: AtomicU8,
+    pub explosion_power: AtomicI32,
 }
 
 impl GhastEntity {
-    pub const DEFAULT_EXPLOSION_POWER: u8 = 1;
-    pub const XP_REWARD: u32 = 5;
-    pub const FLYING_SPEED: f64 = 0.06;
+    pub const DEFAULT_EXPLOSION_POWER: i32 = 1;
 
     pub fn new(entity: Entity) -> Arc<Self> {
         let mob_entity = MobEntity::new(entity);
         let ghast = Self {
             mob_entity,
             is_charging: AtomicBool::new(false),
-            explosion_power: AtomicU8::new(Self::DEFAULT_EXPLOSION_POWER),
+            explosion_power: AtomicI32::new(Self::DEFAULT_EXPLOSION_POWER),
         };
 
         let mob_arc = Arc::new(ghast);
@@ -88,24 +85,12 @@ impl GhastEntity {
     }
 
     #[must_use]
-    pub fn get_explosion_power(&self) -> u8 {
+    pub fn get_explosion_power(&self) -> i32 {
         self.explosion_power.load(Ordering::Relaxed)
     }
 
-    pub fn set_explosion_power(&self, power: u8) {
+    pub fn set_explosion_power(&self, power: i32) {
         self.explosion_power.store(power, Ordering::Relaxed);
-    }
-
-    #[must_use]
-    pub fn check_ghast_spawn_rules(world: &World, pos: &BlockPos) -> bool {
-        if world.level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        if rand::random_range(0..20) != 0 {
-            return false;
-        }
-        let state = world.get_block_state(pos);
-        state.is_air()
     }
 }
 
@@ -116,6 +101,22 @@ impl Mob for GhastEntity {
 
     fn mob_support_quad_leash_as_holder(&self) -> bool {
         true
+    }
+
+    fn mob_leash_elastic_distance(&self) -> f64 {
+        10.0
+    }
+
+    fn mob_leash_snap_distance(&self) -> f64 {
+        16.0
+    }
+
+    fn as_custom_sound(&self) -> Option<&dyn CustomSound> {
+        Some(self)
+    }
+
+    fn get_ambient_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.ambient_sound
     }
 
     fn get_mob_entity(&self) -> &MobEntity {
@@ -142,14 +143,16 @@ impl Mob for GhastEntity {
     }
 
     fn mob_write_nbt(&self, nbt: &mut NbtCompound) {
-        let power = self.get_explosion_power();
-        nbt.put_byte("ExplosionPower", i8::try_from(power).unwrap_or(1));
+        nbt.put_byte("ExplosionPower", self.get_explosion_power() as i8);
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
-        if let Some(power) = nbt.get_byte("ExplosionPower") {
-            self.set_explosion_power(u8::try_from(power).unwrap_or(Self::DEFAULT_EXPLOSION_POWER));
-        }
+        self.set_explosion_power(
+            nbt.get_numeric_int("ExplosionPower")
+                .map_or(Self::DEFAULT_EXPLOSION_POWER, |power| {
+                    i32::from(power as i8)
+                }),
+        );
     }
 
     fn modify_incoming_damage(&self, amount: f32, damage_type: DamageType) -> f32 {
@@ -159,9 +162,19 @@ impl Mob for GhastEntity {
             amount
         }
     }
+}
 
-    fn xp_reward(&self) -> u32 {
-        Self::XP_REWARD
+impl CustomSound for GhastEntity {
+    fn death_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.death_sound
+    }
+
+    fn hurt_sound(&self) -> Option<Sound> {
+        self.get_entity().entity_type.hurt_sound
+    }
+
+    fn sound_volume(&self) -> f32 {
+        5.0
     }
 }
 
@@ -334,7 +347,7 @@ impl Goal for GhastShootFireballGoal {
                 let fireball = FireballEntity::new_shot(fireball_base, entity, direction);
                 fireball
                     .explosion_power
-                    .store(f32::from(ghast.get_explosion_power()), Ordering::Relaxed);
+                    .store(ghast.get_explosion_power() as f32, Ordering::Relaxed);
 
                 world.spawn_entity_non_save(Arc::new(fireball));
                 self.charge_time = -40;
