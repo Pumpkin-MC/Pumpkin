@@ -369,18 +369,15 @@ fn send_player_chat(
     sender_name: &TextComponent,
     target_name: Option<&TextComponent>,
 ) {
-    let lock_cache = || {
-        player
-            .signature_cache
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
-    };
     let history = &message.signed_body.last_seen;
     let mut cache = match player.client.as_ref() {
         // Java enqueues never run plugins, so holding the viewer's cache across the send keeps
         // the index, the packed history and the wire order in step for concurrent senders.
         ClientPlatform::Java(java) => {
-            let cache = lock_cache();
+            let cache = player
+                .signature_cache
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             let packet = CPlayerChatMessage::new(
                 VarInt(cache.next_chat_index),
                 message.sender(),
@@ -401,19 +398,16 @@ fn send_player_chat(
             }
             cache
         }
-        // Bedrock shows plain text and can run plugins while enqueueing.
+        // Bedrock shows plain text and never acknowledges chat, so it keeps no signed chat state.
         ClientPlatform::Bedrock(bedrock) => {
             let packet = SText::new(
                 message.decorated_content().get_text(),
                 sender_name.clone().get_text(),
             );
-            if !bedrock
-                .serialize_packet(&packet)
-                .is_ok_and(|data| bedrock.try_queue_packet_data(data))
-            {
-                return;
+            if let Ok(data) = bedrock.serialize_packet(&packet) {
+                bedrock.try_queue_packet_data(data);
             }
-            lock_cache()
+            return;
         }
         ClientPlatform::SimulatedPlayer(_) => return,
     };
