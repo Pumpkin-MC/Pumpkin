@@ -1,14 +1,16 @@
-use std::sync::Arc;
-
 use pumpkin_data::{Block, damage::DamageType};
-use pumpkin_gametest::{GameTestContext, GameTestError, GameTestResult};
+use pumpkin_gametest::{GameTestContext, GameTestResult};
 use pumpkin_util::math::{position::BlockPos, vector3::Vector3};
 
-use crate::{entity::EntityBase, server::server_test_manager::server_world};
+use super::vindicator::{health, spawn, spawn_passive};
 
 const POOL_SIZE: i32 = 13;
 const POOL_HEIGHT: i32 = 6;
 const WATER_DEPTH: i32 = 3;
+/// Vanilla aims for 10 ticks and charges for 80 before the first hit.
+const FIRST_HIT_NOT_BEFORE: u32 = 80;
+/// 1 magic and 6 melee, the second only counting what exceeds the first.
+const BEAM_HIT_DAMAGE: f32 = 6.0;
 
 async fn build_pool(test: &GameTestContext) -> GameTestResult<()> {
     test.set_dimensions(POOL_SIZE, POOL_HEIGHT, POOL_SIZE)
@@ -28,46 +30,29 @@ async fn build_pool(test: &GameTestContext) -> GameTestResult<()> {
     Ok(())
 }
 
-async fn spawn(
-    test: &GameTestContext,
-    name: &str,
-    pos: Vector3<f64>,
-    ai: bool,
-) -> GameTestResult<Arc<dyn EntityBase>> {
-    let handle = test.spawn_entity(name, pos).await?;
-    handle.set_no_ai(!ai)?;
-    server_world(test)?
-        .get_entity_by_id(handle.entity_id())
-        .ok_or_else(|| GameTestError::World(format!("Spawned {name} is missing")))
-}
-
-fn health(entity: &Arc<dyn EntityBase>) -> f32 {
-    entity
-        .get_living_entity()
-        .map_or(0.0, |living| living.health.load())
-}
-
 pub(super) async fn test_guardian_beam_hurts_squid(test: GameTestContext) -> GameTestResult<()> {
     build_pool(&test).await?;
-    spawn(
-        &test,
-        "minecraft:guardian",
-        Vector3::new(3.5, 1.5, 6.5),
-        true,
-    )
-    .await?;
-    let squid = spawn(&test, "minecraft:squid", Vector3::new(9.5, 1.5, 6.5), false).await?;
+    spawn(&test, "minecraft:guardian", Vector3::new(3.5, 1.5, 6.5)).await?;
+    let squid = spawn_passive(&test, "minecraft:squid", Vector3::new(9.5, 1.5, 6.5)).await?;
     let full = health(&squid);
+    let early_squid = squid.clone();
 
-    test.succeed_when(move |test| {
-        let squid = squid.clone();
-        async move {
-            test.assert_true(
-                health(&squid) < full,
-                "The guardian has not hurt the squid yet",
-            )
-        }
-    })?;
+    test.start_sequence()
+        .then_idle(FIRST_HIT_NOT_BEFORE)
+        .then_execute(move |test| {
+            let squid = early_squid.clone();
+            async move { test.assert_true(health(&squid) == full, "The beam hit without charging") }
+        })
+        .then_wait_until(move |test| {
+            let squid = squid.clone();
+            async move {
+                test.assert_true(
+                    health(&squid) <= full - BEAM_HIT_DAMAGE,
+                    "The guardian has not hit the squid yet",
+                )
+            }
+        })
+        .then_succeed();
     Ok(())
 }
 
@@ -75,24 +60,26 @@ pub(super) async fn test_guardian_thorns_hurt_a_melee_attacker(
     test: GameTestContext,
 ) -> GameTestResult<()> {
     build_pool(&test).await?;
-    let guardian = spawn(
-        &test,
-        "minecraft:guardian",
-        Vector3::new(6.5, 1.5, 6.5),
-        false,
-    )
-    .await?;
-    let cow = spawn(&test, "minecraft:cow", Vector3::new(8.5, 1.5, 6.5), false).await?;
+    let guardian = spawn_passive(&test, "minecraft:guardian", Vector3::new(6.5, 1.5, 6.5)).await?;
+    let cow = spawn_passive(&test, "minecraft:cow", Vector3::new(8.5, 1.5, 6.5)).await?;
     let full = health(&cow);
+    let hit = |damage_type, amount| {
+        guardian.damage_with_context(
+            guardian.as_ref(),
+            amount,
+            damage_type,
+            None,
+            Some(cow.as_ref()),
+            Some(cow.as_ref()),
+        );
+    };
 
-    guardian.damage_with_context(
-        guardian.as_ref(),
-        1.0,
-        DamageType::MOB_ATTACK,
-        None,
-        Some(cow.as_ref()),
-        Some(cow.as_ref()),
-    );
+    hit(DamageType::MAGIC, 1.0);
+    test.assert_true(
+        health(&cow) == full,
+        "Thorns answered a damage type that avoids them",
+    )?;
+    hit(DamageType::MOB_ATTACK, 2.0);
 
     test.succeed_when(move |test| {
         let cow = cow.clone();
