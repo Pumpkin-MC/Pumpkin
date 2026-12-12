@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
 use syn::parse::{Parse, ParseStream};
-use syn::{Ident, LitBool, LitStr, Result, Token, braced};
+use syn::{Ident, LitStr, Result, Token, braced};
 
 mod abi_gen;
 mod codegen;
@@ -51,7 +51,6 @@ fn bindgen_impl(input: TokenStream2) -> Result<TokenStream2> {
 
     let opts = Opts {
         store_data: config.store_data,
-        concurrent: config.concurrent,
         default_import: config.default_import,
         imports: config.imports,
     };
@@ -80,7 +79,6 @@ struct BindgenConfig {
     path: String,
     world: String,
     store_data: String,
-    concurrent: bool,
     default_import: ImportMode,
     imports: HashMap<String, ImportMode>,
 }
@@ -93,7 +91,6 @@ impl Parse for BindgenConfig {
         let mut path = None::<String>;
         let mut world = None::<String>;
         let mut store_data = None::<String>;
-        let mut concurrent = false;
         let mut default_import = ImportMode::default();
         let mut imports = HashMap::new();
 
@@ -111,9 +108,6 @@ impl Parse for BindgenConfig {
                 "store_data" => {
                     let ty: syn::Path = content.parse()?;
                     store_data = Some(quote_path(&ty));
-                }
-                "concurrent" => {
-                    concurrent = content.parse::<LitBool>()?.value();
                 }
                 "imports" => {
                     let inner;
@@ -163,7 +157,6 @@ impl Parse for BindgenConfig {
             store_data: store_data.ok_or_else(|| {
                 syn::Error::new(proc_macro2::Span::call_site(), "missing `store_data` field")
             })?,
-            concurrent,
             default_import,
             imports,
         })

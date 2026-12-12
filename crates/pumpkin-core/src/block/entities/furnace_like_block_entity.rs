@@ -437,6 +437,26 @@ macro_rules! impl_inventory_for_cooking {
 #[macro_export]
 macro_rules! impl_block_entity_for_cooking {
     ($struct_name:ty,$recipe_kind:expr) => {
+        impl $struct_name {
+            fn cooking_timers(&self) -> [(&'static str, i16); 4] {
+                [
+                    ("cooking_total_time", self.get_cooking_total_time() as i16),
+                    ("cooking_time_spent", self.get_cooking_time_spent() as i16),
+                    ("lit_total_time", self.get_lit_total_time() as i16),
+                    ("lit_time_remaining", self.get_lit_time_remaining() as i16),
+                ]
+            }
+
+            pub(crate) fn cooking_timers_changed(
+                &self,
+                saved: &pumpkin_nbt::compound::NbtCompound,
+            ) -> bool {
+                self.cooking_timers()
+                    .into_iter()
+                    .any(|(name, value)| saved.get_short(name).unwrap_or(0) != value)
+            }
+        }
+
         impl $crate::block::entities::BlockEntity for $struct_name {
             #[expect(clippy::too_many_lines)]
             fn tick(
@@ -671,10 +691,9 @@ macro_rules! impl_block_entity_for_cooking {
             }
 
             fn write_nbt(&self, nbt: &mut pumpkin_nbt::compound::NbtCompound) {
-                nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
-                nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                for (name, value) in self.cooking_timers() {
+                    nbt.put_short(name, value);
+                }
 
                 // Save RecipesUsed in vanilla format (map of recipe ID -> craft count)
                 {
@@ -750,12 +769,15 @@ macro_rules! impl_block_entity_for_cooking {
                 self.dirty.load(Ordering::Relaxed)
             }
 
+            fn clear_dirty(&self) {
+                self.dirty.store(false, Ordering::Relaxed);
+            }
+
             fn chunk_data_nbt(&self) -> Option<pumpkin_nbt::compound::NbtCompound> {
                 let mut nbt = pumpkin_nbt::compound::NbtCompound::new();
-                nbt.put_short("cooking_total_time", self.get_cooking_total_time() as i16);
-                nbt.put_short("cooking_time_spent", self.get_cooking_time_spent() as i16);
-                nbt.put_short("lit_total_time", self.get_lit_total_time() as i16);
-                nbt.put_short("lit_time_remaining", self.get_lit_time_remaining() as i16);
+                for (name, value) in self.cooking_timers() {
+                    nbt.put_short(name, value);
+                }
 
                 if let Ok(recipes) = self.recipes_used.lock() {
                     if !recipes.is_empty() {

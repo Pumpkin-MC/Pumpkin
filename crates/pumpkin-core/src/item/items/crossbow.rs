@@ -165,6 +165,11 @@ impl CrossbowItem {
             .is_some_and(|charged| !charged.projectiles.is_empty())
     }
 
+    #[must_use]
+    pub fn get_charge_duration(stack: &ItemStack) -> i32 {
+        (25 - 5 * Self::quick_charge_level(stack)).max(0)
+    }
+
     fn quick_charge_level(stack: &ItemStack) -> i32 {
         stack
             .get_data_component::<EnchantmentsImpl>()

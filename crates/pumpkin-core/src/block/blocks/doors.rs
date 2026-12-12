@@ -313,6 +313,23 @@ impl BlockBehaviour for DoorBlock {
             || block_receives_redstone_power(args.world, &other_pos);
 
         if door_props.powered != powered {
+            let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+                args.world,
+                *args.position,
+                block_state.id,
+                door_props.powered,
+                powered,
+            ) else {
+                return;
+            };
+            if door_props.powered == powered {
+                return;
+            }
+            if args.world.get_block_state_id(args.position) != block_state.id
+                || args.world.get_block_state_id(&other_pos) != other_state_id
+            {
+                return;
+            }
             let sound_half = if door_props.open {
                 DoubleBlockHalf::Lower
             } else {

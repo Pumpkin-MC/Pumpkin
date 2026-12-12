@@ -452,10 +452,10 @@ impl GenerationCache for Cache {
     }
 
     fn get_sky_light_level(&self, pos: &BlockPos) -> u8 {
-        crate::lighting::storage::get_sky_light(self, *pos)
+        crate::lighting::engine::cache_sky_light(self, pos)
     }
     fn get_block_light_level(&self, pos: &BlockPos) -> u8 {
-        crate::lighting::storage::get_block_light(self, *pos)
+        crate::lighting::engine::cache_block_light(self, pos)
     }
     fn get_biome_for_terrain_gen(&self, x: i32, y: i32, z: i32) -> &'static Biome {
         let biome_pos = self.get_center_chunk().get_terrain_gen_biome_pos(x, y, z);

@@ -735,6 +735,11 @@ impl BedrockClient {
         }
     }
 
+    #[cfg(test)]
+    pub(crate) async fn take_test_outgoing(&self) -> Option<UnboundedReceiver<OutgoingPacket>> {
+        self.outgoing_packet_queue_recv.lock().await.take()
+    }
+
     pub fn set_player(&self, player: Arc<Player>) {
         self.player.store(Arc::new(Some(player)));
     }
@@ -970,6 +975,7 @@ impl BedrockClient {
 
     /// Queues an already-formatted raw Bedrock packet (`packet_id` + client-version `payload`)
     /// directly onto the wire queue without firing `PacketSentEvent`.
+    /// Use this for packets independent of a tracking event.
     pub fn try_enqueue_raw_packet_direct(&self, packet_id: u16, payload: &[u8]) -> bool {
         let Some(packet_data) = frame_raw_packet(i32::from(packet_id), payload) else {
             return false;
@@ -1001,7 +1007,11 @@ impl BedrockClient {
         }
         let (packet_data, extras) = self.translate_outgoing(packet_data, observe);
         let Some(_guard) = lock_if_current() else {
-            self.queue_extra_packets(extras.into_iter().filter_map(filter_stale_extra));
+            self.queue_extra_packets(super::stale_tracking_extras(
+                self.is_current_protocol(),
+                extras,
+                filter_stale_extra,
+            ));
             return false;
         };
         match packet_data {
@@ -1502,8 +1512,6 @@ impl BedrockClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&player.gameprofile.id);
         }
-        // Break the `Player <-> BedrockClient` Arc cycle unconditionally.
-        self.clear_player();
     }
 
     async fn handle_game_packet(&self, packet: RawPacket) -> Result<(), Error> {

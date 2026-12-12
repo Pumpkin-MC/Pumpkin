@@ -4,17 +4,48 @@ use crate::{
     entity::EntityBase,
     world::World,
 };
-use pumpkin_data::BlockStateId;
 use pumpkin_data::fluid::Fluid;
+use pumpkin_data::{Block, BlockDirection, BlockStateId};
 use pumpkin_util::math::position::BlockPos;
-use pumpkin_world::tick::TickPriority;
+use pumpkin_world::{tick::TickPriority, world::BlockFlags};
 use std::sync::Arc;
 
 pub struct FlowingWater;
 
 impl FluidMetadata for FlowingWater {
     fn ids() -> Box<[u16]> {
-        [Fluid::FLOWING_WATER.id].into()
+        [Fluid::WATER.id].into()
+    }
+}
+
+impl FlowingWater {
+    fn receive_neighbor_fluids(world: &Arc<World>, block_pos: &BlockPos) -> bool {
+        if world.get_block(block_pos) != &Block::WATER {
+            return true;
+        }
+        for dir in BlockDirection::horizontal() {
+            if world.get_block(&block_pos.offset(dir.to_offset())) != &Block::BLUE_ICE {
+                continue;
+            }
+            if let Some(server) = world.server.upgrade() {
+                let event = crate::plugin::api::events::block::block_form::BlockFormEvent::new(
+                    world.clone(),
+                    *block_pos,
+                    &Block::BRITTLE_ICE,
+                );
+                let event = server.plugin_manager.fire_blocking(&server, event);
+                if event.cancelled {
+                    return false;
+                }
+            }
+            world.set_block_state(
+                block_pos,
+                Block::BRITTLE_ICE.default_state.id,
+                BlockFlags::NOTIFY_ALL,
+            );
+            return false;
+        }
+        true
     }
 }
 
@@ -28,7 +59,7 @@ impl FluidBehaviour for FlowingWater {
         old_state_id: BlockStateId,
         _notify: bool,
     ) {
-        if old_state_id != state_id {
+        if old_state_id != state_id && Self::receive_neighbor_fluids(world, block_pos) {
             world.schedule_fluid_tick(
                 fluid,
                 *block_pos,
@@ -50,7 +81,9 @@ impl FluidBehaviour for FlowingWater {
         _notify: bool,
     ) {
         // Avoid rescheduling a fluid tick if one is already queued.
-        if !world.is_fluid_tick_scheduled(block_pos, fluid) {
+        if Self::receive_neighbor_fluids(world, block_pos)
+            && !world.is_fluid_tick_scheduled(block_pos, fluid)
+        {
             world.schedule_fluid_tick(
                 fluid,
                 *block_pos,
@@ -67,7 +100,7 @@ impl FluidBehaviour for FlowingWater {
 
 impl FlowingFluid for FlowingWater {
     fn fluid(&self) -> &'static Fluid {
-        &Fluid::FLOWING_WATER
+        &Fluid::WATER
     }
 
     /// Determines if water can convert to source blocks based on game rules.

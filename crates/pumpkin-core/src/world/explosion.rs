@@ -14,9 +14,11 @@ use pumpkin_data::{
     sound::Sound,
     tag::{Tag, Taggable},
 };
+use pumpkin_protocol::java::client::play::CAddEntityMotion;
 use pumpkin_util::math::{
     boundingbox::BoundingBox, position::BlockPos, vector2::Vector2, vector3::Vector3,
 };
+use pumpkin_util::version::JavaMinecraftVersion;
 use pumpkin_world::chunk::ChunkData;
 use pumpkin_world::world::BlockAccessor;
 use rand::seq::SliceRandom;
@@ -782,11 +784,12 @@ impl<'a> Explosion<'a> {
             let knockback_power =
                 (1.0 - distance) * exposure * knockback_multiplier * (1.0 - knockback_resistance);
             let knockback = direction * knockback_power;
-            // Vanilla `ServerExplosion.hurtEntities`: creative flyers get no knockback packet.
-            if !entity_base
-                .get_player()
-                .is_some_and(|player| player.is_creative() && player.is_flying())
-            {
+            // Vanilla `isPushedByExplosions`: passengers and creative flyers get no knockback.
+            let pushed = !entity.has_vehicle()
+                && !entity_base
+                    .get_player()
+                    .is_some_and(|player| player.is_creative() && player.is_flying());
+            if pushed {
                 // A living entity's goes through `EntityKnockbackEvent`
                 let knockback = if entity_base.get_living_entity().is_some() {
                     entity.fire_knockback_events(knockback_power, knockback, None)
@@ -794,13 +797,26 @@ impl<'a> Explosion<'a> {
                     Some(knockback)
                 };
                 if let Some(knockback) = knockback {
-                    // TODO vanilla sends a player's knockback in `ClientboundExplodePacket`, added to the client's
-                    // motion. Setting the motion here starts from the server's stale copy of a player's velocity.
-                    entity.add_velocity(knockback);
+                    Self::push(entity_base.as_ref(), knockback);
                 }
             }
 
             self.on_explosion_hit(entity_base.as_ref());
+        }
+    }
+
+    /// A player moves what it controls itself, so it gets the impulse to add instead.
+    fn push(entity_base: &dyn EntityBase, knockback: Vector3<f64>) {
+        let controller = entity_base.get_controlling_passenger();
+        let controller = controller.as_deref().unwrap_or(entity_base);
+        let entity = entity_base.get_entity();
+        if let Some(player) = controller.get_player()
+            && player.client.java_version() >= JavaMinecraftVersion::V_26_4
+        {
+            player
+                .try_send_client_packet(&CAddEntityMotion::new(entity.entity_id.into(), knockback));
+        } else {
+            entity.add_velocity(knockback);
         }
     }
 
@@ -889,20 +905,85 @@ impl<'a> Explosion<'a> {
 
     /// Vanilla `ServerExplosion.explode`: returns the count of affected positions, also for `Keep`.
     pub fn explode(&self, world: &Arc<World>) -> u32 {
-        // TODO vanilla passes the source entity with the event. `Explosion` has no source yet.
-        world.emit_game_event(
-            pumpkin_data::game_event::GameEvent::Explode.name(),
-            self.pos,
+        self.explode_inner(world).unwrap_or(0)
+    }
+
+    fn fire_entity_explode_event(
+        &self,
+        world: &Arc<World>,
+        blocks: Vec<BlockPos>,
+    ) -> Option<Vec<BlockPos>> {
+        let Some(source) = self.source else {
+            return Some(blocks);
+        };
+        let Some(server) = world.server.upgrade() else {
+            return Some(blocks);
+        };
+        let yield_rate = if self.power > 0.0 {
+            1.0 / self.power
+        } else {
+            1.0
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::entity::entity_explode::EntityExplodeEvent::new(
+                world.clone(),
+                source.get_entity().entity_id,
+                self.pos,
+                yield_rate,
+                blocks,
+            ),
         );
+        (!event.cancelled).then_some(event.affected_blocks)
+    }
+
+    fn fire_block_explode_event(
+        &self,
+        world: &Arc<World>,
+        blocks: Vec<BlockPos>,
+    ) -> Option<Vec<BlockPos>> {
+        let Some(server) = world.server.upgrade() else {
+            return Some(blocks);
+        };
+        let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
+        let yield_rate = if self.power > 0.0 {
+            1.0 / self.power
+        } else {
+            1.0
+        };
+        let event = server.plugin_manager.fire_blocking(
+            &server,
+            crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
+                world.clone(),
+                center_pos,
+                yield_rate,
+                blocks,
+            ),
+        );
+        (!event.cancelled).then_some(event.affected_blocks)
+    }
+
+    /// Runs the explosion, returning `None` if cancelled by a plugin explosion event.
+    pub(crate) fn explode_inner(&self, world: &Arc<World>) -> Option<u32> {
         // Vanilla collects the positions before `hurtEntities`: a crystal set off by the damage
         // must not change which blocks this explosion breaks. `Keep` counts them too, for the packet.
         // Covers the rays (at most 1.74 × power long) and the entity search box (2 × power + 1).
         let chunks = ExplosionChunks::around(world, self.pos, f64::from(self.power) * 2.0 + 2.0);
-        let blocks = self.get_blocks_to_destroy(world, &chunks);
+        let candidate_blocks = self.get_blocks_to_destroy(world, &chunks);
+        let blocks = if self.source.is_some() {
+            self.fire_entity_explode_event(world, candidate_blocks)?
+        } else {
+            self.fire_block_explode_event(world, candidate_blocks)?
+        };
+
+        world.emit_game_event(
+            pumpkin_data::game_event::GameEvent::Explode.name(),
+            self.pos,
+        );
         self.damage_entities(world, &chunks);
         drop(chunks);
 
-        match self.block_interaction {
+        let count = match self.block_interaction {
             BlockInteraction::Keep => blocks.len() as u32,
             BlockInteraction::TriggerBlock => {
                 for pos in &blocks {
@@ -920,20 +1001,6 @@ impl<'a> Explosion<'a> {
                 blocks.len() as u32
             }
             BlockInteraction::Destroy | BlockInteraction::DestroyWithDecay => {
-                let center_pos = BlockPos::floored(self.pos.x, self.pos.y, self.pos.z);
-                let yield_rate = if self.power > 0.0 {
-                    1.0 / self.power
-                } else {
-                    1.0
-                };
-                if world.cancelled_by_plugin(|| {
-                    crate::plugin::api::events::block::block_explode::BlockExplodeEvent::new(
-                        center_pos, yield_rate,
-                    )
-                }) {
-                    return 0;
-                }
-
                 let decay_drops = self.block_interaction == BlockInteraction::DestroyWithDecay;
                 let base_params = LootContextParameters {
                     explosion_radius: decay_drops.then_some(self.power),
@@ -985,7 +1052,8 @@ impl<'a> Explosion<'a> {
                 // TODO: fire
                 blocks.len() as u32
             }
-        }
+        };
+        Some(count)
     }
 }
 

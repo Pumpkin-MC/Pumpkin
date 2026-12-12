@@ -354,6 +354,14 @@ impl EntityBase for ShulkerBulletEntity {
                     Some(self),
                     owner.as_deref(),
                 );
+                if hurt {
+                    crate::enchantment::EnchantmentHelper::do_post_attack_effects(
+                        target.as_ref(),
+                        owner.as_deref(),
+                        Some(self),
+                        DamageType::MOB_PROJECTILE,
+                    );
+                }
                 if hurt && let Some(living) = target.get_living_entity() {
                     let source_owner = self.owner.get(&world);
                     let source: &dyn EntityBase = source_owner.as_deref().unwrap_or(self);

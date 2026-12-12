@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::block::blocks::dripstone::{CauldronDripFluid, cauldron_drip_fluid};
+use crate::block::blocks::speleothem::{CauldronDripFluid, cauldron_drip_fluid};
 use crate::block::registry::BlockActionResult;
 use crate::block::{
     BlockBehaviour, BlockMetadata, GetComparatorOutputArgs, GetInsideCollisionShapeArgs,

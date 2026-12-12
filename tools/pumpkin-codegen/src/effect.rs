@@ -50,7 +50,7 @@ pub struct Modifiers {
     /// Unique resource location ID for this modifier (used for stacking prevention).
     id: String,
     /// The base numeric value applied by this modifier.
-    #[serde(rename = "baseValue")]
+    #[serde(rename = "amount")]
     base_value: f64,
     /// The operation used to combine this modifier with the base attribute value.
     operation: String,
@@ -96,6 +96,7 @@ pub fn build() -> TokenStream {
     let mut name_to_type = TokenStream::new();
     let mut minecraft_name_to_type = TokenStream::new();
     let mut id_to_type = TokenStream::new();
+    let mut all_effects = TokenStream::new();
 
     for (name, effect) in effects {
         let format_name = format_ident!("{}", name.to_shouty_snake_case());
@@ -135,6 +136,7 @@ pub fn build() -> TokenStream {
             };
         }]);
 
+        all_effects.extend(quote! { &Self::#format_name, });
         name_to_type.extend(quote! { #name => Some(&Self::#format_name), });
 
         minecraft_name_to_type.extend(quote! { #minecraft_name => Some(&Self::#format_name), });
@@ -190,6 +192,8 @@ pub fn build() -> TokenStream {
 
         impl StatusEffect {
             #variants
+
+            pub const ALL: &'static [&'static Self] = &[#all_effects];
 
             #[must_use]
             pub const fn to_bedrock_id(&self) -> i32 {

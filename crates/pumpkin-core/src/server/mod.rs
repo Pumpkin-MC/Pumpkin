@@ -68,6 +68,7 @@ pub mod recipe;
 pub mod scheduler;
 pub mod seasonal_events;
 pub mod server_test_manager;
+pub mod session_key_exchange;
 pub mod structure_editor;
 mod test_environment;
 pub mod tick_rate_manager;
@@ -507,6 +508,7 @@ impl Server {
             ));
             let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
             level.world_portal.store(Arc::new(Some(portal)));
+            world.attach_level_hooks();
             worlds_vec.push(world);
         }
 
@@ -559,6 +561,15 @@ impl Server {
     }
 
     pub fn create_world(self: &Arc<Self>, name: String, dimension: Dimension) -> Arc<World> {
+        self.create_world_with_seed(name, dimension, None)
+    }
+
+    pub fn create_world_with_seed(
+        self: &Arc<Self>,
+        name: String,
+        dimension: Dimension,
+        seed: Option<i64>,
+    ) -> Arc<World> {
         {
             let worlds = self.worlds.load();
             let world = worlds
@@ -570,12 +581,56 @@ impl Server {
             }
         }
 
+        let has_sibling_dimension = self
+            .worlds
+            .load()
+            .iter()
+            .any(|w| w.get_world_name() == name);
         let world_path = self.basic_config.get_world_path().join(name);
         let registry = self.block_registry.clone();
         let l_info = self.level_info.clone();
         let weak = Arc::downgrade(self);
         let config = Arc::new(self.advanced_config.world.clone());
-        let seed = self.level_info.load().world_gen_settings.seed;
+        let level_info = self.level_info.load();
+        let existing_settings =
+            pumpkin_world::world_info::data_files::read_world_gen_settings(&world_path);
+        let seed = if let Some(custom_seed) = seed {
+            if let Some(settings) = existing_settings {
+                if settings.seed != custom_seed {
+                    warn!(
+                        "Ignoring conflicting custom seed {custom_seed} for world at {}; keeping persisted seed {}",
+                        world_path.display(),
+                        settings.seed
+                    );
+                }
+                settings.seed
+            } else if has_sibling_dimension
+                || std::fs::read_dir(&world_path).is_ok_and(|mut entries| entries.next().is_some())
+            {
+                warn!(
+                    "Ignoring custom seed {custom_seed} for existing world at {}; keeping server seed {}",
+                    world_path.display(),
+                    level_info.world_gen_settings.seed
+                );
+                level_info.world_gen_settings.seed
+            } else {
+                let mut settings = level_info.world_gen_settings.clone();
+                settings.seed = custom_seed;
+                if let Err(err) = pumpkin_world::world_info::data_files::write_world_gen_settings(
+                    &world_path,
+                    &settings,
+                    level_info.data_version,
+                ) {
+                    error!(
+                        "Failed to persist custom seed for world at {}: {err}",
+                        world_path.display()
+                    );
+                }
+                custom_seed
+            }
+        } else {
+            existing_settings.map_or(level_info.world_gen_settings.seed, |settings| settings.seed)
+        };
 
         let dimension = self
             .datapack_manager
@@ -586,6 +641,7 @@ impl Server {
         let world = Arc::new(world);
         let portal: Arc<dyn WorldPortalExt> = Arc::new(WorldPortal(world.clone()));
         level.world_portal.store(Arc::new(Some(portal)));
+        world.attach_level_hooks();
         self.worlds.rcu(|worlds| {
             let mut new_worlds = (**worlds).clone();
             new_worlds.push(world.clone());
@@ -620,6 +676,10 @@ impl Server {
 
         world_to_unload.shutdown().await;
         world_to_unload.unload().await;
+        // Unload handlers can reopen regions after shutdown flushed them.
+        world_to_unload.level.flush_all_regions().await;
+        // Break the Level-to-World reference after the last unload callback.
+        world_to_unload.level.world_portal.store(Arc::new(None));
 
         self.worlds.rcu(|w_list| {
             let mut new_list = (**w_list).clone();
@@ -631,7 +691,15 @@ impl Server {
     }
 
     pub fn save_world_info(&self) -> Result<(), WorldInfoError> {
-        let level_data = self.level_info.load();
+        let mut level_data = (**self.level_info.load()).clone();
+        if let Some(world) = self
+            .worlds
+            .load()
+            .iter()
+            .find(|world| world.dimension == Dimension::OVERWORLD)
+        {
+            level_data.day_time = world.get_time_of_day();
+        }
         self.world_info_writer
             .write_world_info(&level_data, &self.basic_config.get_world_path())
     }
@@ -1030,6 +1098,8 @@ impl Server {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove_player(player);
+        // Break the Arc cycle between the player and its client.
+        player.client.clear_player();
     }
 
     /// Adds player to `world` unless shutdown already closed admission.
@@ -1070,13 +1140,7 @@ impl Server {
         for world in self.worlds.load().iter() {
             world.shutdown().await;
         }
-        let level_data = self.level_info.load();
-        // then lets save the world info
-
-        if let Err(err) = self
-            .world_info_writer
-            .write_world_info(&level_data, &self.basic_config.get_world_path())
-        {
+        if let Err(err) = self.save_world_info() {
             error!("Failed to save level.dat: {err}");
         }
         info!("Completed worlds");
@@ -1118,20 +1182,26 @@ impl Server {
         }
     }
 
+    /// Broadcasts a message to all worlds.
+    ///
+    /// Returns the message and sender that plugins accepted, or [`None`] if a
+    /// plugin cancelled the broadcast through [`ServerBroadcastEvent`].
     pub fn broadcast_message(
         self: &Arc<Self>,
         message: &TextComponent,
         sender_name: &TextComponent,
         chat_type: u8,
         target_name: Option<&TextComponent>,
-    ) {
+    ) -> Option<(TextComponent, TextComponent)> {
         let mut event = ServerBroadcastEvent::new(message.clone(), sender_name.clone());
         event = self.plugin_manager.fire_blocking(self, event);
-        if !event.cancelled {
-            for world in self.worlds.load().iter() {
-                world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
-            }
+        if event.cancelled {
+            return None;
         }
+        for world in self.worlds.load().iter() {
+            world.broadcast_message(&event.message, &event.sender, chat_type, target_name);
+        }
+        Some((event.message, event.sender))
     }
 
     pub fn broadcast_chat_message(
@@ -1653,5 +1723,147 @@ impl Server {
                 plugin_name,
             );
         self.plugin_manager.fire(self, disable_event).await;
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::{
+        AdvancedConfiguration, BasicConfiguration, Dimension, Server, TelemetryConfig, VanillaData,
+    };
+    use crate::plugin::{
+        BoxFuture, EventRoHandler,
+        api::events::{EventPriority, world::world_load::WorldUnloadEvent},
+    };
+    use pumpkin_config::chunk::{AnvilChunkConfig, ChunkConfig};
+    use pumpkin_util::math::vector2::Vector2;
+    use pumpkin_world::chunk::{ChunkData, io::Dirtiable};
+    use std::{
+        fs,
+        path::Path,
+        sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering},
+        },
+    };
+
+    #[tokio::test]
+    async fn disconnect_releases_player_and_inventory() -> Result<(), Box<dyn std::error::Error>> {
+        use crate::entity::ai::test_support::{java_sound_recipient, server};
+
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server
+            .worlds
+            .load()
+            .first()
+            .cloned()
+            .ok_or("missing overworld")?;
+        let (player, _peer) = java_sound_recipient(&server, &world, "disconnect")?;
+        player
+            .screen_handler_sync_handler
+            .store_player(player.clone());
+        let weak = Arc::downgrade(&player);
+        let client = player.client.java().ok_or("expected Java client")?;
+        client.close();
+        client.await_tasks().await;
+        player.remove().await;
+        server.remove_player(&player);
+        drop(player);
+        assert!(weak.upgrade().is_none());
+        for world in server.worlds.load().iter() {
+            world.shutdown().await;
+        }
+        Ok(())
+    }
+
+    struct ReopenRegionOnUnload {
+        pos: Vector2<i32>,
+        ran: AtomicBool,
+    }
+
+    impl EventRoHandler<WorldUnloadEvent> for ReopenRegionOnUnload {
+        fn handle<'a>(
+            &'a self,
+            _server: &'a Arc<Server>,
+            event: &'a WorldUnloadEvent,
+        ) -> BoxFuture<'a, ()> {
+            Box::pin(async move {
+                let level = &event.world.level;
+                let root = &level.level_folder.root_folder;
+                assert_eq!(open_regions(root), 0);
+                assert!(!level.is_chunk_loaded(&self.pos));
+                assert!(level.is_chunk_generated(self.pos).await);
+                assert_eq!(open_regions(root), 1);
+                self.ran.store(true, Ordering::Relaxed);
+            })
+        }
+    }
+
+    fn open_regions(world: &Path) -> usize {
+        fs::read_dir("/proc/self/fd")
+            .unwrap()
+            .filter_map(|entry| fs::read_link(entry.ok()?.path()).ok())
+            .filter(|path| {
+                path.starts_with(world) && path.extension().is_some_and(|ext| ext == "mca")
+            })
+            .count()
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn unloading_world_closes_anvil_regions() {
+        let folder = tempfile::tempdir().unwrap();
+        let basic = BasicConfiguration {
+            default_level_name: folder.path().to_string_lossy().into_owned(),
+            ..Default::default()
+        };
+        let mut advanced = AdvancedConfiguration::default();
+        advanced.world.chunk = ChunkConfig::Anvil(AnvilChunkConfig::default());
+        let server = Server::new(
+            basic,
+            advanced,
+            TelemetryConfig::default(),
+            VanillaData::default(),
+            vec![],
+        )
+        .await
+        .unwrap();
+
+        let pos = Vector2::new(64, 64);
+        let reopen = Arc::new(ReopenRegionOnUnload {
+            pos,
+            ran: AtomicBool::new(false),
+        });
+        server
+            .plugin_manager
+            .register_nonblocking::<WorldUnloadEvent, _>(
+                reopen.clone(),
+                EventPriority::Normal,
+                None,
+            );
+
+        for retain_world in [false, true] {
+            let world = server.create_world("arena".to_owned(), Dimension::OVERWORLD);
+            let root = world.level.level_folder.root_folder.clone();
+            let chunk = ChunkData::empty_sync(pos.x, pos.y);
+            chunk.mark_dirty(true);
+            world.level.write_chunks(vec![(pos, chunk)]).await;
+
+            let entities = world.level.get_entity_chunk(pos).await;
+            entities.mark_dirty(true);
+            world.level.write_entity_chunks(vec![(pos, entities)]).await;
+
+            assert_eq!(open_regions(&root), 2);
+            let weak = Arc::downgrade(&world);
+            let retained = retain_world.then_some(world);
+            server.unload_world("arena").await.unwrap();
+
+            assert!(reopen.ran.swap(false, Ordering::Relaxed));
+            assert_eq!(open_regions(&root), 0);
+            drop(retained);
+            assert!(weak.upgrade().is_none());
+            fs::remove_dir_all(&root).unwrap();
+        }
+        server.shutdown().await;
     }
 }

@@ -1,4 +1,9 @@
 use crate::entity::projectile::owner::ProjectileOwner;
+use pumpkin_data::data_component_impl::DispenseBehaviorImpl;
+use pumpkin_data::dispense_behavior::{
+    DEFAULT_PROJECTILE, DispenseBehaviorKind, ShootProjectile, behavior_kinds, shoot_projectile,
+};
+use pumpkin_util::random::{RandomGenerator, get_seed, xoroshiro128::Xoroshiro};
 use rand::{Rng, RngExt, rng};
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -25,6 +30,7 @@ use crate::entity::projectile::arrow::{ArrowEntity, ArrowPickup};
 use crate::entity::projectile::egg::EggEntity;
 use crate::entity::projectile::experience_bottle::ExperienceBottleEntity;
 use crate::entity::projectile::firework_rocket::FireworkRocketEntity;
+use crate::entity::projectile::ice_ball::IceBallEntity;
 use crate::entity::projectile::lingering_potion::LingeringPotionEntity;
 use crate::entity::projectile::small_fireball::SmallFireballEntity;
 use crate::entity::projectile::snowball::SnowballEntity;
@@ -35,12 +41,9 @@ use crate::entity::r#type::from_type;
 use crate::entity::vehicle::boat::BoatEntity;
 use crate::entity::vehicle::minecart::{AbstractMinecart, MinecartType};
 use crate::entity::{Entity, EntityBase};
-use crate::item::ItemMetadata;
 use crate::item::items::boat::BoatItem;
 use crate::item::items::bone_meal::BoneMealItem;
-use crate::item::items::bucket::{
-    FilledBucketItem, dispense_filled_bucket_at, try_pickup_fluid_at,
-};
+use crate::item::items::bucket::{dispense_filled_bucket_at, try_pickup_fluid_at};
 use crate::item::items::honeycomb::try_wax_block;
 use crate::item::items::ignite::ignition::Ignition;
 use crate::item::items::spawn_egg::prepare_egg_mob;
@@ -49,6 +52,7 @@ use crate::plugin::api::events::entity::creature_spawn::CreatureSpawnReason;
 use crate::world::World;
 
 use crate::block::entities::dispenser::DispenserBlockEntity;
+use crate::block::entities::hopper::HopperBlockEntity;
 use pumpkin_data::block_properties::{
     BeeNestLikeProperties, EndRodLikeProperties, Facing, RespawnAnchorLikeProperties,
     SkeletonSkullLikeProperties,
@@ -231,24 +235,44 @@ impl BlockBehaviour for DispenserBlock {
         let powered = block_receives_redstone_power(args.world, args.position)
             || block_receives_redstone_power(args.world, &args.position.up());
 
-        let mut props =
-            DispenserLikeProperties::from_state_id(args.world.get_block_state(args.position).id);
+        let state_id = args.world.get_block_state(args.position).id;
+        let mut props = DispenserLikeProperties::from_state_id(state_id);
+
+        if powered == props.triggered {
+            return;
+        }
+        let Some(powered) = crate::block::blocks::redstone::fire_block_redstone_event(
+            args.world,
+            *args.position,
+            state_id,
+            props.triggered,
+            powered,
+        ) else {
+            return;
+        };
 
         if powered && !props.triggered {
-            args.world
-                .schedule_block_tick(args.block, *args.position, 4, TickPriority::Normal);
             props.triggered = true;
-            args.world.set_block_state(
-                args.position,
-                props.to_state_id(args.block),
-                BlockFlags::NOTIFY_LISTENERS,
-            );
+            if args
+                .world
+                .set_block_state_if(
+                    args.position,
+                    props.to_state_id(args.block),
+                    BlockFlags::NOTIFY_LISTENERS,
+                    |current| current == state_id,
+                )
+                .is_some()
+            {
+                args.world
+                    .schedule_block_tick(args.block, *args.position, 4, TickPriority::Normal);
+            }
         } else if !powered && props.triggered {
             props.triggered = false;
-            args.world.set_block_state(
+            args.world.set_block_state_if(
                 args.position,
                 props.to_state_id(args.block),
                 BlockFlags::NOTIFY_LISTENERS,
+                |current| current == state_id,
             );
         }
     }
@@ -286,18 +310,27 @@ impl BlockBehaviour for DispenserBlock {
     }
 }
 
-impl DispenserBlock {
-    // Velocity values match the vanilla dispenser projectile settings.
-    const DEFAULT_PROJECTILE_POWER: f64 = 1.1;
-    const DEFAULT_PROJECTILE_UNCERTAINTY: f64 = 6.0;
-    const POTION_PROJECTILE_POWER: f64 = 1.375;
-    const POTION_PROJECTILE_UNCERTAINTY: f64 = 3.0;
-    // Fire charges and wind charges share these values.
-    const FIREBALL_PROJECTILE_POWER: f64 = 1.0;
-    const FIREBALL_PROJECTILE_UNCERTAINTY: f64 = 6.666_666_5;
-    const FIREWORK_PROJECTILE_POWER: f64 = 0.5;
-    const FIREWORK_PROJECTILE_UNCERTAINTY: f64 = 1.0;
+const DEFAULT_LAUNCH_VOLUME: f32 = 1.0;
+const DEFAULT_LAUNCH_PITCH: f32 = 1.2;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DispenseResult {
+    Success,
+    Failure,
+    StoppingFailure,
+}
+
+impl From<bool> for DispenseResult {
+    fn from(success: bool) -> Self {
+        if success {
+            Self::Success
+        } else {
+            Self::Failure
+        }
+    }
+}
+
+impl DispenserBlock {
     fn dispense(ctx: &DispenseContext<'_>, dispenser: &DispenserBlockEntity, item: &mut ItemStack) {
         let mut event = crate::plugin::api::events::block::block_dispense::BlockDispenseEvent::new(
             *ctx.position,
@@ -312,99 +345,153 @@ impl DispenserBlock {
             return;
         }
 
-        // Still missing some specific dispenser behavior that you can find here:
-        // https://minecraft.wiki/w/Dispenser#Usage
-        if Self::try_dispense_projectile(ctx, item) {
+        Self::run_behaviors(ctx, dispenser, item);
+    }
+
+    fn run_behaviors(
+        ctx: &DispenseContext<'_>,
+        dispenser: &DispenserBlockEntity,
+        item: &mut ItemStack,
+    ) {
+        let kinds = item
+            .get_data_component::<DispenseBehaviorImpl>()
+            .and_then(|behavior| behavior_kinds(&behavior.behavior))
+            .unwrap_or(&[]);
+        let shoot_config = Self::shoot_config(item);
+        for &kind in kinds {
+            let result = Self::execute(kind, ctx, dispenser, item);
+            if result == DispenseResult::Failure {
+                continue;
+            }
+            if kind == DispenseBehaviorKind::InsertIntoContainer {
+                return;
+            }
+            Self::play_animation(ctx);
+            if result == DispenseResult::Success {
+                Self::play_success_sound(kind, ctx, shoot_config);
+            } else {
+                Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
+            }
             return;
         }
+        Self::play_default_sound(ctx, WorldEvent::SoundDispenserFail);
+        Self::play_animation(ctx);
+    }
 
-        let boats = BoatItem::ids();
-        if boats.contains(&item.item.id) {
-            // Boats
-            if !Self::dispense_boat(ctx, item) {
+    fn execute(
+        kind: DispenseBehaviorKind,
+        ctx: &DispenseContext<'_>,
+        dispenser: &DispenserBlockEntity,
+        item: &mut ItemStack,
+    ) -> DispenseResult {
+        match kind {
+            DispenseBehaviorKind::EquipSulfurCube => {
+                (is_swallowable_item(item) && Self::dispense_sulfur_cube_block(ctx, item)).into()
+            }
+            DispenseBehaviorKind::Equip => Self::dispense_equipment(ctx, item).into(),
+            DispenseBehaviorKind::ChargeRespawnAnchor => {
+                match Self::dispense_glowstone(ctx, item) {
+                    Some(true) => DispenseResult::Success,
+                    Some(false) => DispenseResult::StoppingFailure,
+                    None => DispenseResult::Failure,
+                }
+            }
+            DispenseBehaviorKind::ConvertToMud => {
+                (is_water_bottle(item) && Self::dispense_water_bottle(ctx, dispenser, item)).into()
+            }
+            DispenseBehaviorKind::DropItem => {
                 Self::drop_item(ctx, item);
+                DispenseResult::Success
             }
-        } else if let Some(kind) = MinecartType::from_item(item.item) {
-            // Minecarts
-            if !Self::dispense_minecart(ctx, item, kind) {
-                Self::drop_item(ctx, item);
+            DispenseBehaviorKind::ShootProjectile => {
+                Self::try_dispense_projectile(ctx, item).into()
             }
-        } else if item.item.id == Item::ARMOR_STAND.id {
-            // Armor stands
-            if !Self::dispense_armor_stand(ctx, item) {
-                Self::drop_item(ctx, item);
+            DispenseBehaviorKind::PlaceBoat => Self::dispense_boat(ctx, item).into(),
+            DispenseBehaviorKind::PlaceMinecart => MinecartType::from_item(item.item)
+                .is_some_and(|kind| Self::dispense_minecart(ctx, item, kind))
+                .into(),
+            DispenseBehaviorKind::PlaceArmorStand => {
+                Self::dispense_armor_stand(ctx, item);
+                DispenseResult::Success
             }
-        } else if item.item.id == Item::TNT.id {
-            // TNT
-            Self::dispense_tnt(ctx, item);
-        } else if item.item.id == Item::BUCKET.id {
-            // Empty buckets pick up the fluid in front of the dispenser
-            Self::dispense_empty_bucket(ctx, dispenser, item);
-        } else if FilledBucketItem::ids().contains(&item.item.id) {
-            // Filled buckets place their fluid and any stored mob in front of the dispenser
-            Self::dispense_filled_bucket(ctx, dispenser, item);
-        } else if item.item.id == Item::FLINT_AND_STEEL.id {
-            // Flint and steel prime explosive sulfur cubes, light fires, and prime TNT
-            Self::dispense_flint_and_steel(ctx, item);
-        } else if item.item.id == Item::BONE_MEAL.id {
-            Self::dispense_bone_meal(ctx, item);
-        } else if item.item.id == Item::BRUSH.id {
-            Self::dispense_brush(ctx, item);
-        } else if item.item.id == Item::CHEST.id {
-            Self::dispense_chest(ctx, item);
-        } else if item.item.id == Item::HONEYCOMB.id {
-            // Honeycombs wax copper blocks or drop when facing non-waxable blocks
-            Self::dispense_honeycomb(ctx, item);
-        } else if crate::item::items::spawn_egg::entity_type_from_spawn_egg_stack(item).is_some()
-            && entity_from_egg(item.item.id).is_some()
-        {
-            // Spawn eggs
-            Self::dispense_spawn_egg(ctx, item);
-        } else if item.item.id == Item::SHEARS.id {
-            // Shears harvest full beehives, snip leashes, and shear shearable mobs
-            Self::dispense_shears(ctx, item);
-        } else if item.item.id == Item::GLASS_BOTTLE.id {
-            // Glass bottles fill from water and full beehives
-            if !Self::dispense_glass_bottle(ctx, dispenser, item) {
-                Self::drop_item_with_sound(ctx, item, WorldEvent::SoundDispenserFail);
+            DispenseBehaviorKind::SpawnTnt => Self::dispense_tnt(ctx, item).into(),
+            DispenseBehaviorKind::FillBucket => {
+                Self::dispense_empty_bucket(ctx, dispenser, item).into()
             }
-        } else if is_water_bottle(item) {
-            // Water bottles convert dirt-likes into mud
-            if !Self::dispense_water_bottle(ctx, dispenser, item) {
-                Self::drop_item(ctx, item);
+            DispenseBehaviorKind::EmptyBucket => {
+                Self::dispense_filled_bucket(ctx, dispenser, item).into()
             }
-        } else if item.item.id == Item::GLOWSTONE.id {
-            match Self::dispense_glowstone(ctx, item) {
-                Some(true) => Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense),
-                Some(false) => Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail),
-                None => Self::drop_item(ctx, item),
+            DispenseBehaviorKind::Ignite => Self::dispense_flint_and_steel(ctx, item).into(),
+            DispenseBehaviorKind::GrowPlant => Self::dispense_bone_meal(ctx, item).into(),
+            DispenseBehaviorKind::BrushArmadillo => Self::dispense_brush(ctx, item).into(),
+            DispenseBehaviorKind::EquipChest => Self::dispense_chest(ctx, item).into(),
+            DispenseBehaviorKind::TransformBlock => Self::dispense_honeycomb(ctx, item).into(),
+            DispenseBehaviorKind::SpawnMob => {
+                (crate::item::items::spawn_egg::entity_type_from_spawn_egg_stack(item).is_some()
+                    && entity_from_egg(item.item.id).is_some()
+                    && Self::dispense_spawn_egg(ctx, item))
+                .into()
             }
-        } else if item.item.id == Item::WITHER_SKELETON_SKULL.id {
-            // Placed only when it completes a wither, otherwise worn as a helmet
-            Self::dispense_mob_head(ctx, item, &Block::WITHER_SKELETON_SKULL);
-        } else if item.item.id == Item::CARVED_PUMPKIN.id {
-            // Placed only when it completes a golem, otherwise worn as a helmet
-            Self::dispense_mob_head(ctx, item, &Block::CARVED_PUMPKIN);
-        } else if Block::from_item_id(item.item.id)
-            .is_some_and(|block| block.has_tag(&tag::Block::MINECRAFT_SHULKER_BOXES))
-        {
-            // Shulker boxes place themselves
-            if !Self::dispense_shulker_box(ctx, item) {
-                Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
+            DispenseBehaviorKind::Shear => Self::dispense_shears(ctx, item).into(),
+            DispenseBehaviorKind::FillBottle => {
+                Self::dispense_glass_bottle(ctx, dispenser, item).into()
             }
-        } else if Self::dispense_equipment(ctx, item) {
-            // Armor, elytra, heads, saddles, horse/wolf armor and llama carpets
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else if is_swallowable_item(item) {
-            if Self::dispense_sulfur_cube_block(ctx, item) {
-                Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-            } else {
-                Self::drop_item(ctx, item);
+            DispenseBehaviorKind::SpawnGolemFromCarvedPumpkin => {
+                Self::dispense_mob_head(ctx, item, &Block::CARVED_PUMPKIN).into()
             }
-        } else {
-            // Default / Drop
-            Self::drop_item(ctx, item);
+            DispenseBehaviorKind::SpawnWitherFromWitherSkeletonSkull => {
+                Self::dispense_mob_head(ctx, item, &Block::WITHER_SKELETON_SKULL).into()
+            }
+            DispenseBehaviorKind::PlaceBlock => Self::dispense_shulker_box(ctx, item).into(),
+            DispenseBehaviorKind::InsertIntoContainer => {
+                Self::insert_into_container(ctx, dispenser, item)
+            }
         }
+    }
+
+    fn play_success_sound(
+        kind: DispenseBehaviorKind,
+        ctx: &DispenseContext<'_>,
+        shoot_config: &ShootProjectile,
+    ) {
+        match kind {
+            DispenseBehaviorKind::ShootProjectile => Self::play_launch_sound(ctx, shoot_config),
+            DispenseBehaviorKind::Ignite => {
+                let pitch = rand::rng().random::<f32>() * 0.4 + 0.8;
+                ctx.world.play_sound_fine(
+                    Sound::ItemFlintandsteelUse,
+                    SoundCategory::Blocks,
+                    &Self::target_position(ctx).to_centered_f64(),
+                    1.0,
+                    pitch,
+                );
+            }
+            DispenseBehaviorKind::FillBottle => Self::play_fill_bottle_success(ctx),
+            _ => Self::play_default_sound(ctx, WorldEvent::SoundDispenserDispense),
+        }
+    }
+
+    fn insert_into_container(
+        ctx: &DispenseContext<'_>,
+        dispenser: &DispenserBlockEntity,
+        item: &mut ItemStack,
+    ) -> DispenseResult {
+        let Some(container) =
+            HopperBlockEntity::get_container_at(ctx.world, &Self::target_position(ctx))
+        else {
+            return DispenseResult::Failure;
+        };
+        let remaining = HopperBlockEntity::add_item(
+            Some(dispenser),
+            container.as_ref(),
+            item.copy_with_count(1),
+            Some(ctx.facing.to_block_direction().opposite()),
+        );
+        if !remaining.is_empty() {
+            return DispenseResult::StoppingFailure;
+        }
+        item.decrement(1);
+        DispenseResult::Success
     }
 
     fn try_dispense_projectile(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -413,6 +500,8 @@ impl DispenserBlock {
             Self::fire_arrow(ctx, item);
         } else if id == Item::SNOWBALL.id {
             Self::dispense_snowball(ctx, item);
+        } else if id == Item::ICE_BALL.id {
+            Self::dispense_ice_ball(ctx, item);
         } else if id == Item::EGG.id || id == Item::BLUE_EGG.id || id == Item::BROWN_EGG.id {
             Self::dispense_egg(ctx, item);
         } else if id == Item::SPLASH_POTION.id {
@@ -433,40 +522,66 @@ impl DispenserBlock {
         true
     }
 
-    // Vanilla default `DispenseConfig` position: 0.7 blocks out, 0.1 up.
-    fn projectile_spawn_position(ctx: &DispenseContext<'_>) -> Vector3<f64> {
-        ctx.position
-            .to_centered_f64()
-            .add(&(to_normal(ctx.facing) * 0.7))
-            .add(&Vector3::new(0.0, 0.1, 0.0))
+    pub(crate) fn shoot_config(item: &ItemStack) -> &'static ShootProjectile {
+        item.get_data_component::<DispenseBehaviorImpl>()
+            .and_then(|behavior| shoot_projectile(&behavior.behavior))
+            .unwrap_or(&DEFAULT_PROJECTILE)
     }
 
-    // Fire charge and wind charge `DispenseConfig` position: 1 block out.
-    fn charge_spawn_position(ctx: &DispenseContext<'_>) -> Vector3<f64> {
-        ctx.position.to_centered_f64().add(&to_normal(ctx.facing))
+    fn dispense_position(ctx: &DispenseContext<'_>, config: &ShootProjectile) -> Vector3<f64> {
+        let [x, y, z] = config.offset;
+        let facing = to_normal(ctx.facing);
+        ctx.position.to_centered_f64().add(&Vector3::new(
+            config.scale * facing.x + x,
+            config.scale * facing.y + y,
+            config.scale * facing.z + z,
+        ))
     }
 
     fn launch_thrown(
         ctx: &DispenseContext<'_>,
         thrown: &ThrownItemEntity,
-        power: f64,
-        uncertainty: f64,
+        config: &ShootProjectile,
     ) {
         let facing = to_normal(ctx.facing);
-        thrown.set_velocity(facing.x, facing.y, facing.z, power, uncertainty);
+        thrown.set_velocity(
+            facing.x,
+            facing.y,
+            facing.z,
+            f64::from(config.power),
+            f64::from(config.uncertainty),
+        );
     }
 
-    fn finish_projectile_launch(
-        ctx: &DispenseContext<'_>,
-        projectile: Arc<dyn EntityBase>,
-        launch_event: WorldEvent,
-    ) {
-        ctx.world.spawn_entity(projectile);
-        Self::play_dispense_effects(ctx, launch_event);
+    fn play_launch_sound(ctx: &DispenseContext<'_>, config: &ShootProjectile) {
+        let position = ctx
+            .position
+            .to_centered_f64()
+            .add(&(to_normal(ctx.facing) * 0.5));
+        let mut random = RandomGenerator::Xoroshiro(Xoroshiro::from_seed(get_seed()));
+        let (sound, volume, pitch) = config.sound.as_ref().map_or(
+            (
+                Sound::BlockDispenserLaunch,
+                DEFAULT_LAUNCH_VOLUME,
+                DEFAULT_LAUNCH_PITCH,
+            ),
+            |sound| {
+                (
+                    sound.sound,
+                    sound.volume.get(&mut random),
+                    sound.pitch.get(&mut random),
+                )
+            },
+        );
+        ctx.world
+            .play_sound_fine(sound, SoundCategory::Blocks, &position, volume, pitch);
     }
 
-    fn play_dispense_effects(ctx: &DispenseContext<'_>, sound_event: WorldEvent) {
+    fn play_default_sound(ctx: &DispenseContext<'_>, sound_event: WorldEvent) {
         ctx.world.sync_world_event(sound_event, *ctx.position, 0);
+    }
+
+    fn play_animation(ctx: &DispenseContext<'_>) {
         ctx.world.sync_world_event(
             WorldEvent::ParticlesShootSmoke,
             *ctx.position,
@@ -475,12 +590,13 @@ impl DispenserBlock {
     }
 
     fn fire_arrow(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let projectile = item.split(1);
 
         let facing = to_normal(ctx.facing);
         let arrow_entity = Entity::new(
             ctx.world.clone(),
-            Self::projectile_spawn_position(ctx),
+            Self::dispense_position(ctx, config),
             ArrowEntity::entity_type_for_item(projectile.item),
         );
         let arrow =
@@ -491,15 +607,11 @@ impl DispenserBlock {
             facing.x,
             facing.y,
             facing.z,
-            Self::DEFAULT_PROJECTILE_POWER,
-            Self::DEFAULT_PROJECTILE_UNCERTAINTY,
+            f64::from(config.power),
+            f64::from(config.uncertainty),
         );
 
-        Self::finish_projectile_launch(
-            ctx,
-            Arc::new(arrow),
-            WorldEvent::SoundDispenserProjectileLaunch,
-        );
+        ctx.world.spawn_entity(Arc::new(arrow));
     }
 
     fn target_position(ctx: &DispenseContext<'_>) -> BlockPos {
@@ -552,13 +664,10 @@ impl DispenserBlock {
         let boat = Arc::new(BoatEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(&dispensed, boat.as_ref(), None);
         ctx.world.spawn_entity(boat);
-
-        ctx.world
-            .sync_world_event(WorldEvent::SoundDispenserDispense, *ctx.position, 0);
         true
     }
 
-    fn dispense_armor_stand(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
+    fn dispense_armor_stand(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
         let target = Self::target_position(ctx);
         let spawn_pos = target.to_f64();
         let dimensions = EntityDimensions::new(
@@ -567,7 +676,7 @@ impl DispenserBlock {
             EntityType::ARMOR_STAND.eye_height,
         );
         if !Self::has_room_for(ctx, spawn_pos, &dimensions) {
-            return false;
+            return;
         }
 
         let dispensed = item.split(1);
@@ -575,18 +684,16 @@ impl DispenserBlock {
         let entity = Entity::new(ctx.world.clone(), spawn_pos, &EntityType::ARMOR_STAND);
         entity.set_rotation(facing.x.atan2(facing.z) as f32 * 57.295_776, 0.0);
 
-        ctx.world.play_sound(
-            Sound::EntityArmorStandPlace,
-            SoundCategory::Blocks,
-            &spawn_pos,
-        );
         let armor_stand = Arc::new(ArmorStandEntity::new(entity));
         crate::item::items::spawn_egg::apply_entity_variant(&dispensed, armor_stand.as_ref(), None);
         ctx.world.spawn_entity(armor_stand);
-
-        ctx.world
-            .sync_world_event(WorldEvent::SoundDispenserDispense, *ctx.position, 0);
-        true
+        ctx.world.play_sound_fine(
+            Sound::EntityArmorStandPlace,
+            SoundCategory::Blocks,
+            &spawn_pos,
+            0.75,
+            0.8,
+        );
     }
 
     fn dispense_sulfur_cube_block(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -603,16 +710,9 @@ impl DispenserBlock {
         false
     }
 
-    fn dispense_tnt(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        // Vanilla keeps the item and plays the fail click when TNT is disabled.
+    fn dispense_tnt(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         if !ctx.world.level_info.load().game_rules.tnt_explodes {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
-            return;
-        }
-
-        if Self::dispense_sulfur_cube_block(ctx, item) {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-            return;
+            return false;
         }
 
         let _ = item.split(1);
@@ -625,15 +725,14 @@ impl DispenserBlock {
             .play_sound(Sound::EntityTntPrimed, SoundCategory::Blocks, &spawn_pos);
         ctx.world
             .emit_game_event(GameEvent::EntityPlace.name(), target.to_centered_f64());
-
-        Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
+        true
     }
 
-    fn dispense_spawn_egg(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+    fn dispense_spawn_egg(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let Some(entity_type) =
             crate::item::items::spawn_egg::entity_type_from_spawn_egg_stack(item)
         else {
-            return;
+            return false;
         };
 
         let spawn_pos = Self::target_position(ctx).to_f64();
@@ -650,110 +749,92 @@ impl DispenserBlock {
             None,
         );
 
-        // Vanilla SpawnEggItemBehavior keeps the egg when nothing spawned.
-        if ctx
+        if !ctx
             .world
             .spawn_creature(mob, CreatureSpawnReason::DispenseEgg, None)
         {
-            item.decrement(1);
+            return false;
         }
-
-        ctx.world
-            .sync_world_event(WorldEvent::SoundDispenserDispense, *ctx.position, 0);
+        item.decrement(1);
+        true
     }
 
     fn dispense_snowball(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        let _ = item.split(1);
-        let entity = Entity::new(
-            ctx.world.clone(),
-            Self::projectile_spawn_position(ctx),
-            &EntityType::SNOWBALL,
-        );
-        let snowball = SnowballEntity::new(entity);
-        Self::launch_thrown(
-            ctx,
-            &snowball.thrown,
-            Self::DEFAULT_PROJECTILE_POWER,
-            Self::DEFAULT_PROJECTILE_UNCERTAINTY,
-        );
-        Self::finish_projectile_launch(
-            ctx,
-            Arc::new(snowball),
-            WorldEvent::SoundDispenserProjectileLaunch,
-        );
-    }
-
-    fn dispense_egg(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let projectile = item.split(1);
         let entity = Entity::new(
             ctx.world.clone(),
-            Self::projectile_spawn_position(ctx),
+            Self::dispense_position(ctx, config),
+            &EntityType::SNOWBALL,
+        );
+        let snowball = SnowballEntity::new(entity);
+        snowball.set_item_stack(projectile);
+        Self::launch_thrown(ctx, &snowball.thrown, config);
+        ctx.world.spawn_entity(Arc::new(snowball));
+    }
+
+    fn dispense_ice_ball(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
+        let projectile = item.split(1);
+        let entity = Entity::new(
+            ctx.world.clone(),
+            Self::dispense_position(ctx, config),
+            &EntityType::ICE_BALL,
+        );
+        let ice_ball = IceBallEntity::new(entity);
+        ice_ball.set_item_stack(projectile);
+        Self::launch_thrown(ctx, &ice_ball.thrown, config);
+        ctx.world.spawn_entity(Arc::new(ice_ball));
+    }
+
+    fn dispense_egg(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
+        let projectile = item.split(1);
+        let entity = Entity::new(
+            ctx.world.clone(),
+            Self::dispense_position(ctx, config),
             &EntityType::EGG,
         );
         let egg = EggEntity::new(entity);
         egg.set_item_stack(projectile);
-        Self::launch_thrown(
-            ctx,
-            &egg.thrown,
-            Self::DEFAULT_PROJECTILE_POWER,
-            Self::DEFAULT_PROJECTILE_UNCERTAINTY,
-        );
-        Self::finish_projectile_launch(
-            ctx,
-            Arc::new(egg),
-            WorldEvent::SoundDispenserProjectileLaunch,
-        );
+        Self::launch_thrown(ctx, &egg.thrown, config);
+        ctx.world.spawn_entity(Arc::new(egg));
     }
 
     fn dispense_splash_potion(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let projectile = item.split(1);
         let entity = Entity::new(
             ctx.world.clone(),
-            Self::projectile_spawn_position(ctx),
+            Self::dispense_position(ctx, config),
             &EntityType::SPLASH_POTION,
         );
         let potion = SplashPotionEntity::new(entity);
         potion.set_item_stack(projectile);
-        Self::launch_thrown(
-            ctx,
-            &potion.thrown,
-            Self::POTION_PROJECTILE_POWER,
-            Self::POTION_PROJECTILE_UNCERTAINTY,
-        );
-        Self::finish_projectile_launch(
-            ctx,
-            Arc::new(potion),
-            WorldEvent::SoundDispenserProjectileLaunch,
-        );
+        Self::launch_thrown(ctx, &potion.thrown, config);
+        ctx.world.spawn_entity(Arc::new(potion));
     }
 
     fn dispense_lingering_potion(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let projectile = item.split(1);
         let entity = Entity::new(
             ctx.world.clone(),
-            Self::projectile_spawn_position(ctx),
+            Self::dispense_position(ctx, config),
             &EntityType::LINGERING_POTION,
         );
         let potion = LingeringPotionEntity::new(entity);
         potion.set_item_stack(projectile);
-        Self::launch_thrown(
-            ctx,
-            &potion.thrown,
-            Self::POTION_PROJECTILE_POWER,
-            Self::POTION_PROJECTILE_UNCERTAINTY,
-        );
-        Self::finish_projectile_launch(
-            ctx,
-            Arc::new(potion),
-            WorldEvent::SoundDispenserProjectileLaunch,
-        );
+        Self::launch_thrown(ctx, &potion.thrown, config);
+        ctx.world.spawn_entity(Arc::new(potion));
     }
 
     fn dispense_fire_charge(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let _ = item.split(1);
         let entity = Entity::new(
             ctx.world.clone(),
-            Self::charge_spawn_position(ctx),
+            Self::dispense_position(ctx, config),
             &EntityType::SMALL_FIREBALL,
         );
         let fireball = SmallFireballEntity::new(entity);
@@ -765,14 +846,15 @@ impl DispenserBlock {
         )
         .normalize();
         fireball.thrown.assign_directional_movement(dir);
-        Self::finish_projectile_launch(ctx, Arc::new(fireball), WorldEvent::SoundBlazeFireball);
+        ctx.world.spawn_entity(Arc::new(fireball));
     }
 
     fn dispense_wind_charge(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let _ = item.split(1);
         let entity = Entity::new(
             ctx.world.clone(),
-            Self::charge_spawn_position(ctx),
+            Self::dispense_position(ctx, config),
             &EntityType::WIND_CHARGE,
         );
         let thrown = ThrownItemEntity {
@@ -780,34 +862,27 @@ impl DispenserBlock {
             owner: ProjectileOwner::none(),
             gravity: WIND_CHARGE_GRAVITY,
         };
-        Self::launch_thrown(
-            ctx,
-            &thrown,
-            Self::FIREBALL_PROJECTILE_POWER,
-            Self::FIREBALL_PROJECTILE_UNCERTAINTY,
-        );
-        Self::finish_projectile_launch(
-            ctx,
-            Arc::new(WindChargeEntity::new_normal(thrown)),
-            WorldEvent::SoundWindChargeShoot,
-        );
+        Self::launch_thrown(ctx, &thrown, config);
+        ctx.world
+            .spawn_entity(Arc::new(WindChargeEntity::new_normal(thrown)));
     }
 
     fn dispense_firework_rocket(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let launched_stack = item.split(1);
         let facing = to_normal(ctx.facing);
-        // Vanilla `getEntityJustOutsideOfBlockPos`.
-        let position = ctx
-            .position
-            .to_centered_f64()
-            .add(&(facing * 0.500_009_999_999_747_4));
-        let entity = Entity::new(ctx.world.clone(), position, &EntityType::FIREWORK_ROCKET);
+        let entity = Entity::new(
+            ctx.world.clone(),
+            Self::dispense_position(ctx, config),
+            &EntityType::FIREWORK_ROCKET,
+        );
         let rocket = FireworkRocketEntity::new_with_stack(entity, launched_stack);
         rocket.set_shot_at_angle(true);
 
         // `FireworkRocketEntity` does not expose its inner projectile, so replicate
         // `ThrownItemEntity::set_velocity` here.
-        let deviation = 0.017_227_5 * Self::FIREWORK_PROJECTILE_UNCERTAINTY;
+        let deviation = 0.017_227_5 * f64::from(config.uncertainty);
+        let power = f64::from(config.power);
         let velocity = Vector3::new(facing.x, facing.y, facing.z)
             .normalize()
             .add_raw(
@@ -815,11 +890,7 @@ impl DispenserBlock {
                 triangle(&mut rng(), 0.0, deviation),
                 triangle(&mut rng(), 0.0, deviation),
             )
-            .multiply(
-                Self::FIREWORK_PROJECTILE_POWER,
-                Self::FIREWORK_PROJECTILE_POWER,
-                Self::FIREWORK_PROJECTILE_POWER,
-            );
+            .multiply(power, power, power);
         let rocket_entity = rocket.get_entity();
         rocket_entity.set_velocity(velocity);
         rocket_entity.set_rotation(
@@ -827,22 +898,21 @@ impl DispenserBlock {
             velocity.y.atan2(velocity.horizontal_length()) as f32 * 57.295_776,
         );
 
-        Self::finish_projectile_launch(ctx, Arc::new(rocket), WorldEvent::SoundFireworkShoot);
+        ctx.world.spawn_entity(Arc::new(rocket));
     }
 
     fn dispense_empty_bucket(
         ctx: &DispenseContext<'_>,
         dispenser: &DispenserBlockEntity,
         item: &mut ItemStack,
-    ) {
+    ) -> bool {
         let front = Self::target_position(ctx);
         let Some(filled) = try_pickup_fluid_at(ctx.world, front) else {
-            Self::drop_item(ctx, item);
-            return;
+            return false;
         };
 
         Self::consume_with_remainder(ctx, dispenser, item, ItemStack::new(1, filled));
-        Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
+        true
     }
 
     /// Places `stack` into the first empty slot, returning it back if every slot is occupied.
@@ -870,18 +940,17 @@ impl DispenserBlock {
         ctx: &DispenseContext<'_>,
         dispenser: &DispenserBlockEntity,
         item: &mut ItemStack,
-    ) {
-        if dispense_filled_bucket_at(
+    ) -> bool {
+        if !dispense_filled_bucket_at(
             ctx.world,
             *ctx.position,
             ctx.facing.to_block_direction(),
             item,
         ) {
-            Self::consume_with_remainder(ctx, dispenser, item, ItemStack::new(1, &Item::BUCKET));
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else {
-            Self::drop_item(ctx, item);
+            return false;
         }
+        Self::consume_with_remainder(ctx, dispenser, item, ItemStack::new(1, &Item::BUCKET));
+        true
     }
 
     fn try_ignite_explosive_entities(world: &Arc<World>, pos: &BlockPos) -> bool {
@@ -898,7 +967,7 @@ impl DispenserBlock {
         false
     }
 
-    fn dispense_flint_and_steel(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+    fn dispense_flint_and_steel(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let front = Self::target_position(ctx);
         let front_block = ctx.world.get_block(&front);
 
@@ -921,26 +990,23 @@ impl DispenserBlock {
         if ignited {
             // `damage_item` already consumes the tool from the stack when it breaks.
             let _ = item.damage_item(1);
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
         }
+        ignited
     }
 
-    fn dispense_bone_meal(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+    fn dispense_bone_meal(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target = Self::target_position(ctx);
-        if BoneMealItem::grow_crop(item, ctx.world, &target)
-            || BoneMealItem::grow_water_plant(item, ctx.world, &target, None)
+        if !BoneMealItem::grow_crop(item, ctx.world, &target)
+            && !BoneMealItem::grow_water_plant(item, ctx.world, &target, None)
         {
-            ctx.world
-                .sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, target, 15);
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
+            return false;
         }
+        ctx.world
+            .sync_world_event(WorldEvent::ParticlesAndSoundPlantGrowth, target, 15);
+        true
     }
 
-    fn dispense_brush(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+    fn dispense_brush(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let target_box = BoundingBox::from_block(&Self::target_position(ctx));
         for entity in ctx.world.get_entities_at_box(&target_box) {
             if entity.is_spectator() {
@@ -951,35 +1017,43 @@ impl DispenserBlock {
             };
             if armadillo.brush_off_scute(None, item) {
                 let _ = item.damage_item(BRUSH_DURABILITY_COST);
-                Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-                return;
+                return true;
             }
         }
-        Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
+        false
     }
 
-    fn dispense_chest(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        let target_box = BoundingBox::from_block(&Self::target_position(ctx));
-        for entity in ctx.world.get_entities_at_box(&target_box) {
-            if try_equip_dispenser_chest(entity.as_ref()) {
+    fn dispense_chest(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
+        let target = Self::target_position(ctx);
+        for entity in ctx
+            .world
+            .get_entities_at_box(&BoundingBox::from_block(&target))
+        {
+            if let Some(sound) = try_equip_dispenser_chest(entity.as_ref()) {
+                let mut random = rng();
+                let pitch = (random.random::<f32>() - random.random::<f32>()).mul_add(0.2, 1.0);
+                ctx.world.play_sound_fine(
+                    sound,
+                    SoundCategory::Blocks,
+                    &target.to_centered_f64(),
+                    1.0,
+                    pitch,
+                );
                 item.decrement(1);
-                Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-                return;
+                return true;
             }
         }
-        Self::drop_item(ctx, item);
+        false
     }
 
-    fn dispense_honeycomb(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+    fn dispense_honeycomb(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
         let front = Self::target_position(ctx);
         let front_block = ctx.world.get_block(&front);
-
-        if try_wax_block(ctx.world, None, front, front_block) {
-            item.decrement(1);
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else {
-            Self::drop_item(ctx, item);
+        if !try_wax_block(ctx.world, None, front, front_block) {
+            return false;
         }
+        item.decrement(1);
+        true
     }
 
     /// Vanilla `MinecartDispenseItemBehavior.execute`.
@@ -1025,19 +1099,16 @@ impl DispenserBlock {
             None,
         ));
         ctx.world.spawn_entity(minecart);
-
-        Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
         true
     }
 
-    fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        if Self::shear_beehive(ctx, item) || Self::shear_entity_in_front(ctx, item) {
-            // `damage_item` already consumes the tool from the stack when it breaks.
-            let _ = item.damage_item(1);
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
+    fn dispense_shears(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
+        if !Self::shear_beehive(ctx, item) && !Self::shear_entity_in_front(ctx, item) {
+            return false;
         }
+        // `damage_item` already consumes the tool from the stack when it breaks.
+        let _ = item.damage_item(1);
+        true
     }
 
     fn shear_beehive(ctx: &DispenseContext<'_>, tool: &ItemStack) -> bool {
@@ -1160,18 +1231,30 @@ impl DispenserBlock {
                 item,
                 ItemStack::new(1, &Item::HONEY_BOTTLE),
             );
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
             return true;
         }
 
         let fluid = ctx.world.get_fluid(&target);
         if fluid.matches_type(&Fluid::WATER) {
             Self::consume_with_remainder(ctx, dispenser, item, water_bottle());
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
             return true;
         }
 
         false
+    }
+
+    fn play_fill_bottle_success(ctx: &DispenseContext<'_>) {
+        let position = ctx
+            .position
+            .to_centered_f64()
+            .add(&(to_normal(ctx.facing) * 0.5));
+        ctx.world.play_sound_fine(
+            Sound::ItemBottleFill,
+            SoundCategory::Blocks,
+            &position,
+            1.0,
+            1.0,
+        );
     }
 
     fn dispense_water_bottle(
@@ -1203,7 +1286,6 @@ impl DispenserBlock {
             .set_block_state(&target, Block::MUD.default_state.id, BlockFlags::NOTIFY_ALL);
 
         Self::consume_with_remainder(ctx, dispenser, item, ItemStack::new(1, &Item::GLASS_BOTTLE));
-        Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
         true
     }
 
@@ -1235,28 +1317,24 @@ impl DispenserBlock {
     }
 
     fn dispense_experience_bottle(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
+        let config = Self::shoot_config(item);
         let projectile = item.split(1);
         let entity = Entity::new(
             ctx.world.clone(),
-            Self::projectile_spawn_position(ctx),
+            Self::dispense_position(ctx, config),
             &EntityType::EXPERIENCE_BOTTLE,
         );
         let bottle = ExperienceBottleEntity::new(entity);
         bottle.set_item_stack(projectile);
-        Self::launch_thrown(
-            ctx,
-            &bottle.thrown,
-            Self::POTION_PROJECTILE_POWER,
-            Self::POTION_PROJECTILE_UNCERTAINTY,
-        );
-        Self::finish_projectile_launch(
-            ctx,
-            Arc::new(bottle),
-            WorldEvent::SoundDispenserProjectileLaunch,
-        );
+        Self::launch_thrown(ctx, &bottle.thrown, config);
+        ctx.world.spawn_entity(Arc::new(bottle));
     }
 
-    fn dispense_mob_head(ctx: &DispenseContext<'_>, item: &mut ItemStack, block: &'static Block) {
+    fn dispense_mob_head(
+        ctx: &DispenseContext<'_>,
+        item: &mut ItemStack,
+        block: &'static Block,
+    ) -> bool {
         let target = Self::target_position(ctx);
 
         let summons_mob = ctx.world.get_block_state(&target).is_air()
@@ -1266,24 +1344,21 @@ impl DispenserBlock {
                 can_spawn_golem(ctx.world, &target)
             };
 
-        if summons_mob {
-            let state_id = if block == &Block::WITHER_SKELETON_SKULL {
-                let mut props = SkeletonSkullLikeProperties::default(block);
-                props.rotation = to_rotation16(ctx.facing);
-                props.to_state_id(block)
-            } else {
-                block.default_state.id
-            };
-
-            let _ = item.split(1);
-            ctx.world
-                .set_block_state(&target, state_id, BlockFlags::NOTIFY_ALL);
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else if Self::dispense_equipment(ctx, item) {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
-        } else {
-            Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserFail);
+        if !summons_mob {
+            return false;
         }
+        let state_id = if block == &Block::WITHER_SKELETON_SKULL {
+            let mut props = SkeletonSkullLikeProperties::default(block);
+            props.rotation = to_rotation16(ctx.facing);
+            props.to_state_id(block)
+        } else {
+            block.default_state.id
+        };
+
+        let _ = item.split(1);
+        ctx.world
+            .set_block_state(&target, state_id, BlockFlags::NOTIFY_ALL);
+        true
     }
 
     fn dispense_shulker_box(ctx: &DispenseContext<'_>, item: &mut ItemStack) -> bool {
@@ -1309,7 +1384,6 @@ impl DispenserBlock {
         if let Some(block_entity) = ctx.world.get_block_entity(&target) {
             block_entity.apply_item_components(&placed);
         }
-        Self::play_dispense_effects(ctx, WorldEvent::SoundDispenserDispense);
 
         true
     }
@@ -1378,13 +1452,16 @@ impl DispenserBlock {
                     .store(true, std::sync::atomic::Ordering::Relaxed);
                 match mob.get_equip_sound(slot) {
                     Some(sound) => ctx.world.play_sound(sound, SoundCategory::Neutral, &pos),
-                    None => ctx
-                        .world
-                        .play_sound_event(&equip_sound, SoundCategory::Blocks, &pos),
+                    None => {
+                        if let Some(equip_sound) = &equip_sound {
+                            ctx.world
+                                .play_sound_event(equip_sound, SoundCategory::Blocks, &pos);
+                        }
+                    }
                 }
-            } else {
+            } else if let Some(equip_sound) = &equip_sound {
                 ctx.world
-                    .play_sound_event(&equip_sound, SoundCategory::Blocks, &pos);
+                    .play_sound_event(equip_sound, SoundCategory::Blocks, &pos);
             }
 
             return true;
@@ -1413,13 +1490,8 @@ impl DispenserBlock {
     }
 
     fn drop_item(ctx: &DispenseContext<'_>, item: &mut ItemStack) {
-        Self::drop_item_with_sound(ctx, item, WorldEvent::SoundDispenserDispense);
-    }
-
-    fn drop_item_with_sound(ctx: &DispenseContext<'_>, item: &mut ItemStack, sound: WorldEvent) {
         let drop_item = item.split(1);
         Self::eject_item(ctx, drop_item);
-        Self::play_dispense_effects(ctx, sound);
     }
 
     fn eject_item(ctx: &DispenseContext<'_>, stack: ItemStack) {

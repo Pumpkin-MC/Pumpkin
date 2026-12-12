@@ -700,6 +700,13 @@ impl ArrowEntity {
                     living.set_arrow_count(living.get_arrow_count() + 1);
                 }
                 self.do_knockback(living);
+                crate::enchantment::EnchantmentHelper::on_post_attack_with_item_source(
+                    target.as_ref(),
+                    self.get_weapon_item().as_ref(),
+                    Some(owner.as_deref().unwrap_or(self)),
+                    Some(self),
+                    DamageType::ARROW,
+                );
                 self.do_post_hurt_effects(living);
                 if let Some(hit_player) = target.get_player()
                     && let Some(shooter) = self.owner.get_player(&world)
