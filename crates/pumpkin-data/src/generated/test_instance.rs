@@ -267,6 +267,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:furnace_returns_empty_bucket_from_lava_bucket_fuel" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/furnace_returns_empty_bucket_from_lava_bucket_fuel.json"
         )),
+        "pumpkin:ghast_dies_to_reflected_fireball" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/ghast_dies_to_reflected_fireball.json"
+        )),
         "pumpkin:goat_milking_adult_and_baby" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/goat_milking_adult_and_baby.json"
         )),
@@ -820,6 +823,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:fox_trust_and_breeding_inheritance",
         "pumpkin:furnace_ignites_and_smelts",
         "pumpkin:furnace_returns_empty_bucket_from_lava_bucket_fuel",
+        "pumpkin:ghast_dies_to_reflected_fireball",
         "pumpkin:goat_milking_adult_and_baby",
         "pumpkin:goat_rams_target_with_damage_and_knockback",
         "pumpkin:goat_snaps_horn_on_block",

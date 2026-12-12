@@ -4,6 +4,7 @@ use std::sync::{Arc, Weak};
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::sound::Sound;
+use pumpkin_data::tag::{self, Taggable};
 use pumpkin_data::tracked_data;
 use pumpkin_data::world::WorldEvent;
 use pumpkin_nbt::compound::NbtCompound;
@@ -125,6 +126,11 @@ impl GhastEntity {
     }
 }
 
+fn is_reflected_fireball(source: Option<&dyn EntityBase>, cause: Option<&dyn EntityBase>) -> bool {
+    source.is_some_and(|source| source.get_entity().entity_type == &EntityType::FIREBALL)
+        && cause.is_some_and(|cause| cause.get_player().is_some())
+}
+
 impl Mob for GhastEntity {
     fn is_monster_class(&self) -> bool {
         false
@@ -189,12 +195,39 @@ impl Mob for GhastEntity {
         );
     }
 
-    fn modify_incoming_damage(&self, amount: f32, damage_type: DamageType) -> f32 {
-        if damage_type.id == DamageType::FIREBALL.id {
-            1000.0
-        } else {
-            amount
+    fn mob_is_invulnerable_to(
+        &self,
+        damage_type: &DamageType,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> bool {
+        let entity = self.get_entity();
+        (entity.invulnerable.load(Ordering::Relaxed)
+            && !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_INVULNERABILITY))
+            || (!is_reflected_fireball(source, cause)
+                && entity.is_invulnerable_to(damage_type, cause))
+    }
+
+    fn mob_hurt_server(
+        &self,
+        _amount: f32,
+        damage_type: DamageType,
+        position: Option<Vector3<f64>>,
+        source: Option<&dyn EntityBase>,
+        cause: Option<&dyn EntityBase>,
+    ) -> Option<bool> {
+        if !is_reflected_fireball(source, cause) {
+            return None;
         }
+        self.mob_entity.living_entity.damage_with_context(
+            self,
+            1000.0,
+            damage_type,
+            position,
+            source,
+            cause,
+        );
+        Some(true)
     }
 }
 
