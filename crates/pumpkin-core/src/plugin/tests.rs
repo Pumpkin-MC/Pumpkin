@@ -1231,3 +1231,103 @@ async fn topological_sort_skips_only_the_broken_plugin() {
         )]
     );
 }
+
+struct PreparationTestLoader {
+    ready: Notify,
+    runtime_thread: ThreadId,
+    signature_checks: std::sync::atomic::AtomicUsize,
+}
+
+struct PreparationTestPlugin;
+impl Plugin for PreparationTestPlugin {}
+
+impl PluginLoader for PreparationTestLoader {
+    fn load<'a>(&'a self, path: &'a Path) -> loader::PluginLoadFuture<'a> {
+        Box::pin(async move {
+            assert_ne!(std::thread::current().id(), self.runtime_thread);
+            let name = path.to_str().unwrap();
+            if name == "slow.test" {
+                tokio::time::timeout(Duration::from_secs(5), self.ready.notified())
+                    .await
+                    .unwrap();
+            } else if name == "fast.test" {
+                self.ready.notify_one();
+            } else {
+                return Err(LoaderError::MetadataMissing);
+            }
+            Ok((
+                Arc::new(PreparationTestPlugin) as Arc<dyn Plugin>,
+                PluginMetadata {
+                    name: name.to_owned(),
+                    version: String::new(),
+                    authors: Vec::new(),
+                    description: String::new(),
+                    dependencies: Vec::new(),
+                    permissions: Vec::new(),
+                },
+                Box::new(()) as Box<dyn Any + Send + Sync>,
+            ))
+        })
+    }
+
+    fn can_load(&self, path: &Path) -> bool {
+        path.extension().is_some_and(|ext| ext == "test")
+    }
+
+    fn is_signed(&self, path: &Path) -> bool {
+        self.signature_checks
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        path == Path::new("slow.test")
+    }
+
+    fn unload(&self, _data: Box<dyn Any + Send + Sync>) -> loader::PluginUnloadFuture<'_> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn can_unload(&self) -> bool {
+        true
+    }
+}
+
+#[tokio::test]
+async fn parallel_preparation_keeps_order_errors_and_signature_results() {
+    let loader = Arc::new(PreparationTestLoader {
+        ready: Notify::new(),
+        runtime_thread: std::thread::current().id(),
+        signature_checks: std::sync::atomic::AtomicUsize::new(0),
+    });
+    let paths = ["slow.test", "fast.test", "invalid.test", "unknown.other"];
+    let results: Vec<_> = stream::iter(paths.map(|path| {
+        prepare_plugin(
+            PathBuf::from(path),
+            vec![loader.clone() as Arc<dyn PluginLoader>],
+            |_| true,
+        )
+    }))
+    .buffered(2)
+    .collect()
+    .await;
+    let results: Vec<_> = results.into_iter().map(Result::unwrap).collect();
+    assert_eq!(
+        results
+            .iter()
+            .map(|(path, _)| path.to_str().unwrap())
+            .collect::<Vec<_>>(),
+        paths
+    );
+    let (_, slow, signed) = results[0].1.as_ref().unwrap();
+    assert!(slow.is_ok() && *signed);
+    let (_, fast, signed) = results[1].1.as_ref().unwrap();
+    assert!(fast.is_ok() && !signed);
+    assert!(matches!(
+        results[2].1.as_ref().unwrap().1,
+        Err(LoaderError::MetadataMissing)
+    ));
+    assert!(results[3].1.is_none());
+    assert_eq!(
+        loader
+            .signature_checks
+            .load(std::sync::atomic::Ordering::Relaxed),
+        2
+    );
+}
