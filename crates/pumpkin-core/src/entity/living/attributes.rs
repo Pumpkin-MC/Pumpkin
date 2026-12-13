@@ -9,7 +9,8 @@ use super::LivingEntity;
 use crate::entity::EntityBase;
 use crate::entity::attributes::{AttributeInstance, Modifier, ModifierOperation};
 use crate::plugin::api::events::entity::{
-    AttributeAction, AttributeCause, AttributeItemCause, AttributeMobCause, EntityAttributeChangeEvent,
+    AttributeAction, AttributeCause, AttributeItemCause, AttributeMobCause,
+    EntityAttributeChangeEvent,
 };
 
 impl LivingEntity {
@@ -73,7 +74,11 @@ impl LivingEntity {
         let mut applied = Vec::new();
         for (attr_id, modifier_id) in previous {
             if let Some(attr) = attributes_by_id(attr_id) {
-                if self.remove_attribute_modifier(attr, &modifier_id, AttributeCause::Item(AttributeItemCause::Equipment)) {
+                if self.remove_attribute_modifier(
+                    attr,
+                    &modifier_id,
+                    AttributeCause::Item(AttributeItemCause::Equipment),
+                ) {
                     push_unique_attribute(touched, attr);
                 } else if self.get_attribute_modifier(attr, &modifier_id).is_some() {
                     applied.push((attr_id, modifier_id));
@@ -100,7 +105,11 @@ impl LivingEntity {
                 amount: item_mod.amount,
                 operation,
             };
-            if self.add_attribute_modifier(item_mod.r#type, modifier, AttributeCause::Item(AttributeItemCause::Equipment)) {
+            if self.add_attribute_modifier(
+                item_mod.r#type,
+                modifier,
+                AttributeCause::Item(AttributeItemCause::Equipment),
+            ) {
                 applied.push((item_mod.r#type.id, item_mod.id.to_string()));
                 push_unique_attribute(touched, item_mod.r#type);
             }
@@ -479,7 +488,11 @@ mod tests {
         };
         let speed = &Attributes::MOVEMENT_SPEED;
 
-        assert!(!living.add_attribute_modifier(speed, modifier(), AttributeCause::Mob(AttributeMobCause::Behavior)));
+        assert!(!living.add_attribute_modifier(
+            speed,
+            modifier(),
+            AttributeCause::Mob(AttributeMobCause::Behavior)
+        ));
         assert!(living.get_attribute_modifier(speed, "test:boost").is_none());
 
         assert!(living.add_attribute_modifier(speed, modifier(), AttributeCause::Plugin));
@@ -487,7 +500,11 @@ mod tests {
             living.get_attribute_modifier(speed, "test:boost"),
             Some((0.5, ModifierOperation::Add))
         );
-        assert!(!living.remove_attribute_modifier(speed, "test:boost", AttributeCause::Mob(AttributeMobCause::Behavior)));
+        assert!(!living.remove_attribute_modifier(
+            speed,
+            "test:boost",
+            AttributeCause::Mob(AttributeMobCause::Behavior)
+        ));
         assert!(living.get_attribute_modifier(speed, "test:boost").is_some());
         assert!(living.remove_attribute_modifier(speed, "test:boost", AttributeCause::Plugin));
         assert!(living.get_attribute_modifier(speed, "test:boost").is_none());
@@ -495,7 +512,7 @@ mod tests {
         assert!(living.set_attribute_base(&Attributes::MAX_HEALTH, 20.0, AttributeCause::Command));
         assert_eq!(
             living.get_attribute_base(&Attributes::MAX_HEALTH).to_bits(),
-            7.0_f64.to_bits()
+            7.0f64.to_bits()
         );
         server.shutdown().await;
         Ok(())

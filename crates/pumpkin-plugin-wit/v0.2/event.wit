@@ -773,36 +773,76 @@ interface event {
         cleared,
     }
 
-    /// Why the effect changes.
-    enum effect-cause {
-        area-effect-cloud,
-        arrow,
-        attack,
-        axolotl,
-        beacon,
-        bell,
-        block,
+    /// Why the effect changes, grouped by where it comes from.
+    variant effect-cause {
+        potion(effect-potion-cause),
+        item(effect-item-cause),
+        block(effect-block-cause),
+        mob(effect-mob-cause),
         command,
-        conduit,
-        conversion,
+        /// Effects removed on death.
         death,
-        dolphin,
+        /// An enchantment effect.
         enchantment,
+        /// The effect ran out.
         expiration,
-        food,
-        illusion,
-        milk,
-        mob-area,
-        nautilus,
+        /// Bad omen turning into a raid or trial omen.
         omen,
         plugin,
-        potion-drink,
-        potion-splash,
+        /// Hero of the village after a won raid.
         raid,
-        spider-spawn,
-        totem,
-        villager-trade,
         unknown,
+    }
+
+    /// A potion reaching the entity.
+    enum effect-potion-cause {
+        drink,
+        splash,
+        /// Standing in a lingering potion cloud.
+        area-effect-cloud,
+        /// Hit by a tipped or spectral arrow.
+        arrow,
+    }
+
+    /// An item being used up.
+    enum effect-item-cause {
+        /// Eating or drinking something that is not a potion.
+        food,
+        milk,
+        /// A totem of undying.
+        totem,
+    }
+
+    /// A block or block entity.
+    enum effect-block-cause {
+        beacon,
+        /// A bell revealing raiders.
+        bell,
+        conduit,
+        /// Touching a block, e.g. a wither rose, eyeblossom or noxious gas.
+        contact,
+    }
+
+    /// Another mob, or the entity's own mob behaviour.
+    enum effect-mob-cause {
+        /// An attack, sting or bullet.
+        attack,
+        /// An area effect, e.g. elder guardian fatigue or warden darkness.
+        area,
+        /// An axolotl playing dead or rewarding its helper.
+        axolotl,
+        /// A mob converting or being cured.
+        conversion,
+        /// A dolphin's grace.
+        dolphin,
+        /// An illusioner's spell.
+        illusion,
+        /// A nautilus' breath.
+        nautilus,
+        /// Effects a spider spawns with.
+        spider-spawn,
+        /// A villager levelling up after a trade.
+        villager-trade,
     }
 
     /// Fired before a status effect is added, changed or removed.
@@ -834,25 +874,35 @@ interface event {
         remove-modifier,
     }
 
-    /// Why the attribute changes.
-    enum attribute-cause {
-        /// A foal inheriting its parents' stats.
-        breed,
+    /// Why the attribute changes, grouped by where it comes from.
+    variant attribute-cause {
+        item(attribute-item-cause),
+        mob(attribute-mob-cause),
         command,
         /// A status effect starting or ending.
         effect,
-        /// An enchantment, e.g. efficiency on the held tool.
-        enchantment,
-        /// An item put on or taken off.
-        equipment,
-        /// A mob's own behaviour, e.g. an angry enderman or a drinking witch.
-        mob,
         plugin,
-        /// Random stats or bonuses rolled when a mob spawns.
-        spawn,
         /// Starting or stopping to sprint.
         sprint,
         unknown,
+    }
+
+    /// An item the entity wears or holds.
+    enum attribute-item-cause {
+        /// An item put on or taken off.
+        equipment,
+        /// An enchantment, e.g. efficiency on the held tool.
+        enchantment,
+    }
+
+    /// The mob's own stats or behaviour.
+    enum attribute-mob-cause {
+        /// Behaviour, e.g. an angry enderman or a drinking witch.
+        behavior,
+        /// A foal inheriting its parents' stats.
+        breed,
+        /// Random stats or bonuses rolled when a mob spawns.
+        spawn,
     }
 
     /// Fired before an attribute's base value or one of its modifiers changes.

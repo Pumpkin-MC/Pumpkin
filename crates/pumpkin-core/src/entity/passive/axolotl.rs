@@ -178,7 +178,10 @@ fn apply_supporting_effects(player: &Player, source: &dyn crate::entity::EntityB
             EffectCause::Mob(EffectMobCause::Axolotl),
         );
     }
-    player.remove_effect(&StatusEffect::MINING_FATIGUE, EffectCause::Mob(EffectMobCause::Axolotl));
+    player.remove_effect(
+        &StatusEffect::MINING_FATIGUE,
+        EffectCause::Mob(EffectMobCause::Axolotl),
+    );
 }
 
 pub struct AxolotlEntity {

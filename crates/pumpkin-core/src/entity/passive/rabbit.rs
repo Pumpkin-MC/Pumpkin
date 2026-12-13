@@ -193,7 +193,11 @@ impl RabbitEntity {
     pub fn set_variant(&self, variant: RabbitVariant) {
         let living = &self.mob_entity.living_entity;
         if variant == RabbitVariant::Evil {
-            living.set_attribute_base(&Attributes::ARMOR, EVIL_ARMOR_VALUE, AttributeCause::Mob(AttributeMobCause::Behavior));
+            living.set_attribute_base(
+                &Attributes::ARMOR,
+                EVIL_ARMOR_VALUE,
+                AttributeCause::Mob(AttributeMobCause::Behavior),
+            );
             self.mob_entity
                 .goals_selector
                 .add_goal(4, Box::new(MeleeAttackGoal::new(ATTACK_SPEED_MOD, true)));

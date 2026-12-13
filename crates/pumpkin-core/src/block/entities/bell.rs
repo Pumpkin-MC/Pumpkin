@@ -2,7 +2,7 @@ use crate::block::entities::BlockEntity;
 use crate::entity::EntityBase;
 use crate::entity::ai::brain::memory::{MemoryStatus, types};
 use crate::entity::living::LivingEntity;
-use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
+use crate::plugin::api::events::entity::{EffectBlockCause, EffectCause};
 use crate::world::World;
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::block_properties::HorizontalFacing;

@@ -4537,7 +4537,11 @@ impl LivingEntity {
         let Some(consumable) = item.get_data_component::<ConsumableImpl>() else {
             return;
         };
-        self.apply_consume_effects_slice(caller, &consumable.effects, EffectCause::Item(EffectItemCause::Food));
+        self.apply_consume_effects_slice(
+            caller,
+            &consumable.effects,
+            EffectCause::Item(EffectItemCause::Food),
+        );
     }
 
     /// Executes a slice of `ConsumeEffect`s on `self` (shared by `Consumable` and `DeathProtection`).
@@ -4580,11 +4584,13 @@ impl LivingEntity {
                     }
                 }
                 ConsumeEffect::ClearAllEffects => {
-                    self.reset_effects_and_attributes(if cause == EffectCause::Item(EffectItemCause::Food) {
-                        EffectCause::Item(EffectItemCause::Milk)
-                    } else {
-                        cause
-                    });
+                    self.reset_effects_and_attributes(
+                        if cause == EffectCause::Item(EffectItemCause::Food) {
+                            EffectCause::Item(EffectItemCause::Milk)
+                        } else {
+                            cause
+                        },
+                    );
                 }
                 ConsumeEffect::RemoveEffects(idset) => {
                     if let pumpkin_data::data_component_impl::IDSet::IDs(ids) = idset {

@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
+use crate::plugin::api::events::entity::{EffectBlockCause, EffectCause};
 use pumpkin_data::data_component_impl::IDSetContent;
 use pumpkin_data::tag::Taggable;
 use std::any::Any;

@@ -212,9 +212,17 @@ impl EntityBase for WitherSkullEntity {
                 };
                 let effect_source: &dyn EntityBase = owner.as_deref().unwrap_or(self);
                 if let Some(player) = entity.get_player() {
-                    player.add_effect_with_source(effect, effect_source, EffectCause::Mob(EffectMobCause::Attack));
+                    player.add_effect_with_source(
+                        effect,
+                        effect_source,
+                        EffectCause::Mob(EffectMobCause::Attack),
+                    );
                 } else {
-                    living.add_effect_with_source(effect, Some(effect_source), EffectCause::Mob(EffectMobCause::Attack));
+                    living.add_effect_with_source(
+                        effect,
+                        Some(effect_source),
+                        EffectCause::Mob(EffectMobCause::Attack),
+                    );
                 }
             }
         }

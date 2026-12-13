@@ -206,7 +206,10 @@ impl ZombieVillagerEntity {
         self.conversion_starter.store(starter);
         self.conversion_time.store(ticks, Ordering::Relaxed);
         self.set_converting(true);
-        living.remove_effect(&StatusEffect::WEAKNESS, EffectCause::Mob(EffectMobCause::Conversion));
+        living.remove_effect(
+            &StatusEffect::WEAKNESS,
+            EffectCause::Mob(EffectMobCause::Conversion),
+        );
         living.add_effect(
             Effect {
                 effect_type: &StatusEffect::STRENGTH,

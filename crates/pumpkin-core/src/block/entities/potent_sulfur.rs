@@ -1,4 +1,4 @@
-use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
+use crate::plugin::api::events::entity::{EffectBlockCause, EffectCause};
 use std::sync::{
     Arc,
     atomic::{AtomicI32, Ordering},

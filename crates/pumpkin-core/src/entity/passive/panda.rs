@@ -344,7 +344,10 @@ impl PandaEntity {
     pub fn set_attributes(&self) {
         let living = &self.mob_entity.living_entity;
         if self.is_weak() {
-            living.set_max_health(WEAK_MAX_HEALTH, AttributeCause::Mob(AttributeMobCause::Spawn));
+            living.set_max_health(
+                WEAK_MAX_HEALTH,
+                AttributeCause::Mob(AttributeMobCause::Spawn),
+            );
         }
         if self.is_lazy() {
             living.set_attribute_base(

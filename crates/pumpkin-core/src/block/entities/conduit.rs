@@ -1,5 +1,5 @@
 use super::BlockEntity;
-use crate::plugin::api::events::entity::{EffectCause, EffectBlockCause};
+use crate::plugin::api::events::entity::{EffectBlockCause, EffectCause};
 use crate::{entity::EntityBase, world::World};
 use crossbeam::atomic::AtomicCell;
 use pumpkin_data::{

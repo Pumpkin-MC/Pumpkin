@@ -985,10 +985,15 @@ mod tests {
             std::sync::Arc::new(Listener(|event: &mut EntityPotionEffectEvent| {
                 match (event.action, event.cause) {
                     (EffectAction::Added, EffectCause::Command)
-                    | (EffectAction::Removed | EffectAction::Cleared, EffectCause::Item(EffectItemCause::Milk)) => {
+                    | (
+                        EffectAction::Removed | EffectAction::Cleared,
+                        EffectCause::Item(EffectItemCause::Milk),
+                    ) => {
                         event.cancelled = true;
                     }
-                    (EffectAction::Added, EffectCause::Item(EffectItemCause::Food)) => event.amplifier = 3,
+                    (EffectAction::Added, EffectCause::Item(EffectItemCause::Food)) => {
+                        event.amplifier = 3
+                    }
                     _ => {}
                 }
             })),
@@ -1010,7 +1015,10 @@ mod tests {
             .map(|effect| effect.amplifier);
         assert_eq!(amplifier, Some(3));
 
-        assert!(!living.remove_effect(&StatusEffect::SPEED, EffectCause::Item(EffectItemCause::Milk)));
+        assert!(!living.remove_effect(
+            &StatusEffect::SPEED,
+            EffectCause::Item(EffectItemCause::Milk)
+        ));
         assert!(!living.remove_all_effects(EffectCause::Item(EffectItemCause::Milk)));
         assert!(living.has_effect(&StatusEffect::SPEED));
 
