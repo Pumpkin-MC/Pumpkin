@@ -1,6 +1,5 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
-use pumpkin_data::data_component_impl::ToolImpl;
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::tracked_data::TrackedData;
@@ -86,15 +85,6 @@ pub fn init_abstract_piglin(mob_entity: &MobEntity) {
     navigator.set_pathfinding_malus(PathType::DamageFire, -1.0);
 }
 
-#[must_use]
-pub fn is_holding_melee_weapon(mob: &dyn Mob) -> bool {
-    mob.get_mob_entity()
-        .living_entity
-        .held_item(mob)
-        .get_data_component::<ToolImpl>()
-        .is_some()
-}
-
 pub fn tick_overworld_conversion(
     mob: &dyn Mob,
     data: &AbstractPiglinData,
@@ -102,11 +92,10 @@ pub fn tick_overworld_conversion(
     finish_conversion: impl FnOnce(),
 ) {
     let mob_entity = mob.get_mob_entity();
-    let entity = &mob_entity.living_entity.entity;
-    if !entity.is_alive() {
+    if !mob_entity.living_entity.is_alive() {
         return;
     }
-    let world = entity.world.load();
+    let world = mob_entity.living_entity.entity.world.load();
     if data.is_converting(mob_entity, &world) {
         let time = data.time_in_overworld().saturating_add(1);
         data.set_time_in_overworld(time);

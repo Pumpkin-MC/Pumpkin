@@ -217,7 +217,7 @@ impl Behavior for MoveToTargetSink {
             self.path.clone_from(&new_path);
             tick.state.set_optional(types::PATH, new_path);
         }
-        let Some(last_target_pos) = self.last_target_pos else {
+        let (Some(_), Some(last_target_pos)) = (&self.path, self.last_target_pos) else {
             return;
         };
         let Some(walk) = WalkTargetView::read(tick) else {

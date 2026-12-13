@@ -138,7 +138,7 @@ impl Mob for PiglinBruteEntity {
         );
     }
 
-    fn mob_tick(&self, _caller: &dyn EntityBase) {
+    fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         abstract_piglin::tick_overworld_conversion(
             self,
             &self.abstract_piglin,

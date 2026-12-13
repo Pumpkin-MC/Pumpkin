@@ -262,12 +262,11 @@ impl CrossbowItem {
         let Some(mob) = user.get_mob() else {
             return false;
         };
-        Self::try_load_mob_projectiles(mob, hand, slot, stack)
+        Self::try_load_mob_projectiles(mob, slot, stack)
     }
 
     fn try_load_mob_projectiles(
         mob: &dyn Mob,
-        hand: Hand,
         slot: &EquipmentSlot,
         out_stack: &mut ItemStack,
     ) -> bool {
@@ -284,28 +283,37 @@ impl CrossbowItem {
             {
                 None
             } else {
-                let offhand = if hand == Hand::Right {
-                    equipment.get(&EquipmentSlot::OFF_HAND)
-                } else {
-                    ItemStack::EMPTY.clone()
-                };
-                let projectile = if !offhand.is_empty()
-                    && ProjectileWeaponItem::is_arrow_or_firework(offhand.item)
-                {
-                    offhand
-                } else {
-                    ItemStack::new(1, &Item::ARROW)
-                };
+                let ammo_slot = [EquipmentSlot::OFF_HAND, EquipmentSlot::MAIN_HAND]
+                    .into_iter()
+                    .find(|candidate| {
+                        let held = equipment.get(candidate);
+                        !held.is_empty() && ProjectileWeaponItem::is_arrow_or_firework(held.item)
+                    });
+                let projectile = ammo_slot.as_ref().map_or_else(
+                    || ItemStack::new(1, &Item::ARROW),
+                    |candidate| equipment.get(candidate),
+                );
                 Self::load_projectiles_into_stack(&mut current, &projectile, false).then(|| {
                     equipment.put(slot, current.clone());
-                    current
+                    let mut updates = vec![(slot.clone(), current.clone())];
+                    if let Some(ammo_slot) = ammo_slot {
+                        let mut remaining = equipment.get(&ammo_slot);
+                        if remaining.item_count > 1 {
+                            remaining.item_count -= 1;
+                        } else {
+                            remaining = ItemStack::EMPTY.clone();
+                        }
+                        equipment.put(&ammo_slot, remaining.clone());
+                        updates.push((ammo_slot, remaining));
+                    }
+                    (current, updates)
                 })
             }
         };
-        let Some(stack) = loaded else {
+        let Some((stack, updates)) = loaded else {
             return false;
         };
-        living.send_equipment_changes(&[(slot.clone(), stack.clone())]);
+        living.send_equipment_changes(&updates);
         *out_stack = stack;
         true
     }
@@ -360,10 +368,7 @@ impl CrossbowItem {
                     .filter_map(ItemStack::read_item_stack)
                     .collect()
             })
-            .filter(|list: &Vec<ItemStack>| !list.is_empty())
-            .unwrap_or_else(|| {
-                ProjectileWeaponItem::draw(&stack, &ItemStack::new(1, &Item::ARROW), false)
-            });
+            .filter(|list: &Vec<ItemStack>| !list.is_empty())?;
         Some((slot, stack, charged_projectiles))
     }
 
@@ -475,7 +480,7 @@ impl CrossbowItem {
             };
             world.play_sound_fine(
                 Sound::ItemCrossbowShoot,
-                SoundCategory::Hostile,
+                mob.sound_source(),
                 &mob_pos,
                 1.0,
                 pitch,

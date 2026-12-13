@@ -29,7 +29,6 @@ use crate::entity::ai::brain::sensing::{
     SensorType, is_entity_attackable, is_entity_attackable_ignoring_line_of_sight,
 };
 use crate::entity::ai::brain::{Brain, BrainProvider, BrainState, BrainTick, VisibilityContext};
-use crate::entity::ai::target_predicate::TargetPredicate;
 use crate::entity::item::ItemEntity;
 use crate::entity::living::LivingEntity;
 use crate::entity::mob::Mob;
@@ -273,15 +272,6 @@ impl PiglinAi {
             sound = brain
                 .get_active_non_core_activity()
                 .map(|activity| Self::sound_for_activity_in_brain(piglin, brain, activity));
-        });
-        sound
-    }
-
-    #[must_use]
-    pub fn get_sound_for_activity(piglin: &PiglinEntity, activity: Activity) -> Sound {
-        let mut sound = Sound::EntityPiglinAmbient;
-        piglin.mob_entity.with_brain(piglin, |brain| {
-            sound = Self::sound_for_activity_in_brain(piglin, brain, activity);
         });
         sound
     }
@@ -820,7 +810,7 @@ impl PiglinAi {
         });
 
         if baby_broadcast {
-            Self::broadcast_anger_target(piglin, &world, attacker, &nearby_adult_piglins);
+            Self::broadcast_anger_target(&world, attacker, &nearby_adult_piglins);
         } else if hoglin_retreat {
             if let Some(attacker_arc) = Self::find_entity_arc(&world, attacker) {
                 Self::broadcast_retreat(&visible_adult_piglins, &attacker_arc);
@@ -868,7 +858,7 @@ impl PiglinAi {
         if universal_anger {
             Self::broadcast_universal_anger(world, nearby_adult_piglins);
         } else if single_anger {
-            Self::broadcast_anger_target(piglin, world, attacker, nearby_adult_piglins);
+            Self::broadcast_anger_target(world, attacker, nearby_adult_piglins);
         }
     }
 
@@ -942,7 +932,6 @@ impl PiglinAi {
     }
 
     fn broadcast_anger_target(
-        source: &dyn Mob,
         world: &Arc<World>,
         target: &dyn EntityBase,
         nearby_adult_piglins: &[Arc<dyn EntityBase>],
@@ -951,7 +940,6 @@ impl PiglinAi {
             return;
         };
         let target_id = target_arc.get_entity().entity_id;
-        let _ = source;
 
         for candidate in nearby_adult_piglins {
             if candidate.get_entity().entity_id == target_id {
@@ -1055,25 +1043,6 @@ impl PiglinAi {
         }
     }
 
-    #[must_use]
-    pub fn is_entity_targetable(piglin: &PiglinEntity, target: &Player) -> bool {
-        let living = &piglin.mob_entity.living_entity;
-        let target_id = target.get_entity().entity_id;
-        let is_attack_target = piglin
-            .mob_entity
-            .get_target()
-            .is_some_and(|current| current.get_entity().entity_id == target_id);
-        let conditions = TargetPredicate::create_non_attackable()
-            .set_base_max_distance(living.get_attribute_value(&Attributes::FOLLOW_RANGE));
-        let conditions = if is_attack_target {
-            conditions.ignore_distance_scaling_factor()
-        } else {
-            conditions
-        };
-        let world = living.entity.world.load();
-        conditions.test(&world, Some(piglin), target)
-    }
-
     fn is_baby_riding_baby(piglin: &PiglinEntity) -> bool {
         if !piglin.is_baby() {
             return false;
@@ -1171,23 +1140,21 @@ impl PiglinAi {
     }
 
     fn wants_to_stop_riding(tick: &BrainTick<'_>, vehicle: &Arc<dyn EntityBase>) -> bool {
-        let Some(living) = vehicle.get_living_entity() else {
+        let Some(mob) = vehicle.get_mob() else {
             return false;
         };
-        if !living.is_baby() || !vehicle.get_entity().is_alive() {
+        let mob_entity = mob.get_mob_entity();
+        let living = &mob_entity.living_entity;
+        if !living.is_baby() || !living.is_alive() {
             return true;
         }
         if tick.state.has_memory_value(types::HURT_BY.id()) {
             return true;
         }
-        if vehicle.get_mob().is_some_and(|mob| {
-            mob.get_mob_entity()
-                .brain_has_memory_value(types::HURT_BY.id())
-        }) {
+        if mob_entity.brain_has_memory_value(types::HURT_BY.id()) {
             return true;
         }
-        vehicle.get_entity().entity_type == &EntityType::PIGLIN
-            && !vehicle.get_entity().has_vehicle()
+        living.entity.entity_type == &EntityType::PIGLIN && !living.entity.has_vehicle()
     }
 
     fn sees_player_holding_loved_item(brain: &BrainState) -> bool {
@@ -1674,7 +1641,7 @@ fn stop_admiring_if_item_too_far_away(max_distance_to_walk: i32) -> OneShot {
                         .pos
                         .load()
                         .squared_distance_to_vec(&tick.mob.get_entity().pos.load())
-                        > max_dist_sq
+                        >= max_dist_sq
                 });
             if too_far {
                 tick.state.erase(types::ADMIRING_ITEM.id());
@@ -1796,8 +1763,8 @@ fn start_hunting_hoglin() -> OneShot {
                 .unwrap_or_default();
 
             let world = Arc::clone(tick.world);
-            tick.defer(move |mob| {
-                PiglinAi::broadcast_anger_target(mob, &world, hoglin.as_ref(), &nearby_adults);
+            tick.defer(move |_mob| {
+                PiglinAi::broadcast_anger_target(&world, hoglin.as_ref(), &nearby_adults);
                 for other in visible_adults {
                     if let Some(other_mob) = other.get_mob() {
                         other_mob.get_mob_entity().with_brain(other_mob, |brain| {
@@ -2796,13 +2763,27 @@ mod tests {
 
         let baby_piglin = spawn_piglin(&world, 0.5)?;
         baby_piglin.set_baby(true);
-        let ride_target = spawn_piglin(&world, 0.7)?;
-        ride_target.set_baby(true);
-        let hurt_target = ride_target.clone() as Arc<dyn EntityBase>;
+        let ride_target = crate::entity::r#type::from_type(
+            &EntityType::HOGLIN,
+            Vector3::new(0.7, 64.0, 0.5),
+            &world,
+            uuid::Uuid::new_v4(),
+        );
+        if let Some(hoglin) = ride_target.get_mob().and_then(|m| m.as_hoglin()) {
+            crate::entity::ageable::AgeableMob::set_baby(hoglin, true);
+        }
+        world.spawn_entity(ride_target.clone());
         baby_piglin
             .mob_entity
             .with_brain(baby_piglin.as_ref(), |brain| {
-                brain.set_with_expiry(types::HURT_BY_ENTITY, hurt_target, 100);
+                brain.set_with_expiry(
+                    types::HURT_BY,
+                    crate::entity::ai::brain::memory::value::DamageSourceMemory {
+                        damage_type: pumpkin_data::damage::DamageType::GENERIC,
+                        attacker: None,
+                    },
+                    100,
+                );
                 brain.set(types::RIDE_TARGET, ride_target.clone());
             });
         PiglinAi::update_activity(&baby_piglin);

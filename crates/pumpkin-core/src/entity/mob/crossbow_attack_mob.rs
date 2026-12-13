@@ -8,6 +8,6 @@ pub trait CrossbowAttackMob: Send + Sync {
     fn on_crossbow_attack_performed(&self) {}
 
     fn perform_ranged_attack(&self, mob: &dyn Mob, target: &dyn EntityBase, _distance_factor: f32) {
-        CrossbowItem::perform_mob_crossbow_attack(mob, target, 1.6);
+        CrossbowItem::perform_mob_crossbow_attack(mob, target, CrossbowItem::MOB_ARROW_POWER);
     }
 }

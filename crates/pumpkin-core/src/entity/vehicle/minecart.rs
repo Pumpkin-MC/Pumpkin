@@ -458,17 +458,16 @@ impl AbstractMinecart {
         }
         self.vehicle.kill();
         let world = entity.world.load();
-        if !world.level_info.load().game_rules.entity_drops {
-            return;
+        if world.level_info.load().game_rules.entity_drops {
+            let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
+            if let Some(custom_name) = entity.custom_name.load().as_ref() {
+                stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
+                    name: custom_name.clone(),
+                });
+            }
+            // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
+            world.spawn_item_at(entity.pos.load(), stack);
         }
-        let mut stack = ItemStack::new(1, self.minecart_type().drop_item());
-        if let Some(custom_name) = entity.custom_name.load().as_ref() {
-            stack.set_data_component(pumpkin_data::data_component_impl::CustomNameImpl {
-                name: custom_name.clone(),
-            });
-        }
-        // Vanilla `spawnAtLocation`; `spawn_item_at` also keeps firing `ItemSpawnEvent`.
-        world.spawn_item_at(entity.pos.load(), stack);
         if self.container().is_some()
             && let Some(player) = source.and_then(EntityBase::get_player)
         {

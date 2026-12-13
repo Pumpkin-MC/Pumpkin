@@ -35,23 +35,11 @@ use crate::entity::{
         spawn::{EntitySpawnReason, SpawnGroupData},
     },
 };
-use crate::item::items::crossbow::CrossbowItem;
 use crate::world::World;
 
-pub const CONVERSION_TIME: i32 = abstract_piglin::CONVERSION_TIME;
 const SPEED_MODIFIER_BABY_ID: &str = "minecraft:baby";
 const SPEED_MODIFIER_BABY: f64 = 0.2;
 const BABY_CONVERT_PROBABILITY: f32 = 0.2;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PiglinArmPose {
-    AttackingWithMeleeWeapon,
-    CrossbowHold,
-    CrossbowCharge,
-    Dancing,
-    AdmiringItem,
-    Default,
-}
 
 pub struct PiglinEntity {
     pub mob_entity: MobEntity,
@@ -188,31 +176,9 @@ impl PiglinEntity {
     }
 
     #[must_use]
-    pub fn is_holding_melee_weapon(&self) -> bool {
-        abstract_piglin::is_holding_melee_weapon(self)
-    }
-
-    #[must_use]
     pub fn is_holding_crossbow(&self) -> bool {
         self.main_hand_item().item.id == Item::CROSSBOW.id
             || self.off_hand_item().item.id == Item::CROSSBOW.id
-    }
-
-    #[must_use]
-    pub fn get_arm_pose(&self) -> PiglinArmPose {
-        if self.is_dancing() {
-            PiglinArmPose::Dancing
-        } else if PiglinAi::is_loved_item(&self.off_hand_item()) {
-            PiglinArmPose::AdmiringItem
-        } else if self.mob_entity.is_attacking() && self.is_holding_melee_weapon() {
-            PiglinArmPose::AttackingWithMeleeWeapon
-        } else if self.is_charging_crossbow() {
-            PiglinArmPose::CrossbowCharge
-        } else if self.is_holding_crossbow() && CrossbowItem::is_charged(&self.main_hand_item()) {
-            PiglinArmPose::CrossbowHold
-        } else {
-            PiglinArmPose::Default
-        }
     }
 
     pub fn hold_in_main_hand(&self, item: ItemStack) {
@@ -318,10 +284,13 @@ impl PiglinEntity {
     }
 
     /// Writes an inventory slot by external slot ID (`300..308`, matching vanilla `InventoryCarrier`).
-    pub fn set_slot(&self, slot: usize, stack: ItemStack) -> bool {
+    pub fn set_slot(&self, slot: usize, mut stack: ItemStack) -> bool {
         let Some(index) = slot.checked_sub(Self::INVENTORY_SLOT_OFFSET) else {
             return false;
         };
+        if !stack.is_empty() {
+            stack.item_count = stack.item_count.min(stack.get_max_stack_size());
+        }
         let mut inv = self
             .inventory
             .lock()
@@ -590,6 +559,10 @@ impl Mob for PiglinEntity {
         }
     }
 
+    fn set_inventory_slot(&self, slot: usize, stack: ItemStack) -> bool {
+        self.set_slot(slot, stack)
+    }
+
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
         self.mob_entity.tick_brain(self);
         PiglinAi::update_activity(self);
@@ -707,7 +680,6 @@ impl CrossbowAttackMob for PiglinEntity {
 mod tests {
     use super::*;
     use crate::entity::ai::test_support::world_in_dimension;
-    use crate::item::items::crossbow::CrossbowItem;
     use pumpkin_data::attributes::Attributes;
     use pumpkin_data::data_component_impl::EquipmentSlot;
     use pumpkin_data::dimension::Dimension;
@@ -937,11 +909,14 @@ mod tests {
                 .add_to_inventory(ItemStack::new(3, &Item::GOLD_INGOT))
                 .is_empty()
         );
-        converting.set_time_in_overworld(CONVERSION_TIME - 1);
+        converting.set_time_in_overworld(PiglinEntity::CONVERSION_TIME - 1);
 
         // Tick 300: still below `> 300`, must not convert yet.
         converting.custom_server_ai_step(converting.as_ref());
-        assert_eq!(converting.time_in_overworld(), CONVERSION_TIME);
+        assert_eq!(
+            converting.time_in_overworld(),
+            PiglinEntity::CONVERSION_TIME
+        );
         assert!(converting.get_entity().is_alive());
 
         // Tick 301: converts into ZombifiedPiglin with Nausea 200 ticks and drops inventory even
@@ -1026,40 +1001,9 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn arm_pose_and_baby_hoglin_ride_stack_limit() -> TestResult {
+    async fn baby_hoglin_ride_stack_limit() -> TestResult {
         let folder = tempfile::tempdir()?;
         let world = world_in_dimension(&folder, Dimension::THE_NETHER.clone());
-        let piglin = piglin_in(&world);
-
-        assert_eq!(piglin.get_arm_pose(), PiglinArmPose::Default);
-
-        let mut charged_crossbow = ItemStack::new(1, &Item::CROSSBOW);
-        CrossbowItem::load_mob_default_projectiles(&mut charged_crossbow);
-        piglin.hold_in_main_hand(charged_crossbow.clone());
-        assert!(piglin.can_use_non_melee_weapon(&charged_crossbow));
-        assert_eq!(piglin.get_arm_pose(), PiglinArmPose::CrossbowHold);
-
-        piglin.set_charging_crossbow(true);
-        assert_eq!(piglin.get_arm_pose(), PiglinArmPose::CrossbowCharge);
-        piglin.set_charging_crossbow(false);
-
-        let spear = ItemStack::new(1, &Item::GOLDEN_SPEAR);
-        let sword = ItemStack::new(1, &Item::GOLDEN_SWORD);
-        assert!(piglin.can_use_non_melee_weapon(&spear));
-        assert!(!piglin.can_use_non_melee_weapon(&sword));
-
-        piglin.hold_in_main_hand(sword);
-        piglin.mob_entity.set_attacking(true);
-        assert_eq!(
-            piglin.get_arm_pose(),
-            PiglinArmPose::AttackingWithMeleeWeapon
-        );
-
-        piglin.hold_in_off_hand(ItemStack::new(1, &Item::GOLD_INGOT));
-        assert_eq!(piglin.get_arm_pose(), PiglinArmPose::AdmiringItem);
-
-        piglin.set_dancing(true);
-        assert_eq!(piglin.get_arm_pose(), PiglinArmPose::Dancing);
 
         // Vanilla `Piglin.startRiding` stacks baby piglins up to depth 3 for any mount path.
         let hoglin = crate::entity::r#type::from_type(

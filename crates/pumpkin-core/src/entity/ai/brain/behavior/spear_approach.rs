@@ -87,17 +87,19 @@ impl SpearApproach {
     }
 }
 
+const NO_TIMEOUT: i32 = i32::MAX / 2;
+
 impl Behavior for SpearApproach {
     fn entry_conditions(&self) -> &[(MemoryModuleId, MemoryStatus)] {
         &ENTRY_CONDITIONS
     }
 
     fn min_duration(&self) -> i32 {
-        i32::MAX
+        NO_TIMEOUT
     }
 
     fn max_duration(&self) -> i32 {
-        i32::MAX
+        NO_TIMEOUT
     }
 
     fn check_extra_start_conditions(&mut self, tick: &mut BrainTick<'_>) -> bool {

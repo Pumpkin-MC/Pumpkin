@@ -199,7 +199,6 @@ pub fn is_within_attack_range_with_margin(
 ) -> bool {
     let mob_entity = body.get_mob_entity();
     let main_hand = mob_entity.living_entity.held_item(body);
-    let off_hand = mob_entity.living_entity.off_hand_item(body);
     let weapon_range = |stack: &pumpkin_data::item_stack::ItemStack| {
         if stack.item.id == pumpkin_data::item::Item::CROSSBOW.id {
             Some(8)
@@ -209,9 +208,8 @@ pub fn is_within_attack_range_with_margin(
             None
         }
     };
-    let active_range = weapon_range(&main_hand)
-        .filter(|_| body.can_use_non_melee_weapon(&main_hand))
-        .or_else(|| weapon_range(&off_hand).filter(|_| body.can_use_non_melee_weapon(&off_hand)));
+    let active_range =
+        weapon_range(&main_hand).filter(|_| body.can_use_non_melee_weapon(&main_hand));
     if let Some(range) = active_range {
         let max_allowed = f64::from(range - projectile_attack_range_margin);
         if max_allowed <= 0.0 {
