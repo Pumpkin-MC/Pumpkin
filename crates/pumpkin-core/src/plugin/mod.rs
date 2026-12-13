@@ -1313,8 +1313,12 @@ impl PluginManager {
             return Ok(std::time::Duration::ZERO);
         }
 
-        let cache_path = path.join("permission_cache.json");
-        let mut cache = cache::PermissionCache::load(&cache_path).await;
+        let cache_dir = path.join("permission_cache");
+        if let Err(error) =
+            cache::migrate_legacy_cache(&path.join("permission_cache.json"), &cache_dir).await
+        {
+            warn!("Could not migrate plugin permission cache: {error}");
+        }
 
         let mut prepared_plugins = Vec::new();
         let loaders = self.usable_loaders().await;
@@ -1519,7 +1523,7 @@ impl PluginManager {
 
                 let (granted, wait_time) = self
                     .clone()
-                    .check_permissions_cached(&path, &metadata, &mut cache, &cache_path, server)
+                    .check_permissions_cached(&path, &metadata, &cache_dir, server)
                     .await;
 
                 total_wait_time += wait_time;
@@ -1573,12 +1577,12 @@ impl PluginManager {
     /// Works out which of the plugin's requested permissions it gets, asking the operator about
     /// each one that was never decided for this exact binary. Returns `None` for the permissions
     /// when the plugin must not load.
+    #[allow(clippy::too_many_lines)]
     async fn check_permissions_cached(
         &self,
         path: &Path,
         metadata: &PluginMetadata,
-        cache: &mut cache::PermissionCache,
-        cache_path: &Path,
+        cache_dir: &Path,
         server: &Arc<Server>,
     ) -> (Option<Vec<String>>, std::time::Duration) {
         let plugin_config = &server.advanced_config.plugins;
@@ -1611,11 +1615,30 @@ impl PluginManager {
             || requested.iter().any(|p| is_restriction(p));
 
         // Trust is bound to the exact binary, never to the name it declares for itself
-        let cache_key = cache::calculate_hash(path).await.ok();
-        let mut entry = cache_key
-            .as_ref()
-            .and_then(|key| cache.entries.get(key))
-            .cloned();
+        let cache_path = match cache::calculate_hash(path).await {
+            Ok(hash) => Some(cache::PermissionCacheEntry::path(cache_dir, &hash)),
+            Err(error) => {
+                warn!(
+                    "Could not hash plugin file {} for permission caching: {error}",
+                    path.display()
+                );
+                None
+            }
+        };
+        let mut entry = if let Some(cache_path) = &cache_path {
+            match cache::PermissionCacheEntry::load(cache_path).await {
+                Ok(entry) => entry,
+                Err(error) => {
+                    warn!(
+                        "Could not read permission cache for plugin \"{}\": {error}",
+                        metadata.name
+                    );
+                    None
+                }
+            }
+        } else {
+            None
+        };
         // Network grants given under the restriction don't carry over once it is gone
         if let Some(entry) = entry.as_mut()
             && entry.loopback_restricted
@@ -1677,14 +1700,18 @@ impl PluginManager {
             )
         };
 
-        if cacheable && let Some(key) = cache_key {
+        if cacheable && let Some(cache_path) = cache_path {
             let mut updated = entry.clone().unwrap_or_default();
             updated.granted.extend(decision.granted.iter().cloned());
             updated.denied.extend(decision.denied.iter().cloned());
             updated.load = decision.load;
             updated.loopback_restricted = loopback_restricted;
-            cache.entries.insert(key, updated);
-            let _ = cache.save(cache_path).await;
+            if let Err(error) = updated.save(&cache_path).await {
+                warn!(
+                    "Could not save permission cache for plugin \"{}\": {error}",
+                    metadata.name
+                );
+            }
         }
 
         let granted = granted_from(&decision.granted);
@@ -1790,11 +1817,19 @@ impl PluginManager {
                     )));
                 }
 
-                let cache_path = Path::new(PLUGIN_DIR).join("permission_cache.json");
-                let mut cache = cache::PermissionCache::load(&cache_path).await;
+                let plugin_dir = Path::new(PLUGIN_DIR);
+                let cache_dir = plugin_dir.join("permission_cache");
+                if let Err(error) = cache::migrate_legacy_cache(
+                    &plugin_dir.join("permission_cache.json"),
+                    &cache_dir,
+                )
+                .await
+                {
+                    warn!("Could not migrate plugin permission cache: {error}");
+                }
 
                 let (granted, _) = self
-                    .check_permissions_cached(path, &metadata, &mut cache, &cache_path, server)
+                    .check_permissions_cached(path, &metadata, &cache_dir, server)
                     .await;
 
                 let Some(granted) = granted else {
