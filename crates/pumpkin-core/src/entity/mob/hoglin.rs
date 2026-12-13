@@ -1,26 +1,29 @@
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Weak};
 
-use pumpkin_data::BlockState;
 use pumpkin_data::attributes::Attributes;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::item_stack::ItemStack;
 use pumpkin_data::sound::{Sound, SoundCategory};
+use pumpkin_data::tag::{self, Taggable};
+use pumpkin_data::{Block, BlockState};
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use rand::RngExt;
 
-use crate::entity::mob::spawn::SpawnGroupData;
+use crate::entity::mob::spawn::{SpawnGroupData, SpawnRuleLevel};
 use crate::entity::{
     Entity, EntityBase,
     ageable::{AgeableData, AgeableMob},
     ai::goal::{
-        active_target::ActiveTargetGoal, look_around::RandomLookAroundGoal,
+        active_target::ActiveTargetGoal, breed::BreedGoal, look_around::RandomLookAroundGoal,
         look_at_entity::LookAtEntityGoal, melee_attack::MeleeAttackGoal, revenge::RevengeGoal,
         swim::SwimGoal, wander_around::WanderAroundGoal,
     },
     mob::{Mob, MobEntity},
 };
+use crate::entity::{passive::animal::Animal, player::Player};
 use crate::world::World;
 
 pub struct HoglinEntity {
@@ -84,6 +87,7 @@ impl HoglinEntity {
             let goal_selector = &mob_arc.mob_entity.goals_selector;
 
             goal_selector.add_goal(0, Box::new(SwimGoal::default()));
+            goal_selector.add_goal(3, BreedGoal::new(0.6));
             goal_selector.add_goal(4, Box::new(MeleeAttackGoal::new(1.0, true)));
             goal_selector.add_goal(5, Box::new(WanderAroundGoal::new(1.0)));
             goal_selector.add_goal(
@@ -180,7 +184,31 @@ impl AgeableMob for HoglinEntity {
     }
 }
 
-// TODO: vanilla hoglins are `Animal`s: crimson fungus breeds adults and grows babies.
+impl Animal for HoglinEntity {
+    fn is_food(&self, stack: &ItemStack) -> bool {
+        stack.item.has_tag(&tag::Item::MINECRAFT_HOGLIN_FOOD)
+    }
+
+    fn get_breed_offspring(&self, _partner: &dyn EntityBase) -> Arc<dyn EntityBase> {
+        let entity = self.get_entity();
+        let baby = Self::new(Entity::new(
+            entity.world.load_full(),
+            entity.pos.load(),
+            &EntityType::HOGLIN,
+        ));
+        baby.mob_entity.set_persistence_required();
+        baby
+    }
+
+    fn animal_walk_target_value(&self, pos: &BlockPos, level: &dyn SpawnRuleLevel) -> f32 {
+        if level.get_block(&pos.down()).id == Block::CRIMSON_NYLIUM.id {
+            10.0
+        } else {
+            0.0
+        }
+    }
+}
+
 impl Mob for HoglinEntity {
     fn can_be_leashed(&self) -> bool {
         true
@@ -198,9 +226,16 @@ impl Mob for HoglinEntity {
         Some(self)
     }
 
-    /// Vanilla `Animal.getDismountLocationForPassenger`, until hoglins become [`Mob::as_animal`].
-    fn mob_dismount_location_for_passenger(&self, passenger: &dyn EntityBase) -> Vector3<f64> {
-        crate::entity::dismount_helper::animal_dismount_location(self.get_entity(), passenger)
+    fn as_animal(&self) -> Option<&dyn Animal> {
+        Some(self)
+    }
+
+    fn mob_interact(&self, player: &Arc<Player>, stack: &mut ItemStack) -> bool {
+        if !self.animal_interact(player, stack) {
+            return false;
+        }
+        self.mob_entity.set_persistence_required();
+        true
     }
 
     fn finalize_spawn(
