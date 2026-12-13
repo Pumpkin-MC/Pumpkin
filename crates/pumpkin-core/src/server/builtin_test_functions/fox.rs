@@ -290,9 +290,10 @@ pub(super) async fn test_fox_trust_and_breeding_inheritance(
     Ok(())
 }
 
-/// The skeleton never melees, so only its projectile can make it the fox's target.
+/// Shooter AI is disabled so only the projectile can trigger the defense.
 async fn assert_fox_defends_trusted_player_from_projectile(
     test: GameTestContext,
+    shooter_type: &str,
     projectile: impl FnOnce(Entity, &Entity, Vector3<f64>) -> Arc<dyn EntityBase>,
     projectile_type: &'static EntityType,
 ) -> GameTestResult<()> {
@@ -313,20 +314,20 @@ async fn assert_fox_defends_trusted_player_from_projectile(
     fox.add_trusted(player.gameprofile.id);
     test.assert_true(world.spawn_entity(fox.clone()), "Could not spawn fox")?;
 
-    let skeleton = test
-        .spawn_entity("minecraft:skeleton", Vector3::new(7.5, 1.0, 2.5))
+    let shooter = test
+        .spawn_entity(shooter_type, Vector3::new(7.5, 1.0, 2.5))
         .await?;
-    skeleton.set_no_ai(true)?;
-    let skeleton_id = skeleton.entity_id();
-    let skeleton = world
-        .get_entity_by_id(skeleton_id)
-        .ok_or_else(|| GameTestError::World("Spawned skeleton is missing".to_string()))?;
+    shooter.set_no_ai(true)?;
+    let shooter_id = shooter.entity_id();
+    let shooter = world
+        .get_entity_by_id(shooter_id)
+        .ok_or_else(|| GameTestError::World("Spawned shooter is missing".to_string()))?;
 
     let start = test.absolute_vec(Vector3::new(4.5, 2.2, 2.5));
     let flight = test.absolute_vec(Vector3::new(1.5, 2.2, 2.5)) - start;
     let projectile = projectile(
         Entity::new(world.clone(), start, projectile_type),
-        skeleton.get_entity(),
+        shooter.get_entity(),
         flight,
     );
     test.assert_true(world.spawn_entity(projectile), "Could not spawn projectile")?;
@@ -337,8 +338,8 @@ async fn assert_fox_defends_trusted_player_from_projectile(
             test.assert_true(
                 fox.mob_entity
                     .get_target()
-                    .is_some_and(|target| target.get_entity().entity_id == skeleton_id),
-                "Fox did not defend its trusted player from the skeleton",
+                    .is_some_and(|target| target.get_entity().entity_id == shooter_id),
+                "Fox did not defend its trusted player from the shooter",
             )
         }
     })?;
@@ -351,6 +352,7 @@ pub(super) async fn test_fox_defends_trusted_player_from_arrow(
 ) -> GameTestResult<()> {
     assert_fox_defends_trusted_player_from_projectile(
         test,
+        "minecraft:skeleton",
         |entity, owner, flight| {
             let arrow = ArrowEntity::new(entity, Some(owner));
             arrow.set_velocity(flight.x, flight.y, flight.z, 1.6, 0.0);
@@ -366,12 +368,13 @@ pub(super) async fn test_fox_defends_trusted_player_from_wind_charge(
 ) -> GameTestResult<()> {
     assert_fox_defends_trusted_player_from_projectile(
         test,
+        "minecraft:breeze",
         |entity, owner, flight| {
             let wind_charge = ThrownItemEntity::owned(entity, owner, WIND_CHARGE_GRAVITY);
             wind_charge.set_velocity(flight.x, flight.y, flight.z, 1.5, 0.0);
-            Arc::new(WindChargeEntity::new_normal(wind_charge))
+            Arc::new(WindChargeEntity::new_breeze(wind_charge))
         },
-        &EntityType::WIND_CHARGE,
+        &EntityType::BREEZE_WIND_CHARGE,
     )
     .await
 }
