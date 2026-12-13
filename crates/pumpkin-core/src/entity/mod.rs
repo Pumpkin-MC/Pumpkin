@@ -2749,7 +2749,7 @@ impl Entity {
 
     /// Block collisions, then stepping up onto what was hit.
     #[expect(clippy::float_cmp)]
-    fn adjust_movement_for_collisions(
+    pub(crate) fn adjust_movement_for_collisions(
         &self,
         movement: Vector3<f64>,
         caller: &dyn EntityBase,
@@ -3670,9 +3670,9 @@ impl Entity {
     }
 
     /// Vanilla `Entity.move`. Players are moved by their client, see
-    /// `Player::apply_piston_move` for pistons; only shulkers move them here.
+    /// `Player::apply_pushed_move` for pistons and shulkers.
     pub fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, mut motion: Vector3<f64>) {
-        if caller.get_player().is_some() && mover != MoverType::Shulker {
+        if caller.get_player().is_some() {
             return;
         }
 

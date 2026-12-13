@@ -8466,11 +8466,9 @@ impl EntityBase for Player {
     }
 
     /// The client moves the player itself; only pistons and shulkers move it on the server.
-    fn move_by(&self, caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
-        match mover {
-            MoverType::Piston => self.apply_piston_move(motion),
-            MoverType::Shulker => self.get_entity().move_by(caller, mover, motion),
-            MoverType::SelfMove => {}
+    fn move_by(&self, _caller: &dyn EntityBase, mover: MoverType, motion: Vector3<f64>) {
+        if mover != MoverType::SelfMove {
+            self.apply_pushed_move(mover, motion);
         }
     }
 

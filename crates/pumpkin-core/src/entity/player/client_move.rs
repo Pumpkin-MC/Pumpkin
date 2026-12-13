@@ -14,7 +14,7 @@ use pumpkin_util::GameMode;
 use pumpkin_util::math::{vector3::Vector3, wrap_degrees};
 use pumpkin_util::text::TextComponent;
 
-use crate::entity::EntityBase;
+use crate::entity::{EntityBase, MoverType};
 use crate::net::{ClientPlatform, DisconnectReason};
 use crate::plugin::player::player_input::PlayerInputEvent;
 use crate::plugin::player::player_move::PlayerMoveEvent;
@@ -370,39 +370,28 @@ impl Player {
         ClientMoveOutcome::Applied
     }
 
-    /// Vanilla `ServerPlayer.move(MoverType.PISTON)`: a moving block pushed or dragged this
-    /// player. The server copy moves and watchers see it, so the next client move continues
-    /// from here. Java clients run the same piston move themselves; Bedrock clients get no
-    /// moving blocks, so they get the push as motion.
-    pub fn apply_piston_move(&self, movement: Vector3<f64>) {
+    /// Vanilla `ServerPlayer.move` for the movers the client runs too: a moving block or a
+    /// shulker pushed this player. The server copy moves and watchers see it, so the next client
+    /// move continues from here. Java clients run the same move themselves; Bedrock clients get
+    /// no moving blocks, so they get a piston push as motion.
+    pub fn apply_pushed_move(&self, mover: MoverType, movement: Vector3<f64>) {
         let entity = self.get_entity();
         if entity.has_vehicle() || self.is_spectator() {
             return;
         }
-        let movement = entity.limit_piston_movement(movement);
+        let movement = if mover == MoverType::Piston {
+            entity.limit_piston_movement(movement)
+        } else {
+            movement
+        };
         if movement == Vector3::default() {
             return;
         }
-        let collision = entity.collide(movement, self);
-        let requested_y = movement.y;
-        let movement = collision.movement;
+        // Keeps the client's ground and support on a sideways push, which honey drags need.
+        let movement = entity.adjust_movement_for_collisions(movement, self);
         let last_pos = entity.pos.load();
         let pos = last_pos + movement;
         entity.set_pos(pos);
-        entity
-            .horizontal_collision
-            .store(collision.horizontal, Ordering::SeqCst);
-        // Vanilla `Entity.move`: the client owns the player's ground state, so only a vertical
-        // push changes ground and support. A sideways push keeps them for honey drags.
-        if requested_y != 0.0 {
-            entity
-                .on_ground
-                .store(collision.vertical && requested_y < 0.0, Ordering::SeqCst);
-            entity.supporting_block_pos.store(collision.supporting);
-            entity
-                .vertical_collision
-                .store(collision.vertical, Ordering::SeqCst);
-        }
         self.broadcast_client_move(
             last_pos,
             pos,
@@ -416,7 +405,7 @@ impl Player {
         }
         // TODO: The client keeps this displacement as velocity and slides on with friction.
         // It needs a correction that moves the player once, like `CCorrectPlayerMovePrediction`.
-        if self.client.bedrock().is_some() {
+        if mover == MoverType::Piston && self.client.bedrock().is_some() {
             entity
                 .push_impulse
                 .store(entity.push_impulse.load() + movement);
