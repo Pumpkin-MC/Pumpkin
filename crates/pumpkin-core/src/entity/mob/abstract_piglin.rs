@@ -2,6 +2,7 @@ use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 
 use pumpkin_data::effect::StatusEffect;
 use pumpkin_data::entity::EntityType;
+use pumpkin_data::environment_attribute::EnvironmentAttribute;
 use pumpkin_data::tracked_data::TrackedData;
 use pumpkin_nbt::compound::NbtCompound;
 use pumpkin_util::Difficulty;
@@ -55,7 +56,10 @@ impl AbstractPiglinData {
     pub fn is_converting(&self, mob_entity: &MobEntity, world: &World) -> bool {
         !self.is_immune_to_zombification()
             && !mob_entity.is_no_ai()
-            && world.dimension.piglins_zombify
+            && world.environment_attributes().get_value_bool(
+                EnvironmentAttribute::GameplayPiglinsZombify,
+                &mob_entity.living_entity.entity.block_pos.load(),
+            )
     }
 
     pub fn write_nbt(&self, nbt: &mut NbtCompound) {
