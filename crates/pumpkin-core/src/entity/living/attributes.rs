@@ -336,17 +336,18 @@ impl LivingEntity {
         amount: Option<f64>,
         cause: AttributeCause,
     ) -> bool {
-        match amount {
-            Some(amount) => {
-                self.add_modifier_as(spec.attribute, spec.modifier(amount), spec.permanent, cause)
-            }
-            None => {
+        amount.map_or_else(
+            // Removing a modifier the attribute does not have is no failure.
+            || {
                 self.remove_attribute_modifier(spec.attribute, spec.id, cause)
                     || self
                         .get_attribute_modifier(spec.attribute, spec.id)
                         .is_none()
-            }
-        }
+            },
+            |amount| {
+                self.add_modifier_as(spec.attribute, spec.modifier(amount), spec.permanent, cause)
+            },
+        )
     }
 
     /// `false` when the attribute does not have it or a plugin cancels.
