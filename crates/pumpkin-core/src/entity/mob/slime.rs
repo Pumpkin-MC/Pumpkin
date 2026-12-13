@@ -285,7 +285,7 @@ mod tests {
             &EntityType::SLIME,
         ));
         let mut nbt = NbtCompound::new();
-        nbt.put_int("Size", 3);
+        nbt.put_byte("Size", 3);
         let health = &slime.entity.living_entity.health;
         slime.read_nbt_non_mut(&nbt);
         let default_health = health.load();
