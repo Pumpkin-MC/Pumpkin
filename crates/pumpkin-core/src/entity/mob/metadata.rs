@@ -61,20 +61,40 @@ impl MobMetadata {
         Self::default()
     }
 
-    /// Sets whether the mob is a baby.
+    /// Sets whether the mob is a baby using the shared `ageable_mob` key.
     /// Updates Java `ageable_mob::DATA_BABY_ID` and Bedrock `BABY` flag + `SCALE` (0.55).
     #[must_use]
-    pub fn baby(mut self, is_baby: bool) -> Self {
+    pub fn baby(self, is_baby: bool) -> Self {
+        self.baby_with(tracked_data::ageable_mob::DATA_BABY_ID, is_baby)
+    }
+
+    /// Sets whether the mob is a baby using a species-specific Java `DATA_BABY_ID`.
+    #[must_use]
+    pub fn baby_with(mut self, tracked: TrackedData, is_baby: bool) -> Self {
         if is_baby {
             self.bedrock_data
                 .set_actor_flag(entity_data_flag::BABY, true);
             self.bedrock_data
                 .set(entity_data_key::SCALE, MetadataValue::Float(0.55));
-            self.java_entries.push(JavaMetadataEntry::Bool(
-                tracked_data::ageable_mob::DATA_BABY_ID,
-                true,
-            ));
+            self.java_entries
+                .push(JavaMetadataEntry::Bool(tracked, true));
         }
+        self
+    }
+
+    /// Pushes a raw Java `bool` tracked data entry.
+    #[must_use]
+    pub fn java_bool(mut self, tracked: TrackedData, value: bool) -> Self {
+        self.java_entries
+            .push(JavaMetadataEntry::Bool(tracked, value));
+        self
+    }
+
+    /// Pushes a raw Java `byte` tracked data entry.
+    #[must_use]
+    pub fn java_byte(mut self, tracked: TrackedData, value: i8) -> Self {
+        self.java_entries
+            .push(JavaMetadataEntry::Byte(tracked, value));
         self
     }
 
@@ -86,7 +106,7 @@ impl MobMetadata {
         self
     }
 
-    /// Sets whether the mob has AI disabled.
+    /// Sets whether the mob has AI disabled (both Java and Bedrock).
     #[must_use]
     pub fn no_ai(mut self, no_ai: bool) -> Self {
         if no_ai {
@@ -96,6 +116,16 @@ impl MobMetadata {
                 tracked_data::mob::DATA_MOB_FLAGS,
                 1,
             ));
+        }
+        self
+    }
+
+    /// Sets the Bedrock `NO_AI` actor flag without adding a Java `DATA_MOB_FLAGS` entry.
+    #[must_use]
+    pub fn bedrock_no_ai(mut self, no_ai: bool) -> Self {
+        if no_ai {
+            self.bedrock_data
+                .set_actor_flag(entity_data_flag::NO_AI, true);
         }
         self
     }

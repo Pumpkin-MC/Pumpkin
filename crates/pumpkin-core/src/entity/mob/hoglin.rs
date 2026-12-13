@@ -122,6 +122,11 @@ impl HoglinEntity {
             && world.dimension.piglins_zombify
     }
 
+    #[must_use]
+    pub fn can_be_hunted(&self) -> bool {
+        !self.is_baby() && !self.cannot_be_hunted.load(Ordering::Relaxed)
+    }
+
     fn convert_to_zoglin(&self) {
         let entity = &self.mob_entity.living_entity.entity;
         let world = entity.world.load();
@@ -195,6 +200,10 @@ impl Mob for HoglinEntity {
     }
 
     fn as_ageable(&self) -> Option<&dyn AgeableMob> {
+        Some(self)
+    }
+
+    fn as_hoglin(&self) -> Option<&HoglinEntity> {
         Some(self)
     }
 
