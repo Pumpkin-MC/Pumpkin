@@ -310,7 +310,6 @@ struct PendingPortalTeleport {
 
 #[repr(C)]
 pub struct World {
-    random: std::sync::Mutex<LegacyRand>,
     /// Represents the World's Unique Identifier
     pub uuid: Uuid,
     /// The underlying level, responsible for chunk management and terrain generation.
@@ -323,6 +322,7 @@ pub struct World {
     pub entities: ArcSwap<Vec<Arc<dyn EntityBase>>>,
     pub(crate) entity_index: Arc<EntityIndex>,
     island_schedule: std::sync::Mutex<entity_islands::Schedule>,
+    pub(crate) random: std::sync::Mutex<LegacyRand>,
     /// The world's scoreboard, used for tracking scores, objectives, and display information.
     pub scoreboard: std::sync::Mutex<Scoreboard>,
     /// The world's worldborder, defining the playable area and controlling its expansion or contraction.
@@ -534,7 +534,6 @@ impl World {
         drop(chunk_loading);
 
         Self {
-            random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             uuid: Uuid::new_v4(),
             level,
             level_info,
@@ -542,6 +541,7 @@ impl World {
             entities: ArcSwap::new(Arc::new(Vec::new())),
             entity_index: Arc::default(),
             island_schedule: std::sync::Mutex::default(),
+            random: std::sync::Mutex::new(LegacyRand::from_seed(get_seed())),
             scoreboard: std::sync::Mutex::new(Scoreboard::default()),
             worldborder: std::sync::Mutex::new(Worldborder::new(
                 0.0,
@@ -3214,6 +3214,24 @@ impl World {
         })
     }
 
+    pub(crate) fn loaded_and_entity_can_stand_on_face(
+        &self,
+        pos: &BlockPos,
+        entity: &dyn EntityBase,
+        face: BlockDirection,
+    ) -> bool {
+        let Some(state) = self.get_block_state_if_loaded(pos) else {
+            return false;
+        };
+        if state.id.to_block() == &Block::POWDER_SNOW {
+            crate::block::blocks::powder_snow::collision_shape_for_entity(entity, pos).is_some_and(
+                |shape| BlockState::collision_shape_is_face_full(std::iter::once(shape), face),
+            )
+        } else {
+            state.is_collision_face_full(face)
+        }
+    }
+
     pub fn no_collision(&self, source: &dyn EntityBase, bounding_box: BoundingBox) -> bool {
         self.is_space_empty(bounding_box)
             && self.no_entity_collision(Some(source), bounding_box)
@@ -3286,10 +3304,15 @@ impl World {
         spawn_list: &Vec<&'static MobCategory>,
         spawn_state: &Arc<SpawnState>,
     ) {
-        if spawn_list.is_empty() {
+        if spawn_list.is_empty()
+            || !self
+                .worldborder
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .contains_chunk(chunk_pos.x, chunk_pos.y)
+        {
             return;
         }
-        // TODO this.level.canSpawnEntitiesInChunk(chunkPos)
         spawn_for_chunk(
             self,
             chunk_pos,
@@ -7201,20 +7224,7 @@ impl World {
     }
 
     pub fn get_biome(&self, position: &BlockPos) -> &'static Biome {
-        let chunk_pos = position.chunk_position();
-        if let Some(chunk) = self.level.loaded_chunks.get(&chunk_pos) {
-            let id = chunk
-                .section
-                .get_rough_biome_absolute_y(
-                    (position.0.x & 15) as usize,
-                    position.0.y,
-                    (position.0.z & 15) as usize,
-                )
-                .unwrap_or(0);
-            Biome::from_id(id).unwrap_or(&Biome::PLAINS)
-        } else {
-            &Biome::PLAINS
-        }
+        self.level.try_get_biome(position).unwrap_or(&Biome::PLAINS)
     }
 
     pub fn schedule_block_tick(

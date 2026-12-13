@@ -26,10 +26,9 @@ use crate::{
             },
             util::default_random_pos,
         },
-        dismount_helper::is_block_dangerous,
         living::LivingEntity,
     },
-    world::World,
+    world::{World, natural_spawner::is_block_dangerous},
 };
 
 const SPEED_MULTIPLIER_WHEN_SLIDING: f32 = 0.6;

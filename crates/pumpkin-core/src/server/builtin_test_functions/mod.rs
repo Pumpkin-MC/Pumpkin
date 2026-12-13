@@ -90,6 +90,8 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
         register_test_function("pumpkin:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);
         register_test_function("pumpkin:fox_trust_and_breeding_inheritance", fox::test_fox_trust_and_breeding_inheritance);
+        register_test_function("pumpkin:fox_defends_trusted_player_from_arrow", fox::test_fox_defends_trusted_player_from_arrow);
+        register_test_function("pumpkin:fox_defends_trusted_player_from_wind_charge", fox::test_fox_defends_trusted_player_from_wind_charge);
         register_test_function("pumpkin:ghast_dies_to_reflected_fireball", ghast::test_ghast_dies_to_reflected_fireball);
         register_test_function("pumpkin:ghast_does_not_fly_into_the_ground", ghast::test_ghast_does_not_fly_into_the_ground);
         register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);
@@ -127,6 +129,7 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:stone_button_pulse", redstone_inputs::test_stone_button_pulse);
         register_test_function("pumpkin:lever_toggles_power", redstone_inputs::test_lever_toggles_power);
         register_test_function("pumpkin:pressure_plate_entity_activation", redstone_inputs::test_pressure_plate_entity_activation);
+        register_test_function("pumpkin:shulker_bullet_damage_and_levitation", target_and_projectiles::test_shulker_bullet_damage_and_levitation);
         register_test_function("pumpkin:target_block_projectile_hit", target_and_projectiles::test_target_block_projectile_hit);
         register_test_function("pumpkin:arrow_falls_onto_block_below", target_and_projectiles::test_arrow_falls_onto_block_below);
         register_test_function("pumpkin:copper_bulb_toggles_and_comparator", redstone_lamps_and_bulbs::test_copper_bulb_toggles_and_comparator);

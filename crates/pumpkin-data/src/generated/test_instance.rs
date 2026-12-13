@@ -255,6 +255,12 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:fox_berry_harvesting_and_bush_immunity" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_berry_harvesting_and_bush_immunity.json"
         )),
+        "pumpkin:fox_defends_trusted_player_from_arrow" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_defends_trusted_player_from_arrow.json"
+        )),
+        "pumpkin:fox_defends_trusted_player_from_wind_charge" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_defends_trusted_player_from_wind_charge.json"
+        )),
         "pumpkin:fox_eating_pickup_and_death_drop" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/fox_eating_pickup_and_death_drop.json"
         )),
@@ -561,6 +567,9 @@ pub fn get_test_instance_json(path: &str) -> Option<&'static str> {
         "pumpkin:shulker_box_open_blocked" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_box_open_blocked.json"
         )),
+        "pumpkin:shulker_bullet_damage_and_levitation" => Some(include_str!(
+            "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/shulker_bullet_damage_and_levitation.json"
+        )),
         "pumpkin:sign_authorization_click_commands_and_applicators" => Some(include_str!(
             "../../../../assets/tests/datapacks/pumpkin-unit-test/data/pumpkin/test_instance/sign_authorization_click_commands_and_applicators.json"
         )),
@@ -822,6 +831,8 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:fence_gate_wooden_variants_redstone",
         "pumpkin:fence_horizontal_connections",
         "pumpkin:fox_berry_harvesting_and_bush_immunity",
+        "pumpkin:fox_defends_trusted_player_from_arrow",
+        "pumpkin:fox_defends_trusted_player_from_wind_charge",
         "pumpkin:fox_eating_pickup_and_death_drop",
         "pumpkin:fox_trust_and_breeding_inheritance",
         "pumpkin:furnace_ignites_and_smelts",
@@ -924,6 +935,7 @@ pub const fn all_test_instance_names() -> &'static [&'static str] {
         "pumpkin:scaffolding_distance_and_collapse",
         "pumpkin:shearing_tool_loot_and_item_events",
         "pumpkin:shulker_box_open_blocked",
+        "pumpkin:shulker_bullet_damage_and_levitation",
         "pumpkin:sign_authorization_click_commands_and_applicators",
         "pumpkin:simulated_player_actions",
         "pumpkin:simulated_player_is_ephemeral",

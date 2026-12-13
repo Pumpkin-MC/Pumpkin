@@ -1,6 +1,6 @@
 use crate::{
     codec::{var_long::VarLong, var_uint::VarUInt},
-    serial::PacketWrite,
+    serial::{PacketRead, PacketWrite},
 };
 use pumpkin_macros::packet;
 use std::io::{Error, Write};
@@ -50,6 +50,28 @@ impl PacketWrite for CPlayerList {
 impl CPlayerList {
     pub const ACTION_ADD: u8 = 0;
     pub const ACTION_REMOVE: u8 = 1;
+
+    /// Advances over one encoded list entry without allocating its skin or strings.
+    pub fn read_entry_key(data: &mut &[u8]) -> Option<(u8, Uuid)> {
+        let kind = VarUInt::read(data).ok()?.0;
+        let action = u8::read(data).ok()?;
+        let uuid = Uuid::read(data).ok()?;
+        match (kind, action) {
+            (0, Self::ACTION_REMOVE) => {}
+            (1, Self::ACTION_ADD) => {
+                VarLong::read(data).ok()?;
+                for _ in 0..4 {
+                    skip_bytes(data)?; // username, xuid, PlayFab ID, platform chat ID
+                }
+                i32::read(data).ok()?; // BuildPlatform
+                Skin::skip(data)?;
+                <[bool; 3]>::read(data).ok()?;
+                u32::read(data).ok()?; // player color
+            }
+            _ => return None,
+        }
+        Some((action, uuid))
+    }
 }
 
 pub struct PlayerListEntry {
@@ -159,6 +181,46 @@ impl Skin {
         }
         .to_vec();
     }
+
+    fn skip(data: &mut &[u8]) -> Option<()> {
+        skip_bytes(data)?; // skin ID
+        skip_bytes(data)?; // resource patch
+        <[u32; 2]>::read(data).ok()?; // image dimensions
+        skip_bytes(data)?;
+        for _ in 0..VarUInt::read(data).ok()?.0 {
+            <[u32; 2]>::read(data).ok()?;
+            skip_bytes(data)?;
+            VarUInt::read(data).ok()?;
+            f32::read(data).ok()?;
+            VarUInt::read(data).ok()?;
+        }
+        <[u32; 2]>::read(data).ok()?; // cape dimensions
+        for _ in 0..6 {
+            skip_bytes(data)?; // cape, geometry, engine version, animation, cape ID, full ID
+        }
+        u8::read(data).ok()?; // arm size
+        i32::read(data).ok()?; // skin color
+        for _ in 0..VarUInt::read(data).ok()?.0 {
+            skip_bytes(data)?;
+            i32::read(data).ok()?;
+            Uuid::read(data).ok()?;
+            bool::read(data).ok()?;
+            skip_bytes(data)?;
+        }
+        for _ in 0..VarUInt::read(data).ok()?.0 {
+            skip_bytes(data)?;
+            <[i32; 4]>::read(data).ok()?; // colors
+        }
+        <[bool; 5]>::read(data).ok()?; // skin flags
+        skip_bytes(data)?; // trusted
+        skip_bytes(data) // profile hash
+    }
+}
+
+fn skip_bytes(data: &mut &[u8]) -> Option<()> {
+    let len = VarUInt::read(data).ok()?.0 as usize;
+    data.split_off(..len)?;
+    Some(())
 }
 
 impl PacketWrite for Skin {
@@ -268,6 +330,40 @@ fn parse_color(color: &str) -> i32 {
 #[cfg(test)]
 mod tests {
     use super::{DEFAULT_SKIN_GEOMETRY, SLIM_SKIN_RESOURCE_PATCH, Skin, WIDE_SKIN_RESOURCE_PATCH};
+
+    #[test]
+    fn skip_skin_respects_nested_lengths_and_rejects_truncation() -> std::io::Result<()> {
+        use super::*;
+        let mut skin = Skin::steve();
+        skin.animations.push(SkinAnimation {
+            image_width: 1,
+            image_height: 1,
+            image_data: vec![0; 4],
+            animation_type: 1,
+            frames: 2.0,
+            expression_type: 0,
+        });
+        skin.persona_pieces.push(PersonaPiece {
+            piece_id: "hat".into(),
+            piece_type: 1,
+            pack_id: Uuid::nil(),
+            is_default: false,
+            product_id: "sample".into(),
+        });
+        skin.piece_tint_colors.push(PieceTintColor {
+            piece_type: "persona_hand".into(),
+            colors: [1, 2, 3, 4],
+        });
+        let mut bytes = Vec::new();
+        skin.write(&mut bytes)?;
+        assert!(Skin::skip(&mut &bytes[..bytes.len() - 1]).is_none());
+        let next = Uuid::from_u128(42);
+        next.write(&mut bytes)?;
+        let mut data = bytes.as_slice();
+        assert!(Skin::skip(&mut data).is_some());
+        assert_eq!(data, next.as_bytes());
+        Ok(())
+    }
 
     #[test]
     fn fallback_skin_contains_the_geometry_it_references() {
