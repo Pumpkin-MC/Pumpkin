@@ -4375,7 +4375,7 @@ impl LivingEntity {
         let mut amount = amount;
 
         // Check invulnerability before applying damage
-        if self.entity.is_invulnerable_to(&damage_type, cause) {
+        if caller.is_invulnerable_to(&damage_type, source, cause) {
             return false;
         }
 
