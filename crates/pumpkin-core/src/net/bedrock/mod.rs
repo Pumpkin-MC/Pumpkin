@@ -161,6 +161,8 @@ pub fn split_raw_packet(packet_data: &Bytes) -> Option<(u16, Bytes)> {
     Some((packet_id, payload))
 }
 
+pub(crate) type TemporaryListEntries = std::sync::Mutex<HashMap<uuid::Uuid, Arc<()>>>;
+
 pub struct BedrockClient {
     pub id: u64,
     /// Sub-client slot (`Main` for the primary player, `SubClient0..=2` for split-screen players).
@@ -171,6 +173,7 @@ pub struct BedrockClient {
     sub_clients: std::sync::Mutex<HashMap<SubClient, Arc<Self>>>,
     /// Sub-client UUIDs currently mid-teardown until their final save completes (main client only).
     saving_sub_clients: std::sync::Mutex<HashSet<uuid::Uuid>>,
+    pub(crate) temporary_list_entries: TemporaryListEntries,
     /// Serializes sub-client admission (`can_complete_login` + `add_player`) on this connection.
     sub_client_login_lock: Mutex<()>,
     session: Arc<NetherNetSession>,
@@ -253,6 +256,7 @@ impl BedrockClient {
             parent: None,
             sub_clients: std::sync::Mutex::new(HashMap::new()),
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
+            temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session,
             player: ArcSwap::new(Arc::new(None)),
@@ -316,6 +320,7 @@ impl BedrockClient {
             parent: Some(Arc::downgrade(self)),
             sub_clients: std::sync::Mutex::new(HashMap::new()),
             saving_sub_clients: std::sync::Mutex::new(HashSet::new()),
+            temporary_list_entries: std::sync::Mutex::default(),
             sub_client_login_lock: Mutex::new(()),
             session: self.session.clone(),
             player: ArcSwap::new(Arc::new(None)),
@@ -735,11 +740,6 @@ impl BedrockClient {
         }
     }
 
-    #[cfg(test)]
-    pub(crate) async fn take_test_outgoing(&self) -> Option<UnboundedReceiver<OutgoingPacket>> {
-        self.outgoing_packet_queue_recv.lock().await.take()
-    }
-
     pub fn set_player(&self, player: Arc<Player>) {
         self.player.store(Arc::new(Some(player)));
     }
@@ -948,7 +948,7 @@ impl BedrockClient {
 
     /// `false` when the packet was dropped instead of queued.
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, true, false, || Some(()), |_| None)
+        self.try_enqueue_packet_data_inner(packet_data, true, |_| true, || Some(()), |_| None)
     }
 
     /// Validate after packet observers and hold the guard until the batch is queued.
@@ -961,16 +961,60 @@ impl BedrockClient {
         self.try_enqueue_packet_data_inner(
             packet_data,
             true,
-            false,
+            |_| true,
             lock_if_current,
             filter_stale_extra,
+        )
+    }
+
+    pub(crate) fn enqueue_list_cleanup<T>(
+        &self,
+        data: Bytes,
+        validate: impl FnOnce(bool, &mut Vec<Bytes>) -> (bool, T),
+    ) {
+        if self.is_closed() {
+            return;
+        }
+        let (packet, mut extras) = self.translate_outgoing(data, true);
+        let (remove, _guard) = validate(self.is_current_protocol(), &mut extras);
+        if let Some(packet) = packet.filter(|_| remove) {
+            self.queue_translated_packet(packet, extras);
+        } else {
+            self.queue_extra_packets(extras);
+        }
+    }
+
+    pub(crate) fn try_enqueue_temporary_list_entry<T>(
+        &self,
+        data: Bytes,
+        lock_if_current: impl FnOnce() -> Option<T>,
+        replaces_entry: impl Fn(&Bytes) -> bool,
+        mut filter_stale: impl FnMut(Bytes) -> Option<Bytes>,
+    ) -> bool {
+        // Foreign IDs are opaque. A translator can cancel ADD and send its replacement as an extra.
+        self.try_enqueue_packet_data_inner(
+            data,
+            true,
+            |extras| {
+                if self.is_current_protocol() {
+                    extras.iter().any(&replaces_entry)
+                } else {
+                    !extras.is_empty()
+                }
+            },
+            lock_if_current,
+            |extra| {
+                (!replaces_entry(&extra))
+                    .then_some(extra)
+                    .and_then(&mut filter_stale)
+            },
         )
     }
 
     /// Like [`Self::try_enqueue_packet_data`] without firing `PacketSentEvent` on current-version
     /// clients, while still running version translation for legacy clients.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, false, false, || Some(()), |_| None)
+        self.try_enqueue_packet_data_inner(packet_data, false, |_| true, || Some(()), |_| None)
     }
 
     /// Queues an already-formatted raw Bedrock packet (`packet_id` + client-version `payload`)
@@ -991,14 +1035,14 @@ impl BedrockClient {
 
     /// Reports whether the primary packet was queued, even if a hook queued extra packets.
     pub(super) fn try_queue_packet_data(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, true, true, || Some(()), |_| None)
+        self.try_enqueue_packet_data_inner(packet_data, true, |_| false, || Some(()), |_| None)
     }
 
     fn try_enqueue_packet_data_inner<T>(
         &self,
         packet_data: Bytes,
         observe: bool,
-        require_primary: bool,
+        accept_replacement: impl FnOnce(&[Bytes]) -> bool,
         lock_if_current: impl FnOnce() -> Option<T>,
         filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
@@ -1014,9 +1058,11 @@ impl BedrockClient {
             ));
             return false;
         };
-        match packet_data {
-            Some(packet_data) => self.queue_translated_packet(packet_data, extras),
-            None => self.queue_extra_packets(extras) && !require_primary,
+        if let Some(packet_data) = packet_data {
+            self.queue_translated_packet(packet_data, extras)
+        } else {
+            let accepted = accept_replacement(&extras);
+            self.queue_extra_packets(extras) && accepted
         }
     }
 

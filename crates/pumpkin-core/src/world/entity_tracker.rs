@@ -78,6 +78,40 @@ struct PlayerViewSnapshot<'a> {
     view_distance: i32,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BedrockUpdate {
+    Hand(u8),
+    Armor,
+    Effect(i32),
+}
+
+impl BedrockUpdate {
+    fn overlaps(self, entity_id: i32, mut payload: &[u8]) -> bool {
+        use pumpkin_protocol::bedrock::client::{
+            CMobEffect, mob_armor_equipment::CMobArmorEquipment, mob_equipment::CMobEquipment,
+        };
+        let Ok(packet) = VarUInt::read(&mut payload) else {
+            return false;
+        };
+        if !VarULong::read(&mut payload).is_ok_and(|actor| actor.0 == entity_id as u64) {
+            return false;
+        }
+        let id = packet.0 as i32;
+        match self {
+            // MobEquipment ends in the inventory container ID.
+            Self::Hand(container) => {
+                id == CMobEquipment::PACKET_ID && payload.last() == Some(&container)
+            }
+            Self::Armor => id == CMobArmorEquipment::PACKET_ID,
+            Self::Effect(effect) => {
+                id == CMobEffect::PACKET_ID
+                    && u8::read(&mut payload).is_ok()
+                    && VarInt::read(&mut payload).is_ok_and(|e| e.0 == effect)
+            }
+        }
+    }
+}
+
 struct TrackingViewer {
     active: AtomicBool,
     player: Arc<Player>,
@@ -697,6 +731,7 @@ impl TrackedEntity {
     fn send_pairing(&self, viewer: &Arc<TrackingViewer>) {
         let player = &viewer.player;
         let lock_if_current = || self.lock_current_viewer(viewer);
+        let filter_stale = |extra: Bytes| (!self.is_bedrock_pairing_actor(&extra)).then_some(extra);
         let mut enqueue = |data: Bytes| match player.client.as_ref() {
             ClientPlatform::Java(client) => {
                 if let Some(_guard) = lock_if_current() {
@@ -704,12 +739,9 @@ impl TrackedEntity {
                 }
             }
             ClientPlatform::Bedrock(client) => {
-                if lock_if_current().is_none() {
-                    return;
+                if lock_if_current().is_some() {
+                    client.try_enqueue_packet_data_filtering(data, lock_if_current, filter_stale);
                 }
-                client.try_enqueue_packet_data_filtering(data, lock_if_current, |extra| {
-                    (!self.is_bedrock_pairing_actor(&extra)).then_some(extra)
-                });
             }
             ClientPlatform::SimulatedPlayer(_) => {}
         };
@@ -718,7 +750,56 @@ impl TrackedEntity {
                 self.entity.send_java_spawn_packets(client, &mut enqueue);
             }
             ClientPlatform::Bedrock(client) => {
-                self.entity.send_bedrock_spawn_packets(client, &mut enqueue);
+                let simulated = self.entity.get_player().filter(|target| {
+                    matches!(target.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
+                });
+                let entries = &client.temporary_list_entries;
+                let mut owner = None;
+                self.entity.send_bedrock_spawn_packets(client, &mut |data| {
+                    let Some(target) = simulated else {
+                        return enqueue(data);
+                    };
+                    let uuid = target.gameprofile.id;
+                    if Self::player_list_entry(&data, uuid, true) {
+                        // Only an accepted ADD transfers cleanup to a newer pairing.
+                        let mut pending = None;
+                        if lock_if_current().is_some()
+                            && client.try_enqueue_temporary_list_entry(
+                                data,
+                                || {
+                                    let viewer = lock_if_current()?;
+                                    pending = Some(
+                                        entries.lock().unwrap_or_else(PoisonError::into_inner),
+                                    );
+                                    Some(viewer)
+                                },
+                                |extra| Self::player_list_entry(extra, uuid, true),
+                                filter_stale,
+                            )
+                            && let Some(mut pending) = pending
+                        {
+                            let token = Arc::new(());
+                            owner = Some(Arc::downgrade(&token));
+                            pending.insert(uuid, token);
+                        }
+                    } else if Self::player_list_entry(&data, uuid, false) {
+                        if let Some(token) = owner.as_ref() {
+                            client.enqueue_list_cleanup(data, |protocol, extras| {
+                                self.validate_list_cleanup(
+                                    viewer, target, token, entries, protocol, extras,
+                                )
+                            });
+                        }
+                    } else {
+                        enqueue(data);
+                    }
+                });
+                if let (Some(target), Some(token)) = (simulated, owner) {
+                    let mut pending = entries.lock().unwrap_or_else(PoisonError::into_inner);
+                    if token.strong_count() != 0 {
+                        pending.remove(&target.gameprofile.id);
+                    }
+                }
             }
             ClientPlatform::SimulatedPlayer(_) => {}
         }
@@ -819,131 +900,57 @@ impl TrackedEntity {
             }
         }
 
-        // Build packets under entity guards, then let observers run after they are released.
-        let mut pending = Vec::new();
         if let Some(living) = self.entity.get_living_entity() {
-            if let Ok(equipment_guard) = living.entity_equipment.try_lock() {
-                let mut equipment_list = Vec::new();
-                for (slot, item_stack) in &equipment_guard.equipment {
-                    if !item_stack.is_empty() {
-                        equipment_list.push((slot.discriminant(), item_stack.clone()));
-                    }
-                }
-                if !equipment_list.is_empty() {
-                    match player.client.as_ref() {
-                        ClientPlatform::Java(client) => {
-                            let equipment: Vec<(i8, ItemStackSerializer)> = equipment_list
-                                .iter()
-                                .map(|(slot, stack)| {
-                                    (*slot, ItemStackSerializer::from(stack.clone()))
-                                })
-                                .collect();
-                            let packet = CSetEquipment::new(self.entity_id.into(), equipment);
-                            if let Ok(data) = client.serialize_packet(&packet) {
-                                pending.push(data);
-                            }
-                        }
-                        ClientPlatform::Bedrock(client) => {
-                            use pumpkin_data::data_component_impl::EquipmentSlot;
-                            use pumpkin_protocol::bedrock::{
-                                client::{
-                                    mob_armor_equipment::CMobArmorEquipment,
-                                    mob_equipment::CMobEquipment,
-                                },
-                                network_item::NetworkItemStackDescriptor,
-                            };
-
-                            if let Some(main_hand) =
-                                equipment_guard.equipment.get(&EquipmentSlot::MAIN_HAND)
-                                && !main_hand.is_empty()
-                            {
-                                let pkt = CMobEquipment {
-                                    target_runtime_id: (self.entity_id as u64).into(),
-                                    item: main_hand.into(),
-                                    slot: 0,
-                                    selected_slot: 0,
-                                    container_id: 0,
-                                };
-                                if let Ok(data) = client.serialize_packet(&pkt) {
-                                    pending.push(data);
-                                }
-                            }
-                            if let Some(off_hand) =
-                                equipment_guard.equipment.get(&EquipmentSlot::OFF_HAND)
-                                && !off_hand.is_empty()
-                            {
-                                let pkt = CMobEquipment {
-                                    target_runtime_id: (self.entity_id as u64).into(),
-                                    item: off_hand.into(),
-                                    slot: 0,
-                                    selected_slot: 0,
-                                    container_id: 119,
-                                };
-                                if let Ok(data) = client.serialize_packet(&pkt) {
-                                    pending.push(data);
-                                }
-                            }
-                            let get_desc = |slot: &EquipmentSlot| {
-                                equipment_guard.equipment.get(slot).map_or_else(
-                                    NetworkItemStackDescriptor::default,
-                                    NetworkItemStackDescriptor::from,
-                                )
-                            };
-                            let has_armor = [
-                                &EquipmentSlot::HEAD,
-                                &EquipmentSlot::CHEST,
-                                &EquipmentSlot::LEGS,
-                                &EquipmentSlot::FEET,
-                                &EquipmentSlot::BODY,
-                            ]
-                            .into_iter()
-                            .any(|s| {
-                                equipment_guard
-                                    .equipment
-                                    .get(s)
-                                    .is_some_and(|stack| !stack.is_empty())
-                            });
-                            if has_armor {
-                                let armor = CMobArmorEquipment {
-                                    target_runtime_id: (self.entity_id as u64).into(),
-                                    head: get_desc(&EquipmentSlot::HEAD),
-                                    chest: get_desc(&EquipmentSlot::CHEST),
-                                    legs: get_desc(&EquipmentSlot::LEGS),
-                                    feet: get_desc(&EquipmentSlot::FEET),
-                                    body: get_desc(&EquipmentSlot::BODY),
-                                };
-                                if let Ok(data) = client.serialize_packet(&armor) {
-                                    pending.push(data);
-                                }
-                            }
-                        }
-                        ClientPlatform::SimulatedPlayer(_) => {}
-                    }
-                }
-            }
-
-            pending.drain(..).for_each(&mut enqueue);
-            if let Ok(effects_guard) = living.active_effects.try_lock() {
-                for effect in effects_guard.values() {
-                    let (je_packet, be_packet) = crate::entity::effect::effect_update_packets(
-                        self.entity_id,
-                        effect,
-                        false,
-                        pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
-                    );
-                    let data = match player.client.as_ref() {
-                        ClientPlatform::Java(client) => client.serialize_packet(&je_packet).ok(),
-                        ClientPlatform::Bedrock(client) => client.serialize_packet(&be_packet).ok(),
-                        ClientPlatform::SimulatedPlayer(_) => None,
+            match player.client.as_ref() {
+                ClientPlatform::Java(client) => {
+                    // Acquire the viewer before equipment or effects on both platforms.
+                    let Some(_viewer) = lock_if_current() else {
+                        return;
                     };
-                    if let Some(data) = data {
-                        pending.push(data);
+                    if let Ok(gear) = living.entity_equipment.try_lock() {
+                        let equipment: Vec<_> = gear
+                            .equipment
+                            .iter()
+                            .filter(|(_, stack)| !stack.is_empty())
+                            .map(|(slot, stack)| {
+                                (
+                                    slot.discriminant(),
+                                    ItemStackSerializer::from(stack.clone()),
+                                )
+                            })
+                            .collect();
+                        if !equipment.is_empty()
+                            && let Ok(data) = client.serialize_packet(&CSetEquipment::new(
+                                self.entity_id.into(),
+                                equipment,
+                            ))
+                        {
+                            self.enqueue_java_pairing(client, viewer, data, None);
+                        }
+                    }
+                    if let Ok(effects) = living.active_effects.try_lock() {
+                        for effect in effects.values() {
+                            let (packet, _) = crate::entity::effect::effect_update_packets(
+                                self.entity_id,
+                                effect,
+                                false,
+                                pumpkin_protocol::bedrock::client::CMobEffect::EVENT_ADD,
+                            );
+                            if let Ok(data) = client.serialize_packet(&packet) {
+                                self.enqueue_java_pairing(client, viewer, data, None);
+                            }
+                        }
                     }
                 }
+                ClientPlatform::Bedrock(client) => {
+                    self.send_bedrock_equipment(viewer, client, living);
+                    self.send_bedrock_effects(viewer, client, living);
+                }
+                ClientPlatform::SimulatedPlayer(_) => {}
             }
         }
 
-        pending.drain(..).for_each(&mut enqueue);
+        let mut pending = Vec::new();
         if let Ok(passengers) = self.entity.get_entity().passengers.try_lock()
             && !passengers.is_empty()
         {
@@ -1020,6 +1027,178 @@ impl TrackedEntity {
             }
         }
         pending.into_iter().for_each(enqueue);
+    }
+
+    fn validate_list_cleanup<'a>(
+        &'a self,
+        viewer: &'a Arc<TrackingViewer>,
+        target: &'a Player,
+        owner: &std::sync::Weak<()>,
+        entries: &'a crate::net::bedrock::TemporaryListEntries,
+        current_protocol: bool,
+        extras: &mut Vec<Bytes>,
+    ) -> (bool, impl Sized + use<'a>) {
+        let tracking = self.lock_current_viewer(viewer);
+        let visibility = target
+            .tab_list_visibility
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let entries = entries.lock().unwrap_or_else(PoisonError::into_inner);
+        let remove = !target.tab_list_listed.load(Relaxed) && owner.strong_count() != 0;
+        // A temporary list entry can outlive tracking, but its actor extras cannot.
+        if current_protocol {
+            extras.retain(|extra| {
+                (tracking.is_some() || !self.is_bedrock_pairing_actor(extra))
+                    && (remove || !Self::player_list_entry(extra, target.gameprofile.id, false))
+            });
+        } else if !remove {
+            extras.clear();
+        }
+        (remove, (tracking, visibility, entries))
+    }
+
+    fn player_list_entry(mut payload: &[u8], uuid: Uuid, add: bool) -> bool {
+        use pumpkin_protocol::bedrock::client::player_list::CPlayerList;
+        let action = if add {
+            CPlayerList::ACTION_ADD
+        } else {
+            CPlayerList::ACTION_REMOVE
+        };
+        VarUInt::read(&mut payload).is_ok_and(|id| id.0 as i32 == CPlayerList::PACKET_ID)
+            && VarUInt::read(&mut payload).is_ok_and(|count| count.0 == 1)
+            && VarUInt::read(&mut payload).is_ok_and(|kind| kind.0 == u32::from(add))
+            && u8::read(&mut payload).ok() == Some(action)
+            && Uuid::read(&mut payload).ok() == Some(uuid)
+    }
+
+    fn enqueue_bedrock_update<T>(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &crate::net::bedrock::BedrockClient,
+        data: Bytes,
+        update: BedrockUpdate,
+        state: &Mutex<T>,
+        matches: impl FnOnce(&T) -> bool,
+    ) {
+        if self.lock_current_viewer(viewer).is_none() {
+            return;
+        }
+        // A state owner can broadcast to viewers. Wait for it outside the viewer lock.
+        let current = OnceCell::new();
+        client.try_enqueue_packet_data_filtering(
+            data,
+            || loop {
+                let viewer_guard = self.lock_current_viewer(viewer)?;
+                let state_guard = match state.try_lock() {
+                    Ok(guard) => guard,
+                    Err(std::sync::TryLockError::Poisoned(err)) => err.into_inner(),
+                    Err(std::sync::TryLockError::WouldBlock) => {
+                        drop(viewer_guard);
+                        drop(state.lock().unwrap_or_else(PoisonError::into_inner));
+                        continue;
+                    }
+                };
+                // Hold through the enqueue of unrelated extras even on a state mismatch.
+                current.get_or_init(|| viewer_guard);
+                return matches(&state_guard).then_some(state_guard);
+            },
+            |extra| {
+                let stale = if current.get().is_some() {
+                    update.overlaps(self.entity_id, &extra)
+                } else {
+                    self.is_bedrock_pairing_actor(&extra)
+                };
+                (!stale).then_some(extra)
+            },
+        );
+    }
+
+    fn send_bedrock_equipment(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &crate::net::bedrock::BedrockClient,
+        living: &crate::entity::living::LivingEntity,
+    ) {
+        use pumpkin_data::data_component_impl::EquipmentSlot;
+        use pumpkin_data::item_stack::ItemStack;
+        let Ok(guard) = living.entity_equipment.try_lock() else {
+            return;
+        };
+        let gear = guard.clone();
+        drop(guard);
+        let send = |data, update, slots: &[EquipmentSlot]| {
+            self.enqueue_bedrock_update(
+                viewer,
+                client,
+                data,
+                update,
+                &living.entity_equipment,
+                |current| {
+                    slots.iter().all(|slot| {
+                        let old = gear.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
+                        let new = current.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
+                        old.uid == new.uid && old.are_equal(new)
+                    })
+                },
+            );
+        };
+        for (slot, container_id) in [
+            (EquipmentSlot::MAIN_HAND, 0),
+            (EquipmentSlot::OFF_HAND, 119),
+        ] {
+            let stack = gear.equipment.get(&slot).unwrap_or(ItemStack::EMPTY);
+            if !stack.is_empty()
+                && let Ok(data) =
+                    client.serialize_packet(&living.bedrock_hand_packet(stack, container_id))
+            {
+                send(data, BedrockUpdate::Hand(container_id), &[slot]);
+            }
+        }
+        let armor = [
+            EquipmentSlot::HEAD,
+            EquipmentSlot::CHEST,
+            EquipmentSlot::LEGS,
+            EquipmentSlot::FEET,
+            EquipmentSlot::BODY,
+        ];
+        if armor.iter().any(|slot| {
+            gear.equipment
+                .get(slot)
+                .is_some_and(|stack| !stack.is_empty())
+        }) && let Ok(data) =
+            client.serialize_packet(&living.bedrock_armor_from_equipment(&gear, &[]))
+        {
+            send(data, BedrockUpdate::Armor, &armor);
+        }
+    }
+
+    fn send_bedrock_effects(
+        &self,
+        viewer: &Arc<TrackingViewer>,
+        client: &crate::net::bedrock::BedrockClient,
+        living: &crate::entity::living::LivingEntity,
+    ) {
+        use pumpkin_protocol::bedrock::client::CMobEffect;
+        for (effect, identity) in living.bedrock_pairing_effects() {
+            let (_, packet) = crate::entity::effect::effect_update_packets(
+                self.entity_id,
+                &effect,
+                false,
+                CMobEffect::EVENT_ADD,
+            );
+            if let Ok(data) = client.serialize_packet(&packet) {
+                self.enqueue_bedrock_update(
+                    viewer,
+                    client,
+                    data,
+                    BedrockUpdate::Effect(packet.effect_id.0),
+                    &living.active_effects,
+                    |active| {
+                        identity.strong_count() != 0 && active.contains_key(effect.effect_type)
+                    },
+                );
+            }
+        }
     }
 
     fn java_pairing_actor(mut payload: &[u8]) -> Option<i32> {
@@ -1168,30 +1347,10 @@ impl TrackedEntity {
                         .serialize_packet(&CRemoveEntities::new(&[self.entity_id.into()]))
                         .ok()
                 }) {
-                    let Some((_guard, current)) = lock_if_unpaired() else {
-                        return;
-                    };
-                    // Remove the old entity before a replacement tracker spawns it.
-                    let original = current
-                        .as_ref()
-                        .filter(|tracked| std::ptr::eq(tracked.as_ref(), self))
-                        .map(Arc::downgrade);
-                    let mut paired_before_event = None;
-                    let uuid = player.gameprofile.id;
-                    let entity_id = self.entity_id;
-                    client.enqueue_entity_packets(
-                        data.clone(),
-                        None,
-                        move || {
-                            let paired = original
-                                .as_ref()
-                                .and_then(std::sync::Weak::upgrade)
-                                .is_some_and(|tracked| tracked.is_seen_by(&uuid));
-                            // A re-pair on the same tracker already queued behind us also needs the removal.
-                            *paired_before_event.get_or_insert(paired) || !paired
-                        },
-                        move |extra| Self::without_java_removal(extra, entity_id),
-                    );
+                    // Once queued, an observer's re-pair will spawn behind this removal.
+                    if let Some(_guard) = lock_if_unpaired() {
+                        client.try_enqueue_packet(data.clone());
+                    }
                 }
             }
             ClientPlatform::Bedrock(client) => {
@@ -1691,9 +1850,60 @@ mod tests {
         Ok(())
     }
 
+    #[tokio::test]
+    async fn temporary_list_cleanup_filters_extras_when_tracking_or_ownership_expires()
+    -> Result<(), Box<dyn std::error::Error>> {
+        use crate::net::bedrock::{BedrockClient, TemporaryListEntries};
+        let folder = tempfile::tempdir()?;
+        let server = server(&folder).await?;
+        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
+        let (target, _peer) = java_sound_recipient(&server, &world, "ListedPlayer")?;
+        target.tab_list_listed.store(false, Relaxed);
+        let tracked = TrackedEntity::new(target.clone(), 64, 1, true);
+        let (player, _viewer_peer) = java_sound_recipient(&server, &world, "ListViewer")?;
+        let viewer = tracked.insert_viewer(&player).ok_or("Missing viewer")?;
+        tracked.forget_player(&player);
+        let uuid = target.gameprofile.id;
+        let owner = Arc::new(());
+        let token = Arc::downgrade(&owner);
+        let entries = TemporaryListEntries::new([(uuid, owner)].into());
+        let mut actor = Vec::new();
+        BedrockClient::write_raw_packet(
+            &target
+                .living_entity
+                .bedrock_hand_packet(ItemStack::EMPTY, 0),
+            &mut actor,
+        )?;
+        let marker = Bytes::from_static(&[0xff, 7, 77]);
+        let mut extras = vec![Bytes::from(actor), marker.clone()];
+        let cleanup = |current, extras: &mut Vec<Bytes>| {
+            tracked
+                .validate_list_cleanup(&viewer, &target, &token, &entries, current, extras)
+                .0
+        };
+        for current in [true, false] {
+            assert!(cleanup(current, &mut extras));
+            assert_eq!(extras.as_slice(), std::slice::from_ref(&marker));
+        }
+        entries
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(uuid, Arc::new(()));
+        let mut removal = Vec::new();
+        BedrockClient::write_raw_packet(&target.bedrock_tab_list_update(), &mut removal)?;
+        extras.push(Bytes::from(removal));
+        assert!(!cleanup(true, &mut extras));
+        assert_eq!(extras, [marker]);
+        assert!(!cleanup(false, &mut extras));
+        assert!(extras.is_empty());
+        server.shutdown().await;
+        Ok(())
+    }
+
     struct RepairViewer {
         tracked: Arc<TrackedEntity>,
         viewer: Uuid,
+        with_extras: Uuid,
         replacing_motion: Uuid,
         repair_on: i32,
         saw_power: AtomicBool,
@@ -1722,6 +1932,18 @@ mod tests {
                         .extra_packets
                         .push((event.packet_id, event.payload.clone()));
                     return;
+                }
+                if event.player.gameprofile.id == self.with_extras
+                    && [
+                        CEntityVelocity::to_id(version),
+                        CProjectilePower::to_id(version),
+                    ]
+                    .contains(&event.packet_id)
+                {
+                    event.extra_packets.push((
+                        CKeepAlive::to_id(version),
+                        Bytes::copy_from_slice(&72i64.to_be_bytes()),
+                    ));
                 }
                 if event.player.gameprofile.id != self.viewer {
                     return;
@@ -1805,117 +2027,6 @@ mod tests {
         .await?
     }
 
-    struct BedrockSpawnTranslator(AtomicU32);
-    impl EventRwHandler<PacketSentEvent> for BedrockSpawnTranslator {
-        fn handle<'a>(
-            &'a self,
-            _: &'a Arc<Server>,
-            event: &'a mut PacketSentEvent,
-        ) -> BoxFuture<'a, ()> {
-            Box::pin(async move {
-                event.cancelled = true;
-                self.0.fetch_add(1, Relaxed);
-                if event.player.client.bedrock().is_some_and(|client| {
-                    client.protocol_version.load(Relaxed)
-                        == pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL
-                }) {
-                    event
-                        .extra_packets
-                        .push((event.packet_id, event.payload.clone()));
-                    event
-                        .extra_packets
-                        .push((1023, Bytes::from_static(b"unrelated")));
-                } else {
-                    event.extra_packets.push((1023, event.payload.clone()));
-                }
-            })
-        }
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stale_bedrock_spawns_filter_current_extras_and_drop_translated_extras()
-    -> Result<(), Box<dyn std::error::Error>> {
-        use crate::net::{
-            GameProfile, PacketRateLimiter, PlayerConfig,
-            bedrock::{BedrockClient, frame_raw_packet, nethernet},
-        };
-        use pumpkin_world::CURRENT_BEDROCK_MC_PROTOCOL;
-
-        let folder = tempfile::tempdir()?;
-        let server = server(&folder).await?;
-        let translator = Arc::new(BedrockSpawnTranslator(AtomicU32::new(0)));
-        server
-            .plugin_manager
-            .register_blocking(translator.clone(), EventPriority::Normal, None);
-        let address = ([127, 0, 0, 1], 0).into();
-        let session = nethernet::test_session(address).await?;
-        let client = Arc::new(BedrockClient::new(
-            1,
-            session.clone(),
-            address,
-            Arc::default(),
-            PacketRateLimiter::new(false, 0.0, 0.0),
-            Arc::downgrade(&server),
-        ));
-        let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let charge = crate::entity::r#type::from_type(
-            &EntityType::BREEZE_WIND_CHARGE,
-            Vector3::default(),
-            &world,
-            Uuid::new_v4(),
-        );
-        let tracked = TrackedEntity::new(charge, 64, 1, true);
-        let mut spawn = Vec::new();
-        tracked
-            .entity
-            .send_bedrock_spawn_packets(&client, &mut |data| spawn.push(data));
-        let ([data], Some(mut queue)) = (spawn.as_slice(), client.take_test_outgoing().await)
-        else {
-            session.close().await;
-            return Err("Expected one Bedrock spawn and an outgoing queue".into());
-        };
-        client.set_player(Arc::new(Player::new(
-            Arc::new(ClientPlatform::Bedrock(client.clone())),
-            GameProfile {
-                id: Uuid::new_v4(),
-                name: "Observer".into(),
-                properties: arc_swap::ArcSwap::from_pointee(vec![]),
-                profile_actions: None,
-            },
-            PlayerConfig::default(),
-            &world,
-            pumpkin_util::GameMode::Survival,
-        )));
-        let filter = |extra: Bytes| (!tracked.is_bedrock_pairing_actor(&extra)).then_some(extra);
-        let stale =
-            || client.try_enqueue_packet_data_filtering(data.clone(), || None::<()>, filter);
-        client.protocol_version.store(1, Relaxed);
-        let translated_stale = stale();
-        let stale_bytes = client.pending_bytes.load(Relaxed);
-        let valid = client.try_enqueue_packet_data_filtering(data.clone(), || Some(()), filter);
-        client
-            .protocol_version
-            .store(CURRENT_BEDROCK_MC_PROTOCOL, Relaxed);
-        let current_stale = stale();
-        client.clear_player();
-        session.close().await;
-
-        assert!(!translated_stale && !current_stale && valid);
-        assert_eq!(stale_bytes, 0);
-        assert_eq!(translator.0.load(Relaxed), 3);
-        let (_, payload) = crate::net::bedrock::split_raw_packet(data).ok_or("Invalid spawn")?;
-        assert_eq!(
-            queue.try_recv()?.data,
-            frame_raw_packet(1023, &payload).ok_or("Invalid replacement")?
-        );
-        assert_eq!(
-            queue.try_recv()?.data,
-            frame_raw_packet(1023, b"unrelated").ok_or("Invalid marker")?
-        );
-        assert!(queue.is_empty());
-        Ok(())
-    }
-
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn deflected_breeze_charge_sends_current_owner_and_guarded_power()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1966,6 +2077,7 @@ mod tests {
         let observer = Arc::new(RepairViewer {
             tracked: tracked.clone(),
             viewer: repaired.gameprofile.id,
+            with_extras: attacker.gameprofile.id,
             replacing_motion: late.gameprofile.id,
             repair_on,
             saw_power: AtomicBool::new(false),
@@ -1994,23 +2106,29 @@ mod tests {
         let initial_owner = shooter.get_entity().entity_id;
         let new_owner = attacker.get_entity().entity_id;
         let update = [Bundle, Motion, Power, Bundle];
+        let extras = [Bundle, Motion, Unrelated, Power, Bundle, Unrelated];
         for (viewer, peer, mut expected, updates) in [
-            (attacker, attacker_peer, vec![Spawn(initial_owner)], 2),
+            (
+                attacker,
+                attacker_peer,
+                vec![Spawn(initial_owner)],
+                extras.repeat(2),
+            ),
             (
                 repaired,
                 repaired_peer,
                 vec![Spawn(initial_owner), Unrelated, Spawn(new_owner), Motion],
-                1,
+                update.to_vec(),
             ),
             (
                 late,
                 late_peer,
                 vec![Spawn(new_owner), Motion, Motion, Power],
-                1,
+                update.to_vec(),
             ),
         ] {
             let packets = read_charge_packets(&viewer, peer, entity.entity_id).await?;
-            expected.extend(update.repeat(updates));
+            expected.extend(updates);
             assert_eq!(packets, expected);
         }
         server.shutdown().await;
@@ -2022,6 +2140,7 @@ mod tests {
         skipped_spawn: AtomicBool,
         repaired_equipment: AtomicBool,
         repaired_removal: AtomicBool,
+        cancel_removal: AtomicBool,
         stall_removal: AtomicBool,
         entered: tokio::sync::Notify,
         resume: tokio::sync::Notify,
@@ -2065,16 +2184,21 @@ mod tests {
                         self.resume.notified().await;
                         return;
                     }
-                    if self.repaired_removal.swap(true, Relaxed) {
+                    if self.cancel_removal.swap(false, Relaxed) {
+                        event.cancelled = true;
+                    } else if !self.repaired_removal.swap(true, Relaxed) {
+                        self.tracked.add_pairing(&event.player);
+                    } else {
                         return;
                     }
-                    self.tracked.add_pairing(&event.player);
                 } else {
                     return;
                 }
-                event
-                    .extra_packets
-                    .push((event.packet_id, event.payload.clone()));
+                if event.packet_id != CRemoveEntities::to_id(version) {
+                    event
+                        .extra_packets
+                        .push((event.packet_id, event.payload.clone()));
+                }
                 event.extra_packets.push((
                     CKeepAlive::to_id(version),
                     Bytes::copy_from_slice(&72i64.to_be_bytes()),
@@ -2084,7 +2208,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn stale_spawn_and_removal_keep_only_unrelated_extras()
+    async fn stale_spawn_filters_extras_and_queued_removal_precedes_repair()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
@@ -2119,6 +2243,7 @@ mod tests {
             skipped_spawn: AtomicBool::new(false),
             repaired_equipment: AtomicBool::new(false),
             repaired_removal: AtomicBool::new(false),
+            cancel_removal: AtomicBool::new(false),
             stall_removal: AtomicBool::new(false),
             entered: tokio::sync::Notify::new(),
             resume: tokio::sync::Notify::new(),
@@ -2175,6 +2300,7 @@ mod tests {
         assert!(fresh.is_seen_by(&viewer_id));
         observer.resume.notify_one();
         drain_pairing(&viewer).await?;
+        observer.cancel_removal.store(true, Relaxed);
         fresh.remove_player(&viewer);
         assert!(client.try_send_packet(&CKeepAlive::new(73)));
 
@@ -2229,9 +2355,9 @@ mod tests {
         assert_eq!(
             packets,
             [
-                keep_alive, spawn, keep_alive, spawn, equipment, keep_alive, spawn, equipment,
-                removal, spawn, equipment, removal, spawn, equipment, removal, spawn, equipment,
-                removal
+                keep_alive, spawn, keep_alive, spawn, equipment, removal, keep_alive, spawn,
+                equipment, removal, spawn, equipment, removal, spawn, equipment, removal, spawn,
+                equipment, keep_alive
             ]
         );
         Ok(())

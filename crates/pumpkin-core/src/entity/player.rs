@@ -767,6 +767,7 @@ pub struct Player {
     pub tab_list_order: AtomicI32,
     pub tab_list_latency: AtomicI32,
     pub tab_list_listed: AtomicBool,
+    pub(crate) tab_list_visibility: Mutex<()>,
     pub per_player_time: AtomicCell<Option<(u64, bool)>>,
     pub per_player_weather: AtomicCell<Option<PlayerWeather>>,
     pub custom_scoreboard: std::sync::Mutex<Option<CustomScoreboard>>,
@@ -1115,6 +1116,7 @@ impl Player {
             tab_list_order: AtomicI32::new(0),
             tab_list_latency: AtomicI32::new(0),
             tab_list_listed: AtomicBool::new(true),
+            tab_list_visibility: Mutex::new(()),
             per_player_time: AtomicCell::new(None),
             per_player_weather: AtomicCell::new(None),
             custom_scoreboard: std::sync::Mutex::new(None),
@@ -1355,7 +1357,14 @@ impl Player {
     }
 
     pub fn set_tab_list_listed(&self, listed: bool) {
+        // Order visibility publication with pending temporary list cleanup.
+        let visibility = self
+            .tab_list_visibility
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.tab_list_listed.store(listed, Ordering::Relaxed);
+        drop(visibility);
+
         let world = self.world();
         world.broadcast_packet_all(&CPlayerInfoUpdate::new(
             PlayerInfoFlags::UPDATE_LISTED.bits(),

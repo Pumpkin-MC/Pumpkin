@@ -103,6 +103,8 @@ pub struct LivingEntity {
     /// Indicates whether the entity is dead. (`on_death` called)
     pub dead: AtomicBool,
     pub active_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Effect>>,
+    // Only effects observed during Bedrock pairing need an identity. Lock after active_effects.
+    pairing_effects: std::sync::Mutex<FxHashMap<u8, Arc<()>>>,
     /// Effects queued behind the active one of the same type, nearest first. Lock after `active_effects`.
     pub hidden_effects: std::sync::Mutex<FxHashMap<&'static StatusEffect, Vec<Effect>>>,
     pub entity_equipment: Arc<std::sync::Mutex<EntityEquipment>>,
@@ -536,6 +538,7 @@ impl LivingEntity {
             recent_kinetic_enemies: std::sync::Mutex::new(FxHashMap::default()),
             livings_flags: AtomicU8::new(0),
             active_effects: std::sync::Mutex::new(FxHashMap::default()),
+            pairing_effects: std::sync::Mutex::default(),
             hidden_effects: std::sync::Mutex::new(FxHashMap::default()),
             entity_equipment: Arc::new(std::sync::Mutex::new(EntityEquipment::new())),
             equipment_drop_chances: Arc::new(std::sync::Mutex::new(FxHashMap::default())),
@@ -748,15 +751,7 @@ impl LivingEntity {
                     0
                 };
 
-                let be_packet = pumpkin_protocol::bedrock::client::CMobEquipment {
-                    target_runtime_id: (self.entity_id() as u64).into(),
-                    item: pumpkin_protocol::bedrock::network_item::NetworkItemStackDescriptor::from(
-                        stack,
-                    ),
-                    slot: 0,
-                    selected_slot: 0,
-                    container_id: window_id,
-                };
+                let be_packet = self.bedrock_hand_packet(stack, window_id);
                 world.send_to_tracking_players_bedrock(&self.entity, &be_packet);
             } else if slot.is_armor_slot() || matches!(slot, EquipmentSlot::Body(_)) {
                 armor_changed = true;
@@ -769,17 +764,38 @@ impl LivingEntity {
         }
     }
 
+    pub(crate) fn bedrock_hand_packet(
+        &self,
+        stack: &ItemStack,
+        container_id: u8,
+    ) -> pumpkin_protocol::bedrock::client::CMobEquipment {
+        pumpkin_protocol::bedrock::client::CMobEquipment {
+            target_runtime_id: (self.entity_id() as u64).into(),
+            item: stack.into(),
+            slot: 0,
+            selected_slot: 0,
+            container_id,
+        }
+    }
+
     #[must_use]
     pub fn bedrock_armor_packet(
         &self,
         overrides: &[(EquipmentSlot, ItemStack)],
     ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
-        use pumpkin_protocol::bedrock::network_item::NetworkItemStackDescriptor;
-
         let equipment_guard = self
             .entity_equipment
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.bedrock_armor_from_equipment(&equipment_guard, overrides)
+    }
+
+    pub(crate) fn bedrock_armor_from_equipment(
+        &self,
+        equipment_guard: &EntityEquipment,
+        overrides: &[(EquipmentSlot, ItemStack)],
+    ) -> pumpkin_protocol::bedrock::client::CMobArmorEquipment {
+        use pumpkin_protocol::bedrock::network_item::NetworkItemStackDescriptor;
         let slot_desc = |target: &EquipmentSlot| -> NetworkItemStackDescriptor {
             if let Some((_, stack)) = overrides.iter().rfind(|(slot, _)| slot == target) {
                 NetworkItemStackDescriptor::from(stack)
@@ -789,16 +805,14 @@ impl LivingEntity {
             }
         };
 
-        let packet = pumpkin_protocol::bedrock::client::CMobArmorEquipment {
+        pumpkin_protocol::bedrock::client::CMobArmorEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
             head: slot_desc(&EquipmentSlot::HEAD),
             chest: slot_desc(&EquipmentSlot::CHEST),
             legs: slot_desc(&EquipmentSlot::LEGS),
             feet: slot_desc(&EquipmentSlot::FEET),
             body: slot_desc(&EquipmentSlot::BODY),
-        };
-        drop(equipment_guard);
-        packet
+        }
     }
 
     /// Applies the held item's attack attribute modifiers to this entity's
@@ -1713,6 +1727,30 @@ impl LivingEntity {
         true
     }
 
+    pub(crate) fn bedrock_pairing_effects(&self) -> Vec<(Effect, std::sync::Weak<()>)> {
+        let Ok(active) = self.active_effects.try_lock() else {
+            return Vec::new();
+        };
+        let mut identities = self
+            .pairing_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        active
+            .values()
+            .map(|effect| {
+                let identity = identities.entry(effect.effect_type.id).or_default();
+                (effect.clone(), Arc::downgrade(identity))
+            })
+            .collect()
+    }
+
+    fn invalidate_pairing_effect(&self, effect_type: &StatusEffect) {
+        self.pairing_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&effect_type.id);
+    }
+
     fn merge_effect(&self, effect: Effect) -> MergedEffect {
         let mut effects = self
             .active_effects
@@ -1737,6 +1775,9 @@ impl LivingEntity {
                 .unwrap_or_default(),
         );
         let changed = update_effect(&mut chain, 0, &effect);
+        if changed {
+            self.invalidate_pairing_effect(effect.effect_type);
+        }
         let mut chain = chain.into_iter();
         if let Some(updated) = chain.next() {
             *current = updated;
@@ -1897,6 +1938,7 @@ impl LivingEntity {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             hidden.remove(&effect_type);
+            self.invalidate_pairing_effect(effect_type);
             active.remove(&effect_type).is_some()
         };
 
@@ -3440,6 +3482,7 @@ impl LivingEntity {
                 if let Some(hidden) = hidden_effects.get_mut(&effect_type) {
                     hidden.iter_mut().for_each(tick_down_duration);
                     if effect.duration == 0 && !hidden.is_empty() {
+                        self.invalidate_pairing_effect(effect_type);
                         *effect = hidden.remove(0);
                         downgraded = Some(effect.clone());
                     }
@@ -4151,6 +4194,10 @@ impl LivingEntity {
             .hidden_effects
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
+        self.pairing_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clear();
         active_effects.clear();
         hidden_effects.clear();
         for (effect, hidden) in read_effects {
