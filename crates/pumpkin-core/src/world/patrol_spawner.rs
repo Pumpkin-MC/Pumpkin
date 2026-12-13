@@ -3,6 +3,7 @@ use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
 
 use pumpkin_data::entity::EntityType;
 use pumpkin_data::environment_attribute::EnvironmentAttribute;
+use pumpkin_data::fluid::Fluid;
 use pumpkin_util::math::position::BlockPos;
 use pumpkin_util::math::vector3::Vector3;
 use pumpkin_world::chunk::ChunkHeightmapType;
@@ -122,7 +123,12 @@ impl PatrolSpawner {
             return false;
         }
         let state = world.get_block_state(&pos);
-        if !is_valid_empty_spawn_block(world.as_ref(), state, &EntityType::PILLAGER) {
+        if !is_valid_empty_spawn_block(
+            world.as_ref(),
+            state,
+            Fluid::of_block_state(state.id),
+            &EntityType::PILLAGER,
+        ) {
             return false;
         }
         let is_thundering = world

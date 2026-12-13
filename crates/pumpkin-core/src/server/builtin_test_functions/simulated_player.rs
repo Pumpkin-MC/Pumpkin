@@ -136,6 +136,7 @@ pub(super) async fn test_simulated_player_lifecycle(test: GameTestContext) -> Ga
     player.teleport(start, None, None, other_world.clone());
 
     let destination_world = other_world.clone();
+    let disconnected = player.clone();
     test.start_sequence()
         .then_wait_until(move |test| {
             let player = player.clone();
@@ -146,7 +147,8 @@ pub(super) async fn test_simulated_player_lifecycle(test: GameTestContext) -> Ga
                     Arc::ptr_eq(&player.world(), &destination_world)
                         && player.position() == start
                         && world.get_player_by_id(player_id).is_none()
-                        && destination_world.get_player_by_id(player_id).is_some(),
+                        && destination_world.get_player_by_id(player_id).is_some()
+                        && !player.get_entity().is_removed(),
                     "Simulated player did not teleport to the destination world",
                 )
             }
@@ -154,11 +156,16 @@ pub(super) async fn test_simulated_player_lifecycle(test: GameTestContext) -> Ga
         .then_execute(move |test| {
             let simulated_player = simulated_player.clone();
             let other_world = other_world.clone();
+            let disconnected = disconnected.clone();
             async move {
                 simulated_player.disconnect().await?;
                 test.assert_true(
                     other_world.get_player_by_id(player_id).is_none(),
                     "Simulated player remained in the destination world after disconnect",
+                )?;
+                test.assert_true(
+                    disconnected.get_entity().is_removed(),
+                    "Simulated player was not marked as removed after disconnect",
                 )
             }
         })

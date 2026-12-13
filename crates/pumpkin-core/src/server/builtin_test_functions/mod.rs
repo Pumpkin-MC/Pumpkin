@@ -18,6 +18,7 @@ mod entities_and_ai;
 mod fluids_and_sponge;
 mod fox;
 mod furnace_smelting;
+mod ghast;
 mod goat;
 mod golems;
 mod lamps_bulbs_and_noteblocks_extended;
@@ -91,6 +92,8 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:fox_trust_and_breeding_inheritance", fox::test_fox_trust_and_breeding_inheritance);
         register_test_function("pumpkin:fox_defends_trusted_player_from_arrow", fox::test_fox_defends_trusted_player_from_arrow);
         register_test_function("pumpkin:fox_defends_trusted_player_from_wind_charge", fox::test_fox_defends_trusted_player_from_wind_charge);
+        register_test_function("pumpkin:ghast_dies_to_reflected_fireball", ghast::test_ghast_dies_to_reflected_fireball);
+        register_test_function("pumpkin:ghast_does_not_fly_into_the_ground", ghast::test_ghast_does_not_fly_into_the_ground);
         register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);
         register_test_function("pumpkin:goat_rams_target_with_damage_and_knockback", goat::test_goat_rams_target_with_damage_and_knockback);
         register_test_function("pumpkin:goat_snaps_horn_on_block", goat::test_goat_snaps_horn_on_block);

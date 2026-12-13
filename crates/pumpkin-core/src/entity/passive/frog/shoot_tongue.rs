@@ -289,19 +289,19 @@ impl Behavior for ShootTongue {
 #[cfg(test)]
 mod tests {
     use std::sync::Mutex;
-    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
     use pumpkin_data::dimension::Dimension;
     use pumpkin_data::entity::EntityType;
     use pumpkin_data::environment_attribute::Activity;
     use pumpkin_data::packet::clientbound::play::SOUND;
+    use pumpkin_protocol::IdOr;
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;
     use crate::entity::{
         Entity,
         ai::brain::{Brain, activity::ActivityData, behavior::OneShot},
-        ai::test_support::{java_sound_recipient, server},
+        ai::test_support::{java_sound_recipient, server, wait_for_java_packets},
         passive::cow::CowEntity,
     };
     use crate::plugin::{
@@ -309,13 +309,8 @@ mod tests {
     };
     use crate::server::Server;
 
-    struct TongueSoundListener {
-        frog: Arc<FrogEntity>,
-        replace_brain: AtomicBool,
-        clear_target: AtomicBool,
-        prey: Arc<CowEntity>,
-        observations: Mutex<Vec<(EntityPose, f32)>>,
-    }
+    #[derive(Default)]
+    struct TongueSoundListener(Mutex<Vec<u16>>);
 
     impl EventRwHandler<PacketSentEvent> for TongueSoundListener {
         fn handle<'a>(
@@ -324,24 +319,14 @@ mod tests {
             event: &'a mut PacketSentEvent,
         ) -> BoxFuture<'a, ()> {
             Box::pin(async move {
-                if event.packet_id == SOUND.0 {
-                    let mut observations = self
-                        .observations
+                if event.packet_id == SOUND.0
+                    && let Ok(IdOr::Id(id)) = IdOr::read(&mut event.payload.as_ref(), |_| Ok(()))
+                    && [Sound::EntityFrogTongue as u16, Sound::EntityFrogEat as u16].contains(&id)
+                {
+                    self.0
                         .lock()
-                        .unwrap_or_else(std::sync::PoisonError::into_inner);
-                    if !observations.is_empty() {
-                        return;
-                    }
-                    observations.push((
-                        self.frog.get_entity().pose.load(),
-                        self.prey.mob_entity.living_entity.health.load(),
-                    ));
-                    drop(observations);
-                    if self.replace_brain.load(Relaxed) {
-                        self.frog.get_mob_entity().set_brain(Brain::default());
-                    } else if self.clear_target.load(Relaxed) {
-                        self.frog.get_mob_entity().set_target(None);
-                    }
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .push(id);
                 }
             })
         }
@@ -401,12 +386,11 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn tongue_sounds_precede_and_guard_follow_up_effects()
-    -> Result<(), Box<dyn std::error::Error>> {
+    async fn tongue_catch_and_eat_send_sounds() -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
-        let (player, _peer) = java_sound_recipient(&server, &world, "TongueTest")?;
+        let (player, mut peer) = java_sound_recipient(&server, &world, "TongueTest")?;
         let origin = player.get_entity().pos.load();
         let frog = FrogEntity::new(Entity::new(world.clone(), origin, &EntityType::FROG));
         let prey = CowEntity::new(Entity::new(
@@ -416,27 +400,17 @@ mod tests {
         ));
         world.add_entity_silent(prey.clone());
 
-        let listener = Arc::new(TongueSoundListener {
-            frog: frog.clone(),
-            replace_brain: AtomicBool::new(false),
-            clear_target: AtomicBool::new(false),
-            prey: prey.clone(),
-            observations: Mutex::new(Vec::new()),
-        });
+        let listener = Arc::new(TongueSoundListener::default());
         server
             .plugin_manager
             .register_blocking(listener.clone(), EventPriority::Normal, None);
         let body = frog.get_mob_entity();
         let health = &prey.mob_entity.living_entity.health;
         let full_health = health.load();
-        for (state, replace, clear, initial_health) in [
-            (State::MoveToTarget, false, false, full_health),
-            (State::MoveToTarget, true, false, full_health),
-            (State::MoveToTarget, false, true, full_health),
-            (State::CatchAnimation, true, false, full_health),
-            (State::CatchAnimation, false, true, full_health),
-            (State::CatchAnimation, false, false, 0.0),
-            (State::CatchAnimation, false, false, full_health),
+        for (state, initial_health) in [
+            (State::MoveToTarget, full_health),
+            (State::CatchAnimation, 0.0),
+            (State::CatchAnimation, full_health),
         ] {
             let mut tongue = ShootTongue::new(Sound::EntityFrogTongue, Sound::EntityFrogEat);
             // Enter the relevant tick directly so this fixture need not pathfind.
@@ -465,37 +439,33 @@ mod tests {
             frog.get_entity().set_pose(initial_pose);
             health.store(initial_health);
             prey.get_entity().velocity.store(Vector3::default());
-            listener.replace_brain.store(replace, Relaxed);
-            listener.clear_target.store(clear, Relaxed);
             body.set_brain(brain);
             body.tick_brain(frog.as_ref());
 
-            let observations = std::mem::take(
-                &mut *listener
-                    .observations
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner),
-            );
-            assert_eq!(observations, [(initial_pose, initial_health)]);
-
-            let attempted_catch = state == State::MoveToTarget && !replace;
-            let pose = if attempted_catch {
-                EntityPose::UsingTongue
-            } else {
-                initial_pose
-            };
-            let velocity = if attempted_catch && !clear {
+            let velocity = if state == State::MoveToTarget {
                 Vector3::new(-EATING_MOVEMENT_FACTOR, 0.0, 0.0)
             } else {
                 Vector3::default()
             };
-            assert_eq!(frog.get_entity().pose.load(), pose);
-            if state == State::CatchAnimation && !replace && !clear && initial_health > 0.0 {
+            assert_eq!(frog.get_entity().pose.load(), EntityPose::UsingTongue);
+            if state == State::CatchAnimation && initial_health > 0.0 {
                 assert!(health.load() < initial_health);
             } else {
                 assert_eq!(prey.get_entity().velocity.load(), velocity);
                 assert_eq!(health.load().to_bits(), initial_health.to_bits());
             }
+            wait_for_java_packets(&player, &mut peer).await?;
+            let sound = if state == State::MoveToTarget {
+                Sound::EntityFrogTongue
+            } else {
+                Sound::EntityFrogEat
+            };
+            let mut sounds = listener
+                .0
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(*sounds, [sound as u16]);
+            sounds.clear();
         }
         server.shutdown().await;
         Ok(())

@@ -1361,6 +1361,40 @@ impl GenerationSchedule {
             if level.should_unload.swap(false, Relaxed) {
                 self.garbage_collect_dependencies();
                 self.process_unload_queue(level);
+                // SlotMap retains its high-water capacity and dead `occupied_by` edges until
+                // reset. Once no nodes or queued/in-flight tasks remain, clear stale holder keys
+                // and drop the DAG even while chunks stay loaded.
+                if self.queue.is_empty()
+                    && self.waiting_for_chunks.is_empty()
+                    && self.running_task_count == 0
+                    && self.graph.nodes.is_empty()
+                    && (self.graph.edges.capacity() > 0 || self.graph.nodes.capacity() > 0)
+                {
+                    for holder in self.chunk_map.values_mut() {
+                        holder.occupied = NodeKey::null();
+                        holder.occupied_by = EdgeKey::null();
+                        holder.tasks = [NodeKey::null(); StagedChunkEnum::COUNT];
+                    }
+                    self.graph = DAG::default();
+                }
+                if self.chunk_map.is_empty()
+                    && self.queue.is_empty()
+                    && self.waiting_for_chunks.is_empty()
+                    && self.unload_chunks.is_empty()
+                    && self.running_task_count == 0
+                    && (self.chunk_map.capacity() > 0
+                        || self.queue.capacity() > 0
+                        || self.waiting_for_chunks.capacity() > 0
+                        || self.unload_chunks.capacity() > 0)
+                {
+                    self.chunk_map.shrink_to_fit();
+                    self.queue.shrink_to_fit();
+                    self.waiting_for_chunks.shrink_to_fit();
+                    self.unload_chunks.shrink_to_fit();
+                    self.generation_pool.spawn_broadcast(|_| {
+                        crate::generation::noise::router::density_volume::clear_density_buffers();
+                    });
+                }
             }
             if level.should_save.swap(false, Relaxed) {
                 self.save_all_chunk(false, level);

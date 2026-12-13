@@ -1480,8 +1480,6 @@ impl BedrockClient {
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .remove(&player.gameprofile.id);
         }
-        // Break the `Player <-> BedrockClient` Arc cycle unconditionally.
-        self.clear_player();
     }
 
     async fn handle_game_packet(&self, packet: RawPacket) -> Result<(), Error> {
