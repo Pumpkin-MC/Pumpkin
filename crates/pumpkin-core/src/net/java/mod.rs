@@ -434,11 +434,12 @@ impl JavaClient {
         let Some(player) = player.as_ref() else {
             return outcome;
         };
-        let Some(server) = player.world().server.upgrade() else {
+        let world = player.world();
+        let Some(server) = world.server.upgrade() else {
             return outcome;
         };
 
-        let valid_chunks = ChunkSend::filter(&server, &player.world(), chunks).await;
+        let valid_chunks = ChunkSend::filter(&server, &world, chunks).await;
         outcome.record_cancelled(chunks, &valid_chunks);
         if valid_chunks.is_empty() {
             return outcome;
@@ -448,7 +449,8 @@ impl JavaClient {
             .map(|chunk| Vector2::new(chunk.x, chunk.z))
             .collect();
 
-        let level = player.world().level.clone();
+        let has_skylight = world.dimension.has_skylight;
+        let level = world.level.clone();
         let (tx, rx) = oneshot::channel();
         server.compute_pool.spawn(move || {
             let mut serialized = Vec::with_capacity(valid_chunks.len());
@@ -462,7 +464,7 @@ impl JavaClient {
                     continue;
                 }
                 let biomes = chunk_data::section_biomes(&chunk, &level);
-                if let Err(err) = CChunkData::new(&chunk, &biomes)
+                if let Err(err) = CChunkData::new(&chunk, &biomes, has_skylight)
                     .write_packet_data(&mut buf, &CURRENT_MC_VERSION)
                 {
                     error!("Failed to write chunk data: {err:?}");
