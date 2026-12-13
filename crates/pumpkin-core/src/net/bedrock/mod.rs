@@ -235,6 +235,28 @@ pub struct BedrockClient {
 }
 
 impl BedrockClient {
+    #[cfg(test)]
+    pub(crate) async fn test_outgoing_queue(
+        server: &Arc<Server>,
+    ) -> Result<(Arc<Self>, UnboundedReceiver<OutgoingPacket>), Box<dyn std::error::Error>> {
+        let address = "127.0.0.1:0".parse()?;
+        let client = Self::new(
+            0,
+            nethernet::test_session(address).await?,
+            address,
+            Arc::new(Mutex::new(HashMap::new())),
+            PacketRateLimiter::new(false, 0.0, 0.0),
+            Arc::downgrade(server),
+        );
+        let receiver = client
+            .outgoing_packet_queue_recv
+            .lock()
+            .await
+            .take()
+            .ok_or("Missing outgoing queue")?;
+        Ok((Arc::new(client), receiver))
+    }
+
     #[must_use]
     pub fn new(
         id: u64,

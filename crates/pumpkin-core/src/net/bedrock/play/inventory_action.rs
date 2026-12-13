@@ -1,7 +1,14 @@
 #[allow(clippy::wildcard_imports)]
 use super::*;
 use crate::item::registry::should_try_block_placement;
+use pumpkin_data::Block;
 use pumpkin_protocol::bedrock::server::inventory_transaction::HandSlot;
+
+struct PlacementSource {
+    slot: usize,
+    stack: ItemStack,
+    predicted_screen_slot: Option<usize>,
+}
 
 impl BedrockClient {
     fn correct_rejected_food_use(&self, player: &Player) {
@@ -31,6 +38,53 @@ impl BedrockClient {
     #[allow(clippy::too_many_lines, clippy::collapsible_if, clippy::unreachable)]
     pub fn handle_inventory_action(&self, player: &Arc<Player>, packet: SInventoryTransaction) {
         tracing::debug!("handle_inventory_action: packet={:?}", packet);
+        let inventory = player.inventory();
+        let placement_source = if let TransactionData::UseItem(data) = &packet.transaction_data
+            && data.action_type.0 == 0
+            && data.client_prediction == 1
+        {
+            let (slot, screen_slot) = match data.hand {
+                HandSlot::Mainhand => {
+                    if let Ok(hotbar_slot @ 0..=8) = u32::try_from(data.hot_bar_slot.0) {
+                        (
+                            hotbar_slot as usize,
+                            map_bedrock_slot_to_screen_handler(WINDOW_ID_INVENTORY, hotbar_slot),
+                        )
+                    } else {
+                        (usize::from(inventory.get_selected_slot()), None)
+                    }
+                }
+                HandSlot::Offhand => (
+                    PlayerInventory::OFF_HAND_SLOT,
+                    map_bedrock_slot_to_screen_handler(WINDOW_ID_OFF_HAND, OFF_HAND_BEDROCK_SLOT),
+                ),
+            };
+            let stack = inventory.get_slot(slot);
+            let client_item = descriptor_to_stack(&data.item_in_hand);
+            let has_block_item = [&stack, &client_item]
+                .into_iter()
+                .any(|item| !item.is_empty() && Block::from_item_id(item.item.id).is_some());
+            has_block_item.then_some(PlacementSource {
+                slot,
+                stack,
+                predicted_screen_slot: screen_slot,
+            })
+        } else {
+            None
+        };
+        let predicted_source = placement_source
+            .as_ref()
+            .and_then(|source| source.predicted_screen_slot);
+        let placement_context = placement_source
+            .as_ref()
+            .map(|_| (player.world(), player.gamemode.load()));
+        let sync_predicted_source = || {
+            if let Some(source) = &placement_source
+                && predicted_source.is_some()
+            {
+                player.sync_hand_slot(source.slot, inventory.get_slot(source.slot));
+            }
+        };
         let mut inventory_updated = false;
         let mut updates = Vec::new();
         let result = 0u8;
@@ -51,6 +105,7 @@ impl BedrockClient {
                 for &slot_id in &legacy_slot.slots {
                     if let Some(screen_slot) =
                         map_bedrock_slot_to_screen_handler(mapped_window_id, slot_id as u32)
+                        && predicted_source != Some(screen_slot)
                     {
                         let current_stack = player_screen_handler
                             .get_slot(screen_slot)
@@ -97,6 +152,8 @@ impl BedrockClient {
             } else if let Some(window_id) = action.window_id {
                 if let Some(screen_slot) =
                     map_bedrock_slot_to_screen_handler(window_id, action.inventory_slot)
+                    // The client prediction must wait for the placement decision.
+                    && predicted_source != Some(screen_slot)
                 {
                     let item_stack = descriptor_to_stack(&action.new_item);
 
@@ -153,7 +210,7 @@ impl BedrockClient {
             TransactionData::Mismatch(_data) => {
                 // Actions are already applied to the inventory screen handler above.
             }
-            TransactionData::UseItem(data) => {
+            TransactionData::UseItem(data) => 'use_item: {
                 let face = match data.block_face {
                     0 => BlockDirection::Down,
                     2 => BlockDirection::North,
@@ -163,12 +220,23 @@ impl BedrockClient {
                     _ => BlockDirection::Up,
                 };
                 let world = player.world();
+                let mode = player.gamemode.load();
+                if placement_context
+                    .as_ref()
+                    .is_some_and(|(original_world, original_mode)| {
+                        !Arc::ptr_eq(original_world, &world) || *original_mode != mode
+                    })
+                {
+                    sync_predicted_source();
+                    break 'use_item;
+                }
                 let block = world.get_block(&data.block_position);
                 let Some(server) = world.server.upgrade() else {
+                    sync_predicted_source();
                     return;
                 };
 
-                if player.gamemode.load() == GameMode::Spectator {
+                if mode == GameMode::Spectator {
                     if let Some(factory) = server.block_registry.get_screen_handler_factory(
                         block,
                         player,
@@ -178,6 +246,7 @@ impl BedrockClient {
                     ) {
                         player.open_handled_screen(factory.as_ref(), Some(data.block_position));
                     }
+                    sync_predicted_source();
                     return;
                 }
 
@@ -185,12 +254,50 @@ impl BedrockClient {
                     // Click block
                     let client_stack = descriptor_to_stack(&data.item_in_hand);
 
-                    let mut held_item = player.inventory().held_item();
-                    if !client_stack.is_empty()
-                        && (held_item.is_empty() || held_item.item.id != client_stack.item.id)
-                    {
-                        held_item = client_stack;
-                    }
+                    let equipment_slot =
+                        if placement_source.is_some() && data.hand == HandSlot::Offhand {
+                            EquipmentSlot::OFF_HAND
+                        } else {
+                            EquipmentSlot::MAIN_HAND
+                        };
+                    let source_hand_is_current = |slot| {
+                        inventory.equipment_slot_index(&equipment_slot) == Some(slot)
+                            && player.gamemode.load() == mode
+                            && Arc::ptr_eq(&world, &player.world())
+                    };
+                    let source_is_current = || {
+                        placement_source.as_ref().is_none_or(|source| {
+                            let current = inventory.get_slot(source.slot);
+                            source_hand_is_current(source.slot)
+                                && current.uid == source.stack.uid
+                                && current.are_equal(&source.stack)
+                                && world.get_block(&data.block_position).id == block.id
+                        })
+                    };
+                    let mut held_item = if let Some(source) = &placement_source {
+                        if !source_is_current()
+                            || source.stack.is_empty()
+                            || client_stack.item.id != source.stack.item.id
+                            || data
+                                .item_in_hand_network_id
+                                .is_some_and(|id| id != source.stack.uid)
+                            || (data.hand == HandSlot::Mainhand
+                                && usize::try_from(data.hot_bar_slot.0).ok() != Some(source.slot))
+                        {
+                            player.sync_hand_slot(source.slot, inventory.get_slot(source.slot));
+                            break 'use_item;
+                        }
+                        source.stack.clone()
+                    } else {
+                        let held_item = inventory.held_item();
+                        if !client_stack.is_empty()
+                            && (held_item.is_empty() || held_item.item.id != client_stack.item.id)
+                        {
+                            client_stack
+                        } else {
+                            held_item
+                        }
+                    };
 
                     let before_use = held_item.clone();
                     let result = server.block_registry.use_with_item(
@@ -202,12 +309,25 @@ impl BedrockClient {
                             cursor_pos: &data.click_position,
                         },
                         &mut held_item,
-                        &EquipmentSlot::MAIN_HAND,
+                        &equipment_slot,
                         &server,
                         &world,
                     );
 
                     if result.consumes_action() {
+                        if let Some(source) = &placement_source {
+                            if held_item.are_equal(&source.stack) {
+                                sync_predicted_source();
+                            } else {
+                                inventory.replace_slot_if_same(
+                                    source.slot,
+                                    &source.stack,
+                                    held_item,
+                                );
+                                player.sync_hand_slot(source.slot, inventory.get_slot(source.slot));
+                            }
+                            break 'use_item;
+                        }
                         if !held_item.are_equal(&before_use) {
                             if before_use.is_damageable() && held_item.is_empty() {
                                 player.increment_stat(
@@ -230,7 +350,9 @@ impl BedrockClient {
                         return;
                     }
 
-                    if matches!(result, BlockActionResult::PassToDefaultBlockAction) {
+                    if matches!(result, BlockActionResult::PassToDefaultBlockAction)
+                        && equipment_slot == EquipmentSlot::MAIN_HAND
+                    {
                         let result = server.block_registry.on_use(
                             block,
                             player,
@@ -244,11 +366,18 @@ impl BedrockClient {
                         );
 
                         if result.consumes_action() {
+                            sync_predicted_source();
                             return;
                         }
                     }
 
-                    let mut stack = held_item;
+                    if !source_is_current() {
+                        sync_predicted_source();
+                        break 'use_item;
+                    }
+                    let mut stack = placement_source
+                        .as_ref()
+                        .map_or(held_item, |source| source.stack.clone());
                     if !stack.is_empty() {
                         let item_id = stack.item.id;
                         let before = stack.clone();
@@ -257,6 +386,10 @@ impl BedrockClient {
                             item_id as i32,
                             1,
                         );
+                        if !source_is_current() {
+                            sync_predicted_source();
+                            break 'use_item;
+                        }
                         let item_result = server.item_registry.use_on_block(
                             &mut stack,
                             player,
@@ -267,12 +400,14 @@ impl BedrockClient {
                             &server,
                         );
 
-                        if should_try_block_placement(&item_result) {
+                        if should_try_block_placement(&item_result) && source_is_current() {
                             let item_id = stack.item.id;
                             if let Some(placed_block) = pumpkin_data::Block::from_item_id(item_id) {
                                 let dummy_use_item_on =
                                     pumpkin_protocol::java::server::play::SUseItemOn {
-                                        hand: VarInt(0),
+                                        hand: VarInt(i32::from(
+                                            equipment_slot == EquipmentSlot::OFF_HAND,
+                                        )),
                                         position: data.block_position,
                                         face: VarInt(i32::from(data.block_face)),
                                         cursor_pos: data.click_position,
@@ -281,6 +416,38 @@ impl BedrockClient {
                                         sequence: VarInt(0),
                                     };
 
+                                if let Some(source) = &placement_source {
+                                    let mut remainder = stack.clone();
+                                    if mode != GameMode::Creative {
+                                        remainder.decrement(1);
+                                    }
+                                    let placed = server.block_registry.place_block_with_commit(
+                                        player,
+                                        placed_block,
+                                        &server,
+                                        &dummy_use_item_on,
+                                        data.block_position,
+                                        face,
+                                        Some(&source.stack),
+                                        || {
+                                            source_hand_is_current(source.slot)
+                                                && inventory.replace_slot_if_same(
+                                                    source.slot,
+                                                    &source.stack,
+                                                    remainder.clone(),
+                                                )
+                                        },
+                                    );
+                                    if matches!(placed, Ok(Some(_))) {
+                                        player.sync_hand_slot(
+                                            source.slot,
+                                            inventory.get_slot(source.slot),
+                                        );
+                                    } else {
+                                        sync_predicted_source();
+                                    }
+                                    break 'use_item;
+                                }
                                 if let Ok(Some(_)) = server.block_registry.place_block(
                                     player,
                                     placed_block,
@@ -293,6 +460,15 @@ impl BedrockClient {
                                     stack.decrement(1);
                                 }
                             }
+                        }
+                        if let Some(source) = &placement_source {
+                            if item_result.consumes_action() && !stack.are_equal(&source.stack) {
+                                inventory.replace_slot_if_same(source.slot, &source.stack, stack);
+                                player.sync_hand_slot(source.slot, inventory.get_slot(source.slot));
+                            } else {
+                                sync_predicted_source();
+                            }
+                            break 'use_item;
                         }
                         if before.is_damageable() && stack.is_empty() {
                             player.increment_stat(

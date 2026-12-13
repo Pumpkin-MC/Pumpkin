@@ -462,6 +462,41 @@ impl PlayerInventory {
         }
     }
 
+    /// Replaces a physical slot if it still contains the observed stack.
+    /// The caller publishes the change after committing its operation.
+    pub fn replace_slot_if_same(
+        &self,
+        slot: usize,
+        expected: &ItemStack,
+        replacement: ItemStack,
+    ) -> bool {
+        if slot < Self::MAIN_SIZE {
+            let mut inventory = self
+                .main_inventory
+                .write()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = &mut inventory[slot];
+            if current.uid != expected.uid || !current.are_equal(expected) {
+                return false;
+            }
+            *current = replacement;
+            true
+        } else if let Some(slot) = self.equipment_slots.get(&slot) {
+            let mut equipment = self
+                .entity_equipment
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            let current = equipment.get(slot);
+            if current.uid != expected.uid || !current.are_equal(expected) {
+                return false;
+            }
+            equipment.put(slot, replacement);
+            true
+        } else {
+            false
+        }
+    }
+
     /// Gives a stack to the player or drops it if inventory is full.
     pub fn offer_or_drop_stack(&self, stack: ItemStack, player: &dyn InventoryPlayer) {
         self.offer(stack, true, player);
