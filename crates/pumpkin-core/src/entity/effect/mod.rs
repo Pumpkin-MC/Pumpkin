@@ -8,6 +8,7 @@ pub mod poison;
 pub mod raid_omen;
 pub mod regeneration;
 pub mod saturation;
+pub mod strength;
 pub mod weaving;
 pub mod wind_charged;
 pub mod wither;

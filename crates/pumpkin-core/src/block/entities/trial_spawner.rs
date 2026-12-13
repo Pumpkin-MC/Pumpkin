@@ -959,7 +959,7 @@ impl TrialSpawner {
 
             if let Some((player, has_bad_omen)) = ominous_player {
                 if has_bad_omen && let Some(bad_omen) = player.get_effect(&StatusEffect::BAD_OMEN) {
-                    let amplifier = i32::from(bad_omen.amplifier) + 1;
+                    let amplifier = crate::entity::effect::strength::level(bad_omen.amplifier);
                     let duration = 18000 * amplifier;
                     player.remove_effect(&StatusEffect::BAD_OMEN, EffectCause::Omen);
                     player.add_effect(

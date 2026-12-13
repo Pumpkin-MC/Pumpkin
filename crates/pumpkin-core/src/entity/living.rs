@@ -29,6 +29,7 @@ use crate::entity::attributes::ModifierSpec;
 use crate::entity::attributes::{AttributeInstance, apply_attributes, pack_attributes};
 use crate::entity::breath::DROWNING_INTERVAL;
 use crate::entity::combat::{CombatRules, CombatTracker, FallLocation, knockback_after_resistance};
+use crate::entity::effect::strength;
 use crate::entity::mob::equipment::DEFAULT_EQUIPMENT_DROP_CHANCE;
 use crate::entity::mob::neutral::find_by_uuid;
 use crate::entity::player::statistics::{CustomStatistic, StatisticCategory};
@@ -1643,7 +1644,8 @@ impl LivingEntity {
         let levitation = self.get_effect(&StatusEffect::LEVITATION);
 
         if let Some(lev) = levitation {
-            velo.y += 0.05f64.mul_add(f64::from(lev.amplifier + 1), -velo.y) * 0.2;
+            velo.y +=
+                (strength::per_level(LEVITATION_SPEED_PER_LEVEL, lev.amplifier) - velo.y) * 0.2;
         } else {
             velo.y -= self.get_effective_gravity(caller);
 
@@ -2014,7 +2016,9 @@ impl LivingEntity {
     #[must_use]
     pub fn get_jump_boost_power(&self) -> f32 {
         self.get_effect(&StatusEffect::JUMP_BOOST)
-            .map_or(0.0, |effect| 0.1 * (f32::from(effect.amplifier) + 1.0))
+            .map_or(0.0, |effect| {
+                strength::per_level(JUMP_BOOST_PER_LEVEL, effect.amplifier)
+            })
     }
 
     pub fn fall(&self, caller: &dyn EntityBase, height_difference: f64, ground: bool) {
@@ -3439,11 +3443,10 @@ impl LivingEntity {
         if !damage_type.has_tag(&tag::DamageType::MINECRAFT_BYPASSES_RESISTANCE)
             && let Some(effect) = self.get_effect(&StatusEffect::RESISTANCE)
         {
-            let absorb_value = (i32::from(effect.amplifier) + 1) * 5;
-            let absorb = 25 - absorb_value;
-            let v = damage * absorb as f32;
+            let absorb = RESISTANCE_STEPS
+                - strength::per_level(RESISTANCE_STEPS_PER_LEVEL, effect.amplifier);
             let old_damage = damage;
-            damage = (v / 25.0).max(0.0);
+            damage = (damage * absorb as f32 / RESISTANCE_STEPS as f32).max(0.0);
             let damage_resisted = old_damage - damage;
             if damage_resisted > 0.0 {
                 if let Some(victim_player) = caller.get_player() {
@@ -3785,6 +3788,15 @@ impl LivingEntity {
             }
         }
 
+        // Taken before death, which clears the effects; vanilla runs `onMobHurt` after `die`.
+        let hurt_effects: Vec<(&'static StatusEffect, u8)> = self
+            .active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .iter()
+            .map(|(effect_type, effect)| (*effect_type, effect.amplifier))
+            .collect();
+
         if self.health.load() <= 0.0 && !self.check_totem_death_protection(caller, &damage_type) {
             if let Some(player) = caller.get_player() {
                 player.set_health(0.0);
@@ -3803,6 +3815,12 @@ impl LivingEntity {
                 self.play_secondary_hurt_sound(caller, damage_type);
             }
             self.on_death(damage_type, source, cause);
+        }
+
+        for (effect_type, amplifier) in hurt_effects {
+            if let Some(mob_effect) = crate::entity::effect::get_mob_effect(effect_type) {
+                mob_effect.on_mob_hurt(self, amplifier, &damage_type, amount);
+            }
         }
 
         if let Some(attacker_player) = cause.or(source).and_then(EntityBase::get_player) {
@@ -4348,6 +4366,13 @@ impl EntityBase for LivingEntity {
 const LAST_HURT_BY_PLAYER_MEMORY_TIME: i32 = 100;
 /// Ticks of the hurt animation; the damage cooldown runs twice as long.
 const HURT_DURATION: i32 = 10;
+/// Levitation's upward speed per level.
+pub const LEVITATION_SPEED_PER_LEVEL: f64 = 0.05;
+/// Jump boost's extra jump power per level.
+const JUMP_BOOST_PER_LEVEL: f32 = 0.1;
+/// Resistance takes damage in 25ths, 5 of them per level.
+const RESISTANCE_STEPS: i32 = 25;
+const RESISTANCE_STEPS_PER_LEVEL: i32 = 5;
 
 pub const SPRINTING_SPEED: ModifierSpec = ModifierSpec::new(
     &Attributes::MOVEMENT_SPEED,

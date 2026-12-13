@@ -1,5 +1,8 @@
-use crate::entity::effect::MobEffect;
+use crate::entity::effect::{MobEffect, strength};
 use crate::entity::living::LivingEntity;
+
+/// Exhaustion added every tick at level I.
+const EXHAUSTION_PER_TICK: f32 = 0.005;
 
 pub struct HungerMobEffect;
 
@@ -13,7 +16,7 @@ impl MobEffect for HungerMobEffect {
         if let Some(entity) = world.get_entity_by_id(living.entity.entity_id)
             && let Some(player) = entity.get_player()
         {
-            let exhaustion = 0.005 * (f32::from(amplifier) + 1.0);
+            let exhaustion = strength::per_level(EXHAUSTION_PER_TICK, amplifier);
             player.add_exhaustion(exhaustion);
         }
         true

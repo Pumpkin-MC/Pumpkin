@@ -157,12 +157,8 @@ fn perform_ram_impact(
     }
 
     if both_present() {
-        let speed_level = mob_living
-            .get_effect(&StatusEffect::SPEED)
-            .map_or(0, |effect| i32::from(effect.amplifier) + 1);
-        let slowness_level = mob_living
-            .get_effect(&StatusEffect::SLOWNESS)
-            .map_or(0, |effect| i32::from(effect.amplifier) + 1);
+        let speed_level = mob_living.effect_level(&StatusEffect::SPEED);
+        let slowness_level = mob_living.effect_level(&StatusEffect::SLOWNESS);
         let speed_boost_power = 0.25 * (speed_level - slowness_level) as f32;
         let speed_factor =
             (mob_living.get_speed() * RAM_SPEED_FORCE_FACTOR).clamp(0.2, 3.0) + speed_boost_power;

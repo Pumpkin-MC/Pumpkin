@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 
 use crate::entity::ai::brain::memory::codec::{block_pos_from_tag, block_pos_to_tag};
 use crate::entity::attributes::{ModifierOperation, ModifierSpec};
+use crate::entity::effect::strength;
 use crate::entity::passive::abstract_horse::player_jump_pending_scale;
 use crate::plugin::api::events::enchantment::{EnchantItemEvent, PrepareItemEnchantEvent};
 use crate::world::scoreboard::{BedrockScoreboard, Scoreboard};
@@ -427,6 +428,10 @@ pub const DATA_VERSION: i32 = pumpkin_data::game_version::WORLD_VERSION;
 /// non-creative players holding a tool that can harvest the block, so callers
 /// must apply the same gating.
 pub const MINE_BLOCK_EXHAUSTION: f32 = 0.005; // Vanilla: 0.005F
+/// Haste and conduit power: mining speed bonus per level.
+const DIG_SPEED_PER_LEVEL: f32 = 0.2;
+/// Mining fatigue multiplies mining speed by this once per level.
+const MINING_FATIGUE_FACTOR: f64 = 0.3;
 
 const fn bedrock_container_slot(
     window_type: Option<WindowType>,
@@ -1903,19 +1908,7 @@ impl Player {
         // Modify the added damage based on the multiplier.
         let mut damage = base_damage * damage_multiplier;
         damage += extra_ench_damage * attack_cooldown_progress;
-
-        if let Some(strength) = self
-            .living_entity
-            .get_effect(&pumpkin_data::effect::StatusEffect::STRENGTH)
-        {
-            damage += 3.0 * (f64::from(strength.amplifier) + 1.0);
-        }
-        if let Some(weakness) = self
-            .living_entity
-            .get_effect(&pumpkin_data::effect::StatusEffect::WEAKNESS)
-        {
-            damage -= 4.0 * (f64::from(weakness.amplifier) + 1.0);
-        }
+        // Strength and weakness are already modifiers of `ATTACK_DAMAGE`.
         damage = damage.max(0.0);
 
         let pos = victim_entity.pos.load();
@@ -6638,17 +6631,11 @@ impl Player {
         if self.living_entity.has_effect(&StatusEffect::HASTE)
             || self.living_entity.has_effect(&StatusEffect::CONDUIT_POWER)
         {
-            speed *= ((self.get_haste_amplifier() + 1) as f32).mul_add(0.2, 1.0);
+            speed *= 1.0 + strength::per_level(DIG_SPEED_PER_LEVEL, self.get_haste_amplifier());
         }
         // Fatigue
         if let Some(fatigue) = self.living_entity.get_effect(&StatusEffect::MINING_FATIGUE) {
-            let fatigue_speed = match fatigue.amplifier {
-                0 => 0.3,
-                1 => 0.09,
-                2 => 0.0027,
-                _ => 8.1E-4,
-            };
-            speed *= fatigue_speed;
+            speed *= strength::per_level_pow(MINING_FATIGUE_FACTOR, fatigue.amplifier) as f32;
         }
         // TODO: Handle when in water
         if !self.living_entity.entity.on_ground.load(Ordering::Relaxed) {
@@ -6657,7 +6644,7 @@ impl Player {
         speed
     }
 
-    fn get_haste_amplifier(&self) -> u32 {
+    fn get_haste_amplifier(&self) -> u8 {
         let mut i = 0;
         let mut j = 0;
         if let Some(effect) = self.living_entity.get_effect(&StatusEffect::HASTE) {
@@ -6666,7 +6653,7 @@ impl Player {
         if let Some(effect) = self.living_entity.get_effect(&StatusEffect::CONDUIT_POWER) {
             j = effect.amplifier;
         }
-        u32::from(i.max(j))
+        i.max(j)
     }
 
     pub fn send_message(

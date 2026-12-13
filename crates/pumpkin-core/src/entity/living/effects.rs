@@ -20,6 +20,7 @@ use tracing::warn;
 
 use super::LivingEntity;
 use crate::entity::attributes::{Modifier, ModifierOperation};
+use crate::entity::effect::strength;
 use crate::entity::{EntityBase, EntityBehavior, NBTStorage, NBTStorageInit};
 use crate::plugin::api::events::entity::entity_potion_effect::{
     EffectAction, EffectCause, EntityPotionEffectEvent,
@@ -90,6 +91,11 @@ pub struct EffectSource<'a> {
 pub const INFINITE_DURATION: i32 = -1;
 
 const EFFECT_RESEND_INTERVAL: i32 = 600;
+/// Instant health heals, and instant damage hurts, `base << amplifier`.
+const INSTANT_HEAL_BASE: i32 = 4;
+const INSTANT_DAMAGE_BASE: i32 = 6;
+/// Absorption granted per level when the effect is added.
+const ABSORPTION_PER_LEVEL: f32 = 4.0;
 
 struct MergedEffect {
     active: Effect,
@@ -238,13 +244,12 @@ impl LivingEntity {
         } else {
             return false;
         };
-        // Java's int shift: wraps the count, so high amplifiers stay in range.
         let scaled = |base: i32| {
-            let shifted = base.wrapping_shl(u32::from(amplifier));
-            scale.map_or(shifted, |scale| (scale * f64::from(shifted) + 0.5) as i32) as f32
+            let doubled = strength::doubled(base, amplifier);
+            scale.map_or(doubled, |scale| (scale * f64::from(doubled) + 0.5) as i32) as f32
         };
         if is_harm == self.is_inverted_heal_and_harm() {
-            let amount = scaled(4);
+            let amount = scaled(INSTANT_HEAL_BASE);
             self.heal(if scale.is_none() {
                 amount.max(0.0)
             } else {
@@ -260,7 +265,14 @@ impl LivingEntity {
                 .map_or((DamageType::MAGIC, None, None), |s| {
                     (DamageType::INDIRECT_MAGIC, Some(s.direct), s.owner)
                 });
-            dyn_self.damage_with_context(&*dyn_self, scaled(6), damage_type, None, direct, owner);
+            dyn_self.damage_with_context(
+                &*dyn_self,
+                scaled(INSTANT_DAMAGE_BASE),
+                damage_type,
+                None,
+                direct,
+                owner,
+            );
         }
         true
     }
@@ -352,7 +364,7 @@ impl LivingEntity {
 
         // Runs on every add, after the new max absorption is in place.
         if effect_type == &StatusEffect::ABSORPTION {
-            let granted = 4.0 * (f32::from(amplifier) + 1.0);
+            let granted = strength::per_level(ABSORPTION_PER_LEVEL, amplifier);
             self.set_absorption(
                 self.absorption
                     .load()
@@ -467,7 +479,7 @@ impl LivingEntity {
                 let op = ModifierOperation::from(m.operation);
                 let mod_inst = Modifier {
                     id: m.id.to_string(),
-                    amount: m.base_value * (f64::from(effect.amplifier) + 1.),
+                    amount: strength::per_level(m.base_value, effect.amplifier),
                     operation: op,
                 };
                 self.add_permanent_attribute_modifier(
@@ -689,6 +701,15 @@ impl LivingEntity {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .contains_key(&effect)
+    }
+
+    /// The effect's level, amplifier 0 being level 1, or 0 without the effect.
+    pub fn effect_level(&self, effect: &'static StatusEffect) -> i32 {
+        self.active_effects
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(&effect)
+            .map_or(0, |effect| strength::level(effect.amplifier))
     }
 
     pub fn get_effect(&self, effect: &'static StatusEffect) -> Option<Effect> {
