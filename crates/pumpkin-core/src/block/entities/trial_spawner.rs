@@ -1035,7 +1035,7 @@ impl TrialSpawner {
 
     #[allow(clippy::too_many_lines)]
     pub fn spawn_mob(&mut self, world: &Arc<World>, spawner_pos: BlockPos) -> Option<Uuid> {
-        let (entity_type, spawn_range, equipment_loot_table, is_baby, slime_size, only_id) = {
+        let (entity_type, spawn_range, equipment_loot_table, entity_nbt) = {
             let active_cfg = if self.is_ominous {
                 &self.config.ominous
             } else {
@@ -1050,20 +1050,10 @@ impl TrialSpawner {
                         .and_then(|eq| eq.get_string("loot_table"))
                 })
                 .map(ToString::to_string);
-            let raw = spawn_data.and_then(|sd| sd.raw_entity_nbt.as_ref());
-            let baby = raw
-                .and_then(|r| {
-                    r.get_bool("IsBaby")
-                        .or_else(|| r.get_byte("IsBaby").map(|b| b != 0))
-                })
-                .unwrap_or(false);
-            let size = raw.and_then(|r| {
-                r.get_byte("Size")
-                    .or_else(|| r.get_int("Size").map(|i| i as i8))
-            });
-            // finalizes only when the entity compound is just the id.
-            let only_id = raw.is_none_or(|r| r.child_tags.len() <= 1);
-            (ent_type, active_cfg.spawn_range, equip, baby, size, only_id)
+            let entity_nbt = spawn_data
+                .and_then(|sd| sd.raw_entity_nbt.clone())
+                .unwrap_or_default();
+            (ent_type, active_cfg.spawn_range, equip, entity_nbt)
         };
 
         let mut rng = rand::rng();
@@ -1105,22 +1095,41 @@ impl TrialSpawner {
         }
 
         let spawn_pos = chosen_pos?;
-        let entity_uuid = Uuid::new_v4();
-        let entity = crate::entity::r#type::from_type(entity_type, spawn_pos, world, entity_uuid);
+        let entity = crate::entity::r#type::load_entity(entity_type, spawn_pos, &entity_nbt, world);
+        let base_entity = entity.get_entity();
+        let entity_uuid = base_entity.entity_uuid;
+        base_entity.set_pos(spawn_pos);
+        base_entity.set_rotation(rng.random::<f32>() * 360.0, 0.0);
 
-        let yaw = rng.random::<f32>() * 360.0;
-        entity.get_entity().set_rotation(yaw, 0.0);
-
-        if is_baby && let Some(mob) = entity.get_mob() {
-            // Each mob type syncs its own baby flag (zombie, piglin, ageable...); poking a
-            // single tracked-data key here would send the wrong field type to some mobs.
-            mob.spawn_as_baby();
+        if let Some(mob) = entity.get_mob()
+            && !mob.check_spawn_obstruction(world.as_ref())
+        {
+            return None;
         }
 
-        if let Some(size) = slime_size {
-            entity
-                .get_entity()
-                .set_synced_data(pumpkin_data::tracked_data::slime::ID_SIZE, i32::from(size));
+        let mut event =
+            crate::plugin::api::events::entity::trial_spawner_spawn::TrialSpawnerSpawnEvent::new(
+                entity.get_entity().entity_id,
+                spawner_pos,
+            );
+        if let Some(server) = world.server.upgrade() {
+            event = server.plugin_manager.fire_blocking(&server, event);
+        }
+        if event.cancelled {
+            return None;
+        }
+
+        if let Some(mob) = entity.get_mob() {
+            // finalizes only when the entity compound is just the id.
+            if entity_nbt.child_tags.len() <= 1 {
+                crate::entity::mob::spawn::finalize_spawn(
+                    &entity,
+                    world,
+                    crate::entity::mob::spawn::EntitySpawnReason::TrialSpawner,
+                    None,
+                );
+            }
+            mob.get_mob_entity().set_persistence_required();
         }
 
         if let Some(equip) = equipment_loot_table
@@ -1151,28 +1160,9 @@ impl TrialSpawner {
             living.send_equipment_changes(&equipment_changes);
         }
 
-        let mut event =
-            crate::plugin::api::events::entity::trial_spawner_spawn::TrialSpawnerSpawnEvent::new(
-                entity.get_entity().entity_id,
-                spawner_pos,
-            );
-        if let Some(server) = world.server.upgrade() {
-            event = server.plugin_manager.fire_blocking(&server, event);
+        for entity in crate::entity::r#type::self_and_passengers(&entity) {
+            world.spawn_entity(entity);
         }
-        if event.cancelled {
-            return None;
-        }
-
-        // TODO: load the spawn data entity NBT into the mob instead of the baby/slime-size special cases.
-        if only_id {
-            crate::entity::mob::spawn::finalize_spawn(
-                &entity,
-                world,
-                crate::entity::mob::spawn::EntitySpawnReason::TrialSpawner,
-                None,
-            );
-        }
-        world.spawn_entity(entity);
 
         let flame_data = i32::from(self.is_ominous);
         world.sync_world_event(
