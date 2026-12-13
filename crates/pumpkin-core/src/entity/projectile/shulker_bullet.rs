@@ -283,21 +283,18 @@ impl EntityBase for ShulkerBulletEntity {
     fn read_custom_nbt(&self, nbt: &NbtCompound) {
         self.target.set_uuid(nbt.get_uuid("Target"));
         self.current_dir.store(
-            nbt.get_byte("Dir")
-                .and_then(
-                    |value| BlockDirection::by_index(i32::from(value).unsigned_abs() as usize),
-                )
+            crate::entity::read_legacy_direction(nbt, "Dir")
                 .map_or(DIR_NONE, |direction| direction as u8),
             Ordering::Relaxed,
         );
         self.flight_steps
-            .store(nbt.get_int("Steps").unwrap_or(0), Ordering::Relaxed);
+            .store(nbt.get_numeric_int("Steps").unwrap_or(0), Ordering::Relaxed);
         self.target_delta_x
-            .store(nbt.get_double("TXD").unwrap_or(0.0));
+            .store(nbt.get_numeric_double("TXD").unwrap_or(0.0));
         self.target_delta_y
-            .store(nbt.get_double("TYD").unwrap_or(0.0));
+            .store(nbt.get_numeric_double("TYD").unwrap_or(0.0));
         self.target_delta_z
-            .store(nbt.get_double("TZD").unwrap_or(0.0));
+            .store(nbt.get_numeric_double("TZD").unwrap_or(0.0));
     }
 
     fn get_gravity(&self) -> f64 {
@@ -552,10 +549,10 @@ mod tests {
         let target_uuid = Uuid::new_v4();
         let mut nbt = NbtCompound::new();
         nbt.put_uuid("Target", target_uuid);
-        nbt.put_byte("Dir", 4);
-        nbt.put_int("Steps", 17);
+        nbt.put_int("Dir", 4);
+        nbt.put_short("Steps", 17);
         nbt.put_double("TXD", -0.15);
-        nbt.put_double("TYD", 0.25);
+        nbt.put_float("TYD", 0.25);
         nbt.put_double("TZD", 0.5);
         bullet.read_custom_nbt(&nbt);
         let mut saved = NbtCompound::new();

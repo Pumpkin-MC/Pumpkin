@@ -607,17 +607,15 @@ impl Mob for ShulkerEntity {
     }
 
     fn mob_read_nbt(&self, nbt: &NbtCompound) {
-        let face = nbt
-            .get_byte("AttachFace")
-            .and_then(|value| BlockDirection::by_index(i32::from(value).unsigned_abs() as usize))
-            .unwrap_or(DEFAULT_ATTACH_FACE);
+        let face =
+            crate::entity::read_legacy_direction(nbt, "AttachFace").unwrap_or(DEFAULT_ATTACH_FACE);
         self.set_attach_face(face);
         self.store_peek(
-            nbt.get_byte("Peek")
-                .or_else(|| nbt.get_byte("PeekAmount"))
+            nbt.get_numeric_byte("Peek")
+                .or_else(|| nbt.get_numeric_byte("PeekAmount"))
                 .unwrap_or(0) as u8,
         );
-        let color = nbt.get_byte("Color").unwrap_or(NO_COLOR as i8) as u8;
+        let color = nbt.get_numeric_byte("Color").unwrap_or(NO_COLOR as i8) as u8;
         self.color.store(color, Ordering::Relaxed);
         self.get_entity()
             .set_synced_data(pumpkin_data::tracked_data::shulker::COLOR, color as i8);
@@ -1153,12 +1151,12 @@ mod tests {
         let world = world(&folder);
         let shulker = spawn(&world);
         let mut nbt = NbtCompound::new();
-        nbt.put_byte("AttachFace", 5);
+        nbt.put_float("AttachFace", -5.75);
         nbt.put_byte("PeekAmount", 30);
         shulker.mob_read_nbt(&nbt);
         assert_eq!(shulker.get_raw_peek(), 30);
-        nbt.put_byte("Peek", 100);
-        nbt.put_byte("Color", 11);
+        nbt.put_int("Peek", 100);
+        nbt.put_short("Color", 11);
         shulker.mob_read_nbt(&nbt);
         assert_eq!(shulker.get_attach_face(), BlockDirection::East);
         assert_eq!(shulker.get_color(), Some(11));

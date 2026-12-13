@@ -234,6 +234,16 @@ impl dyn EntityBase + '_ {
     }
 }
 
+/// `Direction.LEGACY_ID_CODEC` uses boxed `Number.byteValue`, which truncates fractions.
+fn read_legacy_direction(nbt: &NbtCompound, key: &str) -> Option<BlockDirection> {
+    let id = match nbt.get(key)? {
+        NbtTag::Float(value) => *value as i32,
+        NbtTag::Double(value) => *value as i32,
+        tag => tag.as_numeric_int()?,
+    };
+    BlockDirection::by_index(usize::from((id as i8).unsigned_abs()))
+}
+
 /// Maps Java entity types to Bedrock runtime entity identifiers where the naming differs.
 #[must_use]
 pub const fn entity_type_to_bedrock_identifier(entity_type: &EntityType) -> &'static str {
