@@ -8,7 +8,6 @@ use pumpkin_data::attributes::Attributes;
 use pumpkin_data::damage::DamageType;
 use pumpkin_data::data_component_impl::Operation;
 use pumpkin_data::effect::StatusEffect;
-use pumpkin_data::entity::EntityType;
 use pumpkin_data::particle::Particle;
 use pumpkin_data::potion::Effect;
 use pumpkin_data::tag::{self, Taggable};
@@ -935,6 +934,7 @@ impl LivingEntity {
 
 #[cfg(test)]
 mod tests {
+    use pumpkin_data::entity::EntityType;
     use pumpkin_util::math::vector3::Vector3;
 
     use super::*;

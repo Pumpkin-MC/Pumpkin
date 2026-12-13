@@ -1,4 +1,3 @@
-use crate::plugin::api::events::entity::AttributeCause;
 use std::sync::{
     Arc,
     atomic::{AtomicBool, AtomicI32, Ordering},
@@ -484,7 +483,7 @@ mod tests {
         ));
         let living = &dolphin.mob_entity.living_entity;
         let entity = &living.entity;
-        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1024.0, AttributeCause::Unknown);
+        living.set_attribute_base(&Attributes::MOVEMENT_SPEED, 1024.0, crate::plugin::api::events::entity::AttributeCause::Unknown);
         entity.touching_water.store(true, Ordering::Relaxed);
         entity
             .movement_multiplier
