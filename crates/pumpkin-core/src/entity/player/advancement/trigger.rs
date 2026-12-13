@@ -261,7 +261,7 @@ impl Player {
         trigger: AdvancementTrigger,
     ) {
         if let Some(adv) = self.try_kill_advancements() {
-            Self::award_kill(adv, &trigger);
+            self.award_kill(adv, trigger);
         } else {
             pending.push(trigger);
         }
@@ -284,36 +284,60 @@ impl Player {
                 break;
             };
             if let Some(trigger) = pending.pop() {
-                Self::award_kill(adv, &trigger);
+                self.award_kill(adv, trigger);
             }
         }
     }
 
     pub(in crate::entity::player) fn award_kill(
+        &self,
         adv: std::sync::MutexGuard<'_, PlayerAdvancement>,
-        trigger: &AdvancementTrigger,
+        trigger: AdvancementTrigger,
     ) {
-        let AdvancementTrigger::PlayerKilledEntity {
-            ref entity_type_resource,
-            horizontal_distance,
-            absolute_distance,
-            damage_type,
-            direct_entity_type,
-        } = *trigger
-        else {
-            return;
-        };
-        Self::evaluate_criteria(adv, "minecraft:player_killed_entity", |cond| match cond {
-            CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
+        match trigger {
+            AdvancementTrigger::TwoBirdsOneArrow | AdvancementTrigger::Arbalistic => {
+                Self::evaluate_criteria(adv, "minecraft:killed_by_arrow", |_cond| true);
+            }
+
+            AdvancementTrigger::KillMobNearSculkCatalyst => {
+                Self::evaluate_criteria(adv, "minecraft:kill_mob_near_sculk_catalyst", |_cond| {
+                    let pos = self.position().to_block_pos();
+                    let world = self.world();
+                    for dx in -8..=8 {
+                        for dy in -8..=8 {
+                            for dz in -8..=8 {
+                                let check = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
+                                if world.get_block(&check) == &pumpkin_data::Block::SCULK_CATALYST {
+                                    return true;
+                                }
+                            }
+                        }
+                    }
+                    false
+                });
+            }
+
+            AdvancementTrigger::PlayerKilledEntity {
                 entity_type_resource,
                 horizontal_distance,
                 absolute_distance,
                 damage_type,
                 direct_entity_type,
-            ),
-            CriterionConditions::Custom { .. } => true,
-            _ => false,
-        });
+            } => {
+                Self::evaluate_criteria(adv, "minecraft:player_killed_entity", |cond| match cond {
+                    CriterionConditions::PlayerKilledEntity(pred) => pred.matches(
+                        &entity_type_resource,
+                        horizontal_distance,
+                        absolute_distance,
+                        damage_type,
+                        direct_entity_type,
+                    ),
+                    CriterionConditions::Custom { .. } => true,
+                    _ => false,
+                });
+            }
+            _ => (),
+        }
     }
 
     /// Evaluates data-driven advancement triggers for the player.
@@ -417,14 +441,13 @@ impl Player {
                 });
             }
 
-            AdvancementTrigger::PlayerKilledEntity { .. } => {
+            AdvancementTrigger::PlayerKilledEntity { .. }
+            | AdvancementTrigger::TwoBirdsOneArrow
+            | AdvancementTrigger::Arbalistic
+            | AdvancementTrigger::KillMobNearSculkCatalyst => {
                 if let Some(pending) = self.begin_kill_credit() {
                     self.credit_kill(&pending, trigger);
                 }
-            }
-
-            AdvancementTrigger::TwoBirdsOneArrow | AdvancementTrigger::Arbalistic => {
-                self.trigger_criterion_event("minecraft:killed_by_arrow", |_cond| true);
             }
 
             AdvancementTrigger::EnterDimension { dimension } => {
@@ -901,24 +924,6 @@ impl Player {
                     }
                     CriterionConditions::Custom { .. } => true,
                     _ => false,
-                });
-            }
-
-            AdvancementTrigger::KillMobNearSculkCatalyst => {
-                self.trigger_criterion_event("minecraft:kill_mob_near_sculk_catalyst", |_cond| {
-                    let pos = self.position().to_block_pos();
-                    let world = self.world();
-                    for dx in -8..=8 {
-                        for dy in -8..=8 {
-                            for dz in -8..=8 {
-                                let check = BlockPos::new(pos.0.x + dx, pos.0.y + dy, pos.0.z + dz);
-                                if world.get_block(&check) == &pumpkin_data::Block::SCULK_CATALYST {
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                    false
                 });
             }
 

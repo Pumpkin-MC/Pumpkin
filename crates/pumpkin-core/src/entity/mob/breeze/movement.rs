@@ -561,12 +561,13 @@ mod tests {
         }
     }
 
-    struct KillOnJumpPose {
+    struct InterruptJump {
         breeze: Arc<BreezeEntity>,
-        death_velocity: OnceLock<Vector3<f64>>,
+        teleport: bool,
+        callback_velocity: OnceLock<Vector3<f64>>,
     }
 
-    impl EventRwHandler<EntityPoseChangeEvent> for KillOnJumpPose {
+    impl EventRwHandler<EntityPoseChangeEvent> for InterruptJump {
         fn handle<'a>(
             &'a self,
             _server: &'a Arc<Server>,
@@ -576,9 +577,18 @@ mod tests {
                 if event.entity_id == self.breeze.get_entity().entity_id
                     && event.pose.parse() == Ok(EntityPose::LongJumping as u8)
                 {
-                    self.breeze
-                        .damage(self.breeze.as_ref(), f32::MAX, DamageType::GENERIC_KILL);
-                    self.death_velocity
+                    if self.teleport {
+                        self.breeze
+                            .get_entity()
+                            .set_pos(Vector3::new(12.5, 300.0, 0.5));
+                    } else {
+                        self.breeze.damage(
+                            self.breeze.as_ref(),
+                            f32::MAX,
+                            DamageType::GENERIC_KILL,
+                        );
+                    }
+                    self.callback_velocity
                         .get_or_init(|| self.breeze.get_entity().velocity.load());
                 }
             })
@@ -896,51 +906,66 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn a_jump_pose_listener_can_kill_the_breeze_before_takeoff()
+    async fn death_or_teleport_during_the_jump_pose_invalidates_takeoff()
     -> Result<(), Box<dyn std::error::Error>> {
         let folder = tempfile::tempdir()?;
         let server = test_support::server(&folder).await?;
         let world = server.get_world_from_dimension(&Dimension::OVERWORLD);
         let position = Vector3::new(0.5, 300.0, 0.5);
-        let breeze = BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
-        world.add_entity_silent(breeze.clone());
-        breeze.get_entity().set_pose(EntityPose::Inhaling);
-        let listener = Arc::new(KillOnJumpPose {
-            breeze: breeze.clone(),
-            death_velocity: OnceLock::new(),
-        });
-        server
-            .plugin_manager
-            .register_blocking::<EntityPoseChangeEvent, _>(
-                listener.clone(),
-                EventPriority::Normal,
-                None,
+        for teleport in [false, true] {
+            let breeze =
+                BreezeEntity::new(Entity::new(world.clone(), position, &EntityType::BREEZE));
+            world.add_entity_silent(breeze.clone());
+            breeze.get_entity().set_pose(EntityPose::Inhaling);
+            let listener = Arc::new(InterruptJump {
+                breeze: breeze.clone(),
+                teleport,
+                callback_velocity: OnceLock::new(),
+            });
+            server
+                .plugin_manager
+                .register_blocking::<EntityPoseChangeEvent, _>(
+                    listener.clone(),
+                    EventPriority::Normal,
+                    None,
+                );
+            let body = &breeze.mob_entity;
+            let mut brain = Brain::default();
+            let mut jump = Timed::new(LongJump::default());
+            jump.start_at(world.get_world_age(), jump.inner().max_duration());
+            brain.add_activity(ActivityData::with_priority_start(
+                Activity::Idle,
+                0,
+                vec![Box::new(jump)],
+            ));
+            brain.set(
+                types::BREEZE_JUMP_TARGET,
+                BlockPos::floored_v(position.add_raw(8.0, 0.0, 0.0)),
             );
-        let body = &breeze.mob_entity;
-        let mut brain = Brain::default();
-        let mut jump = Timed::new(LongJump::default());
-        jump.start_at(world.get_world_age(), jump.inner().max_duration());
-        brain.add_activity(ActivityData::with_priority_start(
-            Activity::Idle,
-            0,
-            vec![Box::new(jump)],
-        ));
-        brain.set(
-            types::BREEZE_JUMP_TARGET,
-            BlockPos::floored_v(position.add_raw(8.0, 0.0, 0.0)),
-        );
-        body.set_brain(brain);
-        assert!(body.living_entity.is_alive());
-        body.tick_brain(breeze.as_ref());
+            body.set_brain(brain);
+            assert!(body.living_entity.is_alive());
+            body.tick_brain(breeze.as_ref());
 
-        assert!(!body.living_entity.is_alive());
-        assert!(!breeze.get_entity().is_removed());
-        assert_eq!(breeze.get_entity().pose.load(), EntityPose::Dying);
-        assert_eq!(
-            Some(&breeze.get_entity().velocity.load()),
-            listener.death_velocity.get(),
-        );
-        assert!(!body.living_entity.discard_friction.load(Relaxed));
+            assert_eq!(body.living_entity.is_alive(), teleport);
+            assert!(!breeze.get_entity().is_removed());
+            if teleport {
+                let entity = breeze.get_entity();
+                assert_ne!(entity.pos.load(), position);
+                entity.on_ground.store(true, Relaxed);
+                body.tick_brain(breeze.as_ref());
+                assert_eq!(entity.pose.load(), EntityPose::Standing);
+                assert!(!body.brain_has_memory_value(types::BREEZE_JUMP_TARGET.id()));
+                assert!(!body.brain_has_memory_value(types::BREEZE_JUMP_COOLDOWN.id()));
+                assert!(!body.brain_has_memory_value(types::BREEZE_SHOOT.id()));
+            } else {
+                assert_eq!(breeze.get_entity().pose.load(), EntityPose::Dying);
+            }
+            assert_eq!(
+                Some(&breeze.get_entity().velocity.load()),
+                listener.callback_velocity.get(),
+            );
+            assert!(!body.living_entity.discard_friction.load(Relaxed));
+        }
         server.stop();
         server.shutdown().await;
         Ok(())

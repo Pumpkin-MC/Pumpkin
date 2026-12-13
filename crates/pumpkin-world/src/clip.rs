@@ -309,7 +309,13 @@ fn check_block(
     let state = accessor.get_block_state(block_pos);
 
     let block_hit = match context.block {
-        ClipBlock::Collider | ClipBlock::Visual => clip_block_shapes(
+        ClipBlock::Visual => clip_block_shapes(
+            state.get_block_visual_shapes_at(block_pos),
+            block_pos,
+            from,
+            to,
+        ),
+        ClipBlock::Collider => clip_block_shapes(
             state.get_block_collision_shapes_at(block_pos),
             block_pos,
             from,
@@ -660,6 +666,28 @@ mod tests {
             ClipFluid::None,
         ));
         assert!(hit_air.is_miss());
+
+        world.set_block(BlockPos::new(2, 0, 0), &Block::GLASS);
+        assert!(
+            world
+                .clip(&ClipContext::new(
+                    from,
+                    to,
+                    ClipBlock::Visual,
+                    ClipFluid::None
+                ))
+                .is_miss()
+        );
+        assert!(
+            world
+                .clip(&ClipContext::new(
+                    from,
+                    to,
+                    ClipBlock::Collider,
+                    ClipFluid::None
+                ))
+                .is_hit()
+        );
 
         // Blocked line of sight with stone
         world.set_block(BlockPos::new(2, 0, 0), &Block::STONE);

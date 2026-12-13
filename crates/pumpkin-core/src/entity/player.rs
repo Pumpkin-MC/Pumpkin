@@ -777,6 +777,7 @@ pub struct Player {
     pub hidden_players: Mutex<std::collections::HashSet<uuid::Uuid>>,
     pub advancements: Arc<Mutex<PlayerAdvancement>>,
     pending_kills: tokio::sync::RwLock<PendingKills>,
+    disconnecting_simulated: AtomicBool,
     pub enchantment_seed: AtomicI32,
     /// Ticks spent gliding, vanilla `fallFlyTicks`
     pub fall_fly_ticks: AtomicI32,
@@ -1010,6 +1011,7 @@ impl Player {
             shoulders: Mutex::new(shoulders::Shoulders::default()),
             config: ArcSwap::new(Arc::new(config)),
             pending_kills: tokio::sync::RwLock::default(),
+            disconnecting_simulated: AtomicBool::new(false),
             advancements: Arc::new(Mutex::new(
                 server
                     .advancement_manager
@@ -1545,33 +1547,29 @@ impl Player {
         server: &Arc<Server>,
         background_kick: bool,
     ) -> Result<(), String> {
-        // Only a separate kick task can wait. A synchronous disconnect may
-        // itself be requested by a statistic or reward callback.
-        let pending = if !self.client.should_persist_player_data() {
-            None
-        } else if background_kick {
-            Some(self.pending_kills.write().await)
-        } else {
-            Some(
-                self.pending_kills
-                    .try_write()
-                    .map_err(|_| "Cannot disconnect during kill credit".to_owned())?,
-            )
-        };
+        let persist = self.client.should_persist_player_data();
+        // A synchronous disconnect from a reward callback cannot wait on its own permit.
+        if persist && !background_kick && self.pending_kills.try_write().is_err() {
+            return Err("Cannot disconnect during kill credit".to_owned());
+        }
         if !self
             .world()
             .get_player_by_uuid(self.gameprofile.id)
             .is_some_and(|current| Arc::ptr_eq(&current, self))
+            || self.disconnecting_simulated.swap(true, Ordering::AcqRel)
         {
             return Ok(());
         }
+        // Inventory-close callbacks can still credit kills until removal finishes.
         self.remove().await;
-        let kills = pending.map(|mut queue| std::mem::take(&mut *queue));
+        let result = if persist {
+            let kills = std::mem::take(&mut *self.pending_kills.write().await);
+            self.save_with_kills(server, kills).await
+        } else {
+            Ok(())
+        };
         server.remove_player(self);
-        if let Some(kills) = kills {
-            self.save_with_kills(server, kills).await?;
-        }
-        Ok(())
+        result
     }
 
     // The connection task waits for in-flight rewards. A reward callback
@@ -1596,7 +1594,7 @@ impl Player {
                     .advancements
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
-                Self::award_kill(adv, &trigger);
+                player.award_kill(adv, trigger);
             }
             storage.player_data_storage.handle_player_leave(&player)
         });
