@@ -1,0 +1,8 @@
+{
+  "type": "minecraft:function",
+  "environment": "minecraft:default",
+  "structure": "minecraft:empty",
+  "function": "pumpkin:use_remainder_preserves_overflow",
+  "max_ticks": 120,
+  "setup_ticks": 0
+}
