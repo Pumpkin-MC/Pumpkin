@@ -727,6 +727,7 @@ impl pumpkin::plugin::world::HostWorld for PluginHostState {
         let world_ref = self.get(&world)?;
         let current_info = world_ref.level_info.load();
         let mut new_info = (**current_info).clone();
+        new_info.spawn_dimension = world_ref.dimension.minecraft_name.to_string();
         new_info.spawn_x = location.pos.x;
         new_info.spawn_y = location.pos.y;
         new_info.spawn_z = location.pos.z;
