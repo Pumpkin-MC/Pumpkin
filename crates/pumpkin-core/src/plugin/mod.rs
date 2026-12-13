@@ -1,6 +1,7 @@
 use arc_swap::ArcSwap;
 use futures::{FutureExt, future::join_all};
-use loader::{LoaderError, PluginLoader, native::NativePluginLoader};
+use loader::{HashedPluginData, LoaderError, PluginLoader, native::NativePluginLoader};
+use pumpkin_config::PluginsConfig;
 use std::{
     any::Any,
     borrow::Cow,
@@ -66,6 +67,8 @@ pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 pub const PLUGIN_API_VERSION: u32 = 12;
 
 const PLUGIN_DIR: &str = "./plugins";
+// Older decisions were keyed by a declared name or a separate read of the path.
+const PERMISSION_CACHE_DIR: &str = "permission_cache/loaded";
 
 /// Access to an event whose handler can continue running after its caller stops waiting.
 pub struct QueuedEvent(QueuedEventInner);
@@ -492,13 +495,19 @@ async fn discard_loaded(
 struct PendingLibrary {
     loader: Arc<dyn PluginLoader>,
     data: Option<Box<dyn Any + Send + Sync>>,
+    artifact_hash: Option<String>,
 }
 
 impl PendingLibrary {
     fn new(loader: &Arc<dyn PluginLoader>, data: Box<dyn Any + Send + Sync>) -> Self {
+        let (data, artifact_hash) = match data.downcast::<HashedPluginData>() {
+            Ok(hashed) => (hashed.data, Some(hashed.hash)),
+            Err(data) => (data, None),
+        };
         Self {
             loader: Arc::clone(loader),
             data: Some(data),
+            artifact_hash,
         }
     }
 
@@ -1313,13 +1322,6 @@ impl PluginManager {
             return Ok(std::time::Duration::ZERO);
         }
 
-        let cache_dir = path.join("permission_cache");
-        if let Err(error) =
-            cache::migrate_legacy_cache(&path.join("permission_cache.json"), &cache_dir).await
-        {
-            warn!("Could not migrate plugin permission cache: {error}");
-        }
-
         let mut prepared_plugins = Vec::new();
         let loaders = self.usable_loaders().await;
 
@@ -1523,7 +1525,12 @@ impl PluginManager {
 
                 let (granted, wait_time) = self
                     .clone()
-                    .check_permissions_cached(&path, &metadata, &cache_dir, server)
+                    .check_permissions_cached(
+                        &library,
+                        &metadata,
+                        Path::new(PLUGIN_DIR),
+                        &server.advanced_config.plugins,
+                    )
                     .await;
 
                 total_wait_time += wait_time;
@@ -1580,12 +1587,11 @@ impl PluginManager {
     #[allow(clippy::too_many_lines)]
     async fn check_permissions_cached(
         &self,
-        path: &Path,
+        library: &PendingLibrary,
         metadata: &PluginMetadata,
-        cache_dir: &Path,
-        server: &Arc<Server>,
+        plugin_dir: &Path,
+        plugin_config: &PluginsConfig,
     ) -> (Option<Vec<String>>, std::time::Duration) {
-        let plugin_config = &server.advanced_config.plugins;
         let plugin_override = plugin_config.overrides.get(&metadata.name);
 
         let is_blocked = |p: &str| {
@@ -1614,17 +1620,9 @@ impl PluginManager {
             .unwrap_or(plugin_config.loopback_only)
             || requested.iter().any(|p| is_restriction(p));
 
-        // Trust is bound to the exact binary, never to the name it declares for itself
-        let cache_path = match cache::calculate_hash(path).await {
-            Ok(hash) => Some(cache::PermissionCacheEntry::path(cache_dir, &hash)),
-            Err(error) => {
-                warn!(
-                    "Could not hash plugin file {} for permission caching: {error}",
-                    path.display()
-                );
-                None
-            }
-        };
+        let cache_path = library.artifact_hash.as_deref().map(|hash| {
+            cache::PermissionCacheEntry::path(&plugin_dir.join(PERMISSION_CACHE_DIR), hash)
+        });
         let mut entry = if let Some(cache_path) = &cache_path {
             match cache::PermissionCacheEntry::load(cache_path).await {
                 Ok(entry) => entry,
@@ -1817,19 +1815,13 @@ impl PluginManager {
                     )));
                 }
 
-                let plugin_dir = Path::new(PLUGIN_DIR);
-                let cache_dir = plugin_dir.join("permission_cache");
-                if let Err(error) = cache::migrate_legacy_cache(
-                    &plugin_dir.join("permission_cache.json"),
-                    &cache_dir,
-                )
-                .await
-                {
-                    warn!("Could not migrate plugin permission cache: {error}");
-                }
-
                 let (granted, _) = self
-                    .check_permissions_cached(path, &metadata, &cache_dir, server)
+                    .check_permissions_cached(
+                        &library,
+                        &metadata,
+                        Path::new(PLUGIN_DIR),
+                        &server.advanced_config.plugins,
+                    )
                     .await;
 
                 let Some(granted) = granted else {
