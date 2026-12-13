@@ -304,7 +304,7 @@ impl ShulkerEntity {
         0.5 - pumpkin_util::math::sin((0.5 + amount) * std::f32::consts::PI) * 0.5
     }
 
-    fn progress_aabb(
+    pub(crate) fn progress_aabb(
         size: f32,
         direction: BlockDirection,
         from: f32,
@@ -1081,6 +1081,44 @@ mod tests {
         ));
         world.spawn_entity(shulker.clone());
         shulker
+    }
+
+    #[tokio::test]
+    async fn opening_shulker_box_teleports_a_shulker_in_the_lids_path() -> TestResult {
+        let folder = tempfile::tempdir()?;
+        let world = world(&folder);
+        for chunk in [Vector2::new(0, 0), Vector2::new(0, -1)] {
+            world
+                .level
+                .loaded_chunks
+                .insert(chunk, ChunkData::empty_sync(0, 0));
+        }
+        let flags = BlockFlags::SKIP_BLOCK_ADDED_CALLBACK | BlockFlags::UPDATE_KNOWN_SHAPE;
+        let lid = BlockPos::new(0, 63, 0);
+        world.set_block_state(&lid, Block::SHULKER_BOX.default_state.id, flags);
+        let box_entity = world.get_block_entity(&lid).ok_or("missing shulker box")?;
+        world.set_block_state(
+            &BlockPos::new(1, 66, -8),
+            Block::STONE.default_state.id,
+            flags,
+        );
+        let inventory = box_entity
+            .clone()
+            .get_inventory()
+            .ok_or("missing inventory")?;
+        inventory.on_open();
+        inventory.on_open();
+        box_entity.tick(&world);
+        world.flush_synced_block_events();
+        let shulker = spawn(&world);
+        *shulker.random() = LegacyRand::from_seed(42);
+        box_entity.tick(&world);
+        assert_eq!(
+            shulker.get_entity().block_pos.load(),
+            BlockPos::new(1, 67, -8)
+        );
+        world.level.shutdown().await;
+        Ok(())
     }
 
     #[tokio::test]

@@ -1226,6 +1226,10 @@ pub trait EntityBase: Send + Sync + std::any::Any {
         self.get_entity().move_entity(caller, motion);
     }
 
+    fn ignores_piston_push(&self) -> bool {
+        false
+    }
+
     fn move_by_shulker(&self, caller: &dyn EntityBase, motion: Vector3<f64>) {
         if caller.get_player().is_some() {
             self.get_entity().move_by_shulker(caller, motion);
