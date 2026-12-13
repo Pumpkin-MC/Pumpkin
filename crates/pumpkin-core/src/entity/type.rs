@@ -462,6 +462,12 @@ pub fn check_spawn_rules(
     is_thundering: bool,
     reason: EntitySpawnReason,
 ) -> bool {
+    if !entity_type.allowed_in_peaceful
+        && world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful
+    {
+        return false;
+    }
+
     let id = entity_type.id;
 
     // Monsters (Standard Darkness + Peaceful check)
@@ -556,13 +562,24 @@ pub fn check_spawn_rules(
 
     // Endermite & Silverfish
     if id == EntityType::ENDERMITE.id || id == EntityType::SILVERFISH.id {
+        const PLAYER_RANGE: f64 = 5.0;
         if !mob::MobEntity::check_any_light_monster_spawn_rules(entity_type, world, pos, reason) {
             return false;
         }
+        let center = pos.to_centered_f64();
         return reason.is_spawner()
             || world
                 .world()
-                .get_nearest_player(pos.to_centered_f64(), 5.0, |player| !player.is_spectator())
+                .get_nearest_player(center, PLAYER_RANGE, |player| {
+                    !player.is_spectator()
+                        && !player.is_creative()
+                        && player
+                            .get_entity()
+                            .pos
+                            .load()
+                            .squared_distance_to_vec(&center)
+                            < PLAYER_RANGE * PLAYER_RANGE
+                })
                 .is_none();
     }
 
@@ -596,22 +613,11 @@ pub fn check_spawn_rules(
     }
 
     // Nether Mobs: Hoglin, Piglin, Zombified Piglin
-    if id == EntityType::HOGLIN.id || id == EntityType::PIGLIN.id {
-        let below = pos.down();
-        if world.get_block(&below) == &pumpkin_data::Block::NETHER_WART_BLOCK {
-            return false;
-        }
-        return mob::MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
-    }
-    if id == EntityType::ZOMBIFIED_PIGLIN.id {
-        if world.world().level_info.load().difficulty == pumpkin_util::Difficulty::Peaceful {
-            return false;
-        }
-        let below = pos.down();
-        if world.get_block(&below) == &pumpkin_data::Block::NETHER_WART_BLOCK {
-            return false;
-        }
-        return mob::MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
+    if id == EntityType::HOGLIN.id
+        || id == EntityType::PIGLIN.id
+        || id == EntityType::ZOMBIFIED_PIGLIN.id
+    {
+        return world.get_block(&pos.down()) != &pumpkin_data::Block::NETHER_WART_BLOCK;
     }
 
     // Strider
@@ -827,8 +833,15 @@ pub fn check_spawn_rules(
         return rand::random_range(0..20) == 0 || !world.can_see_sky(pos);
     }
 
-    // Generic mob spawn rules (Iron Golem, Snow Golem, Villager, Phantom, Shulker, Wandering Trader, Ender Dragon, etc.)
-    if entity_type.mob {
+    // Mobs registered with `Mob::checkMobSpawnRules` in vanilla `SpawnPlacements`.
+    if id == EntityType::ENDER_DRAGON.id
+        || id == EntityType::IRON_GOLEM.id
+        || id == EntityType::PHANTOM.id
+        || id == EntityType::SHULKER.id
+        || id == EntityType::SNOW_GOLEM.id
+        || id == EntityType::VILLAGER.id
+        || id == EntityType::WANDERING_TRADER.id
+    {
         return mob::MobEntity::check_mob_spawn_rules(entity_type, world, pos, reason);
     }
 

@@ -767,6 +767,7 @@ pub struct Player {
     pub tab_list_order: AtomicI32,
     pub tab_list_latency: AtomicI32,
     pub tab_list_listed: AtomicBool,
+    pub(crate) tab_list_visibility: Mutex<()>,
     pub per_player_time: AtomicCell<Option<(u64, bool)>>,
     pub per_player_weather: AtomicCell<Option<PlayerWeather>>,
     pub custom_scoreboard: std::sync::Mutex<Option<CustomScoreboard>>,
@@ -1115,6 +1116,7 @@ impl Player {
             tab_list_order: AtomicI32::new(0),
             tab_list_latency: AtomicI32::new(0),
             tab_list_listed: AtomicBool::new(true),
+            tab_list_visibility: Mutex::new(()),
             per_player_time: AtomicCell::new(None),
             per_player_weather: AtomicCell::new(None),
             custom_scoreboard: std::sync::Mutex::new(None),
@@ -1355,7 +1357,14 @@ impl Player {
     }
 
     pub fn set_tab_list_listed(&self, listed: bool) {
+        // Order visibility publication with pending temporary list cleanup.
+        let visibility = self
+            .tab_list_visibility
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         self.tab_list_listed.store(listed, Ordering::Relaxed);
+        drop(visibility);
+
         let world = self.world();
         world.broadcast_packet_all(&CPlayerInfoUpdate::new(
             PlayerInfoFlags::UPDATE_LISTED.bits(),
@@ -1601,7 +1610,7 @@ impl Player {
             level.clean_entity_chunks(&chunks_to_clean);
         }
         // Remove left over entries from all possiblily loaded chunks
-        let mut cleaned_chunks = level.clean_memory();
+        let mut cleaned_chunks = world.entity_chunks_to_clean();
         world.retain_active_raid_entity_chunks(&mut cleaned_chunks);
         if !cleaned_chunks.is_empty() {
             world.remove_entities_in_chunks(&cleaned_chunks).await;
@@ -1937,17 +1946,7 @@ impl Player {
             world.broadcast_editioned(&je_packet, &be_packet);
         }
 
-        self.living_entity.last_attacking_id.store(
-            victim_entity.entity_id,
-            std::sync::atomic::Ordering::Relaxed,
-        );
-        self.living_entity.last_attack_time.store(
-            self.living_entity
-                .entity
-                .tick_count
-                .load(std::sync::atomic::Ordering::Relaxed),
-            std::sync::atomic::Ordering::Relaxed,
-        );
+        self.living_entity.set_last_hurt_mob(victim.as_ref());
 
         if victim.get_living_entity().is_some() {
             // Vanilla `Player.attack` adds `LivingEntity.getKnockback()` - ATTACK_KNOCKBACK
@@ -5208,7 +5207,7 @@ impl Player {
         closest_entity
     }
 
-    pub async fn unload_watched_chunks(&self, world: &World) {
+    pub async fn unload_watched_chunks(&self, world: &Arc<World>) {
         let radial_chunks = self.watched_section.load().all_chunks_within();
         let level = &world.level;
         let chunks_to_clean = level.mark_chunks_as_not_watched(radial_chunks);
@@ -8695,7 +8694,11 @@ impl EntityBase for Player {
         f64::from(self.living_entity.entity.entity_type.eye_height)
     }
 
-    fn send_bedrock_spawn_packet(&self, client: &crate::net::bedrock::BedrockClient) {
+    fn send_bedrock_spawn_packets(
+        &self,
+        client: &crate::net::bedrock::BedrockClient,
+        send: &mut dyn FnMut(bytes::Bytes),
+    ) {
         let (player_list, add_player) = self.bedrock_spawn_packets();
         let main_hand = pumpkin_protocol::bedrock::client::CMobEquipment {
             target_runtime_id: (self.entity_id() as u64).into(),
@@ -8722,13 +8725,13 @@ impl EntityBase for Player {
         .into_iter()
         .flatten()
         {
-            client.try_enqueue_packet(data);
+            send(data);
         }
         if matches!(self.client.as_ref(), ClientPlatform::SimulatedPlayer(_))
             && !self.tab_list_listed.load(Ordering::Relaxed)
             && let Ok(data) = client.serialize_packet(&self.bedrock_tab_list_update())
         {
-            client.try_enqueue_packet(data);
+            send(data);
         }
     }
 

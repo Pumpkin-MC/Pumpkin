@@ -22,9 +22,9 @@ use crate::entity::velocity_transfer::PUSH_STRENGTH;
 use crate::entity::{DelayedLeash, EntityBase, tnt::TNTEntity};
 use crate::plugin::api::events::block::entity_block_form::EntityBlockFormEvent;
 use crate::plugin::api::events::entity::{
-    entity_breed::EntityBreedEvent, entity_mount::EntityMountEvent,
-    entity_target::EntityTargetEvent, entity_toggle_sit::EntityToggleSitEvent,
-    pig_zombie_anger::PigZombieAngerEvent,
+    entity_breed::EntityBreedEvent, entity_change_block::EntityChangeBlockEvent,
+    entity_mount::EntityMountEvent, entity_target::EntityTargetEvent,
+    entity_toggle_sit::EntityToggleSitEvent, pig_zombie_anger::PigZombieAngerEvent,
     strider_temperature_change::StriderTemperatureChangeEvent,
 };
 use crate::plugin::api::events::vehicle::{
@@ -144,6 +144,7 @@ pub fn plugins_observe_entity_ticks(server: &Server) -> bool {
         || plugins.has_handlers::<PigZombieAngerEvent>()
         || plugins.has_handlers::<EntityToggleSitEvent>()
         || plugins.has_handlers::<EntityBlockFormEvent>()
+        || plugins.has_handlers::<EntityChangeBlockEvent>()
         || plugins.has_handlers::<StriderTemperatureChangeEvent>()
         // Every vehicle tick, and a minecart picking up a mob.
         || plugins.has_handlers::<VehicleUpdateEvent>()
@@ -422,6 +423,13 @@ pub fn links_of(entity: &dyn EntityBase) -> Vec<i32> {
         && let Some(leader) = fish.leader()
     {
         links.push(leader.get_entity().entity_id);
+    }
+    if let Some(bullet) = entity
+        .cast_any()
+        .downcast_ref::<crate::entity::projectile::shulker_bullet::ShulkerBulletEntity>(
+    ) && let Some(target) = bullet.target()
+    {
+        links.push(target.get_entity().entity_id);
     }
     if let Some(mob) = entity.get_mob() {
         links.extend(mob.tick_links());

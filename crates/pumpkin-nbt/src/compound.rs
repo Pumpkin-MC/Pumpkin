@@ -214,6 +214,16 @@ impl NbtCompound {
         self.get(name).and_then(super::tag::NbtTag::extract_byte)
     }
 
+    /// Reads any numeric tag using vanilla's `NumericTag.byteValue`.
+    #[must_use]
+    pub fn get_numeric_byte(&self, name: &str) -> Option<i8> {
+        match self.get(name)? {
+            NbtTag::Float(value) => Some(value.floor() as i8),
+            NbtTag::Double(value) => Some(value.floor() as i8),
+            tag => tag.as_numeric_int().map(|value| value as i8),
+        }
+    }
+
     /// Returns the named tag.
     #[inline]
     #[must_use]

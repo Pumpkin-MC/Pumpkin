@@ -162,6 +162,7 @@ pub struct BrainState {
     default_activity: Activity,
     schedule: Option<Schedule>,
     last_schedule_update: i64,
+    pub(crate) attack_target_is_plugin_override: bool,
 }
 
 impl Default for BrainState {
@@ -176,6 +177,7 @@ impl Default for BrainState {
             default_activity: Activity::Idle,
             schedule: None,
             last_schedule_update: -9999,
+            attack_target_is_plugin_override: false,
         };
         state.use_default_activity();
         state
@@ -241,10 +243,14 @@ impl BrainState {
     }
 
     pub fn erase(&mut self, id: MemoryModuleId) {
+        if id == memory::types::ATTACK_TARGET.id() {
+            self.attack_target_is_plugin_override = false;
+        }
         self.memories.erase(id);
     }
 
     pub fn clear_memories(&mut self) {
+        self.attack_target_is_plugin_override = false;
         self.memories.clear_all();
     }
 
