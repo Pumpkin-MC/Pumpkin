@@ -1,6 +1,7 @@
 use crate::{
     ServerPacket,
-    ser::{NetworkReadExt, NetworkReadSliceExt, ReadingError},
+    java::server::custom_click_action::{read_payload, write_payload},
+    ser::{NetworkReadSliceExt, ReadingError},
 };
 use pumpkin_data::packet::serverbound::config::CUSTOM_CLICK_ACTION;
 use pumpkin_macros::java_packet;
@@ -16,7 +17,7 @@ impl<'a> ServerPacket<'a> for SCustomClickAction<'a> {
     fn read(bytebuf: &mut &'a [u8], _version: &JavaMinecraftVersion) -> Result<Self, ReadingError> {
         Ok(Self {
             action_id: bytebuf.get_str_borrowed()?,
-            payload: bytebuf.get_option(|v| v.read_remaining_slice_borrowed(32767))?,
+            payload: read_payload(bytebuf)?,
         })
     }
 }
@@ -29,12 +30,6 @@ impl crate::ClientPacket for SCustomClickAction<'_> {
     ) -> Result<(), crate::ser::WritingError> {
         use crate::ser::NetworkWriteExt;
         write.write_string(self.action_id)?;
-        if let Some(payload) = self.payload {
-            write.write_bool(true)?;
-            write.write_slice(payload)?;
-        } else {
-            write.write_bool(false)?;
-        }
-        Ok(())
+        write_payload(write, self.payload)
     }
 }
