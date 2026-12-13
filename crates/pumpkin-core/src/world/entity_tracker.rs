@@ -83,6 +83,7 @@ enum BedrockUpdate {
     Hand(u8),
     Armor,
     Effect(i32),
+    Link { vehicle: i64, rider: i64 },
 }
 
 impl BedrockUpdate {
@@ -93,11 +94,19 @@ impl BedrockUpdate {
         let Ok(packet) = VarUInt::read(&mut payload) else {
             return false;
         };
-        if !VarULong::read(&mut payload).is_ok_and(|actor| actor.0 == entity_id as u64) {
+        if !matches!(self, Self::Link { .. })
+            && !VarULong::read(&mut payload).is_ok_and(|actor| actor.0 == entity_id as u64)
+        {
             return false;
         }
         let id = packet.0 as i32;
         match self {
+            Self::Link { vehicle, rider } => {
+                id == pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID
+                    && VarLong::read(&mut payload).is_ok_and(|id| id.0 == vehicle)
+                    && VarLong::read(&mut payload).is_ok_and(|id| id.0 == rider)
+                    && u8::read(&mut payload).is_ok_and(|kind| kind != 0)
+            }
             // MobEquipment ends in the inventory container ID.
             Self::Hand(container) => {
                 id == CMobEquipment::PACKET_ID && payload.last() == Some(&container)
@@ -724,10 +733,6 @@ impl TrackedEntity {
     }
 
     #[allow(clippy::too_many_lines)]
-    #[expect(
-        clippy::iter_with_drain,
-        reason = "Reuse the packet buffer between pairing sends"
-    )]
     fn send_pairing(&self, viewer: &Arc<TrackingViewer>) {
         let player = &viewer.player;
         let lock_if_current = || self.lock_current_viewer(viewer);
@@ -740,7 +745,11 @@ impl TrackedEntity {
             }
             ClientPlatform::Bedrock(client) => {
                 if lock_if_current().is_some() {
-                    client.try_enqueue_packet_data_filtering(data, lock_if_current, filter_stale);
+                    client.try_enqueue_packet_data_filtering(
+                        data,
+                        |_| lock_if_current(),
+                        filter_stale,
+                    );
                 }
             }
             ClientPlatform::SimulatedPlayer(_) => {}
@@ -950,83 +959,90 @@ impl TrackedEntity {
             }
         }
 
-        let mut pending = Vec::new();
-        if let Ok(passengers) = self.entity.get_entity().passengers.try_lock()
-            && !passengers.is_empty()
-        {
-            match player.client.as_ref() {
-                ClientPlatform::Java(client) => {
-                    let passenger_ids: Vec<VarInt> = passengers
-                        .iter()
-                        .map(|p| VarInt(p.get_entity().entity_id))
-                        .collect();
-                    let packet = CSetPassengers::new(VarInt(self.entity_id), &passenger_ids);
-                    if let Ok(data) = client.serialize_packet(&packet) {
-                        pending.push(data);
-                    }
-                }
-                ClientPlatform::Bedrock(client) => {
-                    for (idx, p) in passengers.iter().enumerate() {
-                        let link = pumpkin_protocol::bedrock::client::CSetActorLink {
-                            link: pumpkin_protocol::bedrock::client::common::ActorLink {
-                                ridden_unique_id: i64::from(self.entity_id).into(),
-                                rider_unique_id: i64::from(p.get_entity().entity_id).into(),
-                                link_type: if idx == 0 { 1 } else { 2 },
-                                immediate: true,
-                                rider_initiated: false,
-                                vehicle_angular_velocity: 0.0,
-                            },
-                        };
-                        if let Ok(data) = client.serialize_packet(&link) {
-                            pending.push(data);
-                        }
-                    }
-                }
-                ClientPlatform::SimulatedPlayer(_) => {}
-            }
+        let entity = self.entity.get_entity();
+        self.send_pairing_passengers(viewer, entity);
+        let vehicle = entity
+            .vehicle
+            .try_lock()
+            .ok()
+            .and_then(|v| v.as_ref()?.upgrade());
+        if let Some(vehicle) = vehicle {
+            self.send_pairing_passengers(viewer, vehicle.get_entity());
         }
+    }
 
-        pending.drain(..).for_each(&mut enqueue);
-        if let Ok(vehicle_guard) = self.entity.get_entity().vehicle.try_lock()
-            && let Some(vehicle) = vehicle_guard.as_ref().and_then(std::sync::Weak::upgrade)
-            && let Ok(vehicle_passengers) = vehicle.get_entity().passengers.try_lock()
+    fn rider_role(mut ids: impl Iterator<Item = i32>, rider: i64) -> Option<u8> {
+        ids.position(|id| i64::from(id) == rider)
+            .map(|index| if index == 0 { 1 } else { 2 })
+    }
+
+    // A dismount only unlinks the departing rider. Reobserve one changed role,
+    // after any independent extras from the stale attempt. Never retry cancellation.
+    fn send_rider_role(role: u8, mut send: impl FnMut(u8) -> Option<(u8, bool)>) {
+        if let Some((current, true)) = send(role)
+            && current != role
         {
-            match player.client.as_ref() {
-                ClientPlatform::Java(client) => {
-                    let passenger_ids: Vec<VarInt> = vehicle_passengers
-                        .iter()
-                        .map(|p| VarInt(p.get_entity().entity_id))
-                        .collect();
-                    let packet =
-                        CSetPassengers::new(VarInt(vehicle.get_entity().entity_id), &passenger_ids);
-                    if let Ok(data) = client.serialize_packet(&packet) {
-                        pending.push(data);
-                    }
-                }
-                ClientPlatform::Bedrock(client) => {
-                    let vehicle_id = vehicle.get_entity().entity_id;
-                    for (idx, p) in vehicle_passengers.iter().enumerate() {
-                        if p.get_entity().entity_id == self.entity_id {
-                            let link = pumpkin_protocol::bedrock::client::CSetActorLink {
-                                link: pumpkin_protocol::bedrock::client::common::ActorLink {
-                                    ridden_unique_id: i64::from(vehicle_id).into(),
-                                    rider_unique_id: i64::from(self.entity_id).into(),
-                                    link_type: if idx == 0 { 1 } else { 2 },
-                                    immediate: true,
-                                    rider_initiated: false,
-                                    vehicle_angular_velocity: 0.0,
-                                },
-                            };
-                            if let Ok(data) = client.serialize_packet(&link) {
-                                pending.push(data);
-                            }
-                        }
-                    }
-                }
-                ClientPlatform::SimulatedPlayer(_) => {}
-            }
+            let _ = send(current);
         }
-        pending.into_iter().for_each(enqueue);
+    }
+
+    fn send_pairing_passengers(&self, viewer: &Arc<TrackingViewer>, vehicle: &Entity) {
+        use pumpkin_protocol::bedrock::client::CSetActorLink;
+        let rider_side = vehicle.entity_id != self.entity_id;
+        match viewer.player.client.as_ref() {
+            ClientPlatform::Java(client) => {
+                // Java observers run on the writer. Order this snapshot before any dismount.
+                let Some(_guard) = self.lock_current_viewer(viewer) else {
+                    return;
+                };
+                let Ok(passengers) = vehicle.passengers.try_lock() else {
+                    return;
+                };
+                let ids: Vec<_> = passengers
+                    .iter()
+                    .map(|p| VarInt(p.get_entity().entity_id))
+                    .collect();
+                if !ids.is_empty()
+                    && (!rider_side || ids.contains(&VarInt(self.entity_id)))
+                    && let Ok(data) = client
+                        .serialize_packet(&CSetPassengers::new(VarInt(vehicle.entity_id), &ids))
+                {
+                    self.enqueue_java_pairing(client, viewer, data, None);
+                }
+            }
+            ClientPlatform::Bedrock(client) => {
+                for link in vehicle.bedrock_actor_links() {
+                    let rider = link.rider_unique_id.0;
+                    if rider_side && rider != i64::from(self.entity_id) {
+                        continue;
+                    }
+                    let mut packet = CSetActorLink { link };
+                    Self::send_rider_role(packet.link.link_type, |role| {
+                        packet.link.link_type = role;
+                        let data = client.serialize_packet(&packet).ok()?;
+                        let mut observed = None;
+                        self.enqueue_bedrock_update(
+                            viewer,
+                            client,
+                            data,
+                            BedrockUpdate::Link {
+                                vehicle: i64::from(vehicle.entity_id),
+                                rider,
+                            },
+                            &vehicle.passengers,
+                            |passengers, accepted| {
+                                let ids = passengers.iter().map(|p| p.get_entity().entity_id);
+                                observed =
+                                    Self::rider_role(ids, rider).map(|current| (current, accepted));
+                                observed.is_some_and(|(current, _)| current == role)
+                            },
+                        );
+                        observed
+                    });
+                }
+            }
+            ClientPlatform::SimulatedPlayer(_) => {}
+        }
     }
 
     fn validate_list_cleanup<'a>(
@@ -1051,7 +1067,7 @@ impl TrackedEntity {
                 (tracking.is_some() || !self.is_bedrock_pairing_actor(extra))
                     && (remove || !Self::player_list_entry(extra, target.gameprofile.id, false))
             });
-        } else if !remove {
+        } else if !remove || tracking.is_none() {
             extras.clear();
         }
         (remove, (tracking, visibility, entries))
@@ -1078,7 +1094,7 @@ impl TrackedEntity {
         data: Bytes,
         update: BedrockUpdate,
         state: &Mutex<T>,
-        matches: impl FnOnce(&T) -> bool,
+        matches: impl FnOnce(&T, bool) -> bool,
     ) {
         if self.lock_current_viewer(viewer).is_none() {
             return;
@@ -1087,7 +1103,7 @@ impl TrackedEntity {
         let current = OnceCell::new();
         client.try_enqueue_packet_data_filtering(
             data,
-            || loop {
+            |accepted| loop {
                 let viewer_guard = self.lock_current_viewer(viewer)?;
                 let state_guard = match state.try_lock() {
                     Ok(guard) => guard,
@@ -1100,7 +1116,7 @@ impl TrackedEntity {
                 };
                 // Hold through the enqueue of unrelated extras even on a state mismatch.
                 current.get_or_init(|| viewer_guard);
-                return matches(&state_guard).then_some(state_guard);
+                return matches(&state_guard, accepted).then_some(state_guard);
             },
             |extra| {
                 let stale = if current.get().is_some() {
@@ -1133,7 +1149,7 @@ impl TrackedEntity {
                 data,
                 update,
                 &living.entity_equipment,
-                |current| {
+                |current, _| {
                     slots.iter().all(|slot| {
                         let old = gear.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
                         let new = current.equipment.get(slot).unwrap_or(ItemStack::EMPTY);
@@ -1193,7 +1209,7 @@ impl TrackedEntity {
                     data,
                     BedrockUpdate::Effect(packet.effect_id.0),
                     &living.active_effects,
-                    |active| {
+                    |active, _| {
                         identity.strong_count() != 0 && active.contains_key(effect.effect_type)
                     },
                 );
@@ -1311,6 +1327,7 @@ impl TrackedEntity {
             return VarLong::read(&mut payload).is_ok_and(|id| id.0 == i64::from(self.entity_id));
         }
         [
+            CMoveActorDelta::PACKET_ID,
             CSetActorMotion::PACKET_ID,
             CSetActorData::PACKET_ID,
             CMobEffect::PACKET_ID,
@@ -1356,14 +1373,18 @@ impl TrackedEntity {
             ClientPlatform::Bedrock(client) => {
                 let packet = CRemoveActor::new(VarLong(i64::from(self.entity_id)));
                 if let Ok(data) = client.serialize_packet(&packet) {
-                    client.try_enqueue_packet_data_filtering(data, lock_if_unpaired, |extra| {
-                        let mut payload = extra.as_ref();
-                        let removes_actor = VarUInt::read(&mut payload)
-                            .is_ok_and(|id| id.0 as i32 == CRemoveActor::PACKET_ID)
-                            && VarLong::read(&mut payload)
-                                .is_ok_and(|id| id.0 == i64::from(self.entity_id));
-                        (!removes_actor).then_some(extra)
-                    });
+                    client.try_enqueue_packet_data_filtering(
+                        data,
+                        |_| lock_if_unpaired(),
+                        |extra| {
+                            let mut payload = extra.as_ref();
+                            let removes_actor = VarUInt::read(&mut payload)
+                                .is_ok_and(|id| id.0 as i32 == CRemoveActor::PACKET_ID)
+                                && VarLong::read(&mut payload)
+                                    .is_ok_and(|id| id.0 == i64::from(self.entity_id));
+                            (!removes_actor).then_some(extra)
+                        },
+                    );
                 }
             }
             ClientPlatform::SimulatedPlayer(_) => {}
@@ -1850,6 +1871,39 @@ mod tests {
         Ok(())
     }
 
+    #[test]
+    fn dismount_changes_the_remaining_riders_role() {
+        let role = |ids: &[i32]| TrackedEntity::rider_role(ids.iter().copied(), 2);
+        assert_eq!(role(&[1, 2]), Some(2));
+        assert_eq!(role(&[2]), Some(1));
+        assert_eq!(role(&[1]), None);
+
+        for (observed, expected) in [
+            (None, &[2][..]),
+            (Some((2, true)), &[2]),
+            (Some((1, false)), &[2]),
+            (Some((1, true)), &[2, 1]),
+        ] {
+            let mut attempts = Vec::new();
+            TrackedEntity::send_rider_role(2, |sent| {
+                attempts.push(sent);
+                // Even if the role changes back, there is no third attempt.
+                if sent == 2 { observed } else { Some((2, true)) }
+            });
+            assert_eq!(attempts, expected);
+        }
+
+        // SetActorLink header followed by signed VarLong IDs and the link type.
+        let update = BedrockUpdate::Link {
+            vehicle: 3,
+            rider: 2,
+        };
+        let id = pumpkin_protocol::bedrock::client::CSetActorLink::PACKET_ID as u8;
+        assert!(update.overlaps(3, &[id, 6, 4, 2]));
+        assert!(!update.overlaps(3, &[id, 6, 4, 0]));
+        assert!(!update.overlaps(3, &[id, 6, 2, 1]));
+    }
+
     #[tokio::test]
     async fn temporary_list_cleanup_filters_extras_when_tracking_or_ownership_expires()
     -> Result<(), Box<dyn std::error::Error>> {
@@ -1862,29 +1916,51 @@ mod tests {
         let tracked = TrackedEntity::new(target.clone(), 64, 1, true);
         let (player, _viewer_peer) = java_sound_recipient(&server, &world, "ListViewer")?;
         let viewer = tracked.insert_viewer(&player).ok_or("Missing viewer")?;
-        tracked.forget_player(&player);
         let uuid = target.gameprofile.id;
         let owner = Arc::new(());
         let token = Arc::downgrade(&owner);
         let entries = TemporaryListEntries::new([(uuid, owner)].into());
-        let mut actor = Vec::new();
-        BedrockClient::write_raw_packet(
-            &target
-                .living_entity
-                .bedrock_hand_packet(ItemStack::EMPTY, 0),
-            &mut actor,
-        )?;
-        let marker = Bytes::from_static(&[0xff, 7, 77]);
-        let mut extras = vec![Bytes::from(actor), marker.clone()];
+        let delta = |id| -> std::io::Result<Bytes> {
+            let mut data = Vec::new();
+            BedrockClient::write_raw_packet(
+                &CMoveActorDelta::new(
+                    VarULong(id),
+                    MOVE_ACTOR_DELTA_FLAG_HAS_X,
+                    1.,
+                    0.,
+                    0.,
+                    0,
+                    0,
+                    0,
+                ),
+                &mut data,
+            )?;
+            Ok(data.into())
+        };
+        let actor = delta(tracked.entity_id as u64)?;
+        let marker = delta(player.get_entity().entity_id as u64)?;
         let cleanup = |current, extras: &mut Vec<Bytes>| {
             tracked
                 .validate_list_cleanup(&viewer, &target, &token, &entries, current, extras)
                 .0
         };
-        for current in [true, false] {
-            assert!(cleanup(current, &mut extras));
-            assert_eq!(extras.as_slice(), std::slice::from_ref(&marker));
-        }
+        let mut translated = vec![actor, marker.clone()];
+        assert!(cleanup(false, &mut translated));
+        assert_eq!(translated.len(), 2);
+        tracked.forget_player(&player);
+        let mut hand = Vec::new();
+        BedrockClient::write_raw_packet(
+            &target
+                .living_entity
+                .bedrock_hand_packet(ItemStack::EMPTY, 0),
+            &mut hand,
+        )?;
+        let mut extras = translated.clone();
+        extras.push(hand.into());
+        assert!(cleanup(true, &mut extras));
+        assert_eq!(extras.as_slice(), std::slice::from_ref(&marker));
+        assert!(cleanup(false, &mut translated));
+        assert!(translated.is_empty());
         entries
             .lock()
             .unwrap_or_else(PoisonError::into_inner)

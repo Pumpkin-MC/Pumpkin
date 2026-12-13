@@ -948,14 +948,15 @@ impl BedrockClient {
 
     /// `false` when the packet was dropped instead of queued.
     pub fn try_enqueue_packet_data(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, true, |_| true, || Some(()), |_| None)
+        self.try_enqueue_packet_data_inner(packet_data, true, |_| true, |_| Some(()), |_| None)
     }
 
-    /// Validate after packet observers and hold the guard until the batch is queued.
+    /// Validate after observers and hold the guard through enqueue. The validator receives
+    /// whether the translated primary survived the observers.
     pub(crate) fn try_enqueue_packet_data_filtering<T>(
         &self,
         packet_data: Bytes,
-        lock_if_current: impl FnOnce() -> Option<T>,
+        lock_if_current: impl FnOnce(bool) -> Option<T>,
         filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
         self.try_enqueue_packet_data_inner(
@@ -1002,7 +1003,7 @@ impl BedrockClient {
                     !extras.is_empty()
                 }
             },
-            lock_if_current,
+            |_| lock_if_current(),
             |extra| {
                 (!replaces_entry(&extra))
                     .then_some(extra)
@@ -1014,7 +1015,7 @@ impl BedrockClient {
     /// Like [`Self::try_enqueue_packet_data`] without firing `PacketSentEvent` on current-version
     /// clients, while still running version translation for legacy clients.
     pub fn try_enqueue_packet_data_unobserved(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, false, |_| true, || Some(()), |_| None)
+        self.try_enqueue_packet_data_inner(packet_data, false, |_| true, |_| Some(()), |_| None)
     }
 
     /// Queues an already-formatted raw Bedrock packet (`packet_id` + client-version `payload`)
@@ -1035,7 +1036,7 @@ impl BedrockClient {
 
     /// Reports whether the primary packet was queued, even if a hook queued extra packets.
     pub(super) fn try_queue_packet_data(&self, packet_data: Bytes) -> bool {
-        self.try_enqueue_packet_data_inner(packet_data, true, |_| false, || Some(()), |_| None)
+        self.try_enqueue_packet_data_inner(packet_data, true, |_| false, |_| Some(()), |_| None)
     }
 
     fn try_enqueue_packet_data_inner<T>(
@@ -1043,14 +1044,14 @@ impl BedrockClient {
         packet_data: Bytes,
         observe: bool,
         accept_replacement: impl FnOnce(&[Bytes]) -> bool,
-        lock_if_current: impl FnOnce() -> Option<T>,
+        lock_if_current: impl FnOnce(bool) -> Option<T>,
         filter_stale_extra: impl FnMut(Bytes) -> Option<Bytes>,
     ) -> bool {
         if self.is_closed() {
             return false;
         }
         let (packet_data, extras) = self.translate_outgoing(packet_data, observe);
-        let Some(_guard) = lock_if_current() else {
+        let Some(_guard) = lock_if_current(packet_data.is_some()) else {
             self.queue_extra_packets(super::stale_tracking_extras(
                 self.is_current_protocol(),
                 extras,
