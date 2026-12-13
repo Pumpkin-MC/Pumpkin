@@ -8178,13 +8178,15 @@ impl World {
             self.broadcast_to_chunk_bedrock(chunk_pos, &CBlockActorData::new(block_pos, data));
         }
 
-        if MovingBlocks::is_moving_block(block_entity.as_ref()) {
-            self.moving_blocks.track(block_pos);
-        }
+        // Track after the insert: the moving block tick drops tracked positions it can't find.
+        let moving = MovingBlocks::is_moving_block(block_entity.as_ref());
         self.block_entities
             .entry(chunk_pos)
             .or_default()
             .insert(block_pos, block_entity);
+        if moving {
+            self.moving_blocks.track(block_pos);
+        }
 
         if let Some(full_nbt) = pending_nbt {
             self.add_block_entity_nbt(block_pos, &full_nbt);

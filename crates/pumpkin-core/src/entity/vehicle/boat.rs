@@ -547,6 +547,7 @@ impl EntityBase for BoatEntity {
         entity.update_last_pos();
         self.vehicle.tick();
         // Vanilla `baseTick`: a boat that fell out of the world is removed before it moves.
+        // TODO: run the rest of `baseTick` too (portals, fluid current, fire).
         entity.check_out_of_world(caller);
         if entity.is_removed() {
             return;
