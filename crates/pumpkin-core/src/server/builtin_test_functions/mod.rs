@@ -90,6 +90,8 @@ pub fn ensure_builtin_test_functions_registered() {
         register_test_function("pumpkin:fox_eating_pickup_and_death_drop", fox::test_fox_eating_pickup_and_death_drop);
         register_test_function("pumpkin:fox_berry_harvesting_and_bush_immunity", fox::test_fox_berry_harvesting_and_bush_immunity);
         register_test_function("pumpkin:fox_trust_and_breeding_inheritance", fox::test_fox_trust_and_breeding_inheritance);
+        register_test_function("pumpkin:fox_defends_trusted_player_from_arrow", fox::test_fox_defends_trusted_player_from_arrow);
+        register_test_function("pumpkin:fox_defends_trusted_player_from_wind_charge", fox::test_fox_defends_trusted_player_from_wind_charge);
         register_test_function("pumpkin:ghast_dies_to_reflected_fireball", ghast::test_ghast_dies_to_reflected_fireball);
         register_test_function("pumpkin:ghast_does_not_fly_into_the_ground", ghast::test_ghast_does_not_fly_into_the_ground);
         register_test_function("pumpkin:goat_milking_adult_and_baby", goat::test_goat_milking_adult_and_baby);

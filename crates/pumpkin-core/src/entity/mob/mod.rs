@@ -1235,12 +1235,7 @@ impl MobEntity {
                 DamageType::MOB_ATTACK,
             );
 
-            self.living_entity
-                .last_attacking_id
-                .store(target.get_entity().entity_id, Relaxed);
-            self.living_entity
-                .last_attack_time
-                .store(self.living_entity.entity.tick_count.load(Relaxed), Relaxed);
+            self.living_entity.set_last_hurt_mob(target);
         }
 
         damaged
