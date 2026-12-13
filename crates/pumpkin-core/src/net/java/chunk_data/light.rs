@@ -131,8 +131,11 @@ fn sky_light_masks(sky: &[LightContainer], has_skylight: bool) -> LayerMasks<'_>
     for (index, container) in sky[..=top].iter().enumerate() {
         out.section(index + 1, container);
     }
-    // The first open section; the one above the world when the terrain reaches the build limit.
-    out.data(top + 2, filled_array(15));
+    // The first open section. Never the one above the world: the client creates that one at 15
+    // itself, and an all-dark column (`lighting = "dark"`) must not get a lit layer there.
+    if top + 1 < sky.len() {
+        out.data(top + 2, filled_array(15));
+    }
     out
 }
 
@@ -187,11 +190,19 @@ mod tests {
     }
 
     #[test]
-    fn terrain_at_build_limit_sends_open_section_above_world() {
+    fn terrain_at_build_limit_sends_nothing_above_world() {
         let sky = column(|_| LightContainer::new_filled(15));
         let masks = sky_light_masks(&sky, true);
-        assert_eq!(masks.mask.as_u64(), ((1 << 25) - 1) << 1);
-        assert_eq!(masks.arrays.len(), 25);
+        assert_eq!(masks.mask.as_u64(), ((1 << 24) - 1) << 1);
+        assert_eq!(masks.arrays.len(), 24);
+    }
+
+    #[test]
+    fn dark_column_gets_no_lit_layer_above_world() {
+        let sky = column(|_| LightContainer::Empty(0));
+        let masks = sky_light_masks(&sky, true);
+        assert_eq!(masks.mask.as_u64(), 0);
+        assert_eq!(masks.empty_mask.as_u64(), (1 << 25) - 1);
     }
 
     #[test]
