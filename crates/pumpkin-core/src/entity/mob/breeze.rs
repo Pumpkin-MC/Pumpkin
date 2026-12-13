@@ -39,7 +39,7 @@ pub struct BreezeEntity {
     pub mob_entity: MobEntity,
     movement_random: Mutex<LegacyRand>,
     pose_generation: AtomicCell<u64>,
-    pending_pose_cleanup: AtomicCell<Option<EntityPose>>,
+    pending_pose_cleanup: AtomicCell<Option<(EntityPose, u8)>>,
 }
 
 impl BreezeEntity {
@@ -63,25 +63,38 @@ impl BreezeEntity {
     }
 
     fn begin_pose(tick: &mut BrainTick<'_>, pose: EntityPose) {
+        Self::claim_pose(tick, pose);
+        tick.set_pose(pose);
+    }
+
+    fn claim_pose(tick: &BrainTick<'_>, pose: EntityPose) {
         // A new action can take ownership of the same pose during a Standing event.
         if let Some(breeze) = tick.mob.cast_any().downcast_ref::<Self>() {
             breeze.pose_generation.fetch_add(1);
-            if breeze.pending_pose_cleanup.load() == Some(pose) {
+            if breeze
+                .pending_pose_cleanup
+                .load()
+                .is_some_and(|(pending, _)| pending == pose)
+            {
                 breeze.pending_pose_cleanup.take();
             }
         }
-        tick.set_pose(pose);
     }
 
     fn finish_pose(tick: &mut BrainTick<'_>, pose: EntityPose) {
         tick.defer(move |mob| {
-            if let Some(breeze) = mob.cast_any().downcast_ref::<Self>() {
-                breeze.restore_standing(pose);
+            if let Some(breeze) = mob.cast_any().downcast_ref::<Self>()
+                && breeze
+                    .pending_pose_cleanup
+                    .load()
+                    .is_none_or(|(pending, _)| pending != pose)
+            {
+                breeze.restore_standing(pose, 0);
             }
         });
     }
 
-    fn restore_standing(&self, expected: EntityPose) {
+    fn restore_standing(&self, expected: EntityPose, retry_delay: u8) {
         let living = &self.mob_entity.living_entity;
         let generation = self.pose_generation.load();
         let current = || {
@@ -91,7 +104,8 @@ impl BreezeEntity {
         };
         living.entity.set_pose_if(EntityPose::Standing, current);
         if current() {
-            self.pending_pose_cleanup.store(Some(expected));
+            self.pending_pose_cleanup
+                .store(Some((expected, retry_delay)));
         }
     }
 
@@ -114,8 +128,16 @@ impl Mob for BreezeEntity {
     }
 
     fn custom_server_ai_step(&self, _caller: &dyn EntityBase) {
-        if let Some(pose) = self.pending_pose_cleanup.take() {
-            self.restore_standing(pose);
+        // Retry a transient veto on the next step, then back off for persistent vetoes.
+        const RETRY_INTERVAL: u8 = 20;
+        if let Some((pose, delay)) = self.pending_pose_cleanup.take()
+            && self.get_entity().pose.load() == pose
+        {
+            if delay == 0 {
+                self.restore_standing(pose, RETRY_INTERVAL - 1);
+            } else {
+                self.pending_pose_cleanup.store(Some((pose, delay - 1)));
+            }
         }
         self.mob_entity.tick_brain(self);
         self.mob_entity

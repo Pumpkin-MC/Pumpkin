@@ -7044,10 +7044,22 @@ impl Player {
 
     /// Sets the player's experience level and notifies the client.
     pub fn set_experience(&self, level: i32, progress: f32, points: i32) {
+        self.set_experience_for(level, progress, points, || {
+            self.world().get_player_by_uuid(self.gameprofile.id)
+        });
+    }
+
+    fn set_experience_for(
+        &self,
+        level: i32,
+        progress: f32,
+        points: i32,
+        player: impl FnOnce() -> Option<Arc<Self>>,
+    ) {
         let old_level = self.experience_level.load(Ordering::Relaxed);
         if old_level != level
             && let Some(server) = self.world().server.upgrade()
-            && let Some(player_arc) = self.world().get_player_by_uuid(self.gameprofile.id)
+            && let Some(player_arc) = player()
         {
             let event = crate::plugin::api::events::player::player_level_change::PlayerLevelChangeEvent::new(
                 player_arc,
@@ -7245,7 +7257,8 @@ impl Player {
             experience::add_points_to_level(current_level, current_points, added_points);
         let progress = experience::progress_in_level(new_points, new_level);
 
-        self.set_experience(new_level, progress, new_points);
+        // A pending advancement can finish after this player has left the world.
+        self.set_experience_for(new_level, progress, new_points, || Some(self.clone()));
     }
 
     pub fn apply_mending_from_xp(&self, mut xp: i32) -> i32 {

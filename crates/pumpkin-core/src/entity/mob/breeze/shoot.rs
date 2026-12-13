@@ -88,7 +88,8 @@ impl Behavior for Shoot {
     }
 
     fn can_still_use(&mut self, tick: &mut BrainTick<'_>) -> bool {
-        tick.state.has_memory_value(types::ATTACK_TARGET.id())
+        tick.mob.get_mob_entity().living_entity.is_alive()
+            && tick.state.has_memory_value(types::ATTACK_TARGET.id())
             && tick.state.has_memory_value(types::BREEZE_SHOOT.id())
     }
 
@@ -97,12 +98,19 @@ impl Behavior for Shoot {
         tick.defer_with_update(
             |_| (),
             |tick, ()| {
+                if !tick.mob.get_mob_entity().living_entity.is_alive() {
+                    return;
+                }
                 tick.state.set_with_expiry(
                     types::BREEZE_SHOOT_CHARGING,
                     (),
                     i64::from(SHOOT_INITIAL_DELAY_TICKS),
                 );
-                tick.defer(|breeze| breeze.play_entity_sound(Sound::EntityBreezeInhale, 1.0, 1.0));
+                tick.defer(|breeze| {
+                    if breeze.get_mob_entity().living_entity.is_alive() {
+                        breeze.play_entity_sound(Sound::EntityBreezeInhale, 1.0, 1.0);
+                    }
+                });
             },
         );
     }

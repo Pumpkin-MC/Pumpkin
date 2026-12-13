@@ -262,6 +262,7 @@ impl Behavior for LongJump {
 
     fn can_still_use(&mut self, tick: &mut BrainTick<'_>) -> bool {
         tick.mob.get_entity().pose.load() != EntityPose::Standing
+            && tick.state.has_memory_value(types::BREEZE_JUMP_TARGET.id())
             && !tick
                 .state
                 .has_memory_value(types::BREEZE_JUMP_COOLDOWN.id())
@@ -313,30 +314,38 @@ impl Behavior for LongJump {
                 .state
                 .has_memory_value(types::BREEZE_JUMP_INHALING.id())
         {
+            let origin = entity.pos.load();
             let Some(velocity) = tick
                 .state
                 .get(types::BREEZE_JUMP_TARGET)
                 .and_then(|&target| Self::calculate_jump_velocity(tick, target))
             else {
-                tick.set_pose(EntityPose::Standing);
+                BreezeEntity::finish_pose(tick, pose);
                 return;
             };
             if in_water {
                 tick.state.set(types::BREEZE_LEAVING_WATER, ());
             }
+            // A veto of LongJumping can leave the flying Breeze in Inhaling.
+            BreezeEntity::claim_pose(tick, pose);
             self.took_off = true;
             tick.defer(|breeze| breeze.play_entity_sound(Sound::EntityBreezeJump, 1.0, 1.0));
             tick.set_pose(EntityPose::LongJumping);
-            tick.defer(move |mob| {
-                let living = &mob.get_mob_entity().living_entity;
-                if !living.is_alive() {
-                    return;
-                }
-                let entity = &living.entity;
-                entity.yaw.store(entity.body_yaw.load());
-                living.discard_friction.store(true, Relaxed);
-                entity.velocity.store(velocity);
-            });
+            tick.defer_with_update(
+                |_| (),
+                move |tick, ()| {
+                    let living = &tick.mob.get_mob_entity().living_entity;
+                    let entity = &living.entity;
+                    // The pose listener can teleport the Breeze within this world.
+                    if !living.is_alive() || entity.pos.load() != origin {
+                        Self::clear_jump_memories(tick.state);
+                        return;
+                    }
+                    entity.yaw.store(entity.body_yaw.load());
+                    living.discard_friction.store(true, Relaxed);
+                    entity.velocity.store(velocity);
+                },
+            );
         } else if (self.took_off || pose == EntityPose::LongJumping)
             && (entity.on_ground.load(Relaxed)
                 || in_water
@@ -345,7 +354,7 @@ impl Behavior for LongJump {
                         .has_memory_value(types::BREEZE_LEAVING_WATER.id()))
         {
             tick.defer(|breeze| breeze.play_entity_sound(Sound::EntityBreezeLand, 1.0, 1.0));
-            tick.set_pose(EntityPose::Standing);
+            BreezeEntity::finish_pose(tick, pose);
             tick.mob
                 .get_mob_entity()
                 .living_entity
@@ -534,6 +543,7 @@ mod tests {
     struct VetoPose {
         entity_id: i32,
         pose: EntityPose,
+        vetoes: usize,
         attempts: AtomicUsize,
     }
 
@@ -545,7 +555,7 @@ mod tests {
         ) -> BoxFuture<'a, ()> {
             Box::pin(async {
                 if event.entity_id == self.entity_id && event.pose.parse() == Ok(self.pose as u8) {
-                    event.cancelled = self.attempts.fetch_add(1, Relaxed) == 0;
+                    event.cancelled = self.attempts.fetch_add(1, Relaxed) < self.vetoes;
                 }
             })
         }
@@ -639,6 +649,7 @@ mod tests {
         let observer = Arc::new(VetoPose {
             entity_id: breeze.get_entity().entity_id,
             pose: EntityPose::Standing,
+            vetoes: 2,
             attempts: AtomicUsize::new(0),
         });
         server
@@ -655,6 +666,11 @@ mod tests {
         body.with_brain(breeze.as_ref(), |brain| {
             assert_eq!(brain.time_until_expiry(types::BREEZE_SHOOT.id()), Some(60));
         });
+        for _ in 0..20 {
+            breeze.custom_server_ai_step(breeze.as_ref());
+        }
+        assert_eq!(observer.attempts.load(Relaxed), 2);
+        assert_eq!(breeze.get_entity().pose.load(), EntityPose::Sliding);
         breeze.custom_server_ai_step(breeze.as_ref());
         assert_eq!(breeze.get_entity().pose.load(), EntityPose::Standing);
         server.stop();
@@ -676,6 +692,7 @@ mod tests {
         let observer = Arc::new(VetoPose {
             entity_id: breeze.get_entity().entity_id,
             pose: EntityPose::Standing,
+            vetoes: 1,
             attempts: AtomicUsize::new(0),
         });
         server
@@ -748,6 +765,7 @@ mod tests {
         let observer = Arc::new(VetoPose {
             entity_id: entity.entity_id,
             pose: EntityPose::Inhaling,
+            vetoes: 1,
             attempts: AtomicUsize::new(0),
         });
         server
@@ -809,6 +827,7 @@ mod tests {
         let observer = Arc::new(VetoPose {
             entity_id: entity.entity_id,
             pose: EntityPose::LongJumping,
+            vetoes: 1,
             attempts: AtomicUsize::new(0),
         });
         server
@@ -826,8 +845,28 @@ mod tests {
             0,
             vec![Box::new(jump)],
         ));
-        brain.set(types::BREEZE_JUMP_TARGET, BlockPos::new(8, 300, 0));
+        // A failed trajectory leaves a Standing retry pending until takeoff succeeds.
+        let standing = Arc::new(VetoPose {
+            entity_id: entity.entity_id,
+            pose: EntityPose::Standing,
+            vetoes: 2,
+            attempts: AtomicUsize::new(0),
+        });
+        server
+            .plugin_manager
+            .register_blocking::<EntityPoseChangeEvent, _>(
+                standing.clone(),
+                EventPriority::Normal,
+                None,
+            );
+        brain.set(types::BREEZE_JUMP_TARGET, BlockPos::new(8, 800, 0));
         body.set_brain(brain);
+        body.tick_brain(breeze.as_ref());
+        breeze.custom_server_ai_step(breeze.as_ref());
+        assert_eq!(standing.attempts.load(Relaxed), 2);
+        body.with_brain(breeze.as_ref(), |brain| {
+            brain.set(types::BREEZE_JUMP_TARGET, BlockPos::new(8, 300, 0));
+        });
         body.tick_brain(breeze.as_ref());
 
         assert_eq!(observer.attempts.load(Relaxed), 1);
@@ -838,7 +877,11 @@ mod tests {
         let falling_velocity = Vector3::new(0.0, -0.1, 0.0);
         entity.on_ground.store(false, Relaxed);
         entity.velocity.store(falling_velocity);
-        body.tick_brain(breeze.as_ref());
+        for _ in 0..20 {
+            breeze.custom_server_ai_step(breeze.as_ref());
+        }
+        assert_eq!(standing.attempts.load(Relaxed), 2);
+        assert!(body.living_entity.discard_friction.load(Relaxed));
         assert_eq!(observer.attempts.load(Relaxed), 1);
         assert_eq!(entity.velocity.load(), falling_velocity);
 

@@ -231,14 +231,15 @@ pub(crate) fn resolve_target_change<M: Mob + ?Sized>(
                 .target_id
                 .and_then(|id| world.get_entity_by_id(id))
                 .filter(|entity| entity.get_living_entity().is_some());
-            if mob.brain_attack_target_filter.is_some()
-                && event.target_id.is_some()
-                && target
-                    .as_ref()
-                    .is_none_or(|t| !mob.accepts_target(t.as_ref()))
-            {
-                return Err(());
-            }
+        }
+        // A listener can invalidate the proposed target without changing its ID.
+        if mob.brain_attack_target_filter.is_some()
+            && event.target_id.is_some()
+            && target
+                .as_ref()
+                .is_none_or(|t| !mob.accepts_target(t.as_ref()))
+        {
+            return Err(());
         }
     }
     Ok(target)

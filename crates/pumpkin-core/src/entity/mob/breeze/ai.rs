@@ -132,6 +132,7 @@ mod tests {
     struct TargetListener {
         breeze: Arc<BreezeEntity>,
         replacement: Arc<dyn EntityBase>,
+        candidate: Arc<dyn EntityBase>,
         invalid_id: i32,
         acquisitions: AtomicUsize,
         clears: AtomicUsize,
@@ -161,7 +162,12 @@ mod tests {
                         match self.acquisitions.fetch_add(1, Relaxed) {
                             0 => event.cancelled = true,
                             1 => event.target_id = Some(self.invalid_id),
-                            2 => event.target_id = Some(self.replacement.get_entity().entity_id),
+                            2 => self
+                                .candidate
+                                .get_entity()
+                                .invulnerable
+                                .store(true, Relaxed),
+                            3 => event.target_id = Some(self.replacement.get_entity().entity_id),
                             _ => self
                                 .breeze
                                 .mob_entity
@@ -213,6 +219,7 @@ mod tests {
         let invalid_id = cow.get_entity().entity_id;
         assert!(world.spawn_entity(cow));
         let listener = Arc::new(TargetListener {
+            candidate: candidate.clone(),
             invalid_id,
             breeze: breeze.clone(),
             replacement: replacement.clone(),
@@ -238,13 +245,18 @@ mod tests {
         brain.set(types::CANT_REACH_WALK_TARGET_SINCE, 1);
         body.set_brain(brain);
 
-        // A veto and an ineligible redirect must both preserve the acquisition state.
-        for attempts in 1..=2 {
+        // Vetoes, invalid redirects and same-ID invalidation preserve the acquisition state.
+        for attempts in 1..=3 {
             breeze.custom_server_ai_step(breeze.as_ref());
             assert_eq!(listener.acquisitions.load(Relaxed), attempts);
             assert!(!body.brain_has_memory_value(types::ATTACK_TARGET.id()));
             assert!(body.brain_has_memory_value(types::CANT_REACH_WALK_TARGET_SINCE.id()));
         }
+        listener
+            .candidate
+            .get_entity()
+            .invulnerable
+            .store(false, Relaxed);
         breeze.custom_server_ai_step(breeze.as_ref());
         assert!(
             body.get_target()
@@ -270,7 +282,7 @@ mod tests {
 
         replacement.get_entity().invulnerable.store(false, Relaxed);
         breeze.custom_server_ai_step(breeze.as_ref());
-        assert_eq!(listener.acquisitions.load(Relaxed), 4);
+        assert_eq!(listener.acquisitions.load(Relaxed), 5);
         assert!(
             body.get_target()
                 .is_some_and(|target| Arc::ptr_eq(&target, &replacement))
