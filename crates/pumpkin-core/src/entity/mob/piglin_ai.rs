@@ -2693,6 +2693,11 @@ mod tests {
         ));
         assert!(world.spawn_entity(zombified_base.clone()));
         piglin.mob_entity.with_brain(piglin.as_ref(), |brain| {
+            // The piglin sensor can refresh the zombified memory on either fight tick.
+            brain.set(
+                types::NEAREST_VISIBLE_LIVING_ENTITIES,
+                NearestVisibleLivingEntities::new(vec![zombified_base.clone(), player, hoglin]),
+            );
             brain.set(types::NEAREST_VISIBLE_ZOMBIFIED, zombified_base);
         });
         piglin.mob_entity.tick_brain(piglin.as_ref());
